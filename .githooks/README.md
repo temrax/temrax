@@ -53,3 +53,37 @@ push to an empty destination would; CI runs it over the whole history with the g
 A finding names list, rule line, class, place and line, never the matched text. A file or ref name
 is printed only when the name itself is clean; otherwise it is withheld. Exit codes: 0 clean,
 1 findings, 2 blocked because a precondition failed or an internal error occurred.
+
+## Platform texts
+
+Pull request, issue, comment and review texts never pass a Git hook. They go through
+`scripts/checked-gh.ts`, run from the main worktree, which checks every text with gitleaks and this
+search list and only then calls `gh`:
+
+```sh
+node scripts/checked-gh.ts pr create --title "<title>" --body-file <file>
+node scripts/checked-gh.ts pr comment <number> --body-file <file>
+node scripts/checked-gh.ts pr merge <number> --squash --match-head-commit <sha>
+node scripts/checked-gh.ts api --method PATCH <endpoint> --input <file>
+```
+
+It takes the arguments of `gh pr`, `gh issue` and `gh api`. Bodies come from a file; inline bodies,
+editor, browser, fill from commits, templates and standard input are refused, and `gh` never gets a
+terminal to prompt on. Before `gh pr merge` it also checks the display name of the merging account,
+which a squash merge writes as author name, and refuses the merge on a hit without printing the
+name. Exit codes: that of `gh` when it ran, 1 for findings (nothing sent), 2 for a refused option or
+a failed precondition.
+
+Claude Code (`.claude/settings.json`) and Codex (`.codex/hooks.json`) run `scripts/gh-guard.ts`
+before every shell command. It blocks direct `gh pr` and `gh issue` subcommands that write and
+writing `gh api` calls (a method other than GET, fields or an input file), and names the checked
+command to use instead; read calls such as `gh pr view`, `gh pr list`, `gh run list` and GET
+`gh api` pass. Codex runs project hooks only after the user has trusted them once.
+
+Which surface is checked where:
+
+| Surface                                                               | Check                                  |
+| --------------------------------------------------------------------- | -------------------------------------- |
+| files, commit messages, branch and tag names, author addresses        | Git hooks                              |
+| pull request, issue, comment and review texts; merging account's name | `scripts/checked-gh.ts`                |
+| repository description, topics, organisation profile                  | manual `check-text` run at each change |
