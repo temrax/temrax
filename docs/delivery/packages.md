@@ -21,8 +21,9 @@ recorded yet.
 | M0.10a | Runtime, evidence and adapter requirements                            | –                                                                               | delivered | [#12](https://github.com/temrax/temrax/pull/12) |
 | M0.10b | Delivery, evaluation and product requirements and claims              | REQ-BENCH-010                                                                   | delivered | [#13](https://github.com/temrax/temrax/pull/13) |
 | M0.11  | README and public presence                                            | REQ-DIST-012, REQ-PROD-020                                                      | delivered | [#14](https://github.com/temrax/temrax/pull/14) |
-| M0.12  | Extraction tool and trial extraction (outside this repository)        | –                                                                               | open      | –                                               |
+| M0.12  | Extraction tool and trial extraction (outside this repository)        | –                                                                               | delivered | outside this repository                         |
 | M0.13  | Bootstrap reads hook paths through Git                                | –                                                                               | delivered | [#6](https://github.com/temrax/temrax/pull/6)   |
 | M0.14  | Check texts as GitHub renders them                                    | REQ-SEC-008                                                                     | delivered | [#11](https://github.com/temrax/temrax/pull/11) |
+| M0.15  | M0 acceptance record                                                  | –                                                                               | delivered | [#15](https://github.com/temrax/temrax/pull/15) |
 
 M0.9 architecture register — reviewed 2026-11-30.
