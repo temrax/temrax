@@ -18,7 +18,8 @@ recorded yet.
 | M0.7  | Windows proof of process supervision                                  | –                                                                               | delivered | [#9](https://github.com/temrax/temrax/pull/9)   |
 | M0.8  | Glossary                                                              | –                                                                               | delivered | [#5](https://github.com/temrax/temrax/pull/5)   |
 | M0.9  | Architecture register in English                                      | –                                                                               | delivered | [#10](https://github.com/temrax/temrax/pull/10) |
-| M0.10 | Requirements register and claims table in English                     | –                                                                               | open      | –                                               |
+| M0.10a | Runtime, evidence and adapter requirements | – | in_progress | – |
+| M0.10b | Delivery, evaluation and product requirements and claims | REQ-BENCH-010 | open | – |
 | M0.11 | README and public presence                                            | –                                                                               | open      | –                                               |
 | M0.12 | Extraction tool and trial extraction (outside this repository)        | –                                                                               | open      | –                                               |
 | M0.13 | Bootstrap reads hook paths through Git                                | –                                                                               | delivered | [#6](https://github.com/temrax/temrax/pull/6)   |
