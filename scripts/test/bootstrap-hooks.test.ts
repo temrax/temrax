@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { chmodSync, cpSync, existsSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
@@ -365,3 +365,127 @@ test('as a Claude Code hook a failure becomes a warning for user and agent', (t)
   assert.match(output.hookSpecificOutput.additionalContext, /Git hooks: FAILED/);
   assert.match(output.systemMessage ?? '', /Git hooks: FAILED/);
 });
+
+// ---- Path classes: the bootstrap's verdict must equal what Git itself does ----
+
+const IS_WINDOWS = process.platform === 'win32';
+
+interface PathClassRepository {
+  readonly sandbox: Sandbox;
+  readonly main: string;
+  readonly worktrees: readonly string[];
+  readonly hooks: string;
+}
+
+interface PathClass {
+  readonly name: string;
+  readonly skip?: string | false;
+  /** Folder names of the main worktree and the linked worktree. */
+  readonly folders?: readonly [string, string];
+  /** The linked worktree starts on the commit before `.githooks/` exists. */
+  readonly olderBranch?: boolean;
+  /** The repository-level `core.hooksPath` to start from; unset when absent. */
+  readonly value?: (repository: PathClassRepository) => string;
+}
+
+/** A repository whose main worktree commits `.githooks/` on top of a start commit. */
+function pathClassRepository(t: TestContext, row: PathClass): PathClassRepository {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const [mainName, linkedName] = row.folders ?? ['main', 'linked'];
+  const main = path.join(sandbox.root, mainName);
+  const linked = path.join(sandbox.root, linkedName);
+  const inMain = (args: string[]) => sandbox.git(args, { cwd: main });
+  sandbox.git(['init', '-q', '-b', 'main', main], { cwd: sandbox.root });
+  inMain(['config', 'user.name', 'temrax-test']);
+  inMain(['config', 'user.email', '1+temrax-test@users.noreply.github.com']);
+  writeFileSync(path.join(main, 'README.md'), 'start\n');
+  inMain(['add', '.']);
+  inMain(['commit', '-q', '-m', 'Start']);
+  writeHookFolder(path.join(main, '.githooks'));
+  inMain(['add', '.']);
+  inMain(['commit', '-q', '-m', 'Hooks']);
+  inMain(['worktree', 'add', '-q', '-b', 'topic', linked, row.olderBranch ? 'HEAD~1' : 'HEAD']);
+  const repository = {
+    sandbox,
+    main,
+    worktrees: [main, linked],
+    hooks: path.join(main, '.githooks'),
+  };
+  const start = row.value?.(repository);
+  if (start !== undefined) inMain(['config', 'core.hooksPath', start]);
+  return repository;
+}
+
+/** What Git does: every worktree's own hooks folder holds the entry files. */
+function gitRunsHooksEverywhere(repository: PathClassRepository): boolean {
+  return repository.worktrees.every((worktree) => {
+    const answer = repository.sandbox.git(
+      ['rev-parse', '--path-format=absolute', '--git-path', 'hooks'],
+      { cwd: worktree },
+    ).stdout;
+    const hooks = answer.endsWith('\n') ? answer.slice(0, -1) : answer;
+    return ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'].every((entry) =>
+      existsSync(path.join(hooks, entry)),
+    );
+  });
+}
+
+function linkTo(repository: PathClassRepository): string {
+  const link = path.join(repository.sandbox.root, 'hooks-link');
+  symlinkSync(repository.hooks, link, IS_WINDOWS ? 'junction' : 'dir');
+  return link;
+}
+
+const PATH_CLASSES: readonly PathClass[] = [
+  { name: 'unset value', value: undefined },
+  {
+    name: 'space in the folder names',
+    folders: ['main repo', 'linked tree'],
+    value: (r) => r.hooks,
+  },
+  {
+    name: 'quote in the folder names',
+    folders: ["main'q", 'linked"q'],
+    skip: IS_WINDOWS && 'a double quote is not allowed in Windows names',
+    value: (r) => r.hooks,
+  },
+  {
+    name: 'single quote in the folder names',
+    folders: ["main'q", "linked'q"],
+    value: (r) => r.hooks,
+  },
+  { name: 'non-ASCII folder names', folders: ['main-äöü', 'linked-ß-é'], value: (r) => r.hooks },
+  {
+    name: 'line break in the linked folder name',
+    folders: ['main', 'linked\nx'],
+    skip: IS_WINDOWS && 'Windows names cannot hold a line break',
+    value: (r) => r.hooks,
+  },
+  { name: 'trailing slash', value: (r) => `${r.hooks}/` },
+  { name: 'trailing line break', value: (r) => `${r.hooks}\n` },
+  { name: 'trailing backslash (a separator only on Windows)', value: (r) => `${r.hooks}\\` },
+  {
+    name: 'other case',
+    skip: !IS_WINDOWS && 'case matters outside Windows',
+    value: (r) => r.hooks.toUpperCase(),
+  },
+  { name: 'relative value with an older branch', olderBranch: true, value: () => '.githooks' },
+  { name: 'symlink or junction to the folder', value: linkTo },
+];
+
+for (const row of PATH_CLASSES) {
+  test(`path class: ${row.name}`, { skip: row.skip }, (t) => {
+    const repository = pathClassRepository(t, row);
+    const linked = repository.worktrees[1] ?? repository.main;
+
+    const before = gitRunsHooksEverywhere(repository);
+    const checked = bootstrap(repository.sandbox, linked, '--check');
+    const repaired = bootstrap(repository.sandbox, linked);
+    const after = gitRunsHooksEverywhere(repository);
+
+    assert.equal(checked.status === 0, before, `--check verdict: ${checked.stderr}`);
+    assert.equal(repaired.status, 0, repaired.stderr);
+    assert.equal(after, true, 'after the bootstrap Git runs the hooks in every worktree');
+  });
+}
