@@ -212,3 +212,45 @@ test('a payload that cannot be read is denied with exit code 0', () => {
 
   assert.match(reason ?? '', /could not be read; blocked/);
 });
+
+test('shell syntax cannot hide a write: words are judged without structure', () => {
+  // A file descriptor before a redirection, ahead of the group.
+  assert.deepEqual(findBlockedCalls('gh 2>/dev/null pr create --title x --body-file b.md'), [
+    'gh pr create',
+  ]);
+  // An escaped quote inside a Bash string.
+  assert.deepEqual(findBlockedCalls('gh api repos/o/r/issues -H "X-Note: a\\"b" -f title=x'), [
+    'gh api (writing)',
+  ]);
+  // A grouped PowerShell argument.
+  assert.deepEqual(findBlockedCalls("gh api repos/o/r/issues -H ('X-Note: x') -f title=x"), [
+    'gh api (writing)',
+  ]);
+  // A here-string body and a cmd caret continuation.
+  assert.deepEqual(findBlockedCalls("$b = @'\nx\n'@; gh pr comment 7 --body $b"), [
+    'gh pr comment',
+  ]);
+  assert.deepEqual(findBlockedCalls('gh api repos/o/r/issues ^\r\n -F title=x'), [
+    'gh api (writing)',
+  ]);
+});
+
+test('glued values of gh api read options are not mistaken for writes', () => {
+  assert.deepEqual(findBlockedCalls('gh api -HAccept:application/vnd.github+json repos/o/r'), []);
+  assert.deepEqual(findBlockedCalls('gh api -q.full_name repos/o/r'), []);
+  assert.deepEqual(findBlockedCalls('gh api -iXGET repos/o/r'), []);
+  assert.deepEqual(findBlockedCalls('gh api -iXPOST repos/o/r'), ['gh api (writing)']);
+  assert.deepEqual(findBlockedCalls('gh api -Z repos/o/r'), ['gh api (writing)']);
+});
+
+test('the checked command passes on its own; next to a direct gh call it is judged with it', () => {
+  assert.deepEqual(
+    findBlockedCalls('node scripts/checked-gh.ts pr merge 7 --squash --match-head-commit abc'),
+    [],
+  );
+  assert.deepEqual(
+    findBlockedCalls('node scripts/checked-gh.ts pr comment 7 --body-file b.md; gh pr view 7'),
+    ['gh pr comment'],
+  );
+  assert.deepEqual(findBlockedCalls('gh run list --limit 5; gh pr checks 7'), []);
+});

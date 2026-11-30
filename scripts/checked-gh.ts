@@ -66,7 +66,11 @@ const UNCHECKED_TEXT_OPTIONS: ReadonlyMap<string, string> = new Map([
 const REFUSED_MERGE_OPTIONS: ReadonlyMap<string, string> = new Map([
   ['--admin', 'merging past the required checks is not allowed'],
   ['--auto', 'auto-merge is not allowed; merge when the checks are green'],
+  ['--repo', 'merge from a checkout of the repository, so the account is read on its host'],
+  ['-R', 'merge from a checkout of the repository, so the account is read on its host'],
 ]);
+// Variables that move the merge target away from the checkout's repository.
+const MERGE_TARGET_VARIABLES = ['GH_REPO', 'GH_HOST'] as const;
 
 /** A request this command will not send; the reason names the argument, never a text. */
 export class CommandRefused extends Error {
@@ -407,18 +411,37 @@ function runGh(args: readonly string[]): number {
   return result.status ?? EXIT_REFUSED;
 }
 
-/** Reads name and login of the logged-in account; the output is kept in memory, never printed. */
-function readMergingAccount(): MergingAccount {
-  const result = spawnSync('gh', ['api', 'user'], {
+function readGh(args: readonly string[], what: string): string {
+  const result = spawnSync('gh', args, {
     encoding: 'utf8',
     env: GH_ENVIRONMENT,
     windowsHide: true,
   });
-  if (result.error || result.status !== 0) {
-    throw new HookBlocked('merging account unknown (gh api user failed)');
-  }
+  if (result.error || result.status !== 0) throw new HookBlocked(`${what} unknown (gh failed)`);
+  return result.stdout;
+}
+
+/** The host of the repository `gh pr merge` targets from this checkout. */
+function readMergeHost(): string {
+  const variable = MERGE_TARGET_VARIABLES.find((name) => process.env[name]);
+  if (variable) throw new CommandRefused(`merge refused while ${variable} is set`);
   try {
-    const account = JSON.parse(result.stdout) as { name?: unknown; login?: unknown };
+    return new URL(readGh(['repo', 'view', '--json', 'url', '--jq', '.url'], 'merge target').trim())
+      .hostname;
+  } catch (error) {
+    if (error instanceof HookBlocked) throw error;
+    throw new HookBlocked('merge target unknown (unexpected gh repo view output)');
+  }
+}
+
+/**
+ * Reads name and login of the account on the merge target's host; the output is kept in memory,
+ * never printed.
+ */
+function readMergingAccount(): MergingAccount {
+  const output = readGh(['api', '--hostname', readMergeHost(), 'user'], 'merging account');
+  try {
+    const account = JSON.parse(output) as { name?: unknown; login?: unknown };
     const name = typeof account.name === 'string' ? account.name : '';
     if (typeof account.login !== 'string' || account.login === '') throw new Error('no login');
     return { name, login: account.login };

@@ -67,18 +67,22 @@ node scripts/checked-gh.ts pr merge <number> --squash --match-head-commit <sha>
 node scripts/checked-gh.ts api --method PATCH <endpoint> --input <file>
 ```
 
-It takes the arguments of `gh pr`, `gh issue` and `gh api`, with the subcommand of `pr` and `issue` first. Bodies come from a file; inline bodies,
-editor, browser, fill from commits, templates and standard input are refused, and `gh` never gets a
-terminal to prompt on. Before `gh pr merge` it also checks the display name of the merging account,
-which a squash merge writes as author name, and refuses the merge on a hit without printing the
-name. Exit codes: that of `gh` when it ran, 1 for findings (nothing sent), 2 for a refused option or
+It takes the arguments of `gh pr`, `gh issue` and `gh api`, with the subcommand of `pr` and `issue`
+first. Bodies come from a file; inline bodies, editor, browser, fill from commits, templates and
+standard input are refused, and `gh` never gets a terminal to prompt on. Before `gh pr merge`, run
+in a checkout of the repository, it also checks the display name of the merging account on that
+repository's host, which a squash merge writes as author name, and refuses the merge on a hit
+without printing the name. Exit codes: that of `gh` when it ran, 1 for findings (nothing sent), 2 for a refused option or
 a failed precondition.
 
 Claude Code (`.claude/settings.json`) and Codex (`.codex/hooks.json`) run `scripts/gh-guard.ts`
 before every shell command. It blocks direct `gh pr` and `gh issue` subcommands that write and
 writing `gh api` calls (a method other than GET, fields or an input file), and names the checked
 command to use instead; read calls such as `gh pr view`, `gh pr list`, `gh run list` and GET
-`gh api` pass. Codex runs project hooks only after the user has trusted them once.
+`gh api` pass. It does not parse shell syntax: it judges the words of the whole command line, so a
+line that combines `gh` with a writing subcommand or option anywhere is blocked; run the checked
+command in a command line of its own. Codex runs project hooks only after the user has trusted
+them once.
 
 Which surface is checked where:
 

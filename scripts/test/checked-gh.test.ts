@@ -195,6 +195,8 @@ test('options that bypass the check are refused before anything runs', (t) => {
     ['release', 'create', 'v1', '--notes-file', body],
     ['pr', '--repo=o/r', 'merge', '7', '--squash', '--admin'],
     ['pr', '-R', 'o/r', 'merge', '7', '--squash'],
+    ['pr', 'merge', '7', '--squash', '--repo', 'other.example/o/r'],
+    ['pr', 'merge', '7', '--squash', '--repo=o/r'],
     ['issue'],
     ['api', 'repos/x/y/issues', '-F=body=@-'],
   ];
