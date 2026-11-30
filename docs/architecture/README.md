@@ -1,5 +1,7 @@
 # Architecture register
 
+Reviewed 2026-11-30.
+
 After handover, this English register is authoritative for delivery package contracts. Cite the record number and decision number together. Each record's status distinguishes owner decisions, established architecture and proposals. The consequences identify questions left to delivery packages.
 
 ## Principles
