@@ -236,6 +236,41 @@ test('an incomplete main hook folder leaves existing worktree values untouched',
   assert.ok(sameFolder(value(sandbox, worktree, '--worktree'), working));
 });
 
+test('a foreign hook folder with an incomplete main hook folder writes nothing', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const foreign = path.join(sandbox.root, 'foreign-hooks');
+  const own = path.join(sandbox.root, 'own-hooks');
+  writeHookFolder(foreign);
+  writeHookFolder(own);
+  sandbox.git(['config', 'core.hooksPath', slashed(foreign)]);
+  sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+  sandbox.git(['config', '--worktree', 'core.hooksPath', slashed(own)], { cwd: worktree });
+  sandbox.git(['rm', '-q', '.githooks/lib/report.ts']);
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stdout + result.stderr, /lib\/report\.ts missing/);
+  assert.ok(sameFolder(value(sandbox, worktree, '--worktree'), own));
+  assert.ok(sameFolder(value(sandbox, worktree, '--local'), foreign));
+});
+
+test('a relative value from an included worktree config ends absolute', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  sandbox.git(['config', 'core.hooksPath', slashed(path.join(sandbox.repository, '.githooks'))]);
+  sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+  const included = path.join(sandbox.root, 'included.gitconfig');
+  writeFileSync(included, '[core]\n\thooksPath = ../repository/.githooks\n');
+  sandbox.git(['config', '--worktree', 'include.path', slashed(included)], { cwd: worktree });
+
+  const result = bootstrap(sandbox, worktree);
+  const effective = value(sandbox, worktree);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(path.isAbsolute(effective), effective);
+  assert.ok(sameFolder(effective, path.join(sandbox.repository, '.githooks')));
+});
+
 test('a foreign hook folder given with ~ is read as Git reads it and kept', (t) => {
   const { sandbox, worktree } = repositoryWithWorktree(t);
   const home = path.join(sandbox.root, 'home');

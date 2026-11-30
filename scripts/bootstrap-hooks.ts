@@ -71,9 +71,9 @@ function gitOutput(args: readonly string[], cwd: string): string {
   return result.stdout.trim();
 }
 
-/** All values of a path key in one scope, read as Git reads them (`~` expanded). */
+/** All values of a path key in one scope, read as Git reads them (includes followed, `~` expanded). */
 function configValues(scope: '--local' | '--worktree', key: string, cwd: string): string[] {
-  const result = runGit(['config', scope, '--type=path', '--get-all', key], cwd);
+  const result = runGit(['config', scope, '--includes', '--type=path', '--get-all', key], cwd);
   if (result.status === 1) return [];
   if (result.status !== 0) throw new BootstrapFailed(`git config ${scope} ${key} failed`);
   return result.stdout.split(/\r?\n/).filter(Boolean);
@@ -212,7 +212,9 @@ function settleRepositoryLevel(
       `repository-level ${HOOKS_PATH_KEY} points to another existing hook folder; kept ` +
         `(switching to ${HOOKS_FOLDER} needs --switch)`,
     );
-    return { expected: current, mayWrite: true };
+    // While the main hook folder is incomplete nothing is written, not even worktree values.
+    if (missing.length > 0) report.notes.push(incompleteHooks(missing));
+    return { expected: current, mayWrite: missing.length === 0 };
   }
   if (missing.length > 0) {
     report.problems.push(incompleteHooks(missing));
@@ -272,7 +274,9 @@ function verifyWorktree(folder: string, expected: string, report: Report): void 
   const entries =
     missing.length === 0 ? 'entry files present' : `entry files: ${missing.join(', ')}`;
   report.notes.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} ${resolved} from ${origin}; ${entries}`);
-  if (!isSameFolder(value, expected, folder)) {
+  if (!path.isAbsolute(value)) {
+    report.problems.push(`${slashed(folder)}: effective ${HOOKS_PATH_KEY} is relative`);
+  } else if (!isSameFolder(value, expected, folder)) {
     report.problems.push(`${slashed(folder)}: effective ${HOOKS_PATH_KEY} is not the expected one`);
   }
   if (missing.length > 0) {
