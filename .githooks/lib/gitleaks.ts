@@ -1,6 +1,6 @@
 // gitleaks (class Z0) with its default rules. Output is redacted and only rule id, file and line
 // leave this module.
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -82,6 +82,50 @@ function runGitleaks(
   } finally {
     rmSync(folder, { recursive: true, force: true });
   }
+}
+
+interface BatchItem {
+  readonly content: string | Buffer;
+  readonly place: string;
+  readonly name: string | undefined;
+}
+
+/**
+ * Collects texts and blobs and scans them with one gitleaks run, each item as a file of its own, so
+ * a finding still points at its item. Starting gitleaks once per item is what makes hooks slow.
+ */
+export class GitleaksBatch {
+  private readonly items: BatchItem[] = [];
+
+  add(content: string | Buffer, place: string, name?: string): void {
+    this.items.push({ content, place, name });
+  }
+
+  scan(): Finding[] {
+    if (this.items.length === 0) return [];
+    const folder = mkdtempSync(path.join(tmpdir(), 'temrax-gitleaks-items-'));
+    try {
+      this.items.forEach((item, index) => writeFileSync(itemFile(folder, index), item.content));
+      return runGitleaks(['dir', folder], undefined).map((entry) => {
+        const item = this.items[itemIndex(entry.File)];
+        if (!item) throw new HookBlocked('gitleaks reported a file outside the scanned items');
+        return toFinding({ ...entry, File: undefined }, item.place, item.name);
+      });
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
+}
+
+const ITEM_PREFIX = 'item-';
+
+function itemFile(folder: string, index: number): string {
+  return path.join(folder, `${ITEM_PREFIX}${index}`);
+}
+
+function itemIndex(file: string | undefined): number {
+  const base = path.basename(file ?? '');
+  return base.startsWith(ITEM_PREFIX) ? Number(base.slice(ITEM_PREFIX.length)) : -1;
 }
 
 /** Scans one text or blob given on standard input. */

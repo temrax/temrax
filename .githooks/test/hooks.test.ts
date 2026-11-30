@@ -125,6 +125,22 @@ test('a secret-shaped line is blocked by gitleaks', (t) => {
   assert.match(result.stderr, /gitleaks rule [\w-]+ \[Z0\]/);
 });
 
+test('a secret in a binary file is found and attributed to that file', (t) => {
+  const sandbox = hookedSandbox(t);
+  sandbox.write('clean.md', 'plain\n');
+  sandbox.git(['add', 'clean.md']);
+
+  const result = commitFile(
+    sandbox,
+    'blob.bin',
+    `\u0000\u0001binary\ntoken = ${fakeGithubToken()}\n`,
+  );
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /gitleaks rule [\w-]+ \[Z0\] in file blob\.bin/);
+  assert.ok(!/in file clean\.md/.test(result.stderr));
+});
+
 test('gitleaks missing: the hook blocks fail-closed', (t) => {
   const sandbox = hookedSandbox(t);
   sandbox.write('notes.md', 'plain text\n');

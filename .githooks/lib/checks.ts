@@ -1,6 +1,6 @@
 // What each hook checks. Every function returns findings; preconditions that fail throw
 // HookBlocked. File content is read by object id, so a path never needs quoting or parsing.
-import { scanCommitsWithGitleaks, scanStagedWithGitleaks, scanWithGitleaks } from './gitleaks.ts';
+import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
 import { HookBlocked, gitBytes, gitSucceeds, gitText } from './process.ts';
 import { scanText, type Finding, type SearchList } from './search-list.ts';
 
@@ -41,12 +41,18 @@ function parseRawEntries(output: string): TreeEntry[] {
   return entries;
 }
 
-/** Checks a file name and its content; both also go to gitleaks, which never sees names itself. */
-function checkEntry(searchList: SearchList, entry: TreeEntry, context: string): Finding[] {
-  const findings = [
-    ...scanText(searchList, entry.path, `file name${context}`, entry.path),
-    ...scanWithGitleaks(entry.path, `file name${context}`, entry.path),
-  ];
+/**
+ * Checks a file name and its content against the search list and queues both for gitleaks, which
+ * never sees names itself.
+ */
+function checkEntry(
+  searchList: SearchList,
+  entry: TreeEntry,
+  context: string,
+  gitleaks: GitleaksBatch,
+): Finding[] {
+  const findings = scanText(searchList, entry.path, `file name${context}`, entry.path);
+  gitleaks.add(entry.path, `file name${context}`, entry.path);
   if (entry.mode === SUBMODULE_MODE) return findings;
   if (!OBJECT_ID.test(entry.objectId) || ZERO_OBJECT_ID.test(entry.objectId)) {
     throw new HookBlocked(`file entry without content${context}`);
@@ -54,24 +60,25 @@ function checkEntry(searchList: SearchList, entry: TreeEntry, context: string): 
   // Every blob goes to gitleaks: patches omit binary files, `-diff` files and merge resolutions.
   const content = gitBytes(['cat-file', 'blob', entry.objectId]);
   findings.push(...scanText(searchList, content.toString('utf8'), `file${context}`, entry.path));
-  findings.push(...scanWithGitleaks(content, `file${context}`, entry.path));
+  gitleaks.add(content, `file${context}`, entry.path);
   return findings;
 }
 
 /** pre-commit and pre-merge-commit: gitleaks over the staged changes, then every staged file. */
 export function checkStagedChanges(searchList: SearchList): Finding[] {
   const findings = scanStagedWithGitleaks();
+  const gitleaks = new GitleaksBatch();
   const entries = parseRawEntries(gitText(['diff', '--cached', ...CHANGED_ENTRIES]));
-  for (const entry of entries) findings.push(...checkEntry(searchList, entry, ''));
+  for (const entry of entries) findings.push(...checkEntry(searchList, entry, '', gitleaks));
+  findings.push(...gitleaks.scan());
   return findings;
 }
 
 /** commit-msg: the whole file, because text after a scissors line survives some cleanup modes. */
 export function checkMessageText(searchList: SearchList, message: string): Finding[] {
-  return [
-    ...scanText(searchList, message, 'commit message'),
-    ...scanWithGitleaks(message, 'commit message'),
-  ];
+  const gitleaks = new GitleaksBatch();
+  gitleaks.add(message, 'commit message');
+  return [...scanText(searchList, message, 'commit message'), ...gitleaks.scan()];
 }
 
 function isAllowedAddress(address: string): boolean {
@@ -94,8 +101,8 @@ function checkIdentity(commit: string, label: string): Finding[] {
   ];
 }
 
-/** Tracks what was already scanned, so a history scan reads each name and blob once. */
-export class ScanMemory {
+/** Tracks what was already scanned, so a range scan reads each name and blob pair once. */
+class ScanMemory {
   private readonly seen = new Set<string>();
 
   isNew(entry: TreeEntry): boolean {
@@ -107,19 +114,26 @@ export class ScanMemory {
 }
 
 /** One commit: message, author and committer address, and every file it adds or changes. */
-export function checkCommit(searchList: SearchList, commit: string, memory: ScanMemory): Finding[] {
+function checkCommit(
+  searchList: SearchList,
+  commit: string,
+  memory: ScanMemory,
+  gitleaks: GitleaksBatch,
+): Finding[] {
   const label = commit.slice(0, 12);
   const message = gitText(['log', '-1', '--format=%B', commit]);
+  gitleaks.add(message, `message of ${label}`);
   const findings = [
     ...scanText(searchList, message, `message of ${label}`),
-    ...scanWithGitleaks(message, `message of ${label}`),
     ...checkIdentity(commit, label),
   ];
   const entries = parseRawEntries(
     gitText(['diff-tree', '--no-commit-id', '-r', '--root', '-m', ...CHANGED_ENTRIES, commit]),
   );
   for (const entry of entries) {
-    if (memory.isNew(entry)) findings.push(...checkEntry(searchList, entry, ` @${label}`));
+    if (memory.isNew(entry)) {
+      findings.push(...checkEntry(searchList, entry, ` @${label}`, gitleaks));
+    }
   }
   return findings;
 }
@@ -129,7 +143,9 @@ function checkCommitRange(searchList: SearchList, range: readonly string[]): Fin
     .split(/\r?\n/)
     .filter(Boolean);
   const memory = new ScanMemory();
-  const findings = commits.flatMap((commit) => checkCommit(searchList, commit, memory));
+  const gitleaks = new GitleaksBatch();
+  const findings = commits.flatMap((commit) => checkCommit(searchList, commit, memory, gitleaks));
+  findings.push(...gitleaks.scan());
   if (commits.length > 0) findings.push(...scanCommitsWithGitleaks(range));
   return findings;
 }
@@ -182,10 +198,12 @@ function pushRuleFinding(rule: string, update: PushUpdate): Finding {
 }
 
 function checkRefNames(searchList: SearchList, update: PushUpdate): Finding[] {
+  const gitleaks = new GitleaksBatch();
+  gitleaks.add([update.localRef, update.remoteRef, ''].join('\n'), 'ref names', '');
   return [
     ...scanText(searchList, update.localRef, 'local ref name', update.localRef),
     ...scanText(searchList, update.remoteRef, 'remote ref name', update.remoteRef),
-    ...scanWithGitleaks(`${update.localRef}\n${update.remoteRef}\n`, 'ref names', ''),
+    ...gitleaks.scan(),
   ];
 }
 
@@ -239,5 +257,7 @@ export function checkHistory(searchList: SearchList, revisions: readonly string[
 
 /** A text that no Git hook sees, such as a pull request body. */
 export function checkText(searchList: SearchList, text: string, name: string): Finding[] {
-  return [...scanWithGitleaks(text, 'text', name), ...scanText(searchList, text, 'text', name)];
+  const gitleaks = new GitleaksBatch();
+  gitleaks.add(text, 'text', name);
+  return [...gitleaks.scan(), ...scanText(searchList, text, 'text', name)];
 }
