@@ -19,3 +19,4 @@ One row per package. The delivering pull request sets the status of its own row:
 | M0.10 | Requirements register and claims table in English                     | open      | –                                             |
 | M0.11 | README and public presence                                            | open      | –                                             |
 | M0.12 | Extraction tool and trial extraction (outside this repository)        | open      | –                                             |
+| M0.13 | Bootstrap reads hook paths through Git                                | delivered | [#6](https://github.com/temrax/temrax/pull/6) |
