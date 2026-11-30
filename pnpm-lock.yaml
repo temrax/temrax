@@ -20,6 +20,8 @@ importers:
 
   packages/cli: {}
 
+  packages/vcs-local: {}
+
 packages:
 
   '@types/node@24.19.4':

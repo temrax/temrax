@@ -1,0 +1,62 @@
+import { AdapterRefusal, type PullRequest } from '@temrax/adapters';
+import { checked, git } from './git.ts';
+
+export function isObjectId(value: unknown): value is string {
+  return typeof value === 'string' && value.length === 40 && /^[a-f0-9]+$/.test(value);
+}
+
+export function pullRef(id: number): string {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new AdapterRefusal('invalid_input');
+  return `refs/temrax/pulls/${id}`;
+}
+
+function decodeRecord(text: string, id: number): PullRequest {
+  let fields: unknown;
+  try {
+    fields = JSON.parse(text);
+  } catch (error) {
+    if (error instanceof SyntaxError) throw new AdapterRefusal('invalid_record');
+    throw error;
+  }
+  if (
+    !fields ||
+    typeof fields !== 'object' ||
+    Object.keys(fields).length !== 5 ||
+    !('version' in fields) ||
+    fields.version !== 1 ||
+    !('id' in fields) ||
+    fields.id !== id ||
+    !('base' in fields) ||
+    !isObjectId(fields.base) ||
+    !('head' in fields) ||
+    !isObjectId(fields.head) ||
+    !('state' in fields)
+  )
+    throw new AdapterRefusal('invalid_record');
+  const { base, head, state } = fields;
+  if (state !== 'draft' && state !== 'ready' && state !== 'merged') {
+    throw new AdapterRefusal('unknown_state');
+  }
+  return { version: 1, id, base, head, state };
+}
+
+export async function readRecord(
+  directory: string,
+  tree: string,
+  id: number,
+): Promise<PullRequest> {
+  if (checked(await git(directory, ['cat-file', '-t', tree])).trim() !== 'tree') {
+    throw new AdapterRefusal('invalid_record');
+  }
+  const entry = checked(await git(directory, ['ls-tree', '-z', tree]));
+  const match = /^100644 blob ([a-f0-9]{40})\tpr\.json\0$/.exec(entry);
+  if (!match?.[1]) throw new AdapterRefusal('invalid_record');
+  return decodeRecord(checked(await git(directory, ['cat-file', 'blob', match[1]])), id);
+}
+
+export async function writeTree(directory: string, record: PullRequest): Promise<string> {
+  const file = checked(
+    await git(directory, ['hash-object', '-w', '--stdin'], JSON.stringify(record) + '\n'),
+  ).trim();
+  return checked(await git(directory, ['mktree'], `100644 blob ${file}\tpr.json\n`)).trim();
+}
