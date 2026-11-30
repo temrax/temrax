@@ -1,0 +1,14 @@
+# Dependencies
+node_modules/
+
+# Local environment files
+.env*
+
+# Local agent and tool state
+.claude/worktrees/
+.local/
+
+# Build output
+dist/
+build/
+*.tsbuildinfo
