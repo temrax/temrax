@@ -1,0 +1,4 @@
+# Hand-written project defaults for Codex. The rules are in AGENTS.md at the repository root.
+# Models, profiles and credentials stay in each user's own Codex configuration.
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
