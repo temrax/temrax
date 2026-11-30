@@ -384,6 +384,11 @@ interface PathClass {
   readonly folders?: readonly [string, string];
   /** The linked worktree starts on the commit before `.githooks/` exists. */
   readonly olderBranch?: boolean;
+  /**
+   * The linked worktree carries a stale worktree-level value, so only a bootstrap that really
+   * finds that worktree in the list can repair it.
+   */
+  readonly staleLinkedOverride?: boolean;
   /** The repository-level `core.hooksPath` to start from; unset when absent. */
   readonly value?: (repository: PathClassRepository) => string;
 }
@@ -414,7 +419,35 @@ function pathClassRepository(t: TestContext, row: PathClass): PathClassRepositor
   };
   const start = row.value?.(repository);
   if (start !== undefined) inMain(['config', 'core.hooksPath', start]);
+  if (row.staleLinkedOverride) {
+    inMain(['config', 'extensions.worktreeConfig', 'true']);
+    sandbox.git(['config', '--worktree', 'core.hooksPath', staleFolder(repository)], {
+      cwd: linked,
+    });
+  }
   return repository;
+}
+
+function staleFolder(repository: PathClassRepository): string {
+  return path.join(repository.sandbox.root, 'stale-hooks');
+}
+
+const HOOK_RAN = 'temrax-test-hook-ran';
+
+/**
+ * Makes the main worktree's pre-commit hook refuse with a marker, then commits in every worktree:
+ * each commit must be refused by that hook, which proves Git really runs it there.
+ */
+function mainHookRefusesEverywhere(repository: PathClassRepository): boolean {
+  const hook = path.join(repository.hooks, 'pre-commit');
+  writeFileSync(hook, `#!/bin/sh\necho ${HOOK_RAN} >&2\nexit 1\n`);
+  chmodSync(hook, 0o755);
+  return repository.worktrees.every((worktree, index) => {
+    writeFileSync(path.join(worktree, `probe-${index}.txt`), 'probe\n');
+    repository.sandbox.git(['add', `probe-${index}.txt`], { cwd: worktree });
+    const commit = repository.sandbox.git(['commit', '-q', '-m', 'Probe'], { cwd: worktree });
+    return commit.status !== 0 && commit.stderr.includes(HOOK_RAN);
+  });
 }
 
 /** What Git does: every worktree's own hooks folder holds the entry files. */
@@ -441,23 +474,32 @@ const PATH_CLASSES: readonly PathClass[] = [
   { name: 'unset value', value: undefined },
   {
     name: 'space in the folder names',
+    staleLinkedOverride: true,
     folders: ['main repo', 'linked tree'],
     value: (r) => r.hooks,
   },
   {
     name: 'quote in the folder names',
+    staleLinkedOverride: true,
     folders: ["main'q", 'linked"q'],
     skip: IS_WINDOWS && 'a double quote is not allowed in Windows names',
     value: (r) => r.hooks,
   },
   {
     name: 'single quote in the folder names',
+    staleLinkedOverride: true,
     folders: ["main'q", "linked'q"],
     value: (r) => r.hooks,
   },
-  { name: 'non-ASCII folder names', folders: ['main-äöü', 'linked-ß-é'], value: (r) => r.hooks },
+  {
+    name: 'non-ASCII folder names',
+    folders: ['main-äöü', 'linked-ß-é'],
+    staleLinkedOverride: true,
+    value: (r) => r.hooks,
+  },
   {
     name: 'line break in the linked folder name',
+    staleLinkedOverride: true,
     folders: ['main', 'linked\nx'],
     skip: IS_WINDOWS && 'Windows names cannot hold a line break',
     value: (r) => r.hooks,
@@ -480,12 +522,17 @@ for (const row of PATH_CLASSES) {
     const linked = repository.worktrees[1] ?? repository.main;
 
     const before = gitRunsHooksEverywhere(repository);
-    const checked = bootstrap(repository.sandbox, linked, '--check');
-    const repaired = bootstrap(repository.sandbox, linked);
+    const checked = bootstrap(repository.sandbox, repository.main, '--check');
+    const repaired = bootstrap(repository.sandbox, repository.main);
     const after = gitRunsHooksEverywhere(repository);
+    const linkedValue = repository.sandbox.git(['config', '-z', '--get', 'core.hooksPath'], {
+      cwd: linked,
+    }).stdout;
 
     assert.equal(checked.status === 0, before, `--check verdict: ${checked.stderr}`);
     assert.equal(repaired.status, 0, repaired.stderr);
-    assert.equal(after, true, 'after the bootstrap Git runs the hooks in every worktree');
+    assert.equal(after, true, 'after the bootstrap every worktree has the entry files');
+    assert.ok(!linkedValue.startsWith(staleFolder(repository)), 'the stale value is repaired');
+    assert.equal(mainHookRefusesEverywhere(repository), true, 'Git runs the main hook everywhere');
   });
 }
