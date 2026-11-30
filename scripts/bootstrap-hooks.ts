@@ -7,15 +7,20 @@
 // version it edits itself. A repository-level value that points to another existing hook folder is
 // left in place and reported, unless `--switch` is given: that folder may be a control the owner
 // set up, and replacing it is the owner's decision. A worktree-level value (`config.worktree`,
-// which some clients write) always follows the repository-level value. Every live worktree is
-// verified: effective value, its origin, and whether the hook entry files exist there.
+// which some clients write) always follows the repository-level value.
+//
+// Path rules are never rebuilt here. Git names the folder it runs hooks from
+// (`rev-parse --git-path hooks`), and two folders are the same only when the file system says so
+// (device and inode). Every live worktree is verified that way: Git's own hooks folder must be the
+// expected one and hold the hook entry files.
 //
 //   --check        change nothing; exit 1 if the state is not right
 //   --switch       replace a foreign repository-level hook folder
 //   --claude-hook  print the result as JSON for a Claude Code SessionStart hook
 //
-// Exit codes: 0 hooks active as expected (also when a foreign hook folder was kept), 1 failed.
-// With --claude-hook the exit code is always 0 and a failure is a warning shown to user and agent.
+// Needs Git 2.36 or later (`worktree list -z`). Exit codes: 0 hooks active as expected (also when
+// a foreign hook folder was kept), 1 failed. With --claude-hook the exit code is always 0 and a
+// failure is a warning shown to user and agent.
 import { spawnSync } from 'node:child_process';
 import { accessSync, constants, existsSync, statSync } from 'node:fs';
 import path from 'node:path';
@@ -38,6 +43,7 @@ const HOOKS_PATH_KEY = 'core.hooksPath';
 const PRIVATE_CHECK_KEY = 'temrax.privateCheck';
 const WORKTREE_CONFIG_KEY = 'extensions.worktreeConfig';
 const IS_WINDOWS = process.platform === 'win32';
+const MINIMUM_GIT: readonly [number, number] = [2, 36];
 
 class BootstrapFailed extends Error {
   override readonly name = 'BootstrapFailed';
@@ -67,19 +73,32 @@ function runGit(args: readonly string[], cwd: string): GitResult {
 
 function gitOutput(args: readonly string[], cwd: string): string {
   const result = runGit(args, cwd);
-  if (result.status !== 0) throw new BootstrapFailed(`git ${args.join(' ')} failed`);
-  return result.stdout.trim();
+  if (result.status !== 0) throw new BootstrapFailed(`git ${args[0]} failed`);
+  return result.stdout;
 }
 
-/** All values of a path key in one scope, read as Git reads them (includes followed, `~` expanded). */
-function configValues(scope: '--local' | '--worktree', key: string, cwd: string): string[] {
-  // NUL-delimited and untrimmed: a value with a line break or trailing space is another folder.
+/** Removes the one line break Git appends to a single answer, nothing more. */
+function withoutFinalNewline(output: string): string {
+  return output.endsWith('\n') ? output.slice(0, -1) : output;
+}
+
+function requireGitVersion(cwd: string): void {
+  const match = /git version (\d+)\.(\d+)/.exec(gitOutput(['version'], cwd));
+  const [major, minor] = [Number(match?.[1] ?? 0), Number(match?.[2] ?? 0)];
+  const [needMajor, needMinor] = MINIMUM_GIT;
+  if (major < needMajor || (major === needMajor && minor < needMinor)) {
+    throw new BootstrapFailed(`Git ${needMajor}.${needMinor} or later is needed`);
+  }
+}
+
+/** All values of a path key in one scope, exactly as Git reads them (includes, `~` expanded). */
+function configValues(scope: '--local' | '--worktree', cwd: string): string[] {
   const result = runGit(
-    ['config', scope, '--includes', '--type=path', '-z', '--get-all', key],
+    ['config', scope, '--includes', '--type=path', '-z', '--get-all', HOOKS_PATH_KEY],
     cwd,
   );
   if (result.status === 1) return [];
-  if (result.status !== 0) throw new BootstrapFailed(`git config ${scope} ${key} failed`);
+  if (result.status !== 0) throw new BootstrapFailed(`git config ${scope} failed`);
   return result.stdout.split('\0').slice(0, -1);
 }
 
@@ -87,21 +106,42 @@ function writeConfigValue(scope: '--local' | '--worktree', value: string, cwd: s
   gitOutput(['config', scope, '--replace-all', HOOKS_PATH_KEY, value], cwd);
 }
 
-/** Forward slashes for display and for the value written on Windows; a no-op elsewhere. */
+/** The folder Git itself runs hooks from in that worktree. */
+function gitHooksFolder(worktree: string): string {
+  const answer = gitOutput(
+    ['rev-parse', '--path-format=absolute', '--git-path', 'hooks'],
+    worktree,
+  );
+  return withoutFinalNewline(answer);
+}
+
+/** Device and inode identify a folder whatever its spelling: case, separators, links. */
+function isSameFolder(left: string, right: string): boolean {
+  try {
+    const a = statSync(left, { bigint: true });
+    const b = statSync(right, { bigint: true });
+    return a.isDirectory() && a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
+function isExistingFolder(folder: string): boolean {
+  try {
+    return statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+/** Forward slashes for the value written on Windows and for display; a no-op elsewhere. */
 function slashed(folder: string): string {
   return IS_WINDOWS ? folder.replace(/\\/g, '/') : folder;
 }
 
-/**
- * Compares folders as the file system does: on Windows `\` and `/` are both separators and case
- * does not matter; elsewhere a backslash is an ordinary character and case matters.
- */
-function isSameFolder(left: string, right: string, base: string): boolean {
-  const normalise = (folder: string): string => {
-    const resolved = slashed(path.resolve(base, folder));
-    return IS_WINDOWS ? resolved.replace(/\/+$/, '').toLowerCase() : resolved;
-  };
-  return normalise(left) === normalise(right);
+/** Shows a folder name with control characters made visible. */
+function shown(folder: string): string {
+  return JSON.stringify(slashed(folder)).slice(1, -1);
 }
 
 interface WorktreeEntry {
@@ -110,18 +150,26 @@ interface WorktreeEntry {
   readonly isPrunable: boolean;
 }
 
+/** Parses `git worktree list --porcelain -z`: NUL-terminated lines, an empty line ends a record. */
 function listWorktrees(cwd: string): WorktreeEntry[] {
   const entries: WorktreeEntry[] = [];
-  for (const block of gitOutput(['worktree', 'list', '--porcelain'], cwd).split(/\r?\n\r?\n/)) {
-    const lines = block.split(/\r?\n/);
-    const folder = lines.find((line) => line.startsWith('worktree '))?.slice('worktree '.length);
-    if (!folder) continue;
-    entries.push({
-      folder,
-      isBare: lines.includes('bare'),
-      isPrunable: lines.some((line) => line.startsWith('prunable')),
-    });
+  let lines: string[] = [];
+  const close = (): void => {
+    const head = lines[0];
+    if (head?.startsWith('worktree ')) {
+      entries.push({
+        folder: head.slice('worktree '.length),
+        isBare: lines.includes('bare'),
+        isPrunable: lines.some((line) => line === 'prunable' || line.startsWith('prunable ')),
+      });
+    }
+    lines = [];
+  };
+  for (const line of gitOutput(['worktree', 'list', '--porcelain', '-z'], cwd).split('\0')) {
+    if (line === '') close();
+    else lines.push(line);
   }
+  close();
   return entries;
 }
 
@@ -168,17 +216,17 @@ function incompleteHooks(missing: readonly string[]): string {
   );
 }
 
-function isExistingFolder(folder: string): boolean {
-  try {
-    return statSync(folder).isDirectory();
-  } catch {
-    return false;
-  }
-}
-
 function usesWorktreeConfig(cwd: string): boolean {
   const result = runGit(['config', '--get', '--type=bool', WORKTREE_CONFIG_KEY], cwd);
   return result.status === 0 && result.stdout.trim() === 'true';
+}
+
+/**
+ * Whether a configured value is kept as the expected one. A relative value resolves inside each
+ * worktree, where an older branch may lack the folder, so only an absolute value counts.
+ */
+function isKeptValue(value: string | undefined, expected: string): value is string {
+  return value !== undefined && path.isAbsolute(value) && isSameFolder(value, expected);
 }
 
 interface RepositoryLevel {
@@ -195,26 +243,18 @@ function settleRepositoryLevel(
   options: Options,
   report: Report,
 ): RepositoryLevel {
-  const values = configValues('--local', HOOKS_PATH_KEY, mainFolder);
+  const values = configValues('--local', mainFolder);
   const current = values.at(-1);
   const missing = missingHookFiles(target);
-  // A relative value resolves inside each worktree, where an older branch may lack the folder; it
-  // is never kept, only an absolute value counts as set.
-  const isAbsolute = current !== undefined && path.isAbsolute(current);
-  if (
-    values.length === 1 &&
-    current !== undefined &&
-    isAbsolute &&
-    isSameFolder(current, target, mainFolder)
-  ) {
+  if (values.length === 1 && isKeptValue(current, target)) {
     if (missing.length > 0) report.problems.push(incompleteHooks(missing));
-    return { expected: target, mayWrite: missing.length === 0 };
+    return { expected: current, mayWrite: missing.length === 0 };
   }
   const isForeign =
     current !== undefined &&
-    isAbsolute &&
-    !isSameFolder(current, target, mainFolder) &&
-    isExistingFolder(current);
+    path.isAbsolute(current) &&
+    isExistingFolder(current) &&
+    !isSameFolder(current, target);
   if (isForeign && !options.allowSwitch) {
     report.notes.push(
       `repository-level ${HOOKS_PATH_KEY} points to another existing hook folder; kept ` +
@@ -226,7 +266,7 @@ function settleRepositoryLevel(
   }
   if (missing.length > 0) {
     report.problems.push(incompleteHooks(missing));
-    return { expected: current ?? target, mayWrite: false };
+    return { expected: target, mayWrite: false };
   }
   if (options.checkOnly) {
     report.problems.push(
@@ -241,7 +281,7 @@ function settleRepositoryLevel(
   return { expected: target, mayWrite: true };
 }
 
-/** Makes a worktree-level value, if the repository reads one, equal to the expected value. */
+/** Makes a worktree-level value, if the repository reads one, follow the expected folder. */
 function settleWorktreeLevel(
   folder: string,
   expected: string,
@@ -249,49 +289,51 @@ function settleWorktreeLevel(
   report: Report,
 ): void {
   if (!usesWorktreeConfig(folder)) return;
-  const values = configValues('--worktree', HOOKS_PATH_KEY, folder);
+  const values = configValues('--worktree', folder);
   if (values.length === 0) return;
-  const [only] = values;
-  if (values.length === 1 && only !== undefined && path.isAbsolute(only)) {
-    if (isSameFolder(only, expected, folder)) return;
-  }
+  if (values.length === 1 && isKeptValue(values[0], expected)) return;
   if (options.checkOnly) {
-    report.problems.push(`worktree-level ${HOOKS_PATH_KEY} differs in ${slashed(folder)}`);
+    report.problems.push(`${shown(folder)}: worktree-level ${HOOKS_PATH_KEY} differs`);
     return;
   }
   writeConfigValue('--worktree', expected, folder);
-  report.notes.push(`worktree-level ${HOOKS_PATH_KEY} fixed in ${slashed(folder)}`);
+  report.notes.push(`${shown(folder)}: worktree-level ${HOOKS_PATH_KEY} fixed`);
 }
 
-/**
- * Shows the effective value of one worktree, where it comes from and whether the hook entry files
- * exist there. Git silently runs no hooks when the folder lacks them, so that is a failure.
- */
-function verifyWorktree(folder: string, expected: string, report: Report): void {
+/** Where the effective value comes from, for the report only. */
+function effectiveOrigin(folder: string): { origin: string; value: string | undefined } {
   const result = runGit(
     ['config', '--show-origin', '--type=path', '-z', '--get', HOOKS_PATH_KEY],
     folder,
   );
-  // With -z the output is `<origin>\0<value>\0`; the value is kept exactly as Git uses it.
-  const [origin = '', value = ''] = result.status === 0 ? result.stdout.split('\0') : [];
-  if (value === '') {
-    report.problems.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} is not set`);
-    return;
-  }
-  // The files are checked in the folder Git itself would use; slashes change only on Windows.
-  const resolved = slashed(path.resolve(folder, value));
-  const missing = missingHookFiles(path.resolve(folder, value), HOOK_ENTRIES);
+  if (result.status !== 0) return { origin: '(not set)', value: undefined };
+  const [origin = '', value = ''] = result.stdout.split('\0');
+  return { origin, value };
+}
+
+/**
+ * Asks Git which folder it runs hooks from in this worktree and checks that folder: it must be the
+ * expected one and hold the entry files. Git silently runs no hooks otherwise.
+ */
+function verifyWorktree(folder: string, expected: string, report: Report): void {
+  const hooks = gitHooksFolder(folder);
+  const { origin, value } = effectiveOrigin(folder);
+  const missing = missingHookFiles(hooks, HOOK_ENTRIES);
   const entries =
     missing.length === 0 ? 'entry files present' : `entry files: ${missing.join(', ')}`;
-  report.notes.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} ${resolved} from ${origin}; ${entries}`);
-  if (!path.isAbsolute(value)) {
-    report.problems.push(`${slashed(folder)}: effective ${HOOKS_PATH_KEY} is relative`);
-  } else if (!isSameFolder(value, expected, folder)) {
-    report.problems.push(`${slashed(folder)}: effective ${HOOKS_PATH_KEY} is not the expected one`);
+  report.notes.push(
+    `${shown(folder)}: Git runs hooks from ${shown(hooks)} (${origin}); ${entries}`,
+  );
+  if (value === undefined) {
+    report.problems.push(`${shown(folder)}: ${HOOKS_PATH_KEY} is not set`);
+  } else if (!path.isAbsolute(value)) {
+    report.problems.push(`${shown(folder)}: effective ${HOOKS_PATH_KEY} is relative`);
+  } else if (!isSameFolder(hooks, expected)) {
+    report.problems.push(`${shown(folder)}: Git's hooks folder is not the expected one`);
   }
   if (missing.length > 0) {
     report.problems.push(
-      `${slashed(folder)}: Git runs no hooks there; run this bootstrap from the main worktree, ` +
+      `${shown(folder)}: Git runs no hooks there; run this bootstrap from the main worktree, ` +
         'or merge main into the branch of that worktree',
     );
   }
@@ -317,21 +359,21 @@ function verifyPrivateCheck(cwd: string, report: Report): void {
  */
 export function bootstrap(cwd: string, options: Options): Report {
   const report: Report = { notes: [], problems: [] };
-  const here = gitOutput(['rev-parse', '--show-toplevel'], cwd);
-  const worktrees = listWorktrees(here);
+  requireGitVersion(cwd);
+  const worktrees = listWorktrees(cwd);
   const mainFolder = mainWorktree(worktrees);
   const target = slashed(path.join(mainFolder, HOOKS_FOLDER));
   const { expected, mayWrite } = settleRepositoryLevel(target, mainFolder, options, report);
   for (const entry of worktrees) {
     if (entry.isBare) continue;
     if (entry.isPrunable) {
-      report.notes.push(`${slashed(entry.folder)}: prunable, skipped`);
+      report.notes.push(`${shown(entry.folder)}: prunable, skipped`);
       continue;
     }
     if (mayWrite) settleWorktreeLevel(entry.folder, expected, options, report);
     verifyWorktree(entry.folder, expected, report);
   }
-  verifyPrivateCheck(here, report);
+  verifyPrivateCheck(cwd, report);
   return report;
 }
 
@@ -381,9 +423,8 @@ function main(): number {
     // Claude Code reads the JSON only on exit 0; the failure reaches user and agent through it.
     printClaudeHookResult(report);
     return 0;
-  } else {
-    (report.problems.length === 0 ? process.stdout : process.stderr).write(`${summary(report)}\n`);
   }
+  (report.problems.length === 0 ? process.stdout : process.stderr).write(`${summary(report)}\n`);
   return report.problems.length === 0 ? 0 : 1;
 }
 

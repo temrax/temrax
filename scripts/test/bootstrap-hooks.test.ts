@@ -189,7 +189,7 @@ test('red case: after the switch a worktree whose branch predates .githooks is s
 
   assert.equal(switched.status, 0, switched.stderr);
   assert.ok(!existsSync(path.join(oldWorktree, '.githooks')));
-  assert.match(switched.stdout, /old: core\.hooksPath .* entry files present/);
+  assert.match(switched.stdout, /old: Git runs hooks from .* entry files present/);
   assert.notEqual(commit.status, 0);
   assert.match(commit.stderr, /general\.txt rule line \d+ \[Z12\]/);
 });
