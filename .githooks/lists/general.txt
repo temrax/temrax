@@ -1,0 +1,56 @@
+# Temrax search list: general part.
+#
+# Patterns only, never a private name. A private part is read in addition when the local Git key
+# temrax.privateCheck names it (see .githooks/README.md).
+#
+# Format: <class> <flags> <pattern>
+#   class    search-list class (Z0 to Z13; KID for concept identifiers)
+#   flags    "i" case-insensitive, "-" case-sensitive
+#   pattern  JavaScript regular expression, matched per line
+#
+# A match whose full text is listed in exceptions.txt is not a hit. A Z8 match that lies inside a
+# full requirement ID (REQ, a prefix of two to five capitals, three digits, joined by hyphens) is
+# not a hit either; a bare ticket-style ID still is. Patterns are written so that this file does
+# not match itself.
+
+# Z0 secret shapes beyond the gitleaks default rules
+Z0 - -----BEGIN (?:RSA |EC |DSA |OPENSSH |ENCRYPTED )?PRIVATE KEY-----
+Z0 - \bsk-(?:proj-)?[A-Za-z0-9_-]{24,}
+Z0 - \b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}
+
+# Z2 host names
+Z2 - \bDESKTOP-[A-Z0-9]{5,}
+
+# Z5 Windows home and profile paths
+Z5 i \b[A-Z]:[\\/]+Users\b
+Z5 i App[D]ata
+Z5 i LOCALAPP[D]ATA
+
+# Z6 WSL mounts and home paths
+Z6 - /mnt/[a-z]/
+Z6 - /home/[a-z_][a-z0-9_-]*/
+
+# Z7 WSL distribution names
+Z7 - Ubuntu-[0-9]{2}\.[0-9]{2}
+Z7 i \bdocker[-]desktop\b
+
+# Z8 package and ticket identifiers
+Z8 - \b[A-Z]{2,5}-[0-9]{3}[A-Z]{0,2}\b
+
+# Z10 pull request and issue numbers of three or four digits
+Z10 - #[0-9]{3,4}\b
+
+# Z11 private links and addresses
+Z11 i @gmail[.]
+Z11 i codex:[/][/]
+
+# Z12 session and thread identifiers (UUID form)
+Z12 i \b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b
+
+# Z13 references to numbered decision records and dated owner words
+Z13 - ADR ?0?[0-9]{3,4}
+Z13 - [Oo]wner 20[0-9]{2}-[0-9]{2}-[0-9]{2}
+
+# KID concept identifiers
+KID - \bK-[0-9]{3}\b
+KID - \bOE-[0-9]{3}\b

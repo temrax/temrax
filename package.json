@@ -10,8 +10,9 @@
     "format": "prettier --write --ignore-unknown .",
     "format:check": "prettier --check --ignore-unknown .",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "node --test \"packages/*/test/**/*.test.ts\"",
-    "check": "pnpm format:check && pnpm typecheck && pnpm test"
+    "test": "node --test \"packages/*/test/**/*.test.ts\" \".githooks/test/**/*.test.ts\" \"scripts/test/**/*.test.ts\"",
+    "check": "pnpm format:check && pnpm typecheck && pnpm test",
+    "hooks:bootstrap": "node scripts/bootstrap-hooks.ts"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
