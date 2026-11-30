@@ -11,7 +11,7 @@ One row per package. The delivering pull request sets the status of its own row:
 | M0.2  | Public Git hooks and worktree bootstrap                               | open      | –                                             |
 | M0.3  | Checked platform texts                                                | open      | –                                             |
 | M0.4  | `vcs-local` and the separate VCS and CI interfaces (contract package) | delivered | [#3](https://github.com/temrax/temrax/pull/3) |
-| M0.5  | Suite format with the SPEC task type (contract package)               | open      | –                                             |
+| M0.5  | Suite format with the SPEC task type (contract package)               | delivered | [#4](https://github.com/temrax/temrax/pull/4) |
 | M0.6  | Replay and acceptance of the mechanics foundation                     | open      | –                                             |
 | M0.7  | Windows proof of process supervision                                  | open      | –                                             |
 | M0.8  | Glossary                                                              | open      | –                                             |

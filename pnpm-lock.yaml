@@ -20,6 +20,8 @@ importers:
 
   packages/cli: {}
 
+  packages/suite-format: {}
+
   packages/vcs-local: {}
 
 packages:
