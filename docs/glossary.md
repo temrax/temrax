@@ -2,7 +2,9 @@
 
 Use the bold entries when writing requirements, architecture decisions and contracts. Code spans give the exact spellings used by the adapters and suite format. The tables at the end give the stored identifiers and their German display labels.
 
-## Verification
+The nine bounded contexts are Evidence, Routing, Review, Merge governance, Observation, Delivery procedure, Execution, Evaluation and Pricing. Package planning is part of Delivery procedure.
+
+## Evidence
 
 - **base plan** — Checks selected from the changed files, base revision and project configuration before anyone decides which groups to run.
 - **plan scaffold** — The groups, members and fixed obligations presented for a planning decision.
@@ -65,7 +67,7 @@ Use the bold entries when writing requirements, architecture decisions and contr
 - **merge decision** — Whether the candidate may merge under the applicable rules.
 - **required assignment** — A review, QA or role assignment for which the gate expects a result.
 - **expected set** — The assignments and acceptances the gate derives from the contract head, configuration and diff before looking at results.
-- **acceptance** — A decision by an authorized approver on the presented visual evidence or identified risk.
+- **acceptance** — A decision by an authorized approver on the presented visual evidence or identified risk. In development, a package title referring to acceptance of a component calls for test-bench evidence that the component reached the stage `accepted`.
 - **visual acceptance** — The approver's decision on the identified images of a new or changed surface.
 - **risk acceptance** — The approver's decision to accept an identified risk.
 - **approver** — An account authorized to give acceptance. The owner can hold this role.
@@ -73,7 +75,7 @@ Use the bold entries when writing requirements, architecture decisions and contr
 - **required check** — A platform check that must succeed before the merge can proceed.
 - **merge queue** — The platform path that prepares and checks a candidate together with earlier queued changes.
 - **alternative merge path** — The supported route for checking the actual merge tree when the queue is unavailable.
-- **effect level** — Project setting for an individual control. Both levels record the result. Only `required` makes it binding.
+- **effect level** — Project setting for an individual control. At `observing`, the control records what it would do. At `required`, its decision is binding.
 - **control** — A check or enforcement mechanism applied by the project.
 
 ## Observation
@@ -82,7 +84,7 @@ Use the bold entries when writing requirements, architecture decisions and contr
 - **inbox** — Receives events before they are incorporated into the journal.
 - **journal** — The ordered record from which observation reports can be rebuilt.
 - **namespace** — Separates observation records belonging to different sources or projects.
-- **delivery** — The unit to which the observer attributes merge, verification, review and usage events.
+- **delivery** — The observer groups the merge, verification, review and usage events for work on a delivery package. The package defines the work; its delivery is the unit of measurement.
 - **cost per checked delivery** — The attributed cost divided by the count of deliveries satisfying the checked predicate for the measurement.
 - **measurement coverage** — The share of the relevant population for which the measurement is available.
 - **gap** — An observation or measurement for which evidence is missing.
@@ -92,11 +94,11 @@ Use the bold entries when writing requirements, architecture decisions and contr
 ## Delivery procedure
 
 - **delivery package** — A unit of work that can be defined and shipped with its own evidence.
-- **owner order** — The owner's instructions against which the delivery is judged.
+- **owner order** — The owner's instructions against which the work on a delivery package is judged.
 - **contract** — The agreed scope and criteria for one delivery package.
 - **contract head** — Structured contract fields consumed by the procedure, including scope declarations and risk tags.
 - **test plan** — The part of the contract specifying which faults the tests must detect.
-- **register** — Tracks each delivery package in the contract-based procedure.
+- **package register** — Tracks delivery packages in the contract-based procedure. An architecture register records decisions. A requirements register records requirements. Only the package register uses the register states below.
 - **claim** — The act of taking responsibility for a package by opening its draft pull request.
 - **architect** — The role that defines and steers a package and delegates implementation.
 - **implementer** — The role that builds the package against its order and criteria.
@@ -107,7 +109,7 @@ Use the bold entries when writing requirements, architecture decisions and contr
 - **amendment** — A material change to an existing contract, submitted for its own review.
 - **rule pull request** — A pull request dedicated to a change in project rules.
 - **budget** — The allowance for work or spending on an assignment.
-- **trial** — A time-limited evaluation of a proposed procedure change.
+- **procedure trial** — A time-limited evaluation of a proposed procedure change. In a trial extraction, the extraction itself is being rehearsed.
 - **owner** — The person who gives the order and decides owner reservations.
 - **GATE step** — The delivery procedure step at which the gate is consulted.
 - **interface contract** — The behavior that callers and implementations of an interface agree to.
@@ -117,34 +119,38 @@ Use the bold entries when writing requirements, architecture decisions and contr
 - **stage** — A component's position in Temrax's own development. The progression is `built`, `accepted`, `observing`, `required`. A component can also be `suspended`.
 - **stage plan** — Records each component's stage and the date, evidence and decision for a change.
 - **maturity** — The README's display of a component's development stage.
-- **package status** — Status in the startup package list. An open row becomes `in_progress` with its draft claim and `delivered` when the delivery pull request merges.
-- **register state** — State in the contract-based register. A clear proposal becomes `READY` when its contract lands on main. SHIP marks the delivery row `DONE` in the delivery pull request, starting with its first commit.
+- **package status** — Status in the [startup package list](delivery/packages.md), which tracks claims and merges while packages follow the startup procedure. An open row becomes `in_progress` with its draft claim and `delivered` when the delivery pull request merges.
+- **register state** — State in the contract-based register. Once packages follow DEFINE and SHIP, a clear proposal becomes `READY` when its contract lands on main. SHIP marks the package register row `DONE` in the delivery pull request, starting with its first commit.
 - **report state** — The worker reports `finished`, `owner_needed` or `blocked` for its assignment, independently of either package life cycle.
 - **initial setup** — The first delivery package establishing the repository scaffold and development workflow.
 
-## Package planning
+### Package planning
 
 - **source order** — The original request from which SPEC derives the work, including any supplied outline.
 - **order commitment** — One commitment already present in the source order. Suite target points use `order_commitment` for this category.
 - **package cut** — The division of the source order into delivery packages. Its identifier belongs to the division as a whole.
 - **cut sheet** — The document recording a package cut, its decisions and its package list.
-- **package list** — The rows identifying the packages and what each will deliver. Spell out the name in procedure text.
+- **package list** — The rows in a cut sheet identifying the packages and what each will deliver. Spell out the name in procedure text.
 - **acceptance statement** — An early description of how a package could demonstrate its result. DEFINE writes the contract criteria. An approver gives acceptance.
-- **prerequisite** — A prior delivery whose result the dependent package needs.
+- **prerequisite** — A result the dependent package needs from an earlier delivery package.
 - **bounded context** — A model boundary within which terms and rules have consistent meanings. An unqualified context refers to one of Temrax's nine.
 - **project bounded context** — The bounded context in the user's product being planned. During self-development it can be a Temrax context.
-- **requirement group** — Related requirements that may span several bounded contexts or deliveries.
+- **requirement group** — Related requirements that may span several bounded contexts or delivery packages.
 - **requirements brief** — The description of the requirements being brought together for planning.
 - **initial package cut** — The first division of a source order into packages.
 - **revised package cut** — A revision of the package boundaries affected by new evidence.
-- **package cut pull request** — Records the cut sheet and changes to register rows without contracts. It leaves ready and delivered rows alone.
+- **package cut pull request** — Records the cut sheet and changes to register rows without contracts. It leaves `READY` and `DONE` rows alone.
 - **context boundary** — Where one domain model and vocabulary give way to another.
 - **decomposition** — Splitting a file or component into smaller parts.
-- **first part** — The first increment delivered within a phase.
+- **first part** — The first increment delivered within a development roadmap phase.
 - **milestone sequence** — The ordered milestones on the roadmap.
 - **extraction** — Taking a copy from the selected source revision at the agreed cut-off.
 - **milestone** — A roadmap delivery point. Write the word in procedure text. A project can choose its own identifiers.
-- **SPEC** — The planning phase that proposes package boundaries. Suite tasks use `SPEC` as their phase kind and report `cut_quality` against hidden target points.
+- **SPEC** — The planning phase that proposes package boundaries. Suite tasks use `SPEC` as their task kind and report `cut_quality` against hidden target points.
+- **DEFINE** — The procedure phase in which the architect settles the package contract and test plan. A `DEFINE` suite task is assessed through its paired `SHIP` task.
+- **SHIP** — The procedure phase that implements a package against its contract and carries it through verification and merge. In the suite, `SHIP` identifies the task with the independent oracle.
+- **target point** — An independently identified expectation kept hidden when a SPEC task is given to the agent. Its category and basis let the evaluator assess the resulting package cut.
+- **late boundary** — A division of work recognized late in the original delivery, assessed only when the earlier evidence could support it. Its suite category is `late_boundary`.
 - **spec file** — A test file expressing expected behavior.
 - **specification** — The definition of an external standard.
 - **criterion** — A verifiable contract condition written in DEFINE.
@@ -188,7 +194,7 @@ Use the bold entries when writing requirements, architecture decisions and contr
 
 ## State and verdict identifiers
 
-Read each identifier in the field that owns it. For example, a pull request can be `ready` while its package is still `in_progress`. A register row reaches `READY` when its contract is on main. When register edits conflict, `DONE` takes precedence over `READY`, and `READY` over the remaining states.
+Read each identifier in the field that owns it. For example, a pull request can be `ready` while its package is still `in_progress`. A register row reaches `READY` when its contract is on main.
 
 ### Package status
 
@@ -210,13 +216,13 @@ Read each identifier in the field that owns it. For example, a pull request can 
 
 ### Component stage and project effect level
 
-| Identifier  | German display | Meaning                                                                            |
-| ----------- | -------------- | ---------------------------------------------------------------------------------- |
-| `built`     | gebaut         | Stage. The component has been implemented.                                         |
-| `accepted`  | abgenommen     | Stage. The component's claims have supporting evidence from the test bench.        |
-| `observing` | mitlaufend     | Stage or effect level. The control records its result and permits work to proceed. |
-| `required`  | Pflicht        | Stage or effect level. The control's result is binding.                            |
-| `suspended` | ausgesetzt     | Stage. Use of the component in development has been suspended.                     |
+| Identifier  | German display | Meaning                                                                                                                                                                                     |
+| ----------- | -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `built`     | gebaut         | Stage. The component has been implemented.                                                                                                                                                  |
+| `accepted`  | abgenommen     | Stage. The component's claims have supporting evidence from the test bench.                                                                                                                 |
+| `observing` | mitlaufend     | Stage: the component runs on Temrax pull requests and its results are recorded alongside the existing procedure. Effect level: the project records a control’s result without enforcing it. |
+| `required`  | Pflicht        | Stage: Temrax relies on the component in its own development workflow. Effect level: the project enforces the control’s result.                                                             |
+| `suspended` | ausgesetzt     | Stage. Use of the component in development has been suspended.                                                                                                                              |
 
 ### Report state
 
