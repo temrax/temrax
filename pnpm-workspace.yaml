@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+
+# Exact versions only; refuse a Node or pnpm version outside the declared engines.
+saveExact: true
+engineStrict: true
