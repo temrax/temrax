@@ -56,33 +56,38 @@ is printed only when the name itself is clean; otherwise it is withheld. Exit co
 
 ## Platform texts
 
-Pull request, issue, comment and review texts never pass a Git hook. They go through
-`scripts/checked-gh.ts`, run from the main worktree, which checks every text with gitleaks and this
-search list and only then calls `gh`:
+Pull request, issue, comment and review texts never pass a Git hook. Agents write to GitHub only
+through `scripts/checked-gh.ts`, run from the main worktree in a command line of its own. It has
+its own small interface and never passes `gh` arguments through: each verb takes a few options,
+every value and every body file is checked with gitleaks and this search list, and only then does
+the command build the `gh` call itself.
 
 ```sh
-node scripts/checked-gh.ts pr create --title "<title>" --body-file <file>
+node scripts/checked-gh.ts pr create --title "<title>" --body-file <file> [--base <b>] [--head <h>] [--draft]
+node scripts/checked-gh.ts pr edit <number> [--title "<title>"] [--body-file <file>]
 node scripts/checked-gh.ts pr comment <number> --body-file <file>
-node scripts/checked-gh.ts pr merge <number> --squash --match-head-commit <sha>
-node scripts/checked-gh.ts api --method PATCH <endpoint> --input <file>
+node scripts/checked-gh.ts pr review <number> --approve|--comment|--request-changes [--body-file <file>]
+node scripts/checked-gh.ts pr ready <number>
+node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
+node scripts/checked-gh.ts issue create --title "<title>" --body-file <file>
+node scripts/checked-gh.ts issue comment <number> --body-file <file>
+node scripts/checked-gh.ts api <POST|PATCH|PUT|DELETE> <endpoint> [--body-file <json file>]
 ```
 
-It takes the arguments of `gh pr`, `gh issue` and `gh api`, with the subcommand of `pr` and `issue`
-first. Bodies come from a file; inline bodies, editor, browser, fill from commits, templates and
-standard input are refused, and `gh` never gets a terminal to prompt on. Before `gh pr merge`, run
-in a checkout of the repository, it also checks the display name of the merging account on that
-repository's host, which a squash merge writes as author name, and refuses the merge on a hit
-without printing the name. Exit codes: that of `gh` when it ran, 1 for findings (nothing sent), 2 for a refused option or
-a failed precondition.
+`gh` gets a checked copy of each body file by a short relative path and never gets a terminal to
+prompt on. A merge is always a squash merge; before it, the command checks the display name of the
+merging account on the host of the target repository, which a squash merge writes as author name,
+and refuses the merge on a hit without printing the name. Exit codes: that of `gh` when it ran,
+1 for findings (nothing sent), 2 for a refused verb or option or a failed precondition.
 
 Claude Code (`.claude/settings.json`) and Codex (`.codex/hooks.json`) run `scripts/gh-guard.ts`
-before every shell command. It blocks direct `gh pr` and `gh issue` subcommands that write and
-writing `gh api` calls (a method other than GET, fields or an input file), and names the checked
-command to use instead; read calls such as `gh pr view`, `gh pr list`, `gh run list` and GET
-`gh api` pass. It does not parse shell syntax: it judges the words of the whole command line, so a
-line that combines `gh` with a writing subcommand or option anywhere is blocked; run the checked
-command in a command line of its own. Codex runs project hooks only after the user has trusted
-them once.
+before every shell command. It is an allow list: a command line that mentions `gh` runs only when
+it is exactly one simple read call (`gh pr view|list|checks|diff`, `gh issue view|list`,
+`gh run list|view`, `gh auth status`, or `gh api <endpoint>` with read options only), without
+pipes, chains, redirections or substitutions. Everything else is refused with a message that names
+the checked command. The guard prevents accidental direct writes; it is not a boundary against a
+deliberate bypass with another tool. Codex runs project hooks only after the user has trusted them
+once.
 
 Which surface is checked where:
 

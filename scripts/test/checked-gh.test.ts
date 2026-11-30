@@ -1,5 +1,5 @@
-// The checked `gh` command: texts are checked before `gh` runs, `gh` is a stub, no network.
-// gitleaks must be on PATH.
+// The checked `gh` command: its own verbs, texts checked before `gh` runs, `gh` is a stub, no
+// network. gitleaks must be on PATH.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,14 +14,16 @@ import {
   fakeGithubToken,
   writePrivateList,
 } from '../../.githooks/test/sandbox.ts';
-import { CommandRefused, runCheckedGh, type MergingAccount } from '../checked-gh.ts';
+import { CommandRefused, planCall, runCheckedGh, type MergingAccount } from '../checked-gh.ts';
 
 const CHECKED_GH = path.resolve(import.meta.dirname, '..', 'checked-gh.ts');
 const EXIT_FINDINGS = 1;
+const COMMIT = 'a'.repeat(40);
 
 interface GhCall {
   readonly args: readonly string[];
-  readonly fileContents: ReadonlyMap<number, string>;
+  /** Content of every `--option=<file>` argument at call time, by option. */
+  readonly files: ReadonlyMap<string, string>;
 }
 
 interface Fixture {
@@ -33,6 +35,7 @@ interface Fixture {
 }
 
 const CLEAN_ACCOUNT: MergingAccount = { name: 'Ada Example', login: 'ada-example' };
+const FILE_OPTIONS = ['--body-file', '--input'];
 
 /** A stub `gh` that records its arguments and the content of every file argument at call time. */
 function fixture(t: TestContext): Fixture {
@@ -56,19 +59,14 @@ function fixture(t: TestContext): Fixture {
     run(args, account = CLEAN_ACCOUNT) {
       return runCheckedGh(args, searchList, {
         runGh(ghArgs) {
-          const fileContents = new Map<number, string>();
-          ghArgs.forEach((argument, index) => {
-            const file = argument.replace(
-              /^(--body-file=|--input=|-F=[^=]*=@|-F[^=]*=@|[^=]*=@)/,
-              '',
-            );
-            try {
-              fileContents.set(index, readFileSync(path.resolve(folder, file), 'utf8'));
-            } catch {
-              // not a file argument
+          const files = new Map<string, string>();
+          for (const argument of ghArgs) {
+            const [option = '', value = ''] = argument.split(/=(.*)/s);
+            if (FILE_OPTIONS.includes(option)) {
+              files.set(option, readFileSync(path.resolve(folder, value), 'utf8'));
             }
-          });
-          calls.push({ args: ghArgs, fileContents });
+          }
+          calls.push({ args: ghArgs, files });
           return 0;
         },
         readMergingAccount: () => account,
@@ -98,36 +96,56 @@ test('a clean text reaches gh unchanged, through a checked copy that is removed 
   const f = fixture(t);
   const text = '## Summary\n\nA clean body with ümlauts and `code`.\r\nSecond line.\n';
   const body = f.writeText('body.md', text);
-  const args = ['pr', 'create', '--draft', '--title', 'Add a feature', '--body-file', body];
 
-  const status = f.run(args);
+  const status = f.run([
+    'pr',
+    'create',
+    '--title',
+    'Add a feature',
+    '--body-file',
+    body,
+    '--draft',
+  ]);
 
   assert.equal(status, 0);
   assert.equal(f.calls.length, 1);
   const [call] = f.calls;
   assert.ok(call);
-  assert.deepEqual(call.args.slice(0, 6), args.slice(0, 6));
-  const copy = call.args[6] ?? '';
-  assert.notEqual(copy, body, 'gh reads the checked copy');
-  assert.equal(call.fileContents.get(6), text);
-  assert.match(copy, /^\.checked-gh-[^\\/]+[\\/]text-0$/, 'a short relative path, no host path');
-  assert.throws(() => readFileSync(path.resolve(f.folder, copy)), /ENOENT/);
+  assert.deepEqual(call.args.slice(0, 4), ['pr', 'create', '--title=Add a feature', '--draft']);
+  assert.equal(call.files.get('--body-file'), text);
+  const copy = call.args.at(-1) ?? '';
+  assert.match(copy, /^--body-file=\.checked-gh-[^\\/]+[\\/]text-0$/, 'short relative path');
+  assert.throws(() => readFileSync(path.resolve(f.folder, copy.split('=')[1] ?? '')), /ENOENT/);
 });
 
-test('gh api options are read with their values, so no file hides behind one', (t) => {
-  const f = fixture(t);
-  const dirty = f.writeText('dirty.json', JSON.stringify({ body: PRIVATE_WORD }));
-
-  const hidden = ['api', '-X', 'POST', 'repos/o/r/issues', '--template', '-F', '--input', dirty];
-  assert.throws(() => f.run(hidden), CommandRefused);
-  assert.equal(f.run(['api', '-X', 'POST', 'repos/o/r/issues', '--input', dirty]), EXIT_FINDINGS);
-  assert.equal(f.run(['api', 'repos/o/r/issues', '--jq', '.x', `--input=${dirty}`]), 1);
-  assert.throws(() => f.run(['api', 'repos/o/r', '--unknown', dirty]), CommandRefused);
-  assert.throws(() => f.run(['api', 'repos/o/r', '-iX', 'GET']), CommandRefused);
-  assert.throws(() => f.run(['api', '--', 'repos/o/r']), CommandRefused);
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.run(['api', '-i', '--paginate', 'repos/o/r/pulls', '-q', '.[].number']), 0);
-  assert.equal(f.calls.length, 1);
+test('the command builds the gh call of each verb itself', () => {
+  const plans: ReadonlyArray<readonly [readonly string[], readonly string[]]> = [
+    [
+      ['pr', 'edit', '7', '--title=New'],
+      ['pr', 'edit', '7', '--title=New'],
+    ],
+    [
+      ['pr', 'review', '7', '--approve'],
+      ['pr', 'review', '7', '--approve'],
+    ],
+    [
+      ['pr', 'ready', '7'],
+      ['pr', 'ready', '7'],
+    ],
+    [
+      ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--delete-branch'],
+      ['pr', 'merge', '7', `--match-head-commit=${COMMIT}`, '--delete-branch', '--squash'],
+    ],
+    [
+      ['api', 'PUT', 'repos/o/r/pulls/2/update-branch'],
+      ['api', '--method=PUT', 'repos/o/r/pulls/2/update-branch'],
+    ],
+    [
+      ['pr', 'create', '--title', '-starts with a dash', '--body-file', 'b.md'],
+      ['pr', 'create', '--title=-starts with a dash'],
+    ],
+  ];
+  for (const [args, ghArgs] of plans) assert.deepEqual(planCall(args).ghArgs, ghArgs);
 });
 
 test('a blocked name in the title is rejected', (t) => {
@@ -145,7 +163,7 @@ test('a blocked name in the title is rejected', (t) => {
 
   assert.equal(status, EXIT_FINDINGS);
   assert.equal(f.calls.length, 0);
-  assert.match(f.output.join('\n'), /private list rule line 2 \[Z3\] in text gh arguments line 4/);
+  assert.match(f.output.join('\n'), /private list rule line 2 \[Z3\] in text arguments line 2/);
 });
 
 test('a secret in a comment body is rejected by gitleaks without printing it', (t) => {
@@ -162,56 +180,88 @@ test('a secret in a comment body is rejected by gitleaks without printing it', (
   assert.ok(!printed.includes(token));
 });
 
-test('review and edit texts are checked like bodies', (t) => {
+test('review, edit, issue comment and API bodies are checked like pull request bodies', (t) => {
   const f = fixture(t);
-  const dirty = f.writeText('review.md', `${PRIVATE_WORD}\n`);
-  const clean = f.writeText('edit.md', 'clean\n');
+  const dirty = f.writeText('dirty.md', `${PRIVATE_WORD}\n`);
+  const clean = f.writeText('clean.json', '{"expected_head_sha":"abc"}\n');
 
-  assert.equal(f.run(['pr', 'review', '7', '--approve', '--body-file', dirty]), EXIT_FINDINGS);
-  assert.equal(f.run(['issue', 'edit', '3', `--body-file=${clean}`]), 0);
+  assert.equal(f.run(['pr', 'review', '7', '--comment', '--body-file', dirty]), EXIT_FINDINGS);
+  assert.equal(f.run(['pr', 'edit', '7', `--body-file=${dirty}`]), EXIT_FINDINGS);
+  assert.equal(f.run(['issue', 'comment', '3', '--body-file', dirty]), EXIT_FINDINGS);
+  assert.equal(f.run(['api', 'PATCH', 'repos/o/r', '--body-file', dirty]), EXIT_FINDINGS);
+  assert.equal(f.run(['api', 'PUT', 'repos/o/r/pulls/2/update-branch', '--body-file', clean]), 0);
   assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0]?.fileContents.get(3), 'clean\n');
+  assert.equal(f.calls[0]?.files.get('--input'), '{"expected_head_sha":"abc"}\n');
 });
 
-test('options that bypass the check are refused before anything runs', (t) => {
-  const f = fixture(t);
-  const body = f.writeText('body.md', 'clean\n');
-  const refused: string[][] = [
-    ['pr', 'create', '--title', 'x', '--body', 'inline'],
-    ['pr', 'create', '--title', 'x', '-b', 'inline'],
-    ['pr', 'create', '--fill'],
-    ['pr', 'create', '--web'],
-    ['issue', 'create', '--title', 'x', '--editor'],
-    ['issue', 'comment', '3', '--body-file', '-'],
-    ['pr', 'comment', '3', '--body-file'],
-    ['pr', 'create', '--title', 'x', '--template', 'bug.md'],
-    ['pr', 'create', '-dw'],
-    ['pr', 'merge', '7', '--squash', '--admin'],
-    ['pr', 'merge', '7', '--squash', '--auto'],
-    ['pr', 'merge', '7', '--squash', '--body=inline'],
-    ['api', '--input', '-', 'repos/x/y/issues'],
-    ['api', 'repos/x/y/issues', '-F', 'body=@-'],
-    ['api', 'repos/x/y/issues', '-iF', `body=@${body}`],
-    ['release', 'create', 'v1', '--notes-file', body],
-    ['pr', '--repo=o/r', 'merge', '7', '--squash', '--admin'],
-    ['pr', '-R', 'o/r', 'merge', '7', '--squash'],
-    ['pr', 'merge', '7', '--squash', '--repo', 'other.example/o/r'],
-    ['pr', 'merge', '7', '--squash', '--repo=o/r'],
-    ['issue'],
-    ['api', 'repos/x/y/issues', '-F=body=@-'],
-  ];
+// Earlier versions passed gh arguments through; the rows marked with a review round are forms that
+// then reached gh unchecked. Now nothing outside the verbs and their options is accepted.
+const REFUSED: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['unknown verb', ['release', 'create', 'v1']],
+  ['read verb', ['pr', 'view', '7']],
+  ['no verb', []],
+  ['inline body', ['pr', 'create', '--title', 'x', '--body', 'inline']],
+  ['short body option', ['pr', 'create', '--title', 'x', '-b', 'inline']],
+  ['fill from commits', ['pr', 'create', '--fill']],
+  ['browser', ['pr', 'create', '--title', 'x', '--body-file', 'b.md', '--web']],
+  ['editor', ['issue', 'create', '--title', 'x', '--editor']],
+  ['template', ['pr', 'create', '--title', 'x', '--template', 'bug.md']],
+  ['body from standard input', ['issue', 'comment', '3', '--body-file', '-']],
+  ['missing body', ['pr', 'comment', '3']],
+  ['missing title', ['pr', 'create', '--body-file', 'b.md']],
+  ['body option without value', ['pr', 'comment', '3', '--body-file']],
+  ['option twice', ['pr', 'comment', '3', '--body-file', 'a.md', '--body-file', 'b.md']],
+  ['flag with a value', ['pr', 'create', '--title', 'x', '--body-file', 'b.md', '--draft=yes']],
+  ['extra word', ['pr', 'comment', '3', 'extra', '--body-file', 'b.md']],
+  ['bad number', ['pr', 'comment', '-3', '--body-file', 'b.md']],
+  ['edit without change', ['pr', 'edit', '7']],
+  ['review without mode', ['pr', 'review', '7', '--body-file', 'b.md']],
+  ['review with two modes', ['pr', 'review', '7', '--approve', '--comment', '--body-file', 'b.md']],
+  ['review comment without body', ['pr', 'review', '7', '--request-changes']],
+  ['merge without head commit', ['pr', 'merge', '7']],
+  ['merge with short head commit', ['pr', 'merge', '7', '--match-head-commit', 'abc123']],
+  ['merge admin', ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--admin']],
+  ['merge auto', ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--auto']],
+  ['merge with inline body', ['pr', 'merge', '7', '--match-head-commit', COMMIT, '-b', 'x']],
+  ['round 1: field file with =', ['api', 'POST', 'repos/o/r/issues', '-F=body=@body.md']],
+  ['round 1: options before merge', ['pr', '--repo=o/r', 'merge', '7', '--admin']],
+  [
+    'round 3: merge on another repository',
+    ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--repo', 'other.example/o/r'],
+  ],
+  [
+    'round 2: template hides input',
+    ['api', 'POST', 'repos/o/r/issues', '--template', '-F', '--input', 'dirty.json'],
+  ],
+  ['api field', ['api', 'POST', 'repos/o/r/issues', '-f', 'title=x']],
+  ['api cluster', ['api', 'POST', 'repos/o/r/issues', '-iF', 'body=@b.md']],
+  ['api GET', ['api', 'GET', 'repos/o/r']],
+  ['api lower-case method', ['api', 'post', 'repos/o/r/issues']],
+  ['api endpoint like an option', ['api', 'POST', '--input']],
+  ['api endpoint with a host', ['api', 'POST', 'https://example.com/x']],
+  ['api graphql query inline', ['api', 'POST', 'graphql', '-f', 'query=x']],
+];
 
-  for (const args of refused) {
-    assert.throws(() => f.run(args), CommandRefused, args.join(' '));
+test('refused: every form in the table is refused before anything runs', (t) => {
+  const f = fixture(t);
+  for (const [name, args] of REFUSED) {
+    assert.throws(() => f.run(args), CommandRefused, name);
   }
   assert.equal(f.calls.length, 0);
+});
+
+test('a refusal never prints the refused argument', () => {
+  assert.throws(
+    () => planCall(['pr', 'comment', '3', PRIVATE_WORD, '--body-file', 'b.md']),
+    (error: Error) => error instanceof CommandRefused && !error.message.includes(PRIVATE_WORD),
+  );
 });
 
 test('a merge is refused when the display name of the merging account hits a list; the name is never printed', (t) => {
   const f = fixture(t);
   const account = { name: `Ada ${PRIVATE_WORD}`, login: 'ada-example' };
 
-  const status = f.run(['pr', 'merge', '7', '--squash', '--match-head-commit', 'abc'], account);
+  const status = f.run(['pr', 'merge', '7', '--match-head-commit', COMMIT], account);
 
   assert.equal(status, EXIT_FINDINGS);
   assert.equal(f.calls.length, 0);
@@ -222,36 +272,20 @@ test('a merge is refused when the display name of the merging account hits a lis
   assert.doesNotMatch(printed, /Ada/);
 });
 
-test('a merge with a clean display name runs gh; an empty name is replaced by the login', (t) => {
+test('a merge with a clean display name runs gh as a squash merge; an empty name is replaced by the login', (t) => {
   const f = fixture(t);
-  const args = ['pr', 'merge', '7', '--squash', '--match-head-commit', 'abc'];
+  const args = ['pr', 'merge', '7', '--match-head-commit', COMMIT];
 
   assert.equal(f.run(args), 0);
-  assert.deepEqual(f.calls[0]?.args, args);
+  assert.deepEqual(f.calls[0]?.args, [
+    'pr',
+    'merge',
+    '7',
+    `--match-head-commit=${COMMIT}`,
+    '--squash',
+  ]);
   assert.equal(f.run(args, { name: ' ', login: PRIVATE_WORD }), EXIT_FINDINGS);
   assert.equal(f.calls.length, 1);
-});
-
-test('an API write is checked: fields, input file and file fields', (t) => {
-  const f = fixture(t);
-  const dirty = f.writeText('input.json', JSON.stringify({ body: PRIVATE_WORD }));
-  const clean = f.writeText('field.md', 'clean field\n');
-
-  assert.equal(f.run(['api', '-X', 'PATCH', 'repos/x/y', '-f', `description=${PRIVATE_WORD}`]), 1);
-  assert.equal(f.run(['api', 'repos/x/y/issues', '--input', dirty]), EXIT_FINDINGS);
-  assert.equal(f.calls.length, 0);
-  assert.equal(f.run(['api', '-X', 'POST', 'repos/x/y/issues', '-F', `body=@${clean}`]), 0);
-  assert.equal(f.calls[0]?.fileContents.get(5), 'clean field\n');
-  assert.match(f.calls[0]?.args[5] ?? '', /^body=@/);
-
-  // gh reads -F=key=@file like -F key=@file
-  assert.equal(f.run(['api', 'repos/x/y/issues', `-F=body=@${dirty}`]), EXIT_FINDINGS);
-  assert.equal(f.run(['api', 'repos/x/y/issues', `-Fbody=@${clean}`]), 0);
-  assert.equal(f.run(['api', 'repos/x/y/issues', `-F=body=@${clean}`]), 0);
-  assert.equal(f.calls.length, 3);
-  assert.equal(f.calls[2]?.fileContents.get(2), 'clean field\n');
-  assert.match(f.calls[2]?.args[2] ?? '', /^-F=body=@/);
-  assert.notEqual(f.calls[2]?.args[2], `-F=body=@${clean}`);
 });
 
 // End to end through the command line with a stub `gh` first on PATH. The stub is a shell script,
@@ -270,7 +304,7 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
   const stub = path.join(bin, 'gh');
   writeFileSync(
     stub,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > "${record}"\nfor last; do :; done\ncat "$last" >> "${record}"\n`,
+    `#!/bin/sh\nprintf '%s\\n' "$@" > "${record}"\nfor last; do :; done\ncat "\${last#--body-file=}" >> "${record}"\n`,
   );
   chmodSync(stub, 0o755);
   const env = { ...sandbox.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` };
@@ -292,5 +326,8 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
   const clean = run('clean body\n');
   assert.equal(clean.status, 0, clean.stderr);
   const recorded = readFileSync(record, 'utf8');
-  assert.match(recorded, /^pr\ncreate\n--title\nT\n--body-file\n.+\nclean body\n$/);
+  assert.match(
+    recorded,
+    /^pr\ncreate\n--title=T\n--body-file=\.checked-gh-[^/]+\/text-0\nclean body\n$/,
+  );
 });

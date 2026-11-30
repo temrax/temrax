@@ -1,66 +1,52 @@
-// Client hook that blocks direct writing `gh` calls, so every platform text goes through
-// `scripts/checked-gh.ts`. Claude Code and Codex call it before a shell tool runs (`PreToolUse`)
-// with the tool call as JSON on standard input.
+// Client hook that keeps agents from writing to GitHub with `gh` directly, so every platform text
+// goes through `scripts/checked-gh.ts`. Claude Code and Codex call it before a shell tool runs
+// (`PreToolUse`) with the tool call as JSON on standard input.
 //
 //   node scripts/gh-guard.ts < hook payload
 //
-// The guard does not parse shell syntax: quoting, escapes, grouping, redirections and line
-// continuations differ between Bash, PowerShell and cmd, and every parse rule is one more way to
-// misread a command. It splits the whole command line into words at white space and at every quote,
-// bracket, separator and redirection character, and judges the words as one set:
+// Threat model: the guard prevents accidental direct writes by agents. It is not a boundary
+// against a deliberate bypass (another tool such as curl, a script, an alias); the protection that
+// matters is the checked command with its text check.
 //
-// - no word names the `gh` program: the call runs;
-// - `pr` or `issue` and a writing subcommand of either (anything but the read subcommands below)
-//   both occur: denied;
-// - `api` and a writing option of `gh api` (a method other than GET, a field or an input file, a
-//   short-option cluster it cannot read) both occur: denied.
+// It is an allow list. A command line that mentions `gh` (a word naming the `gh` program, after
+// splitting at white space, quotes, brackets, separators and redirections) runs only when the whole
+// line is exactly one simple `gh` call of a short list of read forms:
 //
-// So a command line that only mentions such words next to `gh` is denied as well (fail closed; a
-// text belongs in a file anyway). This guards against direct calls by habit, not against a
-// deliberate disguise such as an alias or a variable.
+//   gh pr view|list|checks|diff …   gh issue view|list …   gh run list|view …   gh auth status
+//   gh api <endpoint> [read options]   (no method option other than GET, no field, no input file)
+//
+// "Simple" means plain words and quoted words without quotes, escapes or variables inside: no
+// pipe, chain, redirection, substitution, continuation or grouping. Everything else that mentions
+// `gh` is denied with a message that names the checked command. A refused harmless call is a cheap
+// false positive.
 //
 // Output: nothing when the call may run; otherwise a PreToolUse decision `deny` with the reason as
 // JSON on standard output, which both clients show to the agent while refusing the tool call. The
-// exit code is 0 in both cases. An unreadable payload is denied too.
+// exit code is 0 in both cases, because Codex runs the call anyway when a hook exits non-zero. An
+// unreadable payload is denied too.
 import { readFileSync } from 'node:fs';
 
 const TAG = 'temrax gh guard';
 const CHECKED_COMMAND = 'node scripts/checked-gh.ts';
 
-const TEXT_GROUPS = ['pr', 'issue'] as const;
-// The subcommands of `gh pr` and `gh issue` (gh 2.x) that only read or change the local checkout.
-const READ_SUBCOMMANDS = new Set(['view', 'list', 'status', 'checks', 'diff', 'checkout']);
-// Every other subcommand of `gh pr` and `gh issue` writes.
-const WRITE_SUBCOMMANDS = new Set([
-  'create',
-  'edit',
-  'comment',
-  'review',
-  'merge',
-  'close',
-  'reopen',
-  'ready',
-  'revert',
-  'update-branch',
-  'lock',
-  'unlock',
-  'delete',
-  'develop',
-  'pin',
-  'unpin',
-  'transfer',
-]);
-const API_WRITE_LONG_OPTIONS = ['--field', '--raw-field', '--input'] as const;
-// Short options of `gh api`: `i` is a flag; `H`, `q`, `t`, `p` take the rest of the word as value.
-const API_FLAG_LETTERS = new Set(['i']);
-const API_VALUE_LETTERS = new Set(['H', 'q', 't', 'p']);
-const API_WRITE_LETTERS = new Set(['f', 'F']);
-
 // White space and every character that quotes, groups, separates or redirects in a common shell.
 const WORD_BOUNDARY = /[\s"'`;&|(){}<>,]+/;
+// One plain word, or one quoted word with no quote, escape, variable or line break inside.
+const SIMPLE_WORD = /^(?:[A-Za-z0-9._/:=,@+%-]+|'[^'\\`$\r\n]*'|"[^"\\`$\r\n]*")$/;
 
-/** All words of a command line, without any shell structure. */
-export function wordsOf(line: string): string[] {
+// The read forms: group and subcommand, and whether options may follow.
+const READ_FORMS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
+  ['pr', new Set(['view', 'list', 'checks', 'diff'])],
+  ['issue', new Set(['view', 'list'])],
+  ['run', new Set(['list', 'view'])],
+]);
+// Read options of `gh api`; the value options take the next word.
+const API_VALUE_OPTIONS = new Set(['--jq', '-q', '--header', '-H', '--hostname', '--cache']);
+const API_FLAG_OPTIONS = new Set(['--paginate', '--slurp', '--include', '-i', '--silent']);
+const API_METHOD_OPTIONS = new Set(['--method', '-X']);
+
+/** Words of a command line without any shell structure, used only to see whether `gh` occurs. */
+function looseWordsOf(line: string): string[] {
   return line.split(WORD_BOUNDARY).filter((word) => word !== '');
 }
 
@@ -69,80 +55,83 @@ function isGhProgram(word: string): boolean {
   return base === 'gh' || base === 'gh.exe';
 }
 
-function isGet(method: string | undefined): boolean {
-  return method?.replace(/^=/, '').toUpperCase() === 'GET';
+/** The words of a line that is one simple command, unquoted; undefined for anything else. */
+function simpleWordsOf(line: string): string[] | undefined {
+  const words = line.trim().split(/[ \t]+/);
+  if (!words.every((word) => SIMPLE_WORD.test(word))) return undefined;
+  return words.map((word) => (/^['"]/.test(word) ? word.slice(1, -1) : word));
 }
 
-/** Reads a short-option word of `gh api` letter by letter, as gh does with a cluster. */
-function isWritingShortOption(word: string, next: string | undefined): boolean {
-  const letters = word.slice(1);
-  for (let index = 0; index < letters.length; index += 1) {
-    const letter = letters[index] ?? '';
-    if (API_FLAG_LETTERS.has(letter)) continue;
-    if (API_VALUE_LETTERS.has(letter)) return false;
-    if (letter === 'X') return !isGet(index + 1 < letters.length ? letters.slice(index + 1) : next);
-    return true; // a field option, or a letter gh api does not know: cannot be judged safely
+function isLongOptionWithValue(word: string, options: ReadonlySet<string>): boolean {
+  const separator = word.indexOf('=');
+  return word.startsWith('--') && separator > 0 && options.has(word.slice(0, separator));
+}
+
+/** `gh api` with one endpoint and read options only. */
+function isReadApiCall(args: readonly string[]): boolean {
+  let endpoints = 0;
+  for (let index = 0; index < args.length; index += 1) {
+    const word = args[index] ?? '';
+    if (!word.startsWith('-')) {
+      endpoints += 1;
+    } else if (API_FLAG_OPTIONS.has(word) || isLongOptionWithValue(word, API_VALUE_OPTIONS)) {
+      continue;
+    } else if (API_VALUE_OPTIONS.has(word)) {
+      if (args[index + 1] === undefined) return false;
+      index += 1;
+    } else if (API_METHOD_OPTIONS.has(word)) {
+      if (args[index + 1] !== 'GET') return false;
+      index += 1;
+    } else if (word !== '--method=GET') {
+      return false;
+    }
   }
-  return false;
+  return endpoints === 1;
 }
 
-function isWritingApiWord(word: string, next: string | undefined): boolean {
-  if (API_WRITE_LONG_OPTIONS.some((option) => word === option || word.startsWith(`${option}=`))) {
-    return true;
-  }
-  if (word === '--method') return !isGet(next);
-  if (word.startsWith('--method=')) return !isGet(word.slice('--method='.length));
-  if (/^-[^-]/.test(word)) return isWritingShortOption(word, next);
-  return false;
+/** Whether the words are exactly one allowed read call of `gh`. */
+export function isAllowedReadCall(words: readonly string[]): boolean {
+  const [program, group, subcommand, ...rest] = words;
+  if (program !== 'gh' && program !== 'gh.exe') return false;
+  if (group === 'api') return isReadApiCall(words.slice(2));
+  if (group === 'auth') return subcommand === 'status' && rest.length === 0;
+  const reads = group === undefined ? undefined : READ_FORMS.get(group);
+  return reads !== undefined && subcommand !== undefined && reads.has(subcommand);
 }
 
-function writesThroughApi(words: readonly string[]): boolean {
-  return words.some((word, index) => isWritingApiWord(word, words[index + 1]));
+/** The deny reason for a command line, or undefined when it may run. */
+export function judgeCommandLine(line: string): string | undefined {
+  if (!looseWordsOf(line).some(isGhProgram)) return undefined;
+  const words = simpleWordsOf(line);
+  if (words !== undefined && isAllowedReadCall(words)) return undefined;
+  return blockMessage();
 }
 
-/** Every direct writing `gh` call the words of a command line could make. */
-function blockedCallsOfWords(words: readonly string[]): string[] {
-  if (!words.some(isGhProgram)) return [];
-  const blocked: string[] = [];
-  const groups = TEXT_GROUPS.filter((group) => words.includes(group));
-  const writing = words.filter((word) => WRITE_SUBCOMMANDS.has(word));
-  for (const group of groups) {
-    for (const subcommand of new Set(writing)) blocked.push(`gh ${group} ${subcommand}`);
-  }
-  if (words.includes('api') && writesThroughApi(words)) blocked.push('gh api (writing)');
-  return blocked;
-}
-
-/** Every direct writing `gh` call a command line could make. */
-export function findBlockedCalls(line: string): string[] {
-  return blockedCallsOfWords(wordsOf(line));
+function blockMessage(): string {
+  return (
+    `${TAG}: this command line uses gh in a way the guard does not allow. Agents write to GitHub ` +
+    `only through "${CHECKED_COMMAND} <verb> …" (pr create, pr edit, pr comment, pr review, ` +
+    `pr ready, pr merge, issue create, issue comment, api), run from the main worktree in a line of ` +
+    `its own. Allowed directly are single read calls without pipes or chains: gh pr view|list|` +
+    `checks|diff, gh issue view|list, gh run list|view, gh auth status, and gh api <endpoint> ` +
+    `with --jq, --paginate, --header or -X GET`
+  );
 }
 
 /**
- * The blocked calls of a hook payload. Both clients send the shell command as
- * `tool_input.command`, a command line; an argument vector is judged by the words of all its parts.
+ * The command line of a hook payload. Both clients send the shell command as `tool_input.command`;
+ * an argument vector is joined with spaces, so it is judged like the line it stands for.
  */
-export function blockedCallsOfPayload(payload: unknown): string[] {
+export function commandLineOfPayload(payload: unknown): string | undefined {
   if (typeof payload !== 'object' || payload === null) throw new Error('payload is not an object');
   const input = (payload as { tool_input?: unknown }).tool_input;
-  if (typeof input !== 'object' || input === null) return [];
+  if (typeof input !== 'object' || input === null) return undefined;
   const command = (input as { command?: unknown }).command;
-  if (typeof command === 'string') return findBlockedCalls(command);
+  if (typeof command === 'string') return command;
   if (Array.isArray(command) && command.every((word) => typeof word === 'string')) {
-    return blockedCallsOfWords(command.flatMap((part: string) => wordsOf(part)));
+    return command.join(' ');
   }
-  return [];
-}
-
-export function blockMessage(call: string): string {
-  const checked = call.startsWith('gh api')
-    ? `${CHECKED_COMMAND} api …`
-    : `${CHECKED_COMMAND} ${call.slice(3)} …`;
-  return (
-    `${TAG}: direct "${call}" is blocked: it would send a platform text without the text check. ` +
-    `Use "${checked}" (bodies with --body-file) from the main worktree, in a command line of its ` +
-    `own. Read calls such as "gh pr view", "gh pr list", "gh run list" and GET "gh api" stay allowed`
-  );
+  return undefined;
 }
 
 /**
@@ -161,14 +150,13 @@ export function denyDecision(reason: string): string {
 
 /** The deny reason for the payload `readPayload` returns, or undefined when the call may run. */
 export function decide(readPayload: () => string): string | undefined {
-  let blocked: string[];
+  let line: string | undefined;
   try {
-    blocked = blockedCallsOfPayload(JSON.parse(readPayload()));
+    line = commandLineOfPayload(JSON.parse(readPayload()));
   } catch {
     return `${TAG}: the tool call could not be read; blocked (fail closed)`;
   }
-  if (blocked.length === 0) return undefined;
-  return [...new Set(blocked)].map(blockMessage).join('\n');
+  return line === undefined ? undefined : judgeCommandLine(line);
 }
 
 if (import.meta.main) {

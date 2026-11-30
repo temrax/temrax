@@ -1,26 +1,30 @@
-// Checked platform texts: the way to write pull request, issue, comment and review texts, and to
-// merge. Every text is checked with gitleaks and the search list of the Git hooks before `gh` runs.
+// Checked platform texts: the only way agents write to GitHub. The command has its own small
+// interface; it never passes `gh` arguments through. Each verb takes a few options, every text is
+// checked with gitleaks and the search list of the Git hooks, and only then does the command build
+// the `gh` call itself.
 //
-//   node scripts/checked-gh.ts pr create --title <title> --body-file <file> [gh options]
-//   node scripts/checked-gh.ts pr edit <number> --body-file <file>
+//   node scripts/checked-gh.ts pr create --title <title> --body-file <file> [--base <branch>]
+//                                        [--head <branch>] [--draft]
+//   node scripts/checked-gh.ts pr edit <number> [--title <title>] [--body-file <file>]
 //   node scripts/checked-gh.ts pr comment <number> --body-file <file>
-//   node scripts/checked-gh.ts pr review <number> --approve --body-file <file>
-//   node scripts/checked-gh.ts pr merge <number> --squash --match-head-commit <sha>
+//   node scripts/checked-gh.ts pr review <number> --approve|--comment|--request-changes
+//                                        [--body-file <file>]
+//   node scripts/checked-gh.ts pr ready <number>
+//   node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
 //   node scripts/checked-gh.ts issue create --title <title> --body-file <file>
-//   node scripts/checked-gh.ts api --method <method> <endpoint> [-f key=value] [--input <file>]
+//   node scripts/checked-gh.ts issue comment <number> --body-file <file>
+//   node scripts/checked-gh.ts api <POST|PATCH|PUT|DELETE> <endpoint> [--body-file <json file>]
 //
-// The arguments are the arguments of `gh`. Every argument is checked as text, and so is the content
-// of every file whose content `gh` sends (`--body-file`, `api --input`, `api -F key=@file`). The
-// checked bytes are copied into a folder of this command, so `gh` sends exactly what was checked.
-// Options that let text bypass the check (inline bodies, editor, browser, fill from commits,
-// templates, standard input) are refused, and the subcommand of `pr` and `issue` must come first.
-// `gh` runs without a terminal on standard input, so it never prompts for text. Before a merge the
-// merging account's display name (or its login when the name is empty: a squash merge then writes
-// the login as author name) is checked against the search list in memory; it is never printed or
-// written to a file.
+// Options take their value as the next argument or after `=`. Every value and every file content
+// is checked; the checked bytes are copied below the working folder and `gh` gets that copy by a
+// short relative path, so it sends exactly what was checked and never a host path. `gh` runs in the
+// repository of the working folder, without a terminal on standard input, so it never prompts.
+// A merge is always a squash merge. Before it, the display name of the merging account on the host
+// of the target repository (its login when the name is empty: a squash merge then writes the login
+// as author name) is checked against the search list in memory; it is never printed or written.
 //
 // Exit codes: the exit code of `gh` when it ran; 1 a text hit the search list or gitleaks, nothing
-// was sent; 2 refused or blocked (an option that bypasses the check, a missing file, a failing
+// was sent; 2 refused or blocked (unknown verb or option, a missing or malformed value, a failing
 // precondition such as missing gitleaks or an unreadable list).
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -38,41 +42,20 @@ import {
 } from '../.githooks/lib/search-list.ts';
 
 const TAG = 'checked-gh';
-// Name start of the short-lived folder of checked copies; Git ignores it.
-const COPY_FOLDER_PREFIX = '.checked-gh-';
 const EXIT_FINDINGS = 1;
 const EXIT_REFUSED = 2;
-
-const TEXT_GROUPS = ['pr', 'issue', 'api'] as const;
-type TextGroup = (typeof TEXT_GROUPS)[number];
-
-// Options of `gh pr` and `gh issue` that take text from somewhere this command cannot check first.
-const UNCHECKED_TEXT_OPTIONS: ReadonlyMap<string, string> = new Map([
-  ['-b', 'an inline body; write the body to a file and pass --body-file'],
-  ['--body', 'an inline body; write the body to a file and pass --body-file'],
-  ['-e', 'the editor writes text after the check'],
-  ['--editor', 'the editor writes text after the check'],
-  ['-w', 'the browser writes text after the check'],
-  ['--web', 'the browser writes text after the check'],
-  ['-f', 'fill takes text from commits; pass --title and --body-file'],
-  ['--fill', 'fill takes text from commits; pass --title and --body-file'],
-  ['--fill-first', 'fill takes text from commits; pass --title and --body-file'],
-  ['--fill-verbose', 'fill takes text from commits; pass --title and --body-file'],
-  ['-T', 'a template is text that was not checked; pass --body-file'],
-  ['--template', 'a template is text that was not checked; pass --body-file'],
-  ['--recover', 'recovered input was not checked; pass --title and --body-file'],
-]);
-// The start rule merges without either.
-const REFUSED_MERGE_OPTIONS: ReadonlyMap<string, string> = new Map([
-  ['--admin', 'merging past the required checks is not allowed'],
-  ['--auto', 'auto-merge is not allowed; merge when the checks are green'],
-  ['--repo', 'merge from a checkout of the repository, so the account is read on its host'],
-  ['-R', 'merge from a checkout of the repository, so the account is read on its host'],
-]);
+// Name start of the short-lived folder of checked copies; Git ignores it.
+const COPY_FOLDER_PREFIX = '.checked-gh-';
 // Variables that move the merge target away from the checkout's repository.
 const MERGE_TARGET_VARIABLES = ['GH_REPO', 'GH_HOST'] as const;
 
-/** A request this command will not send; the reason names the argument, never a text. */
+const NUMBER = /^[1-9][0-9]{0,9}$/;
+const COMMIT = /^[0-9a-f]{40}$/;
+const ENDPOINT = /^[A-Za-z0-9][A-Za-z0-9._~/-]*(?:\?[A-Za-z0-9._~=&%-]*)?$/;
+const API_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
+const REVIEW_MODES = ['--approve', '--comment', '--request-changes'] as const;
+
+/** A request this command will not send; the reason names the verb or option, never a text. */
 export class CommandRefused extends Error {
   override readonly name = 'CommandRefused';
 }
@@ -84,7 +67,7 @@ export interface MergingAccount {
 }
 
 export interface GhSeams {
-  /** Runs `gh` with these arguments and returns its exit code. */
+  /** Runs `gh` with these arguments in the working folder and returns its exit code. */
   runGh(args: readonly string[]): number;
   readMergingAccount(): MergingAccount;
   say(line: string): void;
@@ -92,207 +75,236 @@ export interface GhSeams {
   readonly workingFolder: string;
 }
 
-/** An argument whose content is a file `gh` reads and sends. */
-interface TextFileArgument {
-  readonly index: number;
-  readonly prefix: string;
-  readonly file: string;
+type OptionKind = 'text' | 'file' | 'flag' | 'commit';
+
+interface OptionSpec {
+  readonly kind: OptionKind;
+  /** The `gh` option it becomes. */
+  readonly ghOption: string;
 }
 
-interface PlannedCall {
-  readonly args: readonly string[];
-  readonly textFiles: readonly TextFileArgument[];
+type PositionalKind = 'number' | 'method' | 'endpoint';
+
+interface VerbSpec {
+  readonly positionals: readonly PositionalKind[];
+  readonly options: Readonly<Record<string, OptionSpec>>;
+  readonly required: readonly string[];
+  /** Builds the `gh` arguments before the options. */
+  readonly command: (positionals: readonly string[]) => string[];
+  readonly fixed?: readonly string[];
+  readonly validate?: (given: ReadonlyMap<string, string | true>) => void;
+}
+
+const text = (ghOption: string): OptionSpec => ({ kind: 'text', ghOption });
+const file = (ghOption: string): OptionSpec => ({ kind: 'file', ghOption });
+const flag = (ghOption: string): OptionSpec => ({ kind: 'flag', ghOption });
+
+const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
+  [
+    'pr create',
+    {
+      positionals: [],
+      options: {
+        '--title': text('--title'),
+        '--body-file': file('--body-file'),
+        '--base': text('--base'),
+        '--head': text('--head'),
+        '--draft': flag('--draft'),
+      },
+      required: ['--title', '--body-file'],
+      command: () => ['pr', 'create'],
+    },
+  ],
+  [
+    'pr edit',
+    {
+      positionals: ['number'],
+      options: { '--title': text('--title'), '--body-file': file('--body-file') },
+      required: [],
+      command: ([number]) => ['pr', 'edit', number ?? ''],
+      validate: (given) => {
+        if (given.size === 0) throw new CommandRefused('pr edit needs --title or --body-file');
+      },
+    },
+  ],
+  [
+    'pr comment',
+    {
+      positionals: ['number'],
+      options: { '--body-file': file('--body-file') },
+      required: ['--body-file'],
+      command: ([number]) => ['pr', 'comment', number ?? ''],
+    },
+  ],
+  [
+    'pr review',
+    {
+      positionals: ['number'],
+      options: {
+        '--approve': flag('--approve'),
+        '--comment': flag('--comment'),
+        '--request-changes': flag('--request-changes'),
+        '--body-file': file('--body-file'),
+      },
+      required: [],
+      command: ([number]) => ['pr', 'review', number ?? ''],
+      validate: (given) => {
+        const modes = REVIEW_MODES.filter((mode) => given.has(mode));
+        if (modes.length !== 1) {
+          throw new CommandRefused(
+            'pr review needs one of --approve, --comment, --request-changes',
+          );
+        }
+        if (modes[0] !== '--approve' && !given.has('--body-file')) {
+          throw new CommandRefused(`pr review ${modes[0]} needs --body-file`);
+        }
+      },
+    },
+  ],
+  [
+    'pr ready',
+    {
+      positionals: ['number'],
+      options: {},
+      required: [],
+      command: ([number]) => ['pr', 'ready', number ?? ''],
+    },
+  ],
+  [
+    'pr merge',
+    {
+      positionals: ['number'],
+      options: {
+        '--match-head-commit': { kind: 'commit', ghOption: '--match-head-commit' },
+        '--delete-branch': flag('--delete-branch'),
+      },
+      required: ['--match-head-commit'],
+      command: ([number]) => ['pr', 'merge', number ?? ''],
+      fixed: ['--squash'],
+    },
+  ],
+  [
+    'issue create',
+    {
+      positionals: [],
+      options: { '--title': text('--title'), '--body-file': file('--body-file') },
+      required: ['--title', '--body-file'],
+      command: () => ['issue', 'create'],
+    },
+  ],
+  [
+    'issue comment',
+    {
+      positionals: ['number'],
+      options: { '--body-file': file('--body-file') },
+      required: ['--body-file'],
+      command: ([number]) => ['issue', 'comment', number ?? ''],
+    },
+  ],
+  [
+    'api',
+    {
+      positionals: ['method', 'endpoint'],
+      options: { '--body-file': file('--input') },
+      required: [],
+      command: ([method, endpoint]) => ['api', `--method=${method ?? ''}`, endpoint ?? ''],
+    },
+  ],
+]);
+
+/** The call to send: `gh` arguments with placeholders for the checked files. */
+export interface PlannedCall {
+  readonly verb: string;
+  /** Every value given as text (title, branch, number, endpoint …), checked before sending. */
+  readonly texts: readonly string[];
+  readonly files: readonly { readonly option: string; readonly path: string }[];
+  readonly ghArgs: readonly string[];
   readonly isMerge: boolean;
 }
 
-function isTextGroup(value: string | undefined): value is TextGroup {
-  return TEXT_GROUPS.some((group) => group === value);
-}
-
-function requireFileValue(file: string | undefined, option: string): string {
-  if (file === undefined || file === '') throw new CommandRefused(`${option} needs a file`);
-  if (file === '-') throw new CommandRefused(`${option} from standard input is not checked`);
-  return file;
-}
-
-/** `gh pr` and `gh issue`: bodies only through --body-file, nothing that bypasses the check. */
-function planTextCommand(args: readonly string[]): PlannedCall {
-  // gh also accepts options before the subcommand (`pr --repo o/r merge`); requiring the
-  // subcommand in second place keeps the merge restrictions from being skipped.
-  if (args[1] === undefined || args[1].startsWith('-')) {
-    throw new CommandRefused('put the subcommand directly after pr or issue, options after it');
+function isValidPositional(kind: PositionalKind, value: string): boolean {
+  switch (kind) {
+    case 'number':
+      return NUMBER.test(value);
+    case 'method':
+      return API_METHODS.has(value);
+    case 'endpoint':
+      return ENDPOINT.test(value);
   }
-  const isMerge = args[0] === 'pr' && args[1] === 'merge';
-  const textFiles: TextFileArgument[] = [];
-  for (let index = 2; index < args.length; index += 1) {
-    const argument = args[index] ?? '';
-    const option = argument.split('=')[0] ?? '';
-    const refusal =
-      UNCHECKED_TEXT_OPTIONS.get(option) ??
-      (isMerge ? REFUSED_MERGE_OPTIONS.get(option) : undefined);
-    if (refusal) throw new CommandRefused(`${option} refused: ${refusal}`);
-    if (argument === '--body-file' || argument === '-F') {
-      textFiles.push({
-        index: index + 1,
-        prefix: '',
-        file: requireFileValue(args[index + 1], argument),
-      });
-      index += 1;
-    } else if (argument.startsWith('--body-file=')) {
-      const prefix = '--body-file=';
-      textFiles.push({
-        index,
-        prefix,
-        file: requireFileValue(argument.slice(prefix.length), '--body-file'),
-      });
-    } else if (/^-[^-]./.test(argument)) {
-      throw new CommandRefused(
-        `${printable(argument.slice(0, 2))}… refused: write short options separately`,
-      );
+}
+
+function splitVerb(args: readonly string[]): { verb: string; rest: readonly string[] } {
+  if (args[0] === 'api') return { verb: 'api', rest: args.slice(1) };
+  return { verb: `${args[0] ?? ''} ${args[1] ?? ''}`, rest: args.slice(2) };
+}
+
+function readOptions(
+  verb: string,
+  spec: VerbSpec,
+  words: readonly string[],
+): Map<string, string | true> {
+  const given = new Map<string, string | true>();
+  for (let index = 0; index < words.length; index += 1) {
+    const word = words[index] ?? '';
+    const separator = word.startsWith('--') ? word.indexOf('=') : -1;
+    const name = separator > 0 ? word.slice(0, separator) : word;
+    const option = spec.options[name];
+    if (!option) {
+      // The argument itself is not printed: it may be a text.
+      throw new CommandRefused(`${verb}: option word ${index + 1} is not one of its options`);
     }
-  }
-  return { args, textFiles, isMerge };
-}
-
-/** `-F key=@file` and `--field key=@file` send the file's content; `@-` is standard input. */
-function fieldFile(index: number, prefix: string, field: string): TextFileArgument | undefined {
-  const separator = field.indexOf('=');
-  if (separator < 0 || field[separator + 1] !== '@') return undefined;
-  const filePrefix = `${prefix}${field.slice(0, separator + 2)}`;
-  return {
-    index,
-    prefix: filePrefix,
-    file: requireFileValue(field.slice(separator + 2), 'a field from @'),
-  };
-}
-
-// The options of `gh api`. Every option is known: an unknown one could take the next argument as
-// its value and so hide a file argument from this command, or the other way round.
-const API_SHORT_OPTIONS: ReadonlyMap<string, string> = new Map([
-  ['-X', '--method'],
-  ['-H', '--header'],
-  ['-q', '--jq'],
-  ['-t', '--template'],
-  ['-p', '--preview'],
-  ['-f', '--raw-field'],
-  ['-F', '--field'],
-  ['-i', '--include'],
-]);
-const API_VALUE_OPTIONS: ReadonlySet<string> = new Set([
-  '--method',
-  '--header',
-  '--jq',
-  '--template',
-  '--preview',
-  '--raw-field',
-  '--field',
-  '--input',
-  '--hostname',
-  '--cache',
-]);
-const API_FLAG_OPTIONS: ReadonlySet<string> = new Set([
-  '--include',
-  '--paginate',
-  '--silent',
-  '--slurp',
-  '--verbose',
-]);
-
-/** One option of `gh api` with its value and where the value stands. */
-interface ApiOption {
-  readonly name: string;
-  readonly value: string | undefined;
-  readonly valueIndex: number;
-  readonly prefix: string;
-  readonly consumesNext: boolean;
-}
-
-function refuseOption(argument: string): never {
-  throw new CommandRefused(
-    `${printable(argument.slice(0, 2))}… refused: not a known gh api option, or short options written together`,
-  );
-}
-
-/** Reads the option at `index`: long with or without `=`, short with a glued or separate value. */
-function readApiOption(args: readonly string[], index: number): ApiOption {
-  const argument = args[index] ?? '';
-  if (argument.startsWith('--')) {
-    const separator = argument.indexOf('=');
-    const name = separator < 0 ? argument : argument.slice(0, separator);
-    if (!API_VALUE_OPTIONS.has(name) && !API_FLAG_OPTIONS.has(name)) refuseOption(argument);
-    if (separator >= 0) {
-      const prefix = argument.slice(0, separator + 1);
-      return {
-        name,
-        value: argument.slice(separator + 1),
-        valueIndex: index,
-        prefix,
-        consumesNext: false,
-      };
+    if (given.has(name)) throw new CommandRefused(`${name} given twice`);
+    if (option.kind === 'flag') {
+      if (separator > 0) throw new CommandRefused(`${name} takes no value`);
+      given.set(name, true);
+      continue;
     }
-    return API_VALUE_OPTIONS.has(name)
-      ? { name, value: args[index + 1], valueIndex: index + 1, prefix: '', consumesNext: true }
-      : { name, value: undefined, valueIndex: index, prefix: '', consumesNext: false };
+    const value = separator > 0 ? word.slice(separator + 1) : words[(index += 1)];
+    if (value === undefined || value === '') throw new CommandRefused(`${name} needs a value`);
+    if (option.kind === 'file' && value === '-') {
+      throw new CommandRefused(`${name} from standard input is not checked`);
+    }
+    if (option.kind === 'commit' && !COMMIT.test(value)) {
+      throw new CommandRefused(`${name} needs a full commit id`);
+    }
+    given.set(name, value);
   }
-  const short = argument.slice(0, 2);
-  const name = API_SHORT_OPTIONS.get(short);
-  if (name === undefined) refuseOption(argument);
-  if (API_FLAG_OPTIONS.has(name)) {
-    if (argument.length > 2) refuseOption(argument);
-    return { name, value: undefined, valueIndex: index, prefix: '', consumesNext: false };
-  }
-  if (argument.length === 2) {
-    return { name, value: args[index + 1], valueIndex: index + 1, prefix: '', consumesNext: true };
-  }
-  // gh reads `-Fkey=@file` and `-F=key=@file` alike.
-  const prefix = argument.startsWith(`${short}=`) ? `${short}=` : short;
-  return {
-    name,
-    value: argument.slice(prefix.length),
-    valueIndex: index,
-    prefix,
-    consumesNext: false,
-  };
+  return given;
 }
 
-/** `gh api`: the input file and file fields are checked; every other argument is text. */
-function planApiCommand(args: readonly string[]): PlannedCall {
-  const textFiles: TextFileArgument[] = [];
-  for (let index = 1; index < args.length; index += 1) {
-    const argument = args[index] ?? '';
-    if (argument === '--')
-      throw new CommandRefused('-- refused: write the endpoint before options');
-    if (!argument.startsWith('-') || argument === '-') continue;
-    const option = readApiOption(args, index);
-    if (option.consumesNext) {
-      if (option.value === undefined || option.value.startsWith('-')) {
-        throw new CommandRefused(`${option.name} needs a value that is not an option`);
-      }
-      index += 1;
-    }
-    if (option.name === '--input') {
-      textFiles.push({
-        index: option.valueIndex,
-        prefix: option.prefix,
-        file: requireFileValue(option.value, '--input'),
-      });
-    } else if (option.name === '--field') {
-      const file = fieldFile(option.valueIndex, option.prefix, option.value ?? '');
-      if (file) textFiles.push(file);
-    }
-  }
-  return { args, textFiles, isMerge: false };
-}
-
-/** Decides what is sent and which files are text; refuses what this command cannot check. */
+/** Reads the arguments of this command into the call it will make; refuses everything else. */
 export function planCall(args: readonly string[]): PlannedCall {
-  const group = args[0];
-  if (!isTextGroup(group)) {
-    throw new CommandRefused(
-      'the first argument must be pr, issue or api: this command sends pull request, issue and API calls only',
-    );
+  const { verb, rest } = splitVerb(args);
+  const spec = VERBS.get(verb);
+  if (!spec) {
+    throw new CommandRefused(`unknown verb; use one of: ${[...VERBS.keys()].join(', ')}`);
   }
-  return group === 'api' ? planApiCommand(args) : planTextCommand(args);
+  const positionals = rest.slice(0, spec.positionals.length);
+  spec.positionals.forEach((kind, index) => {
+    if (!isValidPositional(kind, positionals[index] ?? '')) {
+      throw new CommandRefused(`${verb} needs a valid ${kind} in place ${index + 1}`);
+    }
+  });
+  const given = readOptions(verb, spec, rest.slice(spec.positionals.length));
+  for (const name of spec.required) {
+    if (!given.has(name)) throw new CommandRefused(`${verb} needs ${name}`);
+  }
+  spec.validate?.(given);
+  const texts = [...positionals];
+  const files: { option: string; path: string }[] = [];
+  const ghArgs = spec.command(positionals);
+  for (const [name, value] of given) {
+    const option = spec.options[name];
+    if (!option) continue;
+    if (value === true) ghArgs.push(option.ghOption);
+    else if (option.kind === 'file') files.push({ option: option.ghOption, path: value });
+    else {
+      texts.push(value);
+      ghArgs.push(`${option.ghOption}=${value}`);
+    }
+  }
+  ghArgs.push(...(spec.fixed ?? []));
+  return { verb, texts, files, ghArgs, isMerge: verb === 'pr merge' };
 }
 
 function readTextFile(file: string): Buffer {
@@ -303,17 +315,6 @@ function readTextFile(file: string): Buffer {
       `text file unreadable (${(error as NodeJS.ErrnoException).code ?? 'error'})`,
     );
   }
-}
-
-/** The arguments as `gh` sends them, without the paths of text files (they are not sent). */
-function argumentText(plan: PlannedCall): string {
-  const fileArguments = new Set(plan.textFiles.map((file) => file.index));
-  return plan.args
-    .map((argument, index) => {
-      if (!fileArguments.has(index)) return argument;
-      return plan.textFiles.find((file) => file.index === index)?.prefix ?? '';
-    })
-    .join('\n');
 }
 
 function mergingAuthorName(account: MergingAccount): string {
@@ -330,18 +331,17 @@ function checkPlannedTexts(
   plan: PlannedCall,
   seams: GhSeams,
 ): CheckedTexts {
-  const contents = plan.textFiles.map((file) => readTextFile(file.file));
-  const findings = checkText(searchList, argumentText(plan), 'gh arguments');
-  plan.textFiles.forEach((file, index) => {
+  const contents = plan.files.map((entry) => readTextFile(entry.path));
+  const findings = checkText(searchList, [plan.verb, ...plan.texts].join('\n'), 'arguments');
+  plan.files.forEach((entry, index) => {
     const content = contents[index]?.toString('utf8') ?? '';
-    findings.push(...checkText(searchList, content, path.basename(file.file)));
+    findings.push(...checkText(searchList, content, path.basename(entry.path)));
   });
   if (plan.isMerge) {
     const name = mergingAuthorName(seams.readMergingAccount());
     // In memory only: the name is never written to a file, not even a temporary one for gitleaks.
-    const nameFindings = scanText(searchList, name, '');
     findings.push(
-      ...nameFindings.map((finding) => ({
+      ...scanText(searchList, name, '').map((finding) => ({
         ...finding,
         place: 'merging account display name',
         name: undefined,
@@ -352,18 +352,17 @@ function checkPlannedTexts(
 }
 
 /**
- * Writes the checked bytes into a folder of this command below the working folder and points the
- * arguments at them with a relative path. Should `gh` ever read such an argument as text rather
- * than as a file name, it carries only this short relative path, never a host path.
+ * Writes the checked bytes into a folder of this command below the working folder and passes them
+ * to `gh` by a short relative path, never a host path.
  */
 function sendCheckedCopies(plan: PlannedCall, contents: readonly Buffer[], seams: GhSeams): number {
   const folder = mkdtempSync(path.join(seams.workingFolder, COPY_FOLDER_PREFIX));
   try {
-    const args = [...plan.args];
-    plan.textFiles.forEach((file, index) => {
+    const args = [...plan.ghArgs];
+    plan.files.forEach((entry, index) => {
       const copy = path.join(folder, `text-${index}`);
       writeFileSync(copy, contents[index] ?? Buffer.alloc(0));
-      args[file.index] = `${file.prefix}${path.relative(seams.workingFolder, copy)}`;
+      args.push(`${entry.option}=${path.relative(seams.workingFolder, copy)}`);
     });
     return seams.runGh(args);
   } finally {
