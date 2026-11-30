@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+
+import { createSandbox, writePrivateList, type Sandbox } from '../../.githooks/test/sandbox.ts';
+
+const BOOTSTRAP = path.resolve(import.meta.dirname, '..', 'bootstrap-hooks.ts');
+const HOOK_FILES = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push', 'temrax-hook.ts'];
+
+function writeHookFolder(folder: string): void {
+  mkdirSync(folder, { recursive: true });
+  for (const file of HOOK_FILES) {
+    writeFileSync(path.join(folder, file), '#!/bin/sh\nexit 0\n');
+    chmodSync(path.join(folder, file), 0o755);
+  }
+}
+
+/** A repository whose main worktree carries a complete `.githooks/`, plus one linked worktree. */
+function repositoryWithWorktree(t: TestContext): { sandbox: Sandbox; worktree: string } {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  writeHookFolder(path.join(sandbox.repository, '.githooks'));
+  sandbox.git(['add', '.']);
+  sandbox.git(['commit', '-q', '-m', 'Start']);
+  const worktree = path.join(sandbox.root, 'worktree');
+  sandbox.git(['worktree', 'add', '-q', '-b', 'topic', worktree]);
+  return { sandbox, worktree };
+}
+
+function bootstrap(sandbox: Sandbox, cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, [BOOTSTRAP, ...args], {
+    cwd,
+    env: sandbox.env,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+}
+
+function value(sandbox: Sandbox, cwd: string, ...scope: string[]): string {
+  return sandbox.git(['config', ...scope, '--get', 'core.hooksPath'], { cwd }).stdout.trim();
+}
+
+function slashed(folder: string): string {
+  return folder.replace(/\\/g, '/');
+}
+
+function sameFolder(left: string, right: string): boolean {
+  const normalise = (folder: string) => {
+    const resolved = slashed(path.resolve(folder));
+    return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+  };
+  return normalise(left) === normalise(right);
+}
+
+test('an unset value is set to .githooks of the main worktree and verified', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /Git hooks: verified/);
+  assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+});
+
+test('a worktree-level value in config.worktree is fixed', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const expected = path.join(sandbox.repository, '.githooks');
+  sandbox.git(['config', 'core.hooksPath', slashed(expected)]);
+  sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+  sandbox.git(['config', '--worktree', 'core.hooksPath', path.join(sandbox.root, 'stale')], {
+    cwd: worktree,
+  });
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /worktree-level core\.hooksPath fixed/);
+  assert.ok(sameFolder(value(sandbox, worktree, '--worktree'), expected));
+});
+
+test('a foreign existing hook folder is kept without --switch', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const foreign = path.join(sandbox.root, 'other-hooks');
+  writeHookFolder(foreign);
+  sandbox.git(['config', 'core.hooksPath', slashed(foreign)]);
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /another existing hook folder; kept/);
+  assert.ok(sameFolder(value(sandbox, worktree), foreign));
+});
+
+test('--switch replaces a foreign hook folder and fixes every live worktree', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const foreign = path.join(sandbox.root, 'other-hooks');
+  writeHookFolder(foreign);
+  sandbox.git(['config', 'core.hooksPath', slashed(foreign)]);
+  sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+  sandbox.git(['config', '--worktree', 'core.hooksPath', slashed(foreign)], { cwd: worktree });
+  const expected = path.join(sandbox.repository, '.githooks');
+
+  const result = bootstrap(sandbox, sandbox.repository, '--switch');
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(sameFolder(value(sandbox, sandbox.repository, '--local'), expected));
+  assert.ok(sameFolder(value(sandbox, worktree), expected));
+  assert.ok(sameFolder(value(sandbox, worktree, '--worktree'), expected));
+});
+
+test('a value that points to a missing folder is replaced', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  sandbox.git(['config', 'core.hooksPath', slashed(path.join(sandbox.root, 'gone'))]);
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+});
+
+test('--check changes nothing and fails on a wrong state', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+
+  const result = bootstrap(sandbox, worktree, '--check');
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /Git hooks: FAILED/);
+  assert.equal(value(sandbox, worktree), '');
+});
+
+test('an incomplete .githooks in the main worktree fails instead of disabling the hooks', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  sandbox.git(['rm', '-q', '.githooks/pre-push']);
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /pre-push missing/);
+  assert.equal(value(sandbox, worktree), '');
+});
+
+test('a private check key whose file is missing fails the bootstrap', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  sandbox.git(['config', 'temrax.privateCheck', path.join(sandbox.root, 'absent.txt')]);
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /temrax\.privateCheck is set but its file is missing/);
+});
+
+test('a private check key with its file reports the private part', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  sandbox.git(['config', 'temrax.privateCheck', writePrivateList(path.join(sandbox.root, 'p'))]);
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /private part of the search list runs too/);
+});
+
+test('as a Claude Code hook a failure becomes a warning for user and agent', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  sandbox.git(['config', 'temrax.privateCheck', path.join(sandbox.root, 'absent.txt')]);
+
+  const result = bootstrap(sandbox, worktree, '--claude-hook');
+  const output = JSON.parse(result.stdout) as {
+    systemMessage?: string;
+    hookSpecificOutput: { hookEventName: string; additionalContext: string };
+  };
+
+  assert.equal(result.status, 0);
+  assert.equal(output.hookSpecificOutput.hookEventName, 'SessionStart');
+  assert.match(output.hookSpecificOutput.additionalContext, /Git hooks: FAILED/);
+  assert.match(output.systemMessage ?? '', /Git hooks: FAILED/);
+});

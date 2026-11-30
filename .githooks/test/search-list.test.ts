@@ -1,0 +1,155 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { HookBlocked } from '../lib/process.ts';
+import {
+  PUBLIC_LIST_FOLDER,
+  loadSearchList,
+  parseExceptions,
+  parseRules,
+  scanText,
+  type SearchList,
+} from '../lib/search-list.ts';
+import {
+  createSandbox,
+  fakeRequirementId,
+  fakeSessionId,
+  fakeTicketId,
+  hashAlgorithmName,
+  writePrivateList,
+  PRIVATE_WORD,
+} from './sandbox.ts';
+
+const publicOnly = (): SearchList =>
+  loadSearchList({ publicFolder: PUBLIC_LIST_FOLDER, privateFile: undefined });
+
+test('a full requirement ID passes the ticket rule', () => {
+  const findings = scanText(publicOnly(), `see ${fakeRequirementId()} for the reason`, 'text');
+
+  assert.deepEqual(findings, []);
+});
+
+test('a bare ticket-style ID is blocked by the ticket rule', () => {
+  const findings = scanText(publicOnly(), `see ${fakeTicketId()} for the reason`, 'text');
+
+  assert.deepEqual(
+    findings.map((finding) => finding.ruleClass),
+    ['Z8'],
+  );
+});
+
+test('a ticket-style ID glued to more letters is not a full requirement ID', () => {
+  const findings = scanText(publicOnly(), `see ${fakeRequirementId()}A here`, 'text');
+
+  assert.equal(findings.length, 1);
+});
+
+test('a ticket-style ID beside a full requirement ID is still blocked', () => {
+  const line = `${fakeRequirementId()} and ${['XYZ', '987'].join('-')}`;
+
+  assert.equal(scanText(publicOnly(), line, 'text').length, 1);
+});
+
+test('a literal exception passes, the same shape with another word does not', () => {
+  assert.deepEqual(scanText(publicOnly(), `uses ${hashAlgorithmName()}`, 'text'), []);
+  assert.equal(scanText(publicOnly(), `uses ${['SHX', '256'].join('-')}`, 'text').length, 1);
+});
+
+test('a finding names list, rule line and class, never the matched text', () => {
+  const sessionId = fakeSessionId();
+
+  const [finding] = scanText(publicOnly(), `session ${sessionId}`, 'text');
+
+  assert.ok(finding);
+  assert.equal(finding.list, 'general.txt');
+  assert.match(finding.rule, /^rule line \d+$/);
+  assert.equal(finding.ruleClass, 'Z12');
+  assert.ok(!JSON.stringify(finding).includes(sessionId));
+});
+
+test('the lists of this repository do not match themselves', () => {
+  const list = publicOnly();
+  for (const file of ['general.txt', 'exceptions.txt']) {
+    const text = readFileSync(path.join(PUBLIC_LIST_FOLDER, file), 'utf8');
+
+    assert.deepEqual(scanText(list, text, file), [], file);
+  }
+});
+
+test('a zero-length match is a hit and cannot be an exception', () => {
+  const rules = parseRules('Z0 - (?=x)', 'general.txt', 'general');
+
+  const findings = scanText(
+    { rules, exceptions: new Set(['']), privatePartActive: false },
+    'x',
+    't',
+  );
+
+  assert.equal(findings.length, 1);
+});
+
+test('exceptions never apply to a private rule', () => {
+  const rules = parseRules(`Z3 i ${PRIVATE_WORD}`, 'private.txt', 'private');
+
+  const findings = scanText(
+    { rules, exceptions: new Set([PRIVATE_WORD]), privatePartActive: true },
+    PRIVATE_WORD,
+    'text',
+  );
+
+  assert.equal(findings.length, 1);
+});
+
+test('a malformed rule, an invalid pattern and an empty list block', () => {
+  assert.throws(() => parseRules('Z0 x pattern', 'l', 'general'), HookBlocked);
+  assert.throws(() => parseRules('Z0 - (unclosed', 'l', 'general'), HookBlocked);
+  assert.throws(() => parseRules('# only a comment\n', 'l', 'general'), HookBlocked);
+});
+
+test('an exception without a reason blocks', () => {
+  assert.throws(() => parseExceptions('WORD\n', 'exceptions.txt'), HookBlocked);
+  assert.deepEqual([...parseExceptions('WORD reason\n', 'exceptions.txt')], ['WORD']);
+});
+
+test('without a private file only the general part loads', () => {
+  const list = publicOnly();
+
+  assert.equal(list.privatePartActive, false);
+  assert.ok(list.rules.every((rule) => rule.kind === 'general'));
+  assert.deepEqual(scanText(list, PRIVATE_WORD, 'text'), []);
+});
+
+test('a named private file adds its rules and its sibling lists', (t) => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const privateFile = writePrivateList(path.join(sandbox.root, 'private'));
+  sandbox.write('../private/general.txt', 'Z9 - \\bmoonwalk[0-9]\\b\n');
+  sandbox.write('../private/exceptions.txt', `${fakeTicketId()} reason for the test\n`);
+
+  const list = loadSearchList({ publicFolder: PUBLIC_LIST_FOLDER, privateFile });
+
+  assert.equal(list.privatePartActive, true);
+  assert.equal(scanText(list, `a ${PRIVATE_WORD} b`, 't')[0]?.list, 'private.txt');
+  assert.equal(scanText(list, `${'moonwalk'}7`, 't')[0]?.list, 'private general.txt');
+  assert.deepEqual(scanText(list, fakeTicketId(), 't'), []);
+});
+
+test('a named private file that is missing or empty blocks', (t) => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+
+  assert.throws(
+    () =>
+      loadSearchList({
+        publicFolder: PUBLIC_LIST_FOLDER,
+        privateFile: path.join(sandbox.root, 'absent', 'private.txt'),
+      }),
+    HookBlocked,
+  );
+  assert.throws(
+    () => loadSearchList({ publicFolder: PUBLIC_LIST_FOLDER, privateFile: '' }),
+    HookBlocked,
+  );
+});

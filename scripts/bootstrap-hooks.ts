@@ -1,0 +1,319 @@
+// Sets and verifies `core.hooksPath` for the repository and the worktree this runs in.
+//
+//   node scripts/bootstrap-hooks.ts [--check] [--switch] [--claude-hook]
+//
+// The hooks are the `.githooks/` folder of the main worktree, so every worktree runs the checks of
+// the base it branched from, never a version it edits itself. A repository-level value that points
+// to another existing hook folder is left in place and reported, unless `--switch` is given: that
+// folder may be a control the owner set up, and replacing it is the owner's decision. With
+// `--switch`, every live worktree gets the new value. A worktree-level value (`config.worktree`,
+// which some clients write) always follows the repository-level value.
+//
+//   --check        change nothing; exit 1 if the state is not right
+//   --switch       replace a foreign repository-level hook folder and fix every live worktree
+//   --claude-hook  print the result as JSON for a Claude Code SessionStart hook
+//
+// Exit codes: 0 hooks active as expected (also when a foreign hook folder was kept), 1 failed.
+// With --claude-hook the exit code is always 0 and a failure is a warning shown to user and agent.
+import { spawnSync } from 'node:child_process';
+import { accessSync, constants, existsSync, statSync } from 'node:fs';
+import path from 'node:path';
+
+const HOOKS_FOLDER = '.githooks';
+const HOOK_ENTRIES = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'] as const;
+const HOOK_PROGRAM = 'temrax-hook.ts';
+const HOOKS_PATH_KEY = 'core.hooksPath';
+const PRIVATE_CHECK_KEY = 'temrax.privateCheck';
+const WORKTREE_CONFIG_KEY = 'extensions.worktreeConfig';
+const IS_WINDOWS = process.platform === 'win32';
+
+class BootstrapFailed extends Error {
+  override readonly name = 'BootstrapFailed';
+}
+
+interface Options {
+  readonly checkOnly: boolean;
+  readonly allowSwitch: boolean;
+  readonly claudeHook: boolean;
+}
+
+interface GitResult {
+  readonly status: number;
+  readonly stdout: string;
+}
+
+interface Report {
+  readonly notes: string[];
+  readonly problems: string[];
+}
+
+function runGit(args: readonly string[], cwd: string): GitResult {
+  const result = spawnSync('git', args, { cwd, encoding: 'utf8', windowsHide: true });
+  if (result.error) throw new BootstrapFailed(`git could not run (${result.error.message})`);
+  return { status: result.status ?? -1, stdout: result.stdout };
+}
+
+function gitOutput(args: readonly string[], cwd: string): string {
+  const result = runGit(args, cwd);
+  if (result.status !== 0) throw new BootstrapFailed(`git ${args.join(' ')} failed`);
+  return result.stdout.trim();
+}
+
+/** All values of a key in one scope; an unset key gives an empty list. */
+function configValues(scope: '--local' | '--worktree', key: string, cwd: string): string[] {
+  const result = runGit(['config', scope, '--get-all', key], cwd);
+  if (result.status === 1) return [];
+  if (result.status !== 0) throw new BootstrapFailed(`git config ${scope} ${key} failed`);
+  return result.stdout.split(/\r?\n/).filter(Boolean);
+}
+
+function writeConfigValue(scope: '--local' | '--worktree', value: string, cwd: string): void {
+  gitOutput(['config', scope, '--replace-all', HOOKS_PATH_KEY, value], cwd);
+}
+
+function slashed(folder: string): string {
+  return folder.replace(/\\/g, '/');
+}
+
+/** Compares folders as the file system does: case-insensitive on Windows. */
+function isSameFolder(left: string, right: string, base: string): boolean {
+  const normalise = (folder: string): string => {
+    const resolved = slashed(path.resolve(base, folder)).replace(/\/+$/, '');
+    return IS_WINDOWS ? resolved.toLowerCase() : resolved;
+  };
+  return normalise(left) === normalise(right);
+}
+
+interface WorktreeEntry {
+  readonly folder: string;
+  readonly isBare: boolean;
+  readonly isPrunable: boolean;
+}
+
+function listWorktrees(cwd: string): WorktreeEntry[] {
+  const entries: WorktreeEntry[] = [];
+  for (const block of gitOutput(['worktree', 'list', '--porcelain'], cwd).split(/\r?\n\r?\n/)) {
+    const lines = block.split(/\r?\n/);
+    const folder = lines.find((line) => line.startsWith('worktree '))?.slice('worktree '.length);
+    if (!folder) continue;
+    entries.push({
+      folder,
+      isBare: lines.includes('bare'),
+      isPrunable: lines.some((line) => line.startsWith('prunable')),
+    });
+  }
+  return entries;
+}
+
+function mainWorktree(worktrees: readonly WorktreeEntry[]): string {
+  const main = worktrees[0];
+  if (!main || main.isBare) {
+    throw new BootstrapFailed('the main worktree is missing or bare; set core.hooksPath by hand');
+  }
+  return main.folder;
+}
+
+/** Lists what is wrong with a hooks folder; an empty list means it is complete. */
+function missingHookFiles(folder: string): string[] {
+  const missing: string[] = [];
+  for (const file of [...HOOK_ENTRIES, HOOK_PROGRAM]) {
+    const full = path.join(folder, file);
+    if (!existsSync(full)) {
+      missing.push(`${file} missing`);
+      continue;
+    }
+    if (!IS_WINDOWS && file !== HOOK_PROGRAM) {
+      try {
+        accessSync(full, constants.X_OK);
+      } catch {
+        missing.push(`${file} not executable`);
+      }
+    }
+  }
+  return missing;
+}
+
+function incompleteHooks(missing: readonly string[]): string {
+  return (
+    `${HOOKS_FOLDER} of the main worktree is incomplete (${missing.join(', ')}); ` +
+    'update the main worktree first'
+  );
+}
+
+function isExistingFolder(folder: string): boolean {
+  try {
+    return statSync(folder).isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+function usesWorktreeConfig(cwd: string): boolean {
+  const result = runGit(['config', '--get', '--type=bool', WORKTREE_CONFIG_KEY], cwd);
+  return result.status === 0 && result.stdout.trim() === 'true';
+}
+
+/** Decides the repository-level value and writes it when allowed; returns the expected value. */
+function settleRepositoryLevel(
+  target: string,
+  mainFolder: string,
+  options: Options,
+  report: Report,
+): string {
+  const values = configValues('--local', HOOKS_PATH_KEY, mainFolder);
+  const current = values.at(-1);
+  const missing = missingHookFiles(target);
+  if (values.length === 1 && current !== undefined && isSameFolder(current, target, mainFolder)) {
+    if (missing.length > 0) report.problems.push(incompleteHooks(missing));
+    return target;
+  }
+  const isForeign =
+    current !== undefined &&
+    !isSameFolder(current, target, mainFolder) &&
+    isExistingFolder(path.resolve(mainFolder, current));
+  if (isForeign && !options.allowSwitch) {
+    report.notes.push(
+      `repository-level ${HOOKS_PATH_KEY} points to another existing hook folder; kept ` +
+        `(switching to ${HOOKS_FOLDER} needs --switch)`,
+    );
+    return current;
+  }
+  if (missing.length > 0) {
+    report.problems.push(incompleteHooks(missing));
+    return current ?? target;
+  }
+  if (options.checkOnly) {
+    report.problems.push(
+      `repository-level ${HOOKS_PATH_KEY} is not ${HOOKS_FOLDER} of the main worktree`,
+    );
+    return target;
+  }
+  writeConfigValue('--local', target, mainFolder);
+  report.notes.push(
+    `repository-level ${HOOKS_PATH_KEY} set to ${HOOKS_FOLDER} of the main worktree`,
+  );
+  return target;
+}
+
+/** Makes a worktree-level value, if the repository reads one, equal to the expected value. */
+function settleWorktreeLevel(
+  folder: string,
+  expected: string,
+  options: Options,
+  report: Report,
+): void {
+  if (!usesWorktreeConfig(folder)) return;
+  const values = configValues('--worktree', HOOKS_PATH_KEY, folder);
+  if (values.length === 0) return;
+  if (values.length === 1 && values[0] !== undefined && isSameFolder(values[0], expected, folder)) {
+    return;
+  }
+  if (options.checkOnly) {
+    report.problems.push(`worktree-level ${HOOKS_PATH_KEY} differs in ${slashed(folder)}`);
+    return;
+  }
+  writeConfigValue('--worktree', expected, folder);
+  report.notes.push(`worktree-level ${HOOKS_PATH_KEY} fixed in ${slashed(folder)}`);
+}
+
+function verifyEffectiveValue(folder: string, expected: string, report: Report): void {
+  const result = runGit(['config', '--get', HOOKS_PATH_KEY], folder);
+  const effective = result.status === 0 ? result.stdout.trim() : undefined;
+  if (effective === undefined || !isSameFolder(effective, expected, folder)) {
+    report.problems.push(
+      `effective ${HOOKS_PATH_KEY} in ${slashed(folder)} is not the expected one`,
+    );
+  }
+}
+
+function verifyPrivateCheck(cwd: string, report: Report): void {
+  const result = runGit(['config', '--get', PRIVATE_CHECK_KEY], cwd);
+  if (result.status === 1) {
+    report.notes.push(`${PRIVATE_CHECK_KEY} not set: the general part of the search list runs`);
+    return;
+  }
+  const file = result.stdout.trim();
+  if (result.status !== 0 || file === '' || !existsSync(file)) {
+    report.problems.push(`${PRIVATE_CHECK_KEY} is set but its file is missing: every hook blocks`);
+    return;
+  }
+  report.notes.push(`${PRIVATE_CHECK_KEY} set: the private part of the search list runs too`);
+}
+
+function showOrigins(folder: string): string {
+  const result = runGit(['config', '--show-origin', '--get-all', HOOKS_PATH_KEY], folder);
+  return result.stdout.trim() || '(not set)';
+}
+
+export function bootstrap(cwd: string, options: Options): Report {
+  const report: Report = { notes: [], problems: [] };
+  const here = gitOutput(['rev-parse', '--show-toplevel'], cwd);
+  const worktrees = listWorktrees(here);
+  const mainFolder = mainWorktree(worktrees);
+  const target = slashed(path.join(mainFolder, HOOKS_FOLDER));
+  const expected = settleRepositoryLevel(target, mainFolder, options, report);
+  const folders = options.allowSwitch
+    ? worktrees.filter((entry) => !entry.isBare && !entry.isPrunable).map((entry) => entry.folder)
+    : [here];
+  for (const folder of folders) {
+    settleWorktreeLevel(folder, expected, options, report);
+    verifyEffectiveValue(folder, expected, report);
+    report.notes.push(`${slashed(folder)}: ${showOrigins(folder).replace(/\r?\n/g, '; ')}`);
+  }
+  verifyPrivateCheck(here, report);
+  return report;
+}
+
+function parseOptions(args: readonly string[]): Options {
+  const known = new Set(['--check', '--switch', '--claude-hook']);
+  const unknown = args.filter((arg) => !known.has(arg));
+  if (unknown.length > 0) throw new BootstrapFailed(`unknown option ${unknown.join(' ')}`);
+  const options = {
+    checkOnly: args.includes('--check'),
+    allowSwitch: args.includes('--switch'),
+    claudeHook: args.includes('--claude-hook'),
+  };
+  if (options.checkOnly && options.allowSwitch) {
+    throw new BootstrapFailed('--check and --switch exclude each other');
+  }
+  return options;
+}
+
+function summary(report: Report): string {
+  const verdict =
+    report.problems.length === 0
+      ? 'Git hooks: verified.'
+      : 'Git hooks: FAILED. Commits and pushes may run unchecked; fix this before the first commit.';
+  return [verdict, ...report.problems.map((p) => `problem: ${p}`), ...report.notes].join('\n');
+}
+
+function printClaudeHookResult(report: Report): void {
+  const text = summary(report);
+  const output: Record<string, unknown> = {
+    hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: text },
+  };
+  if (report.problems.length > 0) output['systemMessage'] = text;
+  process.stdout.write(`${JSON.stringify(output)}\n`);
+}
+
+function main(): number {
+  let options: Options = { checkOnly: false, allowSwitch: false, claudeHook: false };
+  let report: Report;
+  try {
+    options = parseOptions(process.argv.slice(2));
+    report = bootstrap(process.cwd(), options);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : 'unknown error';
+    report = { notes: [], problems: [reason] };
+  }
+  if (options.claudeHook) {
+    // Claude Code reads the JSON only on exit 0; the failure reaches user and agent through it.
+    printClaudeHookResult(report);
+    return 0;
+  } else {
+    (report.problems.length === 0 ? process.stdout : process.stderr).write(`${summary(report)}\n`);
+  }
+  return report.problems.length === 0 ? 0 : 1;
+}
+
+if (import.meta.main) process.exitCode = main();

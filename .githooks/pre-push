@@ -1,0 +1,3 @@
+#!/bin/sh
+# Temrax Git hook entry: pre-push. The checks live in temrax-hook.ts next to this file.
+exec node "$(dirname "$0")/temrax-hook.ts" pre-push "$@"

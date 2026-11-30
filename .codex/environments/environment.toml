@@ -1,0 +1,15 @@
+# Local environment of the Codex app: the setup script runs when the app creates a worktree.
+# It sets and verifies core.hooksPath (see scripts/bootstrap-hooks.ts); a failure stops the setup.
+version = 1
+name = "Temrax"
+
+[setup]
+script = '''
+node scripts/bootstrap-hooks.ts
+'''
+
+[setup.win32]
+script = '''
+node scripts/bootstrap-hooks.ts
+exit $LASTEXITCODE
+'''
