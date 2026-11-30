@@ -87,15 +87,19 @@ function writeConfigValue(scope: '--local' | '--worktree', value: string, cwd: s
   gitOutput(['config', scope, '--replace-all', HOOKS_PATH_KEY, value], cwd);
 }
 
+/** Forward slashes for display and for the value written on Windows; a no-op elsewhere. */
 function slashed(folder: string): string {
-  return folder.replace(/\\/g, '/');
+  return IS_WINDOWS ? folder.replace(/\\/g, '/') : folder;
 }
 
-/** Compares folders as the file system does: case-insensitive on Windows. */
+/**
+ * Compares folders as the file system does: on Windows `\` and `/` are both separators and case
+ * does not matter; elsewhere a backslash is an ordinary character and case matters.
+ */
 function isSameFolder(left: string, right: string, base: string): boolean {
   const normalise = (folder: string): string => {
-    const resolved = slashed(path.resolve(base, folder)).replace(/\/+$/, '');
-    return IS_WINDOWS ? resolved.toLowerCase() : resolved;
+    const resolved = slashed(path.resolve(base, folder));
+    return IS_WINDOWS ? resolved.replace(/\/+$/, '').toLowerCase() : resolved;
   };
   return normalise(left) === normalise(right);
 }
@@ -274,8 +278,9 @@ function verifyWorktree(folder: string, expected: string, report: Report): void 
     report.problems.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} is not set`);
     return;
   }
+  // The files are checked in the folder Git itself would use; slashes change only on Windows.
   const resolved = slashed(path.resolve(folder, value));
-  const missing = missingHookFiles(resolved, HOOK_ENTRIES);
+  const missing = missingHookFiles(path.resolve(folder, value), HOOK_ENTRIES);
   const entries =
     missing.length === 0 ? 'entry files present' : `entry files: ${missing.join(', ')}`;
   report.notes.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} ${resolved} from ${origin}; ${entries}`);

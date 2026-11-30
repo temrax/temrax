@@ -288,6 +288,29 @@ test('a value with a trailing line break is replaced and the hooks then run', (t
   assert.notEqual(commit.status, 0, 'the pre-commit hook of the main worktree must run');
 });
 
+test(
+  'outside Windows a trailing backslash is another folder: replaced, rejected by --check',
+  { skip: process.platform === 'win32' && 'a backslash is a separator on Windows' },
+  (t) => {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    const expected = path.join(sandbox.repository, '.githooks');
+    sandbox.git(['config', 'core.hooksPath', `${expected}\\`]);
+
+    const checked = bootstrap(sandbox, worktree, '--check');
+    const result = bootstrap(sandbox, worktree);
+    const exact = sandbox.git(['config', '-z', '--get', 'core.hooksPath'], { cwd: worktree });
+    writeFileSync(path.join(expected, 'pre-commit'), '#!/bin/sh\nexit 1\n');
+    writeFileSync(path.join(worktree, 'probe.md'), 'probe\n');
+    sandbox.git(['add', 'probe.md'], { cwd: worktree });
+    const commit = sandbox.git(['commit', '-q', '-m', 'Probe'], { cwd: worktree });
+
+    assert.equal(checked.status, 1);
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(exact.stdout, `${expected}\0`);
+    assert.notEqual(commit.status, 0, 'the pre-commit hook of the main worktree must run');
+  },
+);
+
 test('a foreign hook folder given with ~ is read as Git reads it and kept', (t) => {
   const { sandbox, worktree } = repositoryWithWorktree(t);
   const home = path.join(sandbox.root, 'home');
