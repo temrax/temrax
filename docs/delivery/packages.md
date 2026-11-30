@@ -17,9 +17,11 @@ recorded yet.
 | M0.6  | Replay and acceptance of the mechanics foundation                     | –                                                                               | delivered | [#8](https://github.com/temrax/temrax/pull/8)   |
 | M0.7  | Windows proof of process supervision                                  | –                                                                               | delivered | [#9](https://github.com/temrax/temrax/pull/9)   |
 | M0.8  | Glossary                                                              | –                                                                               | delivered | [#5](https://github.com/temrax/temrax/pull/5)   |
-| M0.9  | Architecture register in English                                      | –                                                                               | open      | –                                               |
+| M0.9  | Architecture register in English                                      | –                                                                               | delivered | [#10](https://github.com/temrax/temrax/pull/10) |
 | M0.10 | Requirements register and claims table in English                     | –                                                                               | open      | –                                               |
 | M0.11 | README and public presence                                            | –                                                                               | open      | –                                               |
 | M0.12 | Extraction tool and trial extraction (outside this repository)        | –                                                                               | open      | –                                               |
 | M0.13 | Bootstrap reads hook paths through Git                                | –                                                                               | delivered | [#6](https://github.com/temrax/temrax/pull/6)   |
 | M0.14 | Check texts as GitHub renders them                                    | REQ-SEC-008                                                                     | delivered | [#11](https://github.com/temrax/temrax/pull/11) |
+
+M0.9 architecture register — reviewed 2026-11-30.
