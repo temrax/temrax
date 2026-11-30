@@ -1,0 +1,21 @@
+name: Question or proposal
+description: Ask about Temrax or suggest an improvement.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a suspected vulnerability, use [private reporting](https://github.com/temrax/temrax/security/advisories/new). Remove secrets, personal information and local paths from public examples.
+  - type: textarea
+    id: context
+    attributes:
+      label: What are you trying to do?
+      description: Name the component or documentation you are working with.
+    validations:
+      required: true
+  - type: textarea
+    id: request
+    attributes:
+      label: Question or proposed change
+      description: What would you like to understand or improve?
+    validations:
+      required: true

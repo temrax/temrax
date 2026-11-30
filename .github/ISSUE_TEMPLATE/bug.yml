@@ -1,0 +1,28 @@
+name: Bug report
+description: Report unexpected behavior in Temrax.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a suspected vulnerability, use [private reporting](https://github.com/temrax/temrax/security/advisories/new). Remove secrets, personal information and local paths from public examples.
+  - type: input
+    id: revision
+    attributes:
+      label: Revision tested
+      description: Which commit did you run?
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the relevant component, operating system and commands.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and observed results
+      description: What did you expect, and what happened?
+    validations:
+      required: true
