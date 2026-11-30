@@ -13,11 +13,15 @@
 //   node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
 //   node scripts/checked-gh.ts issue create --title <title> --body-file <file>
 //   node scripts/checked-gh.ts issue comment <number> --body-file <file>
-//   node scripts/checked-gh.ts api <POST|PATCH|PUT|DELETE> <endpoint> [--body-file <json file>]
+//   node scripts/checked-gh.ts pr update-branch <number>
+//
+// There is no generic API write: an endpoint can publish content in forms the text check does not
+// decode (base64 file content) or merge without the account check. Each write agents need is a
+// verb of its own.
 //
 // Options take their value as the next argument or after `=`. Every value and every file content
-// is checked twice: as written, and as GitHub renders it (JSON escapes of an API body, numeric
-// character references and invisible characters decoded). The checked bytes are copied below the
+// is checked twice: as written, and as GitHub renders it (character references decoded,
+// invisible characters removed; a named reference other than the common ones is refused). The checked bytes are copied below the
 // working folder and `gh` gets that copy by a short relative path, so it sends exactly what was
 // checked and never a host path. Every call targets the repository of the checkout's `origin` by
 // name (`GH_REPO` and `GH_HOST` are refused). `gh` runs without a terminal on standard input, so it
@@ -57,8 +61,6 @@ const ORIGIN_URL =
 
 const NUMBER = /^[1-9][0-9]{0,9}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
-const ENDPOINT = /^[A-Za-z0-9][A-Za-z0-9._~/-]*(?:\?[A-Za-z0-9._~=&%-]*)?$/;
-const API_METHODS = new Set(['POST', 'PATCH', 'PUT', 'DELETE']);
 const REVIEW_MODES = ['--approve', '--comment', '--request-changes'] as const;
 
 /** A request this command will not send; the reason names the verb or option, never a text. */
@@ -111,7 +113,7 @@ interface OptionSpec {
   readonly ghOption: string;
 }
 
-type PositionalKind = 'number' | 'method' | 'endpoint';
+type PositionalKind = 'number';
 
 interface VerbSpec {
   readonly positionals: readonly PositionalKind[];
@@ -230,12 +232,13 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
     },
   ],
   [
-    'api',
+    'pr update-branch',
     {
-      positionals: ['method', 'endpoint'],
-      options: { '--body-file': file('--input') },
+      positionals: ['number'],
+      options: {},
       required: [],
-      command: ([method, endpoint]) => ['api', `--method=${method ?? ''}`, endpoint ?? ''],
+      // Merges the base branch into the pull request branch; never a rebase.
+      command: ([number]) => ['pr', 'update-branch', number ?? ''],
     },
   ],
 ]);
@@ -243,7 +246,7 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
 /** The call to send: `gh` arguments with placeholders for the checked files. */
 export interface PlannedCall {
   readonly verb: string;
-  /** Every value given as text (title, branch, number, endpoint …), checked before sending. */
+  /** Every value given as text (title, branch, number …), checked before sending. */
   readonly texts: readonly string[];
   readonly files: readonly { readonly option: string; readonly path: string }[];
   readonly ghArgs: readonly string[];
@@ -254,15 +257,10 @@ function isValidPositional(kind: PositionalKind, value: string): boolean {
   switch (kind) {
     case 'number':
       return NUMBER.test(value);
-    case 'method':
-      return API_METHODS.has(value);
-    case 'endpoint':
-      return ENDPOINT.test(value);
   }
 }
 
 function splitVerb(args: readonly string[]): { verb: string; rest: readonly string[] } {
-  if (args[0] === 'api') return { verb: 'api', rest: args.slice(1) };
   return { verb: `${args[0] ?? ''} ${args[1] ?? ''}`, rest: args.slice(2) };
 }
 
@@ -354,31 +352,38 @@ function decodeEntity(match: string, hex: string | undefined, decimal: string | 
   return code <= 0x10ffff ? String.fromCodePoint(code) : match;
 }
 
-/** Every string key and value of a JSON document, as GitHub reads them after decoding. */
-function jsonStrings(value: unknown): string[] {
-  if (typeof value === 'string') return [value];
-  if (Array.isArray(value)) return value.flatMap(jsonStrings);
-  if (typeof value === 'object' && value !== null) {
-    return Object.entries(value).flatMap(([key, entry]) => [key, ...jsonStrings(entry)]);
+// The named character references Markdown texts commonly use; any other is refused rather than
+// decoded, because a full table would be one more decoder to keep in step with GitHub's.
+const COMMON_NAMED_REFERENCES: ReadonlyMap<string, string> = new Map([
+  ['amp', '&'],
+  ['lt', '<'],
+  ['gt', '>'],
+  ['quot', '"'],
+  ['apos', "'"],
+  ['nbsp', '\u00A0'],
+]);
+const NAMED_REFERENCE = /&([A-Za-z][A-Za-z0-9]*);/g;
+
+function decodeNamedReference(match: string, name: string): string {
+  const character = COMMON_NAMED_REFERENCES.get(name);
+  if (character === undefined) {
+    throw new CommandRefused(
+      `a text holds a named character reference other than &${[...COMMON_NAMED_REFERENCES.keys()].join('; &')};`,
+    );
   }
-  return [];
+  return character;
 }
 
 /**
- * The text as GitHub shows it: JSON string escapes of an API body decoded, numeric character
- * references decoded, invisible characters removed. It is checked next to the raw text,
- * so an encoded name cannot pass.
+ * The text as GitHub shows it: character references decoded (numeric ones and the common named
+ * ones; any other named one is refused), invisible characters removed. It is checked next to the
+ * raw text, so an encoded name cannot pass.
  */
-export function renderedText(raw: string, isJson: boolean): string {
-  let text = raw;
-  if (isJson) {
-    try {
-      text = jsonStrings(JSON.parse(raw)).join('\n');
-    } catch {
-      throw new CommandRefused('the API body file is not valid JSON');
-    }
-  }
-  return text.replace(NUMERIC_ENTITY, decodeEntity).replace(INVISIBLE_CHARACTERS, '');
+export function renderedText(raw: string): string {
+  return raw
+    .replace(NAMED_REFERENCE, decodeNamedReference)
+    .replace(NUMERIC_ENTITY, decodeEntity)
+    .replace(INVISIBLE_CHARACTERS, '');
 }
 
 function mergingAuthorName(account: MergingAccount): string {
@@ -399,14 +404,12 @@ function checkPlannedTexts(
   const contents = plan.files.map((entry) => readTextFile(entry.path));
   const argumentText = [plan.verb, ...plan.texts].join('\n');
   const findings = checkText(searchList, argumentText, 'arguments');
-  findings.push(
-    ...checkText(searchList, renderedText(argumentText, false), 'arguments (rendered)'),
-  );
+  findings.push(...checkText(searchList, renderedText(argumentText), 'arguments (rendered)'));
   plan.files.forEach((entry, index) => {
     const content = contents[index]?.toString('utf8') ?? '';
     const name = path.basename(entry.path);
     findings.push(...checkText(searchList, content, name));
-    const rendered = renderedText(content, entry.option === '--input');
+    const rendered = renderedText(content);
     findings.push(...checkText(searchList, rendered, `${name} (rendered)`));
   });
   if (plan.isMerge) {
@@ -447,10 +450,9 @@ function sendCheckedCopies(
   }
 }
 
-/** The `gh` arguments with the explicit target: `--repo` for pull requests and issues. */
+/** The `gh` arguments with the explicit target as `--repo`. */
 export function targetedArgs(plan: PlannedCall, target: Target): string[] {
   const [first = '', second = '', ...rest] = plan.ghArgs;
-  if (first === 'api') return ['api', `--hostname=${target.host}`, ...plan.ghArgs.slice(1)];
   return [first, second, `--repo=${target.host}/${target.repository}`, ...rest];
 }
 

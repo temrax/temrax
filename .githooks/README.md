@@ -71,12 +71,13 @@ node scripts/checked-gh.ts pr ready <number>
 node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
 node scripts/checked-gh.ts issue create --title "<title>" --body-file <file>
 node scripts/checked-gh.ts issue comment <number> --body-file <file>
-node scripts/checked-gh.ts api <POST|PATCH|PUT|DELETE> <endpoint> [--body-file <json file>]
+node scripts/checked-gh.ts pr update-branch <number>
 ```
 
 Every call targets the repository of the checkout's `origin` by name; `GH_REPO` and `GH_HOST` are
-refused. Texts are checked as written and as GitHub renders them (JSON escapes of an API body, numeric
-character references, invisible characters). `gh` gets a checked copy of each body file by a short
+refused. Texts are checked as written and as GitHub renders them (character references decoded, invisible
+characters removed; a named reference other than the common ones is refused). There is no generic
+API write: each write agents need is a verb of its own. `gh` gets a checked copy of each body file by a short
 relative path and never gets a terminal to prompt on; its output is passed on line by line, and a
 line that hits the search list is withheld. A merge is always a squash merge; before it, the command checks the display name of the
 merging account on the host of the target repository, which a squash merge writes as author name,

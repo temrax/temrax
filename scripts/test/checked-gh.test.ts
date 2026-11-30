@@ -41,7 +41,7 @@ interface Fixture {
 }
 
 const CLEAN_ACCOUNT: MergingAccount = { name: 'Ada Example', login: 'ada-example' };
-const FILE_OPTIONS = ['--body-file', '--input'];
+const FILE_OPTIONS = ['--body-file'];
 
 /** A stub `gh` that records its arguments and the content of every file argument at call time. */
 function fixture(t: TestContext): Fixture {
@@ -146,12 +146,12 @@ test('the command builds the gh call of each verb itself', () => {
       ['pr', 'ready', '7'],
     ],
     [
-      ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--delete-branch'],
-      ['pr', 'merge', '7', `--match-head-commit=${COMMIT}`, '--delete-branch', '--squash'],
+      ['pr', 'update-branch', '7'],
+      ['pr', 'update-branch', '7'],
     ],
     [
-      ['api', 'PUT', 'repos/o/r/pulls/2/update-branch'],
-      ['api', '--method=PUT', 'repos/o/r/pulls/2/update-branch'],
+      ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--delete-branch'],
+      ['pr', 'merge', '7', `--match-head-commit=${COMMIT}`, '--delete-branch', '--squash'],
     ],
     [
       ['pr', 'create', '--title', '-starts with a dash', '--body-file', 'b.md'],
@@ -193,43 +193,52 @@ test('a secret in a comment body is rejected by gitleaks without printing it', (
   assert.ok(!printed.includes(token));
 });
 
-test('review, edit, issue comment and API bodies are checked like pull request bodies', (t) => {
+test('review, edit and issue comment bodies are checked like pull request bodies', (t) => {
   const f = fixture(t);
   const dirty = f.writeText('dirty.md', `${PRIVATE_WORD}\n`);
-  const dirtyJson = f.writeText('dirty.json', JSON.stringify({ description: PRIVATE_WORD }));
-  const clean = f.writeText('clean.json', '{"expected_head_sha":"abc"}\n');
 
   assert.equal(f.run(['pr', 'review', '7', '--comment', '--body-file', dirty]), EXIT_FINDINGS);
   assert.equal(f.run(['pr', 'edit', '7', `--body-file=${dirty}`]), EXIT_FINDINGS);
   assert.equal(f.run(['issue', 'comment', '3', '--body-file', dirty]), EXIT_FINDINGS);
-  assert.equal(f.run(['api', 'PATCH', 'repos/o/r', '--body-file', dirtyJson]), EXIT_FINDINGS);
-  assert.equal(f.run(['api', 'PUT', 'repos/o/r/pulls/2/update-branch', '--body-file', clean]), 0);
-  assert.equal(f.calls.length, 1);
-  assert.equal(f.calls[0]?.files.get('--input'), '{"expected_head_sha":"abc"}\n');
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.run(['pr', 'update-branch', '7']), 0);
+  assert.deepEqual(f.calls[0]?.args, ['pr', 'update-branch', '--repo=github.com/o/r', '7']);
 });
 
-test('a text is also checked as GitHub renders it: JSON escapes, character references, invisible characters', (t) => {
+test('a text is also checked as GitHub renders it: character references, invisible characters', (t) => {
   const f = fixture(t);
   const [first = '', ...rest] = PRIVATE_WORD;
-  const escaped = `\\u${first.charCodeAt(0).toString(16).padStart(4, '0')}${rest.join('')}`;
-  const jsonBody = f.writeText('escaped.json', `{"title":"T","body":"${escaped}"}`);
-  const entityBody = f.writeText(
-    'entity.md',
-    `Written with &#${first.charCodeAt(0)};${rest.join('')}\n`,
+  const tail = rest.join('');
+  const numeric = f.writeText('numeric.md', `Written with &#${first.charCodeAt(0)};${tail}\n`);
+  const hex = f.writeText(
+    'hex.md',
+    `Written with &#x${first.charCodeAt(0).toString(16)};${tail}\n`,
   );
-  const splitBody = f.writeText('split.md', `Written with ${first}​${rest.join('')}\n`);
-  const notJson = f.writeText('not.json', '{"title": ');
+  const split = f.writeText('split.md', `Written with ${first}​${tail}\n`);
+  const common = f.writeText('common.md', `Fish &amp; chips &lt;3 &quot;ok&quot;&nbsp;done\n`);
 
-  assert.equal(f.run(['api', 'POST', 'repos/o/r/issues', '--body-file', jsonBody]), EXIT_FINDINGS);
-  assert.equal(f.run(['pr', 'comment', '7', '--body-file', entityBody]), EXIT_FINDINGS);
-  assert.equal(f.run(['pr', 'comment', '7', '--body-file', splitBody]), EXIT_FINDINGS);
+  assert.equal(f.run(['pr', 'comment', '7', '--body-file', numeric]), EXIT_FINDINGS);
+  assert.equal(f.run(['pr', 'comment', '7', '--body-file', hex]), EXIT_FINDINGS);
+  assert.equal(f.run(['pr', 'comment', '7', '--body-file', split]), EXIT_FINDINGS);
+  assert.equal(f.calls.length, 0);
+  assert.match(f.output.join('\n'), /in text numeric\.md \(rendered\)/);
+  assert.doesNotMatch(f.output.join('\n'), new RegExp(PRIVATE_WORD, 'i'));
+  assert.equal(f.run(['pr', 'comment', '7', '--body-file', common]), 0);
+  assert.equal(f.calls.length, 1);
+});
+
+test('round 5: a named character reference other than the common ones is refused', (t) => {
+  const f = fixture(t);
+  const hostPath = f.writeText('path.md', 'see &sol;home&sol;someone&sol;\n');
+  const shy = f.writeText('shy.md', 'quill&shy;feather\n');
+
+  assert.throws(() => f.run(['pr', 'comment', '7', '--body-file', hostPath]), CommandRefused);
+  assert.throws(() => f.run(['pr', 'comment', '7', '--body-file', shy]), CommandRefused);
   assert.throws(
-    () => f.run(['api', 'POST', 'repos/o/r/issues', '--body-file', notJson]),
+    () => f.run(['pr', 'create', '--title', 'a &sol; b', '--body-file', hostPath]),
     CommandRefused,
   );
   assert.equal(f.calls.length, 0);
-  assert.match(f.output.join('\n'), /in text escaped\.json \(rendered\)/);
-  assert.doesNotMatch(f.output.join('\n'), new RegExp(PRIVATE_WORD, 'i'));
 });
 
 test('every call targets the repository of origin; GH_REPO and GH_HOST are refused', () => {
@@ -282,6 +291,12 @@ const REFUSED: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['merge admin', ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--admin']],
   ['merge auto', ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--auto']],
   ['merge with inline body', ['pr', 'merge', '7', '--match-head-commit', COMMIT, '-b', 'x']],
+  [
+    'round 5: base64 content through a generic API write',
+    ['api', 'PUT', 'repos/o/r/contents/a.txt', '--body-file', 'b.json'],
+  ],
+  ['round 5: merge through a generic API write', ['api', 'PUT', 'repos/o/r/pulls/7/merge']],
+  ['update-branch as rebase', ['pr', 'update-branch', '7', '--rebase']],
   ['round 1: field file with =', ['api', 'POST', 'repos/o/r/issues', '-F=body=@body.md']],
   ['round 1: options before merge', ['pr', '--repo=o/r', 'merge', '7', '--admin']],
   [

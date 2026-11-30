@@ -115,7 +115,7 @@ function blockMessage(): string {
   return (
     `${TAG}: this command line uses gh in a way the guard does not allow. Agents write to GitHub ` +
     `only through "${CHECKED_COMMAND} <verb> …" (pr create, pr edit, pr comment, pr review, ` +
-    `pr ready, pr merge, issue create, issue comment, api), run from the main worktree in a line of ` +
+    `pr ready, pr update-branch, pr merge, issue create, issue comment), run from the main worktree in a line of ` +
     `its own. Allowed directly are single read calls without pipes or chains: gh pr view|list|` +
     `checks|diff, gh issue view|list, gh run list|view, gh auth status, and gh api <endpoint> ` +
     `with --jq, --paginate, --header or -X GET`
