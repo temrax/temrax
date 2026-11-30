@@ -112,6 +112,10 @@
               {
                 "context": "secrets",
                 "integration_id": 15368
+              },
+              {
+                "context": "windows-proof",
+                "integration_id": 15368
               }
             ]
           }
