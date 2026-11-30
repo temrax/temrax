@@ -1,0 +1,10 @@
+{
+  "name": "@temrax/bench",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "@temrax/adapters": "workspace:0.0.0",
+    "@temrax/suite-format": "workspace:0.0.0"
+  }
+}

@@ -89,6 +89,16 @@ jobs:
       - name: Run the test suite
         run: pnpm test
 
+      - name: Trace the offline mechanics suite
+        if: matrix.line == '26'
+        shell: bash
+        run: |
+          if ! command -v strace >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install -y strace
+          fi
+          bash packages/bench/test/offline.sh
+
   secrets:
     name: secrets
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}

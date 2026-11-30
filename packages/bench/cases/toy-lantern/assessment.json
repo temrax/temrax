@@ -1,0 +1,13 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-lantern",
+  "kind": "SHIP",
+  "reference": "toy-lantern-order",
+  "oracle": {
+    "mode": "mechanics",
+    "basis": "A ready lantern based on the current shelf revision may advance it.",
+    "expected": {
+      "outcome": "merged"
+    }
+  }
+}
