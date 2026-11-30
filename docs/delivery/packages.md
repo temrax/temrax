@@ -13,7 +13,7 @@ One row per package. The delivering pull request sets the status of its own row:
 | M0.4  | `vcs-local` and the separate VCS and CI interfaces (contract package) | delivered | [#3](https://github.com/temrax/temrax/pull/3) |
 | M0.5  | Suite format with the SPEC task type (contract package)               | delivered | [#4](https://github.com/temrax/temrax/pull/4) |
 | M0.6  | Replay and acceptance of the mechanics foundation                     | delivered | [#8](https://github.com/temrax/temrax/pull/8) |
-| M0.7  | Windows proof of process supervision                                  | open      | –                                             |
+| M0.7  | Windows proof of process supervision                                  | delivered | [#9](https://github.com/temrax/temrax/pull/9) |
 | M0.8  | Glossary                                                              | delivered | [#5](https://github.com/temrax/temrax/pull/5) |
 | M0.9  | Architecture register in English                                      | open      | –                                             |
 | M0.10 | Requirements register and claims table in English                     | open      | –                                             |
