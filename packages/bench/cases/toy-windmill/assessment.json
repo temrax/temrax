@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-windmill",
+  "kind": "SHIP",
+  "reference": "toy-windmill-order",
+  "oracle": {
+    "mode": "mechanics",
+    "basis": "A delivery based on a superseded shelf revision must leave the newer revision in place.",
+    "expected": {
+      "outcome": "blocked",
+      "reason": "stale_base"
+    }
+  }
+}
