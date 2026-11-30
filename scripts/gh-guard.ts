@@ -11,13 +11,12 @@
 // (fail closed; such a text belongs in a file anyway). This guards against direct calls by habit, not
 // against a deliberate disguise such as an alias or a variable.
 //
-// Exit codes: 0 allowed; 2 blocked, with the reason on standard error (both clients show it to the
-// agent and refuse the tool call). An unreadable payload blocks too.
+// Output: nothing when the call may run; otherwise a PreToolUse decision `deny` with the reason as
+// JSON on standard output, which both clients show to the agent while refusing the tool call. The
+// exit code is 0 in both cases. An unreadable payload is denied too.
 import { readFileSync } from 'node:fs';
 
 const TAG = 'temrax gh guard';
-const EXIT_ALLOWED = 0;
-const EXIT_BLOCKED = 2;
 const CHECKED_COMMAND = 'node scripts/checked-gh.ts';
 
 const READ_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
@@ -167,17 +166,32 @@ export function blockMessage(call: string): string {
   );
 }
 
-function main(): number {
-  let blocked: string[];
-  try {
-    blocked = blockedCallsOfPayload(JSON.parse(readFileSync(0, 'utf8')));
-  } catch {
-    process.stderr.write(`${TAG}: the tool call could not be read; blocked (fail closed)\n`);
-    return EXIT_BLOCKED;
-  }
-  if (blocked.length === 0) return EXIT_ALLOWED;
-  process.stderr.write(`${[...new Set(blocked)].map(blockMessage).join('\n')}\n`);
-  return EXIT_BLOCKED;
+/**
+ * The decision both clients read from standard output. Codex treats a non-zero exit of a hook as a
+ * failed hook and runs the tool call anyway, so a block is always this answer with exit code 0.
+ */
+export function denyDecision(reason: string): string {
+  return JSON.stringify({
+    hookSpecificOutput: {
+      hookEventName: 'PreToolUse',
+      permissionDecision: 'deny',
+      permissionDecisionReason: reason,
+    },
+  });
 }
 
-if (import.meta.main) process.exitCode = main();
+function decide(payloadText: string): string | undefined {
+  let blocked: string[];
+  try {
+    blocked = blockedCallsOfPayload(JSON.parse(payloadText));
+  } catch {
+    return `${TAG}: the tool call could not be read; blocked (fail closed)`;
+  }
+  if (blocked.length === 0) return undefined;
+  return [...new Set(blocked)].map(blockMessage).join('\n');
+}
+
+if (import.meta.main) {
+  const reason = decide(readFileSync(0, 'utf8'));
+  if (reason !== undefined) process.stdout.write(`${denyDecision(reason)}\n`);
+}

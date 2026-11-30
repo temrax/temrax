@@ -10,13 +10,27 @@ import { findBlockedCalls } from '../gh-guard.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const GUARD = path.join(ROOT, 'scripts', 'gh-guard.ts');
-const EXIT_BLOCKED = 2;
 
-function runGuard(payload: unknown) {
-  return spawnSync(process.execPath, [GUARD], {
+interface GuardAnswer {
+  readonly status: number | null;
+  readonly denied: boolean;
+  readonly reason: string;
+}
+
+/** Runs the guard as a client does; a block is a `deny` decision on standard output, exit 0. */
+function runGuard(payload: unknown): GuardAnswer {
+  const result = spawnSync(process.execPath, [GUARD], {
     input: typeof payload === 'string' ? payload : JSON.stringify(payload),
     encoding: 'utf8',
   });
+  if (result.stdout.trim() === '') return { status: result.status, denied: false, reason: '' };
+  const decision = JSON.parse(result.stdout).hookSpecificOutput;
+  assert.equal(decision.hookEventName, 'PreToolUse');
+  return {
+    status: result.status,
+    denied: decision.permissionDecision === 'deny',
+    reason: decision.permissionDecisionReason,
+  };
 }
 
 function claudePayload(command: string, toolName = 'Bash') {
@@ -42,15 +56,16 @@ function codexPayload(command: string) {
 test('a direct gh pr create is blocked in a Claude Code session, with a message naming the command', () => {
   const result = runGuard(claudePayload('gh pr create --title "Add x" --body-file body.md'));
 
-  assert.equal(result.status, EXIT_BLOCKED);
-  assert.match(result.stderr, /direct "gh pr create" is blocked/);
-  assert.match(result.stderr, /node scripts\/checked-gh\.ts pr create/);
+  assert.equal(result.status, 0);
+  assert.ok(result.denied);
+  assert.match(result.reason, /direct "gh pr create" is blocked/);
+  assert.match(result.reason, /node scripts\/checked-gh\.ts pr create/);
 });
 
 test('a direct gh pr create is blocked in a Codex session and through the PowerShell tool', () => {
-  assert.equal(runGuard(codexPayload('gh pr create --fill')).status, EXIT_BLOCKED);
+  assert.ok(runGuard(codexPayload('gh pr create --fill')).denied);
   const powershell = runGuard(claudePayload('& gh.exe pr create --title x', 'PowerShell'));
-  assert.equal(powershell.status, EXIT_BLOCKED);
+  assert.ok(powershell.denied);
 });
 
 test('read calls pass', () => {
@@ -70,7 +85,8 @@ test('read calls pass', () => {
     'git commit -F message.txt',
   ]) {
     const result = runGuard(codexPayload(command));
-    assert.equal(result.status, 0, `${command}: ${result.stderr}`);
+    assert.equal(result.status, 0, command);
+    assert.ok(!result.denied, `${command}: ${result.reason}`);
   }
 });
 
@@ -116,13 +132,13 @@ test('an argument vector payload is checked word by word', () => {
     tool_input: { command: ['gh', 'pr', 'edit', '7'] },
   });
 
-  assert.equal(result.status, EXIT_BLOCKED);
-  assert.match(result.stderr, /"gh pr edit"/);
+  assert.ok(result.denied);
+  assert.match(result.reason, /"gh pr edit"/);
 });
 
 test('a tool call without a command passes; an unreadable payload blocks', () => {
-  assert.equal(runGuard({ tool_name: 'Read', tool_input: { file_path: 'x' } }).status, 0);
-  assert.equal(runGuard('not json').status, EXIT_BLOCKED);
+  assert.ok(!runGuard({ tool_name: 'Read', tool_input: { file_path: 'x' } }).denied);
+  assert.ok(runGuard('not json').denied);
 });
 
 test('both clients run the guard before shell tool calls', () => {
