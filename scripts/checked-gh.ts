@@ -13,10 +13,11 @@
 // of every file whose content `gh` sends (`--body-file`, `api --input`, `api -F key=@file`). The
 // checked bytes are copied into a folder of this command, so `gh` sends exactly what was checked.
 // Options that let text bypass the check (inline bodies, editor, browser, fill from commits,
-// templates, standard input) are refused. `gh` runs without a terminal on standard input, so it
-// never prompts for text. Before a merge the merging account's display name (or its login when the
-// name is empty: a squash merge then writes the login as author name) is checked too; it is never
-// printed.
+// templates, standard input) are refused, and the subcommand of `pr` and `issue` must come first.
+// `gh` runs without a terminal on standard input, so it never prompts for text. Before a merge the
+// merging account's display name (or its login when the name is empty: a squash merge then writes
+// the login as author name) is checked against the search list in memory; it is never printed or
+// written to a file.
 //
 // Exit codes: the exit code of `gh` when it ran; 1 a text hit the search list or gitleaks, nothing
 // was sent; 2 refused or blocked (an option that bypasses the check, a missing file, a failing
@@ -32,6 +33,7 @@ import { HookBlocked } from '../.githooks/lib/process.ts';
 import { NamePrinter, formatFinding, printable } from '../.githooks/lib/report.ts';
 import {
   loadSearchListFromGit,
+  scanText,
   type Finding,
   type SearchList,
 } from '../.githooks/lib/search-list.ts';
@@ -120,6 +122,11 @@ function requireFileValue(file: string | undefined, option: string): string {
 
 /** `gh pr` and `gh issue`: bodies only through --body-file, nothing that bypasses the check. */
 function planTextCommand(args: readonly string[]): PlannedCall {
+  // gh also accepts options before the subcommand (`pr --repo o/r merge`); requiring the
+  // subcommand in second place keeps the merge restrictions from being skipped.
+  if (args[1] === undefined || args[1].startsWith('-')) {
+    throw new CommandRefused('put the subcommand directly after pr or issue, options after it');
+  }
   const isMerge = args[0] === 'pr' && args[1] === 'merge';
   const textFiles: TextFileArgument[] = [];
   for (let index = 2; index < args.length; index += 1) {
@@ -191,7 +198,9 @@ function planApiCommand(args: readonly string[]): PlannedCall {
     } else if (argument.startsWith('--field=')) {
       add(fieldFile(index, '--field=', argument.slice(8)));
     } else if (argument.startsWith('-F')) {
-      add(fieldFile(index, '-F', argument.slice(2)));
+      // gh reads `-Fkey=@file` and `-F=key=@file` alike.
+      const prefix = argument.startsWith('-F=') ? '-F=' : '-F';
+      add(fieldFile(index, prefix, argument.slice(prefix.length)));
     } else if (/^-[^-]./.test(argument) && !API_VALUE_SHORT_OPTIONS.has(argument.slice(0, 2))) {
       throw new CommandRefused(
         `${printable(argument.slice(0, 2))}… refused: write short options separately`,
@@ -255,7 +264,8 @@ function checkPlannedTexts(
   });
   if (plan.isMerge) {
     const name = mergingAuthorName(seams.readMergingAccount());
-    const nameFindings = checkText(searchList, name, '');
+    // In memory only: the name is never written to a file, not even a temporary one for gitleaks.
+    const nameFindings = scanText(searchList, name, '');
     findings.push(
       ...nameFindings.map((finding) => ({
         ...finding,

@@ -67,7 +67,7 @@ node scripts/checked-gh.ts pr merge <number> --squash --match-head-commit <sha>
 node scripts/checked-gh.ts api --method PATCH <endpoint> --input <file>
 ```
 
-It takes the arguments of `gh pr`, `gh issue` and `gh api`. Bodies come from a file; inline bodies,
+It takes the arguments of `gh pr`, `gh issue` and `gh api`, with the subcommand of `pr` and `issue` first. Bodies come from a file; inline bodies,
 editor, browser, fill from commits, templates and standard input are refused, and `gh` never gets a
 terminal to prompt on. Before `gh pr merge` it also checks the display name of the merging account,
 which a squash merge writes as author name, and refuses the merge on a hit without printing the

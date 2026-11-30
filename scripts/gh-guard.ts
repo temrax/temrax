@@ -23,8 +23,6 @@ const READ_SUBCOMMANDS: ReadonlyMap<string, ReadonlySet<string>> = new Map([
   ['pr', new Set(['view', 'list', 'status', 'checks', 'diff', 'checkout'])],
   ['issue', new Set(['view', 'list', 'status'])],
 ]);
-const API_WRITE_OPTIONS = ['-f', '-F', '--field', '--raw-field', '--input'] as const;
-const API_METHOD_OPTIONS = ['-X', '--method'] as const;
 
 interface Word {
   readonly text: string;
@@ -82,47 +80,75 @@ function isGhProgram(word: string): boolean {
   return base === 'gh' || base === 'gh.exe';
 }
 
-function hasOption(args: readonly string[], options: readonly string[]): boolean {
-  return args.some((argument) =>
-    options.some(
-      (option) =>
-        argument === option ||
-        argument.startsWith(`${option}=`) ||
-        (!option.startsWith('--') && argument.startsWith(option) && argument.length > 2),
-    ),
-  );
+const API_WRITE_LONG_OPTIONS = ['--field', '--raw-field', '--input'] as const;
+// Short options of `gh api` that take a value; it may follow glued, with or without `=`.
+const API_VALUE_SHORT_OPTIONS = new Set(['-f', '-F', '-X', '-H', '-q', '-t', '-p']);
+const API_WRITE_SHORT_OPTIONS = new Set(['-f', '-F']);
+// The persistent option of `gh pr` and `gh issue` that may stand before the subcommand.
+const REPOSITORY_OPTIONS = new Set(['-R', '--repo']);
+
+function shortOptionValue(argument: string): string {
+  const value = argument.slice(2);
+  return value.startsWith('=') ? value.slice(1) : value;
 }
 
-/** The method `gh api` uses; GET unless an option names another one. */
-function apiMethods(args: readonly string[]): string[] {
-  const methods: string[] = [];
-  args.forEach((argument, index) => {
-    for (const option of API_METHOD_OPTIONS) {
-      if (argument === option) methods.push(args[index + 1] ?? '');
-      else if (argument.startsWith(`${option}=`)) methods.push(argument.slice(option.length + 1));
-      else if (option === '-X' && argument.startsWith('-X')) methods.push(argument.slice(2));
-    }
-  });
-  return methods;
-}
-
+/**
+ * `gh api` writes with a method other than GET, with fields or with an input file. A cluster of
+ * short options (`-iF`) cannot be classified safely and counts as writing.
+ */
 function isWritingApiCall(args: readonly string[]): boolean {
-  if (hasOption(args, API_WRITE_OPTIONS)) return true;
-  return apiMethods(args).some((method) => method.toUpperCase() !== 'GET');
+  return args.some((argument, index) => {
+    if (
+      API_WRITE_LONG_OPTIONS.some(
+        (option) => argument === option || argument.startsWith(`${option}=`),
+      )
+    ) {
+      return true;
+    }
+    if (argument === '--method') return !isGet(args[index + 1]);
+    if (argument.startsWith('--method=')) return !isGet(argument.slice('--method='.length));
+    if (!/^-[^-]/.test(argument)) return false;
+    const option = argument.slice(0, 2);
+    if (API_WRITE_SHORT_OPTIONS.has(option)) return true;
+    if (option === '-X')
+      return !isGet(argument.length > 2 ? shortOptionValue(argument) : args[index + 1]);
+    return argument.length > 2 && !API_VALUE_SHORT_OPTIONS.has(option);
+  });
+}
+
+function isGet(method: string | undefined): boolean {
+  return method?.toUpperCase() === 'GET';
+}
+
+/** The subcommand of `gh pr` or `gh issue`, after any options that stand before it. */
+function subcommandOf(args: readonly string[]): string | undefined {
+  for (let index = 0; index < args.length; index += 1) {
+    const argument = args[index] ?? '';
+    if (!argument.startsWith('-')) return argument;
+    if (REPOSITORY_OPTIONS.has(argument)) index += 1;
+  }
+  return undefined;
 }
 
 /** Returns the blocked call as `gh <group> <subcommand>`, or undefined when it may run. */
 function blockedGhCall(args: readonly string[]): string | undefined {
-  const [group, subcommand] = args;
-  if (group === 'api') return isWritingApiCall(args.slice(1)) ? 'gh api (writing)' : undefined;
+  const [group, ...rest] = args;
+  if (group === 'api') return isWritingApiCall(rest) ? 'gh api (writing)' : undefined;
   const reads = group === undefined ? undefined : READ_SUBCOMMANDS.get(group);
-  if (!reads || subcommand === undefined || subcommand.startsWith('-')) return undefined;
+  const subcommand = subcommandOf(rest);
+  if (!reads || subcommand === undefined) return undefined;
   return reads.has(subcommand) ? undefined : `gh ${group} ${subcommand}`;
 }
 
-/** Every direct writing `gh` call in a command line, also inside quoted command lines. */
+/**
+ * Every direct writing `gh` call in a command line, also inside quoted command lines. Line
+ * continuations (Bash `\`, PowerShell backtick) are joined first. A backtick is read both as a
+ * separator (Bash command substitution) and as nothing (PowerShell escape).
+ */
 export function findBlockedCalls(line: string): string[] {
-  return findBlockedInCommands(splitCommands(line));
+  const joined = line.replace(/[\\`]\r?\n/g, ' ');
+  const readings = [joined, joined.replaceAll('`', '')];
+  return [...new Set(readings.flatMap((reading) => findBlockedInCommands(splitCommands(reading))))];
 }
 
 function findBlockedInCommands(commands: readonly Command[]): string[] {

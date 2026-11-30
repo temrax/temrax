@@ -58,7 +58,10 @@ function fixture(t: TestContext): Fixture {
         runGh(ghArgs) {
           const fileContents = new Map<number, string>();
           ghArgs.forEach((argument, index) => {
-            const file = argument.replace(/^(--body-file=|--input=|-F[^=]*=@|[^=]*=@)/, '');
+            const file = argument.replace(
+              /^(--body-file=|--input=|-F=[^=]*=@|-F[^=]*=@|[^=]*=@)/,
+              '',
+            );
             try {
               fileContents.set(index, readFileSync(file, 'utf8'));
             } catch {
@@ -172,6 +175,10 @@ test('options that bypass the check are refused before anything runs', (t) => {
     ['api', 'repos/x/y/issues', '-F', 'body=@-'],
     ['api', 'repos/x/y/issues', '-iF', `body=@${body}`],
     ['release', 'create', 'v1', '--notes-file', body],
+    ['pr', '--repo=o/r', 'merge', '7', '--squash', '--admin'],
+    ['pr', '-R', 'o/r', 'merge', '7', '--squash'],
+    ['issue'],
+    ['api', 'repos/x/y/issues', '-F=body=@-'],
   ];
 
   for (const args of refused) {
@@ -216,6 +223,15 @@ test('an API write is checked: fields, input file and file fields', (t) => {
   assert.equal(f.run(['api', '-X', 'POST', 'repos/x/y/issues', '-F', `body=@${clean}`]), 0);
   assert.equal(f.calls[0]?.fileContents.get(5), 'clean field\n');
   assert.match(f.calls[0]?.args[5] ?? '', /^body=@/);
+
+  // gh reads -F=key=@file like -F key=@file
+  assert.equal(f.run(['api', 'repos/x/y/issues', `-F=body=@${dirty}`]), EXIT_FINDINGS);
+  assert.equal(f.run(['api', 'repos/x/y/issues', `-Fbody=@${clean}`]), 0);
+  assert.equal(f.run(['api', 'repos/x/y/issues', `-F=body=@${clean}`]), 0);
+  assert.equal(f.calls.length, 3);
+  assert.equal(f.calls[2]?.fileContents.get(2), 'clean field\n');
+  assert.match(f.calls[2]?.args[2] ?? '', /^-F=body=@/);
+  assert.notEqual(f.calls[2]?.args[2], `-F=body=@${clean}`);
 });
 
 // End to end through the command line with a stub `gh` first on PATH. The stub is a shell script,

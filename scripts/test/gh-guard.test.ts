@@ -153,3 +153,33 @@ test('both clients run the guard before shell tool calls', () => {
   assert.match(codexGroup.hooks[0].command, /scripts\/gh-guard\.ts/);
   assert.match(codexGroup.hooks[0].commandWindows, /scripts\/gh-guard\.ts/);
 });
+
+test('options before the subcommand do not hide a write; a read with them still passes', () => {
+  assert.deepEqual(findBlockedCalls('gh pr --repo=o/r create --title x --body-file b.md'), [
+    'gh pr create',
+  ]);
+  assert.deepEqual(findBlockedCalls('gh pr -R o/r merge 7 --squash'), ['gh pr merge']);
+  assert.deepEqual(findBlockedCalls('gh issue --repo o/r comment 3 --body-file b.md'), [
+    'gh issue comment',
+  ]);
+  assert.deepEqual(findBlockedCalls('gh pr --repo o/r view 7'), []);
+});
+
+test('clustered and glued short options of gh api are classified or denied', () => {
+  assert.deepEqual(findBlockedCalls('gh api repos/o/r/issues/7/comments -iF body=@b.md'), [
+    'gh api (writing)',
+  ]);
+  assert.deepEqual(findBlockedCalls('gh api -iX DELETE repos/o/r/issues/7'), ['gh api (writing)']);
+  assert.deepEqual(findBlockedCalls('gh api -X=PATCH repos/o/r'), ['gh api (writing)']);
+  assert.deepEqual(findBlockedCalls('gh api -X=GET repos/o/r'), []);
+  assert.deepEqual(findBlockedCalls('gh api -XGET repos/o/r -H Accept:x -q .name'), []);
+});
+
+test('line continuations of Bash and PowerShell are joined before reading the command', () => {
+  const bash = ['gh api repos/o/r/issues \\', '  -f title=x'].join('\n');
+  const powershell = ['gh api repos/o/r/issues `', '  -f title=x'].join('\r\n');
+
+  assert.deepEqual(findBlockedCalls(bash), ['gh api (writing)']);
+  assert.deepEqual(findBlockedCalls(powershell), ['gh api (writing)']);
+  assert.deepEqual(findBlockedCalls('gh pr `create --title x'), ['gh pr create']);
+});
