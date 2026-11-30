@@ -74,7 +74,8 @@ node scripts/checked-gh.ts issue comment <number> --body-file <file>
 node scripts/checked-gh.ts api <POST|PATCH|PUT|DELETE> <endpoint> [--body-file <json file>]
 ```
 
-Texts are checked as written and as GitHub renders them (JSON escapes of an API body, numeric
+Every call targets the repository of the checkout's `origin` by name; `GH_REPO` and `GH_HOST` are
+refused. Texts are checked as written and as GitHub renders them (JSON escapes of an API body, numeric
 character references, invisible characters). `gh` gets a checked copy of each body file by a short
 relative path and never gets a terminal to prompt on; its output is passed on line by line, and a
 line that hits the search list is withheld. A merge is always a squash merge; before it, the command checks the display name of the

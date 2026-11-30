@@ -19,9 +19,10 @@
 // is checked twice: as written, and as GitHub renders it (JSON escapes of an API body, numeric
 // character references and invisible characters decoded). The checked bytes are copied below the
 // working folder and `gh` gets that copy by a short relative path, so it sends exactly what was
-// checked and never a host path. `gh` runs in the repository of the working folder, without a
-// terminal on standard input, so it never prompts; its output is passed on line by line, and a line
-// that hits the search list is withheld.
+// checked and never a host path. Every call targets the repository of the checkout's `origin` by
+// name (`GH_REPO` and `GH_HOST` are refused). `gh` runs without a terminal on standard input, so it
+// never prompts; its output is passed on line by line, and a line that hits the search list is
+// withheld.
 // A merge is always a squash merge. Before it, the display name of the merging account on the host
 // of the target repository (its login when the name is empty: a squash merge then writes the login
 // as author name) is checked against the search list in memory; it is never printed or written.
@@ -49,8 +50,10 @@ const EXIT_FINDINGS = 1;
 const EXIT_REFUSED = 2;
 // Name start of the short-lived folder of checked copies; Git ignores it.
 const COPY_FOLDER_PREFIX = '.checked-gh-';
-// Variables that move the merge target away from the checkout's repository.
-const MERGE_TARGET_VARIABLES = ['GH_REPO', 'GH_HOST'] as const;
+// Variables that would move the target away from the checkout's `origin`.
+const TARGET_VARIABLES = ['GH_REPO', 'GH_HOST'] as const;
+const ORIGIN_URL =
+  /^(?:https:\/\/|ssh:\/\/git@|git@)([A-Za-z0-9.-]+)[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
 
 const NUMBER = /^[1-9][0-9]{0,9}$/;
 const COMMIT = /^[0-9a-f]{40}$/;
@@ -63,6 +66,26 @@ export class CommandRefused extends Error {
   override readonly name = 'CommandRefused';
 }
 
+/** Host and `owner/name` of the repository every call targets. */
+export interface Target {
+  readonly host: string;
+  readonly repository: string;
+}
+
+/**
+ * The target from the URL of `origin`. `gh` itself would choose among remotes (an `upstream`
+ * first) or follow `GH_REPO` and `GH_HOST`; the command names the target explicitly instead and
+ * refuses while either variable is set.
+ */
+export function targetOfOrigin(url: string, environment: NodeJS.ProcessEnv): Target {
+  const variable = TARGET_VARIABLES.find((name) => environment[name]);
+  if (variable) throw new CommandRefused(`refused while ${variable} is set`);
+  const parts = ORIGIN_URL.exec(url.trim());
+  if (!parts) throw new CommandRefused('the URL of origin is not a GitHub repository URL');
+  const [, host = '', owner = '', name = ''] = parts;
+  return { host: host.toLowerCase(), repository: `${owner}/${name}` };
+}
+
 /** The account `gh` is logged in with; only read before a merge. */
 export interface MergingAccount {
   readonly name: string;
@@ -72,7 +95,9 @@ export interface MergingAccount {
 export interface GhSeams {
   /** Runs `gh` with these arguments in the working folder and returns its exit code. */
   runGh(args: readonly string[]): number;
-  readMergingAccount(): MergingAccount;
+  /** The repository of the checkout's `origin`, which every call targets. */
+  readTarget(): Target;
+  readMergingAccount(host: string): MergingAccount;
   say(line: string): void;
   /** Folder that `gh` runs in; the checked copies are written below it. */
   readonly workingFolder: string;
@@ -368,6 +393,7 @@ interface CheckedTexts {
 function checkPlannedTexts(
   searchList: SearchList,
   plan: PlannedCall,
+  target: Target,
   seams: GhSeams,
 ): CheckedTexts {
   const contents = plan.files.map((entry) => readTextFile(entry.path));
@@ -384,7 +410,7 @@ function checkPlannedTexts(
     findings.push(...checkText(searchList, rendered, `${name} (rendered)`));
   });
   if (plan.isMerge) {
-    const name = mergingAuthorName(seams.readMergingAccount());
+    const name = mergingAuthorName(seams.readMergingAccount(target.host));
     // In memory only: the name is never written to a file, not even a temporary one for gitleaks.
     findings.push(
       ...scanText(searchList, name, '').map((finding) => ({
@@ -401,10 +427,15 @@ function checkPlannedTexts(
  * Writes the checked bytes into a folder of this command below the working folder and passes them
  * to `gh` by a short relative path, never a host path.
  */
-function sendCheckedCopies(plan: PlannedCall, contents: readonly Buffer[], seams: GhSeams): number {
+function sendCheckedCopies(
+  plan: PlannedCall,
+  target: Target,
+  contents: readonly Buffer[],
+  seams: GhSeams,
+): number {
   const folder = mkdtempSync(path.join(seams.workingFolder, COPY_FOLDER_PREFIX));
   try {
-    const args = [...plan.ghArgs];
+    const args = targetedArgs(plan, target);
     plan.files.forEach((entry, index) => {
       const copy = path.join(folder, `text-${index}`);
       writeFileSync(copy, contents[index] ?? Buffer.alloc(0));
@@ -416,6 +447,13 @@ function sendCheckedCopies(plan: PlannedCall, contents: readonly Buffer[], seams
   }
 }
 
+/** The `gh` arguments with the explicit target: `--repo` for pull requests and issues. */
+export function targetedArgs(plan: PlannedCall, target: Target): string[] {
+  const [first = '', second = '', ...rest] = plan.ghArgs;
+  if (first === 'api') return ['api', `--hostname=${target.host}`, ...plan.ghArgs.slice(1)];
+  return [first, second, `--repo=${target.host}/${target.repository}`, ...rest];
+}
+
 /** Checks every text of the call and runs `gh` only when all are clean. */
 export function runCheckedGh(
   args: readonly string[],
@@ -423,7 +461,8 @@ export function runCheckedGh(
   seams: GhSeams,
 ): number {
   const plan = planCall(args);
-  const { findings, contents } = checkPlannedTexts(searchList, plan, seams);
+  const target = seams.readTarget();
+  const { findings, contents } = checkPlannedTexts(searchList, plan, target, seams);
   if (findings.length > 0) {
     const names = new NamePrinter(searchList);
     for (const finding of findings) seams.say(formatFinding(finding, names));
@@ -432,7 +471,7 @@ export function runCheckedGh(
     );
     return EXIT_FINDINGS;
   }
-  return sendCheckedCopies(plan, contents, seams);
+  return sendCheckedCopies(plan, target, contents, seams);
 }
 
 function say(line: string): void {
@@ -486,25 +525,21 @@ function readGh(args: readonly string[], what: string): string {
   return result.stdout;
 }
 
-/** The host of the repository `gh pr merge` targets from this checkout. */
-function readMergeHost(): string {
-  const variable = MERGE_TARGET_VARIABLES.find((name) => process.env[name]);
-  if (variable) throw new CommandRefused(`merge refused while ${variable} is set`);
-  try {
-    return new URL(readGh(['repo', 'view', '--json', 'url', '--jq', '.url'], 'merge target').trim())
-      .hostname;
-  } catch (error) {
-    if (error instanceof HookBlocked) throw error;
-    throw new HookBlocked('merge target unknown (unexpected gh repo view output)');
-  }
+function readTarget(): Target {
+  const result = spawnSync('git', ['remote', 'get-url', 'origin'], {
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+  if (result.error || result.status !== 0) throw new HookBlocked('the checkout has no origin');
+  return targetOfOrigin(result.stdout, process.env);
 }
 
 /**
- * Reads name and login of the account on the merge target's host; the output is kept in memory,
- * never printed.
+ * Reads name and login of the account on the target host; the output is kept in memory, never
+ * printed.
  */
-function readMergingAccount(): MergingAccount {
-  const output = readGh(['api', '--hostname', readMergeHost(), 'user'], 'merging account');
+function readMergingAccount(host: string): MergingAccount {
+  const output = readGh(['api', `--hostname=${host}`, 'user'], 'merging account');
   try {
     const account = JSON.parse(output) as { name?: unknown; login?: unknown };
     const name = typeof account.name === 'string' ? account.name : '';
@@ -520,6 +555,7 @@ function main(args: readonly string[]): number {
   const searchList = loadSearchListFromGit();
   return runCheckedGh(args, searchList, {
     runGh: (ghArgs) => runGh(ghArgs, searchList),
+    readTarget,
     readMergingAccount,
     say,
     workingFolder: process.cwd(),

@@ -14,7 +14,13 @@ import {
   fakeGithubToken,
   writePrivateList,
 } from '../../.githooks/test/sandbox.ts';
-import { CommandRefused, planCall, runCheckedGh, type MergingAccount } from '../checked-gh.ts';
+import {
+  CommandRefused,
+  planCall,
+  runCheckedGh,
+  targetOfOrigin,
+  type MergingAccount,
+} from '../checked-gh.ts';
 
 const CHECKED_GH = path.resolve(import.meta.dirname, '..', 'checked-gh.ts');
 const EXIT_FINDINGS = 1;
@@ -69,6 +75,7 @@ function fixture(t: TestContext): Fixture {
           calls.push({ args: ghArgs, files });
           return 0;
         },
+        readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
         readMergingAccount: () => account,
         say: (line) => output.push(line),
         workingFolder: folder,
@@ -111,7 +118,13 @@ test('a clean text reaches gh unchanged, through a checked copy that is removed 
   assert.equal(f.calls.length, 1);
   const [call] = f.calls;
   assert.ok(call);
-  assert.deepEqual(call.args.slice(0, 4), ['pr', 'create', '--title=Add a feature', '--draft']);
+  assert.deepEqual(call.args.slice(0, 5), [
+    'pr',
+    'create',
+    '--repo=github.com/o/r',
+    '--title=Add a feature',
+    '--draft',
+  ]);
   assert.equal(call.files.get('--body-file'), text);
   const copy = call.args.at(-1) ?? '';
   assert.match(copy, /^--body-file=\.checked-gh-[^\\/]+[\\/]text-0$/, 'short relative path');
@@ -219,6 +232,27 @@ test('a text is also checked as GitHub renders it: JSON escapes, character refer
   assert.doesNotMatch(f.output.join('\n'), new RegExp(PRIVATE_WORD, 'i'));
 });
 
+test('every call targets the repository of origin; GH_REPO and GH_HOST are refused', () => {
+  const target = { host: 'github.com', repository: 'temrax/temrax' };
+  for (const url of [
+    'https://github.com/temrax/temrax.git',
+    'https://github.com/temrax/temrax',
+    'git@github.com:temrax/temrax.git',
+    'ssh://git@github.com/temrax/temrax.git',
+  ]) {
+    assert.deepEqual(targetOfOrigin(`${url}\n`, {}), target, url);
+  }
+  assert.throws(
+    () => targetOfOrigin('https://github.com/temrax/temrax.git', { GH_REPO: 'o/r' }),
+    CommandRefused,
+  );
+  assert.throws(
+    () => targetOfOrigin('https://github.com/temrax/temrax.git', { GH_HOST: 'x.example' }),
+    CommandRefused,
+  );
+  assert.throws(() => targetOfOrigin('/srv/git/temrax.git', {}), CommandRefused);
+});
+
 // Earlier versions passed gh arguments through; the rows marked with a review round are forms that
 // then reached gh unchecked. Now nothing outside the verbs and their options is accepted.
 const REFUSED: ReadonlyArray<readonly [string, readonly string[]]> = [
@@ -305,6 +339,7 @@ test('a merge with a clean display name runs gh as a squash merge; an empty name
   assert.deepEqual(f.calls[0]?.args, [
     'pr',
     'merge',
+    '--repo=github.com/o/r',
     '7',
     `--match-head-commit=${COMMIT}`,
     '--squash',
@@ -323,6 +358,7 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
   const sandbox = createSandbox();
   t.after(() => sandbox.dispose());
   sandbox.git(['config', 'temrax.privateCheck', writePrivateList(path.join(sandbox.root, 'p'))]);
+  sandbox.git(['remote', 'add', 'origin', 'https://github.com/o/r.git']);
   const bin = path.join(sandbox.root, 'bin');
   mkdirSync(bin);
   const record = path.join(sandbox.root, 'gh-record.txt');
@@ -362,7 +398,7 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
   const recorded = readFileSync(record, 'utf8');
   assert.match(
     recorded,
-    /^pr\ncreate\n--title=T\n--body-file=\.checked-gh-[^/]+\/text-0\nclean body\n$/,
+    /^pr\ncreate\n--repo=github\.com\/o\/r\n--title=T\n--body-file=\.checked-gh-[^/]+\/text-0\nclean body\n$/,
   );
   // gh's output is passed on line by line; a line that hits the search list is withheld.
   assert.equal(clean.stdout, 'https://github.example/o/r/pull/1\n');
