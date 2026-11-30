@@ -10,14 +10,14 @@ The fixture has a root, a live branch with a grandchild, and a second branch tha
 
 ## Observations
 
-Local Windows build `10.0.26300`, Node `v24.14.0`. Each duration is wall time for that stage, including setup and operating-system queries.
+Local Windows build `10.0.26300`, Node `v24.14.0`. The [hosted Windows run](https://github.com/temrax/temrax/actions/runs/46484415471/job/142080022991) used `windows-latest`, Windows build `10.0.26100` and Node `v26.13.1`. Both environments produced the observations below. Each duration is wall time for that stage, including setup and operating-system queries.
 
-| Capability                     |   Local | Result and observation                                                                                                                                                                                      |
-| ------------------------------ | ------: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Start in a separate group      |  693 ms | Yes. Windows delivered a CTRL_BREAK event addressed to the detached witness's PID in its private console.                                                                                                   |
-| Cancel the entire tree         |  904 ms | No. After a successful tree kill, WMI showed the root, branch and grandchild gone. The orphan retained its original PID and creation time.                                                                  |
-| Confirm the end                |  343 ms | Conditional. The observer received a new write from the orphan after cancellation. EOF arrived only after the last writer was released, at which point no fixture remained in WMI.                          |
-| Recover identity after restart | 1179 ms | Root only. A fresh supervisor matched a persisted PID and creation time to the living root and rejected a different birth time. The observer independently saw the same root and orphan across the restart. |
+| Capability                     |   Local |  Hosted | Result and observation                                                                                                                                                                                      |
+| ------------------------------ | ------: | ------: | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Start in a separate group      |  693 ms | 1614 ms | Yes. Windows delivered a CTRL_BREAK event addressed to the detached witness's PID in its private console.                                                                                                   |
+| Cancel the entire tree         |  904 ms |  241 ms | No. After a successful tree kill, WMI showed the root, branch and grandchild gone. The orphan retained its original PID and creation time.                                                                  |
+| Confirm the end                |  343 ms |  184 ms | Conditional. The observer received a new write from the orphan after cancellation. EOF arrived only after the last writer was released, at which point no fixture remained in WMI.                          |
+| Recover identity after restart | 1179 ms |  727 ms | Root only. A fresh supervisor matched a persisted PID and creation time to the living root and rejected a different birth time. The observer independently saw the same root and orphan across the restart. |
 
 ## Implications for M1
 
