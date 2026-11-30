@@ -1,0 +1,10 @@
+{
+  "name": "@temrax/adapters",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/contracts.ts",
+    "./vcs-local": "./src/local.ts"
+  }
+}
