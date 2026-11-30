@@ -162,7 +162,7 @@ export function blockMessage(call: string): string {
   return (
     `${TAG}: direct "${call}" is blocked: it would send a platform text without the text check. ` +
     `Use "${checked}" (bodies with --body-file) from the main worktree. Read calls such as ` +
-    `"gh pr view", "gh pr list", "gh run list" and GET "gh api" stay allowed.`
+    `"gh pr view", "gh pr list", "gh run list" and GET "gh api" stay allowed`
   );
 }
 

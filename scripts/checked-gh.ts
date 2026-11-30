@@ -65,6 +65,18 @@ const REFUSED_MERGE_OPTIONS: ReadonlyMap<string, string> = new Map([
   ['--auto', 'auto-merge is not allowed; merge when the checks are green'],
 ]);
 
+// Short options of `gh api` that take a value and may carry it glued (`-XPOST`). Any other glued
+// short option is a cluster such as `-iF`, whose value-taking option would be missed.
+const API_VALUE_SHORT_OPTIONS: ReadonlySet<string> = new Set([
+  '-f',
+  '-F',
+  '-X',
+  '-H',
+  '-q',
+  '-t',
+  '-p',
+]);
+
 /** A request this command will not send; the reason names the argument, never a text. */
 export class CommandRefused extends Error {
   override readonly name = 'CommandRefused';
@@ -180,6 +192,10 @@ function planApiCommand(args: readonly string[]): PlannedCall {
       add(fieldFile(index, '--field=', argument.slice(8)));
     } else if (argument.startsWith('-F')) {
       add(fieldFile(index, '-F', argument.slice(2)));
+    } else if (/^-[^-]./.test(argument) && !API_VALUE_SHORT_OPTIONS.has(argument.slice(0, 2))) {
+      throw new CommandRefused(
+        `${printable(argument.slice(0, 2))}… refused: write short options separately`,
+      );
     }
   }
   return { args, textFiles, isMerge: false };
