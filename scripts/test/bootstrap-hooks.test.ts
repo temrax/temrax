@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
-import { createSandbox, writePrivateList, type Sandbox } from '../../.githooks/test/sandbox.ts';
+import {
+  HOOKS_FOLDER,
+  createSandbox,
+  writePrivateList,
+  type Sandbox,
+} from '../../.githooks/test/sandbox.ts';
 
 const BOOTSTRAP = path.resolve(import.meta.dirname, '..', 'bootstrap-hooks.ts');
 const HOOK_FILES = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push', 'temrax-hook.ts'];
@@ -139,6 +145,53 @@ test('an incomplete .githooks in the main worktree fails instead of disabling th
   assert.equal(result.status, 1);
   assert.match(result.stderr, /pre-push missing/);
   assert.equal(value(sandbox, worktree), '');
+});
+
+test('red case: after the switch a worktree whose branch predates .githooks is still protected', (t) => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  sandbox.write('README.md', 'start\n');
+  sandbox.git(['add', '.']);
+  sandbox.git(['commit', '-q', '-m', 'Start without hooks']);
+  const oldWorktree = path.join(sandbox.root, 'old');
+  sandbox.git(['worktree', 'add', '-q', '-b', 'old', oldWorktree]);
+  cpSync(HOOKS_FOLDER, path.join(sandbox.repository, '.githooks'), { recursive: true });
+  sandbox.git(['add', '.']);
+  sandbox.git([
+    'update-index',
+    '--chmod=+x',
+    ...HOOK_FILES.slice(0, 4).map((f) => `.githooks/${f}`),
+  ]);
+  sandbox.git(['commit', '-q', '-m', 'Add hooks']);
+  const foreign = path.join(sandbox.root, 'transition-hooks');
+  writeHookFolder(foreign);
+  sandbox.git(['config', 'core.hooksPath', slashed(foreign)]);
+
+  const switched = bootstrap(sandbox, sandbox.repository, '--switch');
+  writeFileSync(path.join(oldWorktree, 'leak.md'), `session ${randomUUID()}\n`);
+  sandbox.git(['add', 'leak.md'], { cwd: oldWorktree });
+  const commit = sandbox.git(['commit', '-q', '-m', 'Leak'], { cwd: oldWorktree });
+
+  assert.equal(switched.status, 0, switched.stderr);
+  assert.ok(!existsSync(path.join(oldWorktree, '.githooks')));
+  assert.match(switched.stdout, /old: core\.hooksPath .* entry files present/);
+  assert.notEqual(commit.status, 0);
+  assert.match(commit.stderr, /general\.txt rule line \d+ \[Z12\]/);
+});
+
+test('a relative value is replaced, because older worktrees would run no hooks', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  sandbox.git(['config', 'core.hooksPath', '.githooks']);
+  sandbox.git(['rm', '-q', '-r', '.githooks'], { cwd: worktree });
+  sandbox.git(['commit', '-q', '-m', 'Branch without hooks'], { cwd: worktree });
+
+  const checked = bootstrap(sandbox, sandbox.repository, '--check');
+  const fixed = bootstrap(sandbox, sandbox.repository);
+
+  assert.equal(checked.status, 1);
+  assert.match(checked.stderr, /worktree: Git runs no hooks there; .*merge main/);
+  assert.equal(fixed.status, 0, fixed.stderr);
+  assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
 });
 
 test('a private check key whose file is missing fails the bootstrap', (t) => {

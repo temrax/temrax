@@ -1,16 +1,17 @@
-// Sets and verifies `core.hooksPath` for the repository and the worktree this runs in.
+// Sets and verifies `core.hooksPath` for the repository and every live worktree.
 //
 //   node scripts/bootstrap-hooks.ts [--check] [--switch] [--claude-hook]
 //
-// The hooks are the `.githooks/` folder of the main worktree, so every worktree runs the checks of
-// the base it branched from, never a version it edits itself. A repository-level value that points
-// to another existing hook folder is left in place and reported, unless `--switch` is given: that
-// folder may be a control the owner set up, and replacing it is the owner's decision. With
-// `--switch`, every live worktree gets the new value. A worktree-level value (`config.worktree`,
-// which some clients write) always follows the repository-level value.
+// The hooks are the `.githooks/` folder of the main worktree, as an absolute path: every worktree
+// runs the checks of the main worktree, also one whose branch predates the hooks, and never a
+// version it edits itself. A repository-level value that points to another existing hook folder is
+// left in place and reported, unless `--switch` is given: that folder may be a control the owner
+// set up, and replacing it is the owner's decision. A worktree-level value (`config.worktree`,
+// which some clients write) always follows the repository-level value. Every live worktree is
+// verified: effective value, its origin, and whether the hook entry files exist there.
 //
 //   --check        change nothing; exit 1 if the state is not right
-//   --switch       replace a foreign repository-level hook folder and fix every live worktree
+//   --switch       replace a foreign repository-level hook folder
 //   --claude-hook  print the result as JSON for a Claude Code SessionStart hook
 //
 // Exit codes: 0 hooks active as expected (also when a foreign hook folder was kept), 1 failed.
@@ -114,9 +115,12 @@ function mainWorktree(worktrees: readonly WorktreeEntry[]): string {
 }
 
 /** Lists what is wrong with a hooks folder; an empty list means it is complete. */
-function missingHookFiles(folder: string): string[] {
+function missingHookFiles(
+  folder: string,
+  files: readonly string[] = [...HOOK_ENTRIES, HOOK_PROGRAM],
+): string[] {
   const missing: string[] = [];
-  for (const file of [...HOOK_ENTRIES, HOOK_PROGRAM]) {
+  for (const file of files) {
     const full = path.join(folder, file);
     if (!existsSync(full)) {
       missing.push(`${file} missing`);
@@ -163,14 +167,23 @@ function settleRepositoryLevel(
   const values = configValues('--local', HOOKS_PATH_KEY, mainFolder);
   const current = values.at(-1);
   const missing = missingHookFiles(target);
-  if (values.length === 1 && current !== undefined && isSameFolder(current, target, mainFolder)) {
+  // A relative value resolves inside each worktree, where an older branch may lack the folder; it
+  // is never kept, only an absolute value counts as set.
+  const isAbsolute = current !== undefined && path.isAbsolute(current);
+  if (
+    values.length === 1 &&
+    current !== undefined &&
+    isAbsolute &&
+    isSameFolder(current, target, mainFolder)
+  ) {
     if (missing.length > 0) report.problems.push(incompleteHooks(missing));
     return target;
   }
   const isForeign =
     current !== undefined &&
+    isAbsolute &&
     !isSameFolder(current, target, mainFolder) &&
-    isExistingFolder(path.resolve(mainFolder, current));
+    isExistingFolder(current);
   if (isForeign && !options.allowSwitch) {
     report.notes.push(
       `repository-level ${HOOKS_PATH_KEY} points to another existing hook folder; kept ` +
@@ -205,8 +218,9 @@ function settleWorktreeLevel(
   if (!usesWorktreeConfig(folder)) return;
   const values = configValues('--worktree', HOOKS_PATH_KEY, folder);
   if (values.length === 0) return;
-  if (values.length === 1 && values[0] !== undefined && isSameFolder(values[0], expected, folder)) {
-    return;
+  const [only] = values;
+  if (values.length === 1 && only !== undefined && path.isAbsolute(only)) {
+    if (isSameFolder(only, expected, folder)) return;
   }
   if (options.checkOnly) {
     report.problems.push(`worktree-level ${HOOKS_PATH_KEY} differs in ${slashed(folder)}`);
@@ -216,12 +230,29 @@ function settleWorktreeLevel(
   report.notes.push(`worktree-level ${HOOKS_PATH_KEY} fixed in ${slashed(folder)}`);
 }
 
-function verifyEffectiveValue(folder: string, expected: string, report: Report): void {
-  const result = runGit(['config', '--get', HOOKS_PATH_KEY], folder);
-  const effective = result.status === 0 ? result.stdout.trim() : undefined;
-  if (effective === undefined || !isSameFolder(effective, expected, folder)) {
+/**
+ * Shows the effective value of one worktree, where it comes from and whether the hook entry files
+ * exist there. Git silently runs no hooks when the folder lacks them, so that is a failure.
+ */
+function verifyWorktree(folder: string, expected: string, report: Report): void {
+  const result = runGit(['config', '--show-origin', '--get', HOOKS_PATH_KEY], folder);
+  const [origin = '', value = ''] = result.status === 0 ? result.stdout.trim().split('\t') : [];
+  if (value === '') {
+    report.problems.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} is not set`);
+    return;
+  }
+  const resolved = slashed(path.resolve(folder, value));
+  const missing = missingHookFiles(resolved, HOOK_ENTRIES);
+  const entries =
+    missing.length === 0 ? 'entry files present' : `entry files: ${missing.join(', ')}`;
+  report.notes.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} ${resolved} from ${origin}; ${entries}`);
+  if (!isSameFolder(value, expected, folder)) {
+    report.problems.push(`${slashed(folder)}: effective ${HOOKS_PATH_KEY} is not the expected one`);
+  }
+  if (missing.length > 0) {
     report.problems.push(
-      `effective ${HOOKS_PATH_KEY} in ${slashed(folder)} is not the expected one`,
+      `${slashed(folder)}: Git runs no hooks there; run this bootstrap from the main worktree, ` +
+        'or merge main into the branch of that worktree',
     );
   }
 }
@@ -240,11 +271,10 @@ function verifyPrivateCheck(cwd: string, report: Report): void {
   report.notes.push(`${PRIVATE_CHECK_KEY} set: the private part of the search list runs too`);
 }
 
-function showOrigins(folder: string): string {
-  const result = runGit(['config', '--show-origin', '--get-all', HOOKS_PATH_KEY], folder);
-  return result.stdout.trim() || '(not set)';
-}
-
+/**
+ * Settles the repository level, makes every live worktree's worktree-level value follow it and
+ * verifies every live worktree, because one unprotected worktree is enough to leak.
+ */
 export function bootstrap(cwd: string, options: Options): Report {
   const report: Report = { notes: [], problems: [] };
   const here = gitOutput(['rev-parse', '--show-toplevel'], cwd);
@@ -252,13 +282,14 @@ export function bootstrap(cwd: string, options: Options): Report {
   const mainFolder = mainWorktree(worktrees);
   const target = slashed(path.join(mainFolder, HOOKS_FOLDER));
   const expected = settleRepositoryLevel(target, mainFolder, options, report);
-  const folders = options.allowSwitch
-    ? worktrees.filter((entry) => !entry.isBare && !entry.isPrunable).map((entry) => entry.folder)
-    : [here];
-  for (const folder of folders) {
-    settleWorktreeLevel(folder, expected, options, report);
-    verifyEffectiveValue(folder, expected, report);
-    report.notes.push(`${slashed(folder)}: ${showOrigins(folder).replace(/\r?\n/g, '; ')}`);
+  for (const entry of worktrees) {
+    if (entry.isBare) continue;
+    if (entry.isPrunable) {
+      report.notes.push(`${slashed(entry.folder)}: prunable, skipped`);
+      continue;
+    }
+    settleWorktreeLevel(entry.folder, expected, options, report);
+    verifyWorktree(entry.folder, expected, report);
   }
   verifyPrivateCheck(here, report);
   return report;

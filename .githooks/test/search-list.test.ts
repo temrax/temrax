@@ -90,6 +90,24 @@ test('a zero-length match is a hit and cannot be an exception', () => {
   assert.equal(findings.length, 1);
 });
 
+test('private rules with lookbehind and lookahead let only the exact authorised form pass', () => {
+  const rules = parseRules(
+    ['Z1 - (?<!\\bQuill )Feather\\b', 'Z1 i \\bQuill\\b(?! Feather\\b)'].join('\n'),
+    'private.txt',
+    'private',
+  );
+  const list: SearchList = { rules, exceptions: new Set(), privatePartActive: true };
+  const blocked = (text: string) => scanText(list, text, 'text').length > 0;
+
+  assert.equal(blocked('Maintainer: Quill Feather'), false);
+  assert.equal(blocked('Quill Feather, founder'), false);
+  assert.equal(blocked('Feather alone'), true);
+  assert.equal(blocked('Quill alone'), true);
+  assert.equal(blocked('Quill  Feather'), true);
+  assert.equal(blocked('Quill Featherstone'), true);
+  assert.equal(blocked('Quill Feather and Quill'), true);
+});
+
 test('exceptions never apply to a private rule', () => {
   const rules = parseRules(`Z3 i ${PRIVATE_WORD}`, 'private.txt', 'private');
 
