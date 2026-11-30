@@ -183,15 +183,40 @@ test('a secret in a comment body is rejected by gitleaks without printing it', (
 test('review, edit, issue comment and API bodies are checked like pull request bodies', (t) => {
   const f = fixture(t);
   const dirty = f.writeText('dirty.md', `${PRIVATE_WORD}\n`);
+  const dirtyJson = f.writeText('dirty.json', JSON.stringify({ description: PRIVATE_WORD }));
   const clean = f.writeText('clean.json', '{"expected_head_sha":"abc"}\n');
 
   assert.equal(f.run(['pr', 'review', '7', '--comment', '--body-file', dirty]), EXIT_FINDINGS);
   assert.equal(f.run(['pr', 'edit', '7', `--body-file=${dirty}`]), EXIT_FINDINGS);
   assert.equal(f.run(['issue', 'comment', '3', '--body-file', dirty]), EXIT_FINDINGS);
-  assert.equal(f.run(['api', 'PATCH', 'repos/o/r', '--body-file', dirty]), EXIT_FINDINGS);
+  assert.equal(f.run(['api', 'PATCH', 'repos/o/r', '--body-file', dirtyJson]), EXIT_FINDINGS);
   assert.equal(f.run(['api', 'PUT', 'repos/o/r/pulls/2/update-branch', '--body-file', clean]), 0);
   assert.equal(f.calls.length, 1);
   assert.equal(f.calls[0]?.files.get('--input'), '{"expected_head_sha":"abc"}\n');
+});
+
+test('a text is also checked as GitHub renders it: JSON escapes, character references, invisible characters', (t) => {
+  const f = fixture(t);
+  const [first = '', ...rest] = PRIVATE_WORD;
+  const escaped = `\\u${first.charCodeAt(0).toString(16).padStart(4, '0')}${rest.join('')}`;
+  const jsonBody = f.writeText('escaped.json', `{"title":"T","body":"${escaped}"}`);
+  const entityBody = f.writeText(
+    'entity.md',
+    `Written with &#${first.charCodeAt(0)};${rest.join('')}\n`,
+  );
+  const splitBody = f.writeText('split.md', `Written with ${first}​${rest.join('')}\n`);
+  const notJson = f.writeText('not.json', '{"title": ');
+
+  assert.equal(f.run(['api', 'POST', 'repos/o/r/issues', '--body-file', jsonBody]), EXIT_FINDINGS);
+  assert.equal(f.run(['pr', 'comment', '7', '--body-file', entityBody]), EXIT_FINDINGS);
+  assert.equal(f.run(['pr', 'comment', '7', '--body-file', splitBody]), EXIT_FINDINGS);
+  assert.throws(
+    () => f.run(['api', 'POST', 'repos/o/r/issues', '--body-file', notJson]),
+    CommandRefused,
+  );
+  assert.equal(f.calls.length, 0);
+  assert.match(f.output.join('\n'), /in text escaped\.json \(rendered\)/);
+  assert.doesNotMatch(f.output.join('\n'), new RegExp(PRIVATE_WORD, 'i'));
 });
 
 // Earlier versions passed gh arguments through; the rows marked with a review round are forms that
@@ -304,7 +329,16 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
   const stub = path.join(bin, 'gh');
   writeFileSync(
     stub,
-    `#!/bin/sh\nprintf '%s\\n' "$@" > "${record}"\nfor last; do :; done\ncat "\${last#--body-file=}" >> "${record}"\n`,
+    [
+      '#!/bin/sh',
+      `printf '%s\\n' "$@" > "${record}"`,
+      'for last; do :; done',
+      `cat "\${last#--body-file=}" >> "${record}"`,
+      // A response that echoes the URL, and one line that shows a blocked name.
+      'echo "https://github.example/o/r/pull/1"',
+      `echo "account ${PRIVATE_WORD}" >&2`,
+      '',
+    ].join('\n'),
   );
   chmodSync(stub, 0o755);
   const env = { ...sandbox.env, PATH: `${bin}${path.delimiter}${process.env['PATH'] ?? ''}` };
@@ -330,4 +364,8 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
     recorded,
     /^pr\ncreate\n--title=T\n--body-file=\.checked-gh-[^/]+\/text-0\nclean body\n$/,
   );
+  // gh's output is passed on line by line; a line that hits the search list is withheld.
+  assert.equal(clean.stdout, 'https://github.example/o/r/pull/1\n');
+  assert.match(clean.stderr, /\[output line withheld: it hits the search list\]/);
+  assert.ok(!clean.stderr.toLowerCase().includes(PRIVATE_WORD));
 });

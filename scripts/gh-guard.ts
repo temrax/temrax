@@ -30,7 +30,10 @@ const TAG = 'temrax gh guard';
 const CHECKED_COMMAND = 'node scripts/checked-gh.ts';
 
 // White space and every character that quotes, groups, separates or redirects in a common shell.
-const WORD_BOUNDARY = /[\s"'`;&|(){}<>,]+/;
+// PowerShell also quotes with typographic quotation marks.
+const WORD_BOUNDARY = /[\s"'`;&|(){}<>,\u2018-\u201F]+/;
+// A simple command line is plain ASCII: no typographic quotes, no look-alike characters.
+const PLAIN_ASCII = /^[\x20-\x7E\t]*$/;
 // One plain word, or one quoted word with no quote, escape, variable or line break inside.
 const SIMPLE_WORD = /^(?:[A-Za-z0-9._/:=,@+%-]+|'[^'\\`$\r\n]*'|"[^"\\`$\r\n]*")$/;
 
@@ -57,6 +60,7 @@ function isGhProgram(word: string): boolean {
 
 /** The words of a line that is one simple command, unquoted; undefined for anything else. */
 function simpleWordsOf(line: string): string[] | undefined {
+  if (!PLAIN_ASCII.test(line)) return undefined;
   const words = line.trim().split(/[ \t]+/);
   if (!words.every((word) => SIMPLE_WORD.test(word))) return undefined;
   return words.map((word) => (/^['"]/.test(word) ? word.slice(1, -1) : word));

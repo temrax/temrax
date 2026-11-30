@@ -16,9 +16,12 @@
 //   node scripts/checked-gh.ts api <POST|PATCH|PUT|DELETE> <endpoint> [--body-file <json file>]
 //
 // Options take their value as the next argument or after `=`. Every value and every file content
-// is checked; the checked bytes are copied below the working folder and `gh` gets that copy by a
-// short relative path, so it sends exactly what was checked and never a host path. `gh` runs in the
-// repository of the working folder, without a terminal on standard input, so it never prompts.
+// is checked twice: as written, and as GitHub renders it (JSON escapes of an API body, numeric
+// character references and invisible characters decoded). The checked bytes are copied below the
+// working folder and `gh` gets that copy by a short relative path, so it sends exactly what was
+// checked and never a host path. `gh` runs in the repository of the working folder, without a
+// terminal on standard input, so it never prompts; its output is passed on line by line, and a line
+// that hits the search list is withheld.
 // A merge is always a squash merge. Before it, the display name of the merging account on the host
 // of the target repository (its login when the name is empty: a squash merge then writes the login
 // as author name) is checked against the search list in memory; it is never printed or written.
@@ -317,6 +320,42 @@ function readTextFile(file: string): Buffer {
   }
 }
 
+// Characters that render as nothing, so they can split a word without being seen.
+const INVISIBLE_CHARACTERS = /[\u00AD\u180E\u200B-\u200F\u2060-\u2064\uFEFF]/g;
+const NUMERIC_ENTITY = /&#(?:x([0-9a-f]{1,6})|([0-9]{1,7}));?/gi;
+
+function decodeEntity(match: string, hex: string | undefined, decimal: string | undefined): string {
+  const code = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
+  return code <= 0x10ffff ? String.fromCodePoint(code) : match;
+}
+
+/** Every string key and value of a JSON document, as GitHub reads them after decoding. */
+function jsonStrings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(jsonStrings);
+  if (typeof value === 'object' && value !== null) {
+    return Object.entries(value).flatMap(([key, entry]) => [key, ...jsonStrings(entry)]);
+  }
+  return [];
+}
+
+/**
+ * The text as GitHub shows it: JSON string escapes of an API body decoded, numeric character
+ * references decoded, invisible characters removed. It is checked next to the raw text,
+ * so an encoded name cannot pass.
+ */
+export function renderedText(raw: string, isJson: boolean): string {
+  let text = raw;
+  if (isJson) {
+    try {
+      text = jsonStrings(JSON.parse(raw)).join('\n');
+    } catch {
+      throw new CommandRefused('the API body file is not valid JSON');
+    }
+  }
+  return text.replace(NUMERIC_ENTITY, decodeEntity).replace(INVISIBLE_CHARACTERS, '');
+}
+
 function mergingAuthorName(account: MergingAccount): string {
   return account.name.trim() === '' ? account.login : account.name;
 }
@@ -332,10 +371,17 @@ function checkPlannedTexts(
   seams: GhSeams,
 ): CheckedTexts {
   const contents = plan.files.map((entry) => readTextFile(entry.path));
-  const findings = checkText(searchList, [plan.verb, ...plan.texts].join('\n'), 'arguments');
+  const argumentText = [plan.verb, ...plan.texts].join('\n');
+  const findings = checkText(searchList, argumentText, 'arguments');
+  findings.push(
+    ...checkText(searchList, renderedText(argumentText, false), 'arguments (rendered)'),
+  );
   plan.files.forEach((entry, index) => {
     const content = contents[index]?.toString('utf8') ?? '';
-    findings.push(...checkText(searchList, content, path.basename(entry.path)));
+    const name = path.basename(entry.path);
+    findings.push(...checkText(searchList, content, name));
+    const rendered = renderedText(content, entry.option === '--input');
+    findings.push(...checkText(searchList, rendered, `${name} (rendered)`));
   });
   if (plan.isMerge) {
     const name = mergingAuthorName(seams.readMergingAccount());
@@ -396,10 +442,28 @@ function say(line: string): void {
 // No terminal on standard input: `gh` never prompts for text that would bypass the check.
 const GH_ENVIRONMENT: NodeJS.ProcessEnv = { ...process.env, GH_PROMPT_DISABLED: '1' };
 
-function runGh(args: readonly string[]): number {
+const GH_OUTPUT_BYTES = 64 * 1024 * 1024;
+const WITHHELD_LINE = '[output line withheld: it hits the search list]';
+
+/**
+ * Passes on what `gh` printed, line by line, and withholds every line that hits the search list
+ * (checked in memory): a response may echo a text or show an account name.
+ */
+function relayOutput(output: string, stream: NodeJS.WriteStream, searchList: SearchList): void {
+  if (output === '') return;
+  const lines = output.replace(/\r?\n$/, '').split(/\r?\n/);
+  for (const line of lines) {
+    const shown = scanText(searchList, line, '').length === 0 ? printable(line) : WITHHELD_LINE;
+    stream.write(`${shown}\n`);
+  }
+}
+
+function runGh(args: readonly string[], searchList: SearchList): number {
   const result = spawnSync('gh', args, {
-    stdio: ['ignore', 'inherit', 'inherit'],
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
     env: GH_ENVIRONMENT,
+    maxBuffer: GH_OUTPUT_BYTES,
     windowsHide: true,
   });
   if (result.error) {
@@ -407,6 +471,8 @@ function runGh(args: readonly string[]): number {
       `gh could not run (${(result.error as NodeJS.ErrnoException).code ?? 'error'})`,
     );
   }
+  relayOutput(result.stdout, process.stdout, searchList);
+  relayOutput(result.stderr, process.stderr, searchList);
   return result.status ?? EXIT_REFUSED;
 }
 
@@ -451,8 +517,9 @@ function readMergingAccount(): MergingAccount {
 
 function main(args: readonly string[]): number {
   requireGitleaks();
-  return runCheckedGh(args, loadSearchListFromGit(), {
-    runGh,
+  const searchList = loadSearchListFromGit();
+  return runCheckedGh(args, searchList, {
+    runGh: (ghArgs) => runGh(ghArgs, searchList),
     readMergingAccount,
     say,
     workingFolder: process.cwd(),

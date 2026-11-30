@@ -107,6 +107,10 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
   ['release', 'gh release create v1 --notes x'],
   ['token shown', 'gh auth status --show-token'],
   ['mention next to the checked command', 'node scripts/checked-gh.ts pr ready 7; gh pr view 7'],
+  ['round 4: typographic quotes around gh', '& “gh” pr merge 7 --squash'],
+  ['round 4: typographic quotes in a read', 'gh pr view “7”'],
+  ['round 4: single typographic quotes', '‘gh’ pr comment 7'],
+  ['non-ASCII look-alike in a read', 'gh pr view 7 ––web'],
 ];
 
 const ALLOWED: readonly string[] = [
