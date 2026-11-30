@@ -73,10 +73,14 @@ function gitOutput(args: readonly string[], cwd: string): string {
 
 /** All values of a path key in one scope, read as Git reads them (includes followed, `~` expanded). */
 function configValues(scope: '--local' | '--worktree', key: string, cwd: string): string[] {
-  const result = runGit(['config', scope, '--includes', '--type=path', '--get-all', key], cwd);
+  // NUL-delimited and untrimmed: a value with a line break or trailing space is another folder.
+  const result = runGit(
+    ['config', scope, '--includes', '--type=path', '-z', '--get-all', key],
+    cwd,
+  );
   if (result.status === 1) return [];
   if (result.status !== 0) throw new BootstrapFailed(`git config ${scope} ${key} failed`);
-  return result.stdout.split(/\r?\n/).filter(Boolean);
+  return result.stdout.split('\0').slice(0, -1);
 }
 
 function writeConfigValue(scope: '--local' | '--worktree', value: string, cwd: string): void {
@@ -261,10 +265,11 @@ function settleWorktreeLevel(
  */
 function verifyWorktree(folder: string, expected: string, report: Report): void {
   const result = runGit(
-    ['config', '--show-origin', '--type=path', '--get', HOOKS_PATH_KEY],
+    ['config', '--show-origin', '--type=path', '-z', '--get', HOOKS_PATH_KEY],
     folder,
   );
-  const [origin = '', value = ''] = result.status === 0 ? result.stdout.trim().split('\t') : [];
+  // With -z the output is `<origin>\0<value>\0`; the value is kept exactly as Git uses it.
+  const [origin = '', value = ''] = result.status === 0 ? result.stdout.split('\0') : [];
   if (value === '') {
     report.problems.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} is not set`);
     return;
