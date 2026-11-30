@@ -94,7 +94,26 @@ test('key set and its target missing: the hook blocks fail-closed', (t) => {
   const result = commitFile(sandbox, 'notes.md', 'plain text\n');
 
   assert.notEqual(result.status, 0);
-  assert.match(result.stderr, /blocked \(fail closed\): list private\.txt missing or unreadable/);
+  assert.match(result.stderr, /blocked \(fail closed\): private list missing or unreadable/);
+});
+
+test('a private list named after a private word never shows that name', (t) => {
+  const sandbox = hookedSandbox(t);
+  const folder = path.join(sandbox.root, 'lists');
+  sandbox.write(`../lists/${PRIVATE_WORD}.txt`, `Z3 i ${PRIVATE_WORD}\n`);
+  sandbox.git(['config', 'temrax.privateCheck', path.join(folder, `${PRIVATE_WORD}.txt`)]);
+
+  const hit = commitFile(sandbox, 'notes.md', `by ${PRIVATE_WORD}\n`);
+  sandbox.git(['reset', '-q']);
+  sandbox.git(['config', 'temrax.privateCheck', path.join(folder, `${PRIVATE_WORD}-gone.txt`)]);
+  const missing = commitFile(sandbox, 'clean.md', 'plain\n');
+
+  assert.match(hit.stderr, /blocked: private list rule line 1 \[Z3\]/);
+  assert.match(missing.stderr, /blocked \(fail closed\): private list missing/);
+  for (const result of [hit, missing]) {
+    assert.notEqual(result.status, 0);
+    assert.ok(!result.stderr.includes(PRIVATE_WORD));
+  }
 });
 
 test('key set: a private word blocks in content, file name and message; names stay withheld', (t) => {
@@ -107,9 +126,9 @@ test('key set: a private word blocks in content, file name and message; names st
   sandbox.git(['reset', '-q']);
   const inMessage = commitFile(sandbox, 'clean.md', 'plain\n', `Thanks ${PRIVATE_WORD}`);
 
-  assert.match(inContent.stderr, /private\.txt rule line 2 \[Z3\] in file notes\.md line 1/);
-  assert.match(inName.stderr, /private\.txt rule line 2 \[Z3\] in file name \[name withheld\]/);
-  assert.match(inMessage.stderr, /private\.txt rule line 2 \[Z3\] in commit message/);
+  assert.match(inContent.stderr, /private list rule line 2 \[Z3\] in file notes\.md line 1/);
+  assert.match(inName.stderr, /private list rule line 2 \[Z3\] in file name \[name withheld\]/);
+  assert.match(inMessage.stderr, /private list rule line 2 \[Z3\] in commit message/);
   for (const result of [inContent, inName, inMessage]) {
     assert.notEqual(result.status, 0);
     assert.ok(!result.stderr.includes(PRIVATE_WORD));
@@ -123,6 +142,33 @@ test('a secret-shaped line is blocked by gitleaks', (t) => {
 
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /gitleaks rule [\w-]+ \[Z0\]/);
+});
+
+test('an inline gitleaks allow marker does not silence a secret', (t) => {
+  const sandbox = hookedSandbox(t);
+  const marker = ['gitleaks', 'allow'].join(':');
+
+  const result = commitFile(sandbox, 'config.md', `api = ${fakeGithubToken()} # ${marker}\n`);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /gitleaks rule [\w-]+ \[Z0\]/);
+});
+
+test('push: a noreply address that carries a private word is blocked', (t) => {
+  const sandbox = hookedSandbox(t);
+  setPrivateList(sandbox);
+  const remote = bareRemote(sandbox);
+  commitFile(sandbox, 'a.md', 'one\n');
+  assert.equal(sandbox.git(['push', '-q', remote, 'main']).status, 0);
+  sandbox.git(['config', 'user.email', `${PRIVATE_WORD}@users.noreply.github.com`]);
+  commitFile(sandbox, 'b.md', 'two\n');
+  sandbox.git(['config', 'user.email', '1+temrax-test@users.noreply.github.com']);
+
+  const result = sandbox.git(['push', '-q', remote, 'main']);
+
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /private list rule line 2 \[Z3\] in author or committer address/);
+  assert.ok(!result.stderr.includes(PRIVATE_WORD));
 });
 
 test('a secret in a binary file is found and attributed to that file', (t) => {

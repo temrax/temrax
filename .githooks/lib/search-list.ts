@@ -58,13 +58,19 @@ function isMeaningful(line: string): boolean {
   return line !== '' && !line.startsWith('#');
 }
 
-function readListFile(file: string, required: boolean): string | undefined {
+// Private lists are reported under fixed labels: a file name may itself be a private word.
+const PRIVATE_LIST = 'private list';
+const PRIVATE_GENERAL_LIST = 'private general list';
+const PRIVATE_EXCEPTIONS = 'private exceptions';
+
+/** Reads a list; `label` is what messages show, never the file name of a private list. */
+function readListFile(file: string, label: string, required: boolean): string | undefined {
   try {
     return readFileSync(file, 'utf8');
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code ?? 'error';
     if (!required && code === 'ENOENT') return undefined;
-    throw new HookBlocked(`list ${path.basename(file)} missing or unreadable (${code})`);
+    throw new HookBlocked(`${label} missing or unreadable (${code})`);
   }
 }
 
@@ -103,22 +109,32 @@ export function parseExceptions(text: string, list: string): Set<string> {
   return words;
 }
 
-function readExceptions(file: string, list: string): Set<string> {
-  const text = readListFile(file, false);
-  return text === undefined ? new Set() : parseExceptions(text, list);
+function readOptionalExceptions(file: string, label: string): Set<string> {
+  const text = readListFile(file, label, false);
+  return text === undefined ? new Set() : parseExceptions(text, label);
+}
+
+/** The public exceptions belong to the repository: a missing or empty file means a broken checkout. */
+function readPublicExceptions(folder: string): Set<string> {
+  const text = readListFile(path.join(folder, EXCEPTIONS_FILE), EXCEPTIONS_FILE, true) ?? '';
+  const words = parseExceptions(text, EXCEPTIONS_FILE);
+  if (words.size === 0) throw new HookBlocked(`${EXCEPTIONS_FILE} has no entries`);
+  return words;
 }
 
 /**
- * Loads the general part (required) and, when a private file is named, the private part. A named
- * private file that is missing, empty or malformed blocks; its sibling lists are optional.
+ * Loads the general part (both public files required) and, when a private file is named, the
+ * private part. A named private file that is missing, empty or malformed blocks; its sibling lists
+ * `general.txt` and `exceptions.txt` are optional.
  */
 export function loadSearchList(sources: SearchListSources): SearchList {
   const generalFile = path.join(sources.publicFolder, GENERAL_FILE);
-  const rules = parseRules(readListFile(generalFile, true) ?? '', GENERAL_FILE, 'general');
-  const exceptions = readExceptions(
-    path.join(sources.publicFolder, EXCEPTIONS_FILE),
-    EXCEPTIONS_FILE,
+  const rules = parseRules(
+    readListFile(generalFile, GENERAL_FILE, true) ?? '',
+    GENERAL_FILE,
+    'general',
   );
+  const exceptions = readPublicExceptions(sources.publicFolder);
   if (sources.privateFile === undefined) {
     return { rules, exceptions, privatePartActive: false };
   }
@@ -126,15 +142,16 @@ export function loadSearchList(sources: SearchListSources): SearchList {
     throw new HookBlocked(`${PRIVATE_CHECK_KEY} is set but empty`);
   }
   const privateFolder = path.dirname(sources.privateFile);
-  const privateName = path.basename(sources.privateFile);
-  rules.push(...parseRules(readListFile(sources.privateFile, true) ?? '', privateName, 'private'));
-  const privateGeneral = readListFile(path.join(privateFolder, GENERAL_FILE), false);
+  const privateRules = readListFile(sources.privateFile, PRIVATE_LIST, true) ?? '';
+  rules.push(...parseRules(privateRules, PRIVATE_LIST, 'private'));
+  const generalSibling = path.join(privateFolder, GENERAL_FILE);
+  const privateGeneral = readListFile(generalSibling, PRIVATE_GENERAL_LIST, false);
   if (privateGeneral !== undefined) {
-    rules.push(...parseRules(privateGeneral, `private ${GENERAL_FILE}`, 'general'));
+    rules.push(...parseRules(privateGeneral, PRIVATE_GENERAL_LIST, 'general'));
   }
-  const privateExceptions = readExceptions(
+  const privateExceptions = readOptionalExceptions(
     path.join(privateFolder, EXCEPTIONS_FILE),
-    `private ${EXCEPTIONS_FILE}`,
+    PRIVATE_EXCEPTIONS,
   );
   for (const word of privateExceptions) exceptions.add(word);
   return { rules, exceptions, privatePartActive: true };

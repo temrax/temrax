@@ -1,13 +1,14 @@
 // What each hook checks. Every function returns findings; preconditions that fail throw
 // HookBlocked. File content is read by object id, so a path never needs quoting or parsing.
 import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
-import { HookBlocked, gitBytes, gitSucceeds, gitText } from './process.ts';
+import { HookBlocked, gitBytes, gitConfigValue, gitSucceeds, gitText } from './process.ts';
 import { scanText, type Finding, type SearchList } from './search-list.ts';
 
 const ZERO_OBJECT_ID = /^0+$/;
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
 const SUBMODULE_MODE = '160000';
-const NOREPLY_ADDRESS = /^[^@\s]+@users\.noreply\.github\.com$/i;
+// GitHub's form: optional account id and plus sign, then the login (letters, digits, hyphens).
+const NOREPLY_ADDRESS = /^(?:[0-9]+\+)?[a-z0-9][a-z0-9-]{0,38}@users\.noreply\.github\.com$/i;
 // GitHub itself commits squash merges and pull request test merges with this public address.
 const GITHUB_SERVICE_ADDRESS = 'noreply@github.com';
 const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=ACMRTUX'];
@@ -85,20 +86,48 @@ function isAllowedAddress(address: string): boolean {
   return NOREPLY_ADDRESS.test(address) || address.toLowerCase() === GITHUB_SERVICE_ADDRESS;
 }
 
-function checkIdentity(commit: string, label: string): Finding[] {
-  // Both fields kept apart, empty values included.
-  const fields = gitText(['log', '-1', '--format=%ae%x00%ce', commit])
-    .replace(/\r?\n$/, '')
-    .split('\0');
-  if (fields.length === 2 && fields.every(isAllowedAddress)) return [];
-  return [
-    {
-      list: 'identity',
-      rule: 'rule noreply-address',
-      ruleClass: 'S0',
-      place: `author or committer of ${label}`,
-    },
-  ];
+/**
+ * Author and committer address: each must be a GitHub `noreply` address (or GitHub's service
+ * address), and each is scanned like any text. The author's own configured address carries the
+ * account login and id, which identity metadata may show; for that one address the private rules
+ * are skipped, the general rules and gitleaks still apply.
+ */
+class IdentityCheck {
+  private readonly searchList: SearchList;
+  private readonly generalOnly: SearchList;
+  private readonly ownAddress: string | undefined;
+
+  constructor(searchList: SearchList) {
+    this.searchList = searchList;
+    this.generalOnly = {
+      ...searchList,
+      rules: searchList.rules.filter((rule) => rule.kind === 'general'),
+    };
+    this.ownAddress = gitConfigValue('user.email')?.toLowerCase();
+  }
+
+  check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
+    // Both fields kept apart, empty values included.
+    const fields = gitText(['log', '-1', '--format=%ae%x00%ce', commit])
+      .replace(/\r?\n$/, '')
+      .split('\0');
+    const findings: Finding[] = [];
+    if (fields.length !== 2 || !fields.every(isAllowedAddress)) {
+      findings.push({
+        list: 'identity',
+        rule: 'rule noreply-address',
+        ruleClass: 'S0',
+        place: `author or committer of ${label}`,
+      });
+    }
+    for (const address of fields) {
+      const place = `author or committer address of ${label}`;
+      const list = address.toLowerCase() === this.ownAddress ? this.generalOnly : this.searchList;
+      findings.push(...scanText(list, address, place));
+      gitleaks.add(address, place);
+    }
+    return findings;
+  }
 }
 
 /** Tracks what was already scanned, so a range scan reads each name and blob pair once. */
@@ -118,6 +147,7 @@ function checkCommit(
   searchList: SearchList,
   commit: string,
   memory: ScanMemory,
+  identity: IdentityCheck,
   gitleaks: GitleaksBatch,
 ): Finding[] {
   const label = commit.slice(0, 12);
@@ -125,7 +155,7 @@ function checkCommit(
   gitleaks.add(message, `message of ${label}`);
   const findings = [
     ...scanText(searchList, message, `message of ${label}`),
-    ...checkIdentity(commit, label),
+    ...identity.check(commit, label, gitleaks),
   ];
   const entries = parseRawEntries(
     gitText(['diff-tree', '--no-commit-id', '-r', '--root', '-m', ...CHANGED_ENTRIES, commit]),
@@ -143,8 +173,11 @@ function checkCommitRange(searchList: SearchList, range: readonly string[]): Fin
     .split(/\r?\n/)
     .filter(Boolean);
   const memory = new ScanMemory();
+  const identity = new IdentityCheck(searchList);
   const gitleaks = new GitleaksBatch();
-  const findings = commits.flatMap((commit) => checkCommit(searchList, commit, memory, gitleaks));
+  const findings = commits.flatMap((commit) =>
+    checkCommit(searchList, commit, memory, identity, gitleaks),
+  );
   findings.push(...gitleaks.scan());
   if (commits.length > 0) findings.push(...scanCommitsWithGitleaks(range));
   return findings;

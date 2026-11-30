@@ -22,7 +22,18 @@ import path from 'node:path';
 
 const HOOKS_FOLDER = '.githooks';
 const HOOK_ENTRIES = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push'] as const;
-const HOOK_PROGRAM = 'temrax-hook.ts';
+// Everything the hooks need at run time; a folder without one of them must never be installed.
+const HOOK_RUNTIME = [
+  ...HOOK_ENTRIES,
+  'temrax-hook.ts',
+  'lib/checks.ts',
+  'lib/gitleaks.ts',
+  'lib/process.ts',
+  'lib/report.ts',
+  'lib/search-list.ts',
+  'lists/general.txt',
+  'lists/exceptions.txt',
+] as const;
 const HOOKS_PATH_KEY = 'core.hooksPath';
 const PRIVATE_CHECK_KEY = 'temrax.privateCheck';
 const WORKTREE_CONFIG_KEY = 'extensions.worktreeConfig';
@@ -60,9 +71,9 @@ function gitOutput(args: readonly string[], cwd: string): string {
   return result.stdout.trim();
 }
 
-/** All values of a key in one scope; an unset key gives an empty list. */
+/** All values of a path key in one scope, read as Git reads them (`~` expanded). */
 function configValues(scope: '--local' | '--worktree', key: string, cwd: string): string[] {
-  const result = runGit(['config', scope, '--get-all', key], cwd);
+  const result = runGit(['config', scope, '--type=path', '--get-all', key], cwd);
   if (result.status === 1) return [];
   if (result.status !== 0) throw new BootstrapFailed(`git config ${scope} ${key} failed`);
   return result.stdout.split(/\r?\n/).filter(Boolean);
@@ -114,19 +125,24 @@ function mainWorktree(worktrees: readonly WorktreeEntry[]): string {
   return main.folder;
 }
 
+function isRegularFile(file: string): boolean {
+  try {
+    return statSync(file).isFile();
+  } catch {
+    return false;
+  }
+}
+
 /** Lists what is wrong with a hooks folder; an empty list means it is complete. */
-function missingHookFiles(
-  folder: string,
-  files: readonly string[] = [...HOOK_ENTRIES, HOOK_PROGRAM],
-): string[] {
+function missingHookFiles(folder: string, files: readonly string[] = HOOK_RUNTIME): string[] {
   const missing: string[] = [];
   for (const file of files) {
     const full = path.join(folder, file);
-    if (!existsSync(full)) {
+    if (!isRegularFile(full)) {
       missing.push(`${file} missing`);
       continue;
     }
-    if (!IS_WINDOWS && file !== HOOK_PROGRAM) {
+    if (!IS_WINDOWS && HOOK_ENTRIES.some((entry) => entry === file)) {
       try {
         accessSync(full, constants.X_OK);
       } catch {
@@ -157,13 +173,20 @@ function usesWorktreeConfig(cwd: string): boolean {
   return result.status === 0 && result.stdout.trim() === 'true';
 }
 
-/** Decides the repository-level value and writes it when allowed; returns the expected value. */
+interface RepositoryLevel {
+  /** The value every worktree should end up with. */
+  readonly expected: string;
+  /** False when the expected folder is incomplete: then nothing is written anywhere. */
+  readonly mayWrite: boolean;
+}
+
+/** Decides the repository-level value and writes it when allowed. */
 function settleRepositoryLevel(
   target: string,
   mainFolder: string,
   options: Options,
   report: Report,
-): string {
+): RepositoryLevel {
   const values = configValues('--local', HOOKS_PATH_KEY, mainFolder);
   const current = values.at(-1);
   const missing = missingHookFiles(target);
@@ -177,7 +200,7 @@ function settleRepositoryLevel(
     isSameFolder(current, target, mainFolder)
   ) {
     if (missing.length > 0) report.problems.push(incompleteHooks(missing));
-    return target;
+    return { expected: target, mayWrite: missing.length === 0 };
   }
   const isForeign =
     current !== undefined &&
@@ -189,23 +212,23 @@ function settleRepositoryLevel(
       `repository-level ${HOOKS_PATH_KEY} points to another existing hook folder; kept ` +
         `(switching to ${HOOKS_FOLDER} needs --switch)`,
     );
-    return current;
+    return { expected: current, mayWrite: true };
   }
   if (missing.length > 0) {
     report.problems.push(incompleteHooks(missing));
-    return current ?? target;
+    return { expected: current ?? target, mayWrite: false };
   }
   if (options.checkOnly) {
     report.problems.push(
       `repository-level ${HOOKS_PATH_KEY} is not ${HOOKS_FOLDER} of the main worktree`,
     );
-    return target;
+    return { expected: target, mayWrite: false };
   }
   writeConfigValue('--local', target, mainFolder);
   report.notes.push(
     `repository-level ${HOOKS_PATH_KEY} set to ${HOOKS_FOLDER} of the main worktree`,
   );
-  return target;
+  return { expected: target, mayWrite: true };
 }
 
 /** Makes a worktree-level value, if the repository reads one, equal to the expected value. */
@@ -235,7 +258,10 @@ function settleWorktreeLevel(
  * exist there. Git silently runs no hooks when the folder lacks them, so that is a failure.
  */
 function verifyWorktree(folder: string, expected: string, report: Report): void {
-  const result = runGit(['config', '--show-origin', '--get', HOOKS_PATH_KEY], folder);
+  const result = runGit(
+    ['config', '--show-origin', '--type=path', '--get', HOOKS_PATH_KEY],
+    folder,
+  );
   const [origin = '', value = ''] = result.status === 0 ? result.stdout.trim().split('\t') : [];
   if (value === '') {
     report.problems.push(`${slashed(folder)}: ${HOOKS_PATH_KEY} is not set`);
@@ -281,14 +307,14 @@ export function bootstrap(cwd: string, options: Options): Report {
   const worktrees = listWorktrees(here);
   const mainFolder = mainWorktree(worktrees);
   const target = slashed(path.join(mainFolder, HOOKS_FOLDER));
-  const expected = settleRepositoryLevel(target, mainFolder, options, report);
+  const { expected, mayWrite } = settleRepositoryLevel(target, mainFolder, options, report);
   for (const entry of worktrees) {
     if (entry.isBare) continue;
     if (entry.isPrunable) {
       report.notes.push(`${slashed(entry.folder)}: prunable, skipped`);
       continue;
     }
-    settleWorktreeLevel(entry.folder, expected, options, report);
+    if (mayWrite) settleWorktreeLevel(entry.folder, expected, options, report);
     verifyWorktree(entry.folder, expected, report);
   }
   verifyPrivateCheck(here, report);

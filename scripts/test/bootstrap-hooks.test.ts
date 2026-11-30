@@ -13,13 +13,28 @@ import {
 } from '../../.githooks/test/sandbox.ts';
 
 const BOOTSTRAP = path.resolve(import.meta.dirname, '..', 'bootstrap-hooks.ts');
-const HOOK_FILES = ['pre-commit', 'pre-merge-commit', 'commit-msg', 'pre-push', 'temrax-hook.ts'];
+const HOOK_FILES = [
+  'pre-commit',
+  'pre-merge-commit',
+  'commit-msg',
+  'pre-push',
+  'temrax-hook.ts',
+  'lib/checks.ts',
+  'lib/gitleaks.ts',
+  'lib/process.ts',
+  'lib/report.ts',
+  'lib/search-list.ts',
+  'lists/general.txt',
+  'lists/exceptions.txt',
+];
 
+/** A stand-in hook folder with every runtime file; the hooks themselves do nothing. */
 function writeHookFolder(folder: string): void {
-  mkdirSync(folder, { recursive: true });
   for (const file of HOOK_FILES) {
-    writeFileSync(path.join(folder, file), '#!/bin/sh\nexit 0\n');
-    chmodSync(path.join(folder, file), 0o755);
+    const full = path.join(folder, file);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, '#!/bin/sh\nexit 0\n');
+    chmodSync(full, 0o755);
   }
 }
 
@@ -192,6 +207,52 @@ test('a relative value is replaced, because older worktrees would run no hooks',
   assert.match(checked.stderr, /worktree: Git runs no hooks there; .*merge main/);
   assert.equal(fixed.status, 0, fixed.stderr);
   assert.ok(sameFolder(value(sandbox, worktree), path.join(sandbox.repository, '.githooks')));
+});
+
+test('a hook folder without a library file or a list is never installed', (t) => {
+  for (const file of ['lib/checks.ts', 'lists/exceptions.txt']) {
+    const { sandbox, worktree } = repositoryWithWorktree(t);
+    sandbox.git(['rm', '-q', `.githooks/${file}`]);
+
+    const result = bootstrap(sandbox, worktree);
+
+    assert.equal(result.status, 1, file);
+    assert.match(result.stderr, new RegExp(`${file.replace('.', '\\.')} missing`));
+    assert.equal(value(sandbox, worktree), '', file);
+  }
+});
+
+test('an incomplete main hook folder leaves existing worktree values untouched', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const working = path.join(sandbox.root, 'working-hooks');
+  writeHookFolder(working);
+  sandbox.git(['config', 'extensions.worktreeConfig', 'true']);
+  sandbox.git(['config', '--worktree', 'core.hooksPath', slashed(working)], { cwd: worktree });
+  sandbox.git(['rm', '-q', '.githooks/pre-push']);
+
+  const result = bootstrap(sandbox, worktree);
+
+  assert.equal(result.status, 1);
+  assert.ok(sameFolder(value(sandbox, worktree, '--worktree'), working));
+});
+
+test('a foreign hook folder given with ~ is read as Git reads it and kept', (t) => {
+  const { sandbox, worktree } = repositoryWithWorktree(t);
+  const home = path.join(sandbox.root, 'home');
+  writeHookFolder(path.join(home, 'my-hooks'));
+  sandbox.git(['config', 'core.hooksPath', '~/my-hooks']);
+  const env = { ...sandbox.env, HOME: home, USERPROFILE: home };
+
+  const result = spawnSync(process.execPath, [BOOTSTRAP], {
+    cwd: worktree,
+    env,
+    encoding: 'utf8',
+    windowsHide: true,
+  });
+
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /another existing hook folder; kept/);
+  assert.equal(value(sandbox, worktree, '--local'), '~/my-hooks');
 });
 
 test('a private check key whose file is missing fails the bootstrap', (t) => {

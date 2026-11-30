@@ -126,6 +126,20 @@ test('a malformed rule, an invalid pattern and an empty list block', () => {
   assert.throws(() => parseRules('# only a comment\n', 'l', 'general'), HookBlocked);
 });
 
+test('a missing or empty public exceptions file blocks', (t) => {
+  const sandbox = createSandbox();
+  t.after(() => sandbox.dispose());
+  const folder = path.join(sandbox.root, 'public');
+  sandbox.write('../public/general.txt', 'Z8 - \\b[A-Z]{2,5}-[0-9]{3}\\b\n');
+  const load = () => loadSearchList({ publicFolder: folder, privateFile: undefined });
+
+  assert.throws(load, HookBlocked);
+  sandbox.write('../public/exceptions.txt', '# no entries\n');
+  assert.throws(load, HookBlocked);
+  sandbox.write('../public/exceptions.txt', 'WORD reason\n');
+  assert.equal(load().exceptions.size, 1);
+});
+
 test('an exception without a reason blocks', () => {
   assert.throws(() => parseExceptions('WORD\n', 'exceptions.txt'), HookBlocked);
   assert.deepEqual([...parseExceptions('WORD reason\n', 'exceptions.txt')], ['WORD']);
@@ -149,8 +163,8 @@ test('a named private file adds its rules and its sibling lists', (t) => {
   const list = loadSearchList({ publicFolder: PUBLIC_LIST_FOLDER, privateFile });
 
   assert.equal(list.privatePartActive, true);
-  assert.equal(scanText(list, `a ${PRIVATE_WORD} b`, 't')[0]?.list, 'private.txt');
-  assert.equal(scanText(list, `${'moonwalk'}7`, 't')[0]?.list, 'private general.txt');
+  assert.equal(scanText(list, `a ${PRIVATE_WORD} b`, 't')[0]?.list, 'private list');
+  assert.equal(scanText(list, `${'moonwalk'}7`, 't')[0]?.list, 'private general list');
   assert.deepEqual(scanText(list, fakeTicketId(), 't'), []);
 });
 

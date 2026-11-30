@@ -10,11 +10,13 @@ leaves the author's machine. They need Node (see `engines` in `package.json`) an
 node scripts/bootstrap-hooks.ts
 ```
 
-The bootstrap points `core.hooksPath` at `.githooks/` of the main worktree, so every worktree runs
-the checks of the base it branched from, and verifies the value with
-`git config --show-origin --get-all core.hooksPath`. A worktree-level value (`config.worktree`)
-is made to follow the repository-level value. A repository-level value that points to another
-existing hook folder is kept and reported; `--switch` replaces it and fixes every live worktree.
+The bootstrap points `core.hooksPath` at `.githooks/` of the main worktree as an absolute path, so
+every worktree runs the checks of the main worktree, also one whose branch predates the hooks. A
+relative value is never kept, and a folder that lacks any runtime file is never installed. A
+worktree-level value (`config.worktree`) is made to follow the repository-level value in every live
+worktree. A repository-level value that points to another existing hook folder is kept and
+reported; `--switch` replaces it. For every live worktree the bootstrap shows the effective value,
+its origin and whether the hook entry files exist there, and fails when Git would run no hooks.
 `--check` changes nothing and exits 1 when the state is not right. The Claude Code `SessionStart`
 hook and the Codex local environment run the bootstrap for every new session or worktree.
 
@@ -40,7 +42,11 @@ push to an empty destination would; CI runs it over the whole history with the g
 - A private part is read when the local Git key `temrax.privateCheck` names a file in the same
   format. Its folder may also hold a `general.txt` and an `exceptions.txt`. With the key unset
   only the general part runs; with the key set and its file missing, every hook blocks. Private
-  rules never take exceptions.
+  rules never take exceptions. Output names the private files by fixed labels (`private list`,
+  `private general list`, `private exceptions`), never by their file names.
+- Author and committer addresses are scanned like any text; for the author's own configured
+  address, which carries the account login, only the general rules and gitleaks apply.
+- gitleaks runs with `--ignore-gitleaks-allow`: an inline allow marker never silences a finding.
 
 ## Output and exit codes
 

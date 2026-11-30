@@ -62,6 +62,8 @@ function runGitleaks(
         ...args,
         '--no-banner',
         '--redact',
+        // An inline allow marker in the scanned text must not silence a finding.
+        '--ignore-gitleaks-allow',
         '--log-level',
         'error',
         '--exit-code',
