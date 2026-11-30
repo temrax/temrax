@@ -7,6 +7,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
+import { renderedText, renderBody } from '../rendered-markdown.ts';
+import { HookBlocked } from '../../.githooks/lib/process.ts';
 import { PUBLIC_LIST_FOLDER, loadSearchList } from '../../.githooks/lib/search-list.ts';
 import {
   PRIVATE_WORD,
@@ -36,6 +38,7 @@ interface Fixture {
   readonly folder: string;
   readonly calls: GhCall[];
   readonly output: string[];
+  readonly renders: string[];
   writeText(name: string, content: string): string;
   run(args: readonly string[], account?: MergingAccount): number;
 }
@@ -44,7 +47,14 @@ const CLEAN_ACCOUNT: MergingAccount = { name: 'Ada Example', login: 'ada-example
 const FILE_OPTIONS = ['--body-file'];
 
 /** A stub `gh` that records its arguments and the content of every file argument at call time. */
-function fixture(t: TestContext): Fixture {
+function fixture(
+  t: TestContext,
+  options: {
+    render?: (text: string) => string;
+    readState?: () => string;
+    postStatus?: number;
+  } = {},
+): Fixture {
   const folder = mkdtempSync(path.join(tmpdir(), 'temrax-checked-gh-test-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const searchList = loadSearchList({
@@ -52,9 +62,11 @@ function fixture(t: TestContext): Fixture {
     privateFile: writePrivateList(path.join(folder, 'private')),
   });
   const calls: GhCall[] = [];
+  const renders: string[] = [];
   const output: string[] = [];
   return {
     folder,
+    renders,
     calls,
     output,
     writeText(name, content) {
@@ -73,8 +85,17 @@ function fixture(t: TestContext): Fixture {
             }
           }
           calls.push({ args: ghArgs, files });
-          return 0;
+          return options.postStatus ?? 0;
         },
+        renderMarkdown(text, target) {
+          assert.deepEqual(target, { host: 'github.com', repository: 'o/r' });
+          renders.push(text);
+          return (
+            options.render?.(text) ??
+            `<p>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</p>`
+          );
+        },
+        readPrState: options.readState ?? (() => 'OPEN'),
         readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
         readMergingAccount: () => account,
         say: (line) => output.push(line),
@@ -94,7 +115,8 @@ test('a pull request text with a blocked name is rejected; list and rule are nam
   assert.equal(f.calls.length, 0, 'gh must not run');
   const printed = f.output.join('\n');
   assert.match(printed, /blocked: private list rule line 2 \[Z3\] in text body\.md line 3/);
-  assert.match(printed, /nothing sent/);
+  assert.match(printed, /nothing posted/);
+  assert.deepEqual(f.renders, []);
   assert.doesNotMatch(printed, new RegExp(PRIVATE_WORD, 'i'));
   assert.doesNotMatch(printed, /Written with/);
 });
@@ -116,6 +138,7 @@ test('a clean text reaches gh unchanged, through a checked copy that is removed 
 
   assert.equal(status, 0);
   assert.equal(f.calls.length, 1);
+  assert.deepEqual(f.renders, ['Add a feature', text]);
   const [call] = f.calls;
   assert.ok(call);
   assert.deepEqual(call.args.slice(0, 5), [
@@ -205,40 +228,99 @@ test('review, edit and issue comment bodies are checked like pull request bodies
   assert.deepEqual(f.calls[0]?.args, ['pr', 'update-branch', '--repo=github.com/o/r', '7']);
 });
 
-test('a text is also checked as GitHub renders it: character references, invisible characters', (t) => {
-  const f = fixture(t);
-  const [first = '', ...rest] = PRIVATE_WORD;
-  const tail = rest.join('');
-  const numeric = f.writeText('numeric.md', `Written with &#${first.charCodeAt(0)};${tail}\n`);
-  const hex = f.writeText(
-    'hex.md',
-    `Written with &#x${first.charCodeAt(0).toString(16)};${tail}\n`,
-  );
-  const split = f.writeText('split.md', `Written with ${first}​${tail}\n`);
-  const common = f.writeText('common.md', `Fish &amp; chips &lt;3 &quot;ok&quot;&nbsp;done\n`);
-
-  assert.equal(f.run(['pr', 'comment', '7', '--body-file', numeric]), EXIT_FINDINGS);
-  assert.equal(f.run(['pr', 'comment', '7', '--body-file', hex]), EXIT_FINDINGS);
-  assert.equal(f.run(['pr', 'comment', '7', '--body-file', split]), EXIT_FINDINGS);
-  assert.equal(f.calls.length, 0);
-  assert.match(f.output.join('\n'), /in text numeric\.md \(rendered\)/);
-  assert.doesNotMatch(f.output.join('\n'), new RegExp(PRIVATE_WORD, 'i'));
-  assert.equal(f.run(['pr', 'comment', '7', '--body-file', common]), 0);
-  assert.equal(f.calls.length, 1);
+test('rendered titles and bodies reject earlier rendering findings', (t) => {
+  const first = PRIVATE_WORD[0]!;
+  const tail = PRIVATE_WORD.slice(1);
+  const token = fakeGithubToken();
+  const rows = [
+    [
+      'decimal reference',
+      `&#${String(first.charCodeAt(0)).padStart(5, '0')};${tail}`,
+      PRIVATE_WORD,
+    ],
+    ['hex reference', `&#x${first.charCodeAt(0).toString(16)};${tail}`, PRIVATE_WORD],
+    ['invisible character', `${first}\u200b${tail}`, `${first}\u200b${tail}`],
+    ['named soft hyphen', `${first}&shy;${tail}`, `${first}\u00ad${tail}`],
+    ['named slash', 'see &sol;home&sol;someone&sol;', ['see ', 'home', 'someone', ''].join('/')],
+    ['inline formatting', `${first}**${tail}**`, `${first}<strong>${tail}</strong>`],
+    ['secret in rendered text', 'formatted token', token],
+    ...['href', 'src', 'alt', 'title'].map((name) => [
+      name,
+      'a link',
+      `<a ${name}="${PRIVATE_WORD}">link</a>`,
+    ]),
+  ] as const;
+  for (const [label, source, html] of rows) {
+    assert.ok(source && html);
+    const f = fixture(t, {
+      render: (text) => (text === source ? `<p>${html}</p>` : '<p>clean</p>'),
+    });
+    const body = f.writeText('body.md', source);
+    assert.equal(f.run(['pr', 'comment', '7', '--body-file', body]), EXIT_FINDINGS, label);
+    assert.equal(f.run(['pr', 'edit', '7', '--title', source]), EXIT_FINDINGS, label);
+    assert.deepEqual(f.renders, [source, source]);
+    assert.equal(f.calls.length, 0);
+    assert.match(
+      f.output.join('\n'),
+      label === 'secret in rendered text' ? /gitleaks rule github-pat/ : /blocked: .* rule line/,
+    );
+    assert.ok(!f.output.join('\n').includes(PRIVATE_WORD));
+    assert.ok(!f.output.join('\n').includes(token));
+  }
 });
 
-test('round 5: a named character reference other than the common ones is refused', (t) => {
-  const f = fixture(t);
-  const hostPath = f.writeText('path.md', 'see &sol;home&sol;someone&sol;\n');
-  const shy = f.writeText('shy.md', 'quill&shy;feather\n');
-
-  assert.throws(() => f.run(['pr', 'comment', '7', '--body-file', hostPath]), CommandRefused);
-  assert.throws(() => f.run(['pr', 'comment', '7', '--body-file', shy]), CommandRefused);
-  assert.throws(
-    () => f.run(['pr', 'create', '--title', 'a &sol; b', '--body-file', hostPath]),
-    CommandRefused,
-  );
+test('unexpected render replies and lookup failures refuse publication', (t) => {
+  for (const html of [
+    '',
+    'invalid response',
+    '<p>unfinished',
+    '<p>&nbsp;</p>',
+    '<p title="&sol;">x</p>',
+    '<p>&#x110000;</p>',
+    '<p><em>x</p>',
+    '<html></html>',
+  ]) {
+    const f = fixture(t, { render: () => html });
+    assert.throws(() => f.run(['pr', 'edit', '7', '--title', 'Hello']), HookBlocked);
+    assert.equal(f.calls.length, 0);
+  }
+  const f = fixture(t, {
+    render: () => {
+      throw new HookBlocked('render failed');
+    },
+  });
+  assert.throws(() => f.run(['pr', 'edit', '7', '--title', 'Hello']), HookBlocked);
   assert.equal(f.calls.length, 0);
+  for (const response of [
+    'HTTP/2.0 503 Error\r\nContent-Type: text/html\r\n\r\n<p>x</p>',
+    'HTTP/2.0 200 OK\nContent-Type: application/json\n\n{}',
+    'no headers',
+  ]) {
+    assert.throws(() => renderBody(response), HookBlocked);
+  }
+});
+
+test('rendered output decodes only one HTML layer in text and quoted attributes', () => {
+  const html = '<p title="a > b &amp; c">&lt;&gt;&quot;&#39;&#x41;&amp;sol;</p>';
+  const extracted = renderedText(html, 'source');
+  assert.ok(extracted.includes(`<>"'A&sol;`));
+  assert.ok(extracted.includes('a > b & c'));
+});
+
+test('a retry reads the state after an ambiguous merge error', (t) => {
+  const states = ['OPEN', 'MERGED'];
+  const f = fixture(t, { readState: () => states.shift()!, postStatus: 1 });
+  const args = ['pr', 'merge', '7', '--match-head-commit', COMMIT];
+  assert.equal(f.run(args), 1);
+  assert.equal(f.run(args), 0);
+  assert.deepEqual(states, []);
+  assert.equal(f.calls.length, 1);
+  assert.match(f.output.join('\n'), /already merged/);
+  for (const state of ['CLOSED', '', 'unknown']) {
+    const other = fixture(t, { readState: () => state });
+    assert.throws(() => other.run(args), CommandRefused);
+    assert.equal(other.calls.length, 0);
+  }
 });
 
 test('every call targets the repository of origin; GH_REPO and GH_HOST are refused', () => {
@@ -306,6 +388,10 @@ const REFUSED: ReadonlyArray<readonly [string, readonly string[]]> = [
   [
     'round 2: template hides input',
     ['api', 'POST', 'repos/o/r/issues', '--template', '-F', '--input', 'dirty.json'],
+  ],
+  [
+    'round 4: JSON escapes in a generic API body',
+    ['api', 'POST', 'repos/o/r/issues', '--input', 'body.json'],
   ],
   ['api field', ['api', 'POST', 'repos/o/r/issues', '-f', 'title=x']],
   ['api cluster', ['api', 'POST', 'repos/o/r/issues', '-iF', 'body=@b.md']],
@@ -382,6 +468,12 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
     stub,
     [
       '#!/bin/sh',
+      'if [ "$1" = api ]; then',
+      '  [ "$*" = "api --hostname=github.com --method POST markdown --include --header Accept: text/html --input -" ] || exit 2',
+      `  node -e 'const r=JSON.parse(require("fs").readFileSync(0)); if(r.context!=="o/r" || r.mode!=="gfm" || !["T","clean body\\n"].includes(r.text)) process.exit(1)' || exit 2`,
+      '  printf "HTTP/2.0 200 OK\\\\r\\\\nContent-Type: text/html;charset=utf-8\\\\r\\\\n\\\\r\\\\n<p>clean</p>"',
+      '  exit 0',
+      'fi',
       `printf '%s\\n' "$@" > "${record}"`,
       'for last; do :; done',
       `cat "\${last#--body-file=}" >> "${record}"`,

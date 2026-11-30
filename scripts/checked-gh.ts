@@ -19,9 +19,9 @@
 // decode (base64 file content) or merge without the account check. Each write agents need is a
 // verb of its own.
 //
-// Options take their value as the next argument or after `=`. Every value and every file content
-// is checked twice: as written, and as GitHub renders it (character references decoded,
-// invisible characters removed; a named reference other than the common ones is refused). The checked bytes are copied below the
+// All raw inputs pass the local checks before titles and bodies reach the repository's GFM
+// render endpoint. Extracted text and attributes pass the same checks before publication.
+// The checked bytes are copied below the
 // working folder and `gh` gets that copy by a short relative path, so it sends exactly what was
 // checked and never a host path. Every call targets the repository of the checkout's `origin` by
 // name (`GH_REPO` and `GH_HOST` are refused). `gh` runs without a terminal on standard input, so it
@@ -32,7 +32,7 @@
 // as author name) is checked against the search list in memory; it is never printed or written.
 //
 // Exit codes: the exit code of `gh` when it ran; 1 a text hit the search list or gitleaks, nothing
-// was sent; 2 refused or blocked (unknown verb or option, a missing or malformed value, a failing
+// was posted; 2 refused or blocked (unknown verb or option, a missing or malformed value, a failing
 // precondition such as missing gitleaks or an unreadable list).
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -48,6 +48,8 @@ import {
   type Finding,
   type SearchList,
 } from '../.githooks/lib/search-list.ts';
+
+import { renderedText, renderBody } from './rendered-markdown.ts';
 
 const TAG = 'checked-gh';
 const EXIT_FINDINGS = 1;
@@ -99,6 +101,8 @@ export interface GhSeams {
   runGh(args: readonly string[]): number;
   /** The repository of the checkout's `origin`, which every call targets. */
   readTarget(): Target;
+  renderMarkdown(text: string, target: Target): string;
+  readPrState(number: string, target: Target): string;
   readMergingAccount(host: string): MergingAccount;
   say(line: string): void;
   /** Folder that `gh` runs in; the checked copies are written below it. */
@@ -250,7 +254,8 @@ export interface PlannedCall {
   readonly texts: readonly string[];
   readonly files: readonly { readonly option: string; readonly path: string }[];
   readonly ghArgs: readonly string[];
-  readonly isMerge: boolean;
+  readonly renderArguments: readonly { name: string; text: string }[];
+  readonly mergeNumber: string | undefined;
 }
 
 function isValidPositional(kind: PositionalKind, value: string): boolean {
@@ -318,6 +323,7 @@ export function planCall(args: readonly string[]): PlannedCall {
   spec.validate?.(given);
   const texts = [...positionals];
   const files: { option: string; path: string }[] = [];
+  const renderArguments: { name: string; text: string }[] = [];
   const ghArgs = spec.command(positionals);
   for (const [name, value] of given) {
     const option = spec.options[name];
@@ -325,12 +331,21 @@ export function planCall(args: readonly string[]): PlannedCall {
     if (value === true) ghArgs.push(option.ghOption);
     else if (option.kind === 'file') files.push({ option: option.ghOption, path: value });
     else {
+      if (option.kind === 'text') renderArguments.push({ name: name.slice(2), text: value });
       texts.push(value);
       ghArgs.push(`${option.ghOption}=${value}`);
     }
   }
   ghArgs.push(...(spec.fixed ?? []));
-  return { verb, texts, files, ghArgs, isMerge: verb === 'pr merge' };
+
+  return {
+    verb,
+    texts,
+    files,
+    ghArgs,
+    renderArguments,
+    mergeNumber: verb === 'pr merge' ? positionals[0] : undefined,
+  };
 }
 
 function readTextFile(file: string): Buffer {
@@ -343,87 +358,28 @@ function readTextFile(file: string): Buffer {
   }
 }
 
-// Characters that render as nothing, so they can split a word without being seen.
-const INVISIBLE_CHARACTERS = /[\u00AD\u180E\u200B-\u200F\u2060-\u2064\uFEFF]/g;
-const NUMERIC_ENTITY = /&#(?:x([0-9a-f]{1,6})|([0-9]{1,7}));?/gi;
-
-function decodeEntity(match: string, hex: string | undefined, decimal: string | undefined): string {
-  const code = hex !== undefined ? Number.parseInt(hex, 16) : Number(decimal);
-  return code <= 0x10ffff ? String.fromCodePoint(code) : match;
-}
-
-// The named character references Markdown texts commonly use; any other is refused rather than
-// decoded, because a full table would be one more decoder to keep in step with GitHub's.
-const COMMON_NAMED_REFERENCES: ReadonlyMap<string, string> = new Map([
-  ['amp', '&'],
-  ['lt', '<'],
-  ['gt', '>'],
-  ['quot', '"'],
-  ['apos', "'"],
-  ['nbsp', '\u00A0'],
-]);
-const NAMED_REFERENCE = /&([A-Za-z][A-Za-z0-9]*);/g;
-
-function decodeNamedReference(match: string, name: string): string {
-  const character = COMMON_NAMED_REFERENCES.get(name);
-  if (character === undefined) {
-    throw new CommandRefused(
-      `a text holds a named character reference other than &${[...COMMON_NAMED_REFERENCES.keys()].join('; &')};`,
-    );
-  }
-  return character;
-}
-
-/**
- * The text as GitHub shows it: character references decoded (numeric ones and the common named
- * ones; any other named one is refused), invisible characters removed. It is checked next to the
- * raw text, so an encoded name cannot pass.
- */
-export function renderedText(raw: string): string {
-  return raw
-    .replace(NAMED_REFERENCE, decodeNamedReference)
-    .replace(NUMERIC_ENTITY, decodeEntity)
-    .replace(INVISIBLE_CHARACTERS, '');
-}
-
 function mergingAuthorName(account: MergingAccount): string {
   return account.name.trim() === '' ? account.login : account.name;
 }
 
-interface CheckedTexts {
-  readonly findings: Finding[];
-  readonly contents: readonly Buffer[];
+function checkedFileText(bytes: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new CommandRefused('body file must contain UTF-8 text');
+  }
 }
 
-function checkPlannedTexts(
+function reportFindings(
+  findings: Finding[],
   searchList: SearchList,
-  plan: PlannedCall,
-  target: Target,
   seams: GhSeams,
-): CheckedTexts {
-  const contents = plan.files.map((entry) => readTextFile(entry.path));
-  const argumentText = [plan.verb, ...plan.texts].join('\n');
-  const findings = checkText(searchList, argumentText, 'arguments');
-  findings.push(...checkText(searchList, renderedText(argumentText), 'arguments (rendered)'));
-  plan.files.forEach((entry, index) => {
-    const content = contents[index]?.toString('utf8') ?? '';
-    const name = path.basename(entry.path);
-    findings.push(...checkText(searchList, content, name));
-    const rendered = renderedText(content);
-    findings.push(...checkText(searchList, rendered, `${name} (rendered)`));
-  });
-  if (plan.isMerge) {
-    const name = mergingAuthorName(seams.readMergingAccount(target.host));
-    // In memory only: the name is never written to a file, not even a temporary one for gitleaks.
-    findings.push(
-      ...scanText(searchList, name, '').map((finding) => ({
-        ...finding,
-        place: 'merging account display name',
-        name: undefined,
-      })),
-    );
-  }
-  return { findings, contents };
+  merge: boolean,
+): number {
+  const names = new NamePrinter(searchList);
+  for (const finding of findings) seams.say(formatFinding(finding, names));
+  seams.say(`${findings.length} finding(s), nothing posted${merge ? ', merge refused' : ''}`);
+  return EXIT_FINDINGS;
 }
 
 /**
@@ -464,14 +420,34 @@ export function runCheckedGh(
 ): number {
   const plan = planCall(args);
   const target = seams.readTarget();
-  const { findings, contents } = checkPlannedTexts(searchList, plan, target, seams);
-  if (findings.length > 0) {
-    const names = new NamePrinter(searchList);
-    for (const finding of findings) seams.say(formatFinding(finding, names));
-    seams.say(
-      `${findings.length} finding(s), nothing sent${plan.isMerge ? ', merge refused' : ''}`,
-    );
-    return EXIT_FINDINGS;
+  const contents = plan.files.map((file) => readTextFile(file.path));
+  const fields = plan.files.map((file, index) => ({
+    text: checkedFileText(contents[index]!),
+    name: path.basename(file.path),
+  }));
+  const argumentText = [plan.verb, ...plan.texts].join('\n');
+  const findings = checkText(searchList, argumentText, 'arguments');
+  for (const field of fields) findings.push(...checkText(searchList, field.text, field.name));
+  if (findings.length) return reportFindings(findings, searchList, seams, !!plan.mergeNumber);
+
+  fields.unshift(...plan.renderArguments);
+  for (const field of fields) {
+    const html = seams.renderMarkdown(field.text, target);
+    const extracted = renderedText(html, field.text);
+    const hits = checkText(searchList, extracted, `${field.name} (rendered)`);
+    if (hits.length) return reportFindings(hits, searchList, seams, false);
+  }
+
+  if (plan.mergeNumber) {
+    const state = seams.readPrState(plan.mergeNumber, target);
+    if (state === 'MERGED') {
+      seams.say('pull request already merged');
+      return 0;
+    }
+    if (state !== 'OPEN') throw new CommandRefused('cannot confirm an open pull request');
+    const account = mergingAuthorName(seams.readMergingAccount(target.host));
+    const hits = scanText(searchList, account, 'merging account display name');
+    if (hits.length) return reportFindings(hits, searchList, seams, true);
   }
   return sendCheckedCopies(plan, target, contents, seams);
 }
@@ -517,14 +493,52 @@ function runGh(args: readonly string[], searchList: SearchList): number {
   return result.status ?? EXIT_REFUSED;
 }
 
-function readGh(args: readonly string[], what: string): string {
+function readGh(args: readonly string[], what: string, input?: string): string {
   const result = spawnSync('gh', args, {
+    input,
+    maxBuffer: GH_OUTPUT_BYTES,
     encoding: 'utf8',
     env: GH_ENVIRONMENT,
     windowsHide: true,
   });
   if (result.error || result.status !== 0) throw new HookBlocked(`${what} unknown (gh failed)`);
   return result.stdout;
+}
+
+function renderMarkdown(text: string, target: Target): string {
+  const response = readGh(
+    [
+      'api',
+      `--hostname=${target.host}`,
+      '--method',
+      'POST',
+      'markdown',
+      '--include',
+      '--header',
+      'Accept: text/html',
+      '--input',
+      '-',
+    ],
+    'Markdown render',
+    JSON.stringify({ text, mode: 'gfm', context: target.repository }),
+  );
+  return renderBody(response);
+}
+
+function readPrState(number: string, target: Target): string {
+  return readGh(
+    [
+      'pr',
+      'view',
+      number,
+      `--repo=${target.host}/${target.repository}`,
+      '--json',
+      'state',
+      '--jq',
+      '.state',
+    ],
+    'pull request state',
+  ).trim();
 }
 
 function readTarget(): Target {
@@ -559,6 +573,8 @@ function main(args: readonly string[]): number {
     runGh: (ghArgs) => runGh(ghArgs, searchList),
     readTarget,
     readMergingAccount,
+    renderMarkdown,
+    readPrState,
     say,
     workingFolder: process.cwd(),
   });
