@@ -1,0 +1,10 @@
+{
+  "name": "@temrax/suite-format",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/validate.ts",
+    "./task-v1.schema.json": "./task-v1.schema.json"
+  }
+}
