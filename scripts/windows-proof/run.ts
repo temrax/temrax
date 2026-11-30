@@ -131,7 +131,7 @@ try {
     () => output.includes('orphan writer alive\n'),
     'Missing post-cancellation pipe write',
   );
-  assert(eof, 'Red control: cancellation left the inherited pipe open');
+  assert(!eof, 'EOF while an orphan should still own the write end');
   signal('stop');
   await until(() => eof && observe(run).size === 0, 'Missing EOF or a surviving process');
   measure(
