@@ -18,6 +18,15 @@ importers:
         specifier: 7.0.2
         version: 7.0.2
 
+  packages/bench:
+    dependencies:
+      '@temrax/adapters':
+        specifier: workspace:0.0.0
+        version: link:../vcs-local
+      '@temrax/suite-format':
+        specifier: workspace:0.0.0
+        version: link:../suite-format
+
   packages/cli: {}
 
   packages/suite-format: {}

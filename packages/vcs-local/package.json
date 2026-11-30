@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./src/contracts.ts",
-    "./vcs-local": "./src/local.ts"
+    "./vcs-local": "./src/local.ts",
+    "./merge-command": "./src/merge.ts"
   }
 }
