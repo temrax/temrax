@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir, release } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -55,14 +55,22 @@ async function witnessGroup() {
     env: { ...process.env, TMP: folder, TEMP: folder },
     windowsHide: true,
   });
-  const payload = spawn(witness, [], {
-    detached: true,
-    windowsHide: true,
-    stdio: 'ignore',
-    timeout: 10000,
-  });
-  const [exitCode] = await once(payload, 'exit');
-  assert.equal(exitCode, 0, 'Windows did not deliver the group-addressed break');
+  const options = { cwd: folder, detached: true, windowsHide: true, stdio: 'ignore' } as const;
+  const leader = spawn(witness, ['leader'], options);
+  const leaderExit = once(leader, 'exit');
+  try {
+    await until(
+      () => existsSync(join(folder, 'member.ready')) && existsSync(join(folder, 'leader.ready')),
+      'Console receivers missing',
+    );
+    const sender = spawn(witness, ['sender', String(leader.pid)], options);
+    const [senderCode] = await once(sender, 'exit');
+    assert.equal(senderCode, 0, 'Group routing or the other-group control failed');
+  } finally {
+    signal('group.stop');
+    const [leaderCode] = await leaderExit;
+    assert.equal(leaderCode, 0, 'Leader and member must each receive exactly one event');
+  }
 }
 
 try {
@@ -70,7 +78,7 @@ try {
   measure(
     'group start',
     'yes',
-    'A detached payload received CTRL_BREAK addressed to its own nonzero PID in a private console.',
+    'A sender in another group shared the console. Only the addressed leader and its child received the first break. The sender received the second break targeted to its own group.',
   );
   const first = supervisor('original');
   let eof = false;
