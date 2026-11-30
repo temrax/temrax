@@ -14,17 +14,27 @@ const columns = [
 
 // Identifiers stay reserved when rows are retired. Each entry lists the last number and any gaps.
 const inventory = {
+  BENCH: [17, 14],
   CLIENT: [12, 11],
   CONFIG: [9],
   CORE: [13],
+  DEFINE: [6],
+  DIST: [13, 9, 10],
   GATE: [19],
+  NFR: [9, 5, 6],
   OBS: [13],
   PRICE: [3],
+  PROC: [15],
+  PROD: [20, 6, 7, 8, 9],
   REVIEW: [14, 12],
   ROUTER: [20],
+  SEC: [8],
+  SHIP: [5],
   SLOTS: [5],
+  SPEC: [17],
   STACK: [10],
   SUP: [5],
+  TEAM: [6],
   VCS: [8],
   VERIFY: [24],
 };
@@ -49,7 +59,7 @@ test('the requirements index links each prefix table once', () => {
   assert.deepEqual(links.sort(), files);
   assert.deepEqual(
     readdirSync(register)
-      .filter((name) => name !== 'README.md')
+      .filter((name) => name !== 'README.md' && name !== 'claims.md')
       .sort(),
     files,
   );
@@ -89,5 +99,57 @@ test('each prefix defines its complete stable ID set and populated columns', () 
         assert.ok(existsSync(new URL('../architecture/adr/' + match[2], register)), id);
       }
     }
+  }
+});
+
+test('the claims table defines each claim and the four guarantee case pairs', () => {
+  const claims = readFileSync(new URL('claims.md', register), 'utf8');
+  const index = readFileSync(new URL('README.md', register), 'utf8');
+  assert.ok(index.includes('](claims.md)'));
+  const [claimTable, pairs] = claims.split('## Guarantee case pairs');
+  const claimsRows = claimTable
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('|'))
+    .map(cells);
+  const [head, , ...cases] = claimsRows;
+  assert.deepEqual(head, [
+    'Claim',
+    'Promise',
+    'Kind',
+    'Level',
+    'First due',
+    'Independent oracle',
+    'Cases or evidence',
+  ]);
+  assert.deepEqual(
+    cases.map(([number]) => number),
+    Array.from({ length: 21 }, (_, i) => String(i + 1)),
+  );
+  for (const row of cases) {
+    assert.equal(row.length, head.length);
+    assert.ok(row.every(Boolean));
+  }
+  const [pairHead, , ...pairRows] = pairs
+    .split(/\r?\n/)
+    .filter((line) => line.startsWith('|'))
+    .map(cells);
+  assert.deepEqual(pairHead, [
+    'Guarantee',
+    'Claim and first due',
+    'Refusal or objection',
+    'Permitted twin',
+  ]);
+  assert.deepEqual(
+    pairRows.map(([name]) => name),
+    [
+      'G2 Order fidelity (text rule)',
+      'G3 Surface guarantee',
+      'G4 Risk guarantee',
+      'Single-family merge',
+    ],
+  );
+  for (const row of pairRows) {
+    assert.equal(row.length, pairHead.length);
+    assert.ok(row.every(Boolean));
   }
 });

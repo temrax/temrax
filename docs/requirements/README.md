@@ -29,3 +29,18 @@ Use these stable identifiers in delivery contracts. Each contract adopts the acc
 - [Process supervision (SUP)](sup.md)
 - [VCS and CI adapters (VCS)](vcs.md)
 - [Evidence (VERIFY)](verify.md)
+
+## Delivery, evaluation and product
+
+- [Evaluation (BENCH)](bench.md)
+- [Product and guarantees (PROD)](prod.md)
+- [Security (SEC)](sec.md)
+- [Operating modes (TEAM)](team.md)
+- [Distribution (DIST)](dist.md)
+- [Quality attributes (NFR)](nfr.md)
+- [Package planning (SPEC)](spec.md)
+- [Contract definition (DEFINE)](define.md)
+- [Package delivery (SHIP)](ship.md)
+- [Delivery procedure (PROC)](proc.md)
+
+[Claims and case pairs](claims.md) specifies the evidence for each numbered claim.
