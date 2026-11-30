@@ -1,0 +1,16 @@
+# Distribution
+
+<!-- prettier-ignore -->
+| ID | Requirement | Priority | Release and phase | Acceptance | Architecture |
+| --- | --- | --- | --- | --- | --- |
+| REQ-DIST-001 | Ship an npm package containing .js and .d.ts files. Check with TypeScript 7.x. Build with 7.x when its declarations match 5.9.3, otherwise build with 5.9.3. Run the suite against the built package on both Node lines before every publication. | Must | V1 · P6 | Record the built-package run and declaration comparison. | [0010](../architecture/adr/0010-distribution-and-packaging.md), [0001](../architecture/adr/0001-language-and-runtime.md) |
+| REQ-DIST-002 | License Temrax under Apache-2.0 and name its CLI temrax. | Must | V1 · V | Inspect LICENSE and NOTICE. Test the CLI entry name. | [0010](../architecture/adr/0010-distribution-and-packaging.md) |
+| REQ-DIST-003 | Use Node 26 as the reference line, support Node from 24.12, run CI on both lines and develop against the lowest line's Node types. | Must | V1 · V | Supply technology scaffold evidence. | [0001](../architecture/adr/0001-language-and-runtime.md) |
+| REQ-DIST-004 | Pin each dependency, check its licence and justify its use. Exclude TypeScript and Playwright from the core dependencies. | Must | V1 | Provide evidence per dependency in the pull request. | [0010](../architecture/adr/0010-distribution-and-packaging.md) |
+| REQ-DIST-005 | Develop Temrax in its own repository, public from the first commit. Publication is the immediate goal. Keep private provenance undisclosed. | Must | V1 · V | Verify publication and screen for private project names under REQ-SEC-008. | [0010](../architecture/adr/0010-distribution-and-packaging.md) |
+| REQ-DIST-006 | Run required controls from an immutable revision. From P1 pin a tag and commit and never move or delete the tag. An observing track may run from the base. | Must | V1 · P1 | Test that the required track starts only from tag and commit and rejects a moved tag. | [0016](../architecture/adr/0016-self-hosting-and-stages.md) |
+| REQ-DIST-007 | Let a project pin its Temrax version and restore the previous one. | Should | V1 · P6 | Test pinning and rollback on the synthetic suite. | [0010](../architecture/adr/0010-distribution-and-packaging.md) |
+| REQ-DIST-008 | Provide sample configuration, an empty overlay and setup instructions for a new project. | Should | V1 · P6 | Run end to end on the synthetic suite from an empty repository. | [0010](../architecture/adr/0010-distribution-and-packaging.md) |
+| REQ-DIST-011 | Version 1 must require neither a single-file distribution nor an MCP or Codex SDK. | May | Excluded from V1 | Inspect the shipped dependency list. | [0010](../architecture/adr/0010-distribution-and-packaging.md) |
+| REQ-DIST-012 | Use the TEMRAX brand, product category, both claims and agreed manifesto in the README and public presence. | Should | V1 · P6 | Compare the README with the agreed product terminology. | [0010](../architecture/adr/0010-distribution-and-packaging.md) |
+| REQ-DIST-013 | Include four items in every release: guarantees labeled by mechanics or text rule, explicit non-promises, qualified versions and platforms, and the gap list. | Must | V1 · P6 | Inspect all four release items. | [0009](../architecture/adr/0009-security-and-trust-boundaries.md) |
