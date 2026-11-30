@@ -8,7 +8,7 @@ One row per package. The delivering pull request sets the status of its own row:
 | ID    | Title                                                                 | Status    | PR                                            |
 | ----- | --------------------------------------------------------------------- | --------- | --------------------------------------------- |
 | M0.1  | Initial setup: scaffold, stage-0 CI and start text                    | delivered | [#1](https://github.com/temrax/temrax/pull/1) |
-| M0.2  | Public Git hooks and worktree bootstrap                               | open      | –                                             |
+| M0.2  | Public Git hooks and worktree bootstrap                               | delivered | [#2](https://github.com/temrax/temrax/pull/2) |
 | M0.3  | Checked platform texts                                                | open      | –                                             |
 | M0.4  | `vcs-local` and the separate VCS and CI interfaces (contract package) | delivered | [#3](https://github.com/temrax/temrax/pull/3) |
 | M0.5  | Suite format with the SPEC task type (contract package)               | delivered | [#4](https://github.com/temrax/temrax/pull/4) |

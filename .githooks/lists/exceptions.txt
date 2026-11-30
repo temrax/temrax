@@ -1,0 +1,7 @@
+# Temrax search list: exceptions to the general part.
+#
+# Format: <word> <reason>. The word must equal the full text of a match of a general rule; no
+# patterns, no prefixes. Every exception carries its reason. Exceptions never apply to a private list.
+SHA-256 hash algorithm name, matched by Z8
+SHA-384 hash algorithm name, matched by Z8
+SHA-512 hash algorithm name, matched by Z8
