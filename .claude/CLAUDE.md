@@ -2,7 +2,7 @@
 
 Hand-written adapter for Claude Code. The rules are in the start text:
 
-@AGENTS.md
+@../AGENTS.md
 
 ## Claude Code additions
 
