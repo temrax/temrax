@@ -53,3 +53,50 @@ push to an empty destination would; CI runs it over the whole history with the g
 A finding names list, rule line, class, place and line, never the matched text. A file or ref name
 is printed only when the name itself is clean; otherwise it is withheld. Exit codes: 0 clean,
 1 findings, 2 blocked because a precondition failed or an internal error occurred.
+
+## Platform texts
+
+Pull request, issue, comment and review texts never pass a Git hook. Agents write to GitHub only
+through `scripts/checked-gh.ts`, run from the main worktree in a command line of its own. It has
+its own small interface and never passes `gh` arguments through: each verb takes a few options,
+every value and every body file is checked with gitleaks and this search list, and only then does
+the command build the `gh` call itself.
+
+```sh
+node scripts/checked-gh.ts pr create --title "<title>" --body-file <file> [--base <b>] [--head <h>] [--draft]
+node scripts/checked-gh.ts pr edit <number> [--title "<title>"] [--body-file <file>]
+node scripts/checked-gh.ts pr comment <number> --body-file <file>
+node scripts/checked-gh.ts pr review <number> --approve|--comment|--request-changes [--body-file <file>]
+node scripts/checked-gh.ts pr ready <number>
+node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
+node scripts/checked-gh.ts issue create --title "<title>" --body-file <file>
+node scripts/checked-gh.ts issue comment <number> --body-file <file>
+node scripts/checked-gh.ts pr update-branch <number>
+```
+
+Every call targets the repository of the checkout's `origin` by name; `GH_REPO` and `GH_HOST` are
+refused. Texts are checked as written and as GitHub renders them (character references decoded, invisible
+characters removed; a named reference other than the common ones is refused). There is no generic
+API write: each write agents need is a verb of its own. `gh` gets a checked copy of each body file by a short
+relative path and never gets a terminal to prompt on; its output is passed on line by line, and a
+line that hits the search list is withheld. A merge is always a squash merge; before it, the command checks the display name of the
+merging account on the host of the target repository, which a squash merge writes as author name,
+and refuses the merge on a hit without printing the name. Exit codes: that of `gh` when it ran,
+1 for findings (nothing sent), 2 for a refused verb or option or a failed precondition.
+
+Claude Code (`.claude/settings.json`) and Codex (`.codex/hooks.json`) run `scripts/gh-guard.ts`
+before every shell command. It is an allow list: a command line that mentions `gh` runs only when
+it is exactly one simple read call (`gh pr view|list|checks|diff`, `gh issue view|list`,
+`gh run list|view`, `gh auth status`, or `gh api <endpoint>` with read options only), without
+pipes, chains, redirections or substitutions. Everything else is refused with a message that names
+the checked command. The guard prevents accidental direct writes; it is not a boundary against a
+deliberate bypass with another tool. Codex runs project hooks only after the user has trusted them
+once.
+
+Which surface is checked where:
+
+| Surface                                                               | Check                                  |
+| --------------------------------------------------------------------- | -------------------------------------- |
+| files, commit messages, branch and tag names, author addresses        | Git hooks                              |
+| pull request, issue, comment and review texts; merging account's name | `scripts/checked-gh.ts`                |
+| repository description, topics, organisation profile                  | manual `check-text` run at each change |
