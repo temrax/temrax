@@ -22,5 +22,6 @@ recorded yet.
 | M0.11 | README and public presence                                            | –                                                                               | open      | –                                               |
 | M0.12 | Extraction tool and trial extraction (outside this repository)        | –                                                                               | open      | –                                               |
 | M0.13 | Bootstrap reads hook paths through Git                                | –                                                                               | delivered | [#6](https://github.com/temrax/temrax/pull/6)   |
+| M0.14 | Check texts as GitHub renders them                                    | REQ-SEC-008                                                                     | delivered | [#11](https://github.com/temrax/temrax/pull/11) |
 
 M0.9 architecture register — reviewed 2026-11-30.

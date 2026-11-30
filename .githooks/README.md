@@ -75,14 +75,16 @@ node scripts/checked-gh.ts pr update-branch <number>
 ```
 
 Every call targets the repository of the checkout's `origin` by name; `GH_REPO` and `GH_HOST` are
-refused. Texts are checked as written and as GitHub renders them (character references decoded, invisible
-characters removed; a named reference other than the common ones is refused). There is no generic
+refused. The command checks all raw text locally before sending any title, branch name or body to the
+repository's Markdown render endpoint. This endpoint does not publish. Text nodes and the
+href, src, alt and title attributes in its HTML pass through the search list and gitleaks.
+A failed render or unexpected response blocks publication. There is no generic
 API write: each write agents need is a verb of its own. `gh` gets a checked copy of each body file by a short
 relative path and never gets a terminal to prompt on; its output is passed on line by line, and a
-line that hits the search list is withheld. A merge is always a squash merge; before it, the command checks the display name of the
+line that hits the search list is withheld. A merge is always a squash merge; each invocation reads the pull request state first. An already merged pull request succeeds without a second merge. For an open pull request the command checks the display name of the
 merging account on the host of the target repository, which a squash merge writes as author name,
 and refuses the merge on a hit without printing the name. Exit codes: that of `gh` when it ran,
-1 for findings (nothing sent), 2 for a refused verb or option or a failed precondition.
+1 for findings (nothing posted), 2 for a refused verb or option or a failed precondition.
 
 Claude Code (`.claude/settings.json`) and Codex (`.codex/hooks.json`) run `scripts/gh-guard.ts`
 before every shell command. It is an allow list: a command line that mentions `gh` runs only when
