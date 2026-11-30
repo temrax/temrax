@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-lantern",
+  "kind": "SHIP",
+  "initialState": "toy-still-shelf",
+  "input": "Submit the paper lantern for the toy shelf."
+}

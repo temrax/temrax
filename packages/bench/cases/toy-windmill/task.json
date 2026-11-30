@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "toy-windmill",
+  "kind": "SHIP",
+  "initialState": "toy-moving-shelf",
+  "input": "Submit the paper windmill for the toy shelf."
+}
