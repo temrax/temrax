@@ -1,0 +1,14 @@
+# Configuration
+
+<!-- prettier-ignore -->
+| ID | Requirement | Priority | Release and phase | Acceptance | Architecture |
+| --- | --- | --- | --- | --- | --- |
+| REQ-CONFIG-001 | Store configuration in temrax.config.json with a JSON schema. Give the router its own section and schema. The standalone router must read a file containing only its sections. | Must | V1 · P1 | Test with a router-only configuration. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
+| REQ-CONFIG-002 | Apply five layers in increasing precedence: defaults, procedure package, project, project overlay and per-run override. | Must | V1 · P1, P5 | Test a value change at each layer. Cover layers 1, 3 and 5 in P1 and layers 2 and 4 in P5. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
+| REQ-CONFIG-003 | Make designated fixed values configurable or derive them through the stack adapter as specified. Cover project/paths/formats, Git/VCS, slots/host, verification/tests, review/router, models/roles/timing/budgets and CI/observer/security/language. Keep project, host and provider names out of the core. | Must | V1 | For each part test an effective override. Supply a clean search-list check of the core. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
+| REQ-CONFIG-004 | Protective decisions must never read configuration from the candidate. | Must | V1 · P1 | Claim 11. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
+| REQ-CONFIG-005 | Keep project-specific test knowledge, path tables, workspaces and static checks in the project's stack plugin. | Must | V1 · P4 | Claim 14. | [0002](../architecture/adr/0002-modules-and-dependencies.md) |
+| REQ-CONFIG-006 | Support per-run role=model:effort overrides. An unsatisfiable override must yield blocked before assignment. | Should | V1 · P5 | Replay an unsatisfiable override and expect no start. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
+| REQ-CONFIG-007 | Make contract, register and report formats configurable. Persist artifacts and fixed state and verdict identifiers in English. Use the configured locale for owner-facing text. Record new decision-bearing owner statements verbatim with an English translation. Otherwise paraphrase with a reference. Keep historical statements private. | Must | V1 · P5 | Test that German and English display yield the same codes. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
+| REQ-CONFIG-008 | Include the effect level of each control in the configuration schema. | Should | V1 · P1 | Test against the schema. | [0016](../architecture/adr/0016-self-hosting-and-stages.md) |
+| REQ-CONFIG-009 | Each context other than Routing should have exactly one section with its own schema. | Should | V1 | Test each section against its schema in that context's phase. | [0014](../architecture/adr/0014-configuration-and-procedure-pack.md) |
