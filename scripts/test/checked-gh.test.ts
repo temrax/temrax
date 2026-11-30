@@ -63,7 +63,7 @@ function fixture(t: TestContext): Fixture {
               '',
             );
             try {
-              fileContents.set(index, readFileSync(file, 'utf8'));
+              fileContents.set(index, readFileSync(path.resolve(folder, file), 'utf8'));
             } catch {
               // not a file argument
             }
@@ -73,6 +73,7 @@ function fixture(t: TestContext): Fixture {
         },
         readMergingAccount: () => account,
         say: (line) => output.push(line),
+        workingFolder: folder,
       });
     },
   };
@@ -109,7 +110,24 @@ test('a clean text reaches gh unchanged, through a checked copy that is removed 
   const copy = call.args[6] ?? '';
   assert.notEqual(copy, body, 'gh reads the checked copy');
   assert.equal(call.fileContents.get(6), text);
-  assert.throws(() => readFileSync(copy), /ENOENT/);
+  assert.match(copy, /^\.checked-gh-[^\\/]+[\\/]text-0$/, 'a short relative path, no host path');
+  assert.throws(() => readFileSync(path.resolve(f.folder, copy)), /ENOENT/);
+});
+
+test('gh api options are read with their values, so no file hides behind one', (t) => {
+  const f = fixture(t);
+  const dirty = f.writeText('dirty.json', JSON.stringify({ body: PRIVATE_WORD }));
+
+  const hidden = ['api', '-X', 'POST', 'repos/o/r/issues', '--template', '-F', '--input', dirty];
+  assert.throws(() => f.run(hidden), CommandRefused);
+  assert.equal(f.run(['api', '-X', 'POST', 'repos/o/r/issues', '--input', dirty]), EXIT_FINDINGS);
+  assert.equal(f.run(['api', 'repos/o/r/issues', '--jq', '.x', `--input=${dirty}`]), 1);
+  assert.throws(() => f.run(['api', 'repos/o/r', '--unknown', dirty]), CommandRefused);
+  assert.throws(() => f.run(['api', 'repos/o/r', '-iX', 'GET']), CommandRefused);
+  assert.throws(() => f.run(['api', '--', 'repos/o/r']), CommandRefused);
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.run(['api', '-i', '--paginate', 'repos/o/r/pulls', '-q', '.[].number']), 0);
+  assert.equal(f.calls.length, 1);
 });
 
 test('a blocked name in the title is rejected', (t) => {

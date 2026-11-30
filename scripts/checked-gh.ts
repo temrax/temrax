@@ -24,7 +24,6 @@
 // precondition such as missing gitleaks or an unreadable list).
 import { spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { checkText } from '../.githooks/lib/checks.ts';
@@ -39,6 +38,8 @@ import {
 } from '../.githooks/lib/search-list.ts';
 
 const TAG = 'checked-gh';
+// Name start of the short-lived folder of checked copies; Git ignores it.
+const COPY_FOLDER_PREFIX = '.checked-gh-';
 const EXIT_FINDINGS = 1;
 const EXIT_REFUSED = 2;
 
@@ -67,18 +68,6 @@ const REFUSED_MERGE_OPTIONS: ReadonlyMap<string, string> = new Map([
   ['--auto', 'auto-merge is not allowed; merge when the checks are green'],
 ]);
 
-// Short options of `gh api` that take a value and may carry it glued (`-XPOST`). Any other glued
-// short option is a cluster such as `-iF`, whose value-taking option would be missed.
-const API_VALUE_SHORT_OPTIONS: ReadonlySet<string> = new Set([
-  '-f',
-  '-F',
-  '-X',
-  '-H',
-  '-q',
-  '-t',
-  '-p',
-]);
-
 /** A request this command will not send; the reason names the argument, never a text. */
 export class CommandRefused extends Error {
   override readonly name = 'CommandRefused';
@@ -95,6 +84,8 @@ export interface GhSeams {
   runGh(args: readonly string[]): number;
   readMergingAccount(): MergingAccount;
   say(line: string): void;
+  /** Folder that `gh` runs in; the checked copies are written below it. */
+  readonly workingFolder: string;
 }
 
 /** An argument whose content is a file `gh` reads and sends. */
@@ -171,40 +162,119 @@ function fieldFile(index: number, prefix: string, field: string): TextFileArgume
   };
 }
 
+// The options of `gh api`. Every option is known: an unknown one could take the next argument as
+// its value and so hide a file argument from this command, or the other way round.
+const API_SHORT_OPTIONS: ReadonlyMap<string, string> = new Map([
+  ['-X', '--method'],
+  ['-H', '--header'],
+  ['-q', '--jq'],
+  ['-t', '--template'],
+  ['-p', '--preview'],
+  ['-f', '--raw-field'],
+  ['-F', '--field'],
+  ['-i', '--include'],
+]);
+const API_VALUE_OPTIONS: ReadonlySet<string> = new Set([
+  '--method',
+  '--header',
+  '--jq',
+  '--template',
+  '--preview',
+  '--raw-field',
+  '--field',
+  '--input',
+  '--hostname',
+  '--cache',
+]);
+const API_FLAG_OPTIONS: ReadonlySet<string> = new Set([
+  '--include',
+  '--paginate',
+  '--silent',
+  '--slurp',
+  '--verbose',
+]);
+
+/** One option of `gh api` with its value and where the value stands. */
+interface ApiOption {
+  readonly name: string;
+  readonly value: string | undefined;
+  readonly valueIndex: number;
+  readonly prefix: string;
+  readonly consumesNext: boolean;
+}
+
+function refuseOption(argument: string): never {
+  throw new CommandRefused(
+    `${printable(argument.slice(0, 2))}… refused: not a known gh api option, or short options written together`,
+  );
+}
+
+/** Reads the option at `index`: long with or without `=`, short with a glued or separate value. */
+function readApiOption(args: readonly string[], index: number): ApiOption {
+  const argument = args[index] ?? '';
+  if (argument.startsWith('--')) {
+    const separator = argument.indexOf('=');
+    const name = separator < 0 ? argument : argument.slice(0, separator);
+    if (!API_VALUE_OPTIONS.has(name) && !API_FLAG_OPTIONS.has(name)) refuseOption(argument);
+    if (separator >= 0) {
+      const prefix = argument.slice(0, separator + 1);
+      return {
+        name,
+        value: argument.slice(separator + 1),
+        valueIndex: index,
+        prefix,
+        consumesNext: false,
+      };
+    }
+    return API_VALUE_OPTIONS.has(name)
+      ? { name, value: args[index + 1], valueIndex: index + 1, prefix: '', consumesNext: true }
+      : { name, value: undefined, valueIndex: index, prefix: '', consumesNext: false };
+  }
+  const short = argument.slice(0, 2);
+  const name = API_SHORT_OPTIONS.get(short);
+  if (name === undefined) refuseOption(argument);
+  if (API_FLAG_OPTIONS.has(name)) {
+    if (argument.length > 2) refuseOption(argument);
+    return { name, value: undefined, valueIndex: index, prefix: '', consumesNext: false };
+  }
+  if (argument.length === 2) {
+    return { name, value: args[index + 1], valueIndex: index + 1, prefix: '', consumesNext: true };
+  }
+  // gh reads `-Fkey=@file` and `-F=key=@file` alike.
+  const prefix = argument.startsWith(`${short}=`) ? `${short}=` : short;
+  return {
+    name,
+    value: argument.slice(prefix.length),
+    valueIndex: index,
+    prefix,
+    consumesNext: false,
+  };
+}
+
 /** `gh api`: the input file and file fields are checked; every other argument is text. */
 function planApiCommand(args: readonly string[]): PlannedCall {
   const textFiles: TextFileArgument[] = [];
-  const add = (file: TextFileArgument | undefined): void => {
-    if (file) textFiles.push(file);
-  };
   for (let index = 1; index < args.length; index += 1) {
     const argument = args[index] ?? '';
-    if (argument === '--input') {
-      textFiles.push({
-        index: index + 1,
-        prefix: '',
-        file: requireFileValue(args[index + 1], '--input'),
-      });
+    if (argument === '--')
+      throw new CommandRefused('-- refused: write the endpoint before options');
+    if (!argument.startsWith('-') || argument === '-') continue;
+    const option = readApiOption(args, index);
+    if (option.consumesNext) {
+      if (option.value === undefined || option.value.startsWith('-')) {
+        throw new CommandRefused(`${option.name} needs a value that is not an option`);
+      }
       index += 1;
-    } else if (argument.startsWith('--input=')) {
+    }
+    if (option.name === '--input') {
       textFiles.push({
-        index,
-        prefix: '--input=',
-        file: requireFileValue(argument.slice(8), '--input'),
+        index: option.valueIndex,
+        prefix: option.prefix,
+        file: requireFileValue(option.value, '--input'),
       });
-    } else if (argument === '-F' || argument === '--field') {
-      add(fieldFile(index + 1, '', args[index + 1] ?? ''));
-      index += 1;
-    } else if (argument.startsWith('--field=')) {
-      add(fieldFile(index, '--field=', argument.slice(8)));
-    } else if (argument.startsWith('-F')) {
-      // gh reads `-Fkey=@file` and `-F=key=@file` alike.
-      const prefix = argument.startsWith('-F=') ? '-F=' : '-F';
-      add(fieldFile(index, prefix, argument.slice(prefix.length)));
-    } else if (/^-[^-]./.test(argument) && !API_VALUE_SHORT_OPTIONS.has(argument.slice(0, 2))) {
-      throw new CommandRefused(
-        `${printable(argument.slice(0, 2))}… refused: write short options separately`,
-      );
+    } else if (option.name === '--field') {
+      const file = fieldFile(option.valueIndex, option.prefix, option.value ?? '');
+      if (file) textFiles.push(file);
     }
   }
   return { args, textFiles, isMerge: false };
@@ -277,15 +347,19 @@ function checkPlannedTexts(
   return { findings, contents };
 }
 
-/** Writes the checked bytes into a folder of this command and points the arguments at them. */
+/**
+ * Writes the checked bytes into a folder of this command below the working folder and points the
+ * arguments at them with a relative path. Should `gh` ever read such an argument as text rather
+ * than as a file name, it carries only this short relative path, never a host path.
+ */
 function sendCheckedCopies(plan: PlannedCall, contents: readonly Buffer[], seams: GhSeams): number {
-  const folder = mkdtempSync(path.join(tmpdir(), 'temrax-checked-gh-'));
+  const folder = mkdtempSync(path.join(seams.workingFolder, COPY_FOLDER_PREFIX));
   try {
     const args = [...plan.args];
     plan.textFiles.forEach((file, index) => {
       const copy = path.join(folder, `text-${index}`);
       writeFileSync(copy, contents[index] ?? Buffer.alloc(0));
-      args[file.index] = `${file.prefix}${copy}`;
+      args[file.index] = `${file.prefix}${path.relative(seams.workingFolder, copy)}`;
     });
     return seams.runGh(args);
   } finally {
@@ -355,7 +429,12 @@ function readMergingAccount(): MergingAccount {
 
 function main(args: readonly string[]): number {
   requireGitleaks();
-  return runCheckedGh(args, loadSearchListFromGit(), { runGh, readMergingAccount, say });
+  return runCheckedGh(args, loadSearchListFromGit(), {
+    runGh,
+    readMergingAccount,
+    say,
+    workingFolder: process.cwd(),
+  });
 }
 
 if (import.meta.main) {

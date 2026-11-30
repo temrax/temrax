@@ -32,20 +32,26 @@ interface Word {
 /** One simple command: its words up to the next separator. */
 type Command = readonly Word[];
 
-const SEPARATORS = new Set([';', '&', '|', '(', ')', '{', '}', '<', '>', '`', '\n', '\r']);
+const SEPARATORS = new Set([';', '&', '|', '(', ')', '{', '}', '`', '\n', '\r']);
+// Characters that continue a redirection operator: `>>`, `2>&1`, `>|`, `<<`.
+const REDIRECTION_CHARACTERS = new Set(['<', '>', '&', '|']);
 const QUOTES = new Set(['"', "'"]);
 
 /**
  * Splits a command line into simple commands. Quotes group words; separators of the common shells
- * end a command. Backslashes outside quotes are kept, so Windows paths stay intact.
+ * end a command. A redirection (`>file`, `2>&1`, `&>file`) does not end the command: only its
+ * operand is left out, so options after it still belong to the command. Backslashes outside quotes
+ * are kept, so Windows paths stay intact.
  */
 export function splitCommands(line: string): Command[] {
   const commands: Word[][] = [[]];
   let current = '';
   let quoted = false;
   let inWord = false;
+  let skipOperand = false;
   const endWord = (): void => {
-    if (inWord) commands.at(-1)?.push({ text: current, quoted });
+    if (inWord && skipOperand) skipOperand = false;
+    else if (inWord) commands.at(-1)?.push({ text: current, quoted });
     current = '';
     quoted = false;
     inWord = false;
@@ -63,8 +69,13 @@ export function splitCommands(line: string): Command[] {
       index = end;
     } else if (/\s/.test(character) && !SEPARATORS.has(character)) {
       endWord();
+    } else if (isRedirection(line, index)) {
+      endWord();
+      while (REDIRECTION_CHARACTERS.has(line[index + 1] ?? '')) index += 1;
+      skipOperand = true;
     } else if (SEPARATORS.has(character)) {
       endWord();
+      skipOperand = false;
       commands.push([]);
     } else {
       current += character;
@@ -73,6 +84,11 @@ export function splitCommands(line: string): Command[] {
   }
   endWord();
   return commands.filter((command) => command.length > 0);
+}
+
+function isRedirection(line: string, index: number): boolean {
+  const character = line[index];
+  return character === '<' || character === '>' || (character === '&' && line[index + 1] === '>');
 }
 
 function isGhProgram(word: string): boolean {
@@ -120,23 +136,33 @@ function isGet(method: string | undefined): boolean {
   return method?.toUpperCase() === 'GET';
 }
 
-/** The subcommand of `gh pr` or `gh issue`, after any options that stand before it. */
-function subcommandOf(args: readonly string[]): string | undefined {
+/** Index of the first word that is not an option or the value of `-R`/`--repo`. */
+function firstPositional(args: readonly string[]): number | undefined {
   for (let index = 0; index < args.length; index += 1) {
     const argument = args[index] ?? '';
-    if (!argument.startsWith('-')) return argument;
+    if (!argument.startsWith('-')) return index;
     if (REPOSITORY_OPTIONS.has(argument)) index += 1;
   }
   return undefined;
 }
 
-/** Returns the blocked call as `gh <group> <subcommand>`, or undefined when it may run. */
+/**
+ * Returns the blocked call as `gh <group> <subcommand>`, or undefined when it may run. Options may
+ * stand before the group (`gh --repo o/r pr create`) and before the subcommand.
+ */
 function blockedGhCall(args: readonly string[]): string | undefined {
-  const [group, ...rest] = args;
-  if (group === 'api') return isWritingApiCall(rest) ? 'gh api (writing)' : undefined;
-  const reads = group === undefined ? undefined : READ_SUBCOMMANDS.get(group);
-  const subcommand = subcommandOf(rest);
-  if (!reads || subcommand === undefined) return undefined;
+  const groupIndex = firstPositional(args);
+  if (groupIndex === undefined) return undefined;
+  const group = args[groupIndex] ?? '';
+  const options = args.slice(0, groupIndex);
+  const rest = args.slice(groupIndex + 1);
+  if (group === 'api') {
+    return isWritingApiCall([...options, ...rest]) ? 'gh api (writing)' : undefined;
+  }
+  const reads = READ_SUBCOMMANDS.get(group);
+  const subcommandIndex = firstPositional(rest);
+  if (!reads || subcommandIndex === undefined) return undefined;
+  const subcommand = rest[subcommandIndex] ?? '';
   return reads.has(subcommand) ? undefined : `gh ${group} ${subcommand}`;
 }
 
@@ -206,10 +232,11 @@ export function denyDecision(reason: string): string {
   });
 }
 
-function decide(payloadText: string): string | undefined {
+/** The deny reason for the payload `readPayload` returns, or undefined when the call may run. */
+export function decide(readPayload: () => string): string | undefined {
   let blocked: string[];
   try {
-    blocked = blockedCallsOfPayload(JSON.parse(payloadText));
+    blocked = blockedCallsOfPayload(JSON.parse(readPayload()));
   } catch {
     return `${TAG}: the tool call could not be read; blocked (fail closed)`;
   }
@@ -218,6 +245,6 @@ function decide(payloadText: string): string | undefined {
 }
 
 if (import.meta.main) {
-  const reason = decide(readFileSync(0, 'utf8'));
+  const reason = decide(() => readFileSync(0, 'utf8'));
   if (reason !== undefined) process.stdout.write(`${denyDecision(reason)}\n`);
 }

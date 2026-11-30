@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { findBlockedCalls } from '../gh-guard.ts';
+import { decide, findBlockedCalls } from '../gh-guard.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const GUARD = path.join(ROOT, 'scripts', 'gh-guard.ts');
@@ -182,4 +182,33 @@ test('line continuations of Bash and PowerShell are joined before reading the co
   assert.deepEqual(findBlockedCalls(bash), ['gh api (writing)']);
   assert.deepEqual(findBlockedCalls(powershell), ['gh api (writing)']);
   assert.deepEqual(findBlockedCalls('gh pr `create --title x'), ['gh pr create']);
+});
+
+test('a redirection does not end the command: options after it still count', () => {
+  for (const command of [
+    'gh api repos/o/r/issues >response.json -X POST -f title=x',
+    'gh api repos/o/r/issues 2>&1 -X POST',
+    'gh api repos/o/r/issues &> out.txt --input body.json',
+    'gh api repos/o/r/issues < /dev/null -f title=x',
+  ]) {
+    assert.deepEqual(findBlockedCalls(command), ['gh api (writing)'], command);
+  }
+  assert.deepEqual(findBlockedCalls('gh pr view 7 2>&1 | head -5'), []);
+  assert.deepEqual(findBlockedCalls('gh pr list >out.txt; gh pr merge 7'), ['gh pr merge']);
+});
+
+test('options before the group do not hide a write', () => {
+  assert.deepEqual(findBlockedCalls('gh --repo=o/r pr create --title x --body-file b.md'), [
+    'gh pr create',
+  ]);
+  assert.deepEqual(findBlockedCalls('gh -R o/r issue edit 3'), ['gh issue edit']);
+  assert.deepEqual(findBlockedCalls('gh --repo o/r pr view 7'), []);
+});
+
+test('a payload that cannot be read is denied with exit code 0', () => {
+  const reason = decide(() => {
+    throw Object.assign(new Error('read failed'), { code: 'EAGAIN' });
+  });
+
+  assert.match(reason ?? '', /could not be read; blocked/);
 });
