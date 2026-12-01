@@ -419,3 +419,32 @@ test(
     );
   },
 );
+
+test('ill-formed request and policy strings cannot select a replacement-character directory', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'temrax-input-path-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const permitted = join(root, '\uFFFD');
+  mkdirSync(permitted);
+  const policy: AccessPolicy = { writeDirectories: [permitted], keyFiles: [], gitMetadata: [] };
+  const permittedRequest: AccessRequest = { operation: 'write', path: join(permitted, 'new.md') };
+  assert.deepEqual(await checkRestrictedAccess(permittedRequest, policy), { allowed: true });
+  for (const malformedName of ['\uD800', '\uDFFF']) {
+    const malformed = join(root, malformedName);
+    assert.deepEqual(
+      await checkRestrictedAccess({ operation: 'write', path: join(malformed, 'new.md') }, policy),
+      { allowed: false, reason: 'invalid_path' },
+    );
+    assert.deepEqual(
+      await checkRestrictedAccess(permittedRequest, { ...policy, writeDirectories: [malformed] }),
+      { allowed: false, reason: 'policy_unresolved' },
+    );
+    assert.deepEqual(
+      await checkRestrictedAccess(permittedRequest, { ...policy, keyFiles: [malformed] }),
+      { allowed: false, reason: 'policy_unresolved' },
+    );
+    assert.deepEqual(
+      await checkRestrictedAccess(permittedRequest, { ...policy, gitMetadata: [malformed] }),
+      { allowed: false, reason: 'policy_unresolved' },
+    );
+  }
+});

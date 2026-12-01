@@ -14,6 +14,7 @@ import type {
   ResolvedPath,
 } from './access-types.ts';
 import { nativePathFileSystem } from './path-filesystem.ts';
+import { isPathText } from './path-encoding.ts';
 
 function paths(flavour: PathFlavour) {
   return flavour === 'win32' ? win32 : posix;
@@ -28,7 +29,7 @@ function segments(value: string, flavour: PathFlavour): string[] {
     .filter(Boolean);
 }
 function validPath(value: string, flavour: PathFlavour): boolean {
-  if (typeof value !== 'string' || !paths(flavour).isAbsolute(value)) return false;
+  if (!isPathText(value) || !paths(flavour).isAbsolute(value)) return false;
   if (
     flavour === 'win32' &&
     !(/^[A-Za-z]:[\\/]/.test(value) || /^[\\/]{2}[^\\/.?:]+[\\/][^\\/]+[\\/]/.test(value))
