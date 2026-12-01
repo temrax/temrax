@@ -1,0 +1,17 @@
+export { checkRestrictedAccess, collectAccessEvidence, decideRestrictedAccess } from './access.ts';
+export type * from './access-types.ts';
+export { nativePathFileSystem } from './path-filesystem.ts';
+export {
+  CoreRefusal,
+  readResultFile,
+  readResultMessage,
+  decodeExternalFormat,
+} from './boundaries.ts';
+export type {
+  CoreRefusalCode,
+  ResultFileReader,
+  ExternalObservation,
+  ExternalFormat,
+} from './boundaries.ts';
+export { runEnvironmentProbes } from './probes.ts';
+export type * from './probes.ts';
