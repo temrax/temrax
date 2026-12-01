@@ -1,52 +1,50 @@
 # Windows job containment
 
-**Authority.** Deployment starts one trusted M1.6 `slots` controller per checkout under the configured
-host account. The controller compiles and verifies the native host and starts it on demand under
-its own primary token. It alone retains the write end of a fresh anonymous admission pipe. The
-host inherits only the read end. Neither a user SID nor a published epoch authorizes admission.
-Unrestricted code under the deployment account is trusted. Deployment must isolate untrusted
-code under restricted tokens. Every process stays inside its enclosing deployment jobs.
+**Checkout ownership.** The P1 supervisor supplies an on-demand native monitor and a trusted
+controller. The monitor alone locks the checkout, journals generations per logical slot and admits
+work. Deployment starts the pair inside its client-independent allocation. The router and future
+slots package call `start`, `inspect`, `cancel` and `reap` over a local user-bound channel.
+Deployment gives approved callers capabilities for specific operations. Only the controller can
+send admission or epoch revocation on its private duplex link. Both processes outlive individual
+clients within their deployment jobs and retire after the last job. Qualify this lifetime before
+admission.
 
-**Rights.** Before clients start, deployment pins the canonical local slot, storage instance and
-host SID. Require a fixed local volume, reject reparse points and protect ancestors from replacement or ACL changes. Give each monitor a distinct
-restricting SID and every generation a fresh workload restricting SID, with administrator groups
-disabled, privileges removed and workload integrity strictly below monitor integrity. Use isolated
-desktops. Set protected process and thread DACLs at creation and token default DACLs for descendants.
-Restrict owner rights. Refuse admission unless effective access matches this matrix.
+**Access.** Pin the fixed local volume, storage instance, host identity and verified host image.
+Reject reparse points and protect ancestors against replacement. Trust unrestricted deployment
+code. Give client observers distinct restricting SIDs and only their assigned generation signal
+handle. Each generation gets a fresh restricting SID, disabled administrative groups, removed
+privileges, integrity below its observer and an isolated desktop. Protect process, thread and
+descendant default DACLs, including owner rights. Deny workloads access to supervision state, other
+generations and control handles. Grant runtime and input paths read and execute access. Keep
+writable paths separate from control state and other generations. Grant writes only to declared
+working paths and generation-private output, temp and profile directories at the workload integrity
+level. Qualify a normal child under this profile before use. Retire generation grants after reap.
 
-| Object                                     | Controller and host | Monitor                       | Workload             |
-| ------------------------------------------ | ------------------- | ----------------------------- | -------------------- |
-| Admission, job handles, cache and ledger   | Own                 | Read public state only        | None                 |
-| Controller and host processes and threads  | Manage              | Limited query and synchronize | None                 |
-| Monitor processes and threads              | Manage              | Own instance only             | None                 |
-| Another generation's processes and threads | Manage              | Limited query                 | None                 |
-| Anonymous cancel event                     | Create and service  | Signal assigned generation    | None                 |
-| Workload output                            | Drain               | Read published bytes          | Write inherited pipe |
+**Admission.** A request binds checkout, slot, fresh monitor epoch, generation, request ID,
+deadline and digest of verified executable, working directory, argv, environment, token and flags.
+Pin paths through creation, use an absolute image and C-runtime quoting, and refuse batch files.
+One monitor loop serializes intent, revocation and idle closure. Before flushing intent, both peers
+hold the only handles to the unnamed kill-on-close job and each holds an output read handle. Create
+the root suspended in its own group and nested job, with both breakaway flags clear. Pass only the
+designated I/O handles. The controller acknowledges its root handle and birth identity before the
+monitor resumes the root. Journal successful resume before reporting running. Close parent writers.
+The monitor drains output and enforces deadlines.
 
-**Start and revoke.** The host exclusively locks the slot. Its separate binding names the storage
-instance, PID, birth time and fresh random epoch. Qualify it across two disposable monitor lifetimes.
-Only the controller calls the host start interface. It sends a single-use authorization on the private pipe binding epoch, next generation,
-deadline and command digest. The digest covers pinned executable identity and hash, pinned working
-directory, argv, environment, token and creation flags. Hold validated handles through creation,
-set the absolute application name and use Windows C-runtime quoting. Refuse batch files.
+**Restart and end.** A client exit leaves the job running. On proven monitor death the controller
+gives the retained handles to a new checkout owner. Cancel and reap an interrupted start. Only the
+current owner drains. On a late handoff, recovered output may be incomplete. Controller loss closes
+admission and the surviving monitor cancels admitted jobs. Reap confirms a generation only after
+root exit, zero active members and pipe EOF are bound to a durable receipt. A pre-launch failure
+requires proof of zero total and active members. Missing witnesses or history keep the slot
+blocked, including after storage replacement.
 
-One host loop commits admission by flushing exclusive intent, then creates the restricted root in
-its own group and unnamed nested kill-on-close job before processing another request. Both breakaway
-flags are clear. Flush revocation before acknowledging it. Revocation closes that epoch, drops
-queued requests and cancels admitted jobs. Controller EOF requests revocation. The host enforces deadlines. It gives a verified replacement
-monitor only an event signal handle in the explicit inheritance list at monitor creation.
+**Replies and idle exit.** Intent reserves the generation. Acknowledge refusal or revocation after
+it is durable. A lost reply is resolved by request ID. Seal the old epoch before idle exit or, in
+recovery, after proven owner death. An intact sealed journal with no intent proves the request
+never started. An ambiguous outcome blocks replacement. Fresh starts require new authority. Cancel
+and reap address the original generation.
 
-**End and restart.** Close the host writer and drain through storage errors to EOF. A receipt requires
-zero active members, root exit and EOF. Failed creation requires zero total and active members.
-After the last receipt, close admission, expire handles, release the lock and exit. The controller
-may start a fresh host for new work. Never replay requests or reservations across epochs. Record
-abandonment before intent only on proven host death (signalled handle, absent PID or birth mismatch).
-A crash after intent without a receipt quarantines the logical slot, including after reprovisioning.
-Never initialize a known logical slot with missing history. Monitor `reap` reads evidence.
-
-**Delivery and proof.** Embed C# 5 in JavaScript. The controller's private cache binds source, flags,
-compiler path and digest to a recorded output digest. Pin the verified image through launch. First
-use needs the inbox x64 compiler and compilation time. Unsupported policy or nesting refuses
-admission. Both Node lines exercise independent OS group, process and pipe witnesses, restricted
-access across generations, concurrent admission, monitor restart, orphan cancellation and crashes
-or revocation on either side of intent.
+**Delivery.** Embed C# in JavaScript. Cold starts require the inbox x64 compiler and time to
+compile. Cache by verified compiler, source, flags and image digest. Refuse unsupported hosts. Both
+Node lines must independently witness a real restricted workload, group and orphan containment,
+held pipe, owner loss, peer loss, cross-generation access and concurrent starts.
