@@ -54,3 +54,20 @@ export type {
 export { nativeLauncher, wslLauncher, wslPath } from './launchers/index.ts';
 export type { Launcher } from './launchers/index.ts';
 export type { ExecutionCapabilities } from './types.ts';
+export { runJob } from './job.ts';
+export type { JobContext, JobRequest, JobResult } from './job.ts';
+export { checkLimits, routerLimits, ROUTER_LIMIT_DEFAULTS } from './limits.ts';
+export type { LimitCause, RouterLimits } from './limits.ts';
+export { checkQaTargets, fileWorkspaceGuard } from './qa.ts';
+export type { FileWorkspaceGuard, QaRefusal, QaWrite } from './qa.ts';
+export {
+  dispatchedResult,
+  refusedResult,
+  resultText,
+  SCHEMA_OUTCOME,
+  stopCause,
+  writeResultFile,
+} from './result.ts';
+export type { Binding, DispatchedInput, ResultHead } from './result.ts';
+export { countFindings, parseReportState, parseVerdict } from './verdict.ts';
+export type { FindingCounts, Verdict, VerdictReading } from './verdict.ts';

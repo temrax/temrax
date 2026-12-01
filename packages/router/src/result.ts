@@ -1,0 +1,203 @@
+import { writeFileSync } from 'node:fs';
+import type { Usage } from '@temrax/pricing';
+import { parseResult } from '@temrax/schema';
+import type { Result } from '@temrax/schema';
+import type { AttemptRecord, DispatchResult } from './dispatch.ts';
+import type { Operation, Outcome, Route } from './types.ts';
+import { countFindings, parseReportState, parseVerdict } from './verdict.ts';
+
+export type Binding = Exclude<Result['binding'], null>;
+type SchemaAttempt = Result['attempts'][number];
+type SchemaOutcome = SchemaAttempt['outcome'];
+type Channel = SchemaAttempt['channel'];
+
+// The attempt outcome of the result schema for each router outcome. The four outcomes the schema
+// lacks are stops, never switch reasons, so they are always the last attempt; the result's cause
+// keeps their exact name.
+export const SCHEMA_OUTCOME: Readonly<Record<Outcome, SchemaOutcome>> = {
+  completed: 'completed',
+  unavailable: 'unavailable',
+  credit_exhausted: 'credit_exhausted',
+  spending_limit: 'spending_limit',
+  model_refused: 'model_refused',
+  limit_exceeded: 'limit_exceeded',
+  interrupted: 'interrupted',
+  invalid_response: 'invalid_response',
+  authentication_failed: 'invalid_response',
+  rate_limited: 'limit_exceeded',
+  content_rejected: 'model_refused',
+  model_mismatch: 'invalid_response',
+};
+
+const CHANNELS: readonly Channel[] = ['openai-agents-api', 'codex-cli', 'claude-cli'];
+const CAUSE = /^[a-z][a-z0-9_]*$/u;
+
+// Every result the router builds passes the schema reader of `@temrax/schema`, the same check every
+// consumer runs; a document it refuses is a router fault and never leaves the router.
+function checked(document: Record<string, unknown>): Result {
+  return parseResult(JSON.stringify(document));
+}
+
+export interface ResultHead {
+  readonly job: string;
+  readonly operation: Operation;
+  // The route the job asked for; each attempt's channel shows the billing it ran on.
+  readonly route: Route;
+}
+
+function usageOf(usage: Usage | null): SchemaAttempt['usage'] {
+  const input = usage?.input_tokens;
+  const output = usage?.output_tokens;
+  return Number.isSafeInteger(input) && input! >= 0 && Number.isSafeInteger(output) && output! >= 0
+    ? { inputTokens: input!, outputTokens: output! }
+    : null;
+}
+
+function amount(value: number | null): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+}
+
+function attemptOf(
+  record: AttemptRecord,
+  binding: Binding,
+  priceCatalog: string | null,
+  outcome: SchemaOutcome,
+): SchemaAttempt {
+  if (!CHANNELS.includes(record.channel as Channel))
+    throw new TypeError(`result: unknown channel ${record.channel}`);
+  return {
+    sentViewSha256: binding.viewSha256,
+    requestSha256: binding.requestSha256,
+    model: record.model,
+    effort: record.effort,
+    channel: record.channel as Channel,
+    outcome,
+    usage: usageOf(record.usage),
+    priceCatalog: record.cost.note === 'MODEL_NOT_IN_CATALOG' ? null : priceCatalog,
+    apiEquivalentCostUsd: amount(record.cost.apiEquivalentUsd),
+    amountPaidUsd: amount(record.cost.amountPaidUsd),
+  };
+}
+
+// A refusal before any provider call: no attempt. Without a bound view the binding is null.
+export function refusedResult(head: ResultHead, binding: Binding | null, cause: string): Result {
+  if (!CAUSE.test(cause)) throw new TypeError(`result: invalid cause ${cause}`);
+  return checked({
+    schemaVersion: 1,
+    ...head,
+    status: 'blocked',
+    binding,
+    attempts: [],
+    cause,
+  });
+}
+
+// Why a dispatch that did not finish stopped. A stop between attempts names dispatch's cause;
+// otherwise the last attempt's outcome, by its router name, is the cause.
+export function stopCause(dispatched: DispatchResult): string {
+  if (dispatched.cause === 'deadline') return 'time_limit_exceeded';
+  if (dispatched.cause === 'budget') return 'budget_exceeded';
+  if (dispatched.cause !== null) return dispatched.cause;
+  return dispatched.outcome ?? 'invalid_response';
+}
+
+export interface DispatchedInput {
+  readonly head: ResultHead;
+  readonly binding: Binding;
+  readonly dispatched: DispatchResult;
+  // The identifier of the price catalog the attempts were priced with.
+  readonly priceCatalog: string | null;
+  // A limit the job found after dispatch; it blocks a finished dispatch as well.
+  readonly limit?: string | undefined;
+  // A cause that replaces the cause of a blocked result, for example a failed restore after it.
+  readonly cause?: string | undefined;
+}
+
+// What a finished answer says for its operation, or why it cannot be a finished result.
+type Reading = { readonly cause: string } | { readonly fields: Record<string, unknown> };
+
+function readAnswer(operation: Operation, text: string | null): Reading {
+  if (operation === 'review') {
+    const verdict = parseVerdict(text);
+    if (verdict.kind === 'line')
+      return {
+        fields: { verdictLine: `VERDICT: ${verdict.verdict}`, findings: countFindings(text) },
+      };
+    if (verdict.kind === 'prose')
+      return {
+        cause:
+          verdict.verdict === 'APPROVE' ? 'verdict_prose_approve' : 'verdict_prose_request_changes',
+      };
+    return {
+      cause: verdict.kind === 'contradictory' ? 'verdict_contradictory' : 'verdict_missing',
+    };
+  }
+  const state = parseReportState(text);
+  return state === null ? { cause: 'state_missing' } : { fields: { reportState: state } };
+}
+
+// The result of a dispatched job. A technical completion becomes a finished result only with a
+// usable answer: a review needs its canonical verdict line, QA and role a report state. A
+// completed attempt without one is recorded as `invalid_response`, because a blocked result never
+// ends in a completed attempt; the cause says what was missing.
+export function dispatchedResult(input: DispatchedInput): Result {
+  const { head, binding, dispatched, priceCatalog, limit } = input;
+  const records = dispatched.attempts;
+  const finishing = dispatched.status === 'finished' && records.at(-1)?.outcome === 'completed';
+  const reading =
+    finishing && limit === undefined ? readAnswer(head.operation, dispatched.text) : null;
+  const blocked = reading === null || 'cause' in reading || input.cause !== undefined;
+  const lastOutcome = (record: AttemptRecord): SchemaOutcome => {
+    const mapped = SCHEMA_OUTCOME[record.outcome];
+    if (mapped === undefined) return 'invalid_response';
+    if (mapped !== 'completed' || !blocked) return mapped;
+    return limit === undefined ? 'invalid_response' : 'limit_exceeded';
+  };
+  const attempts = records.map((record, index) =>
+    attemptOf(
+      record,
+      binding,
+      priceCatalog,
+      index === records.length - 1 ? lastOutcome(record) : SCHEMA_OUTCOME[record.outcome],
+    ),
+  );
+  if (!blocked) {
+    if (reading === null || !('fields' in reading)) throw new Error('unreachable');
+    return checked({
+      schemaVersion: 1,
+      ...head,
+      status: 'finished',
+      binding,
+      attempts,
+      ...reading.fields,
+    });
+  }
+  const cause =
+    input.cause ??
+    limit ??
+    (reading !== null && 'cause' in reading ? reading.cause : stopCause(dispatched));
+  if (!CAUSE.test(cause)) throw new TypeError(`result: invalid cause ${cause}`);
+  return checked({
+    schemaVersion: 1,
+    ...head,
+    status: 'blocked',
+    binding,
+    attempts,
+    cause,
+  });
+}
+
+// The `result.json` text of a result, checked by the schema reader of `@temrax/schema` before it
+// leaves the router; an invalid document is a router fault and is never written.
+export function resultText(result: Result): string {
+  const text = `${JSON.stringify(result, null, 2)}\n`;
+  parseResult(text);
+  return text;
+}
+
+// Writes `result.json` to a new file; an existing file is never replaced.
+export function writeResultFile(file: string, result: Result): string {
+  const text = resultText(result);
+  writeFileSync(file, text, { flag: 'wx' });
+  return text;
+}
