@@ -184,12 +184,14 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Run the package tests
-        # The runner's default temporary folder is a short (8.3) path, which the supervisor refuses
-        # as a redirected slot; the tests' folders go below the runner's own temporary folder.
-        env:
-          TEMP: ${{ runner.temp }}
-          TMP: ${{ runner.temp }}
-        run: node --test "packages/*/test/**/*.test.ts"
+        # The runner names the user's temporary folder by its short (8.3) path, which the supervisor
+        # refuses as a redirected slot; the tests get the long form of the same private folder.
+        shell: pwsh
+        run: |
+          $folder = node -e "process.stdout.write(require('node:fs').realpathSync.native(require('node:os').tmpdir()))"
+          $env:TEMP = $folder
+          $env:TMP = $folder
+          node --test "packages/*/test/**/*.test.ts"
 
   windows-proof:
     name: windows-proof
