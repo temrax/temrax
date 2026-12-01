@@ -20,6 +20,7 @@ import {
   openaiFallback,
   openaiPrimary,
   ran,
+  SESSION,
 } from './support/fixtures.ts';
 import { workspace, world } from './support/world.ts';
 
@@ -529,4 +530,46 @@ test('after a credit switch the fallback profile stays on the subscription; afte
     ],
   );
   assert.equal(credit.apiCalls(), 1);
+});
+
+test('every model a Claude stream names counts: a conflict anywhere stops; twin with one model completes', async () => {
+  const stream = (initModel: string, answers: readonly string[]) =>
+    ran(
+      [
+        { type: 'system', subtype: 'init', session_id: SESSION, model: initModel },
+        ...answers.map((model) => ({ type: 'assistant', session_id: SESSION, message: { model } })),
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          session_id: SESSION,
+          result: 'VERDICT: APPROVE',
+        },
+      ]
+        .map((event) => JSON.stringify(event))
+        .join('\n'),
+    );
+  const mixed = world({
+    claudeSubscription: [
+      stream('example-claude-other', ['example-claude-large', 'example-claude-other']),
+    ],
+  });
+  const stop = await mixed.run(
+    review({
+      configuredRoute: 'subscription-only',
+      profiles: [anthropicPrimary, anthropicFallback],
+    }),
+  );
+  assert.equal(stop.status, 'stopped');
+  assert.equal(stop.outcome, 'model_mismatch');
+  assert.equal(stop.attempts.length, 1);
+  const single = world({
+    claudeSubscription: [
+      stream('example-claude-large', ['example-claude-large', 'example-claude-large']),
+    ],
+  });
+  const done = await single.run(
+    review({ configuredRoute: 'subscription-only', profiles: [anthropicPrimary] }),
+  );
+  assert.equal(done.status, 'finished');
 });

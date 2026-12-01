@@ -702,7 +702,7 @@ test('claude-cli: an assistant answer from another model than the session starte
     ]);
   assert.equal(
     classifyClaude(ran(stream('example-claude-other'))).evidencedModel,
-    'example-claude-other',
+    'example-claude-large / example-claude-other',
   );
   assert.equal(
     classifyClaude(ran(stream('example-claude-large'))).evidencedModel,
