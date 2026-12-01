@@ -1,0 +1,140 @@
+name: Release
+
+# Publishes the release set to npm through trusted publishing. Only a pushed tag v<x.y.z> on a
+# commit of main runs it; scripts/release.ts check-tag refuses release candidates, the unreleased
+# 0.0.0, private packages and a version without a CHANGELOG.md section. Only the publish job may
+# request an OIDC token, and it runs in the protected environment npm-release. The rules are
+# checked by scripts/release.ts check-workflows in the test suite.
+on:
+  push:
+    tags:
+      - 'v*'
+permissions: {}
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      manifest: ${{ steps.pack.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Require the tagged commit on main
+        shell: bash
+        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Check the tag against the release set
+        shell: bash
+        run: node scripts/release.ts check-tag "$GITHUB_REF_NAME"
+      - name: Check the workflows
+        run: node scripts/release.ts check-workflows
+      - name: Check types with TypeScript 7
+        run: pnpm typecheck
+      - name: Build, pack and check every shipped file
+        id: pack
+        shell: bash
+        run: |
+          node scripts/release.ts pack --out "$RUNNER_TEMP/release"
+          echo "manifest=$(sha256sum "$RUNNER_TEMP/release/release.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Show what npm would publish
+        shell: bash
+        run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            ${{ runner.temp }}/release/release.json
+            ${{ runner.temp }}/release/tarballs/
+          if-no-files-found: error
+          retention-days: 30
+
+  suite:
+    name: suite (${{ matrix.line }})
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - line: '24.12'
+            node: 24.12.0
+          - line: '26'
+            node: 26.13.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Verify the release manifest
+        shell: bash
+        env:
+          MANIFEST: ${{ needs.build.outputs.manifest }}
+        run: echo "$MANIFEST  $RUNNER_TEMP/release/release.json" | sha256sum --check --strict
+      - name: Run the suite against the packed packages
+        shell: bash
+        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"
+
+  publish:
+    name: publish
+    needs: [build, suite]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: npm-release
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Verify the release manifest
+        shell: bash
+        env:
+          MANIFEST: ${{ needs.build.outputs.manifest }}
+        run: echo "$MANIFEST  $RUNNER_TEMP/release/release.json" | sha256sum --check --strict
+      - name: Publish the checked tarballs with npm trusted publishing
+        shell: bash
+        run: node scripts/release.ts publish --from "$RUNNER_TEMP/release"

@@ -43,6 +43,8 @@ test('configuration works from packed JavaScript and schemas across the installe
     'tsconfig.json',
     'pnpm-workspace.yaml',
     'scripts/build-package.ts',
+    'LICENSE',
+    'NOTICE',
   ])
     cpSync(join(root, file), join(stage, file));
   symlinkSync(join(root, 'node_modules'), join(stage, 'node_modules'), 'junction');

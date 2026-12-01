@@ -133,6 +133,36 @@ jobs:
         shell: bash
         run: PATH="$RUNNER_TEMP:$PATH" node .githooks/temrax-hook.ts scan-history HEAD
 
+  # Not a required check: shows what a release would publish, and publishes nothing.
+  release-dry-run:
+    name: release-dry-run
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Build, pack and check every shipped file
+        shell: bash
+        run: node scripts/release.ts pack --out "$RUNNER_TEMP/release"
+      - name: Show what npm would publish, without publishing
+        shell: bash
+        run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run
+      - name: Run the suite against the packed packages
+        shell: bash
+        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"
+
   windows-proof:
     name: windows-proof
     runs-on: windows-latest
