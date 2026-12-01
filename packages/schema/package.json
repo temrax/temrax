@@ -5,7 +5,9 @@
   "type": "module",
   "exports": {
     ".": "./src/result.ts",
-    "./result-v1.schema.json": "./result-v1.schema.json"
+    "./result-v1.schema.json": "./result-v1.schema.json",
+    "./config": "./src/config.ts",
+    "./config-v1.schema.json": "./config-v1.schema.json"
   },
   "files": [
     "dist"
@@ -19,7 +21,12 @@
         "types": "./dist/src/result.d.ts",
         "default": "./dist/src/result.js"
       },
-      "./result-v1.schema.json": "./dist/result-v1.schema.json"
+      "./result-v1.schema.json": "./dist/result-v1.schema.json",
+      "./config": {
+        "types": "./dist/src/config.d.ts",
+        "default": "./dist/src/config.js"
+      },
+      "./config-v1.schema.json": "./dist/config-v1.schema.json"
     }
   }
 }

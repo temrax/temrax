@@ -1,0 +1,47 @@
+# Configuration loader
+
+Import `loadConfig`, `resolveConfig` and `ConfigRefusal` from `@temrax/core/config`. The loader serves the standalone router without a procedure package. It uses the versioned reader at `@temrax/schema/config` and the published `@temrax/schema/config-v1.schema.json`. The documented [example](../../docs/examples/temrax.config.json) contains invented identifiers and an unroutable example endpoint; it is not this repository's active configuration.
+
+```ts
+import { loadConfig } from '@temrax/core/config';
+
+const config = await loadConfig({
+  source: {
+    kind: 'base',
+    repository: trustedRepository,
+    commit: trustedBaseCommit,
+    gitExecutable: trustedGitExecutable,
+  },
+  override: JSON.stringify({ schemaVersion: 1, router: { maxBudgetUsd: 2 } }),
+});
+```
+
+The entry layer must obtain the repository and full commit from its protected base selection, or supply `{ kind: 'installation', directory: trustedInstallation }`. These directories must be fully qualified; on Windows a path rooted only at a separator is refused. Base sources also require the fully qualified Git executable selected by the trusted launcher, outside candidate control. Git never resolves a program name from the candidate working directory or PATH. Repository/object selectors inherited through Git environment variables are removed, global/system Git configuration is disabled, and lazy fetching is disabled. Git must resolve the supplied commit to exactly the same full object ID, including in SHA-256 repositories. A commit supplied by an attacker is not made trustworthy by calling it `base`. The loader has no candidate source and never searches the working directory. A base read disables Git replacement refs, requires a commit object and reads a regular-file blob at `temrax.config.json`. Missing files and source failures refuse; UTF-8 must be valid and a byte-order mark is refused. No credential file is read and no environment variable is resolved.
+
+`resolveConfig({ project?, override? })` is the pure boundary for replay and callers that already hold trusted text. The optional reader argument of `loadConfig` injects source I/O for deterministic tests. Both are trusted application seams, not facilities for passing candidate configuration. Run overrides arrive as JSON text in the launcher's call, never through an implicit file read.
+
+## Precedence
+
+| Layer | Source               | Absent value      | Supplied value                                                                                                                 |
+| ----- | -------------------- | ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 1     | Packaged defaults    | Complete baseline | Route `api-first`, budget `0` USD, timeout `60000` ms, effect `observing`, empty assignments/models/credentials/security lists |
+| 3     | Trusted project text | Inherit layer 1   | Recursively merge objects; replace scalars and entire arrays                                                                   |
+| 5     | Trusted per-run text | Inherit layer 3   | Only router `route`, `assignments`, `maxBudgetUsd` and `timeoutMs` may change                                                  |
+
+Zero is a value, null is invalid, and every document requires `schemaVersion`. Layers 2 and 4 are unsupported. Every supplied layer is validated before merging, then the result is validated again. An invalid lower layer cannot disappear under an override. Final assignments must name existing model profiles; each model's optional credential name must match a configured provider/name record. Arrays are replaced, not appended. The packaged security lists are empty; fixed secret recognizers apply independently of those lists.
+
+`maxBudgetUsd` is a nonnegative number of US dollars up to the largest safe integer. `timeoutMs` is a positive integer number of milliseconds, at most 2147483647. Exact decimal tokens are checked before conversion to JavaScript numbers. The consumer enforces budgets and timeouts. The accepted routes are `api-first` and `subscription-only`. Profile selection, transport and actual credential storage belong to the router packages.
+
+The effect level only tells consumers whether the recorded control outcome is binding. It never disables configuration validation, data release, credential checks or refusal. A stage record is descriptive and does not authorize or perform a stage change.
+
+## Refusals and secret checks
+
+`ConfigRefusal` carries a fixed `code` and, for layer failures, `layer` (`defaults`, `project`, `override` or `effective`). It includes no input value, path, native parser message or underlying error. Codes distinguish invalid JSON, invalid documents, unsupported versions, secret-shaped content, invalid patterns, unresolved references, protected overrides, unsupported sources and unavailable sources.
+
+Objects are closed. Duplicate decoded keys and prototype-related keys refuse before merging. JSON syntax is checked first, then duplicate/reserved keys and fixed secret shapes, then the exact version, structure and section semantics. Fixed scans inspect decoded keys and strings, including occurrences JSON would otherwise discard. Invalid JSON is refused without reporting its native parse error.
+
+Configured patterns use ECMAScript regular expressions with the `u` flag. Each layer's patterns scan that layer; the effective patterns scan all supplied layers. The pattern definitions themselves are excluded from their own custom scan. The built-in scan always recognizes selected token prefixes, private-key headers, bearer tokens and credential-bearing URLs. This is accidental-secret detection, not proof that arbitrary text contains no secret; trusted regex runtime is not bounded. The future router must implement data-release filtering using the validated security fields.
+
+## Contract evidence
+
+The v1 reader and invented fixture stay available when later integer versions are added. At this package's merge, any subsequent widening, narrowing or semantic change requires a new version. The independent `config-oracle.json` expectation table was authored before the implementation. Tests exercise its boundary and precedence decisions through public entries, and a real temporary Git repository demonstrates that candidate content and replacement refs do not affect the selected base. These are P1 evidence for claim 8 and the configuration part of candidate isolation; the later gate supplies the remaining end-to-end evidence.

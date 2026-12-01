@@ -37,3 +37,5 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M1.3 | Package boundaries and dependency directions | REQ-CORE-008, REQ-DIST-004                                                                                                   | delivered | [#17](https://github.com/temrax/temrax/pull/17) |
 | M1.7 | Windows native helper                        | REQ-SUP-001                                                                                                                  | delivered | [#18](https://github.com/temrax/temrax/pull/18) |
 | M1.4 | Core P1 interfaces and restricted access     | REQ-CORE-001, REQ-CORE-002, REQ-CORE-003, REQ-CORE-004, REQ-CORE-008, REQ-CORE-009, REQ-CORE-010, REQ-CORE-011, REQ-CORE-013 | delivered | [#20](https://github.com/temrax/temrax/pull/20) |
+
+| M1.5 | Configuration contract and loader | REQ-CONFIG-001, REQ-CONFIG-002, REQ-CONFIG-004, REQ-CONFIG-008, REQ-CONFIG-009 | delivered | [#21](https://github.com/temrax/temrax/pull/21) |

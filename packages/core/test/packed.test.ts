@@ -53,10 +53,8 @@ test('packed core and schema expose compiled entries to an offline consumer', (t
         recursive: true,
       });
   }
-  cpSync(
-    join(root, 'packages/schema/result-v1.schema.json'),
-    join(stage, 'packages/schema/result-v1.schema.json'),
-  );
+  for (const schema of ['result-v1.schema.json', 'config-v1.schema.json'])
+    cpSync(join(root, 'packages/schema', schema), join(stage, 'packages/schema', schema));
   const scope = join(stage, 'packages/core/node_modules/@temrax');
   mkdirSync(scope, { recursive: true });
   symlinkSync(join(stage, 'packages/schema'), join(scope, 'schema'), 'junction');
@@ -88,6 +86,8 @@ test('packed core and schema expose compiled entries to an offline consumer', (t
   assert.equal(installed.dependencies['@temrax/schema'], '0.0.0');
   assert.match(installed.exports['.'].types, /\.d\.ts$/);
   assert.match(installed.exports['.'].default, /\.js$/);
+  assert.match(installed.exports['./config'].types, /\.d\.ts$/);
+  assert.match(installed.exports['./config'].default, /\.js$/);
   const result =
     '{"schemaVersion":1,"job":"toy-pack","operation":"review","route":"api-first","status":"blocked","binding":null,"attempts":[],"cause":"fixture_stop"}';
   const program = `import assert from 'node:assert/strict'; import {readResultMessage} from '@temrax/core'; assert.equal(readResultMessage(${JSON.stringify(result)}).job, 'toy-pack'); assert.throws(() => readResultMessage('{"schemaVersion":2}'), {code:'unsupported_version'});`;
