@@ -167,16 +167,24 @@ async function runSession(
   let inputBound = 0;
   let outputBound = 0;
   let budgetReached = false;
-  // Text the model shows is output of its step and context of the next one. A reopened stream may
-  // repeat events, so an event is counted once by its id.
+  // Text the model shows is output of its step and context of the next one: every text delta, and
+  // for a finished text whatever its deltas did not already count. A reopened stream may repeat
+  // events, so an event is counted once by its id.
   const counted = new Set<string>();
-  const shownText = (event: Json) => {
+  const perItem = new Map<string, number>();
+  const shownText = (type: string, event: Json) => {
     const id = text(event.event_id);
     if (id !== null) {
       if (counted.has(id)) return;
       counted.add(id);
     }
-    const size = utf8(text(event.delta) ?? '');
+    const item = text(event.item_id) ?? '';
+    const before = perItem.get(item) ?? 0;
+    let size = 0;
+    if (type.endsWith('.delta') && typeof event.delta === 'string') size = utf8(event.delta);
+    else if (type.endsWith('.done') && typeof event.text === 'string')
+      size = Math.max(0, utf8(event.text) - before);
+    perItem.set(item, before + size);
     outputBound += size;
     context += size;
   };
@@ -395,7 +403,7 @@ async function runSession(
           }
           if (stop) return 'stop';
         }
-        if (type === 'agent.session.turn.output_text.delta') shownText(event);
+        if (type.endsWith('.delta') || type.endsWith('.done')) shownText(type, event);
         if (type === 'agent.session.turn.output_text.done') answer = text(event.text);
         if (refusalEvent(event)) refused = true;
         if (TERMINAL.test(type)) {

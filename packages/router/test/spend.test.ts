@@ -231,6 +231,23 @@ test('openai-agents-api: a repeated text event counts once, distinct events each
   assert.equal((await distinct.adapter.attempt(openaiRequest(limit))).budgetReached, true);
 });
 
+test('openai-agents-api: a finished text counts what its deltas did not', async () => {
+  const limit = perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 700);
+  const done = (size: number) => ({
+    type: 'agent.session.turn.output_text.done',
+    event_id: 'evt-done',
+    item_id: 'msg-1',
+    text: 'w'.repeat(size),
+  });
+  const delta = { ...shown('evt-1', 400), item_id: 'msg-1' };
+  // Deltas and their finished text: 400 bytes, counted once.
+  const whole = api([delta, done(400)]);
+  assert.equal((await whole.adapter.attempt(openaiRequest(limit))).outcome, 'completed');
+  // A finished text without deltas counts in full.
+  const bare = api([done(800)]);
+  assert.equal((await bare.adapter.attempt(openaiRequest(limit))).budgetReached, true);
+});
+
 test('openai-agents-api: under a spend limit a call recovered after a lost stream starts no step', async () => {
   // The stream ends after the session check; the session state then holds an open call whose
   // preceding text the adapter never saw.
