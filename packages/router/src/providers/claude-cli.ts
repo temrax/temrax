@@ -215,7 +215,11 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
         profiles.claude.tools.join(','),
         '--strict-mcp-config',
         '--max-budget-usd',
-        String(options.maxBudgetUsd),
+        // The job's remaining budget when it is lower than the adapter's own limit.
+        Math.min(
+          options.maxBudgetUsd,
+          request.spend?.remainingUsd ?? Number.POSITIVE_INFINITY,
+        ).toFixed(6),
         '--model',
         request.model,
         '--effort',

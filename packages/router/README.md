@@ -369,6 +369,19 @@ attempt went above it;
 `answer_limit_exceeded` for an answer above `answerBytes`. A provider's own limit stays
 `limit_exceeded`.
 
+Inside an API attempt the budget holds as well. Each API attempt receives what is left of the job
+budget (`AttemptRequest.spend`) together with the highest input-side and output-side rates the price
+catalog gives for its model; under a budget, a model the catalog cannot price starts no API attempt.
+The Claude CLI receives the lower of its own limit and the remainder as its spending limit. The
+Agents API reports usage only when the turn ends, so its adapter bounds the turn itself: a token is
+at least one UTF-8 byte, every model step reads the whole context again, and each step may write
+what it shows plus `STEP_OUTPUT_ALLOWANCE` tokens it does not show. Before the first step and before
+each function result that would start another step, the adapter checks that bound at those rates
+and, when it would pass the remainder, cancels the turn instead (`limit_exceeded`, reported with
+`budgetReached`); the job then stops with `budget_exceeded`. Two things stay outside the bound:
+hidden output of a step beyond the allowance, and the final answer of the last step. The usage the
+provider reports at the end decides `budget_exceeded` as before.
+
 ## Isolation
 
 The router has no dependency on an observer. A test loads the package entry in a child process and
