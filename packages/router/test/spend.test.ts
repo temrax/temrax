@@ -223,43 +223,43 @@ test('openai-agents-api: text shown before a function call counts as output and 
   assert.equal(after.budgetReached, true);
 });
 
-test('openai-agents-api: a repeated text event counts once, distinct events each count', async () => {
+test('openai-agents-api: every text delta and every finished text count in full', async () => {
   const limit = perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 700);
-  const repeated = api([shown('evt-1', 400), shown('evt-1', 400)]);
-  assert.equal((await repeated.adapter.attempt(openaiRequest(limit))).outcome, 'completed');
-  const distinct = api([shown('evt-1', 400), shown('evt-2', 400)]);
-  assert.equal((await distinct.adapter.attempt(openaiRequest(limit))).budgetReached, true);
-});
-
-test('openai-agents-api: a finished text counts what its deltas did not', async () => {
-  const limit = perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 700);
-  const done = (size: number) => ({
+  const done = (id: string, size: number, item?: string) => ({
     type: 'agent.session.turn.output_text.done',
-    event_id: 'evt-done',
-    item_id: 'msg-1',
+    event_id: id,
+    ...(item === undefined ? {} : { item_id: item }),
     text: 'w'.repeat(size),
   });
-  const delta = { ...shown('evt-1', 400), item_id: 'msg-1' };
-  // Deltas and their finished text: 400 bytes, counted once.
-  const whole = api([delta, done(400)]);
-  assert.equal((await whole.adapter.attempt(openaiRequest(limit))).outcome, 'completed');
-  // A finished text without deltas counts in full.
-  const bare = api([done(800)]);
+  // 300 bytes of text count 300: the step fits.
+  const small = api([shown('evt-1', 300)]);
+  assert.equal((await small.adapter.attempt(openaiRequest(limit))).outcome, 'completed');
+  // The same 400 bytes as deltas and as finished text count 800.
+  const both = api([{ ...shown('evt-1', 400), item_id: 'msg-1' }, done('evt-2', 400, 'msg-1')]);
+  assert.equal((await both.adapter.attempt(openaiRequest(limit))).budgetReached, true);
+  // Two finished texts without an item id count each.
+  const bare = api([done('evt-1', 400), done('evt-2', 400)]);
   assert.equal((await bare.adapter.attempt(openaiRequest(limit))).budgetReached, true);
+  // A repeated event counts again.
+  const repeated = api([shown('evt-1', 400), shown('evt-1', 400)]);
+  assert.equal((await repeated.adapter.attempt(openaiRequest(limit))).budgetReached, true);
 });
 
-test('openai-agents-api: under a spend limit a call recovered after a lost stream starts no step', async () => {
-  // The stream ends after the session check; the session state then holds an open call whose
-  // preceding text the adapter never saw.
-  const recovered = (spend: SpendLimit | undefined) => {
+test('openai-agents-api: under a spend limit a lost event stream ends the attempt', async () => {
+  // The stream ends after the session check. The session state then holds an open call, or none;
+  // a reopened stream would deliver the call later.
+  const lost = (spend: SpendLimit | undefined, pending: unknown[]) => {
     const t = transport(() => sse([created('example-gpt-large')]));
     let reopened = false;
     const handler: Transport = async (url, init) => {
       if (init.method === 'GET' && url.endsWith(SESSION))
-        return json({ status: 'in_progress', required_actions: [readCall] });
+        return json({ status: 'in_progress', required_actions: pending });
       if (init.method === 'GET' && url.includes('/events?stream=true') && !reopened) {
         reopened = true;
-        return sse(completedTurn('example-gpt-large').slice(1));
+        return sse([
+          { type: 'agent.session.requires_action', session: { required_actions: [readCall] } },
+          ...completedTurn('example-gpt-large').slice(1),
+        ]);
       }
       return t.handler(url, init);
     };
@@ -270,15 +270,19 @@ test('openai-agents-api: under a spend limit a call recovered after a lost strea
     });
     return { requests: t.requests, attempt: adapter.attempt(openaiRequest(spend)) };
   };
-  const limited = recovered(perInputToken(FIRST_CONTEXT * 100));
-  const stopped = await limited.attempt;
-  assert.equal(stopped.outcome, 'limit_exceeded');
-  assert.equal(stopped.budgetReached, true);
-  assert.equal(toolResults(limited.requests), 0);
-  // Twin without a spend limit: the recovered call is answered as before.
-  const free = recovered(undefined);
-  assert.equal((await free.attempt).outcome, 'completed');
-  assert.equal(toolResults(free.requests), 1);
+  for (const pending of [[readCall], []]) {
+    const limited = lost(perInputToken(FIRST_CONTEXT * 100), pending);
+    const stopped = await limited.attempt;
+    assert.equal(stopped.outcome, 'limit_exceeded');
+    assert.equal(stopped.budgetReached, true);
+    assert.equal(toolResults(limited.requests), 0);
+    assert.ok(!limited.requests.some((item) => item.url.includes('/events?stream=true')));
+    assert.ok(limited.requests.some((item) => item.method === 'DELETE'));
+    // Twin without a spend limit: the stream is reopened and the call answered as before.
+    const free = lost(undefined, pending);
+    assert.equal((await free.attempt).outcome, 'completed');
+    assert.equal(toolResults(free.requests), 1);
+  }
 });
 
 test('claude-cli: a run ended at the job remainder reports the job budget; at its own limit it does not', async () => {

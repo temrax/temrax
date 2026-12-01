@@ -167,24 +167,13 @@ async function runSession(
   let inputBound = 0;
   let outputBound = 0;
   let budgetReached = false;
-  // Text the model shows is output of its step and context of the next one: every text delta, and
-  // for a finished text whatever its deltas did not already count. A reopened stream may repeat
-  // events, so an event is counted once by its id.
-  const counted = new Set<string>();
-  const perItem = new Map<string, number>();
+  // Text the model shows is output of its step and context of the next one. Every text delta and
+  // every finished text counts in full, so a text sent both ways counts twice: the bound only gets
+  // stricter, and no text depends on matching its pieces.
   const shownText = (type: string, event: Json) => {
-    const id = text(event.event_id);
-    if (id !== null) {
-      if (counted.has(id)) return;
-      counted.add(id);
-    }
-    const item = text(event.item_id) ?? '';
-    const before = perItem.get(item) ?? 0;
     let size = 0;
     if (type.endsWith('.delta') && typeof event.delta === 'string') size = utf8(event.delta);
-    else if (type.endsWith('.done') && typeof event.text === 'string')
-      size = Math.max(0, utf8(event.text) - before);
-    perItem.set(item, before + size);
+    else if (type.endsWith('.done') && typeof event.text === 'string') size = utf8(event.text);
     outputBound += size;
     context += size;
   };
@@ -301,13 +290,6 @@ async function runSession(
     }
     return true;
   };
-
-  const unanswered = (actions: unknown) =>
-    Array.isArray(actions) &&
-    actions.some((action) => {
-      const id = text(field(action, 'call_id'));
-      return field(action, 'type') === 'function_call' && id !== null && !answered.has(id);
-    });
 
   const respond = async (actions: unknown) => {
     for (const action of Array.isArray(actions) ? actions : []) {
@@ -458,7 +440,13 @@ async function runSession(
       });
     let state = await consume(created.response);
     let reconnects = 0;
-    while (state === 'eof') {
+    // Under a spend limit the bound needs every event of the turn; after a lost stream no event
+    // stream or session state proves what the model showed meanwhile, so the attempt stops.
+    if (state === 'eof' && spend !== undefined) {
+      budgetReached = true;
+      halt('limit_exceeded', 'the event stream was lost; the bound cannot be kept');
+    }
+    while (state === 'eof' && spend === undefined) {
       if (session === null || reconnects >= limits.reconnects) {
         halt('unavailable', 'the event stream ended without a terminal event');
         break;
@@ -475,15 +463,7 @@ async function runSession(
           );
           break;
         }
-        const pending = field(current.json, 'required_actions');
-        // Under a spend limit a call recovered from the session state comes without the text the
-        // model showed before it, so the next step cannot be bounded: the attempt stops instead.
-        if (spend !== undefined && unanswered(pending)) {
-          budgetReached = true;
-          halt('limit_exceeded', 'a recovered function call without the text shown before it');
-          break;
-        }
-        await respond(pending);
+        await respond(field(current.json, 'required_actions'));
         if (stop) break;
         const reopened = await call('GET', `/agents/sessions/${session}/events?stream=true`, {
           stream: true,

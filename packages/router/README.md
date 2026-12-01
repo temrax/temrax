@@ -378,7 +378,7 @@ at least one UTF-8 byte, every model step reads the whole context again, and eac
 what it shows plus `STEP_OUTPUT_ALLOWANCE` tokens it does not show. Before the first step and before
 each function result that would start another step, the adapter checks that bound at those rates
 and, when it would pass the remainder, cancels the turn instead (`limit_exceeded`, reported with
-`budgetReached`); the job then stops with `budget_exceeded`. Text the model shows counts as output of its step and context of the next. After a lost event stream, a function call recovered from the session state comes without the text shown before it, so under a budget the adapter stops the attempt instead of answering it. Two things stay outside the bound:
+`budgetReached`); the job then stops with `budget_exceeded`. Every text delta and every finished text the model shows counts in full as output of its step and context of the next (a text sent both ways counts twice). The bound needs every event of the turn, so under a budget a lost event stream ends the attempt (`limit_exceeded`, `budgetReached`) instead of reconnecting. Two things stay outside the bound:
 hidden output of a step beyond the allowance, and the final answer of the last step. The usage the
 provider reports at the end decides `budget_exceeded` as before.
 
