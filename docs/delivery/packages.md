@@ -30,6 +30,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M1
 
-| ID   | Title                                   | Requirements                                                                                     | Status    | PR                                              |
-| ---- | --------------------------------------- | ------------------------------------------------------------------------------------------------ | --------- | ----------------------------------------------- |
-| M1.1 | Align the requirements register with M1 | REQ-ROUTER-014, REQ-SEC-007, REQ-DIST-001, REQ-DIST-013, REQ-PROD-018, REQ-PROD-019, REQ-SEC-005 | delivered | [#16](https://github.com/temrax/temrax/pull/16) |
+| ID   | Title                                        | Requirements                                                                                     | Status    | PR                                              |
+| ---- | -------------------------------------------- | ------------------------------------------------------------------------------------------------ | --------- | ----------------------------------------------- |
+| M1.1 | Align the requirements register with M1      | REQ-ROUTER-014, REQ-SEC-007, REQ-DIST-001, REQ-DIST-013, REQ-PROD-018, REQ-PROD-019, REQ-SEC-005 | delivered | [#16](https://github.com/temrax/temrax/pull/16) |
+| M1.3 | Package boundaries and dependency directions | REQ-CORE-008, REQ-DIST-004                                                                       | delivered | [#17](https://github.com/temrax/temrax/pull/17) |

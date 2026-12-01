@@ -1,9 +1,20 @@
 {
-  "name": "@temrax/cli",
+  "name": "temrax",
   "version": "0.0.0",
   "private": true,
   "type": "module",
   "bin": {
     "temrax": "./src/main.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.ts"
+  },
+  "publishConfig": {
+    "bin": {
+      "temrax": "./dist/src/main.js"
+    }
   }
 }
