@@ -144,6 +144,41 @@ test('a reached spending limit (openai) switches; Anthropic has no spending-limi
   assert.equal(openai.status, 'finished');
 });
 
+test('an Agents API refusal stops without switch or fallback; a Claude answer from another model stops', async () => {
+  const refused = world({
+    api: [
+      () =>
+        sse([
+          ...completedTurn('example-gpt-large').slice(0, 1),
+          { type: 'agent.session.turn.output_refusal.done', turn_id: 'turn-1' },
+          ...completedTurn('example-gpt-large').slice(1),
+        ]),
+    ],
+  });
+  const stop = await refused.run(review({ profiles: [openaiPrimary, openaiFallback] }));
+  assert.equal(stop.status, 'stopped');
+  assert.equal(stop.outcome, 'model_refused');
+  assert.equal(refused.subscriptionCalls(), 0);
+  const other = world({
+    claudeSubscription: [
+      ran(
+        claudeStream('example-claude-large', 'success').replace(
+          '"message":{"model":"example-claude-large"',
+          '"message":{"model":"example-claude-other"',
+        ),
+      ),
+    ],
+  });
+  const mismatch = await other.run(
+    review({
+      configuredRoute: 'subscription-only',
+      profiles: [anthropicPrimary, anthropicFallback],
+    }),
+  );
+  assert.equal(mismatch.outcome, 'model_mismatch');
+  assert.equal(mismatch.attempts.length, 1);
+});
+
 test('exhausted credit (anthropic, api-first) switches; the subscription child has no key', async () => {
   const h = world({
     claudeApi: [ran(claudeStream('example-claude-large', 'credit'), { code: 1 })],

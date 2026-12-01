@@ -50,17 +50,18 @@ export interface AgentsApiOptions {
 
 type Json = Record<string, unknown>;
 
-// The error codes that end API billing for a reason of money, not of availability.
+// The error codes that end API billing for a reason of money, not of availability. Only the code
+// counts: an error type alone (for example a generic quota type) is no evidence and stops.
 const LIMIT_CODES: Readonly<Record<string, Outcome>> = {
   credit_balance_exhausted: 'credit_exhausted',
+  insufficient_quota: 'credit_exhausted',
   project_spend_limit_exceeded: 'spending_limit',
   organization_spend_limit_exceeded: 'spending_limit',
 };
 
 export function limitOutcome(error: unknown): Outcome | null {
   const code = text(field(error, 'code'));
-  if (code !== null && Object.hasOwn(LIMIT_CODES, code)) return LIMIT_CODES[code]!;
-  return field(error, 'type') === 'insufficient_quota' ? 'credit_exhausted' : null;
+  return code !== null && Object.hasOwn(LIMIT_CODES, code) ? LIMIT_CODES[code]! : null;
 }
 
 // An HTTP error answer. Only a model the API does not serve and a server-side failure count as
@@ -112,6 +113,22 @@ export function agentsUsage(native: unknown): Usage | null {
 }
 
 const TERMINAL = /^agent\.session\.turn\.(completed|failed|cancelled)$/u;
+
+// A structured refusal of the model: a refusal event, a refusal content part or output item, or a
+// `refusal` stop reason. No text is compared. A refusal goes to no other model.
+export function refusalEvent(event: Record<string, unknown>): boolean {
+  const type = text(event.type) ?? '';
+  if (/(^|[._])refusal([._]|$)/u.test(type)) return true;
+  const parts = [event.part, event.item, event.turn, event];
+  const content = field(event.item, 'content');
+  if (Array.isArray(content)) parts.push(...content);
+  return parts.some(
+    (part) =>
+      field(part, 'type') === 'refusal' ||
+      field(part, 'stop_reason') === 'refusal' ||
+      field(part, 'finish_reason') === 'refusal',
+  );
+}
 
 // One review or role call over the OpenAI Agents API: a session without environment and with only
 // the read functions, every call of the model answered once, the session cancelled if its turn
@@ -188,6 +205,7 @@ async function runSession(
   let stop: AttemptReport | null = null;
   let terminal: { type: string; error: unknown } | null = null;
   let answer: string | null = null;
+  let refused = false;
   let usage: Usage | null = null;
   let evidencedModel: string | null = null;
   let turn: string | null = null;
@@ -304,6 +322,7 @@ async function runSession(
           if (stop) return 'stop';
         }
         if (type === 'agent.session.turn.output_text.done') answer = text(event.text);
+        if (refusalEvent(event)) refused = true;
         if (TERMINAL.test(type)) {
           if (!verified) return halt('invalid_response', 'a turn ended before the session check');
           terminal = { type, error: field(event.turn, 'error') ?? event.error ?? null };
@@ -426,6 +445,8 @@ async function runSession(
       }
     }
     const known = { evidencedModel, usage };
+    // A refusal outranks every other end, as with the Claude CLI.
+    if (refused) return report('model_refused', { ...known, detail: 'the model refused' });
     const ended = terminal as { type: string; error: unknown } | null;
     const halted = stop as AttemptReport | null;
     if (halted) return { ...halted, ...known };

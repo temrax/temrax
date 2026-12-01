@@ -478,7 +478,8 @@ test('openai-agents-api: another model, effort or tool set stops before any func
 
 test('openai-agents-api: error answers classify by status and structured code only', () => {
   assert.equal(statusOutcome(429, { code: 'credit_balance_exhausted' }), 'credit_exhausted');
-  assert.equal(statusOutcome(429, { type: 'insufficient_quota' }), 'credit_exhausted');
+  assert.equal(statusOutcome(429, { code: 'insufficient_quota' }), 'credit_exhausted');
+  assert.equal(statusOutcome(429, { type: 'insufficient_quota' }), 'rate_limited');
   assert.equal(statusOutcome(429, { code: 'organization_spend_limit_exceeded' }), 'spending_limit');
   assert.equal(
     statusOutcome(429, { code: 'rate_limit_exceeded', message: 'credit' }),
@@ -690,4 +691,52 @@ test('openai-agents-api: a function result cut off by the turn limit is a limit;
     });
     assert.equal((await adapter.attempt(openaiRequest())).outcome, outcome);
   }
+});
+
+test('claude-cli: an assistant answer from another model than the session started with is evidenced', () => {
+  const stream = (answerModel: string) =>
+    lines([
+      { type: 'system', subtype: 'init', model: 'example-claude-large' },
+      { type: 'assistant', message: { model: answerModel, content: [] } },
+      { type: 'result', subtype: 'success', is_error: false, result: 'VERDICT: APPROVE' },
+    ]);
+  assert.equal(
+    classifyClaude(ran(stream('example-claude-other'))).evidencedModel,
+    'example-claude-other',
+  );
+  assert.equal(
+    classifyClaude(ran(stream('example-claude-large'))).evidencedModel,
+    'example-claude-large',
+  );
+  // The CLI's synthetic error message is no model evidence.
+  assert.equal(classifyClaude(ran(stream('<synthetic>'))).evidencedModel, 'example-claude-large');
+});
+
+test('openai-agents-api: a structured refusal ends the attempt as a refusal; twin without it completes', async () => {
+  for (const marker of [
+    { type: 'agent.session.turn.output_refusal.done', turn_id: 'turn-1' },
+    {
+      type: 'agent.session.turn.output_item.done',
+      item: { type: 'message', content: [{ type: 'refusal' }] },
+    },
+    {
+      type: 'agent.session.turn.output_item.done',
+      item: { type: 'message', stop_reason: 'refusal' },
+    },
+  ]) {
+    const [first, ...rest] = completedTurn('example-gpt-large');
+    const refused = api(() => sse([first, marker, ...rest]));
+    assert.equal((await refused.adapter.attempt(openaiRequest())).outcome, 'model_refused');
+  }
+  const plain = api(() =>
+    sse([
+      ...completedTurn('example-gpt-large').slice(0, 1),
+      {
+        type: 'agent.session.turn.output_item.done',
+        item: { type: 'message', content: [{ type: 'output_text', text: 'refusal is a word' }] },
+      },
+      ...completedTurn('example-gpt-large').slice(1),
+    ]),
+  );
+  assert.equal((await plain.adapter.attempt(openaiRequest())).outcome, 'completed');
 });

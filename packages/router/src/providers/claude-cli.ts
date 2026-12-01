@@ -115,7 +115,14 @@ export function classifyClaude(run: ProcessOutcome): AttemptReport {
   if (events === null) return report('invalid_response', { detail: 'malformed stream output' });
   const init = events.find((event) => event.type === 'system' && event.subtype === 'init');
   const result = events.findLast((event) => event.type === 'result');
-  const evidencedModel = text(field(init, 'model'));
+  // The model the session started with, unless a real assistant message names another one; the
+  // CLI's own synthetic error messages carry no model of the provider.
+  const answered = events
+    .filter((event) => event.type === 'assistant')
+    .map((event) => text(field(field(event, 'message'), 'model')))
+    .filter((model): model is string => model !== null && model !== '<synthetic>');
+  const initial = text(field(init, 'model'));
+  const evidencedModel = answered.find((model) => model !== initial) ?? initial;
   const usage = claudeUsage(field(result, 'usage'));
   const known = { evidencedModel, usage };
   // A refusal comes first: whatever the exit code, it never counts as a failure to fall back on.
