@@ -1,51 +1,52 @@
 # Windows job containment
 
-A native checkout host survives Node monitor replacement. It owns the job and output reader and
-creates the root itself. All processes retain the deployment's enclosing Windows job restrictions.
+**Authority.** Deployment starts one trusted M1.6 `slots` controller per checkout under the configured
+host account. The controller compiles and verifies the native host and starts it on demand under
+its own primary token. It alone retains the write end of a fresh anonymous admission pipe. The
+host inherits only the read end. Neither a user SID nor a published epoch authorizes admission.
+Unrestricted code under the deployment account is trusted. Deployment must isolate untrusted
+code under restricted tokens. Every process stays inside its enclosing deployment jobs.
 
-**Authority.** Deployment pins the checkout slot, control path and host SID before starting monitors.
-The CI bootstrap provisions fresh local storage. For monitor and workload it derives separate
-restricted primary tokens from the runner, disables administrator groups, removes privileges and
-sets restricting SIDs and lower integrity. Use isolated desktops, protected DACLs and an owner-rights
-ACE. Verify effective access and reject same-authority clients, nonfixed storage, reparse points and
-ancestors permitting untrusted replacement or ACL changes.
+**Rights.** Before clients start, deployment pins the canonical local slot, storage instance and
+host SID. Require a fixed local volume, reject reparse points and protect ancestors from replacement or ACL changes. Give each monitor a distinct
+restricting SID and every generation a fresh workload restricting SID, with administrator groups
+disabled, privileges removed and workload integrity strictly below monitor integrity. Use isolated
+desktops. Set protected process and thread DACLs at creation and token default DACLs for descendants.
+Restrict owner rights. Refuse admission unless effective access matches this matrix.
 
-| Object                             | Host               | Monitor                       | Workload              |
-| ---------------------------------- | ------------------ | ----------------------------- | --------------------- |
-| Binding, history, helper cache     | Own and write      | Read public state             | None                  |
-| Host process and threads           | Own                | Limited query and synchronize | None                  |
-| Admission endpoint and job handles | Exclusive          | None                          | None                  |
-| Generation cancel event            | Create and service | Signal this generation        | None                  |
-| Output                             | Read pipe          | Read published output         | Standard handles only |
+| Object                                     | Controller and host | Monitor                       | Workload             |
+| ------------------------------------------ | ------------------- | ----------------------------- | -------------------- |
+| Admission, job handles, cache and ledger   | Own                 | Read public state only        | None                 |
+| Controller and host processes and threads  | Manage              | Limited query and synchronize | None                 |
+| Monitor processes and threads              | Manage              | Own instance only             | None                 |
+| Another generation's processes and threads | Manage              | Limited query                 | None                 |
+| Anonymous cancel event                     | Create and service  | Signal assigned generation    | None                 |
+| Workload output                            | Drain               | Read published bytes          | Write inherited pipe |
 
-**Admission.** One host holds the slot lock and separately publishes its PID, birth time and epoch.
-Before opening its deployment-only local endpoint, it reads existing history and qualifies the
-binding with disposable state across two monitor lifetimes. Each request fixes the epoch, next
-generation, executable file ID and digest, directory identity, argv, environment, token and flags.
-Pin validated image and directory handles through creation. Use an absolute application name,
-Windows C-runtime argument quoting and a verified restricted token. Refuse batch scripts.
+**Start and revoke.** The host exclusively locks the slot. Its separate binding names the storage
+instance, PID, birth time and fresh random epoch. Qualify it across two disposable monitor lifetimes.
+Only the controller calls the host start interface. It sends a single-use authorization on the private pipe binding epoch, next generation,
+deadline and command digest. The digest covers pinned executable identity and hash, pinned working
+directory, argv, environment, token and creation flags. Hold validated handles through creation,
+set the absolute application name and use Windows C-runtime quoting. Refuse batch files.
 
-One host loop orders starts and revocations. A flushed exclusive intent commits admission. A
-flushed revocation closes the epoch to subsequent requests, including buffered ones. Acknowledge
-only after commit. Between intent and root creation the host serves no other request. Revocation
-cancels admitted work. Restart requires fresh authorization and observes prior revocations. No
-channel closure, nonce or monitor request grants admission.
+One host loop commits admission by flushing exclusive intent, then creates the restricted root in
+its own group and unnamed nested kill-on-close job before processing another request. Both breakaway
+flags are clear. Flush revocation before acknowledging it. Revocation closes that epoch, drops
+queued requests and cancels admitted jobs. Controller EOF requests revocation. The host enforces deadlines. It gives a verified replacement
+monitor only an event signal handle in the explicit inheritance list at monitor creation.
 
-**End and recovery.** At creation assign the root to a new console group and an unnamed nested
-kill-on-close job with both breakaway flags clear. Inherit only its standard handles. Close the
-host's writer and drain to EOF, counting discarded bytes on output failure. Only zero active
-members, root exit and observed EOF permit a flushed receipt. Host death closes its sole job
-handle. A creation-failure receipt requires zero total and active members.
+**End and restart.** Close the host writer and drain through storage errors to EOF. A receipt requires
+zero active members, root exit and EOF. Failed creation requires zero total and active members.
+After the last receipt, close admission, expire handles, release the lock and exit. The controller
+may start a fresh host for new work. Never replay requests or reservations across epochs. Record
+abandonment before intent only on proven host death (signalled handle, absent PID or birth mismatch).
+A crash after intent without a receipt quarantines the logical slot, including after reprovisioning.
+Never initialize a known logical slot with missing history. Monitor `reap` reads evidence.
 
-History is append-only. A replacement host may retry a pre-intent reservation after a signalled
-process handle, absent PID or birth mismatch proves host death. After intent, lost evidence
-quarantines the logical slot across restarts. Retirement cannot release unresolved work. The cancel
-event expires with its generation or host. Monitor operations `recover`, `inspect` and `reap` read
-evidence without modifying history.
-
-**Delivery and proof.** Deployment compiles embedded C# 5 once per source, flags and inbox x64
-compiler path and digest. Verify and pin the executable in the host-only cache through launch.
-Compilation adds first-use latency. Unsupported tools, policy or nesting refuse admission. Both Node
-lines exercise independent console, process and pipe witnesses, actual token rights, monitor restart,
-live and orphaned descendants, retained writers, concurrent starts, I/O errors and crash or
-revocation on either side of intent.
+**Delivery and proof.** Embed C# 5 in JavaScript. The controller's private cache binds source, flags,
+compiler path and digest to a recorded output digest. Pin the verified image through launch. First
+use needs the inbox x64 compiler and compilation time. Unsupported policy or nesting refuses
+admission. Both Node lines exercise independent OS group, process and pipe witnesses, restricted
+access across generations, concurrent admission, monitor restart, orphan cancellation and crashes
+or revocation on either side of intent.
