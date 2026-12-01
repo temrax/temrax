@@ -3,7 +3,7 @@
 // Every byte is checked at the test receiver (API request bodies; CLI arguments, environment,
 // standard input and the checkout as the CLI sees it).
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
+import { chmodSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { bindRequest, buildView, INSTRUCTIONS, RouterRefusal } from '../src/index.ts';
@@ -357,25 +357,19 @@ for (const channel of CHANNELS) {
 
   test(`claim 5, ${channel.name}: a checkout changed during the call voids the answer and stops; the unchanged twin completes`, async () => {
     const view = await viewOf(SECRET_PAIR[1].candidate);
+    // The read-only modes already stop a plain write; these changes come from a process that
+    // first makes the place writable again, as another process of the same user could.
     for (const change of [
-      (checkout: string) => writeFileSync(join(checkout, 'planted.txt'), 'planted'),
-      (checkout: string) =>
-        writeFileSync(join(checkout, 'candidate', 'README.md'), '# changed\n', {
-          flag: 'w',
-          mode: 0o644,
-        }),
+      (checkout: string) => {
+        chmodSync(checkout, 0o755);
+        writeFileSync(join(checkout, 'planted.txt'), 'planted');
+      },
+      (checkout: string) => {
+        chmodSync(join(checkout, 'candidate', 'README.md'), 0o644);
+        writeFileSync(join(checkout, 'candidate', 'README.md'), '# changed\n');
+      },
     ]) {
-      const h = receiver(view, {
-        ...channel.script,
-        duringInference: (checkout) => {
-          try {
-            change(checkout);
-          } catch {
-            // A read-only file that refuses the write is a protected checkout; plant beside it.
-            writeFileSync(join(checkout, 'planted-instead.txt'), 'planted');
-          }
-        },
-      });
+      const h = receiver(view, { ...channel.script, duringInference: change });
       const result = await h.run(requestFor(channel, view));
       assert.equal(result.status, 'stopped');
       assert.equal(result.outcome, 'invalid_response');
