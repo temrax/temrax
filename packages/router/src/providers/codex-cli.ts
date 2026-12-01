@@ -112,10 +112,14 @@ export function classifyCodex(run: ProcessOutcome): {
   thread: string | null;
 } {
   const none = { thread: null };
-  if (!run.started)
-    return { ...none, report: report('unavailable', { detail: 'the Codex CLI did not start' }) };
   if (run.aborted) return { ...none, report: report('interrupted', { detail: 'aborted' }) };
   if (run.expired) return { ...none, report: report('limit_exceeded', { detail: 'deadline' }) };
+  // The CLI reports no structured error: nothing it ends with is evidence of unavailability.
+  if (!run.started)
+    return {
+      ...none,
+      report: report('invalid_response', { detail: 'the Codex CLI did not start' }),
+    };
   const stream = parseCodex(run.stdout);
   if (stream === null)
     return { ...none, report: report('invalid_response', { detail: 'malformed stream output' }) };
@@ -125,7 +129,7 @@ export function classifyCodex(run: ProcessOutcome): {
       ...none,
       report:
         stream.thread === null
-          ? report('unavailable', { usage, detail: 'no thread started' })
+          ? report('invalid_response', { usage, detail: 'no thread started' })
           : report('interrupted', { usage, detail: 'the thread failed' }),
     };
   if (stream.thread === null || !THREAD.test(stream.thread) || stream.answer === null)
@@ -158,7 +162,8 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       signal: request.signal,
       deadline: request.deadline,
     });
-    if (!login.started) return report('unavailable', { detail: 'the Codex CLI did not start' });
+    if (!login.started)
+      return report('invalid_response', { detail: 'the Codex CLI did not start' });
     // Only the outcome is kept: the status text may show part of a key.
     if (login.code !== 0 || !/^logged in using chatgpt\b/imu.test(login.stdout))
       return report('authentication_failed', {

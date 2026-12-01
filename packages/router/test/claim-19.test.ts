@@ -273,19 +273,95 @@ test('model refusal (anthropic) ends the review without fallback; twin unavailab
 
 test('unavailability on both billings of api-first: billing switch, then model fallback, API first again', async () => {
   const h = world({
-    api: [modelMissing, success('example-gpt-small')],
-    codex: [ran(codexStream('no-thread'), { code: 1 })],
+    claudeApi: [
+      ran(claudeStream('example-claude-large', 'server'), { code: 1 }),
+      ran(claudeStream('example-claude-small', 'success')),
+    ],
+    claudeSubscription: [ran(claudeStream('example-claude-large', 'server'), { code: 1 })],
   });
-  const result = await h.run(review({ profiles: [openaiPrimary, openaiFallback] }));
+  const result = await h.run(review({ profiles: [anthropicPrimary, anthropicFallback] }));
   assert.equal(result.status, 'finished');
   assert.deepEqual(
     result.attempts.map((attempt) => [attempt.profile, attempt.billing, attempt.outcome]),
     [
-      ['openai-primary', 'api', 'unavailable'],
-      ['openai-primary', 'subscription', 'unavailable'],
-      ['openai-fallback', 'api', 'completed'],
+      ['anthropic-primary', 'api', 'unavailable'],
+      ['anthropic-primary', 'subscription', 'unavailable'],
+      ['anthropic-fallback', 'api', 'completed'],
     ],
   );
+});
+
+test('a Codex failure without structured unavailability stops; twin API unavailability switches', async () => {
+  const h = world({ codex: [ran(codexStream('no-thread'), { code: 1 })] });
+  const result = await h.run(
+    review({ configuredRoute: 'subscription-only', profiles: [openaiPrimary, openaiFallback] }),
+  );
+  assert.equal(result.status, 'stopped');
+  assert.equal(result.outcome, 'invalid_response');
+  assert.equal(result.attempts.length, 1);
+  const twin = world({ api: [modelMissing], codex: [ran(codexStream('success'))] });
+  const switched = await twin.run(review({ profiles: [openaiPrimary, openaiFallback] }));
+  assert.equal(switched.switches[0]!.reason, 'unavailable');
+});
+
+test('a failed attempt that evidences another model stops; twin with the requested model falls back', async () => {
+  const other = world({
+    claudeSubscription: [ran(claudeStream('example-claude-other', 'server'), { code: 1 })],
+  });
+  const stop = await other.run(
+    review({
+      configuredRoute: 'subscription-only',
+      profiles: [anthropicPrimary, anthropicFallback],
+    }),
+  );
+  assert.equal(stop.status, 'stopped');
+  assert.equal(stop.outcome, 'model_mismatch');
+  assert.equal(stop.attempts.length, 1);
+  const same = world({
+    claudeSubscription: [
+      ran(claudeStream('example-claude-large', 'server'), { code: 1 }),
+      ran(claudeStream('example-claude-small', 'success')),
+    ],
+  });
+  const fell = await same.run(
+    review({
+      configuredRoute: 'subscription-only',
+      profiles: [anthropicPrimary, anthropicFallback],
+    }),
+  );
+  assert.equal(fell.status, 'finished');
+});
+
+test('a halt during a writing attempt keeps the partial state even after a switchable outcome', async () => {
+  for (const halt of ['abort', 'deadline'] as const) {
+    const job = workspace();
+    const controller = new AbortController();
+    let now = 0;
+    const h = world({
+      keys: {},
+      onInference: () => {
+        job.write('partial');
+        if (halt === 'abort') controller.abort();
+        else now = 10;
+      },
+      claudeSubscription: [ran(claudeStream('example-claude-large', 'server'), { code: 1 })],
+    });
+    const result = await h.run(
+      review({
+        operation: 'qa',
+        configuredRoute: 'subscription-only',
+        profiles: [anthropicPrimary, anthropicFallback],
+        guard: job.guard,
+        ...(halt === 'abort' ? { signal: controller.signal } : { deadline: 5 }),
+      }),
+      () => now,
+    );
+    assert.equal(result.status, 'stopped');
+    assert.equal(result.cause, halt === 'abort' ? 'aborted' : 'deadline');
+    assert.deepEqual(job.log, ['save', 'write partial']);
+    assert.equal(job.state(), 'partial');
+    assert.equal(h.claudeSubscriptionLaunches.length, 2);
+  }
 });
 
 test('unavailability without a fallback profile stops; a fallback never crosses the provider', async () => {
@@ -402,18 +478,20 @@ test('key values never reach results, errors or details', async () => {
 
 test('after a credit switch the fallback profile stays on the subscription; after unavailability it tries the API', async () => {
   const credit = world({
-    api: [creditError],
-    codex: [ran(codexStream('no-thread'), { code: 1 }), ran(codexStream('success'))],
+    claudeApi: [ran(claudeStream('example-claude-large', 'credit'), { code: 1 })],
+    claudeSubscription: [
+      ran(claudeStream('example-claude-large', 'server'), { code: 1 }),
+      ran(claudeStream('example-claude-small', 'success')),
+    ],
   });
-  credit.evidence.codex = { model: 'example-gpt-small', effort: 'high' };
-  const spent = await credit.run(review({ profiles: [openaiPrimary, openaiFallback] }));
+  const spent = await credit.run(review({ profiles: [anthropicPrimary, anthropicFallback] }));
   assert.deepEqual(
     spent.attempts.map((attempt) => [attempt.profile, attempt.billing, attempt.outcome]),
     [
-      ['openai-primary', 'api', 'credit_exhausted'],
-      ['openai-primary', 'subscription', 'unavailable'],
-      ['openai-fallback', 'subscription', 'completed'],
+      ['anthropic-primary', 'api', 'credit_exhausted'],
+      ['anthropic-primary', 'subscription', 'unavailable'],
+      ['anthropic-fallback', 'subscription', 'completed'],
     ],
   );
-  assert.equal(credit.apiRequests.filter((item) => item.method === 'POST').length, 1);
+  assert.equal(credit.apiCalls(), 1);
 });

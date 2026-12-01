@@ -23,6 +23,8 @@ export class ProviderRegistry {
       adapter.operations.some((operation) => !OPERATIONS.includes(operation))
     )
       throw invalid('operations');
+    if (adapter.billing === 'subscription' && adapter.operations.includes('role'))
+      throw invalid('a role call runs on API billing only');
     if (typeof adapter.usageFormat !== 'string' || !adapter.usageFormat)
       throw invalid('usage format');
     if (typeof adapter.attempt !== 'function') throw invalid('attempt');

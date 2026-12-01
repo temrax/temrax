@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
@@ -24,6 +25,8 @@ export interface AgentsApiLimits {
   readonly reconnects: number;
   readonly usagePolls: number;
   readonly usagePollMs: number;
+  // The bound of each cleanup request (cancel, wait, usage, delete).
+  readonly cleanupMs: number;
 }
 
 export const DEFAULT_LIMITS: AgentsApiLimits = {
@@ -32,6 +35,7 @@ export const DEFAULT_LIMITS: AgentsApiLimits = {
   reconnects: 3,
   usagePolls: 20,
   usagePollMs: 15 * 1000,
+  cleanupMs: 60 * 1000,
 };
 
 export interface AgentsApiOptions {
@@ -126,10 +130,22 @@ async function runSession(
     return report('invalid_response', { detail: 'model or effort outside the allowed form' });
   const names = options.functions.definitions.map((definition) => definition.name).sort();
 
+  // The turn ends at its limit or the request deadline even when the stream or a request hangs:
+  // the timer aborts every request of the turn. Cleanup requests have their own bound.
   const controller = new AbortController();
   const stopOnCaller = () => controller.abort();
+  if (request.signal?.aborted) controller.abort();
   request.signal?.addEventListener('abort', stopOnCaller);
   const started = clock();
+  const budget = Math.min(
+    limits.turnMs,
+    request.deadline === undefined ? Number.POSITIVE_INFINITY : request.deadline - started,
+  );
+  const timer = setTimeout(() => controller.abort(), Math.max(0, Math.min(budget, 2147483647)));
+  const expiry = () =>
+    request.signal?.aborted
+      ? report('interrupted', { detail: 'aborted' })
+      : report('limit_exceeded', { detail: 'turn limit or deadline reached' });
   const expired = () =>
     clock() - started > limits.turnMs ||
     (request.deadline !== undefined && clock() >= request.deadline);
@@ -141,7 +157,8 @@ async function runSession(
       body,
       stream = false,
       idempotent = false,
-    }: { body?: unknown; stream?: boolean; idempotent?: boolean } = {},
+      cleanup = false,
+    }: { body?: unknown; stream?: boolean; idempotent?: boolean; cleanup?: boolean } = {},
   ) => {
     const headers: Record<string, string> = {
       Authorization: `Bearer ${key.reveal()}`,
@@ -153,7 +170,7 @@ async function runSession(
       method,
       headers,
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      ...(stream ? { signal: controller.signal } : {}),
+      signal: cleanup ? AbortSignal.timeout(limits.cleanupMs) : controller.signal,
     });
     if (stream && response.ok) return { status: response.status, response, json: undefined };
     const raw = await response.text();
@@ -256,20 +273,26 @@ async function runSession(
   const consume = async (response: Response): Promise<'terminal' | 'stop' | 'eof'> => {
     try {
       for await (const event of serverEvents(response)) {
-        if (expired()) return halt('limit_exceeded', 'turn limit reached');
         const type = text(event.type) ?? '';
+        // The session id is taken first, so even an expired turn is cancelled and deleted.
+        if (type === 'agent.session.created') session = text(field(event.session, 'id'));
+        session ??= text(event.session_id);
+        turn ??= text(event.turn_id);
+        if (expired()) return halt('limit_exceeded', 'turn limit reached');
         if (type === 'agent.session.created') {
-          session = text(field(event.session, 'id'));
           if (!verify(event.session)) return 'stop';
           verified = true;
         }
-        session ??= text(event.session_id);
-        turn ??= text(event.turn_id);
         if (type === 'agent.session.requires_action') {
           const required = field(event.session, 'required_actions');
           if (Array.isArray(required)) await respond(required);
           else {
             const state = await call('GET', `/agents/sessions/${session}`);
+            if (state.status >= 300)
+              return halt(
+                statusOutcome(state.status, field(state.json, 'error')),
+                `the session state answered ${state.status}`,
+              );
             await respond(field(state.json, 'required_actions'));
           }
           if (stop) return 'stop';
@@ -292,10 +315,10 @@ async function runSession(
       if (error instanceof SyntaxError) return halt('invalid_response', 'malformed event');
       // A broken stream counts as ended; the bounded reconnect decides.
     }
-    if (controller.signal.aborted)
-      return request.signal?.aborted
-        ? halt('interrupted', 'aborted')
-        : halt('limit_exceeded', 'turn limit');
+    if (controller.signal.aborted) {
+      const halted = expiry();
+      return halt(halted.outcome, halted.detail ?? 'aborted');
+    }
     return 'eof';
   };
 
@@ -317,8 +340,8 @@ async function runSession(
         },
       });
     } catch {
-      return request.signal?.aborted
-        ? report('interrupted', { detail: 'aborted' })
+      return controller.signal.aborted
+        ? expiry()
         : report('unavailable', { detail: 'no answer to the session request' });
     }
     if (!created.response)
@@ -334,25 +357,47 @@ async function runSession(
       }
       reconnects += 1;
       try {
+        // An error answer during the reconnect is classified like any other: only a server-side
+        // failure is unavailability; authentication, rate limits and refusals stop.
         const current = await call('GET', `/agents/sessions/${session}`);
+        if (current.status >= 300) {
+          halt(
+            statusOutcome(current.status, field(current.json, 'error')),
+            `the session state answered ${current.status}`,
+          );
+          break;
+        }
         await respond(field(current.json, 'required_actions'));
         if (stop) break;
         const reopened = await call('GET', `/agents/sessions/${session}/events?stream=true`, {
           stream: true,
         });
-        state = reopened.response ? await consume(reopened.response) : 'eof';
+        if (!reopened.response) {
+          halt(
+            statusOutcome(reopened.status, field(reopened.json, 'error')),
+            `the reopened stream answered ${reopened.status}`,
+          );
+          break;
+        }
+        state = await consume(reopened.response);
       } catch {
-        state = controller.signal.aborted ? halt('interrupted', 'aborted') : 'eof';
+        if (controller.signal.aborted) {
+          const halted = expiry();
+          halt(halted.outcome, halted.detail ?? 'aborted');
+          break;
+        }
+        state = 'eof';
       }
     }
     if (session !== null && terminal === null) {
       try {
         await call('POST', `/agents/sessions/${session}/events`, {
           idempotent: true,
+          cleanup: true,
           body: { events: [{ type: 'agent.session.input.cancel' }] },
         });
         for (let poll = 0; poll < 10; poll++) {
-          const current = await call('GET', `/agents/sessions/${session}`);
+          const current = await call('GET', `/agents/sessions/${session}`, { cleanup: true });
           if (field(current.json, 'status') !== 'in_progress') break;
           await sleep(3000);
         }
@@ -367,6 +412,7 @@ async function runSession(
         const read = await call(
           'GET',
           turn ? `/agents/sessions/${session}/turns/${turn}` : `/agents/sessions/${session}`,
+          { cleanup: true },
         );
         usage = agentsUsage(field(read.json, 'usage'));
       } catch {
@@ -386,10 +432,13 @@ async function runSession(
       });
     return report('interrupted', { ...known, detail: 'the turn was cancelled' });
   } finally {
+    clearTimeout(timer);
     request.signal?.removeEventListener('abort', stopOnCaller);
     if (session !== null) {
       for (let attempt = 1; attempt <= 3; attempt++) {
-        const removed = await call('DELETE', `/agents/sessions/${session}`).catch(() => ({
+        const removed = await call('DELETE', `/agents/sessions/${session}`, {
+          cleanup: true,
+        }).catch(() => ({
           status: 0,
         }));
         if ((removed.status >= 200 && removed.status < 300) || removed.status === 404) break;

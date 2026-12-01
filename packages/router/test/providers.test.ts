@@ -7,9 +7,11 @@ import {
   claudeCliProvider,
   codexArgs,
   codexCliProvider,
+  decide,
+  ProviderRegistry,
   Secret,
 } from '../src/index.ts';
-import type { AttemptRequest } from '../src/index.ts';
+import type { AttemptRequest, Transport } from '../src/index.ts';
 import { classifyClaude, claudeUsage, modelRefused } from '../src/providers/claude-cli.ts';
 import { classifyCodex } from '../src/providers/codex-cli.ts';
 import { limitOutcome, serverEvents, statusOutcome } from '../src/providers/openai-agents-api.ts';
@@ -135,8 +137,24 @@ test('claude-cli: a status that is not the required billing starts no inference 
   const absent = claude('api', [ran('', { started: false, code: null })]);
   assert.equal(
     (await absent.adapter.attempt(request({ credential: new Secret(ANTHROPIC_KEY) }))).outcome,
-    'unavailable',
+    'invalid_response',
   );
+  assert.throws(
+    () =>
+      claudeCliProvider({
+        billing: 'api',
+        executable: EXECUTABLE,
+        cwd: WORKDIR,
+        environment: {},
+        launch: launcher([]).launch,
+        tools: [],
+        deny: [],
+        maxBudgetUsd: 1,
+        operations: ['review', 'role'],
+      }),
+    /operations/u,
+  );
+  assert.equal(classifyClaude(ran('', { started: false, aborted: true })).outcome, 'interrupted');
 });
 
 test('claude-cli: a foreign endpoint or custom headers are refused (source: foreign endpoints fail)', async () => {
@@ -377,11 +395,15 @@ test('codex-cli: model evidence decides; text failures never count as unavailabi
   );
   assert.equal(
     classifyCodex(ran(codexStream('no-thread'), { code: 1 })).report.outcome,
-    'unavailable',
+    'invalid_response',
   );
   assert.equal(
     classifyCodex(ran('', { started: false, code: null })).report.outcome,
-    'unavailable',
+    'invalid_response',
+  );
+  assert.equal(
+    classifyCodex(ran('', { started: false, expired: true })).report.outcome,
+    'limit_exceeded',
   );
   assert.equal(classifyCodex(ran('not json')).report.outcome, 'invalid_response');
   assert.equal(
@@ -530,4 +552,101 @@ test('openai-agents-api: the event stream parser joins data lines and skips the 
   const events = [];
   for await (const event of serverEvents(new Response(body))) events.push(event);
   assert.deepEqual(events, [{ type: 'a' }, { type: 'b' }]);
+});
+
+test('openai-agents-api: error answers during a reconnect are classified, not read as a lost stream', async () => {
+  for (const [state, events, outcome] of [
+    [json({ error: { code: 'invalid_api_key' } }, 401), null, 'authentication_failed'],
+    [json({ error: { code: 'rate_limit_exceeded' } }, 429), null, 'rate_limited'],
+    [
+      json({ status: 'in_progress' }),
+      json({ error: { code: 'invalid_api_key' } }, 403),
+      'authentication_failed',
+    ],
+    [json({ status: 'in_progress' }), json({}, 503), 'unavailable'],
+  ] as const) {
+    const t = transport(() => sse([created('example-gpt-large')]));
+    const handler: Transport = async (url, init) => {
+      if (init.method === 'GET' && url.endsWith(SESSION)) return state.clone();
+      if (init.method === 'GET' && url.includes('/events?stream=true') && events)
+        return events.clone();
+      return t.handler(url, init);
+    };
+    const adapter = agentsApiProvider({
+      transport: handler,
+      functions,
+      instructions: 'Review.',
+      sleep: noSleep,
+      limits: { usagePolls: 0 },
+    });
+    assert.equal((await adapter.attempt(openaiRequest())).outcome, outcome);
+  }
+});
+
+test('openai-agents-api: a hanging request ends at the turn limit or the deadline and is still cleaned up', async () => {
+  for (const fields of [{ limits: { turnMs: 20 } }, { deadline: Date.now() + 20 }]) {
+    const requests: string[] = [];
+    const createdEvent = created('example-gpt-large');
+    let opened = false;
+    const handler: Transport = (url, init) => {
+      requests.push(`${init.method} ${url}`);
+      if (init.method === 'POST' && url.endsWith('/agents/sessions') && !opened) {
+        opened = true;
+        // The stream opens with the session and then hangs until the turn's signal aborts it.
+        const body = new ReadableStream({
+          start(stream) {
+            stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(createdEvent)}\n\n`));
+            init.signal?.addEventListener('abort', () => stream.error(new Error('aborted')));
+          },
+        });
+        return Promise.resolve(new Response(body));
+      }
+      if (init.method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
+      return Promise.resolve(json({ status: 'cancelled' }));
+    };
+    const adapter = agentsApiProvider({
+      transport: handler,
+      functions,
+      instructions: 'Review.',
+      sleep: noSleep,
+      limits: { usagePolls: 0, ...('limits' in fields ? fields.limits : {}) },
+    });
+    const result = await adapter.attempt(
+      openaiRequest('deadline' in fields ? { deadline: fields.deadline } : {}),
+    );
+    assert.equal(result.outcome, 'limit_exceeded');
+    assert.ok(requests.some((item) => item.startsWith('DELETE')));
+  }
+});
+
+test('a role call never switches billing, whatever an adapter declares; no subscription adapter serves role', async () => {
+  const base = {
+    operation: 'role',
+    route: 'api-first',
+    billing: 'api',
+    subscriptionAvailable: true,
+    fallbackAvailable: false,
+  } as const;
+  for (const outcome of ['credit_exhausted', 'spending_limit', 'unavailable'] as const)
+    assert.notEqual(decide({ ...base, outcome, switchReasons: [outcome] }), 'switch_billing');
+  assert.throws(
+    () =>
+      new ProviderRegistry([
+        {
+          id: 'stub-cli',
+          provider: 'stub',
+          billing: 'subscription',
+          operations: ['role'],
+          usageFormat: 'stub',
+          attempt: async () => ({
+            outcome: 'completed',
+            evidencedModel: null,
+            usage: null,
+            text: null,
+            detail: null,
+          }),
+        },
+      ]),
+    /role/u,
+  );
 });

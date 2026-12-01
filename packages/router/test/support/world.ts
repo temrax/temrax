@@ -114,8 +114,8 @@ export function world(script: WorldScript) {
       return available[name];
     },
   };
-  const run = (request: DispatchRequest): Promise<DispatchResult> =>
-    dispatch(request, { registry, credentials, config, catalog });
+  const run = (request: DispatchRequest, clock?: () => number): Promise<DispatchResult> =>
+    dispatch(request, { registry, credentials, config, catalog, ...(clock ? { clock } : {}) });
   return {
     run,
     evidence,

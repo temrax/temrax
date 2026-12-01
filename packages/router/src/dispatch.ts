@@ -193,8 +193,14 @@ export async function dispatch(
     let outcome: Outcome = OUTCOMES.includes(reported.outcome)
       ? reported.outcome
       : 'invalid_response';
-    // A completed answer counts only from the requested model, evidenced by the provider.
-    if (outcome === 'completed' && reported.evidencedModel !== profile.model)
+    // A completed answer counts only from the requested model, evidenced by the provider; any
+    // other evidenced model stops every attempt except a refusal, which stops anyway.
+    if (
+      (outcome === 'completed' && reported.evidencedModel !== profile.model) ||
+      (outcome !== 'model_refused' &&
+        reported.evidencedModel !== null &&
+        reported.evidencedModel !== profile.model)
+    )
       outcome = 'model_mismatch';
     const entry = priceEntry(catalog, profile.model);
     attempts.push({
@@ -211,6 +217,7 @@ export async function dispatch(
     });
 
     const action = decide({
+      operation,
       route,
       billing,
       outcome,
@@ -229,6 +236,9 @@ export async function dispatch(
         text: clean(reported.text),
       };
     if (action === 'stop') return stopped(null);
+    // A halt during the attempt keeps the partial state: no restore, no further attempt.
+    if (request.signal?.aborted) return stopped('aborted');
+    if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
     if (request.guard) {
       try {
         await request.guard.restore();

@@ -107,9 +107,10 @@ function authenticated(run: ProcessOutcome, billing: Billing): boolean {
 }
 
 export function classifyClaude(run: ProcessOutcome): AttemptReport {
-  if (!run.started) return report('unavailable', { detail: 'the Claude CLI did not start' });
   if (run.aborted) return report('interrupted', { detail: 'aborted by the caller' });
   if (run.expired) return report('limit_exceeded', { detail: 'deadline reached' });
+  // A CLI that does not start is a local fault, not the provider's unavailability.
+  if (!run.started) return report('invalid_response', { detail: 'the Claude CLI did not start' });
   const events = jsonLines(run.stdout);
   if (events === null) return report('invalid_response', { detail: 'malformed stream output' });
   const init = events.find((event) => event.type === 'system' && event.subtype === 'init');
@@ -145,6 +146,9 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     throw invalid('deny rules');
   if (!(Number.isFinite(options.maxBudgetUsd) && options.maxBudgetUsd > 0)) throw invalid('budget');
   const operations = options.operations ?? ['review', 'qa'];
+  // A role call runs only through the OpenAI API.
+  if (operations.some((operation) => operation !== 'review' && operation !== 'qa'))
+    throw invalid('operations');
   const settings = JSON.stringify({ permissions: { deny: [...options.deny] } });
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
@@ -171,7 +175,10 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       signal: request.signal,
       deadline: request.deadline,
     });
-    if (!status.started) return report('unavailable', { detail: 'the Claude CLI did not start' });
+    if (status.aborted) return report('interrupted', { detail: 'aborted by the caller' });
+    if (status.expired) return report('limit_exceeded', { detail: 'deadline reached' });
+    if (!status.started)
+      return report('invalid_response', { detail: 'the Claude CLI did not start' });
     if (!authenticated(status, options.billing))
       return report('authentication_failed', {
         detail: `Claude authentication is not the required ${options.billing} billing; no inference started`,

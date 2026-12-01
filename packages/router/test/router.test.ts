@@ -40,6 +40,7 @@ test('the billing rule depends on the caller provider only for the own provider'
 
 test('decide: switch reasons can only narrow the switchable outcomes', () => {
   const base = {
+    operation: 'review',
     route: 'api-first',
     billing: 'api',
     subscriptionAvailable: true,
@@ -417,6 +418,7 @@ test('the router starts no process and opens no socket; only the declared packag
     'node:crypto',
     'node:fs',
     'node:path',
+    'node:timers',
     'node:timers/promises',
     'node:util',
     '@temrax/pricing',

@@ -1,4 +1,4 @@
-import type { Billing, Outcome, Route } from './types.ts';
+import type { Billing, Operation, Outcome, Route } from './types.ts';
 
 // The billing rule. A reviewer of the caller's own provider runs on the subscription only; a
 // reviewer of another provider takes the configured route, `api-first` by default. A caller
@@ -26,6 +26,7 @@ export const SWITCHABLE: readonly Outcome[] = ['credit_exhausted', 'spending_lim
 export type Action = 'finish' | 'switch_billing' | 'fallback_model' | 'stop';
 
 export interface DecisionInput {
+  readonly operation: Operation;
   readonly route: Route;
   readonly billing: Billing;
   readonly outcome: Outcome;
@@ -38,13 +39,14 @@ export interface DecisionInput {
 }
 
 // What follows an attempt. A billing switch only goes from API to subscription, only under
-// `api-first` and only for a declared switchable outcome. A model fallback follows only an
-// unavailable provider. Everything else stops.
+// `api-first`, never for a role call and only for a declared switchable outcome. A model fallback
+// follows only an unavailable provider. Everything else stops.
 export function decide(input: DecisionInput): Action {
   if (input.route === 'subscription-only' && input.billing === 'api')
     throw new TypeError('an API attempt cannot exist on the subscription-only route');
   if (input.outcome === 'completed') return 'finish';
   if (
+    input.operation !== 'role' &&
     input.route === 'api-first' &&
     input.billing === 'api' &&
     SWITCHABLE.includes(input.outcome) &&
