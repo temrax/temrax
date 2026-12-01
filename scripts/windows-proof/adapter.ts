@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { execFile, execFileSync } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  realpathSync,
   readFileSync,
-  readdirSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -20,7 +20,7 @@ import type { Command, Ticket } from '../../packages/supervisor/src/windows/inde
 import { fixture, observe, sameProcess, systemTool } from './process-table.ts';
 
 const exec = promisify(execFile);
-const scratch = mkdtempSync(join(tmpdir(), 'temrax-job-proof-'));
+const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), 'temrax-job-proof-'));
 const run = randomUUID();
 const slot = join(scratch, 'slot');
 const client = fileURLToPath(new URL('./adapter-client.ts', import.meta.url));
@@ -98,14 +98,12 @@ async function proof() {
   const identity = inspect(groupTicket);
   assert(identity.state === 'running' && identity.root);
   // The detached sender has its own group and attaches to the receivers' console.
-  const sender = await import('node:child_process').then(({ spawn }) =>
-    spawn(group, ['sender', String(identity.root!.pid)], {
-      cwd: scratch,
-      detached: true,
-      windowsHide: true,
-      stdio: 'ignore',
-    }),
-  );
+  const sender = spawn(group, ['sender', String(identity.root!.pid)], {
+    cwd: scratch,
+    detached: true,
+    windowsHide: true,
+    stdio: 'ignore',
+  });
   const code = await new Promise((resolve, reject) => {
     sender.once('error', reject);
     sender.once('exit', resolve);
@@ -165,6 +163,77 @@ async function proof() {
     'Cancellation removed the live root, branch, grandchild and detached orphan from the OS process table.',
   );
 
+  const peer = join(scratch, 'PipeWitness.exe');
+  execFileSync(
+    compiler,
+    ['/nologo', '/out:' + peer, fileURLToPath(new URL('./PipeWitness.cs', import.meta.url))],
+    { cwd: scratch, env: { ...process.env, TEMP: scratch, TMP: scratch }, windowsHide: true },
+  );
+  const ordinary = await direct({ executable: peer, args: ['ordinary-root'], cwd: scratch });
+  await until(() => existsSync(join(scratch, 'grandchild.ready')), 'Ordinary grandchild missing');
+  const grandchild = Number(readFileSync(join(scratch, 'grandchild.ready'), 'utf8'));
+  const ordinaryState = inspect(ordinary);
+  assert(ordinaryState.state === 'running' && ordinaryState.root);
+  const rootPid = ordinaryState.root.pid;
+  await until(() => {
+    try {
+      process.kill(rootPid, 0);
+      return false;
+    } catch (error) {
+      return (error as NodeJS.ErrnoException).code === 'ESRCH';
+    }
+  }, 'Ordinary root still alive');
+  process.kill(grandchild, 0);
+  await blocked();
+  signal('release.grandchild');
+  await completed(ordinary);
+  cases.push('An ordinary grandchild held admission after its root exited.');
+
+  const pipe = 'temrax-writer-' + run;
+  const holding = exec(peer, ['hold', pipe], {
+    cwd: scratch,
+    windowsHide: true,
+    timeout: 25000,
+  }).then(
+    () => 0,
+    () => 1,
+  );
+  try {
+    await until(() => existsSync(join(scratch, 'peer.ready')), 'Pipe peer missing');
+    const output = await direct({ executable: peer, args: ['share', pipe], cwd: scratch });
+    await until(
+      () => existsSync(join(scratch, 'writer.held')) && existsSync(join(folder(output), 'empty')),
+      'Writer or zero-member proof missing',
+    );
+    assert.deepEqual(inspect(output), { state: 'unconfirmed', reason: 'writer-outstanding' });
+    await blocked();
+    signal('release.writer');
+    assert.equal(await holding, 0);
+    await completed(output);
+    cases.push(
+      'An independent writer held the pipe after the last member exited. Replacement waited for its release.',
+    );
+  } finally {
+    signal('release.writer');
+    signal('witness.stop');
+    await holding;
+  }
+
+  const nested = join(scratch, 'nested');
+  mkdirSync(nested);
+  const nestedSid = /"(S-1-[0-9-]+)"\s*$/i.exec(
+    execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
+  )![1]!;
+  execFileSync(systemTool('icacls.exe'), [nested, '/setowner', '*' + nestedSid]);
+  writeFileSync(specPath, JSON.stringify(short));
+  const confined = await direct(command([client, 'start', nested, specPath]));
+  await completed(confined);
+  assert.match(readFileSync(join(folder(confined), 'output'), 'utf8'), /host-job-retained/);
+  assert.equal(recover(nested), undefined);
+  cases.push(
+    'An attempted keeper launch inside the protected workload could not break away or reserve its own slot.',
+  );
+
   const successor = await direct(short);
   await completed(successor);
   assert.equal(readFileSync(join(folder(successor), 'output'), 'utf8'), 'finished');
@@ -176,6 +245,7 @@ try {
 } finally {
   signal('stop');
   signal('group.stop');
+  signal('witness.stop');
   for (const ticket of tickets) cancel(ticket);
   await until(() => observe(run).size === 0, 'Fixture cleanup incomplete');
   rmSync(scratch, { recursive: true, force: true, maxRetries: 30, retryDelay: 100 });
