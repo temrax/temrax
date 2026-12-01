@@ -21,14 +21,13 @@ Z0 - \b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{20,}
 # Z2 host names
 Z2 - \bDESKTOP-[A-Z0-9]{5,}
 
-# Z5 Windows home and profile paths. The bare name of the local application data variable is no
-# path (a client's sandbox needs it in a child's environment); its expansions (percent and
-# delayed forms with any modifier, env:) and any path built on it are.
+# Z5 Windows home and profile paths. The name of the local application data variable passes only
+# as an exact quoted string ('NAME' or "NAME"), the form a program's list of variable names uses
+# (a client's sandbox needs it in a child's environment); every other mention is blocked, since
+# shells expand it in more forms than a list can name.
 Z5 i \b[A-Z]:[\\/]+Users\b
 Z5 i (?<!LOCAL)App[D]ata
-Z5 i [%!]LOCALAPP[D]ATA\b
-Z5 i \benv:LOCALAPP[D]ATA\b
-Z5 i \bLOCALAPP[D]ATA\s*[\\/]
+Z5 i (?<!['"])LOCALAPP[D]ATA|LOCALAPP[D]ATA(?!['"])
 
 # Z6 WSL mounts and home paths
 Z6 - /mnt/[a-z]/

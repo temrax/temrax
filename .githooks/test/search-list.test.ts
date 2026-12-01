@@ -78,7 +78,7 @@ test('the lists of this repository do not match themselves', () => {
   }
 });
 
-test('Z5 blocks Windows profile paths and lets only the bare variable name of local app data pass', () => {
+test('Z5 blocks Windows profile paths and lets the local app data variable pass only as a quoted name', () => {
   // Built from parts, so this file holds none of the words the rules block.
   const name = ['LOCAL', 'APP', 'DATA'].join('');
   const folder = ['App', 'Data'].join('');
@@ -98,12 +98,25 @@ test('Z5 blocks Windows profile paths and lets only the bare variable name of lo
     `!${name}:~3!`,
     `$env:${name}`,
     `\${env:${name}}\\Programs`,
+    // PowerShell: a backtick before a letter is no escape, so this still expands.
+    `\${env:\`${name}}\\Programs`,
     `${name}\\Programs`,
     `${name}/Programs`,
     `'${name}\\\\Programs'`,
+    `"${name}\\Programs"`,
+    // Any unquoted mention, in prose or code.
+    `the ${name} variable`,
+    `process.env.${name}`,
+    `\`${name}\``,
+    name.toLowerCase(),
   ])
     assert.notDeepEqual(z5(line), [], line);
-  for (const line of [`'${name}',`, `the ${name} variable`, `process.env.${name}`, name.toLowerCase()])
+  for (const line of [
+    `'${name}',`,
+    `"${name}"`,
+    `env['${name}']`,
+    `const names = ['TEMP', '${name.toLowerCase()}'];`,
+  ])
     assert.deepEqual(z5(line), [], line);
 });
 
