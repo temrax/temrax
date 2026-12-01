@@ -1,0 +1,700 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { parseResult, ResultRefusal } from '@temrax/schema';
+import type { Result } from '@temrax/schema';
+import {
+  checkLimits,
+  countFindings,
+  dispatchedResult,
+  parseReportState,
+  parseVerdict,
+  refusedResult,
+  resultText,
+  routerLimits,
+  ROUTER_LIMIT_DEFAULTS,
+  runJob,
+  SCHEMA_OUTCOME,
+  writeResultFile,
+} from '../src/index.ts';
+import type { Outcome } from '../src/index.ts';
+import {
+  anthropicFallback,
+  anthropicPrimary,
+  answer,
+  binding,
+  context,
+  ended,
+  job,
+  LIMITS,
+  openaiFallback,
+  openaiPrimary,
+  scripted,
+  USAGE,
+} from './support/jobs.ts';
+
+const blocked = (result: Result) => (result.status === 'blocked' ? result.cause : null);
+const last = (result: Result) => result.attempts.at(-1)?.outcome;
+
+// ---- Verdict reading ----
+
+test('a canonical verdict line is the verdict; emphasis, a heading mark and a period are allowed', () => {
+  assert.deepEqual(parseVerdict('Notes.\nVERDICT: APPROVE'), { kind: 'line', verdict: 'APPROVE' });
+  assert.deepEqual(parseVerdict('VERDICT: **REQUEST_CHANGES**.'), {
+    kind: 'line',
+    verdict: 'REQUEST_CHANGES',
+  });
+  assert.deepEqual(parseVerdict('**VERDICT:** `APPROVE`'), { kind: 'line', verdict: 'APPROVE' });
+  assert.deepEqual(parseVerdict('## VERDICT: REQUEST_CHANGES'), {
+    kind: 'line',
+    verdict: 'REQUEST_CHANGES',
+  });
+  // An agreeing prose verdict beside the line changes nothing.
+  assert.deepEqual(parseVerdict('Decision: approve\nVERDICT: APPROVE\nVERDICT: APPROVE'), {
+    kind: 'line',
+    verdict: 'APPROVE',
+  });
+});
+
+test('a prose-only verdict is recorded as prose, never as a verdict line', () => {
+  const prose = (text: string) => parseVerdict(text);
+  for (const text of [
+    'Verdict: approve',
+    '**Decision:** Approved, the change is sound.',
+    'Final verdict - pass',
+    '- Recommendation: LGTM',
+    'Summary of the review.\n\nPASS',
+    'verdict: APPROVE',
+    // Any text after the canonical token makes the line prose.
+    'VERDICT: APPROVE; the change is sound.',
+    'We approve this change.',
+  ])
+    assert.deepEqual(prose(text), { kind: 'prose', verdict: 'APPROVE' }, text);
+  for (const text of [
+    'The design has two blockers.\n\nFAIL',
+    'Recommendation: request changes before merging',
+    '**Outcome:** rejected',
+    'Overall assessment: changes requested',
+    '> Conclusion: fail',
+    'VERDICT: REQUEST_CHANGES for candidate x',
+    'I request changes before merging.',
+    'We cannot approve this yet.',
+    "We can't approve this yet.",
+    'We can’t approve this yet.',
+    'We can not accept the guard as it is.',
+  ])
+    assert.deepEqual(prose(text), { kind: 'prose', verdict: 'REQUEST_CHANGES' }, text);
+});
+
+test('a contradicting or self-contradicting verdict is never an approval', () => {
+  for (const text of [
+    'VERDICT: APPROVE\nVERDICT: REQUEST_CHANGES',
+    'VERDICT: APPROVE\n\nFAIL',
+    'Recommendation: request changes\nVERDICT: APPROVE',
+    'Verdict: approve\nDecision: reject',
+    // Sentence-form verdicts beside a canonical approval.
+    'VERDICT: APPROVE\nI request changes before merging.',
+    'VERDICT: APPROVE\nWe cannot approve this yet.',
+    'VERDICT: APPROVE\nThis should not be merged as it stands.',
+    'VERDICT: APPROVE\nThe change is not ready to merge.',
+    'VERDICT: APPROVE\nChanges are required in the guard.',
+    "VERDICT: APPROVE\nWe can't approve this yet.",
+    'VERDICT: APPROVE\nNo blocking issue; changes are required in the guard.',
+    'VERDICT: APPROVE\nPlease request changes before merging.',
+    // A negator does not reach across a clause boundary.
+    'VERDICT: APPROVE\nNo tests failed, but changes are required in the guard.',
+    'VERDICT: APPROVE\nNothing is blocking, however changes are required.',
+    // A verdict label with further text, alone or beside a canonical line.
+    'VERDICT: APPROVE; Decision: reject',
+    'VERDICT: APPROVE; request changes before merging',
+    'VERDICT: APPROVE or REQUEST_CHANGES',
+    'VERDICT: APPROVE\nVERDICT: APPROVE or REQUEST_CHANGES',
+    'VERDICT: APPROVE\nThe answer stays REQUEST_CHANGES until the guard is fixed.',
+    'VERDICT: APPROVE\nSummary of the guard. Decision: reject.',
+    // An approval beside an in-scope blocker or major in the contract's field form.
+    'VERDICT: APPROVE\nFINDING: major | in-scope | T1 | src/a.ts:1 | evidence | change',
+    'VERDICT: APPROVE\n- FINDING: **blocker** | in-scope | T4 | src/b.ts:2 | evidence | change',
+  ])
+    assert.deepEqual(parseVerdict(text), { kind: 'contradictory' }, text);
+  // The permitted twins.
+  for (const [text, verdict] of [
+    ['VERDICT: APPROVE\nI approve; no changes are required.', 'APPROVE'],
+    ['VERDICT: APPROVE\nNo further changes are required.', 'APPROVE'],
+    ['VERDICT: APPROVE\nThere is no need to request changes.', 'APPROVE'],
+    ["VERDICT: APPROVE\nWe don't need to request changes.", 'APPROVE'],
+    ['VERDICT: APPROVE\nWe don’t need to request changes.', 'APPROVE'],
+    ['VERDICT: APPROVE\nThe contract quotes `` `REQUEST_CHANGES` `` as a token.', 'APPROVE'],
+    [
+      'VERDICT: APPROVE\nThe contract asks for `VERDICT: REQUEST_CHANGES` only for a major.',
+      'APPROVE',
+    ],
+    [
+      'VERDICT: APPROVE\nFINDING: minor | in-scope | T3 | src/verdict.ts:1 | a REQUEST_CHANGES case | none',
+      'APPROVE',
+    ],
+    ['VERDICT: REQUEST_CHANGES\nI request changes before merging.', 'REQUEST_CHANGES'],
+    ['VERDICT: APPROVE\nFINDING: major | out-of-scope | other | src/a.ts:1 | e | c', 'APPROVE'],
+    ['VERDICT: APPROVE\nFINDING: minor | in-scope | T1 | src/a.ts:1 | e | c', 'APPROVE'],
+    [
+      'VERDICT: REQUEST_CHANGES\nFINDING: major | in-scope | T1 | src/a.ts:1 | e | c',
+      'REQUEST_CHANGES',
+    ],
+  ] as const)
+    assert.deepEqual(parseVerdict(text), { kind: 'line', verdict }, text);
+});
+
+test('no verdict, an unknown token or a verdict inside a code fence is missing', () => {
+  for (const text of [
+    '',
+    'No verdict here.',
+    'VERDICT: MAYBE',
+    'Verdict: not approved yet',
+    'The contract asks for `VERDICT: APPROVE` at the end.',
+    '```\nVERDICT: APPROVE\n```',
+    '~~~~\nPASS\n~~~~',
+  ])
+    assert.deepEqual(parseVerdict(text), { kind: 'missing' }, JSON.stringify(text));
+  assert.deepEqual(parseVerdict(null), { kind: 'missing' });
+});
+
+test('a finding needs its severity first and a location; prose about severities is none', () => {
+  const none = { blocker: 0, major: 0, minor: 0 };
+  assert.deepEqual(
+    countFindings(
+      [
+        '**BLOCKER** src/a.ts:12 x - y',
+        '+ Major src/b.ts:2 x - y',
+        '* **minor** `src/c.ts:3` x - y',
+        '1. major: `src/d.ts:4-9` text',
+        '2) [minor] [e.ts:7](src/e.ts:7) text',
+        'major screenshot-wide.png clipped graph',
+        'major src/a.ts:no x - y',
+        'major `src/a.ts:12 x - y',
+        'Summary: major src/a.ts:12 x - y',
+      ].join('\n'),
+    ),
+    { blocker: 1, major: 3, minor: 2 },
+  );
+  for (const line of [
+    'Major from round 1 fixed.',
+    'Major: none',
+    '## Majors',
+    'Findings: 1 blocker, 2 major, 0 minor',
+    'major src/a.ts:12-x text',
+    '```\nmajor src/a.ts:12 inside a fence\n```',
+  ])
+    assert.deepEqual(countFindings(line), none, line);
+  assert.deepEqual(countFindings(null), none);
+  // The field form the review contracts ask for.
+  assert.deepEqual(
+    countFindings(
+      [
+        'VERDICT: REQUEST_CHANGES',
+        'FINDING: major | in-scope | T3 | src/qa.ts:12 | evidence | change',
+        '- FINDING: **minor** | out-of-scope | other | README.md:3 | evidence | change',
+        'FINDING: blocker | in-scope | T1 | src/job.ts:4 | evidence | change',
+        'FINDING: none',
+        'FINDING: major issues are listed below',
+      ].join('\n'),
+    ),
+    { blocker: 1, major: 1, minor: 1 },
+  );
+});
+
+test('the report state is the first line alone, with an optional label', () => {
+  assert.equal(parseReportState('finished\nThe plan is written.'), 'finished');
+  assert.equal(parseReportState('**State:** owner_needed'), 'owner_needed');
+  assert.equal(parseReportState('Status: blocked - the brief is unreadable'), 'blocked');
+  assert.equal(parseReportState('\nfinished'), null);
+  assert.equal(parseReportState('Report\nfinished'), null);
+  assert.equal(parseReportState('finishedness'), null);
+  assert.equal(parseReportState('Finished'), null);
+  assert.equal(parseReportState(null), null);
+});
+
+// ---- Results of dispatched jobs ----
+
+test('a review with a canonical verdict is finished with the verdict line, counts and every attempt field', async () => {
+  const { registry } = scripted({
+    openaiApi: [answer('major src/a.ts:3 off by one\nVERDICT: REQUEST_CHANGES')],
+  });
+  const request = job({ operation: 'review' });
+  const { result, text } = await runJob(request, context(registry));
+  assert.equal(result.status, 'finished');
+  assert.ok(result.operation === 'review' && result.status === 'finished');
+  if (result.operation !== 'review' || result.status !== 'finished') return;
+  assert.equal(result.verdictLine, 'VERDICT: REQUEST_CHANGES');
+  assert.deepEqual(result.findings, { blocker: 0, major: 1, minor: 0 });
+  assert.match(text!, /off by one/u);
+  assert.deepEqual(result.attempts, [
+    {
+      sentViewSha256: request.binding.viewSha256,
+      requestSha256: request.binding.requestSha256,
+      model: 'example-gpt-large',
+      effort: 'high',
+      channel: 'openai-agents-api',
+      outcome: 'completed',
+      usage: { inputTokens: 100_000, outputTokens: 10_000 },
+      priceCatalog: 'invented-catalog-2026-11-30',
+      apiEquivalentCostUsd: 0.3,
+      // Only a range is known under API billing at this catalog entry: the charge stays null.
+      amountPaidUsd: null,
+    },
+  ]);
+  assert.deepEqual(result.binding, request.binding);
+  assert.equal(result.route, 'api-first');
+  assert.equal(result.job, request.job);
+});
+
+test('the prose-verdict cases: prose only, verdict line, both contradicting, none', async () => {
+  const cases: [string, string | null, string | undefined][] = [
+    ['The change is sound.\n\nPASS', 'verdict_prose_approve', 'invalid_response'],
+    ['Two blockers remain.\n\nFAIL', 'verdict_prose_request_changes', 'invalid_response'],
+    ['VERDICT: APPROVE', null, 'completed'],
+    ['VERDICT: APPROVE\nNo further changes are required.', null, 'completed'],
+    ["VERDICT: APPROVE\nWe can't approve this yet.", 'verdict_contradictory', 'invalid_response'],
+    [
+      'VERDICT: APPROVE\nNo tests failed, but changes are required in the guard.',
+      'verdict_contradictory',
+      'invalid_response',
+    ],
+    ["VERDICT: APPROVE\nWe don't need to request changes.", null, 'completed'],
+    ['VERDICT: APPROVE\nRecommendation: reject', 'verdict_contradictory', 'invalid_response'],
+    ['Looks fine to me.', 'verdict_missing', 'invalid_response'],
+  ];
+  for (const [answerText, cause, outcome] of cases) {
+    const { registry } = scripted({ openaiApi: [answer(answerText)] });
+    const { result } = await runJob(job({ operation: 'review' }), context(registry));
+    assert.equal(blocked(result), cause, answerText);
+    assert.equal(last(result), outcome, answerText);
+    assert.ok(!('verdictLine' in result) || cause === null, answerText);
+    parseResult(resultText(result));
+  }
+});
+
+test('QA and role: a blocked report state is a finished job, distinguishable from a technical block', async () => {
+  const role = await runJob(
+    job({ operation: 'role' }),
+    context(scripted({ openaiApi: [answer('blocked\nThe evidence is missing.')] }).registry),
+  );
+  assert.equal(role.result.status, 'finished');
+  assert.ok('reportState' in role.result && role.result.reportState === 'blocked');
+  assert.equal(last(role.result), 'completed');
+
+  const missing = await runJob(
+    job({ operation: 'role' }),
+    context(scripted({ openaiApi: [answer('I would say it is blocked.')] }).registry),
+  );
+  assert.equal(missing.result.status, 'blocked');
+  assert.equal(blocked(missing.result), 'state_missing');
+  assert.equal(last(missing.result), 'invalid_response');
+  assert.ok(!('reportState' in missing.result));
+});
+
+test('outcomes the schema lacks keep their name as the cause and map to a stop class', async () => {
+  const mapped: [Outcome, string][] = [
+    ['authentication_failed', 'invalid_response'],
+    ['rate_limited', 'limit_exceeded'],
+    ['content_rejected', 'model_refused'],
+    ['model_mismatch', 'invalid_response'],
+  ];
+  for (const [outcome, schemaOutcome] of mapped) {
+    assert.equal(SCHEMA_OUTCOME[outcome], schemaOutcome);
+    // The primary stops; the fallback profile is never reached.
+    const { registry, calls } = scripted({ openaiApi: [ended(outcome)] });
+    const { result } = await runJob(
+      job({ operation: 'review', profiles: [openaiPrimary, openaiFallback] }),
+      context(registry),
+    );
+    assert.equal(blocked(result), outcome);
+    assert.equal(last(result), schemaOutcome);
+    assert.equal(calls.length, 1);
+    assert.ok(!['unavailable', 'credit_exhausted', 'spending_limit'].includes(schemaOutcome));
+  }
+  // The schema's own stop outcomes name themselves.
+  for (const outcome of ['model_refused', 'interrupted', 'invalid_response'] as const) {
+    const { result } = await runJob(
+      job({ operation: 'review' }),
+      context(scripted({ openaiApi: [ended(outcome)] }).registry),
+    );
+    assert.equal(blocked(result), outcome);
+    assert.equal(last(result), outcome);
+  }
+});
+
+test('a fallback after unavailability keeps both attempts in order; switches end in the switch outcome', async () => {
+  const { registry, calls } = scripted({
+    anthropicApi: [ended('unavailable'), answer('VERDICT: APPROVE')],
+    anthropicSubscription: [ended('unavailable')],
+  });
+  const { result } = await runJob(
+    job({ operation: 'review', profiles: [anthropicPrimary, anthropicFallback] }),
+    context(registry),
+  );
+  assert.deepEqual(calls, [
+    'anthropic/api:example-claude-large',
+    'anthropic/subscription:example-claude-large',
+    'anthropic/api:example-claude-small',
+  ]);
+  assert.deepEqual(
+    result.attempts.map((attempt) => [attempt.model, attempt.outcome]),
+    [
+      ['example-claude-large', 'unavailable'],
+      ['example-claude-large', 'unavailable'],
+      ['example-claude-small', 'completed'],
+    ],
+  );
+  assert.equal(result.status, 'finished');
+  // The subscription attempt is free; its API equivalent stays unknown without usage.
+  assert.equal(result.attempts[1]!.amountPaidUsd, 0);
+
+  const exhausted = await runJob(
+    job({ operation: 'review', profiles: [anthropicPrimary] }),
+    context(
+      scripted({
+        anthropicApi: [ended('unavailable')],
+        anthropicSubscription: [ended('unavailable')],
+      }).registry,
+    ),
+  );
+  assert.equal(blocked(exhausted.result), 'unavailable');
+});
+
+test('a refusal before any call is blocked with its code, the bound view and no attempt', async () => {
+  const { registry, calls } = scripted({});
+  const request = job({ operation: 'review' });
+  const { result } = await runJob(
+    request,
+    context(registry, { credentials: { read: () => undefined } }),
+  );
+  assert.equal(blocked(result), 'key_missing');
+  assert.deepEqual(result.attempts, []);
+  assert.deepEqual(result.binding, request.binding);
+  assert.deepEqual(calls, []);
+  const crossing = await runJob(
+    job({ operation: 'review', profiles: [openaiPrimary, anthropicPrimary] }),
+    context(registry),
+  );
+  assert.equal(blocked(crossing.result), 'fallback_provider');
+  assert.equal(
+    blocked(refusedResult({ job: 'j', operation: 'qa', route: 'api-first' }, null, 'no_view')),
+    'no_view',
+  );
+});
+
+// ---- Claim 8 at the result boundary ----
+
+test('claim 8: the written result.json is read back; an invalid twin and an unknown version are refused', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'temrax-result-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const { result } = await runJob(
+    job({ operation: 'review' }),
+    context(scripted({ openaiApi: [answer('VERDICT: APPROVE')] }).registry),
+  );
+  const file = join(directory, 'result.json');
+  const written = writeResultFile(file, result);
+  const text = readFileSync(file, 'utf8');
+  assert.equal(text, written);
+  assert.deepEqual(parseResult(text), result);
+  // An existing result is never replaced.
+  assert.throws(() => writeResultFile(file, result), { code: 'EEXIST' });
+
+  const document = JSON.parse(text);
+  const refusal = (changed: unknown) => {
+    try {
+      parseResult(JSON.stringify(changed));
+    } catch (error) {
+      return error instanceof ResultRefusal ? error.code : 'other';
+    }
+    return 'accepted';
+  };
+  assert.equal(refusal(document), 'accepted');
+  assert.equal(refusal({ ...document, schemaVersion: 2 }), 'unsupported_version');
+  // A verdict line on a blocked result, a finished review without one, an unknown outcome.
+  assert.equal(
+    refusal({ ...document, status: 'blocked', cause: 'verdict_missing' }),
+    'invalid_document',
+  );
+  assert.equal(refusal({ ...document, verdictLine: undefined }), 'invalid_document');
+  assert.equal(
+    refusal({ ...document, attempts: [{ ...document.attempts[0], outcome: 'rate_limited' }] }),
+    'invalid_document',
+  );
+});
+
+test('claim 8: the router never builds a result the schema refuses', async () => {
+  const head = { job: 'invented-job', operation: 'review' as const, route: 'api-first' as const };
+  assert.throws(() => refusedResult(head, null, 'Not A Cause'), TypeError);
+  assert.throws(
+    () => refusedResult(head, { ...binding(), viewSha256: 'not-a-digest' }, 'no_view'),
+    ResultRefusal,
+  );
+  const dispatched = {
+    status: 'finished' as const,
+    route: 'api-first' as const,
+    attempts: [
+      {
+        profile: 'p',
+        channel: 'invented-channel',
+        billing: 'api' as const,
+        model: 'example-gpt-large',
+        effort: 'high',
+        outcome: 'completed' as const,
+        evidencedModel: 'example-gpt-large',
+        usage: USAGE,
+        cost: {
+          apiEquivalentUsd: 0.3,
+          apiEquivalentMethod: 'exact' as const,
+          amountPaidUsd: 0.3,
+          note: null,
+        },
+        detail: null,
+        viewSha256: 'a'.repeat(64),
+        requestSha256: 'b'.repeat(64),
+      },
+    ],
+    switches: [],
+    outcome: 'completed' as const,
+    cause: null,
+    text: 'VERDICT: APPROVE',
+    binding: {
+      format: 'evidence-bytes-v1' as const,
+      base: 'c'.repeat(40),
+      candidate: 'd'.repeat(40),
+      viewSha256: 'a'.repeat(64),
+      requestSha256: 'b'.repeat(64),
+      attachments: [],
+      omissions: [],
+    },
+  };
+  assert.throws(
+    () => dispatchedResult({ head, binding: binding(), dispatched, priceCatalog: null }),
+    TypeError,
+  );
+  const result = dispatchedResult({
+    head,
+    binding: binding(),
+    dispatched: { ...dispatched, attempts: [{ ...dispatched.attempts[0]!, channel: 'codex-cli' }] },
+    priceCatalog: null,
+  });
+  assert.equal(resultText(result), `${JSON.stringify(result, null, 2)}\n`);
+});
+
+// ---- Limits and budgets ----
+
+test('limits map from the configuration and refuse values that would disable a check', () => {
+  assert.deepEqual(routerLimits({ timeoutMs: 1234, maxBudgetUsd: 2.5 }), {
+    ...ROUTER_LIMIT_DEFAULTS,
+    limits: { ...ROUTER_LIMIT_DEFAULTS.limits, jobTimeoutMs: 1234 },
+    budgetUsd: { job: 2.5 },
+  });
+  for (const broken of [
+    { ...LIMITS, limits: { ...LIMITS.limits, jobTimeoutMs: 0 } },
+    { ...LIMITS, limits: { ...LIMITS.limits, promptBytes: 1.5 } },
+    { ...LIMITS, limits: { ...LIMITS.limits, answerBytes: -1 } },
+    { ...LIMITS, budgetUsd: { job: Number.NaN } },
+    { ...LIMITS, budgetUsd: { job: -1 } },
+    { ...LIMITS, imageLimit: -1 },
+  ])
+    assert.throws(() => checkLimits(broken), TypeError);
+});
+
+test('each exceeded limit is a structured cause in the result', async () => {
+  const run = async (
+    fields: Parameters<typeof job>[0],
+    script: Parameters<typeof scripted>[0],
+    extra: Parameters<typeof context>[1] = {},
+  ) => {
+    const { registry, calls } = scripted(script);
+    const { result } = await runJob(job(fields), context(registry, extra));
+    return { result, calls };
+  };
+  const small = (changes: Partial<typeof LIMITS.limits>) => ({
+    ...LIMITS,
+    limits: { ...LIMITS.limits, ...changes },
+  });
+
+  let outcome = await run(
+    { operation: 'review', prompt: 'x'.repeat(11), limits: small({ promptBytes: 10 }) },
+    {},
+  );
+  assert.deepEqual([blocked(outcome.result), outcome.calls.length], ['prompt_limit_exceeded', 0]);
+  outcome = await run(
+    { operation: 'review', prompt: 'ü'.repeat(5), limits: small({ promptBytes: 10 }) },
+    {
+      openaiApi: [answer('VERDICT: APPROVE')],
+    },
+  );
+  assert.equal(outcome.result.status, 'finished');
+
+  outcome = await run({ operation: 'review', images: 9 }, {});
+  assert.deepEqual([blocked(outcome.result), outcome.calls.length], ['image_limit_exceeded', 0]);
+  outcome = await run(
+    { operation: 'review', images: 8 },
+    { openaiApi: [answer('VERDICT: APPROVE')] },
+  );
+  assert.equal(outcome.result.status, 'finished');
+
+  outcome = await run(
+    { operation: 'review', limits: small({ answerBytes: 10 }) },
+    {
+      openaiApi: [answer('VERDICT: APPROVE')],
+    },
+  );
+  assert.equal(blocked(outcome.result), 'answer_limit_exceeded');
+  assert.equal(last(outcome.result), 'limit_exceeded');
+
+  // A zero budget allows no API attempt; the subscription costs nothing per call.
+  const zero = { ...LIMITS, budgetUsd: { job: 0 } };
+  outcome = await run({ operation: 'review', limits: zero }, {});
+  assert.deepEqual([blocked(outcome.result), outcome.calls.length], ['budget_exceeded', 0]);
+  outcome = await run(
+    { operation: 'review', limits: zero, configuredRoute: 'subscription-only' },
+    { openaiSubscription: [answer('VERDICT: APPROVE')] },
+  );
+  assert.equal(outcome.result.status, 'finished');
+
+  // A spent budget starts no further API attempt; a finished attempt above it is blocked.
+  const quarter = { ...LIMITS, budgetUsd: { job: 0.25 } };
+  outcome = await run(
+    { operation: 'review', profiles: [openaiPrimary, openaiFallback], limits: quarter },
+    {
+      openaiApi: [ended('unavailable', USAGE)],
+      openaiSubscription: [ended('unavailable')],
+    },
+  );
+  assert.equal(blocked(outcome.result), 'budget_exceeded');
+  // API, then the subscription; the fallback profile's API attempt is never started.
+  assert.deepEqual(outcome.calls, [
+    'openai/api:example-gpt-large',
+    'openai/subscription:example-gpt-large',
+  ]);
+  outcome = await run(
+    { operation: 'review', limits: quarter },
+    { openaiApi: [answer('VERDICT: APPROVE')] },
+  );
+  assert.equal(blocked(outcome.result), 'budget_exceeded');
+  assert.equal(last(outcome.result), 'limit_exceeded');
+  outcome = await run(
+    { operation: 'review', limits: { ...LIMITS, budgetUsd: { job: 0.3 } } },
+    {
+      openaiApi: [answer('VERDICT: APPROVE')],
+    },
+  );
+  assert.equal(outcome.result.status, 'finished');
+
+  // The job time limit: the deadline passes during an attempt or between attempts.
+  let now = 1_000;
+  const clock = () => now;
+  const timed = { ...LIMITS, limits: { ...LIMITS.limits, jobTimeoutMs: 100 } };
+  outcome = await run(
+    { operation: 'review', limits: timed },
+    {
+      openaiApi: [
+        () => {
+          now += 100;
+          return ended('limit_exceeded')({} as never);
+        },
+      ],
+    },
+    { clock },
+  );
+  assert.equal(blocked(outcome.result), 'time_limit_exceeded');
+  now = 1_000;
+  outcome = await run(
+    { operation: 'review', limits: timed, profiles: [openaiPrimary, openaiFallback] },
+    {
+      openaiApi: [
+        () => {
+          now += 100;
+          return ended('unavailable')({} as never);
+        },
+      ],
+    },
+    { clock },
+  );
+  assert.equal(blocked(outcome.result), 'time_limit_exceeded');
+  assert.equal(outcome.calls.length, 1);
+  // A provider's own limit before the deadline stays the provider's limit.
+  now = 1_000;
+  outcome = await run(
+    { operation: 'review', limits: timed },
+    { openaiApi: [ended('limit_exceeded')] },
+    { clock },
+  );
+  assert.equal(blocked(outcome.result), 'limit_exceeded');
+});
+
+test('a completed answer after the job deadline is late, not finished; before it, it finishes', async () => {
+  let now = 1_000;
+  const timed = { ...LIMITS, limits: { ...LIMITS.limits, jobTimeoutMs: 100 } };
+  const late = await runJob(
+    job({ operation: 'review', limits: timed }),
+    context(
+      scripted({
+        openaiApi: [
+          (request) => {
+            now += 100;
+            return answer('VERDICT: APPROVE')(request);
+          },
+        ],
+      }).registry,
+      { clock: () => now },
+    ),
+  );
+  assert.equal(blocked(late.result), 'time_limit_exceeded');
+  assert.equal(last(late.result), 'limit_exceeded');
+  now = 1_000;
+  const onTime = await runJob(
+    job({ operation: 'review', limits: timed }),
+    context(
+      scripted({
+        openaiApi: [
+          (request) => {
+            now += 99;
+            return answer('VERDICT: APPROVE')(request);
+          },
+        ],
+      }).registry,
+      { clock: () => now },
+    ),
+  );
+  assert.equal(onTime.result.status, 'finished');
+  // A stop for a reason of its own keeps that reason even past the deadline.
+  now = 1_000;
+  const refused = await runJob(
+    job({ operation: 'review', limits: timed }),
+    context(
+      scripted({
+        openaiApi: [
+          (request) => {
+            now += 100;
+            return ended('model_refused')(request);
+          },
+        ],
+      }).registry,
+      { clock: () => now },
+    ),
+  );
+  assert.equal(blocked(refused.result), 'model_refused');
+});
+
+// ---- The job and the bound view ----
+
+test('a job whose binding, prompt or bound request do not belong together is refused before any call; the matching job runs', async () => {
+  const proper = job({ operation: 'review' });
+  for (const broken of [
+    { ...proper, binding: { ...proper.binding, viewSha256: 'e'.repeat(64) } },
+    { ...proper, binding: { ...proper.binding, requestSha256: 'f'.repeat(64) } },
+    { ...proper, prompt: 'Another prompt than the bound one.' },
+    { ...proper, bound: job({ operation: 'review', prompt: 'Other.' }).bound },
+  ]) {
+    const { registry, calls } = scripted({ openaiApi: [answer('VERDICT: APPROVE')] });
+    const { result } = await runJob(broken, context(registry));
+    assert.deepEqual([blocked(result), calls.length], ['view_unbound', 0]);
+  }
+  const { registry } = scripted({ openaiApi: [answer('VERDICT: APPROVE')] });
+  assert.equal((await runJob(proper, context(registry))).result.status, 'finished');
+});

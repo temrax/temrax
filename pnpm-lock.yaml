@@ -39,6 +39,9 @@ importers:
 
   packages/router:
     dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
       '@temrax/pricing':
         specifier: workspace:0.0.0
         version: link:../pricing

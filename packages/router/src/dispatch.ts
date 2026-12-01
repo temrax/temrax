@@ -49,6 +49,9 @@ export interface DispatchRequest {
   readonly guard?: WorkspaceGuard | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
+  // The most the job may spend under API billing, in US dollars. Once the API attempts have spent
+  // it, no further API attempt starts and the job stops with cause `budget`.
+  readonly budgetUsd?: number | undefined;
 }
 
 // Says whether a CLI under the given read profiles reads an allowed file of a probe checkout and
@@ -107,10 +110,17 @@ export interface DispatchResult {
   readonly switches: readonly Switch[];
   // The outcome of the last attempt, or null when the job stopped between attempts.
   readonly outcome: Outcome | null;
-  // Why the job stopped between attempts: `aborted`, `deadline`, `restore_failed`, a CLI start
-  // the profile probe did not allow (`probe_failed`) or a checkout that could not be written.
+  // Why the job stopped between attempts: `aborted`, `deadline`, `budget`, `restore_failed`, a
+  // CLI start the profile probe did not allow (`probe_failed`) or a checkout that could not be
+  // written (`checkout_failed`).
   readonly cause:
-    'aborted' | 'deadline' | 'restore_failed' | 'probe_failed' | 'checkout_failed' | null;
+    | 'aborted'
+    | 'deadline'
+    | 'budget'
+    | 'restore_failed'
+    | 'probe_failed'
+    | 'checkout_failed'
+    | null;
   readonly text: string | null;
   // The view, request and omissions every attempt of the job was bound to.
   readonly binding: ViewBinding;
@@ -315,9 +325,12 @@ export async function dispatch(
   let index = 0;
   let billing: Billing = start;
   let spent = false;
+  let spentUsd = 0;
   for (;;) {
     if (request.signal?.aborted) return stopped('aborted');
     if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+    if (billing === 'api' && request.budgetUsd !== undefined && !(spentUsd < request.budgetUsd))
+      return stopped('budget');
     const profile = profiles[index]!;
     if (route === 'subscription-only' && billing === 'api')
       throw new Error('an API attempt on the subscription-only route');
@@ -363,6 +376,8 @@ export async function dispatch(
     )
       outcome = 'model_mismatch';
     const entry = priceEntry(catalog, profile.model);
+    const cost = attemptCost(reported.usage, entry, billing);
+    if (billing === 'api') spentUsd += cost.amountPaidUsd ?? cost.apiEquivalentUsd ?? 0;
     attempts.push({
       profile: profile.id,
       channel: adapter.id,
@@ -372,7 +387,7 @@ export async function dispatch(
       outcome,
       evidencedModel: clean(reported.evidencedModel),
       usage: reported.usage,
-      cost: attemptCost(reported.usage, entry, billing),
+      cost,
       detail: clean(reported.detail),
       viewSha256: bound.binding.viewSha256,
       requestSha256: bound.binding.requestSha256,
@@ -402,6 +417,12 @@ export async function dispatch(
     // A halt during the attempt keeps the partial state: no restore, no further attempt.
     if (request.signal?.aborted) return stopped('aborted');
     if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+    // A spent budget that forbids the next API attempt is a halt as well: it stops before the
+    // restore, so the partial state stays.
+    // The same billing the switch or fallback below sets.
+    const nextBilling: Billing = action === 'switch_billing' || spent ? 'subscription' : start;
+    if (nextBilling === 'api' && request.budgetUsd !== undefined && !(spentUsd < request.budgetUsd))
+      return stopped('budget');
     if (request.guard) {
       try {
         await request.guard.restore();
