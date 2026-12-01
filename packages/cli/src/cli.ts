@@ -1,0 +1,75 @@
+import { doctor } from './doctor.ts';
+import type { Host } from './host.ts';
+import { CliRefusal, EXIT } from './outcome.ts';
+import type { ExitCode } from './outcome.ts';
+import { route } from './route.ts';
+
+// The commands of the primary contract. `route` and `doctor` exist in this phase; the others
+// belong to later phases and answer with a structured refusal instead of a placeholder result.
+const COMMANDS = {
+  route,
+  doctor,
+  verify: null,
+  gate: null,
+  review: null,
+  slot: null,
+  observe: null,
+  render: null,
+} as const;
+
+// The phase this build of the CLI delivers.
+export const PHASE = 'P1';
+
+type CommandName = keyof typeof COMMANDS;
+
+export const USAGE = [
+  'temrax <command> [options]',
+  '',
+  'Commands of this phase:',
+  '  route   run one router job standalone and write its result.json',
+  '  doctor  qualify this host: launchers, clients, WSL, unconfirmed jobs',
+  '',
+  'Commands of later phases (refused with command_not_in_phase):',
+  '  verify, gate, review, slot, observe, render',
+  '',
+  'See the CLI documentation of the temrax package for every option and exit code.',
+].join('\n');
+
+function refusal(host: Host, error: CliRefusal, command: string | null): ExitCode {
+  host.write(
+    JSON.stringify({ command, exit: EXIT.refused, refusal: error.code, message: error.message }),
+  );
+  return EXIT.refused;
+}
+
+// Runs one command line and returns its exit code. A refusal and an unexpected failure are one
+// JSON line each; neither repeats an input value.
+export async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const [name, ...rest] = argv;
+  if (name === undefined || name === '--help' || name === 'help') {
+    host.write(USAGE);
+    return EXIT.passed;
+  }
+  if (!Object.hasOwn(COMMANDS, name))
+    return refusal(host, new CliRefusal('unknown_command', 'this command does not exist'), null);
+  const command = COMMANDS[name as CommandName];
+  if (command === null)
+    return refusal(
+      host,
+      new CliRefusal('command_not_in_phase', `${name} is not available in phase ${PHASE}`),
+      name,
+    );
+  try {
+    return await command(rest, host);
+  } catch (error) {
+    if (error instanceof CliRefusal) return refusal(host, error, name);
+    host.write(
+      JSON.stringify({
+        command: name,
+        exit: EXIT.failed,
+        failure: error instanceof Error ? error.name : 'unknown',
+      }),
+    );
+    return EXIT.failed;
+  }
+}
