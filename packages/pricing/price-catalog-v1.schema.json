@@ -1,0 +1,135 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Temrax price catalog, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "models": {
+      "type": "object",
+      "minProperties": 1,
+      "propertyNames": { "pattern": "^[a-z0-9][a-z0-9._-]{0,127}$" },
+      "additionalProperties": {
+        "oneOf": [{ "$ref": "#/$defs/openai" }, { "$ref": "#/$defs/anthropic" }]
+      }
+    }
+  },
+  "required": ["schemaVersion", "models"],
+  "additionalProperties": false,
+  "$defs": {
+    "rate": { "type": "number", "minimum": 0 },
+    "tokens": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
+    "source": { "type": "string", "format": "uri", "pattern": "^https://" },
+    "date": { "type": "string", "format": "date", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+    "notes": { "type": "string", "maxLength": 1024 },
+    "promptThreshold": {
+      "type": "object",
+      "properties": {
+        "inputTokens": { "$ref": "#/$defs/tokens" },
+        "inputPerMillion": { "$ref": "#/$defs/rate" },
+        "outputPerMillion": { "$ref": "#/$defs/rate" }
+      },
+      "required": ["inputTokens", "inputPerMillion", "outputPerMillion"],
+      "additionalProperties": false
+    },
+    "longContext": {
+      "type": "object",
+      "properties": {
+        "thresholdInputTokens": { "$ref": "#/$defs/tokens" },
+        "inputPerMillion": { "$ref": "#/$defs/rate" },
+        "cachedInputPerMillion": { "$ref": "#/$defs/rate" },
+        "cacheWrite30mPerMillion": { "$ref": "#/$defs/rate" },
+        "cacheWrite12hPerMillion": { "$ref": "#/$defs/rate" },
+        "outputPerMillion": { "$ref": "#/$defs/rate" }
+      },
+      "required": [
+        "thresholdInputTokens",
+        "inputPerMillion",
+        "cachedInputPerMillion",
+        "cacheWrite30mPerMillion",
+        "cacheWrite12hPerMillion",
+        "outputPerMillion"
+      ],
+      "additionalProperties": false
+    },
+    "openai": {
+      "type": "object",
+      "properties": {
+        "provider": { "const": "openai" },
+        "inputPerMillion": { "$ref": "#/$defs/rate" },
+        "outputPerMillion": { "$ref": "#/$defs/rate" },
+        "reasoningPerMillion": { "$ref": "#/$defs/rate" },
+        "promptThreshold": { "$ref": "#/$defs/promptThreshold" },
+        "source": { "$ref": "#/$defs/source" },
+        "retrievedAt": { "$ref": "#/$defs/date" },
+        "notes": { "$ref": "#/$defs/notes" },
+        "containerSmallPerSession": { "$ref": "#/$defs/rate" },
+        "cachedInputPerMillion": { "$ref": "#/$defs/rate" },
+        "cacheWrite30mPerMillion": { "$ref": "#/$defs/rate" },
+        "cacheWrite12hPerMillion": { "$ref": "#/$defs/rate" },
+        "longContext": { "$ref": "#/$defs/longContext" }
+      },
+      "required": [
+        "provider",
+        "inputPerMillion",
+        "outputPerMillion",
+        "reasoningPerMillion",
+        "source",
+        "retrievedAt",
+        "containerSmallPerSession"
+      ],
+      "dependentRequired": {
+        "cachedInputPerMillion": [
+          "cacheWrite30mPerMillion",
+          "cacheWrite12hPerMillion",
+          "longContext"
+        ],
+        "cacheWrite30mPerMillion": [
+          "cachedInputPerMillion",
+          "cacheWrite12hPerMillion",
+          "longContext"
+        ],
+        "cacheWrite12hPerMillion": [
+          "cachedInputPerMillion",
+          "cacheWrite30mPerMillion",
+          "longContext"
+        ],
+        "longContext": [
+          "cachedInputPerMillion",
+          "cacheWrite30mPerMillion",
+          "cacheWrite12hPerMillion"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "anthropic": {
+      "type": "object",
+      "properties": {
+        "provider": { "const": "anthropic" },
+        "inputPerMillion": { "$ref": "#/$defs/rate" },
+        "outputPerMillion": { "$ref": "#/$defs/rate" },
+        "reasoningPerMillion": { "$ref": "#/$defs/rate" },
+        "promptThreshold": { "$ref": "#/$defs/promptThreshold" },
+        "source": { "$ref": "#/$defs/source" },
+        "retrievedAt": { "$ref": "#/$defs/date" },
+        "notes": { "$ref": "#/$defs/notes" },
+        "cachedInputPerMillion": { "$ref": "#/$defs/rate" },
+        "cacheWrite5mPerMillion": { "$ref": "#/$defs/rate" },
+        "cacheWrite1hPerMillion": { "$ref": "#/$defs/rate" }
+      },
+      "required": [
+        "provider",
+        "inputPerMillion",
+        "outputPerMillion",
+        "reasoningPerMillion",
+        "source",
+        "retrievedAt"
+      ],
+      "dependentRequired": {
+        "cachedInputPerMillion": ["cacheWrite5mPerMillion", "cacheWrite1hPerMillion"],
+        "cacheWrite5mPerMillion": ["cachedInputPerMillion", "cacheWrite1hPerMillion"],
+        "cacheWrite1hPerMillion": ["cachedInputPerMillion", "cacheWrite5mPerMillion"]
+      },
+      "additionalProperties": false
+    }
+  }
+}
