@@ -16,7 +16,7 @@ The schema lives in `@temrax/schema`; `@temrax/core/config` loads it. Version 1 
 | Evaluation         | `evaluation`, reserved and refused until its phase                                                                                                                               |
 | Pricing            | `pricing`, reserved and refused until its phase                                                                                                                                  |
 
-Each implemented section has its own schema definition. Future sections are explicit false schemas, never free-form extension bags. A router-only document needs no other context. All objects are closed, including nested objects; unknown sections, keys and versions refuse the entire input.
+Each implemented section has its own schema definition. Future sections are explicit false schemas, never free-form extension bags. A router-only document needs no other context. All objects are closed, including nested objects; unknown sections, keys and versions refuse the entire input. Repeated keys at any depth refuse the document before merging, including repeated security fields. The closed schemas also refuse `__proto__` and `constructor` keys.
 
 ## Layers and trust
 
@@ -28,7 +28,7 @@ The loader requires an explicit source: a trusted installation directory or a re
 
 `credentials.names` contains provider/name records whose names match `TEMRAX_[A-Z][A-Z0-9_]*`. Values and credential storage are absent. Named models reference these names, never their contents. Every layer is scanned for fixed recognizable token/private-key/credential-URL shapes; effective `security.secretPatterns` additionally scan all layers. Patterns must compile, and refusals contain codes and layer identifiers, never input values. Pattern matching does not claim to detect arbitrary secrets. The router consumes `security.exclude`, `security.secretPatterns` and `security.readProfile`; this package does not implement data release.
 
-A control's `effectLevel` is `observing` or `required`; the router has one. Optional `delivery.stages` records component, stage (`built`, `accepted`, `observing`, `required`, `suspended`), date, evidence reference and decision reference. These are records, not commands to change a stage or pin. This package changes neither the project's stage nor its pin.
+A control's `effectLevel` is `observing` or `required`; the router defaults to `observing`. It only tells consuming components whether the recorded control outcome is binding. It never weakens data release, credential checks, configuration validation or fail-closed refusal; these apply equally at both levels. Optional `delivery.stages` records component, stage (`built`, `accepted`, `observing`, `required`, `suspended`), date, evidence reference and decision reference. These are records, not commands to change a stage or pin. This package changes neither the project's stage nor its pin.
 
 ## Threat model and evidence
 
