@@ -167,6 +167,19 @@ async function runSession(
   let inputBound = 0;
   let outputBound = 0;
   let budgetReached = false;
+  // Text the model shows is output of its step and context of the next one. A reopened stream may
+  // repeat events, so an event is counted once by its id.
+  const counted = new Set<string>();
+  const shownText = (event: Json) => {
+    const id = text(event.event_id);
+    if (id !== null) {
+      if (counted.has(id)) return;
+      counted.add(id);
+    }
+    const size = utf8(text(event.delta) ?? '');
+    outputBound += size;
+    context += size;
+  };
   // Admits the next model step, or refuses it when its bound would pass the remaining budget.
   const admitStep = (): boolean => {
     if (spend === undefined) return true;
@@ -375,6 +388,7 @@ async function runSession(
           }
           if (stop) return 'stop';
         }
+        if (type === 'agent.session.turn.output_text.delta') shownText(event);
         if (type === 'agent.session.turn.output_text.done') answer = text(event.text);
         if (refusalEvent(event)) refused = true;
         if (TERMINAL.test(type)) {

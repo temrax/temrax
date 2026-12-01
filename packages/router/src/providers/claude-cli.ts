@@ -104,6 +104,9 @@ function authenticated(run: ProcessOutcome, billing: Billing): boolean {
         Boolean(field(status, 'subscriptionType'));
 }
 
+// The detail of a run the client ended at its spending limit.
+export const BUDGET_REACHED = 'budget reached';
+
 export function classifyClaude(run: ProcessOutcome): AttemptReport {
   if (run.aborted) return report('interrupted', { detail: 'aborted by the caller' });
   if (run.expired) return report('limit_exceeded', { detail: 'deadline reached' });
@@ -130,7 +133,7 @@ export function classifyClaude(run: ProcessOutcome): AttemptReport {
   if (run.code === 0 && result && result.is_error !== true)
     return report('completed', { ...known, text: text(result.result) });
   if (result?.subtype === 'error_max_budget_usd')
-    return report('limit_exceeded', { ...known, detail: 'budget reached' });
+    return report('limit_exceeded', { ...known, detail: BUDGET_REACHED });
   // The run must fail on the code of its last assistant message.
   const last = events.findLast((event) => event.type === 'assistant');
   const code = run.code !== 0 && result?.is_error === true ? text(last?.error) : null;
@@ -234,7 +237,13 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       signal: request.signal,
       deadline: request.deadline,
     });
-    return classifyClaude(run);
+    const reported = classifyClaude(run);
+    // A limit set by the job's remainder is the job budget: the job stops for it.
+    const jobLimit =
+      request.spend !== undefined && request.spend.remainingUsd <= options.maxBudgetUsd;
+    return jobLimit && reported.outcome === 'limit_exceeded' && reported.detail === BUDGET_REACHED
+      ? { ...reported, budgetReached: true }
+      : reported;
   };
   return {
     execution: {
