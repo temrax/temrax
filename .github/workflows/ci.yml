@@ -184,10 +184,38 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Run the package tests
-        # The runner names the user's temporary folder by its short (8.3) path, which the supervisor
-        # refuses as a redirected slot; the tests get the long form of the same private folder.
+        # The supervisor accepts only a slot folder that its user owns, under its long path name.
+        # The runner names the temporary folder by its short (8.3) path, and as an elevated
+        # administrator it gives new folders to the Administrators group. So the tests get the long
+        # form of the temporary folder, and this step makes the user the default owner of what its
+        # processes create, as on a host where the user is no administrator.
         shell: pwsh
         run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.ComponentModel;
+          using System.Runtime.InteropServices;
+          using System.Security.Principal;
+          public static class DefaultOwner {
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern bool SetTokenInformation(IntPtr token, int kind, ref IntPtr owner, int length);
+            [DllImport("kernel32.dll")]
+            static extern IntPtr GetCurrentProcess();
+            public static void SetToUser() {
+              IntPtr token;
+              if (!OpenProcessToken(GetCurrentProcess(), 0x0080, out token)) throw new Win32Exception();
+              SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
+              byte[] sid = new byte[user.BinaryLength];
+              user.GetBinaryForm(sid, 0);
+              IntPtr owner = Marshal.AllocHGlobal(sid.Length);
+              Marshal.Copy(sid, 0, owner, sid.Length);
+              if (!SetTokenInformation(token, 4, ref owner, IntPtr.Size)) throw new Win32Exception();
+            }
+          }
+          '@
+          [DefaultOwner]::SetToUser()
           $folder = node -e "process.stdout.write(require('node:fs').realpathSync.native(require('node:os').tmpdir()))"
           $env:TEMP = $folder
           $env:TMP = $folder
