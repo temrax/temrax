@@ -18,6 +18,7 @@ import {
 } from '../src/index.ts';
 import type { AttemptRequest, DispatchRequest, Outcome, ProviderAdapter } from '../src/index.ts';
 import { catalog, config, OPENAI_KEY, OPENAI_KEY_NAME, profile } from './support/fixtures.ts';
+import { bound } from './support/view.ts';
 
 // ---- Billing rule and decision ----
 
@@ -95,6 +96,7 @@ function stub(
     billing: 'api',
     operations: ['review'],
     usageFormat: 'stub-usage',
+    readsView: 'functions',
     attempt: async (request) => {
       calls.push(request);
       const outcome = outcomes.shift()!;
@@ -128,7 +130,7 @@ test('a stub provider registers and runs without a change to the router', async 
           credentialName: 'TEMRAX_EXAMPLE_STUB_KEY',
         },
       ],
-      prompt: 'p',
+      bound: bound('review', 'p'),
     },
     {
       registry,
@@ -189,7 +191,7 @@ const dispatchOf = (
       configuredRoute: 'api-first',
       callerProvider: null,
       profiles: [profile('p1', 'openai', 'example-gpt-large')],
-      prompt: 'p',
+      bound: bound(request.operation ?? 'review', 'p'),
       ...request,
     },
     {
@@ -379,7 +381,7 @@ test('a missing key names the key, never a value, and an empty value counts as m
         configuredRoute: 'api-first',
         callerProvider: null,
         profiles: [profile('p1', 'stub', 'example-stub-model')],
-        prompt: 'p',
+        bound: bound('review', 'p'),
       },
       {
         registry: new ProviderRegistry([stub({}, [])]),
@@ -415,8 +417,10 @@ test('the router starts no process and opens no socket; only the declared packag
   };
   walk(root);
   const allowed = new Set([
+    'node:buffer',
     'node:crypto',
     'node:fs',
+    'node:fs/promises',
     'node:path',
     'node:timers',
     'node:timers/promises',

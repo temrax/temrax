@@ -5,15 +5,22 @@ export type RouterRefusalCode =
   | 'provider_mismatch'
   | 'key_missing'
   | 'key_file_refused'
-  | 'save_failed';
+  | 'save_failed'
+  | 'view_unbound'
+  | 'view_refused'
+  | 'view_incomplete'
+  | 'request_refused';
 
 // A refusal before any provider call. The message names key names and files, never a key value.
 export class RouterRefusal extends Error {
   readonly code: RouterRefusalCode;
+  // For `view_incomplete`: the binding with the omissions, kept for the gate.
+  readonly binding: unknown;
 
-  constructor(code: RouterRefusalCode, message: string) {
+  constructor(code: RouterRefusalCode, message: string, binding: unknown = null) {
     super(`${code}: ${message}`);
     this.name = 'RouterRefusal';
     this.code = code;
+    this.binding = binding;
   }
 }

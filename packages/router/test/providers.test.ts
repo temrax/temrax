@@ -39,6 +39,7 @@ import {
   THREAD,
   WORKDIR,
 } from './support/fixtures.ts';
+import { releaseFor } from './support/view.ts';
 
 const request = (fields: Partial<AttemptRequest> = {}): AttemptRequest => ({
   operation: 'review',
@@ -46,6 +47,7 @@ const request = (fields: Partial<AttemptRequest> = {}): AttemptRequest => ({
   effort: 'high',
   prompt: 'Review the change.',
   credential: null,
+  release: releaseFor(WORKDIR),
   ...fields,
 });
 
@@ -58,11 +60,8 @@ const claude = (
   const adapter = claudeCliProvider({
     billing,
     executable: EXECUTABLE,
-    cwd: WORKDIR,
     environment: { PATH: '/usr/bin', ...environment },
     launch: h.launch,
-    tools: ['Read', 'Grep', 'Glob'],
-    deny: ['Read(**/.env*)'],
     maxBudgetUsd: 5,
   });
   return { ...h, adapter };
@@ -144,11 +143,8 @@ test('claude-cli: a status that is not the required billing starts no inference 
       claudeCliProvider({
         billing: 'api',
         executable: EXECUTABLE,
-        cwd: WORKDIR,
         environment: {},
         launch: launcher([]).launch,
-        tools: [],
-        deny: [],
         maxBudgetUsd: 1,
         operations: ['review', 'role'],
       }),
@@ -260,28 +256,11 @@ test('claude-cli: wrong options and argument forms are refused before any launch
       claudeCliProvider({
         billing: 'api',
         executable: 'claude',
-        cwd: WORKDIR,
         environment: {},
         launch: launcher([]).launch,
-        tools: [],
-        deny: [],
         maxBudgetUsd: 1,
       }),
     /absolute/u,
-  );
-  assert.throws(
-    () =>
-      claudeCliProvider({
-        billing: 'api',
-        executable: EXECUTABLE,
-        cwd: WORKDIR,
-        environment: {},
-        launch: launcher([]).launch,
-        tools: ['Read,Bash'],
-        deny: [],
-        maxBudgetUsd: 1,
-      }),
-    /tools/u,
   );
   const h = claude('api', []);
   for (const fields of [{ model: '--settings' }, { effort: 'ultra' }])
@@ -305,7 +284,6 @@ const codex = (
   const asked: string[] = [];
   const adapter = codexCliProvider({
     executable: EXECUTABLE,
-    cwd: WORKDIR,
     environment: {
       PATH: '/usr/bin',
       OPENAI_API_KEY: 'inherited',
@@ -314,7 +292,6 @@ const codex = (
       KEEP: '1',
     },
     launch: h.launch,
-    filesystem: { ':root': 'deny', '~/.ssh': 'deny' },
     modelEvidence: async (thread) => {
       asked.push(thread);
       return evidence;
@@ -336,7 +313,7 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
   assert.deepEqual(h.commands[0]!.args, ['login', 'status']);
   assert.deepEqual(
     h.commands[1]!.args,
-    codexArgs(WORKDIR, 'example-gpt-large', 'high', { ':root': 'deny', '~/.ssh': 'deny' }),
+    codexArgs(WORKDIR, 'example-gpt-large', 'high', { ':root': 'deny' }),
   );
   assert.equal(h.commands[1]!.executable, EXECUTABLE);
   for (const command of h.commands) assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1' });
@@ -418,8 +395,6 @@ const api = (create: () => Response) => {
   const t = transport(create);
   const adapter = agentsApiProvider({
     transport: t.handler,
-    functions,
-    instructions: 'Review.',
     sleep: noSleep,
     limits: { usagePolls: 1, usagePollMs: 0 },
   });
@@ -447,7 +422,7 @@ test('openai-agents-api: every function call is answered once with its read func
     call_id: 'call-1',
     turn_id: 'turn-1',
     name: 'read_file',
-    arguments: '{}',
+    arguments: '{"path":"src/example.ts"}',
   };
   const h = api(() =>
     sse([
@@ -461,7 +436,7 @@ test('openai-agents-api: every function call is answered once with its read func
     JSON.stringify(item.body ?? '').includes('tool_result'),
   );
   assert.equal(results.length, 1);
-  assert.match(JSON.stringify(results[0]!.body), /stub output of read_file/u);
+  assert.match(JSON.stringify(results[0]!.body), /1: export const example = 2;/u);
 });
 
 test('openai-agents-api: another model, effort or tool set stops before any function call', async () => {
@@ -540,8 +515,6 @@ test('openai-agents-api: an https base URL without credentials only', () => {
       () =>
         agentsApiProvider({
           transport: transport(() => json({})).handler,
-          functions,
-          instructions: '',
           baseUrl,
         }),
       /https/u,
@@ -575,8 +548,6 @@ test('openai-agents-api: error answers during a reconnect are classified, not re
     };
     const adapter = agentsApiProvider({
       transport: handler,
-      functions,
-      instructions: 'Review.',
       sleep: noSleep,
       limits: { usagePolls: 0 },
     });
@@ -607,8 +578,6 @@ test('openai-agents-api: a hanging request ends at the turn limit or the deadlin
     };
     const adapter = agentsApiProvider({
       transport: handler,
-      functions,
-      instructions: 'Review.',
       sleep: noSleep,
       limits: { usagePolls: 0, ...('limits' in fields ? fields.limits : {}) },
     });
@@ -641,6 +610,7 @@ test('a role call never switches billing, whatever an adapter declares; no subsc
           billing: 'subscription',
           operations: ['role'],
           usageFormat: 'stub',
+          readsView: 'checkout',
           attempt: async () => ({
             outcome: 'completed',
             evidencedModel: null,
@@ -684,8 +654,6 @@ test('openai-agents-api: a function result cut off by the turn limit is a limit;
     };
     const adapter = agentsApiProvider({
       transport: handler,
-      functions,
-      instructions: 'Review.',
       sleep: noSleep,
       limits: { usagePolls: 0, turnMs: 30 },
     });

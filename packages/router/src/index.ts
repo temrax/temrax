@@ -10,9 +10,11 @@ export type { CredentialSource } from './credentials.ts';
 export { dispatch } from './dispatch.ts';
 export type {
   AttemptRecord,
+  CliRelease,
   DispatchContext,
   DispatchRequest,
   DispatchResult,
+  ProfileProbe,
   Switch,
   WorkspaceGuard,
 } from './dispatch.ts';
@@ -23,6 +25,7 @@ export { Secret, redactor } from './secret.ts';
 export type { Redactor } from './secret.ts';
 export { OPERATIONS, OUTCOMES, ROUTES } from './types.ts';
 export type {
+  AttemptRelease,
   AttemptReport,
   AttemptRequest,
   Billing,
@@ -42,6 +45,7 @@ export {
   agentsApiProvider,
   DEFAULT_BASE_URL,
   DEFAULT_LIMITS,
+  INSTRUCTIONS,
   OPENAI_EFFORTS,
 } from './providers/openai-agents-api.ts';
 export type {
@@ -50,3 +54,32 @@ export type {
   ReadFunctions,
   Transport,
 } from './providers/openai-agents-api.ts';
+export { GitObjectError, objectId } from './view/git-objects.ts';
+export type { GitObject, GitObjects } from './view/git-objects.ts';
+export {
+  FIXED_EXCLUSIONS,
+  MAX_BLOB_BYTES,
+  MAX_LINE_BYTES,
+  releaseRules,
+} from './view/release-rules.ts';
+export type { ReleaseRules, SecurityRules, WithheldReason } from './view/release-rules.ts';
+export { buildView, changedItems, VIEW_FORMAT, ViewRefusal } from './view/view.ts';
+export type { Change, Omission, ReleasedFile, ReviewView, Side, ViewInput } from './view/view.ts';
+export { bindRequest, carriesRawDiff } from './view/request.ts';
+export type {
+  Attachment,
+  BoundOmission,
+  BoundRequest,
+  RequestInput,
+  ViewBinding,
+} from './view/request.ts';
+export {
+  changesText,
+  MAX_ANSWER_BYTES,
+  READ_FUNCTION_NAMES,
+  readFunctions,
+} from './view/read-functions.ts';
+export { claudeRules, ProfileRefusal, READ_TOOLS, readProfiles } from './view/read-profile.ts';
+export type { ReadProfiles, ReadTool } from './view/read-profile.ts';
+export { CHANGES_FILE, CheckoutRefusal, openCheckout } from './view/checkout.ts';
+export type { Checkout } from './view/checkout.ts';

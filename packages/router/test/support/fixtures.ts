@@ -16,6 +16,11 @@ export const config = {
       { provider: 'anthropic', name: ANTHROPIC_KEY_NAME },
     ],
   },
+  security: {
+    exclude: [],
+    secretPatterns: [],
+    readProfile: { denyPaths: [], allowedTools: [] },
+  },
 };
 
 export const keys = { [OPENAI_KEY_NAME]: OPENAI_KEY, [ANTHROPIC_KEY_NAME]: ANTHROPIC_KEY };

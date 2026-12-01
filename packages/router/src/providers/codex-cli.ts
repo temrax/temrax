@@ -17,12 +17,8 @@ export interface ModelEvidence {
 
 export interface CodexCliOptions {
   readonly executable: string;
-  // The fresh read-only checkout the reviewer reads.
-  readonly cwd: string;
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly launch: ProcessLauncher;
-  // Filesystem rules of the permission profile, path to `read` or `deny`.
-  readonly filesystem: Readonly<Record<string, 'read' | 'deny'>>;
   // Reads the model evidence of a thread from where the launcher keeps the session records.
   readonly modelEvidence: (thread: string) => Promise<ModelEvidence | null>;
 }
@@ -141,20 +137,23 @@ export function classifyCodex(run: ProcessOutcome): {
 // receives an API key: the login must be the subscription, or nothing runs.
 export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
   const invalid = (reason: string) => new TypeError(`codex-cli: ${reason}`);
-  if (!isAbsolute(options.executable) || !isAbsolute(options.cwd)) throw invalid('absolute paths');
-  if (
-    Object.entries(options.filesystem).some(
-      ([path, access]) => !path || path.includes('\0') || (access !== 'read' && access !== 'deny'),
-    )
-  )
-    throw invalid('filesystem rules');
+  if (!isAbsolute(options.executable)) throw invalid('absolute paths');
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CODEX_EFFORTS.includes(request.effort))
       return report('invalid_response', { detail: 'model or effort outside the allowed form' });
     if (request.credential !== null)
       return report('authentication_failed', { detail: 'a subscription attempt takes no key' });
+    // The reviewer reads the fresh checkout of the bound view under the generated profile only.
+    const checkout = request.release?.checkout;
+    if (typeof checkout !== 'string' || !isAbsolute(checkout))
+      return report('invalid_response', { detail: 'no released checkout' });
+    const profile = request.release.profiles.codex;
+    if (profile === null)
+      return report('invalid_response', {
+        detail: 'the read profile allows only some read tools, which the Codex CLI cannot enforce',
+      });
     const env = childEnvironment(options.environment);
-    const common = { executable: options.executable, cwd: options.cwd, env };
+    const common = { executable: options.executable, cwd: checkout, env };
     const login = await options.launch({
       ...common,
       args: ['login', 'status'],
@@ -171,7 +170,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       });
     const run = await options.launch({
       ...common,
-      args: codexArgs(options.cwd, request.model, request.effort, options.filesystem),
+      args: codexArgs(checkout, request.model, request.effort, profile.filesystem),
       input: request.prompt,
       signal: request.signal,
       deadline: request.deadline,
@@ -195,6 +194,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     billing: 'subscription',
     operations: ['review'],
     usageFormat: 'codex-exec-json',
+    readsView: 'checkout',
     attempt,
   };
 }

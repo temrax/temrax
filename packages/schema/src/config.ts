@@ -9,7 +9,11 @@ import {
 } from './config-secrets.ts';
 
 export * from './config-types.ts';
-export { checkConfiguredSecrets, compileSecretPatterns } from './config-secrets.ts';
+export {
+  checkConfiguredSecrets,
+  compileSecretPatterns,
+  fixedSecretPatterns,
+} from './config-secrets.ts';
 
 const matchesConfigSchema = compileResultSchema(schema);
 const maximumConfigLength = 1024 * 1024;

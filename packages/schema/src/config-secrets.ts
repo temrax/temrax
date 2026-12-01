@@ -1,7 +1,8 @@
 import { ConfigRefusal } from './config-types.ts';
 
-// Fixed recognizers cannot be removed by a layer or an effect level.
-const fixedPatterns = [
+// Fixed recognizers cannot be removed by a layer or an effect level; the router applies them to
+// every released blob and request too.
+export const fixedSecretPatterns: readonly RegExp[] = [
   /\bsk-[A-Za-z0-9_-]{16,}/u,
   /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/u,
   /\bAKIA[A-Z0-9]{16}\b/u,
@@ -11,7 +12,7 @@ const fixedPatterns = [
 ];
 
 export function checkSecretStrings(strings: readonly string[]): void {
-  if (strings.some((value) => fixedPatterns.some((pattern) => pattern.test(value))))
+  if (strings.some((value) => fixedSecretPatterns.some((pattern) => pattern.test(value))))
     throw new ConfigRefusal('secret_value');
 }
 

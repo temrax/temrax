@@ -1,7 +1,9 @@
 import type { Usage } from '@temrax/pricing';
 import type { Operation } from '@temrax/schema';
 import type { ConfigRoute, ModelConfig } from '@temrax/schema/config';
+import type { ReadFunctions } from './providers/openai-agents-api.ts';
 import type { Secret } from './secret.ts';
+import type { ReadProfiles } from './view/read-profile.ts';
 
 export type { Operation };
 export type Route = ConfigRoute;
@@ -29,13 +31,26 @@ export const OUTCOMES = [
 ] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
-// The input of one attempt. `credential` is set only for an attempt under API billing.
+// What one attempt may read and send, the same for every attempt of a job: the bound view's
+// read functions, the fresh checkout for a CLI attempt (null for an API attempt) and the read
+// profiles generated from the configuration.
+export interface AttemptRelease {
+  readonly viewSha256: string;
+  readonly requestSha256: string;
+  readonly functions: ReadFunctions;
+  readonly checkout: string | null;
+  readonly profiles: ReadProfiles;
+}
+
+// The input of one attempt. `credential` is set only for an attempt under API billing; `prompt`
+// is the bound request's text.
 export interface AttemptRequest {
   readonly operation: Operation;
   readonly model: string;
   readonly effort: string;
   readonly prompt: string;
   readonly credential: Secret | null;
+  readonly release: AttemptRelease;
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
 }
@@ -59,6 +74,8 @@ export interface ProviderAdapter {
   readonly billing: Billing;
   readonly operations: readonly Operation[];
   readonly usageFormat: string;
+  // How the adapter reads the view: through the read functions, or in a fresh checkout.
+  readonly readsView: 'functions' | 'checkout';
   readonly switchReasons?: Readonly<Partial<Record<Operation, readonly Outcome[]>>>;
   attempt(request: AttemptRequest): Promise<AttemptReport>;
 }
