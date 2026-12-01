@@ -451,12 +451,23 @@ test('claim 8: the router never builds a result the schema refuses', async () =>
           note: null,
         },
         detail: null,
+        viewSha256: 'a'.repeat(64),
+        requestSha256: 'b'.repeat(64),
       },
     ],
     switches: [],
     outcome: 'completed' as const,
     cause: null,
     text: 'VERDICT: APPROVE',
+    binding: {
+      format: 'evidence-bytes-v1' as const,
+      base: 'c'.repeat(40),
+      candidate: 'd'.repeat(40),
+      viewSha256: 'a'.repeat(64),
+      requestSha256: 'b'.repeat(64),
+      attachments: [],
+      omissions: [],
+    },
   };
   assert.throws(
     () => dispatchedResult({ head, binding: binding(), dispatched, priceCatalog: null }),
@@ -668,4 +679,22 @@ test('a completed answer after the job deadline is late, not finished; before it
     ),
   );
   assert.equal(blocked(refused.result), 'model_refused');
+});
+
+// ---- The job and the bound view ----
+
+test('a job whose binding, prompt or bound request do not belong together is refused before any call; the matching job runs', async () => {
+  const proper = job({ operation: 'review' });
+  for (const broken of [
+    { ...proper, binding: { ...proper.binding, viewSha256: 'e'.repeat(64) } },
+    { ...proper, binding: { ...proper.binding, requestSha256: 'f'.repeat(64) } },
+    { ...proper, prompt: 'Another prompt than the bound one.' },
+    { ...proper, bound: job({ operation: 'review', prompt: 'Other.' }).bound },
+  ]) {
+    const { registry, calls } = scripted({ openaiApi: [answer('VERDICT: APPROVE')] });
+    const { result } = await runJob(broken, context(registry));
+    assert.deepEqual([blocked(result), calls.length], ['view_unbound', 0]);
+  }
+  const { registry } = scripted({ openaiApi: [answer('VERDICT: APPROVE')] });
+  assert.equal((await runJob(proper, context(registry))).result.status, 'finished');
 });

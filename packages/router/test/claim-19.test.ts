@@ -6,7 +6,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RouterRefusal } from '../src/index.ts';
-import type { DispatchRequest } from '../src/index.ts';
 import { completedTurn, json, sse } from './support/agents.ts';
 import {
   ANTHROPIC_KEY,
@@ -23,8 +22,9 @@ import {
   SESSION,
 } from './support/fixtures.ts';
 import { workspace, world } from './support/world.ts';
+import type { PlainRequest } from './support/world.ts';
 
-const review = (fields: Partial<DispatchRequest>): DispatchRequest => ({
+const review = (fields: Partial<PlainRequest>): PlainRequest => ({
   operation: 'review',
   configuredRoute: 'api-first',
   callerProvider: null,

@@ -10,22 +10,18 @@ import type {
   Operation,
   ProviderAdapter,
 } from '../types.ts';
+import { claudeRules } from '../view/read-profile.ts';
 import { childEnvironment, field, jsonLines, text } from './process.ts';
 import type { ProcessLauncher, ProcessOutcome } from './process.ts';
 
 export const CLAUDE_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max'];
-const TOOL = /^[A-Z][A-Za-z0-9_]{0,63}$/u;
 
 export interface ClaudeCliOptions {
   readonly billing: Billing;
   readonly executable: string;
-  readonly cwd: string;
   // The launcher's base environment; account and key variables are always removed from it.
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly launch: ProcessLauncher;
-  // The tools of the role and the deny rules of its read profile.
-  readonly tools: readonly string[];
-  readonly deny: readonly string[];
   readonly maxBudgetUsd: number;
   readonly operations?: readonly Operation[];
 }
@@ -151,16 +147,12 @@ export function classifyClaude(run: ProcessOutcome): AttemptReport {
 export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
   const invalid = (reason: string) => new TypeError(`claude-cli: ${reason}`);
   if (options.billing !== 'api' && options.billing !== 'subscription') throw invalid('billing');
-  if (!isAbsolute(options.executable) || !isAbsolute(options.cwd)) throw invalid('absolute paths');
-  if (options.tools.some((tool) => !TOOL.test(tool))) throw invalid('tools');
-  if (options.deny.some((rule) => typeof rule !== 'string' || rule.includes('\0')))
-    throw invalid('deny rules');
+  if (!isAbsolute(options.executable)) throw invalid('absolute paths');
   if (!(Number.isFinite(options.maxBudgetUsd) && options.maxBudgetUsd > 0)) throw invalid('budget');
   const operations = options.operations ?? ['review', 'qa'];
   // A role call runs only through the OpenAI API.
   if (operations.some((operation) => operation !== 'review' && operation !== 'qa'))
     throw invalid('operations');
-  const settings = JSON.stringify({ permissions: { deny: [...options.deny] } });
   if (!isSupervised(options.launch)) throw invalid('supervisor launcher required');
   const binding = launcherBinding(options.launch);
   if (!binding) throw invalid('launcher binding required');
@@ -168,6 +160,15 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
       return report('invalid_response', { detail: 'model or effort outside the allowed form' });
+    // The reviewer reads the fresh checkout of the bound view: reads are allowed there only, and the
+    // permission mode refuses everything no rule allows.
+    const checkout = request.release?.checkout;
+    if (typeof checkout !== 'string' || !isAbsolute(checkout))
+      return report('invalid_response', { detail: 'no released checkout' });
+    const { profiles } = request.release;
+    const settings = JSON.stringify({
+      permissions: { ...claudeRules(profiles, checkout), defaultMode: 'dontAsk' },
+    });
     const base = options.environment;
     const baseUrl = Object.entries(base).find(([name]) => /^ANTHROPIC_BASE_URL$/iu.test(name))?.[1];
     const headers = Object.keys(base).some((name) => /^ANTHROPIC_CUSTOM_HEADERS$/iu.test(name));
@@ -184,7 +185,7 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     if (request.credential) env.ANTHROPIC_API_KEY = request.credential.reveal();
     const common = {
       executable: options.executable,
-      cwd: options.cwd,
+      cwd: checkout,
       env,
       sensitiveValues: request.credential ? [request.credential.reveal()] : [],
     };
@@ -208,8 +209,10 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       args: [
         '--print',
         '--restricted',
+        '--permission-mode',
+        'dontAsk',
         '--tools',
-        options.tools.join(','),
+        profiles.claude.tools.join(','),
         '--strict-mcp-config',
         '--max-budget-usd',
         String(options.maxBudgetUsd),
@@ -235,7 +238,7 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       write: isSupervised(options.launch),
       workLocation: {
         kind: binding.location,
-        path: options.cwd,
+        path: null,
       },
       providerSession: 'claude-session',
       confirmedEnd: isSupervised(options.launch),
@@ -245,6 +248,8 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     billing: options.billing,
     operations,
     usageFormat: 'claude-stream-json',
+    readsView: 'checkout',
+    ...(options.billing === 'api' ? { endpoint: 'https://api.anthropic.com/' } : {}),
     // Anthropic switches on exhausted credit and on unavailability; it has no spending limit code.
     ...(options.billing === 'api'
       ? {

@@ -20,6 +20,11 @@ export const config = {
       { provider: 'anthropic', name: ANTHROPIC_KEY_NAME },
     ],
   },
+  security: {
+    exclude: [] as string[],
+    secretPatterns: [] as string[],
+    readProfile: { denyPaths: [] as string[], allowedTools: [] as string[] },
+  },
 };
 
 export const keys = { [OPENAI_KEY_NAME]: OPENAI_KEY, [ANTHROPIC_KEY_NAME]: ANTHROPIC_KEY };
@@ -86,7 +91,12 @@ export const supervisedFixture = (launch: ProcessLauncher): ProcessLauncher => {
     ...(await launch(command)),
     confirmedEnd: true,
   }));
-  registerLauncher({ launch: execution, location: 'native', modelEvidence: async () => null });
+  registerLauncher({
+    launch: execution,
+    location: 'native',
+    resolvePath: async (path) => path,
+    modelEvidence: async () => null,
+  });
   return execution;
 };
 export function fixtureCodexProvider(options: CodexCliOptions) {

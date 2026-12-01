@@ -31,6 +31,7 @@ import {
   openaiFallback,
   openaiPrimary,
 } from './support/fixtures.ts';
+import { bound } from './support/view.ts';
 
 type Provider = 'openai' | 'anthropic';
 type Index = 0 | 1;
@@ -2723,6 +2724,7 @@ function world(row: Row) {
         confirmedEnd: true,
       },
       usageFormat: provider,
+      readsView: 'functions',
       ...(switchReasons === undefined ? {} : { switchReasons }),
       async attempt(request) {
         const credential = request.credential;
@@ -2809,7 +2811,7 @@ for (const row of ROWS) {
       configuredRoute: row.route,
       callerProvider: row.caller,
       profiles,
-      prompt: 'Review the change.',
+      bound: bound(row.operation),
       ...(row.operation === 'qa' && row.guard !== 'missing' ? { guard } : {}),
     };
     let result: DispatchResult | undefined;

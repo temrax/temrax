@@ -210,3 +210,120 @@ test(
     }
   },
 );
+
+test(
+  'WSL Codex consumes a released checkout only after its probe and translates deny paths',
+  { skip: !options },
+  async () => {
+    const { mkdirSync } = await import('node:fs');
+    const { codexCliProvider, dispatch, ProviderRegistry } = await import('../src/index.ts');
+    const { bound } = await import('./support/view.ts');
+    const {
+      config: providerConfig,
+      catalog,
+      openaiPrimary,
+    } = await import('./support/fixtures.ts');
+    const host = mkdtempSync(join(tmpdir(), 'temrax-wsl-release-\u03bb-'));
+    const checkoutRoot = join(host, 'checkouts'),
+      denied = join(host, 'private');
+    mkdirSync(checkoutRoot);
+    mkdirSync(denied);
+    const config = { ...options!, slot: posix.join(options!.slot, randomUUID()) };
+    const home = posix.join(config.slot, 'codex'),
+      executable = posix.join(config.slot, 'stub-cli');
+    const binding = wslLauncher({ ...config, codexHome: home }),
+      thread = randomUUID();
+    const source = [
+      '#!' + config.node,
+      "const fs=require('node:fs'),path=require('node:path');",
+      'const args=process.argv.slice(2);',
+      "if(args[0]==='login'){console.log('Logged in using ChatGPT');process.exit(0);}",
+      "const model=args[args.indexOf('-m')+1];",
+      "fs.writeFileSync(path.join(__dirname,'observed.json'),JSON.stringify({cwd:process.cwd(),args}));",
+      "const sessions=path.join(process.env.CODEX_HOME,'sessions');fs.mkdirSync(sessions,{recursive:true});",
+      'const thread=' + JSON.stringify(thread) + ';',
+      "fs.writeFileSync(path.join(sessions,thread+'.jsonl'),JSON.stringify({type:'session_meta',payload:{id:thread}})+'\n'+JSON.stringify({type:'turn_context',payload:{model,effort:'high'}}));".replace(
+        "+'\n'+",
+        "+'\\n'+",
+      ),
+      "console.log(JSON.stringify({type:'thread.started',thread_id:thread}));",
+      "console.log(JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'VERDICT: APPROVE'}}));",
+      "console.log(JSON.stringify({type:'turn.completed',usage:{input_tokens:1,output_tokens:1}}));",
+    ].join('\n');
+    observer(
+      config,
+      "const fs=require('node:fs');fs.mkdirSync(process.argv[1],{recursive:true});fs.writeFileSync(process.argv[2],process.argv[3],{mode:0o700});",
+      [config.slot, executable, source],
+    );
+    const registry = new ProviderRegistry([
+      codexCliProvider({
+        executable,
+        environment: { PATH: '/usr/bin:/bin' },
+        launch: binding.launch,
+        modelEvidence: binding.modelEvidence,
+      }),
+    ]);
+    let allow = false,
+      probes = 0;
+    const context = {
+      registry,
+      credentials: { read: () => undefined },
+      catalog,
+      config: {
+        ...providerConfig,
+        security: {
+          ...providerConfig.security,
+          readProfile: { denyPaths: [denied], allowedTools: [] },
+        },
+      },
+      cli: {
+        checkoutRoot,
+        probe: async () => {
+          probes++;
+          return allow;
+        },
+      },
+    };
+    const request = {
+      operation: 'review' as const,
+      configuredRoute: 'subscription-only' as const,
+      callerProvider: null,
+      profiles: [openaiPrimary],
+      bound: bound('review'),
+    };
+    try {
+      const refused = await dispatch(request, context);
+      assert.equal(refused.cause, 'probe_failed');
+      assert.equal(
+        observer(
+          config,
+          "console.log(require('node:fs').existsSync(process.argv[1]+'/observed.json'))",
+          [config.slot],
+        ).trim(),
+        'false',
+      );
+      allow = true;
+      const completed = await dispatch(request, context);
+      assert.equal(completed.status, 'finished');
+      assert.equal(probes, 2);
+      const observed = JSON.parse(
+        observer(
+          config,
+          "console.log(require('node:fs').readFileSync(process.argv[1]+'/observed.json','utf8'))",
+          [config.slot],
+        ),
+      ) as { cwd: string; args: string[] };
+      assert.ok(observed.cwd.startsWith(await binding.resolvePath(checkoutRoot)));
+      assert.ok(observed.cwd.includes('\u03bb'));
+      assert.equal(observed.args[observed.args.indexOf('-C') + 1], observed.cwd);
+      const permission = observed.args.find((arg) => arg.startsWith('permissions.temrax_review='))!;
+      assert.ok(permission.includes(JSON.stringify(await binding.resolvePath(denied)) + '="deny"'));
+      assert.ok(!permission.includes(JSON.stringify(denied)));
+    } finally {
+      rmSync(host, { recursive: true, force: true });
+      observer(config, "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})", [
+        config.slot,
+      ]);
+    }
+  },
+);

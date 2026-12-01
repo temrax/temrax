@@ -8,12 +8,16 @@ import { field, text } from './process.ts';
 
 export const OPENAI_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 export const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+// The router's own instructions; the job's text goes in the bound request only, so nothing
+// reaches the session that the data release did not check.
+export const INSTRUCTIONS =
+  'Answer the request. Read the review view only through the read functions; they hold everything released.';
 
 // The HTTP transport, `fetch` in production and a stub in tests.
 export type Transport = (url: string, init: RequestInit) => Promise<Response>;
 
 // The read-only functions bound to the review view. The router answers each call of the model
-// with `call`; the view itself is built and released elsewhere.
+// with `call`; dispatch hands every attempt the functions of its bound view.
 export interface ReadFunctions {
   readonly definitions: readonly { readonly type: 'function'; readonly name: string }[];
   call(name: string, args: string): string;
@@ -40,8 +44,6 @@ export const DEFAULT_LIMITS: AgentsApiLimits = {
 
 export interface AgentsApiOptions {
   readonly transport: Transport;
-  readonly functions: ReadFunctions;
-  readonly instructions: string;
   readonly baseUrl?: string;
   readonly limits?: Partial<AgentsApiLimits>;
   readonly sleep?: (ms: number) => Promise<void>;
@@ -145,7 +147,9 @@ async function runSession(
   if (key === null) return report('authentication_failed', { detail: 'API billing without key' });
   if (!MODEL_PATTERN.test(request.model) || !OPENAI_EFFORTS.includes(request.effort))
     return report('invalid_response', { detail: 'model or effort outside the allowed form' });
-  const names = options.functions.definitions.map((definition) => definition.name).sort();
+  const functions = request.release?.functions;
+  if (!functions) return report('invalid_response', { detail: 'no released view' });
+  const names = functions.definitions.map((definition) => definition.name).sort();
 
   // The turn ends at its limit or the request deadline even when the stream or a request hangs:
   // the timer aborts every request of the turn. Cleanup requests have their own bound.
@@ -253,7 +257,7 @@ async function runSession(
       turn ??= text(field(action, 'turn_id'));
       let output: string;
       try {
-        output = options.functions.call(
+        output = functions.call(
           String(field(action, 'name')),
           String(field(action, 'arguments') ?? ''),
         );
@@ -356,8 +360,8 @@ async function runSession(
           agent: {
             model: request.model,
             reasoning: { effort: request.effort },
-            instructions: options.instructions,
-            tools: options.functions.definitions,
+            instructions: INSTRUCTIONS,
+            tools: functions.definitions,
           },
           environment: { type: 'none' },
           input: request.prompt,
@@ -495,6 +499,8 @@ export function agentsApiProvider(options: AgentsApiOptions): ProviderAdapter {
     billing: 'api',
     operations: ['review', 'role'],
     usageFormat: 'openai-agents-session',
+    readsView: 'functions',
+    endpoint: url.href,
     switchReasons: { review: ['credit_exhausted', 'spending_limit', 'unavailable'] },
     attempt: (request) => runSession(options, request),
   };

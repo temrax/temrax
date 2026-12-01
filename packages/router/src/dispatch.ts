@@ -9,7 +9,24 @@ import { RouterRefusal } from './refusal.ts';
 import type { ProviderRegistry } from './registry.ts';
 import { Secret, redactor } from './secret.ts';
 import { OPERATIONS, OUTCOMES, ROUTES, report } from './types.ts';
-import type { AttemptReport, Billing, ModelProfile, Operation, Outcome, Route } from './types.ts';
+import type {
+  AttemptRelease,
+  AttemptReport,
+  Billing,
+  ModelProfile,
+  Operation,
+  Outcome,
+  ProviderAdapter,
+  Route,
+} from './types.ts';
+import { openCheckout } from './view/checkout.ts';
+import type { Checkout } from './view/checkout.ts';
+import { readFunctions } from './view/read-functions.ts';
+import { readProfiles } from './view/read-profile.ts';
+import type { ReadProfiles } from './view/read-profile.ts';
+import { isBoundRequest } from './view/request.ts';
+import type { BoundRequest, ViewBinding } from './view/request.ts';
+import { isIntactView, rulesDigest } from './view/view.ts';
 
 // The seam of a writing job: `save` before the first attempt, `restore` before every billing
 // switch and model fallback. After a stop nothing is restored, so the partial state stays.
@@ -26,7 +43,10 @@ export interface DispatchRequest {
   readonly callerProvider: string | null;
   // The primary profile, then at most one fallback profile of the same provider.
   readonly profiles: readonly ModelProfile[];
-  readonly prompt: string;
+  // The request bound to its view by `bindRequest`; without it nothing is sent.
+  readonly bound: BoundRequest;
+  // The view hash the caller expects, for example from its own record of the view.
+  readonly expectedViewSha256?: string | undefined;
   readonly guard?: WorkspaceGuard | undefined;
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
@@ -35,10 +55,29 @@ export interface DispatchRequest {
   readonly budgetUsd?: number | undefined;
 }
 
+// Says whether a CLI under the given read profiles reads an allowed file of a probe checkout and
+// neither a canary in a denied path nor one in a plain folder outside the checkout. It runs the
+// same client and launcher as the adapter.
+export type ProfileProbe = (input: {
+  readonly adapter: string;
+  readonly billing: Billing;
+  readonly profiles: ReadProfiles;
+}) => Promise<boolean>;
+
+// What CLI attempts need: where fresh checkouts are made, the profile probe that gates every CLI
+// start, and the host paths no CLI reviewer may read (for example the live repository and the
+// key files).
+export interface CliRelease {
+  readonly checkoutRoot: string;
+  readonly probe: ProfileProbe;
+  readonly hostDeny?: readonly string[];
+}
+
 export interface DispatchContext {
   readonly registry: ProviderRegistry;
   readonly credentials: CredentialSource;
-  readonly config: Pick<EffectiveConfig, 'credentials'>;
+  readonly config: Pick<EffectiveConfig, 'credentials' | 'security'>;
+  readonly cli?: CliRelease;
   readonly catalog?: PriceCatalog;
   readonly clock?: () => number;
 }
@@ -54,6 +93,8 @@ export interface AttemptRecord {
   readonly usage: Usage | null;
   readonly cost: AttemptCost;
   readonly detail: string | null;
+  readonly viewSha256: string;
+  readonly requestSha256: string;
 }
 
 export interface Switch {
@@ -70,16 +111,76 @@ export interface DispatchResult {
   readonly switches: readonly Switch[];
   // The outcome of the last attempt, or null when the job stopped between attempts.
   readonly outcome: Outcome | null;
-  // Why the job stopped between attempts, including missing supervisor end evidence.
-  readonly cause: 'aborted' | 'deadline' | 'budget' | 'restore_failed' | 'end_unconfirmed' | null;
+  // Why the job stopped between attempts: `aborted`, `deadline`, `budget`, `restore_failed`, a
+  // CLI start the profile probe did not allow (`probe_failed`) or a checkout that could not be
+  // written (`checkout_failed`).
+  readonly cause:
+    | 'aborted'
+    | 'deadline'
+    | 'budget'
+    | 'restore_failed'
+    | 'probe_failed'
+    | 'checkout_failed'
+    | 'end_unconfirmed'
+    | null;
   readonly text: string | null;
+  // The view, request and omissions every attempt of the job was bound to.
+  readonly binding: ViewBinding;
+}
+
+// After a CLI attempt: a checkout that changed during the call voids the answer, which then
+// stops the job (an invalid answer never falls back). An unconfirmed end retains its checkout.
+async function closeCheckout(checkout: Checkout, reported: AttemptReport): Promise<AttemptReport> {
+  const intact = await checkout.intact();
+  let removed = true;
+  try {
+    await checkout.remove();
+  } catch {
+    removed = false;
+  }
+  const note = removed ? '' : '; the checkout could not be removed';
+  if (!intact)
+    return {
+      ...reported,
+      outcome: 'invalid_response',
+      text: null,
+      detail: `the checkout changed during the call${note}`,
+    };
+  return removed
+    ? reported
+    : { ...reported, detail: `${reported.detail ?? 'attempt ended'}${note}` };
+}
+
+// Whether a configured endpoint is the adapter's: equal https URLs, a trailing slash ignored.
+function sameEndpoint(configured: string, adapter: string | undefined): boolean {
+  if (adapter === undefined) return false;
+  try {
+    const normal = (value: string) => new URL(value).href.replace(/\/+$/u, '');
+    return normal(configured) === normal(adapter);
+  } catch {
+    return false;
+  }
 }
 
 function checkRequest(request: DispatchRequest): void {
   const invalid = (reason: string) => new RouterRefusal('invalid_request', reason);
   if (!OPERATIONS.includes(request.operation)) throw invalid('unknown operation');
   if (!ROUTES.includes(request.configuredRoute)) throw invalid('unknown route');
-  if (typeof request.prompt !== 'string') throw invalid('the prompt must be text');
+  if (!isBoundRequest(request.bound) || !isIntactView(request.bound.view))
+    throw new RouterRefusal(
+      'view_unbound',
+      'the request has no view bound by the router, or its view changed; nothing is sent',
+    );
+  if (request.bound.operation !== request.operation)
+    throw invalid('the bound request is for another operation');
+  if (
+    request.expectedViewSha256 !== undefined &&
+    request.expectedViewSha256 !== request.bound.binding.viewSha256
+  )
+    throw new RouterRefusal(
+      'view_unbound',
+      'the bound view is not the expected view; nothing is sent',
+    );
   const { profiles } = request;
   if (!Array.isArray(profiles) || profiles.length < 1 || profiles.length > 2)
     throw invalid('one profile and at most one fallback profile');
@@ -103,6 +204,12 @@ export async function dispatch(
   context: DispatchContext,
 ): Promise<DispatchResult> {
   checkRequest(request);
+  // The view must have been built under the release rules of the configuration this job runs with.
+  if (request.bound.view.rules !== rulesDigest(context.config.security))
+    throw new RouterRefusal(
+      'view_unbound',
+      'the view was built under other exclusion or secret patterns than the configuration; nothing is sent',
+    );
   const { operation, profiles } = request;
   const { registry } = context;
   const catalog = context.catalog ?? bundledCatalog;
@@ -134,6 +241,17 @@ export async function dispatch(
         'route_unsupported',
         `provider ${profile.provider} has no ${start} adapter for ${operation} on route ${route}`,
       );
+    // The key and the bound request go only to the endpoint the trusted configuration names.
+    const api = route === 'api-first' ? registry.find(profile.provider, 'api', operation) : null;
+    if (
+      profile.endpoint !== undefined &&
+      api &&
+      sameEndpoint(profile.endpoint, api.endpoint) === false
+    )
+      throw new RouterRefusal(
+        'endpoint_mismatch',
+        `profile ${profile.id} names an endpoint its ${api.id} adapter does not send to; nothing was called`,
+      );
   }
 
   // The key check runs for every profile before any call, so a fallback cannot reach a call
@@ -154,6 +272,44 @@ export async function dispatch(
   const { redact } = redactor([...keys.values()]);
   const clean = (text: string | null) => (text === null ? null : redact(text));
 
+  // One release for every attempt, route, billing switch and fallback of the job.
+  const { bound } = request;
+  let readProfile: ReadProfiles;
+  try {
+    readProfile = readProfiles(context.config.security.readProfile, context.cli?.hostDeny ?? []);
+  } catch {
+    throw new RouterRefusal('invalid_request', 'the read profile cannot be generated');
+  }
+  const functions = readFunctions(bound.view, readProfile.functions);
+  const release = (checkout: string | null): AttemptRelease => ({
+    viewSha256: bound.binding.viewSha256,
+    requestSha256: bound.binding.requestSha256,
+    functions,
+    checkout,
+    profiles: readProfile,
+  });
+  const probed = new Set<string>();
+  // The probe gate: no CLI adapter starts in a job before its profile probe passed. A missing
+  // probe, a failed one and an exception all block the start.
+  const probeAllows = async (adapter: ProviderAdapter): Promise<boolean> => {
+    const key = `${adapter.provider}/${adapter.billing}`;
+    if (probed.has(key)) return true;
+    let passed = false;
+    try {
+      passed =
+        context.cli !== undefined &&
+        (await context.cli.probe({
+          adapter: adapter.id,
+          billing: adapter.billing,
+          profiles: readProfile,
+        })) === true;
+    } catch {
+      passed = false;
+    }
+    if (passed) probed.add(key);
+    return passed;
+  };
+
   if (request.guard) {
     try {
       await request.guard.save();
@@ -172,6 +328,7 @@ export async function dispatch(
     outcome: attempts.at(-1)?.outcome ?? null,
     cause,
     text: null,
+    binding: bound.binding,
   });
 
   let index = 0;
@@ -189,24 +346,38 @@ export async function dispatch(
     const adapter = registry.find(profile.provider, billing, operation)!;
     if (operation === 'qa' && (!adapter.execution?.write || !adapter.execution.confirmedEnd))
       throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
+    let checkout: Checkout | null = null;
+    if (adapter.readsView === 'checkout') {
+      if (!(await probeAllows(adapter))) return stopped('probe_failed');
+      try {
+        checkout = await openCheckout(bound.view, context.cli!.checkoutRoot);
+      } catch {
+        return stopped('checkout_failed');
+      }
+    }
     let reported: AttemptReport;
     try {
       reported = await adapter.attempt({
         operation,
         model: profile.model,
         effort: profile.effort,
-        prompt: request.prompt,
+        prompt: bound.text,
         credential: billing === 'api' ? keys.get(profile.id)! : null,
+        release: release(checkout?.path ?? null),
         signal: request.signal,
         deadline: request.deadline,
       });
     } catch (error) {
-      if (error instanceof UnconfirmedEnd) return stopped('end_unconfirmed');
+      if (error instanceof UnconfirmedEnd) {
+        checkout?.retain();
+        return stopped('end_unconfirmed');
+      }
       // An adapter failure is never read as unavailability.
       reported = report('invalid_response', {
         detail: `adapter error: ${error instanceof Error ? error.message : 'unknown'}`,
       });
     }
+    if (checkout) reported = await closeCheckout(checkout, reported);
     let outcome: Outcome = OUTCOMES.includes(reported.outcome)
       ? reported.outcome
       : 'invalid_response';
@@ -233,6 +404,8 @@ export async function dispatch(
       usage: reported.usage,
       cost,
       detail: clean(reported.detail),
+      viewSha256: bound.binding.viewSha256,
+      requestSha256: bound.binding.requestSha256,
     });
 
     const action = decide({
@@ -253,6 +426,7 @@ export async function dispatch(
         outcome,
         cause: null,
         text: clean(reported.text),
+        binding: bound.binding,
       };
     if (action === 'stop') return stopped(null);
     // A halt during the attempt keeps the partial state: no restore, no further attempt.

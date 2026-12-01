@@ -1,3 +1,4 @@
+import { bound, checkoutRoot } from './view.ts';
 import assert from 'node:assert/strict';
 import { dispatch, ProviderRegistry } from '../../src/index.ts';
 import type { Launcher, ProcessCommand, ProcessOutcome } from '../../src/index.ts';
@@ -17,6 +18,7 @@ export async function routerJob(
       billing: 'subscription',
       operations: ['review'],
       usageFormat: 'fixture',
+      readsView: 'checkout',
       execution: {
         read: true,
         write: false,
@@ -42,11 +44,17 @@ export async function routerJob(
       configuredRoute: 'subscription-only',
       callerProvider: null,
       profiles: [anthropicPrimary],
-      prompt: 'invented process-tree job',
+      bound: bound('review', 'invented process-tree job'),
       signal: command.signal,
       deadline: command.deadline,
     },
-    { registry, credentials: { read: () => undefined }, config, catalog },
+    {
+      registry,
+      credentials: { read: () => undefined },
+      config,
+      catalog,
+      cli: { checkoutRoot: checkoutRoot(), probe: async () => true },
+    },
   );
   assert.ok(observed);
   if (observed.aborted) assert.equal(result.status, 'stopped');

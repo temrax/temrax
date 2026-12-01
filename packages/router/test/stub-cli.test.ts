@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { releaseFor } from './support/view.ts';
 import { claudeCliProvider, Secret } from '../src/index.ts';
 import type { ProcessCommand, ProcessLauncher } from '../src/index.ts';
 import {
@@ -82,7 +83,6 @@ test('stub Claude CLI under API billing: exact arguments, the key only as ANTHRO
   const adapter = claudeCliProvider({
     billing: 'api',
     executable: process.execPath,
-    cwd: dir,
     environment: {
       PATH: process.env.PATH,
       SYSTEMROOT: process.env.SYSTEMROOT,
@@ -90,8 +90,6 @@ test('stub Claude CLI under API billing: exact arguments, the key only as ANTHRO
       TEMRAX_EXAMPLE_ANTHROPIC_KEY: 'inherited',
     },
     launch: supervisedFixture(launch(dir)),
-    tools: ['Read', 'Grep', 'Glob'],
-    deny: ['Read(**/.env*)'],
     maxBudgetUsd: 5,
   });
   const result = await adapter.attempt({
@@ -100,11 +98,19 @@ test('stub Claude CLI under API billing: exact arguments, the key only as ANTHRO
     effort: 'high',
     prompt: 'Review the change.',
     credential: new Secret(ANTHROPIC_KEY),
+    release: releaseFor(dir),
   });
   assert.equal(result.outcome, 'completed');
   const [status, run] = calls();
   assert.deepEqual(status!.args.slice(-3), ['auth', 'status', '--json']);
-  assert.deepEqual(run!.args.slice(0, 4), ['--print', '--restricted', '--tools', 'Read,Grep,Glob']);
+  assert.deepEqual(run!.args.slice(0, 6), [
+    '--print',
+    '--restricted',
+    '--permission-mode',
+    'dontAsk',
+    '--tools',
+    'Read,Glob,Grep',
+  ]);
   assert.equal(run!.input, 'Review the change.');
   assert.equal(run!.env.ANTHROPIC_API_KEY, ANTHROPIC_KEY);
   assert.equal(run!.env.ANTHROPIC_AUTH_TOKEN, undefined);
@@ -116,7 +122,6 @@ test('stub Codex CLI on the subscription: no key variable reaches the process', 
   const { dir, calls } = setup(t, 'Logged in using ChatGPT', codexStream('success'));
   const adapter = codexCliProvider({
     executable: process.execPath,
-    cwd: dir,
     environment: {
       PATH: process.env.PATH,
       SYSTEMROOT: process.env.SYSTEMROOT,
@@ -124,7 +129,6 @@ test('stub Codex CLI on the subscription: no key variable reaches the process', 
       CODEX_API_KEY: 'inherited',
     },
     launch: supervisedFixture(launch(dir)),
-    filesystem: { ':root': 'deny' },
     modelEvidence: async () => ({ model: 'example-gpt-large', effort: 'high' }),
   });
   const result = await adapter.attempt({
@@ -133,6 +137,7 @@ test('stub Codex CLI on the subscription: no key variable reaches the process', 
     effort: 'high',
     prompt: 'Review.',
     credential: null,
+    release: releaseFor(dir),
   });
   assert.equal(result.outcome, 'completed');
   for (const call of calls()) {

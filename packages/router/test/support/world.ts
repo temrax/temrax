@@ -11,11 +11,12 @@ import type {
   DispatchRequest,
   DispatchResult,
   ProcessOutcome,
+  ProfileProbe,
   WorkspaceGuard,
   ProviderAdapter,
 } from '../../src/index.ts';
 import { noSleep, transport } from './agents.ts';
-import { functions } from './agents.ts';
+import { bound, checkoutRoot } from './view.ts';
 import {
   fixtureCodexProvider as codexCliProvider,
   catalog,
@@ -40,6 +41,16 @@ export interface WorldScript {
   readonly keys?: Record<string, string>;
   // Called when an inference starts, for example to change a writing job's workspace.
   readonly onInference?: (channel: string) => void;
+  // The profile probe; every probe passes unless a test gives another.
+  readonly probe?: ProfileProbe;
+}
+
+// A dispatch request of the billing and fallback tests: the prompt is bound to the standard view.
+export type PlainRequest = Omit<DispatchRequest, 'bound'> & { readonly prompt: string };
+
+export function boundRequest(request: PlainRequest): DispatchRequest {
+  const { prompt, ...rest } = request;
+  return { ...rest, bound: bound(request.operation, prompt) };
 }
 
 export function world(script: WorldScript) {
@@ -79,28 +90,21 @@ export function world(script: WorldScript) {
   const registry = new ProviderRegistry([
     agentsApiProvider({
       transport: api.handler,
-      functions,
-      instructions: 'Review the change.',
       sleep: noSleep,
       limits: { usagePolls: 1, usagePollMs: 0 },
     }),
     codexCliProvider({
       executable: EXECUTABLE,
-      cwd: WORKDIR,
       environment: base,
       launch: hooked('codex-cli', codex.launch),
-      filesystem: { ':root': 'deny' },
       modelEvidence: async () => evidence.codex,
     }),
     simulated(
       claudeCliProvider({
         billing: 'api',
         executable: EXECUTABLE,
-        cwd: WORKDIR,
         environment: base,
         launch: hooked('claude-cli/api', claudeApi.launch),
-        tools: ['Read', 'Grep', 'Glob'],
-        deny: ['Read(**/.env*)'],
         maxBudgetUsd: 5,
       }),
     ),
@@ -108,11 +112,8 @@ export function world(script: WorldScript) {
       claudeCliProvider({
         billing: 'subscription',
         executable: EXECUTABLE,
-        cwd: WORKDIR,
         environment: base,
         launch: hooked('claude-cli/subscription', claudeSubscription.launch),
-        tools: ['Read', 'Grep', 'Glob'],
-        deny: ['Read(**/.env*)'],
         maxBudgetUsd: 5,
       }),
     ),
@@ -131,8 +132,16 @@ export function world(script: WorldScript) {
       return available[name];
     },
   };
-  const run = (request: DispatchRequest, clock?: () => number): Promise<DispatchResult> =>
-    dispatch(request, { registry, credentials, config, catalog, ...(clock ? { clock } : {}) });
+  const cli = { checkoutRoot: checkoutRoot(), probe: script.probe ?? (async () => true) };
+  const run = (request: PlainRequest, clock?: () => number): Promise<DispatchResult> =>
+    dispatch(boundRequest(request), {
+      registry,
+      credentials,
+      config,
+      catalog,
+      cli,
+      ...(clock ? { clock } : {}),
+    });
   return {
     run,
     evidence,

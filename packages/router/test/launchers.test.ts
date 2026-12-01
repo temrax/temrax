@@ -1,3 +1,4 @@
+import { bound } from './support/view.ts';
 import { routerJob } from './support/supervised-job.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -5,6 +6,8 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   mkdtempSync,
+  chmodSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   readdirSync,
@@ -140,11 +143,10 @@ test('native model evidence follows the bound Codex home and refuses wrong ident
       () =>
         codexCliProvider({
           executable: process.execPath,
-          cwd: env.folder,
+
           environment: {},
           launch: env.binding.launch,
           modelEvidence: async () => null,
-          filesystem: {},
         }),
       /binding/,
     );
@@ -161,7 +163,7 @@ test('writing admission refuses an unconfirmed adapter and admits its confirmed 
     configuredRoute: 'subscription-only' as const,
     callerProvider: null,
     profiles: [anthropicPrimary],
-    prompt: 'fixture',
+    bound: bound('qa', 'fixture'),
     guard: {
       save() {
         saves++;
@@ -177,6 +179,7 @@ test('writing admission refuses an unconfirmed adapter and admits its confirmed 
     billing: 'subscription' as const,
     operations: ['qa' as const],
     usageFormat: 'fixture',
+    readsView: 'functions' as const,
     execution: {
       read: true,
       write: true,
@@ -211,11 +214,10 @@ test('writing admission refuses an unconfirmed adapter and admits its confirmed 
       claudeCliProvider({
         billing: 'subscription',
         executable: EXECUTABLE,
-        cwd: WORKDIR,
+
         environment: {},
         launch: async () => ran(''),
-        tools: [],
-        deny: [],
+
         maxBudgetUsd: 1,
       }),
     /supervisor launcher required/,
@@ -301,10 +303,10 @@ test('raw supervisor handles cannot bypass the provider launcher or evidence bin
     () =>
       codexCliProvider({
         executable: EXECUTABLE,
-        cwd: WORKDIR,
+
         environment: {},
         launch: raw,
-        filesystem: {},
+
         modelEvidence: async () => ({ model: 'wrong-home', effort: null }),
       }),
     /launcher binding required/,
@@ -321,13 +323,82 @@ test('raw supervisor handles cannot bypass the provider launcher or evidence bin
       claudeCliProvider({
         billing: 'subscription',
         executable: EXECUTABLE,
-        cwd: WORKDIR,
+
         environment: {},
         launch: wsl,
-        tools: [],
-        deny: [],
+
         maxBudgetUsd: 1,
       }),
     /launcher binding required/,
   );
 });
+
+for (const unconfirmed of [true, false]) {
+  test(
+    'released checkout is ' +
+      (unconfirmed ? 'retained without confirmed end' : 'removed after confirmed completion'),
+    async () => {
+      const env = scratch(),
+        checkoutRoot = join(env.folder, 'checkouts');
+      mkdirSync(checkoutRoot);
+      let allow = false,
+        calls = 0,
+        checkout = '';
+      const adapter = {
+        id: 'fixture-checkout',
+        provider: 'anthropic',
+        billing: 'subscription' as const,
+        operations: ['review' as const],
+        usageFormat: 'fixture',
+        readsView: 'checkout' as const,
+        async attempt(request: import('../src/index.ts').AttemptRequest) {
+          calls++;
+          checkout = request.release.checkout!;
+          assert.equal(existsSync(checkout), true);
+          if (unconfirmed) throw new UnconfirmedEnd();
+          return {
+            outcome: 'completed' as const,
+            evidencedModel: anthropicPrimary.model,
+            usage: null,
+            text: 'VERDICT: APPROVE',
+            detail: null,
+          };
+        },
+      };
+      const registry = new ProviderRegistry([adapter]);
+      const request = {
+        operation: 'review' as const,
+        configuredRoute: 'subscription-only' as const,
+        callerProvider: null,
+        profiles: [anthropicPrimary],
+        bound: bound('review'),
+      };
+      const context = {
+        registry,
+        credentials: { read: () => undefined },
+        config,
+        catalog,
+        cli: { checkoutRoot, probe: async () => allow },
+      };
+      try {
+        assert.equal((await dispatch(request, context)).cause, 'probe_failed');
+        assert.equal(calls, 0);
+        allow = true;
+        const result = await dispatch(request, context);
+        assert.equal(calls, 1);
+        assert.equal(result.cause, unconfirmed ? 'end_unconfirmed' : null);
+        assert.equal(existsSync(checkout), unconfirmed);
+      } finally {
+        // This retained fixture has no live workload; restore its directory modes for cleanup.
+        const writable = (path: string) => {
+          if (lstatSync(path).isDirectory()) {
+            chmodSync(path, 0o755);
+            for (const name of readdirSync(path)) writable(join(path, name));
+          } else chmodSync(path, 0o644);
+        };
+        writable(env.folder);
+        rmSync(env.folder, { recursive: true, force: true });
+      }
+    },
+  );
+}

@@ -28,6 +28,8 @@ export class ProviderRegistry {
     if (typeof adapter.usageFormat !== 'string' || !adapter.usageFormat)
       throw invalid('usage format');
     if (typeof adapter.attempt !== 'function') throw invalid('attempt');
+    if (adapter.readsView !== 'functions' && adapter.readsView !== 'checkout')
+      throw invalid('how the view is read');
     for (const [operation, reasons] of Object.entries(adapter.switchReasons ?? {})) {
       if (adapter.billing !== 'api') throw invalid('only an API adapter declares switch reasons');
       if (!adapter.operations.includes(operation as Operation)) throw invalid('switch operation');

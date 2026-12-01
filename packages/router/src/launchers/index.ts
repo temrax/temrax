@@ -8,6 +8,7 @@ import { nativeModelEvidence, sessionEvidence, THREAD } from './evidence.ts';
 export interface Launcher {
   readonly launch: ProcessLauncher;
   readonly location: 'native' | 'wsl';
+  readonly resolvePath: (path: string) => Promise<string>;
   readonly modelEvidence: (thread: string) => Promise<ModelEvidence | null>;
 }
 const bindings = new WeakMap<ProcessLauncher, Launcher>();
@@ -31,6 +32,7 @@ export function nativeLauncher(options: {
     throw new Error('invalid-launcher-path');
   const binding: Launcher = {
     location: 'native',
+    resolvePath: async (path) => path,
     launch: nativeExecution(options.slot, { CODEX_HOME: options.codexHome }),
     modelEvidence: (thread) => nativeModelEvidence(options.codexHome, thread),
   };
@@ -45,6 +47,11 @@ export function wslLauncher(options: WslOptions & { readonly codexHome: string }
     throw new Error('invalid-launcher-path');
   const binding: Launcher = {
     location: 'wsl',
+    async resolvePath(path) {
+      if (!isPathText(path) || path.includes('\0')) throw new Error('invalid-path');
+      if (posix.isAbsolute(path)) return path;
+      return wslPath(options, path);
+    },
     launch: wslExecution(options, { CODEX_HOME: options.codexHome }),
     async modelEvidence(thread) {
       if (!THREAD.test(thread)) return null;
