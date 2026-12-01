@@ -11,7 +11,8 @@ using Microsoft.Win32.SafeHandles;
 internal static class Win32
 {
     internal const uint NewGroup = 0x200, Suspended = 4;
-    const uint ExtendedStartup = 0x80000, UseStdHandles = 0x100, KillOnClose = 0x2000;
+    // NoWindow: the root gets a console without a window, which its descendants inherit.
+    const uint ExtendedStartup = 0x80000, NoWindow = 0x8000000, UseStdHandles = 0x100, KillOnClose = 0x2000;
     const int BasicAccounting = 1, ExtendedLimits = 9;
     internal const int BrokenPipe = 109;
     internal static readonly IntPtr InvalidHandle = new IntPtr(-1);
@@ -152,7 +153,7 @@ internal static class Win32
                 start.start.input = input;
                 start.start.output = writer;
                 start.start.error = errors;
-                return Create(exe, args, cwd, ExtendedStartup | NewGroup | Suspended, ref start, true);
+                return Create(exe, args, cwd, ExtendedStartup | NoWindow | NewGroup | Suspended, ref start, true);
             } finally { DeleteProcThreadAttributeList(list); }
         } finally { Marshal.FreeHGlobal(list); Marshal.FreeHGlobal(values); }
     }
