@@ -1,0 +1,32 @@
+// The exit codes of every command. A caller tells a technical completion apart from the domain
+// answer it carries: a finished review that requests changes is not a blocked job, and neither is
+// a refused command line.
+export const EXIT = {
+  // The command completed and its domain answer allows: an approving review, a finished report,
+  // a doctor run in which every check that ran passed.
+  passed: 0,
+  // The command completed technically and its domain answer blocks: a review that requests
+  // changes, a report that is blocked or needs the owner, a doctor check that is blocked.
+  domainBlocked: 1,
+  // The router job is blocked with a cause in `result.json` (a refusal before any call, a stop
+  // between attempts, an attempt outcome that ends the job).
+  jobBlocked: 2,
+  // The command line or its inputs were refused before any job: unknown command, a command of a
+  // later phase, an invalid option, a configuration the loader refused.
+  refused: 3,
+  // An unexpected failure of the CLI itself; nothing it wrote can be relied on.
+  failed: 4,
+} as const;
+
+export type ExitCode = (typeof EXIT)[keyof typeof EXIT];
+
+// A refusal before any job, with a fixed code a caller can act on. The message never carries an
+// input value that could hold a key.
+export class CliRefusal extends Error {
+  readonly code: string;
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = 'CliRefusal';
+    this.code = code;
+  }
+}

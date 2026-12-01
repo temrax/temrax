@@ -1,0 +1,341 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ConfigRefusal, loadConfig } from '@temrax/core/config';
+import type { EffectiveConfig } from '@temrax/core/config';
+import { bundledCatalog } from '@temrax/pricing';
+import {
+  bindRequest,
+  buildView,
+  ProviderRegistry,
+  refusedResult,
+  RouterRefusal,
+  ROUTES,
+  routerLimits,
+  runJob,
+  writeResultFile,
+} from '@temrax/router';
+import type { Binding, ModelProfile, ResultHead, Route } from '@temrax/router';
+import type { Result } from '@temrax/schema';
+import { UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { readGitObjects } from './git-objects.ts';
+import type { Host } from './host.ts';
+import { cliCredentials, configuredKeyNames } from './keys.ts';
+import { choice, parseOptions, requiredValue } from './options.ts';
+import type { ParsedOptions } from './options.ts';
+import { CliRefusal, EXIT } from './outcome.ts';
+import type { ExitCode } from './outcome.ts';
+import { createPrivateFolder, placesOf } from './places.ts';
+import type { Places } from './places.ts';
+import { probeFolders, profileProbe } from './probe.ts';
+import { cliBaseEnvironment, jobAdapters, launcherPaths } from './providers.ts';
+import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
+
+export const ROUTE_OPTIONS = {
+  ...CLIENT_OPTIONS,
+  '--repository': 'value',
+  '--base': 'value',
+  '--candidate': 'value',
+  '--operation': 'value',
+  '--role': 'value',
+  '--prompt-file': 'value',
+  '--result': 'value',
+  '--answer': 'value',
+  '--config-dir': 'value',
+  '--route': 'value',
+  '--caller-provider': 'value',
+} as const;
+
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const PROVIDER = /^[a-z][a-z0-9-]{0,63}$/u;
+
+// The identifier of the price catalog the attempts are priced with: the bundled catalog's digest.
+export const PRICE_CATALOG = `temrax-bundled-${createHash('sha256')
+  .update(JSON.stringify(bundledCatalog))
+  .digest('hex')
+  .slice(0, 16)}`;
+
+function objectIdOption(options: ParsedOptions, name: string): string {
+  const value = requiredValue(options, name);
+  if (!OBJECT_ID.test(value))
+    throw new CliRefusal('invalid_option', `option ${name} takes a full commit id`);
+  return value;
+}
+
+interface RouteRequest {
+  readonly operation: 'review' | 'role';
+  readonly repository: string;
+  readonly base: string;
+  readonly candidate: string;
+  readonly role: string;
+  readonly prompt: string;
+  readonly resultFile: string;
+  readonly answerFile: string | null;
+  readonly configDir: string | null;
+  readonly routeOverride: Route | null;
+  readonly callerProvider: string | null;
+  readonly git: string;
+}
+
+// Reads the request from the command line. Every refusal here happens before any job exists.
+function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
+  const operation = choice(options, '--operation', ['review', 'role', 'qa'] as const, 'review');
+  if (operation === 'qa')
+    throw new CliRefusal(
+      'qa_not_available',
+      'the qa writing job is not available through the CLI in this phase',
+    );
+  const resultFile = hostPath(host, requiredValue(options, '--result'), '--result');
+  const answer = options.value('--answer');
+  const answerFile = answer === undefined ? null : hostPath(host, answer, '--answer');
+  for (const file of [resultFile, answerFile])
+    if (file !== null && existsSync(file))
+      throw new CliRefusal('output_exists', 'the result and answer files must be new');
+  const promptFile = hostPath(host, requiredValue(options, '--prompt-file'), '--prompt-file');
+  let prompt: string;
+  try {
+    prompt = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(promptFile));
+  } catch {
+    throw new CliRefusal('prompt_unreadable', 'the prompt file is not readable UTF-8 text');
+  }
+  const configDir = options.value('--config-dir');
+  const route = options.value('--route');
+  if (route !== undefined && !(ROUTES as readonly string[]).includes(route))
+    throw new CliRefusal('invalid_option', `option --route takes one of ${ROUTES.join(', ')}`);
+  const caller = options.value('--caller-provider');
+  if (caller !== undefined && !PROVIDER.test(caller))
+    throw new CliRefusal('invalid_option', 'option --caller-provider takes a provider name');
+  return {
+    operation,
+    repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
+    base: objectIdOption(options, '--base'),
+    candidate: objectIdOption(options, '--candidate'),
+    role: requiredValue(options, '--role'),
+    prompt,
+    resultFile,
+    answerFile,
+    configDir: configDir === undefined ? null : hostPath(host, configDir, '--config-dir'),
+    routeOverride: (route as Route | undefined) ?? null,
+    callerProvider: caller ?? null,
+    git: gitExecutable(host, options),
+  };
+}
+
+// The configuration from the installation folder, or from the base commit of the repository;
+// never from the candidate or the working tree. A route given on the command line is the per-run
+// layer.
+async function routeConfig(request: RouteRequest): Promise<EffectiveConfig> {
+  try {
+    return await loadConfig({
+      source:
+        request.configDir !== null
+          ? { kind: 'installation', directory: request.configDir }
+          : {
+              kind: 'base',
+              repository: request.repository,
+              commit: request.base,
+              gitExecutable: request.git,
+            },
+      override:
+        request.routeOverride === null
+          ? undefined
+          : JSON.stringify({ schemaVersion: 1, router: { route: request.routeOverride } }),
+    });
+  } catch (error) {
+    if (error instanceof ConfigRefusal)
+      throw new CliRefusal(
+        'config_refused',
+        `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
+      );
+    throw error;
+  }
+}
+
+function assignedProfiles(config: EffectiveConfig, role: string): ModelProfile[] {
+  const assignment = config.router.assignments.find((entry) => entry.role === role);
+  if (!assignment)
+    throw new CliRefusal('role_unassigned', `the configuration assigns no profiles to ${role}`);
+  return assignment.profiles.map((id) => config.models.find((model) => model.id === id)!);
+}
+
+// The exit code of a written result: a blocked job, or a finished one whose domain answer allows
+// or blocks.
+export function resultExit(result: Result): ExitCode {
+  if (result.status === 'blocked') return EXIT.jobBlocked;
+  if (result.operation === 'review')
+    return result.verdictLine === 'VERDICT: APPROVE' ? EXIT.passed : EXIT.domainBlocked;
+  return result.reportState === 'finished' ? EXIT.passed : EXIT.domainBlocked;
+}
+
+function summary(result: Result, request: RouteRequest, answerWritten: boolean) {
+  return {
+    command: 'route',
+    exit: resultExit(result),
+    job: result.job,
+    status: result.status,
+    ...(result.status === 'blocked' ? { cause: result.cause } : {}),
+    ...(result.status === 'finished' && result.operation === 'review'
+      ? { verdictLine: result.verdictLine, findings: result.findings }
+      : {}),
+    ...(result.status === 'finished' && result.operation !== 'review'
+      ? { reportState: result.reportState }
+      : {}),
+    result: request.resultFile,
+    answer: answerWritten ? request.answerFile : null,
+  };
+}
+
+interface Bound {
+  readonly result?: Result;
+  readonly binding?: Binding;
+  readonly bound?: ReturnType<typeof bindRequest>;
+}
+
+// Reads both commits through the supervisor, builds the view and binds the request. A failure is
+// a blocked result with its cause; nothing has been sent.
+async function bindJob(
+  host: Host,
+  places: Places,
+  request: RouteRequest,
+  config: EffectiveConfig,
+  head: ResultHead,
+  deadline: number,
+): Promise<Bound> {
+  const blocked = (cause: string, binding: Binding | null = null): Bound => ({
+    result: refusedResult(head, binding, cause),
+  });
+  let read;
+  try {
+    read = await readGitObjects({
+      execution: host.execution(places.gitSlot),
+      node: host.node,
+      git: request.git,
+      repository: request.repository,
+      workingFolder: places.state,
+      base: request.base,
+      candidate: request.candidate,
+      environment:
+        host.platform === 'win32' ? { SystemRoot: host.environment.SystemRoot ?? '' } : {},
+      deadline,
+    });
+  } catch (error) {
+    return blocked(error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed');
+  }
+  let view;
+  try {
+    view = await buildView({
+      objects: read.objects,
+      base: request.base,
+      candidate: request.candidate,
+      security: config.security,
+    });
+  } catch {
+    return blocked('view_refused');
+  }
+  try {
+    const bound = bindRequest(view, { operation: request.operation, prompt: request.prompt });
+    return { bound, binding: { ...bound.binding, diffSha256: read.diffSha256 } };
+  } catch (error) {
+    if (!(error instanceof RouterRefusal)) throw error;
+    const incomplete = (error as RouterRefusal & { binding?: Omit<Binding, 'diffSha256'> }).binding;
+    return blocked(error.code, incomplete ? { ...incomplete, diffSha256: read.diffSha256 } : null);
+  }
+}
+
+// Runs one router job standalone and writes its `result.json`.
+export async function route(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const options = parseOptions(argv, ROUTE_OPTIONS);
+  const request = routeRequest(host, options);
+  const settings = clientSettings(host, options);
+  const config = await routeConfig(request);
+  const profiles = assignedProfiles(config, request.role);
+  const places = placesOf(host.home);
+  createPrivateFolder(places.state, host.platform, host.environment);
+  mkdirSync(places.checkouts, { recursive: true });
+  const head: ResultHead = {
+    job: randomUUID(),
+    operation: request.operation,
+    route: config.router.route,
+  };
+  const limits = routerLimits(config.router);
+  const bound = await bindJob(
+    host,
+    places,
+    request,
+    config,
+    head,
+    Date.now() + limits.limits.jobTimeoutMs,
+  );
+  let result: Result;
+  let text: string | null = null;
+  if (bound.result) result = bound.result;
+  else {
+    const credentials = cliCredentials({
+      environment: host.environment,
+      keyFile: places.keyFile,
+      names: configuredKeyNames(config),
+    });
+    const { adapters, launchers } = jobAdapters({
+      profiles,
+      settings,
+      nativeSlot: places.nativeSlot,
+      environment: cliBaseEnvironment(host.platform, host.environment),
+      transport: host.transport,
+      maxBudgetUsd: config.router.maxBudgetUsd,
+    });
+    const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
+    const folders = probeFolders(probeRoot);
+    try {
+      const job = await runJob(
+        {
+          job: head.job,
+          operation: request.operation,
+          configuredRoute: config.router.route,
+          callerProvider: request.callerProvider,
+          profiles,
+          prompt: request.prompt,
+          bound: bound.bound!,
+          binding: bound.binding!,
+          limits,
+        },
+        {
+          registry: new ProviderRegistry(adapters),
+          credentials,
+          config,
+          catalog: bundledCatalog,
+          priceCatalog: PRICE_CATALOG,
+          cli: {
+            checkoutRoot: places.checkouts,
+            probe: profileProbe({
+              adapters,
+              profiles,
+              config,
+              credentials,
+              checkoutRoot: places.checkouts,
+              folders,
+              resolvePath: launcherPaths(launchers),
+            }),
+            hostDeny: [
+              request.repository,
+              places.keyFile,
+              folders.denied,
+              ...(request.configDir === null ? [] : [request.configDir]),
+            ],
+          },
+        },
+      );
+      result = job.result;
+      text = job.text;
+    } finally {
+      rmSync(probeRoot, { recursive: true, force: true });
+    }
+  }
+  writeResultFile(request.resultFile, result);
+  let answerWritten = false;
+  if (request.answerFile !== null && text !== null) {
+    writeFileSync(request.answerFile, text, { flag: 'wx' });
+    answerWritten = true;
+  }
+  host.write(JSON.stringify(summary(result, request, answerWritten)));
+  return resultExit(result);
+}

@@ -1,0 +1,67 @@
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+
+// Where the CLI keeps what it owns. Every place derives from the user's home folder; no option,
+// environment variable or repository file moves the key file.
+export interface Places {
+  // `<home>/.temrax`
+  readonly root: string;
+  // The only key file the CLI reads, in dotenv form, holding configured key names only.
+  readonly keyFile: string;
+  // The CLI's persistent state: supervisor slots and fresh review checkouts.
+  readonly state: string;
+  // The slot of the supervised Git reader.
+  readonly gitSlot: string;
+  // The one slot every native CLI reviewer shares, whatever its billing.
+  readonly nativeSlot: string;
+  // The parent of the fresh checkout of each CLI attempt and of the profile probe's folders.
+  readonly checkouts: string;
+}
+
+export const KEY_FILE_NAME = 'keys.env';
+
+export function placesOf(home: string): Places {
+  const root = join(home, '.temrax');
+  const state = join(root, 'state');
+  return {
+    root,
+    keyFile: join(root, KEY_FILE_NAME),
+    state,
+    gitSlot: join(state, 'slots', 'git'),
+    nativeSlot: join(state, 'slots', 'native'),
+    checkouts: join(state, 'checkouts'),
+  };
+}
+
+// The security identifier of the user running the CLI, from the system's own tool.
+function windowsUser(environment: Readonly<Record<string, string | undefined>>): string {
+  const system = environment.SystemRoot ?? environment.SYSTEMROOT;
+  if (!system) throw new Error('system-root-unknown');
+  const answer = execFileSync(
+    join(system, 'System32', 'whoami.exe'),
+    ['/user', '/fo', 'csv', '/nh'],
+    { encoding: 'utf8', windowsHide: true, timeout: 15000 },
+  );
+  const sid = /"(S-1-[0-9-]+)"\s*$/iu.exec(answer)?.[1];
+  if (!sid) throw new Error('user-unknown');
+  return sid;
+}
+
+// Creates a folder that only the current user can write. On Windows a folder the CLI creates gets
+// an access list of its own with only the user (the supervisor refuses a slot that others can
+// write); an existing folder keeps its access list, and the supervisor checks it.
+export function createPrivateFolder(
+  path: string,
+  platform: NodeJS.Platform,
+  environment: Readonly<Record<string, string | undefined>>,
+): void {
+  const created = mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (created === undefined || platform !== 'win32') return;
+  const system = environment.SystemRoot ?? environment.SYSTEMROOT;
+  execFileSync(
+    join(system!, 'System32', 'icacls.exe'),
+    [created, '/inheritance:r', '/grant:r', `*${windowsUser(environment)}:(OI)(CI)F`],
+    { stdio: 'ignore', windowsHide: true, timeout: 15000 },
+  );
+}

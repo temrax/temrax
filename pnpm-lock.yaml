@@ -30,7 +30,23 @@ importers:
         specifier: workspace:0.0.0
         version: link:../vcs-local
 
-  packages/cli: {}
+  packages/cli:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/pricing':
+        specifier: workspace:0.0.0
+        version: link:../pricing
+      '@temrax/router':
+        specifier: workspace:0.0.0
+        version: link:../router
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+      '@temrax/supervisor':
+        specifier: workspace:0.0.0
+        version: link:../supervisor
 
   packages/core:
     dependencies:

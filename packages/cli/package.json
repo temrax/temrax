@@ -26,5 +26,12 @@
     "bin": {
       "temrax": "./dist/src/main.js"
     }
+  },
+  "dependencies": {
+    "@temrax/core": "workspace:0.0.0",
+    "@temrax/pricing": "workspace:0.0.0",
+    "@temrax/router": "workspace:0.0.0",
+    "@temrax/schema": "workspace:0.0.0",
+    "@temrax/supervisor": "workspace:0.0.0"
   }
 }
