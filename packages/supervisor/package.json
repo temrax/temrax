@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    "./windows": "./src/windows/index.ts"
+    "./windows": "./src/windows/index.ts",
+    "./posix": "./src/posix/index.ts"
   },
   "imports": {
     "#windows-storage": "./check-storage.js"
@@ -21,7 +22,14 @@
       "./windows": {
         "types": "./dist/src/windows/index.d.ts",
         "default": "./dist/src/windows/index.js"
+      },
+      "./posix": {
+        "types": "./dist/src/posix/index.d.ts",
+        "default": "./dist/src/posix/index.js"
       }
     }
+  },
+  "dependencies": {
+    "@temrax/core": "workspace:0.0.0"
   }
 }
