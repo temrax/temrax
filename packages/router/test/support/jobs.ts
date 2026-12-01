@@ -27,6 +27,7 @@ import {
   openaiFallback,
   openaiPrimary,
 } from './fixtures.ts';
+import { bound } from './view.ts';
 
 export { anthropicFallback, anthropicPrimary, openaiFallback, openaiPrimary };
 
@@ -84,6 +85,7 @@ function adapter(
     billing,
     operations,
     usageFormat: 'invented',
+    readsView: 'functions',
     ...(switchReasons && { switchReasons }),
     async attempt(request) {
       calls.push(`${provider}/${billing}:${request.model}`);
@@ -151,14 +153,30 @@ export const LIMITS: RouterLimits = {
   budgetUsd: { job: 5 },
 };
 
+// A job over the standard view: its prompt is bound there, and the binding is that of the
+// bound request plus an invented digest of the retained original diff.
 export function job(fields: Partial<JobRequest> & Pick<JobRequest, 'operation'>): JobRequest {
+  const prompt = fields.prompt ?? 'Review the bound view.';
+  const request = bound(fields.operation, prompt);
+  const { format, base, candidate, viewSha256, requestSha256, attachments, omissions } =
+    request.binding;
   return {
     job: `job-${hex(4)}`,
     configuredRoute: 'api-first',
     callerProvider: null,
     profiles: [openaiPrimary],
-    prompt: 'Review the bound view.',
-    binding: binding(),
+    prompt,
+    bound: request,
+    binding: {
+      format,
+      base,
+      candidate,
+      diffSha256: hex(32),
+      viewSha256,
+      requestSha256,
+      attachments: [...attachments],
+      omissions: omissions.map((omission) => ({ ...omission })),
+    },
     limits: LIMITS,
     ...fields,
   };

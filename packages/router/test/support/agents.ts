@@ -2,6 +2,7 @@
 // matching rule; every request is recorded.
 import type { ReadFunctions, Transport } from '../../src/index.ts';
 import { SESSION } from './fixtures.ts';
+import { standardFunctions } from './view.ts';
 
 export interface Recorded {
   readonly method: string;
@@ -19,13 +20,8 @@ export const sse = (events: readonly unknown[], status = 200) =>
 export const json = (value: unknown, status = 200) =>
   new Response(JSON.stringify(value), { status, headers: { 'content-type': 'application/json' } });
 
-export const functions: ReadFunctions = {
-  definitions: [
-    { type: 'function', name: 'list_files' },
-    { type: 'function', name: 'read_file' },
-  ],
-  call: (name) => `stub output of ${name}`,
-};
+// The read functions of the standard view; a session must offer exactly these.
+export const functions: ReadFunctions = standardFunctions;
 
 export function created(model: string, effort = 'high', tools = functions.definitions) {
   return {

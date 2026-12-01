@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { PathFileSystem } from '@temrax/core';
 import type { Result } from '@temrax/schema';
 import { dispatch } from './dispatch.ts';
@@ -10,6 +11,7 @@ import { RouterRefusal } from './refusal.ts';
 import { dispatchedResult, refusedResult } from './result.ts';
 import type { Binding, ResultHead } from './result.ts';
 import type { ModelProfile, Operation, Outcome, Route } from './types.ts';
+import type { BoundRequest } from './view/request.ts';
 
 export interface JobRequest {
   readonly job: string;
@@ -18,6 +20,8 @@ export interface JobRequest {
   readonly callerProvider: string | null;
   readonly profiles: readonly ModelProfile[];
   readonly prompt: string;
+  // The request bound to its view by `bindRequest` from this prompt; dispatch sends only it.
+  readonly bound: BoundRequest;
   // How many images the request attaches.
   readonly images?: number | undefined;
   // The bound view: base, candidate and the hashes of view and request (M1.12 builds the view).
@@ -72,6 +76,17 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
   });
 
   if (typeof request.prompt !== 'string') return refused('invalid_request');
+  // The binding the result records must be the one the request was bound to.
+  const bound = request.bound?.binding;
+  if (
+    !bound ||
+    bound.requestSha256 !== createHash('sha256').update(request.prompt).digest('hex') ||
+    bound.requestSha256 !== binding.requestSha256 ||
+    bound.viewSha256 !== binding.viewSha256 ||
+    bound.base !== binding.base ||
+    bound.candidate !== binding.candidate
+  )
+    return refused('view_unbound');
   if (Buffer.byteLength(request.prompt, 'utf8') > limits.limits.promptBytes)
     return refused('prompt_limit_exceeded');
   const images = request.images ?? 0;
@@ -95,7 +110,8 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
         configuredRoute: request.configuredRoute,
         callerProvider: request.callerProvider,
         profiles: request.profiles,
-        prompt: request.prompt,
+        bound: request.bound,
+        expectedViewSha256: binding.viewSha256,
         guard,
         signal: request.signal,
         deadline,
