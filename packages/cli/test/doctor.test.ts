@@ -325,7 +325,7 @@ test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t)
 });
 
 test(
-  'doctor inspects a copy: a generation whose parent died before its keeper stays unsealed',
+  'doctor inspects a copy: a launch failure only the copy would record stays undecided',
   { skip: !linux },
   async (t) => {
     const world = makeWorld(t);
@@ -336,22 +336,32 @@ test(
     const generation = join(places.nativeSlot, 'generation-1');
     mkdirSync(generation, { recursive: true });
     const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    const token = randomUUID();
     writeFileSync(
       join(generation, 'request'),
       JSON.stringify({
         id: randomUUID(),
-        token: randomUUID(),
+        token,
         command: 'invented',
         parent: { pid: 2147483646, created: `${boot}:1` },
       }),
     );
     const before = world.listing(places.nativeSlot);
     await run(['doctor'], world.host);
+    // The seal would exist only in the copy; the real keeper may publish after the copy, so the
+    // generation is undecided and blocks, and the real slot stays as it was.
     const jobs = find(report(world), 'jobs.native');
-    assert.equal(jobs?.status, 'passed');
-    assert.equal(jobs?.detail.state, 'launch-failed');
+    assert.equal(jobs?.status, 'blocked');
+    assert.equal(jobs?.reason, 'end_unconfirmed');
+    assert.equal(jobs?.detail.reason, 'launch-undecided');
     assert.deepEqual(world.listing(places.nativeSlot), before);
     assert.equal(existsSync(join(generation, 'keeper')), false);
+    // Twin: a launch failure the slot already records is terminal evidence and passes.
+    writeFileSync(join(generation, 'keeper'), `${token}\nretired`);
+    await run(['doctor'], world.host);
+    const sealed = find(report(world), 'jobs.native');
+    assert.equal(sealed?.status, 'passed');
+    assert.equal(sealed?.detail.state, 'launch-failed');
   },
 );
 

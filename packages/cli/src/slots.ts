@@ -77,7 +77,10 @@ export function inspectNativeSlot(
   copySlotRecords(slot, snapshot);
   const ticket = posixSupervisor.recover(snapshot);
   if (!ticket) return { ...empty, state: 'unused' };
+  const keeperCopied = existsSync(join(snapshot, `generation-${ticket.generation}`, 'keeper'));
   const state = posixSupervisor.inspect(ticket);
+  if (state.state === 'launch-failed' && !keeperCopied)
+    return { ...empty, generation: ticket.generation, state: 'unconfirmed', reason: UNDECIDED };
   return {
     slot,
     generation: ticket.generation,
@@ -86,6 +89,12 @@ export function inspectNativeSlot(
     root: rootOf(state),
   };
 }
+
+// A launch failure the inspection of the copy would only have recorded itself (it seals a
+// generation whose parent died before its keeper record appeared) is no evidence: the real keeper
+// may have published after the copy was made. Only the records already copied count; the next
+// start in the real slot decides such a generation.
+export const UNDECIDED = 'launch-undecided';
 
 // The program that inspects a Linux slot inside a WSL distribution. It runs on the distribution's
 // Node, beside the installed bridge, with the same POSIX supervisor the bridge uses, on a copy of
@@ -103,7 +112,9 @@ export const WSL_SLOT_INSPECTOR = [
   '  for (const name of readdirSync(slot)) if (/^generation-[0-9]+$/.test(name)) cpSync(join(slot, name), join(snapshot, name), { recursive: true });',
   '  const ticket = supervisor.recover(snapshot);',
   "  if (!ticket) return print({ generation: null, state: 'unused', reason: null, root: null });",
+  "  const keeperCopied = existsSync(join(snapshot, 'generation-' + ticket.generation, 'keeper'));",
   '  const state = supervisor.inspect(ticket);',
+  "  if (state.state === 'launch-failed' && !keeperCopied) return print({ generation: ticket.generation, state: 'unconfirmed', reason: 'launch-undecided', root: null });",
   "  print({ generation: ticket.generation, state: state.state, reason: state.state === 'unconfirmed' ? state.reason : null, root: state.root ? { pid: state.root.pid, created: state.root.created } : null });",
   '}, () => process.exit(3));',
 ].join(' ');
