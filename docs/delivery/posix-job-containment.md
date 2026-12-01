@@ -1,6 +1,6 @@
 # Linux and WSL job containment
 
-The POSIX entry supports Linux and WSL2; other kernels refuse before reservation. It extends
+The POSIX entry supports Linux and WSL2 with Windows interop disabled; other kernels or enabled interop refuse before reservation. Native Windows descendants are outside Linux ancestry. It extends
 `start`, `inspect`, `cancel`, `reap`, `recover`, `Ticket` and `State` from the Windows adapter.
 In scope: accidental descendants, group/session changes, pipe-holding orphans, supervisor
 crash/restart, lost start replies and premature end reports. Deliberate workload interference,
@@ -30,7 +30,7 @@ is insufficient. Drain continuously: storage failure reports incomplete output; 
 stays unconfirmed. The keeper exits with its job. If the keeper itself dies without a receipt,
 reap stays unconfirmed: subreaper ancestry cannot recover membership after subreaper death.
 
-**Identity and paths.** Recovery verifies PID, procfs start ticks and boot ID. Malformed evidence,
+**Identity and paths.** Recovery verifies both keeper and root identities separately. Identity.created contains boot ID plus procfs start ticks. A live keeper remains running after root exit; a dead keeper without a receipt returns unconfirmed, also from cancel. A boot mismatch stays unconfirmed; Linux never emits crash-cleanup. Only a sealed pre-binding reservation is launch-failed. Signals map to exitCode 128 plus signal number. Command.timeoutMs is included in the request fingerprint. Malformed evidence,
 missing receipts or OS query errors remain unconfirmed. Use core's strict path encoding for
 inputs and native realpath bytes, preserving supported names exactly and refusing unrepresentable
 paths before launch. No replacement decoding; no shell interprets workload arguments.
@@ -39,7 +39,7 @@ paths before launch. No replacement decoding; no shell interprets workload argum
 separate group; abort through grandchild and session-changing orphan; EOF versus a surviving
 writer; identity across supervisor restart. Every refusal checks an absent replacement launch
 marker and every permitted twin observes a real replacement. Add lost-reply/concurrent-start
-and deadline cases. Independently written counter-test observers read native identities and pipe
+and deadline cases, plus real keeper loss with a live orphan and blocked replacement. Contrast that with client-only death and recovery through the same keeper. Independently written counter-test observers read native identities and pipe
 state without importing implementation observers. Protective review covers only
 `packages/supervisor/src/posix/keeper-source.ts` and `packages/supervisor/src/posix/state.ts`.
 

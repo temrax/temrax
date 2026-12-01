@@ -39,7 +39,11 @@ importers:
 
   packages/suite-format: {}
 
-  packages/supervisor: {}
+  packages/supervisor:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
 
   packages/vcs-local: {}
 

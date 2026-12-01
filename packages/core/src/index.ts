@@ -15,3 +15,4 @@ export type {
 } from './boundaries.ts';
 export { runEnvironmentProbes } from './probes.ts';
 export type * from './probes.ts';
+export { decodeNativePath, isPathText } from './path-encoding.ts';
