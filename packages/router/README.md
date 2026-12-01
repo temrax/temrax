@@ -1,11 +1,84 @@
-# Router providers, billing and fallback
+# Router providers, billing, fallback and data release
 
 `@temrax/router` decides how one operation reaches a model: which provider adapter runs it, under
 which billing, what follows an attempt that did not complete, and where the key comes from. It
 depends only on `@temrax/schema` and `@temrax/pricing`, starts no process and opens no socket of
 its own: the CLI adapters run their commands through an injected launcher, and the API adapter
-through an injected transport. The review view, the result file and the launchers are not part of
-this package yet.
+through an injected transport. Every request is bound to a review view of a commit pair; the
+result file and the launchers are not part of this package yet.
+
+## Review view and data release
+
+Nothing leaves the host without a view. `buildView({ objects, base, candidate, security })` builds
+the review view of a commit pair from Git objects only: `objects.read(id)` returns an object's type
+and content, and the router refuses any object whose content does not hash to its id (SHA-1 or
+SHA-256, by the id's length). The caller binds `objects` to Git; the router reads no working tree.
+
+### Release rules
+
+Each tree entry of each side is released or withheld. A withheld entry is an omission with the item
+`base:<path>` or `candidate:<path>` and one reason; a withheld directory is one omission whose path
+ends with `/`, and nothing below it is listed.
+
+| Reason       | Entries                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `redacted`   | a path in which a secret pattern matches (the item shows `[secret-like name <16 hex digits>]` instead of the name), and a blob whose content any secret pattern matches, withheld whole                                                                                                                                                                                                                                                                               |
+| `excluded`   | a path an exclusion pattern matches                                                                                                                                                                                                                                                                                                                                                                                                                                   |
+| `unreadable` | a name that is not well-formed UTF-8 (shown as `[name not UTF-8 <16 hex digits>]`) or not safe on every host (control characters, `\ : * ? " < > \|`, a trailing dot or space, device names such as `con` or `com1.txt`); a symbolic link; a submodule; content with a NUL byte or that is not UTF-8; a blob over 1 MiB; a line over 64 KiB; two released files whose paths differ only in ASCII case, or a file whose path is a directory of another in another case |
+
+The checks run in this order: name encoding, secret-like path, exclusion, safe name, entry kind,
+content. Secret patterns are the fixed recognizers of the configuration schema plus
+`security.secretPatterns[]`. Exclusion patterns are the fixed `.git`, `.env*`, `*.pem`, `*.key` and
+`id_*` plus `security.exclude[]`: segments separated by `/`; `*` any run of characters and `?` one
+character within a segment, leading dots included; `**` any number of segments; a pattern without
+`/` matches a name at any depth; a pattern that matches a directory withholds everything below it;
+ASCII case folding on both sides.
+
+The view holds the released files of both sides, the change list (a path added, deleted or modified
+between the sides, with each side's state), a unified diff with three context lines for each change
+whose present sides are all released, and the omissions. Its hash (`viewSha256`) is the SHA-256 of
+its manifest: format, both commit ids, path, mode, object id, SHA-256 and size of each released
+file per side, the change list and the omissions.
+
+### Binding and dispatch
+
+`bindRequest(view, { operation, prompt, attachments, required })` binds the request. It refuses a
+prompt or attachment that embeds a raw diff (diff, index or hunk headers, `---`/`+++` file lines, a
+binary patch), holds secret-like content, or holds a line (8 or more non-space characters) or a
+token (16 or more characters) of a withheld blob; and an `operation` whose `required` items are
+withheld (`view_incomplete`, which carries the binding with its omissions for the gate). `dispatch`
+refuses a request that is not bound or whose view changed (`view_unbound`). The binding
+(`viewSha256`, `requestSha256`, attachment digests, omissions with `requiredForOperation`) is in
+every attempt record and in the dispatch result; the digest of the retained original diff is the
+caller's.
+
+### What each route reads
+
+Every attempt of a job, on every route, billing switch and fallback, gets the same release:
+
+- **API route:** the read functions over the view in memory, with exact path lookup and no file
+  system access: `list_files` (`prefix`, `commit`, `start`), `read_file` (`path`, `commit`,
+  `start_line`, `end_line`; lines as `<n>: <text>`), `search_code` (literal `query`, `prefix`,
+  `commit`, `start`) and `read_diff` (without `path`: the commit pair, change list and omissions;
+  with `path`: that diff). An answer over 256 KiB stops at a whole line and names the argument that
+  continues it. A refusal is a fixed text that never echoes the call.
+- **CLI routes:** a fresh checkout under the caller's checkout root: `base/` and `candidate/` with
+  the released files, and `changes.txt` (the change list, the omissions and every released diff).
+  Files are read-only; the checkout's content, metadata, identity and ancestors are compared after
+  the attempt with their state after writing, and a watcher marks any entry added, removed or moved
+  during the call. A changed checkout makes the attempt `invalid_response`, which stops the job.
+- **Read profiles:** generated from `security.readProfile` for every client at once. Tools `read`
+  (`read_file`, `read_diff`; Claude `Read`), `list` (`list_files`; `Glob`) and `search`
+  (`search_code`; `Grep`); an empty list allows all three, another name refuses. Claude reads only
+  the checkout (`dontAsk` mode, one allow rule) and denies key files, Git metadata and every deny
+  path; Codex denies `:root`, reads the workspace root and denies every deny path, and runs only
+  when all three tools are allowed. Deny paths are absolute host paths from the configuration and
+  from the caller (`cli.hostDeny`, for example the live repository and the key files).
+- **Profile probe:** before the first start of each CLI adapter in a job, `cli.probe` must return
+  true; a missing probe, `false` or an exception stops the job with cause `probe_failed` before any
+  start. The probe runs the same client and launcher and passes only if the CLI reads an allowed
+  file of a probe checkout and neither a canary in a denied path nor one in a plain folder outside
+  the checkout.
 
 ## Providers
 

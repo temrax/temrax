@@ -31,11 +31,11 @@ const MAX_ENTRIES = 50_000;
 const MAX_DEPTH = 64;
 const MAX_RELEASED_BYTES = 64 * 1024 * 1024;
 // A line of a withheld blob with at least this many non-space characters, and a token (a run of
-// letters, digits and `_+/=-`) with at least this many characters, must not appear in a request.
+// letters, digits and `_+/-`, with trailing `=`) with at least this many characters, must not appear in a request.
 // Shorter fragments are as common as ordinary words and tell nothing.
 export const WITHHELD_LINE_CHARACTERS = 8;
 export const WITHHELD_TOKEN_CHARACTERS = 16;
-const TOKEN = /[A-Za-z0-9_+/=-]+/gu;
+const TOKEN = /[A-Za-z0-9_+/-]+=*/gu;
 
 export interface ReleasedFile {
   readonly path: string;

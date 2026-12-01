@@ -17,9 +17,9 @@ export const config = {
     ],
   },
   security: {
-    exclude: [],
-    secretPatterns: [],
-    readProfile: { denyPaths: [], allowedTools: [] },
+    exclude: [] as string[],
+    secretPatterns: [] as string[],
+    readProfile: { denyPaths: [] as string[], allowedTools: [] as string[] },
   },
 };
 

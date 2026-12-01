@@ -65,12 +65,13 @@ function editScript(before: Lines, after: Lines): Operation[] {
         script.push(op(' ', start + i));
         i += 1;
         j += 1;
-      } else if (j < m && (i === n || table[i * width + j + 1]! >= table[(i + 1) * width + j]!)) {
-        script.push(op('+', start + j));
-        j += 1;
-      } else {
+      } else if (i < n && (j === m || table[(i + 1) * width + j]! >= table[i * width + j + 1]!)) {
+        // Removals before additions, as Git orders them.
         script.push(op('-', start + i));
         i += 1;
+      } else {
+        script.push(op('+', start + j));
+        j += 1;
       }
     }
   }

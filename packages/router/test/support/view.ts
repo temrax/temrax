@@ -8,9 +8,9 @@ import type { AttemptRelease, BoundRequest, Operation } from '../../src/index.ts
 import { memoryObjects } from './objects.ts';
 
 export const security = {
-  exclude: [],
-  secretPatterns: [],
-  readProfile: { denyPaths: [], allowedTools: [] },
+  exclude: [] as string[],
+  secretPatterns: [] as string[],
+  readProfile: { denyPaths: [] as string[], allowedTools: [] as string[] },
 };
 
 const objects = memoryObjects();
