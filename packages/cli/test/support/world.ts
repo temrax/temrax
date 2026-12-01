@@ -18,7 +18,9 @@ import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Host } from '../../src/host.ts';
 import { createPrivateFolder } from '../../src/places.ts';
 
-export const MODEL = 'example-claude-large';
+// A model of the bundled price catalog: under a job budget the router starts no API attempt for a
+// model it cannot price.
+export const MODEL = 'claude-haiku-5-5';
 export const KEY_NAME = 'TEMRAX_EXAMPLE_ANTHROPIC_KEY';
 // Shaped like no real key: a fixed prefix of invented words and digits.
 export const KEY_VALUE = 'invented-key-value-4815162342-never-real';
