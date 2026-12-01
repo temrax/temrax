@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isPathText } from '@temrax/core';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
+import { canonicalPath } from './posix/state.ts';
 import type { Ticket, State } from './windows/index.ts';
 
 export interface ExecutionCommand {
@@ -122,8 +123,10 @@ export function executionWith(
       startFailed = false;
     try {
       mkdirSync(slot, { recursive: true, mode: 0o700 });
+      const executionSlot =
+        process.platform === 'win32' ? resolve(slot) : canonicalPath(resolve(slot));
       try {
-        ticket = await supervisor.start(slot, {
+        ticket = await supervisor.start(executionSlot, {
           ...command,
           timeoutMs,
           capture: {
@@ -142,7 +145,7 @@ export function executionWith(
         if (
           !reserved ||
           typeof reserved.slot !== 'string' ||
-          resolve(reserved.slot) !== resolve(slot) ||
+          resolve(reserved.slot) !== executionSlot ||
           !Number.isSafeInteger(reserved.generation) ||
           reserved.generation < 1 ||
           !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(reserved.token)
@@ -197,7 +200,12 @@ export function executionWith(
       // Never cancel a prior reservation when this start was refused as occupied.
       if (!ticket) throw new UnconfirmedEnd();
       if (ticket) {
-        const state = supervisor.cancel(ticket);
+        let state: State;
+        try {
+          state = supervisor.cancel(ticket);
+        } catch {
+          throw new UnconfirmedEnd();
+        }
         if (!['confirmed-end', 'launch-failed', 'crash-cleanup'].includes(state.state))
           throw new UnconfirmedEnd();
       }

@@ -60,6 +60,7 @@ internal static class Win32
     [DllImport("kernel32", SetLastError=true)] static extern bool GetProcessTimes(IntPtr process, out long created, out long ended, out long kernel, out long user);
     [DllImport("kernel32", SetLastError=true)] internal static extern bool GetExitCodeProcess(IntPtr process, out uint exit);
     [DllImport("kernel32", SetLastError=true)] internal static extern IntPtr OpenProcess(uint access, bool inherit, uint pid);
+    [DllImport("kernel32", SetLastError=true)] internal static extern bool WriteFile(IntPtr pipe, byte[] bytes, int length, out int count, IntPtr overlapped);
     [DllImport("kernel32", SetLastError=true)] internal static extern bool ReadFile(IntPtr pipe, byte[] bytes, int length, out int count, IntPtr overlapped);
     [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] internal static extern bool MoveFileExW(string source, string target, uint flags);
     [DllImport("kernel32", SetLastError=true)] internal static extern bool AllocConsole();

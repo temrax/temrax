@@ -25,33 +25,52 @@ internal static class Keeper
             System.Threading.Thread.Sleep(100);
         }
     }
-    // A bounded background forwarder may stall, but cannot hold up the workload drain.
+    // Bounded forwarding applies backpressure while the reader makes progress.
+    // After three seconds without progress, drain and count lost bytes instead.
     // Main exits after publishing an incomplete receipt; stalled background threads die with it.
     internal sealed class Forwarder {
         readonly System.Collections.Concurrent.BlockingCollection<byte[]> pending = new System.Collections.Concurrent.BlockingCollection<byte[]>(4);
-        readonly Stream output;
+        readonly IntPtr output;
         readonly System.Threading.Thread worker;
         long saved;
-        internal Forwarder(Stream stream) {
+        bool stalled;
+        internal Forwarder(IntPtr stream) {
             output = stream;
             worker = new System.Threading.Thread(() => {
                 try {
                     foreach (var bytes in pending.GetConsumingEnumerable()) {
-                        output.Write(bytes, 0, bytes.Length);
-                        System.Threading.Interlocked.Add(ref saved, bytes.Length);
+                        var remaining = bytes;
+                        while (remaining.Length != 0) {
+                            int written;
+                            bool success = Win32.WriteFile(output, remaining, remaining.Length, out written, IntPtr.Zero);
+                            System.Threading.Interlocked.Add(ref saved, written);
+                            if (!success || written == 0) return;
+                            remaining = remaining.Skip(written).ToArray();
+                        }
                     }
                 } catch (IOException) { }
             });
             worker.IsBackground = true;
             worker.Start();
         }
+        bool WaitFor(Func<bool> ready) {
+            var clock = Stopwatch.StartNew();
+            long previous = System.Threading.Interlocked.Read(ref saved);
+            while (!ready()) {
+                long current = System.Threading.Interlocked.Read(ref saved);
+                if (current != previous) { previous = current; clock.Restart(); }
+                else if (!worker.IsAlive || clock.ElapsedMilliseconds >= 3000) return false;
+            }
+            return true;
+        }
         internal void Offer(byte[] bytes, int count) {
+            if (stalled) return;
             var copy = new byte[count]; Array.Copy(bytes, copy, count);
-            pending.TryAdd(copy);
+            stalled = !WaitFor(() => pending.TryAdd(copy, 50));
         }
         internal long Finish(long total) {
             pending.CompleteAdding();
-            if (worker.Join(200)) output.Dispose();
+            if (!stalled) WaitFor(() => worker.Join(50));
             return total - System.Threading.Interlocked.Read(ref saved);
         }
     }
@@ -59,9 +78,9 @@ internal static class Keeper
         internal bool eof;
         internal long lost;
         internal bool incomplete;
-        internal void Run(IntPtr reader, string destination, string folder, string token, Stream forwarded = null) {
+        internal void Run(IntPtr reader, string destination, string folder, string token, IntPtr forwarded = default(IntPtr)) {
             FileStream output = null;
-            Forwarder forwarder = forwarded == null ? null : new Forwarder(forwarded);
+            Forwarder forwarder = forwarded == IntPtr.Zero ? null : new Forwarder(forwarded);
             long total = 0;
             try {
                 try { if (forwarder == null) output = new FileStream(destination, FileMode.CreateNew,
@@ -135,11 +154,11 @@ internal static class Keeper
             else Win32.Check(Win32.ResumeThread(root.thread) != UInt32.MaxValue);
             Win32.CloseHandle(root.thread);
             var drain = new Drain();
-            var pump = new System.Threading.Thread(() => drain.Run(reader, Path.Combine(generation, "output"), generation, ticket, streaming ? Console.OpenStandardOutput() : null));
+            var pump = new System.Threading.Thread(() => drain.Run(reader, Path.Combine(generation, "output"), generation, ticket, streaming ? Win32.GetStdHandle(-11) : IntPtr.Zero));
             pump.IsBackground = true;
             pump.Start();
             var errorDrain = new Drain();
-            var errorPump = new System.Threading.Thread(() => errorDrain.Run(errorReader, null, generation, ticket, Console.OpenStandardError()));
+            var errorPump = new System.Threading.Thread(() => errorDrain.Run(errorReader, null, generation, ticket, Win32.GetStdHandle(-12)));
             errorPump.IsBackground = true;
             if (streaming) errorPump.Start();
             var clock = Stopwatch.StartNew();

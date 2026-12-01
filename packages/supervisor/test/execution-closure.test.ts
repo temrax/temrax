@@ -121,3 +121,77 @@ test('WSL already-aborted or expired execution starts no transport', async () =>
   assert.equal((await execute({ ...command, signal: abort.signal })).aborted, true);
   assert.equal((await execute({ ...command, deadline: 0 })).expired, true);
 });
+
+test(
+  'a canonical ticket returned through a symlink slot is retained',
+  { skip: process.platform !== 'linux' },
+  async () => {
+    const { mkdirSync, symlinkSync } = await import('node:fs');
+    const folder = mkdtempSync(join(tmpdir(), 'temrax-linked-slot-'));
+    const slot = join(folder, 'slot'),
+      alias = join(folder, 'alias');
+    mkdirSync(slot);
+    symlinkSync(slot, alias);
+    const ticket = { slot, generation: 1, token: randomUUID() };
+    let cancellations = 0;
+    const execute = executionWith(
+      {
+        async start() {
+          throw new Error('launch-unconfirmed', { cause: ticket });
+        },
+        inspect() {
+          throw new Error('must cancel');
+        },
+        cancel(value) {
+          assert.deepEqual(value, ticket);
+          cancellations++;
+          return { state: 'launch-failed' };
+        },
+      },
+      alias,
+    );
+    try {
+      const result = await execute({
+        executable: process.execPath,
+        cwd: folder,
+        args: [],
+        env: {},
+        input: '',
+      });
+      assert.equal(result.confirmedEnd, true);
+      assert.equal(cancellations, 1);
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  },
+);
+
+test('repeated cancellation I/O failure remains an unconfirmed end', async () => {
+  const slot = mkdtempSync(join(tmpdir(), 'temrax-cancel-error-'));
+  const ticket = { slot, generation: 1, token: randomUUID() };
+  let cancellations = 0;
+  const execute = executionWith(
+    {
+      async start() {
+        throw new Error('launch-unconfirmed', { cause: ticket });
+      },
+      inspect() {
+        throw new Error('must cancel');
+      },
+      cancel() {
+        cancellations++;
+        throw Object.assign(new Error('fixture storage full'), { code: 'ENOSPC' });
+      },
+    },
+    slot,
+  );
+  try {
+    await assert.rejects(
+      execute({ executable: process.execPath, cwd: slot, args: [], env: {}, input: '' }),
+      UnconfirmedEnd,
+    );
+    assert.equal(cancellations, 2);
+  } finally {
+    rmSync(slot, { recursive: true, force: true });
+  }
+});

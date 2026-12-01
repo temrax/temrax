@@ -294,6 +294,21 @@ export async function start(
       throw error;
     return start(slot, command, requestId);
   }
+  try {
+    return await launchReserved(exe, ticket, attempt, command, timeout);
+  } catch {
+    throw new Error('launch-unconfirmed', { cause: ticket });
+  }
+}
+
+async function launchReserved(
+  exe: string,
+  ticket: Ticket,
+  attempt: string,
+  command: Command,
+  timeout: number,
+): Promise<Ticket> {
+  const folder = directory(ticket);
   // A child that never bound the exclusive keeper file cannot have created a root.
   const retireUnbound = () => {
     if (!fields(folder, 'keeper')) native(exe, ['seal', folder, ticket.token]);
