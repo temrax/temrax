@@ -1,50 +1,43 @@
 # Windows job containment
 
-**Checkout ownership.** The P1 supervisor supplies an on-demand native monitor and a trusted
-controller. The monitor alone locks the checkout, journals generations per logical slot and admits
-work. Deployment starts the pair inside its client-independent allocation. The router and future
-slots package call `start`, `inspect`, `cancel` and `reap` over a local user-bound channel.
-Deployment gives approved callers capabilities for specific operations. Only the controller can
-send admission or epoch revocation on its private duplex link. Both processes outlive individual
-clients within their deployment jobs and retire after the last job. Qualify this lifetime before
-admission.
+The Windows adapter in `packages/supervisor` manages one native helper per job. It handles an
+accidentally surviving grandchild or detached pipe writer, supervisor restart, helper crash, a
+lost start reply and premature end reports. The workload uses the caller's normal token on a
+single-user host. Deliberate interference by the workload or monitor, privilege separation and
+multi-user operation are outside the contract.
 
-**Access.** Pin the fixed local volume, storage instance, host identity and verified host image.
-Reject reparse points and protect ancestors against replacement. Trust unrestricted deployment
-code. Give client observers distinct restricting SIDs and only their assigned generation signal
-handle. Each generation gets a fresh restricting SID, disabled administrative groups, removed
-privileges, integrity below its observer and an isolated desktop. Protect process, thread and
-descendant default DACLs, including owner rights. Deny workloads access to supervision state, other
-generations and control handles. Grant runtime and input paths read and execute access. Keep
-writable paths separate from control state and other generations. Grant writes only to declared
-working paths and generation-private output, temp and profile directories at the workload integrity
-level. Qualify a normal child under this profile before use. Retire generation grants after reap.
+**Start once.** The caller retains a request UUID before asking for a start. The adapter first
+looks up that ID across the job history. A retry returns its ticket and state, including after
+a later generation starts. Conflicting command data is refused. To claim a new generation,
+publish its fully written request file exclusively at the next generation number before spawning
+the helper. Concurrent claimants re-read the winner. Only the original winner spawns. Unknown
+outcomes block replacement. Persist the helper PID and creation time before permitting a root.
 
-**Admission.** A request binds checkout, slot, fresh monitor epoch, generation, request ID,
-deadline and digest of verified executable, working directory, argv, environment, token and flags.
-Pin paths through creation, use an absolute image and C-runtime quoting, and refuse batch files.
-One monitor loop serializes intent, revocation and idle closure. Before flushing intent, both peers
-hold the only handles to the unnamed kill-on-close job and each holds an output read handle. Create
-the root suspended in its own group and nested job, with both breakaway flags clear. Pass only the
-designated I/O handles. The controller acknowledges its root handle and birth identity before the
-monitor resumes the root. Journal successful resume before reporting running. Close parent writers.
-The monitor drains output and enforces deadlines.
+**Containment.** Create a fresh, request-specific named Job Object in the local session. Refuse
+a name collision. The helper owns the only long-lived job handle, sets kill-on-close and
+associates the completion port while the job is empty. Create the root suspended in a new
+console group with job assignment applied at creation. Record its PID and creation time before
+resume. Only the intended standard I/O handles are inherited. Close the helper's pipe writer.
+Ordinary descendants stay in the job, including those with their own console. Use nesting inside
+an existing execution job and refuse incompatible nesting. No process requests breakaway.
 
-**Restart and end.** A client exit leaves the job running. On proven monitor death the controller
-gives the retained handles to a new checkout owner. Cancel and reap an interrupted start. Only the
-current owner drains. On a late handoff, recovered output may be incomplete. Controller loss closes
-admission and the surviving monitor cancels admitted jobs. Reap confirms a generation only after
-root exit, zero active members and pipe EOF are bound to a durable receipt. A pre-launch failure
-requires proof of zero total and active members. Missing witnesses or history keep the slot
-blocked, including after storage replacement.
+**Observe and cancel.** The job file and request-specific cancellation marker form the local
+filesystem channel. A fresh supervisor verifies the helper's recorded identity, reads the same
+job and can request whole-job termination. The helper drains output even after a storage error.
+Record normal completion only after the job's completion port delivers
+`JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` and the output reader observes EOF. A missing notification,
+read failure or outstanding writer leaves completion unconfirmed. Persist the receipt atomically.
 
-**Replies and idle exit.** Intent reserves the generation. Acknowledge refusal or revocation after
-it is durable. A lost reply is resolved by request ID. Seal the old epoch before idle exit or, in
-recovery, after proven owner death. An intact sealed journal with no intent proves the request
-never started. An ambiguous outcome blocks replacement. Fresh starts require new authority. Cancel
-and reap address the original generation.
+**Helper loss.** After proving helper death, reap opens the recorded job name for query, closing
+any probe handle immediately. Windows terminates members on final handle close. For a recorded
+root, confirm crash cleanup only when Windows reports the exact name absent and the recorded
+PID/birth pair gone. Distinguish this result from ordinary completion with observed EOF and exit
+code. This inference covers pipe inheritance within the job. Access errors, a surviving identity,
+missing root evidence after launch intent, or a reservation without a bound helper remain unknown.
+A proven pre-launch failure may retire its reservation. Each replacement requires terminal evidence.
 
-**Delivery.** Embed C# in JavaScript. Cold starts require the inbox x64 compiler and time to
-compile. Cache by verified compiler, source, flags and image digest. Refuse unsupported hosts. Both
-Node lines must independently witness a real restricted workload, group and orphan containment,
-held pipe, owner loss, peer loss, cross-generation access and concurrent starts.
+**Delivery and proof.** Ship C# source embedded in JavaScript. Cold start needs the inbox x64
+.NET compiler and compilation time. Missing compiler or setup failure refuses launch. Exercise
+separate group start, cancellation through the orphan, confirmed end with a held-writer refusal,
+and identity across two supervisor lifetimes on local and hosted Windows. Use OS witnesses
+independent of the adapter, including helper loss and a lost start reply.
