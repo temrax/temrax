@@ -25,14 +25,46 @@ internal static class Keeper
             System.Threading.Thread.Sleep(100);
         }
     }
+    // A bounded background forwarder may stall, but cannot hold up the workload drain.
+    // Main exits after publishing an incomplete receipt; stalled background threads die with it.
+    internal sealed class Forwarder {
+        readonly System.Collections.Concurrent.BlockingCollection<byte[]> pending = new System.Collections.Concurrent.BlockingCollection<byte[]>(4);
+        readonly Stream output;
+        readonly System.Threading.Thread worker;
+        long saved;
+        internal Forwarder(Stream stream) {
+            output = stream;
+            worker = new System.Threading.Thread(() => {
+                try {
+                    foreach (var bytes in pending.GetConsumingEnumerable()) {
+                        output.Write(bytes, 0, bytes.Length);
+                        System.Threading.Interlocked.Add(ref saved, bytes.Length);
+                    }
+                } catch (IOException) { }
+            });
+            worker.IsBackground = true;
+            worker.Start();
+        }
+        internal void Offer(byte[] bytes, int count) {
+            var copy = new byte[count]; Array.Copy(bytes, copy, count);
+            pending.TryAdd(copy);
+        }
+        internal long Finish(long total) {
+            pending.CompleteAdding();
+            if (worker.Join(200)) output.Dispose();
+            return total - System.Threading.Interlocked.Read(ref saved);
+        }
+    }
     internal sealed class Drain {
         internal bool eof;
         internal long lost;
         internal bool incomplete;
         internal void Run(IntPtr reader, string destination, string folder, string token, Stream forwarded = null) {
-            Stream output = forwarded;
+            FileStream output = null;
+            Forwarder forwarder = forwarded == null ? null : new Forwarder(forwarded);
+            long total = 0;
             try {
-                try { if (forwarded == null) output = new FileStream(destination, FileMode.CreateNew,
+                try { if (forwarder == null) output = new FileStream(destination, FileMode.CreateNew,
                                               FileAccess.Write, FileShare.ReadWrite, 1); }
                 catch (IOException) { incomplete = true; }
                 catch (UnauthorizedAccessException) { incomplete = true; }
@@ -43,7 +75,6 @@ internal static class Keeper
                         int error = Marshal.GetLastWin32Error();
                         eof = error == Win32.BrokenPipe;
                         if (!eof) {
-                            // Keep the helper live until other supervisors can see the read failure.
                             for (;;) {
                                 try { Publish(Path.Combine(folder, "read-error"), token + "\n" + error); break; }
                                 catch (IOException) { }
@@ -54,15 +85,23 @@ internal static class Keeper
                         }
                         break;
                     }
-                    if (!incomplete) {
-                        try { output.Write(bytes, 0, count); }
-                        catch (IOException) { incomplete = true; }
+                    total += count;
+                    if (forwarder != null) forwarder.Offer(bytes, count);
+                    else {
+                        if (!incomplete) {
+                            try { output.Write(bytes, 0, count); }
+                            catch (IOException) { incomplete = true; }
+                        }
+                        if (incomplete) lost += count;
                     }
-                    if (incomplete) lost += count;
                 }
             } finally {
+                if (forwarder != null) {
+                    lost = forwarder.Finish(total);
+                    incomplete = lost != 0;
+                }
                 if (output != null) {
-                    try { if (output is FileStream) ((FileStream)output).Flush(true); output.Dispose(); }
+                    try { output.Flush(true); output.Dispose(); }
                     catch (IOException) { incomplete = true; }
                 }
                 Win32.CloseHandle(reader);
@@ -144,9 +183,9 @@ internal static class Keeper
         if ((args[0] == "identity" && args.Length == 3) || (args[0] == "birth" && args.Length == 2)) return Identity(args);
         if (args[0] == "seal" && args.Length == 3) { Publish(Path.Combine(args[1], "keeper"), args[2] + "\nretired"); return 0; }
         if (args[0] == "cleanup" && args.Length == 2) return Cleanup(args[1]);
-        if (args.Length < 6 || (args[0] != "keeper" && args[0] != "stream")) return 2;
+        if (args.Length < 6 || (args[0] != "keeper" && args[0] != "stream" && args[0] != "file")) return 2;
         streaming = args[0] == "stream";
-        if (streaming) timeout = Int32.Parse(args[6]);
+        if (args[0] != "keeper") timeout = Int32.Parse(args[6]);
         generation = args[1];
         string attempt = args[2];
         ticket = args[3];
@@ -154,7 +193,7 @@ internal static class Keeper
             using (var self = Process.GetCurrentProcess()) {
                 Record("keeper", self.Id, Win32.Birth(self.Handle));
                 if (!streaming && Win32.GetConsoleCP() == 0) Win32.Check(Win32.AllocConsole());
-                Supervise(args[4], args.Skip(streaming ? 7 : 6).ToArray(), args[5]);
+                Supervise(args[4], args.Skip(args[0] == "keeper" ? 6 : 7).ToArray(), args[5]);
             }
             return 0;
         } catch (Exception error) {

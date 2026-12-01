@@ -1,3 +1,4 @@
+import { routerJob } from './support/supervised-job.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
@@ -87,10 +88,11 @@ test('native supervisor passes input/environment, separates output and never per
     const result = await env.binding.launch({
       ...command(env.folder, [
         '-e',
-        `process.stdin.on('data',b=>process.stdout.write(b)); const k=process.env.FIXTURE_KEY; process.stderr.write(k.slice(0,9)); setTimeout(()=>process.stderr.write(k.slice(9)),10);`,
+        `process.stdin.on('data',b=>process.stdout.write(b)); const k=process.env.GITHUB_PAT; process.stderr.write(k.slice(0,9)); setTimeout(()=>process.stderr.write(k.slice(9)),10);`,
       ]),
       input: 'invented prompt',
-      env: { ...environment(), FIXTURE_KEY: canary },
+      env: { ...environment(), GITHUB_PAT: canary },
+      sensitiveValues: [canary],
     });
     assert.equal(result.stdout, 'invented prompt');
     assert.equal(result.stderr, '[redacted]');
@@ -246,11 +248,12 @@ for (const scenario of ['grandchild', 'orphan'])
           ? [windowsFixture, env.folder, run, 'root']
           : [fixture, env.folder, scenario];
       let finished = false;
-      const pending = env.binding
-        .launch({ ...command(env.folder, args), signal: abort.signal })
-        .finally(() => {
-          finished = true;
-        });
+      const pending = routerJob(env.binding, {
+        ...command(env.folder, args),
+        signal: abort.signal,
+      }).finally(() => {
+        finished = true;
+      });
       try {
         if (process.platform === 'win32') {
           await until(() => observe(run).has('orphan') && observe(run).has('grandchild'));

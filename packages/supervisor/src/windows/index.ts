@@ -303,13 +303,13 @@ export async function start(
     child = spawn(
       exe,
       [
-        command.capture ? 'stream' : 'keeper',
+        command.capture ? 'stream' : 'file',
         folder,
         attempt,
         ticket.token,
         command.executable,
         command.cwd,
-        ...(command.capture ? [String(timeout)] : []),
+        String(timeout),
         ...command.args,
       ],
       {

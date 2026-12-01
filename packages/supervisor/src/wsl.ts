@@ -1,10 +1,11 @@
+import { decodeWslResult } from './wsl-result.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { win32, posix } from 'node:path';
 import { isPathText } from '@temrax/core';
 import { frame, Frames } from './frames.ts';
-import { issueExecution, UnconfirmedEnd } from './execution.ts';
-import type { Execution, ExecutionResult } from './execution.ts';
+import { issueExecution, UnconfirmedEnd, refused } from './execution.ts';
+import type { Execution } from './execution.ts';
 
 export interface WslOptions {
   readonly executable: string;
@@ -27,7 +28,9 @@ export function wslRequest(
     )
   )
     throw new Error('invalid-wsl-configuration');
+  if (signal?.aborted) return Promise.reject(new Error('aborted-before-transport'));
   const id = randomUUID();
+  const requestBytes = frame({ ...payload, id, type: 'request', slot: options.slot });
   return new Promise((resolve, reject) => {
     const child = spawn(
       options.executable,
@@ -80,7 +83,7 @@ export function wslRequest(
       if (failed || code !== 0 || !terminal || terminal.error) reject(new UnconfirmedEnd());
       else resolve(terminal.result);
     });
-    child.stdin.write(frame({ id, type: 'request', slot: options.slot, ...payload }));
+    child.stdin.write(requestBytes);
     if (signal?.aborted) stop();
   });
 }
@@ -92,35 +95,19 @@ export function wslExecution(
   return issueExecution(async (input) => {
     const command = { ...input, env: { ...input.env, ...environment } };
     if (busy) throw new UnconfirmedEnd();
+    if (
+      command.signal?.aborted ||
+      (command.deadline !== undefined && Date.now() >= command.deadline)
+    )
+      return refused(command);
     busy = true;
     try {
-      const result = (await wslRequest(
+      const result = await wslRequest(
         options,
         { operation: 'run', command: { ...command, signal: undefined } },
         command.signal,
-      )) as {
-        ticket?: { slot: string; generation: number; token: string };
-        state?: { state: string };
-        outcome?: ExecutionResult;
-      };
-      if (
-        !result ||
-        result.ticket?.slot !== options.slot ||
-        !Number.isSafeInteger(result.ticket.generation) ||
-        result.ticket.generation < 1 ||
-        !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(result.ticket.token) ||
-        result.state?.state !== 'confirmed-end' ||
-        result.outcome?.confirmedEnd !== true
-      )
-        throw new UnconfirmedEnd();
-      const outcome = result.outcome;
-      if (typeof outcome.stdout !== 'string' || typeof outcome.stderr !== 'string')
-        throw new UnconfirmedEnd();
-      return {
-        ...outcome,
-        stdout: Buffer.from(outcome.stdout, 'base64').toString('utf8'),
-        stderr: Buffer.from(outcome.stderr, 'base64').toString('utf8'),
-      };
+      );
+      return decodeWslResult(result, options.slot);
     } finally {
       busy = false;
     }

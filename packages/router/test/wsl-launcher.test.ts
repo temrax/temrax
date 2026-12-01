@@ -1,6 +1,8 @@
+import { routerJob } from './support/supervised-job.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
+import { frame, Frames } from '../../supervisor/src/frames.ts';
 import { randomUUID } from 'node:crypto';
 import { join, posix } from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -43,7 +45,7 @@ for (const scenario of ['grandchild', 'orphan'])
         deadline: Date.now() + 20000,
         signal: abort.signal,
       };
-      const pending = binding.launch(command).finally(() => {
+      const pending = routerJob(binding, command).finally(() => {
         finished = true;
       });
       const inspect = `const fs=require('node:fs');const f=process.argv[1]+'/leaf.json';if(!fs.existsSync(f)){console.log('waiting');process.exit(0);}const w=JSON.parse(fs.readFileSync(f));try{const s=fs.readFileSync('/proc/'+w.pid+'/stat','utf8');const fields=x=>x.slice(x.lastIndexOf(')')+2).split(' ');console.log(fields(s)[19]===fields(w.stat)[19]&&!['Z','X'].includes(fields(s)[0])?'alive':'gone');}catch{console.log('gone');}`;
@@ -122,6 +124,86 @@ test(
       assert.notEqual(result.code, 0);
     } finally {
       rmSync(folder, { recursive: true, force: true });
+      observer(config, `require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})`, [
+        config.slot,
+      ]);
+    }
+  },
+);
+
+for (const fault of ['none', 'wrong-id', 'truncated'])
+  test('WSL protocol terminal proof: ' + fault, { skip: !options }, async () => {
+    const config = { ...options!, slot: posix.join(options!.slot, randomUUID()) },
+      id = randomUUID();
+    const child = spawn(
+      config.executable,
+      ['--distribution', config.distribution, '--exec', config.node, config.bridge],
+      { stdio: 'pipe', windowsHide: true },
+    );
+    const frames = new Frames(),
+      replies: unknown[] = [];
+    let errors = '';
+    child.stdout.on('data', (bytes: Buffer) => replies.push(...frames.push(bytes)));
+    child.stderr.on('data', (bytes: Buffer) => (errors += bytes));
+    const closed = new Promise<number | null>((resolve) => child.once('close', resolve));
+    child.stdin.on('error', () => {});
+    const request = frame({
+      id,
+      type: 'request',
+      operation: 'run',
+      slot: config.slot,
+      command: {
+        executable: config.node,
+        cwd: '/',
+        args: ['-e', 'setInterval(()=>{},1000)'],
+        env: { PATH: '/usr/bin:/bin' },
+        input: '',
+        deadline: Date.now() + 5000,
+      },
+    });
+    const ending =
+      fault === 'truncated'
+        ? Buffer.from([0])
+        : frame({ id: fault === 'wrong-id' ? randomUUID() : id, type: 'cancel' });
+    child.stdin.end(Buffer.concat([request, ending]));
+    try {
+      const code = await closed;
+      frames.end();
+      assert.equal(errors, '');
+      assert.equal(replies.length, 1);
+      const reply = replies[0] as { error?: string; result?: { confirmedEnd: boolean } };
+      if (fault === 'none') {
+        assert.equal(code, 0);
+        assert.equal(reply.error, undefined);
+        assert.equal(reply.result?.confirmedEnd, true);
+      } else {
+        assert.notEqual(code, 0);
+        assert.equal(reply.error, 'bridge-failed');
+        assert.equal(reply.result, undefined);
+      }
+    } finally {
+      observer(config, `require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})`, [
+        config.slot,
+      ]);
+    }
+  });
+
+test(
+  'WSL evidence refuses invalid filename bytes instead of hiding a conflicting record',
+  { skip: !options },
+  async () => {
+    const config = { ...options!, slot: posix.join(options!.slot, randomUUID()) },
+      home = posix.join(config.slot, 'codex'),
+      thread = randomUUID();
+    const binding = wslLauncher({ ...config, codexHome: home });
+    try {
+      observer(
+        config,
+        String.raw`const fs=require('node:fs'),path=require('node:path');const root=path.join(process.argv[1],'sessions');fs.mkdirSync(root,{recursive:true});const rows=model=>[{type:'session_meta',payload:{id:process.argv[2]}},{type:'turn_context',payload:{model,effort:'high'}}].map(row=>JSON.stringify(row)).join('\n');fs.writeFileSync(path.join(root,'rollout-'+process.argv[2]+'.jsonl'),rows('fixture-model'));const invalid=Buffer.concat([Buffer.from(root+'/'),Buffer.from([255])]);fs.mkdirSync(invalid);fs.writeFileSync(Buffer.concat([invalid,Buffer.from('/rollout-'+process.argv[2]+'.jsonl')]),rows('conflicting-model'));fs.writeFileSync(path.join(root,'\uFFFD'),'ordinary file');`,
+        [home, thread],
+      );
+      assert.equal(await binding.modelEvidence(thread), null);
+    } finally {
       observer(config, `require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})`, [
         config.slot,
       ]);

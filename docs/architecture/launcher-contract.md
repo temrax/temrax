@@ -15,7 +15,8 @@ existing Windows jobs and Linux subreapers; it does not replace their end proof.
   Request identity stores a digest of the command, including environment and input.
   A streamed-output mode keeps stdout and stderr separate and off disk; helpers
   still drain both pipes before their existing containment proof can confirm end.
-  The receiving supervisor buffers and redacts secret environment values before
+  The caller declares credential values with `sensitiveValues`; the CLI provider includes
+  its key. The receiving supervisor buffers and redacts these values before
   returning output. Exceptions contain fixed codes, never raw OS command errors.
   Client pipe loss does not create an end proof; the keeper drains or discards and
   preserves cancellation/deadline behavior. Legacy file-output calls remain supported only without explicit environment or input;

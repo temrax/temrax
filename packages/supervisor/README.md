@@ -50,7 +50,9 @@ and the fixed `UnconfirmedEnd` error. A streaming execution accepts explicit `en
 and UTF-8 `input`, returns separate stdout/stderr, and waits for the platform's
 confirmed-end evidence. A deadline or abort requests tree cancellation first.
 Output is bounded to 32 MiB; overflow cancels the tree and refuses incomplete output.
-Credential environment values are redacted after joining output chunks. No streaming
+Callers list credential values in `sensitiveValues`, including credentials with arbitrary
+environment names or embedded in input. These and recognized credential environment
+variables are redacted after joining output chunks; the CLI provider supplies its key explicitly. No streaming
 output or input is written to a supervisor job file; the request stores a command
 digest. Explicit environment or input on the legacy file-output interface is refused.
 

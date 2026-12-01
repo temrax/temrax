@@ -1,4 +1,5 @@
 import { mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPathText } from '@temrax/core';
 import * as windows from './windows/index.ts';
@@ -11,6 +12,7 @@ export interface ExecutionCommand {
   readonly args: readonly string[];
   readonly env: Readonly<Record<string, string>>;
   readonly input: string;
+  readonly sensitiveValues?: readonly string[];
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
 }
@@ -41,7 +43,7 @@ export class UnconfirmedEnd extends Error {
     this.name = 'UnconfirmedEnd';
   }
 }
-const refused = (command: ExecutionCommand): ExecutionResult => ({
+export const refused = (command: ExecutionCommand): ExecutionResult => ({
   started: false,
   code: null,
   stdout: '',
@@ -50,14 +52,19 @@ const refused = (command: ExecutionCommand): ExecutionResult => ({
   aborted: command.signal?.aborted === true,
   expired: command.deadline !== undefined && Date.now() >= command.deadline,
 });
-function redact(value: string, env: Readonly<Record<string, string>>): string {
+function redact(
+  value: string,
+  env: Readonly<Record<string, string>>,
+  sensitiveValues: readonly string[],
+): string {
   // Credential variables are redacted after joining chunks, including split values.
   for (const secret of [
-    ...new Set(
-      Object.entries(env)
+    ...new Set([
+      ...sensitiveValues,
+      ...Object.entries(env)
         .filter(([name]) => /key|token|secret|password|auth/i.test(name))
         .map(([, value]) => value),
-    ),
+    ]),
   ]
     .filter(Boolean)
     .sort((a, b) => b.length - a.length))
@@ -69,7 +76,19 @@ export function nativeExecution(
   slot: string,
   environment: Readonly<Record<string, string>> = {},
 ): Execution {
-  const supervisor = process.platform === 'win32' ? windows : posix;
+  return executionWith(process.platform === 'win32' ? windows : posix, slot, environment);
+}
+
+// Internal platform seam, absent from package exports.
+export function executionWith(
+  supervisor: {
+    start(slot: string, command: windows.Command): Promise<Ticket>;
+    inspect(ticket: Ticket): State;
+    cancel(ticket: Ticket): State;
+  },
+  slot: string,
+  environment: Readonly<Record<string, string>> = {},
+): Execution {
   let busy = false;
   return issueExecution(async (input) => {
     const command = { ...input, env: { ...input.env, ...environment } };
@@ -90,6 +109,8 @@ export function nativeExecution(
       Math.max(1, (command.deadline ?? Date.now() + 3600000) - Date.now()),
     );
     if (!Number.isSafeInteger(timeoutMs)) throw new Error('invalid-deadline');
+    if (command.sensitiveValues?.some((value) => !isPathText(value)))
+      throw new Error('invalid-sensitive-value');
     busy = true;
     const buffers: Record<'stdout' | 'stderr', Buffer[]> = { stdout: [], stderr: [] };
     let size = 0,
@@ -97,29 +118,47 @@ export function nativeExecution(
       closed = false;
     let ticket: Ticket | undefined;
     let aborted = false,
-      expired = false;
+      expired = false,
+      startFailed = false;
     try {
       mkdirSync(slot, { recursive: true, mode: 0o700 });
-      ticket = await supervisor.start(slot, {
-        ...command,
-        timeoutMs,
-        capture: {
-          output(channel, bytes) {
-            size += bytes.length;
-            if (size <= 32 * 1024 * 1024) buffers[channel].push(bytes);
-            else overflow = true;
+      try {
+        ticket = await supervisor.start(slot, {
+          ...command,
+          timeoutMs,
+          capture: {
+            output(channel, bytes) {
+              size += bytes.length;
+              if (size <= 32 * 1024 * 1024) buffers[channel].push(bytes);
+              else overflow = true;
+            },
+            closed() {
+              closed = true;
+            },
           },
-          closed() {
-            closed = true;
-          },
-        },
-      });
+        });
+      } catch (error) {
+        const reserved = error instanceof Error ? (error.cause as Ticket | undefined) : undefined;
+        if (
+          !reserved ||
+          typeof reserved.slot !== 'string' ||
+          resolve(reserved.slot) !== resolve(slot) ||
+          !Number.isSafeInteger(reserved.generation) ||
+          reserved.generation < 1 ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(reserved.token)
+        )
+          throw error;
+        ticket = reserved;
+        startFailed = true;
+      }
       let state: State;
       for (;;) {
         aborted ||= command.signal?.aborted === true;
         expired ||= command.deadline !== undefined && Date.now() >= command.deadline;
         state =
-          aborted || expired || overflow ? supervisor.cancel(ticket) : supervisor.inspect(ticket);
+          startFailed || aborted || expired || overflow
+            ? supervisor.cancel(ticket)
+            : supervisor.inspect(ticket);
         if (
           state.state === 'confirmed-end' ||
           state.state === 'launch-failed' ||
@@ -140,8 +179,16 @@ export function nativeExecution(
         terminal: state,
         started: true,
         code: state.exitCode,
-        stdout: redact(Buffer.concat(buffers.stdout).toString('utf8'), command.env),
-        stderr: redact(Buffer.concat(buffers.stderr).toString('utf8'), command.env),
+        stdout: redact(
+          Buffer.concat(buffers.stdout).toString('utf8'),
+          command.env,
+          command.sensitiveValues ?? [],
+        ),
+        stderr: redact(
+          Buffer.concat(buffers.stderr).toString('utf8'),
+          command.env,
+          command.sensitiveValues ?? [],
+        ),
         aborted,
         expired,
         confirmedEnd: true,

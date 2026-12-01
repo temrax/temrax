@@ -6,6 +6,7 @@ export interface ProcessCommand {
   readonly env: Readonly<Record<string, string>>;
   readonly cwd: string;
   readonly input: string;
+  readonly sensitiveValues?: readonly string[];
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
 }

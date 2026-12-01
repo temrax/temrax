@@ -182,7 +182,12 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       (name) => HOST_SESSION.test(name) || CACHE_DISABLE.test(name),
     );
     if (request.credential) env.ANTHROPIC_API_KEY = request.credential.reveal();
-    const common = { executable: options.executable, cwd: options.cwd, env };
+    const common = {
+      executable: options.executable,
+      cwd: options.cwd,
+      env,
+      sensitiveValues: request.credential ? [request.credential.reveal()] : [],
+    };
     const status = await options.launch({
       ...common,
       args: ['--restricted', '--settings', settings, 'auth', 'status', '--json'],
