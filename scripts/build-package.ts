@@ -30,7 +30,7 @@ try {
       include: [directory.replaceAll('\\', '/') + '/src/**/*.ts'],
     }),
   );
-  execFileSync(process.execPath, [compiler, '-p', config], { stdio: 'inherit' });
+  execFileSync(process.execPath, [compiler, '-p', config], { stdio: 'inherit', windowsHide: true });
   const output = join(directory, 'dist');
   rmSync(output, { recursive: true, force: true });
   cpSync(join(scratch, 'output', basename(directory)), output, { recursive: true });
