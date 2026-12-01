@@ -27,3 +27,9 @@ recorded yet.
 | M0.15  | M0 acceptance record                                                  | –                                                                               | delivered | [#15](https://github.com/temrax/temrax/pull/15) |
 
 M0.9 architecture register — reviewed 2026-11-30.
+
+## M1
+
+| ID   | Title                                   | Requirements                                                                                     | Status      | PR      |
+| ---- | --------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------- | ------- |
+| M1.1 | Align the requirements register with M1 | REQ-ROUTER-014, REQ-SEC-007, REQ-DIST-001, REQ-DIST-013, REQ-PROD-018, REQ-PROD-019, REQ-SEC-005 | in_progress | Pending |
