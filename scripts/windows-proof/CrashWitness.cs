@@ -32,6 +32,25 @@ class CrashWitness
                 }
                 helper.Kill();
                 if (!helper.WaitForExit(5000)) return 5;
+                if (args[3] == "wrong-type") {
+                    // The real job must be gone before this different type of test object can exist.
+                    var timer = Stopwatch.StartNew();
+                    for (;;) {
+                        try {
+                            bool created;
+                            using (var alternate = new EventWaitHandle(false, EventResetMode.ManualReset,
+                                     @"Global\Temrax.Job." + token, out created)) {
+                                if (!created) return 7;
+                                File.WriteAllText("helper.exited", "");
+                                while (!File.Exists("release.job") && timer.ElapsedMilliseconds < 45000) Thread.Sleep(25);
+                                return File.Exists("release.job") ? 0 : 8;
+                            }
+                        } catch (WaitHandleCannotBeOpenedException) {
+                            if (timer.ElapsedMilliseconds >= 5000) return 9;
+                            Thread.Sleep(20);
+                        }
+                    }
+                }
                 File.WriteAllText("helper.exited", "");
                 if (job != IntPtr.Zero) {
                     var clock = Stopwatch.StartNew();

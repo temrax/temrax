@@ -27,7 +27,7 @@ internal static class Keeper
         internal bool eof;
         internal long lost;
         internal bool incomplete;
-        internal void Run(IntPtr reader, string destination) {
+        internal void Run(IntPtr reader, string destination, string folder, string token) {
             FileStream output = null;
             try {
                 try { output = new FileStream(destination, FileMode.CreateNew,
@@ -38,7 +38,18 @@ internal static class Keeper
                 while (true) {
                     int count;
                     if (!Win32.ReadFile(reader, bytes, bytes.Length, out count, IntPtr.Zero)) {
-                        eof = Marshal.GetLastWin32Error() == Win32.BrokenPipe;
+                        int error = Marshal.GetLastWin32Error();
+                        eof = error == Win32.BrokenPipe;
+                        if (!eof) {
+                            // Keep the helper live until other supervisors can see the read failure.
+                            for (;;) {
+                                try { Publish(Path.Combine(folder, "read-error"), token + "\n" + error); break; }
+                                catch (IOException) { }
+                                catch (UnauthorizedAccessException) { }
+                                catch (Win32Exception) { }
+                                System.Threading.Thread.Sleep(100);
+                            }
+                        }
                         break;
                     }
                     if (!incomplete) {
@@ -72,15 +83,17 @@ internal static class Keeper
             } finally { Win32.CloseHandle(writer); Win32.CloseHandle(input); }
             long born = Win32.Birth(root.process);
             Record("root", root.pid, born);
-            Win32.Check(Win32.ResumeThread(root.thread) != UInt32.MaxValue);
+            string cancellation = Path.Combine(generation, "cancel-" + ticket);
+            bool cancelled = Directory.Exists(cancellation);
+            if (cancelled) Win32.Check(Win32.TerminateJobObject(job, 1));
+            else Win32.Check(Win32.ResumeThread(root.thread) != UInt32.MaxValue);
             Win32.CloseHandle(root.thread);
             var drain = new Drain();
-            var pump = new System.Threading.Thread(() => drain.Run(reader, Path.Combine(generation, "output")));
+            var pump = new System.Threading.Thread(() => drain.Run(reader, Path.Combine(generation, "output"), generation, ticket));
             pump.IsBackground = true;
             pump.Start();
-            bool cancelled = false;
             while (!Win32.ObservedEmpty(port) || Win32.Members(job).active != 0) {
-                if (!cancelled && Directory.Exists(Path.Combine(generation, "cancel-" + ticket))) {
+                if (!cancelled && Directory.Exists(cancellation)) {
                     Win32.Check(Win32.TerminateJobObject(job, 1));
                     cancelled = true;
                 }

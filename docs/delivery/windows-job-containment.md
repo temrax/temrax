@@ -22,11 +22,11 @@ Ordinary descendants stay in the job, including those with their own console. Us
 an existing execution job and refuse incompatible nesting. No process requests breakaway.
 
 **Observe and cancel.** The job file and request-specific cancellation marker form the local
-filesystem channel. A fresh supervisor verifies the helper's recorded identity, reads the same
+filesystem channel. A recovered ticket can record cancellation before helper binding. A fresh supervisor verifies the helper's recorded identity, reads the same
 job and can request whole-job termination. The helper drains output even after a storage error.
 Record normal completion only after the job's completion port delivers
 `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` and the output reader observes EOF. A missing notification,
-read failure or outstanding writer leaves completion unconfirmed. Persist the receipt atomically.
+read failure or outstanding writer leaves completion unconfirmed. Persist a non-EOF read error before the helper exits. Persist the receipt atomically.
 
 **Helper loss.** Verify helper death by PID and birth time. Reopen the request's fixed job name.
 Only `ERROR_FILE_NOT_FOUND` counts as absence. On success, read the active count, terminate any

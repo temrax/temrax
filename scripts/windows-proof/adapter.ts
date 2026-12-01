@@ -1,4 +1,4 @@
-import { checkState } from './state-evidence.ts';
+import { checkEarlyCancel, checkState } from './state-evidence.ts';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -85,6 +85,8 @@ async function proof() {
     execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
   )![1]!;
   execFileSync(systemTool('icacls.exe'), [evidence, '/setowner', '*' + sid]);
+  checkEarlyCancel(slot, replacement);
+  assert.equal(existsSync(replacementMarker), false);
   await checkState(evidence, scratch, replacement);
   assert.equal(existsSync(replacementMarker), false);
   cases.push(
@@ -257,7 +259,7 @@ async function proof() {
     ],
     { cwd: scratch, windowsHide: true, env: { ...process.env, TEMP: scratch, TMP: scratch } },
   );
-  for (const mode of ['close', 'hold']) {
+  for (const mode of ['close', 'hold', 'wrong-type']) {
     const crashRun = randomUUID();
     const work = join(scratch, crashRun);
     mkdirSync(work);
@@ -282,6 +284,12 @@ async function proof() {
       await until(() => existsSync(join(work, 'helper.exited')), 'Helper crash was not witnessed');
       if (mode === 'hold')
         assert(sameProcess(observed.get('orphan')!, observe(crashRun).get('orphan')));
+      if (mode === 'wrong-type') {
+        assert.deepEqual(inspect(crashTree), { state: 'unconfirmed', reason: 'cleanup-pending' });
+        await blocked();
+        writeFileSync(join(work, 'release.job'), '');
+        await witness;
+      }
       await until(
         () => inspect(crashTree).state === 'crash-cleanup',
         'Missing automatic crash cleanup',

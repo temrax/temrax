@@ -121,7 +121,7 @@ function inspectWith(exe: string, t: Ticket): State {
       // The helper binds itself via the same exclusive file before it can create any process.
       if (native(exe, ['seal', folder, t.token]).status === 0) return { state: 'launch-failed' };
     }
-    return unknown('starting');
+    return isStopRequested(folder, t.token) ? { state: 'stop-requested' } : unknown('starting');
   }
   if (request && owner?.length === 2 && owner[0] === t.token && owner[1] === 'retired')
     return { state: 'launch-failed' };
@@ -132,6 +132,13 @@ function inspectWith(exe: string, t: Ticket): State {
   const intent = fields(folder, 'intent'),
     rootRecord = fields(folder, 'root'),
     receipt = fields(folder, 'receipt');
+  const readError = fields(folder, 'read-error');
+  if (readError)
+    return unknown(
+      readError.length === 2 && readError[0] === t.token && /^[0-9]+$/.test(readError[1]!)
+        ? 'pipe-read-failed'
+        : 'record-unreadable',
+    );
   const root = identity(rootRecord);
   if (intent && (intent.length !== 2 || intent[0] !== t.token || intent[1] !== 'launch'))
     return unknown('record-unreadable');
@@ -160,14 +167,18 @@ function inspectWith(exe: string, t: Ticket): State {
         ? 'writer-outstanding'
         : 'record-unreadable',
     );
-  let stopRequested = false;
+  return {
+    state: isStopRequested(folder, t.token) ? 'stop-requested' : root ? 'running' : 'reserved',
+    root,
+  };
+}
+function isStopRequested(folder: string, token: string) {
   try {
-    stopRequested = lstatSync(join(folder, 'cancel-' + t.token)).isDirectory();
+    return lstatSync(join(folder, 'cancel-' + token)).isDirectory();
   } catch (error) {
     if (!absent(error)) throw error;
+    return false;
   }
-
-  return { state: stopRequested ? 'stop-requested' : root ? 'running' : 'reserved', root };
 }
 export function reap(ticket: Ticket): State {
   try {
@@ -200,7 +211,11 @@ export function recover(slot: string): Ticket | undefined {
 }
 export function cancel(ticket: Ticket): State {
   const state = inspect(ticket);
-  if (state.state === 'running' || state.state === 'reserved') {
+  if (
+    state.state === 'running' ||
+    state.state === 'reserved' ||
+    (state.state === 'unconfirmed' && ['starting', 'pipe-read-failed'].includes(state.reason))
+  ) {
     try {
       mkdirSync(join(directory(ticket), 'cancel-' + ticket.token));
     } catch (error) {
