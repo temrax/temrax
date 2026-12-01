@@ -34,6 +34,7 @@ if (role === 'root' || role === 'branch') {
       if (scenario === 'closed-pipe') {
         closeSync(1);
         closeSync(2);
+        process.exit(0);
       }
     }
   }, 5);

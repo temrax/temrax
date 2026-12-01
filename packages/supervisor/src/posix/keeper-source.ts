@@ -92,12 +92,15 @@ static void kill_children(void) {
     checked(!ferror(children));
     checked(fclose(children) == 0);
 }
-static int reap_children(pid_t root, int *root_exit) {
+static int reap_children(pid_t root, int *root_exit, int *root_reaped) {
     for (;;) {
         int status;
         pid_t child = waitpid(-1, &status, WNOHANG);
         if (child > 0) {
-            if (child == root) *root_exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+            if (child == root && !*root_reaped) {
+                *root_exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+                *root_reaped = 1;
+            }
             continue;
         }
         if (child == 0) return 0;
@@ -132,12 +135,12 @@ static void workload(int output[2], int gate[2], const char *cwd, char **command
 }
 static void supervise(pid_t root, unsigned long long ticks, int reader, long long deadline) {
     int log = open("output", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    int incomplete = log < 0, eof = 0, empty = 0, root_exit = 125;
+    int incomplete = log < 0, eof = 0, empty = 0, root_exit = 125, root_reaped = 0;
     unsigned long long lost = 0;
     checked(fcntl(reader, F_SETFL, O_NONBLOCK) == 0);
     while (!empty || !eof) {
         if (stopping() || milliseconds() >= deadline) kill_children();
-        empty = reap_children(root, &root_exit);
+        empty = reap_children(root, &root_exit, &root_reaped);
         // Bound each drain turn so a busy writer cannot starve cancellation/deadline checks.
         for (int turn = 0; turn < 16 && !eof; turn++) {
             char bytes[32768];

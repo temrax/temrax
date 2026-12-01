@@ -1,6 +1,6 @@
 // Independent acceptance observer, specified before the adapter implementation.
 // It reads workload-written procfs records and the current OS, never adapter records.
-import { readFileSync } from 'node:fs';
+import { readFileSync, readdirSync, readlinkSync } from 'node:fs';
 import { join } from 'node:path';
 
 export interface Witness {
@@ -30,4 +30,17 @@ export function survives(observed: Witness): boolean {
 }
 export function cleanup(observed: Witness): void {
   if (survives(observed)) process.kill(observed.pid, 'SIGKILL');
+}
+
+export function holdsOutput(observed: Witness): boolean {
+  if (!survives(observed)) return false;
+  const directory = '/proc/' + observed.pid + '/fd';
+  return readdirSync(directory).some((name) => {
+    try {
+      return readlinkSync(join(directory, name)) === observed.pipe;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      throw error;
+    }
+  });
 }

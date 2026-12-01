@@ -17,7 +17,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { start, inspect, cancel, recover } from '../src/posix/index.ts';
 import type { Ticket, State } from '../src/posix/index.ts';
-import { cleanup, nativeFields, survives, witness } from './posix-oracle.ts';
+import { cleanup, holdsOutput, nativeFields, survives, witness } from './posix-oracle.ts';
 
 const linux = process.platform === 'linux';
 const fixture = fileURLToPath(new URL('./fixtures/process-tree.mjs', import.meta.url));
@@ -85,12 +85,23 @@ for (const scenario of ['grandchild', 'orphan', 'closed-pipe']) {
           String(leaf.pid),
           'leaf has left the root session',
         );
-        if (scenario === 'orphan')
+        if (scenario === 'orphan' || scenario === 'closed-pipe')
           await until(
             () => survives(root),
             (live) => !live,
           );
         assert.equal(survives(leaf), true);
+        if (scenario === 'closed-pipe') {
+          await until(
+            () => holdsOutput(leaf),
+            (held) => !held,
+          );
+          for (let turn = 0; turn < 5; turn++) {
+            await delay(20);
+            assert.equal(survives(leaf), true);
+            assert.notEqual(inspect(ticket).state, 'confirmed-end');
+          }
+        }
         assert.notEqual(inspect(ticket).state, 'confirmed-end');
         const next = await replacement(env.slot, env.folder);
         await assert.rejects(next.launch, /occupied/);
@@ -133,6 +144,7 @@ test(
       const ticket = await start(env.slot, env.command('orphan'), request);
       assert.equal(ticket.generation, 1);
       assert.equal(readFileSync(join(env.folder, 'launches'), 'utf8'), 'root\n');
+      assert.equal(survives(leaf), true);
       const recovered = JSON.parse(
         execFileSync(
           process.execPath,
@@ -147,7 +159,6 @@ test(
       ) as { ticket: Ticket; state: State };
       assert.deepEqual(recovered.ticket, ticket);
       assert.equal(recovered.state.state, 'running');
-      assert.equal(survives(leaf), true);
       await ended(ticket);
       assert.equal(survives(leaf), false);
       const next = await replacement(env.slot, env.folder);

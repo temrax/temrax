@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
+  linkSync,
+  unlinkSync,
   lstatSync,
   mkdirSync,
   readFileSync,
@@ -140,10 +142,14 @@ export function history(slot: string): Ticket[] {
   });
 }
 export function seal(folder: string, token: string): void {
+  const staged = join(folder, 'seal-' + randomUUID());
+  writeFileSync(staged, token + '\nretired', { flag: 'wx', flush: true, mode: 0o600 });
   try {
-    writeFileSync(join(folder, 'keeper'), token + '\nretired', { flag: 'wx', flush: true });
+    linkSync(staged, join(folder, 'keeper'));
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  } finally {
+    unlinkSync(staged);
   }
 }
 function receiptState(folder: string, token: string, receipt: string): State {
