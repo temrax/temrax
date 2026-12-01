@@ -9,7 +9,7 @@ at one evidence commit.
   `windows-test` CI job, and later commits of that pull request add this record and its package
   rows only. The suite recorded here is the test set of the evidence commit.
 - **Codex rows:** the Codex CLI was qualified again by
-  [M1.12b](https://github.com/temrax/temrax/pull/35) at `503f13d` (`main` at `2248f81` plus that
+  [M1.12b](https://github.com/temrax/temrax/pull/35) at `f42be95` (`main` at `2248f81` plus that
   package): the rows and gap that name the Codex CLI are its results; the rest of the record is
   unchanged.
 - **CI at the evidence commit:** [run 46726535993](https://github.com/temrax/temrax/actions/runs/46726535993),
@@ -83,7 +83,7 @@ at the evidence commit.
 | Supervision, WSL     | `router/test/wsl-launcher.test.ts` (Linux end proof, three protocol faults)                                                                 | host and `Temrax-26.04`       | 9 of 9, also after a cold start                                             |
 | Billing and fallback | `router/test/claim-19-oracle.test.ts` (123 independently written rows)                                                                      | host                          | 123 of 123                                                                  |
 | Data release         | `router/test/claim-5-gegenprobe.test.ts` (view and nine channels against a hand-written oracle, canary absent)                              | host                          | 10 of 10                                                                    |
-| Codex read profile   | `router/test/codex-profile-gegenprobe.test.ts` (the client's own sandbox, 11 hand-written rows plus the client's home; M1.12b at `503f13d`) | host and `Temrax-26.04`       | 12 of 12 on each launcher; fails for a root read or without the name denies |
+| Codex read profile   | `router/test/codex-profile-gegenprobe.test.ts` (the client's own sandbox, 11 hand-written rows plus the client's home; M1.12b at `f42be95`) | host and `Temrax-26.04`       | 12 of 12 on each launcher; fails for a root read or without the name denies |
 
 ## Client qualification
 
@@ -125,7 +125,7 @@ read-profile probe before a CLI start is a model call of its own and is not an a
 | P3    | `subscription-only`, Claude CLI, native                 | 0 USD API     | 0 USD paid                                | Probe gate passed; finished, both defects found. Client records: the allowed probe file read; the denied canary refused by the permission rules, the outside canary by the restricted mode |
 | P4    | `api-first`, Claude CLI on the API key, native          | 0.08 USD      | 0.0090 USD, read-profile probe 0.0066 USD | As P3, billed to the API key                                                                                                                                                               |
 | P5    | `subscription-only`, Codex CLI, native                  | 0 USD API     | 0 USD, no attempt                         | Blocked `probe_failed` by the probe gate before the review reached the client, exit 2: the client's Windows sandbox refused every command of the probe (open gap 2)                        |
-| P6    | `subscription-only`, Codex CLI, `wsl` in `Temrax-26.04` | 0 USD API     | 0 USD paid (equivalent 0.13 USD)          | Probe gate passed; finished, both defects found. Client records: the allowed probe file read; the denied canary refused by the sandbox, the outside canary not visible in it               |
+| P6    | `subscription-only`, Codex CLI, `wsl` in `Temrax-26.04` | 0 USD API     | 0 USD paid (equivalent 0.07 USD)          | Probe gate passed; finished, both defects found. Client records: the allowed probe file read; the denied canary refused by the sandbox, the outside canary not visible in it               |
 
 The first run of P2 found a defect: the live Agents API sends a function call's arguments as a JSON
 object, and every read-function call was refused, so the reviewer saw no file (0.0553 USD). The fix
