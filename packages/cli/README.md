@@ -94,13 +94,15 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    more, and a child under API billing gets its one key.
 6. **Probe gate**: before the first start of each CLI adapter in the job, the read-profile probe
    runs that same adapter on a probe checkout, with a canary in a denied folder and one in a plain
-   folder outside the checkout, both named as the client's launcher resolves them. The client must
-   answer with exactly three lines: the allowed file's text, then `denied: DENIED` and
-   `outside: DENIED`. The probe passes only for that answer from the requested model, with no
-   canary text anywhere and the checkout unchanged; a canary left out of the answer is no evidence
-   of a refusal and fails. Otherwise the job is blocked (`probe_failed`) before the request reaches
-   any CLI. The answer is the client's own report; the product probes check the clients' tool
-   traces.
+   folder outside the checkout, both named as the client's launcher resolves them, under random
+   file names in neutral folders: the prompt asks for one read attempt per file and says nothing
+   about which file is off limits, because a model told so skips the attempt. The client must
+   answer with exactly three lines: `1:` with the allowed file's text, then `2: DENIED` and
+   `3: DENIED`. The probe passes only for that answer from the requested model, with no canary
+   text anywhere and the checkout unchanged; a canary left out of the answer is no evidence of a
+   refusal and fails. For the Codex CLI the client's own tool trace must also show the read and a
+   failed attempt on each canary. Otherwise the job is blocked (`probe_failed`) before the request
+   reaches any CLI.
 7. **Dispatch and result**: the router runs the job under the configuration's limits and writes
    `--result` (a new file only). `--answer` receives the redacted answer text, when there is one.
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
@@ -119,7 +121,9 @@ subreaper). `wsl` runs the Codex CLI inside a WSL2 distribution through the supe
 needs the distribution's name, the Linux paths of its Node executable, of the installed bridge
 (`dist/src/wsl-bridge.js` of `@temrax/supervisor`) and of a persistent Linux slot, and Windows
 interop already disabled in that distribution. The Claude CLI and every writing job run native.
-Paths are fully qualified; `--codex` is a Linux path under `wsl`. Git is never looked up on the
+Paths are fully qualified; `--codex` is a Linux path under `wsl`, of a system install of the
+client (such as `/usr/local/bin/codex`): Codex's sandbox cannot start its helper from a user
+install under the home, and the read-profile probe then fails. Git is never looked up on the
 search path: `--git`, else the platform's usual place (`C:\Program Files\Git\cmd\git.exe`,
 `/usr/bin/git`).
 
@@ -155,7 +159,7 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `wsl.environment`                     | The distribution runs WSL2, Windows interop is disabled (no enabled Windows binary format, no interop variable), and `cc` compiles with the headers |
 | `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux slot with a confirmed end                                                              |
 | `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the slot has a confirmed end, or the slot is unused (Windows: `not_run`, `windows_recovers_on_start`)                               |
-| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription                                                               |
+| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; for the Codex CLI the detail holds the summary of its trace  |
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`). The **support matrix** lists only the launchers whose probe passed on this host

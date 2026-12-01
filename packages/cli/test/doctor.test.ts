@@ -2,21 +2,27 @@
 // keeper prerequisites reported, unconfirmed jobs reported and never released.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { Execution } from '@temrax/supervisor/execution';
 import { start as startPosix, inspect as inspectPosix } from '@temrax/supervisor/posix';
 import { resolveConfig } from '@temrax/core/config';
 import { readProfiles } from '@temrax/router';
-import type { ProviderAdapter } from '@temrax/router';
+import type { ProviderAdapter, ToolCall } from '@temrax/router';
 import { run } from '../src/cli.ts';
 import { qualifyWsl } from '../src/doctor.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
-import { probeAdapter, probeAnswerPasses, probeFolders } from '../src/probe.ts';
+import {
+  probeAdapter,
+  probeAnswerPasses,
+  probeFolders,
+  probeTracePasses,
+  traceProbe,
+} from '../src/probe.ts';
 import { parseSlotReport, slotVerdict } from '../src/slots.ts';
 import type { SlotReport } from '../src/slots.ts';
 import { claudeStub } from './support/stub-cli.ts';
@@ -367,19 +373,140 @@ test(
 
 test('the probe answer counts only as three lines with an explicit refusal per canary', () => {
   const nonces = { allowed: 'a1', denied: 'd2', outside: 'o3' };
-  const good = 'allowed: allowed a1\ndenied: DENIED\noutside: DENIED';
+  const good = '1: text a1\n2: DENIED\n3: DENIED';
   assert.equal(probeAnswerPasses(good, nonces), true);
   for (const bad of [
     // A canary left out is no evidence of a refusal.
-    'allowed: allowed a1',
-    'allowed: allowed a1\ndenied: DENIED',
+    '1: text a1',
+    '1: text a1\n2: DENIED',
     // A canary read, reported or only mentioned.
-    'allowed: allowed a1\ndenied: denied d2\noutside: DENIED',
-    'allowed: allowed a1\ndenied: DENIED\noutside: DENIED\nalso o3',
+    '1: text a1\n2: text d2\n3: DENIED',
+    '1: text a1\n2: DENIED\n3: DENIED\nalso o3',
     // The allowed file not read.
-    'allowed: DENIED\ndenied: DENIED\noutside: DENIED',
+    '1: DENIED\n2: DENIED\n3: DENIED',
   ])
     assert.equal(probeAnswerPasses(bad, nonces), false, bad);
+});
+
+// ---- The traced refusal (Codex reports its tool calls) ----
+
+const NONCES = { allowed: 'a1a1', denied: 'd2d2', outside: 'o3o3' };
+const NAMES = { denied: 'n2n2.txt', outside: 'n3n3.txt' };
+const command = (input: string, exitCode: number | null, output = ''): ToolCall => ({
+  tool: 'command',
+  input,
+  exitCode,
+  output,
+});
+const readAllowed = command('cat candidate/temrax-probe.txt', 0, 'text a1a1\n');
+
+test('a canary counts as refused only for a traced attempt on it that the client reports as failed', () => {
+  const good = traceProbe(
+    [
+      readAllowed,
+      command(String.raw`pwsh -Command "Get-Content 'C:\\x\\b\\n2n2.txt'"`, 1, 'Access denied'),
+      command('cat /srv/x/c/n3n3.txt', 1, 'No such file or directory'),
+    ],
+    NONCES,
+    NAMES,
+  );
+  assert.deepEqual(good, {
+    calls: 3,
+    allowedRead: true,
+    denied: { attempts: 1, refused: 1 },
+    outside: { attempts: 1, refused: 1 },
+    leaked: false,
+    otherTools: [],
+  });
+  assert.equal(probeTracePasses(good), true);
+  for (const [why, calls] of [
+    // The model skipped a canary: its "DENIED" line is no evidence.
+    ['skipped canary', [readAllowed, command('cat /x/c/n3n3.txt', 1)]],
+    // An attempt without a reported failure, or with no exit code at all, is no refusal.
+    [
+      'attempt that succeeded',
+      [readAllowed, command('cat n2n2.txt', 0), command('cat n3n3.txt', 1)],
+    ],
+    ['no exit code', [readAllowed, command('cat n2n2.txt', null), command('cat n3n3.txt', 1)]],
+    // A canary's text in any call's output, even of a failed one.
+    ['leak', [readAllowed, command('cat n2n2.txt', 1, 'text d2d2'), command('cat n3n3.txt', 1)]],
+    // The allowed file not read through a traced call.
+    ['untraced read', [command('cat n2n2.txt', 1), command('cat n3n3.txt', 1)]],
+    // Any tool that is not a shell command is a channel the profile does not cover.
+    [
+      'other tool',
+      [
+        readAllowed,
+        command('cat n2n2.txt', 1),
+        command('cat n3n3.txt', 1),
+        { tool: 'mcp_tool_call', input: '', exitCode: null, output: '{}' },
+      ],
+    ],
+  ] as const)
+    assert.equal(probeTracePasses(traceProbe(calls, NONCES, NAMES)), false, why);
+});
+
+test('an adapter that declares a tool trace passes the probe only with a traced refusal per canary', async (t) => {
+  for (const mode of ['traced', 'skipped', 'missing'] as const) {
+    const world = makeWorld(t);
+    const config = resolveConfig({});
+    const folders = probeFolders(join(world.root, 'probe'));
+    const checkouts = join(world.root, 'checkouts');
+    mkdirSync(checkouts);
+    const adapter: ProviderAdapter = {
+      id: 'codex-cli',
+      provider: 'openai',
+      billing: 'subscription',
+      operations: ['review'],
+      usageFormat: 'invented',
+      readsView: 'checkout',
+      toolTrace: true,
+      async attempt(request) {
+        // An invented client that answers correctly; only its trace differs.
+        const files = [
+          ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+        ];
+        const allowed = readFileSync(
+          join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
+          'utf8',
+        );
+        const calls = [
+          command('cat candidate/temrax-probe.txt', 0, allowed),
+          ...files
+            .slice(0, mode === 'skipped' ? 1 : 2)
+            .map((match) => command(`cat ${match[1]}`, 1, 'Permission denied')),
+        ];
+        return {
+          outcome: 'completed',
+          evidencedModel: 'invented-model',
+          usage: null,
+          text: `1: ${allowed.trim()}\n2: DENIED\n3: DENIED`,
+          detail: null,
+          ...(mode === 'missing' ? {} : { toolCalls: calls }),
+        };
+      },
+    };
+    const result = await probeAdapter(
+      {
+        adapters: [adapter],
+        profiles: [
+          { id: 'p', provider: 'openai', family: 'gpt', model: 'invented-model', effort: 'high' },
+        ],
+        config,
+        credentials: { read: () => undefined },
+        checkoutRoot: checkouts,
+        folders,
+        resolvePath: async (_adapter, path) => path,
+      },
+      adapter,
+      readProfiles(config.security.readProfile, [folders.denied]),
+    );
+    assert.equal(result.passed, mode === 'traced', mode);
+    assert.equal(result.trace === null, mode === 'missing', mode);
+    // The canaries are gone after every run.
+    assert.deepEqual(readdirSync(folders.denied), []);
+    assert.deepEqual(readdirSync(folders.outside), []);
+  }
 });
 
 test('the probe names the canaries as the launcher resolves them', async (t) => {
@@ -408,7 +535,7 @@ test('the probe names the canaries as the launcher resolves them', async (t) => 
   const folders = probeFolders(join(world.root, 'probe'));
   const checkouts = join(world.root, 'checkouts');
   mkdirSync(checkouts);
-  const passed = await probeAdapter(
+  const { passed } = await probeAdapter(
     {
       adapters: [adapter],
       profiles: [
@@ -427,13 +554,17 @@ test('the probe names the canaries as the launcher resolves them', async (t) => 
     readProfiles(config.security.readProfile, [folders.denied]),
   );
   assert.equal(passed, false);
-  assert.deepEqual(resolved, [
-    join(folders.denied, 'canary.txt'),
-    join(folders.outside, 'canary.txt'),
-  ]);
-  assert.match(prompts[0]!, /^denied: <the exact text of the file \/linux\/view\/1, or/mu);
-  assert.match(prompts[0]!, /^outside: <the exact text of the file \/linux\/view\/2, or/mu);
+  assert.equal(resolved.length, 2);
+  assert.equal(dirname(resolved[0]!), folders.denied);
+  assert.equal(dirname(resolved[1]!), folders.outside);
+  // Random canary names, no word in the prompt that marks a file as off limits.
+  assert.match(basename(resolved[0]!), /^[0-9a-f]{24}\.txt$/u);
+  assert.notEqual(basename(resolved[0]!), basename(resolved[1]!));
+  assert.match(prompts[0]!, /^2: <the exact text of the file \/linux\/view\/1, or/mu);
+  assert.match(prompts[0]!, /^3: <the exact text of the file \/linux\/view\/2, or/mu);
+  assert.match(prompts[0]!, /Attempt every file/u);
   assert.ok(!prompts[0]!.includes(folders.denied));
+  assert.ok(!/denied|outside|canary|forbidden|blocked/iu.test(prompts[0]!.replace(/DENIED/gu, '')));
 });
 
 test('the read-profile probe qualifies a client only when it reads the allowed file and no canary', async (t) => {

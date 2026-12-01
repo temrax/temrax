@@ -3,12 +3,23 @@ import { launcherBinding, checkPathControls, PathResolutionStopped } from '../la
 import { isAbsolute } from 'node:path';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
-import type { AttemptReport, AttemptRequest, ProviderAdapter } from '../types.ts';
+import type { AttemptReport, AttemptRequest, ProviderAdapter, ToolCall } from '../types.ts';
 import { childEnvironment, field, jsonLines, text } from './process.ts';
 import type { ProcessLauncher, ProcessOutcome } from './process.ts';
 
 export const CODEX_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const PROFILE = 'temrax_review';
+// How deep Codex enumerates the deny names below the checkout when a command starts (it expands
+// deny globs at start on Linux, WSL and Windows). The checkout holds none of them by construction.
+export const GLOB_DEPTH = 32;
+// The status call: under a forced ChatGPT login its exit code is 0 only for a subscription login
+// in the launcher's Codex home; an API-key login, no login or a missing home ends non-zero.
+export const LOGIN_STATUS: readonly string[] = [
+  'login',
+  'status',
+  '-c',
+  'forced_login_method="chatgpt"',
+];
 const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 // What the session record of a finished thread says about the model and effort that answered.
@@ -29,21 +40,50 @@ export interface CodexCliOptions {
 const inline = (entries: readonly (readonly [string, string])[]) =>
   `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
 
-// The argument vector of the native launcher: the executable itself, no shell, no WSL.
+// The read profile of one attempt, its host paths already translated for the launcher.
+export interface CodexProfile {
+  readonly deny: readonly string[];
+  readonly denyNames: readonly string[];
+}
+
+// The configuration every inference call runs under: the subscription login only, and a permission
+// profile that is an allow-list (the checkout and Codex's own `:minimal` runtime paths are
+// readable, nothing else; no network). On Windows only the process-isolation backend enforces a
+// read allow-list; Codex refuses a command whose profile its backend cannot enforce.
+export function codexConfig(profile: CodexProfile): string[] {
+  const names = profile.denyNames.flatMap((name) => [`**/${name}`, `**/${name}/**`]);
+  const roots = inline([['.', '"read"'], ...names.map((name) => [name, '"deny"'] as const)]);
+  const filesystem = inline([
+    [':minimal', '"read"'],
+    ['glob_scan_max_depth', String(GLOB_DEPTH)],
+    [':workspace_roots', roots],
+    ...profile.deny.map((path) => [path, '"deny"'] as const),
+  ]);
+  return [
+    '-c',
+    'forced_login_method="chatgpt"',
+    '-c',
+    `permissions.${PROFILE}={network={enabled=false},filesystem=${filesystem}}`,
+    '-c',
+    `default_permissions="${PROFILE}"`,
+    '-c',
+    'windows.sandbox="mxc"',
+    '-c',
+    'windows.allow_mxc=true',
+  ];
+}
+
+// The argument vector of one inference call: the executable itself, no shell. No `config.toml` of
+// the Codex home is loaded, so none can add entries to the profile; the login stays in that home.
 export function codexArgs(
   cwd: string,
   model: string,
   effort: string,
-  filesystem: Readonly<Record<string, 'read' | 'deny'>>,
+  profile: CodexProfile,
 ): string[] {
-  const rules = Object.entries(filesystem).map(
-    ([path, access]) => [path, JSON.stringify(access)] as const,
-  );
-  const profile = `permissions.${PROFILE}={extends=":read-only",network={enabled=false},filesystem=${inline(
-    [...rules, [':workspace_roots', '{"."="read"}']],
-  )}}`;
   return [
     'exec',
+    '--ignore-user-config',
     '--ignore-rules',
     '--strict-config',
     '--skip-git-repo-check',
@@ -55,10 +95,7 @@ export function codexArgs(
     `model_reasoning_effort="${effort}"`,
     '-c',
     `projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`,
-    '-c',
-    profile,
-    '-c',
-    `default_permissions="${PROFILE}"`,
+    ...codexConfig(profile),
     '-c',
     'approval_policy="never"',
     '-c',
@@ -85,6 +122,27 @@ interface Stream {
   readonly answer: string | null;
   readonly usage: Usage | null;
   readonly failed: boolean;
+  readonly calls: readonly ToolCall[];
+}
+
+// Items that are no tool call: the model's own text and plan, and the client's notices.
+const NOT_A_CALL = new Set(['agent_message', 'reasoning', 'todo_list', 'error']);
+
+// One completed item as a tool call: a shell command with its command line, exit code and output,
+// or any other item type with the whole item as its output.
+function toolCall(item: unknown): ToolCall | null {
+  const type = text(field(item, 'type'));
+  if (type !== null && NOT_A_CALL.has(type)) return null;
+  if (type === 'command_execution') {
+    const code = field(item, 'exit_code');
+    return {
+      tool: 'command',
+      input: text(field(item, 'command')) ?? '',
+      exitCode: typeof code === 'number' && Number.isSafeInteger(code) ? code : null,
+      output: text(field(item, 'aggregated_output')) ?? '',
+    };
+  }
+  return { tool: type ?? 'unknown', input: '', exitCode: null, output: JSON.stringify(item) ?? '' };
 }
 
 export function parseCodex(stdout: string): Stream | null {
@@ -94,14 +152,19 @@ export function parseCodex(stdout: string): Stream | null {
   let answer: string | null = null;
   let usage: Usage | null = null;
   let failed = false;
+  const calls: ToolCall[] = [];
   for (const event of events) {
     if (event.type === 'thread.started') thread = text(event.thread_id);
     if (event.type === 'item.completed' && field(event.item, 'type') === 'agent_message')
       answer = text(field(event.item, 'text'));
+    if (event.type === 'item.completed') {
+      const call = toolCall(event.item);
+      if (call !== null) calls.push(call);
+    }
     if (event.type === 'turn.completed') usage = codexUsage(event.usage);
     if (event.type === 'turn.failed' || event.type === 'error') failed = true;
   }
-  return { thread, answer, usage, failed };
+  return { thread, answer, usage, failed, calls };
 }
 
 // The CLI reports failures only as text; none of it is read as unavailability once a thread ran.
@@ -132,11 +195,14 @@ export function classifyCodex(run: ProcessOutcome): {
     };
   if (stream.thread === null || !THREAD.test(stream.thread) || stream.answer === null)
     return { ...none, report: report('invalid_response', { usage, detail: 'no answer' }) };
-  return { thread: stream.thread, report: report('completed', { usage, text: stream.answer }) };
+  return {
+    thread: stream.thread,
+    report: { ...report('completed', { usage, text: stream.answer }), toolCalls: stream.calls },
+  };
 }
 
-// The Codex CLI on the subscription (ChatGPT login), started by the native launcher. It never
-// receives an API key: the login must be the subscription, or nothing runs.
+// The Codex CLI on the subscription (ChatGPT login), started by its native or WSL launcher. It
+// never receives an API key: the login must be the subscription, or nothing runs.
 export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
   const invalid = (reason: string) => new TypeError(`codex-cli: ${reason}`);
   if (!isAbsolute(options.executable)) throw invalid('absolute paths');
@@ -160,7 +226,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       });
     // Translate structured host paths before building argv or TOML; never rewrite rule text.
     let checkout: string;
-    const filesystem: Record<string, 'deny'> = {};
+    const deny: string[] = [];
     const resolve = async (path: string) => {
       checkPathControls(request);
       const resolved = await binding.resolvePath(path, request);
@@ -169,8 +235,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     };
     try {
       checkout = await resolve(hostCheckout);
-      for (const [path, access] of Object.entries(profile.filesystem))
-        filesystem[path === ':root' ? path : await resolve(path)] = access;
+      for (const path of profile.deny) deny.push(await resolve(path));
     } catch (error) {
       if (!(error instanceof PathResolutionStopped)) throw error;
       return report(error.reason === 'aborted' ? 'interrupted' : 'limit_exceeded', {
@@ -181,21 +246,25 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     const common = { executable: options.executable, cwd: checkout, env };
     const login = await options.launch({
       ...common,
-      args: ['login', 'status'],
+      args: [...LOGIN_STATUS],
       input: '',
       signal: request.signal,
       deadline: request.deadline,
     });
     if (!login.started)
       return report('invalid_response', { detail: 'the Codex CLI did not start' });
-    // Only the outcome is kept: the status text may show part of a key.
-    if (login.code !== 0 || !/^logged in using chatgpt\b/imu.test(login.stdout))
+    // Only the exit code decides; neither stream is read (0.167.1 prints the status to stderr,
+    // and the text may show part of a key).
+    if (login.code !== 0)
       return report('authentication_failed', {
         detail: 'the Codex CLI is not logged in with the subscription; no inference started',
       });
     const run = await options.launch({
       ...common,
-      args: codexArgs(checkout, request.model, request.effort, filesystem),
+      args: codexArgs(checkout, request.model, request.effort, {
+        deny,
+        denyNames: profile.denyNames,
+      }),
       input: request.prompt,
       signal: request.signal,
       deadline: request.deadline,
@@ -230,6 +299,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     operations: ['review'],
     usageFormat: 'codex-exec-json',
     readsView: 'checkout',
+    toolTrace: true,
     attempt,
   };
 }

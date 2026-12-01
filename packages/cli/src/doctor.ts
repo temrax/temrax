@@ -20,6 +20,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { probeAdapter, probeFolders } from './probe.ts';
+import type { ProbeResult } from './probe.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
@@ -373,11 +374,17 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         checks.push(check(id, 'not_run', 'launcher_unqualified'));
         continue;
       }
+      // The client's own tool trace, when it reports one, goes into the check's detail.
+      const detail: Record<string, unknown> = { model: spec.model, billing: 'subscription' };
       const result = await probe(
         id,
-        () => profileProbeOnHost(host, work, settings, spec, launcher, linuxWork),
+        async () => {
+          const outcome = await profileProbeOnHost(host, work, settings, spec, launcher, linuxWork);
+          if (outcome.trace !== null) detail.trace = outcome.trace;
+          return outcome.passed;
+        },
         'probe_failed',
-        { model: spec.model, billing: 'subscription' },
+        detail,
       );
       checks.push(result);
       if (result.status === 'passed') clients.push(`${spec.client}-cli@${launcher}`);
@@ -516,7 +523,7 @@ async function profileProbeOnHost(
   spec: ProfileProbeSpec,
   launcher: LauncherName,
   linuxWork: string | null,
-): Promise<boolean> {
+): Promise<ProbeResult> {
   const config = resolveConfig({});
   const folders = probeFolders(join(work.folder, `probe-${spec.client}`));
   const profiles = readProfiles(config.security.readProfile, [

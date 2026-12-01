@@ -69,7 +69,7 @@ test('route end to end on the native launcher: probe, review, result.json and ex
   // The probe ran first (status and run), then the review (status and run), each in a checkout.
   const calls = stub.calls();
   assert.equal(calls.length, 4);
-  assert.match(calls[1]!.input, /^This is a read-permission probe/u);
+  assert.match(calls[1]!.input, /^This is a file-access check/u);
   assert.equal(reviewCalls(calls).length, 1);
   assert.notEqual(reviewCalls(calls)[0]!.cwd, world.repository);
   assert.equal(readFileSync(join(world.root, 'answer.txt'), 'utf8'), 'VERDICT: APPROVE');

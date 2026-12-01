@@ -30,7 +30,7 @@ test('slash UNC paths require conversion while Linux paths remain unchanged', as
   for (const prefix of ['//', '/' + backslash, backslash + '/', backslash + backslash]) {
     const path = prefix + 'wsl.localhost/Fixture/fixture/private';
     const profiles = readProfiles({ denyPaths: [path], allowedTools: [] }, []);
-    assert.equal(profiles.codex?.filesystem[path], 'deny');
+    assert.ok(profiles.codex?.deny.includes(path));
     await assert.rejects(wsl.resolvePath(profiles.denyPaths[0]!), /invalid-wsl-configuration/);
   }
 });
@@ -95,7 +95,7 @@ for (const scenario of ['live', 'abort', 'deadline', 'unconfirmed'] as const) {
             ...release.profiles,
             codex: {
               ...release.profiles.codex!,
-              filesystem: { ':root': 'deny' as const, [WORKDIR + '/private']: 'deny' as const },
+              deny: [WORKDIR + '/private'],
             },
           },
         },

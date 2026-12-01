@@ -30,9 +30,15 @@ export interface ReadProfiles {
     // The deny rules; the checkout's allow rule is added per attempt (`claudeRules`).
     readonly deny: readonly string[];
   };
-  // Null when the Codex CLI cannot enforce the profile: its shell reads, lists and searches alike,
-  // so it runs only when all three tools are allowed.
-  readonly codex: { readonly filesystem: Readonly<Record<string, 'deny'>> } | null;
+  // An allow-list for the Codex CLI's commands: the checkout and the client's own runtime paths
+  // (its `:minimal`) are readable, nothing else; `deny` (host paths) and `denyNames` (names at any
+  // depth of the checkout) are refused in addition. Null when the Codex CLI cannot enforce the
+  // profile: its shell reads, lists and searches alike, so it runs only when all three tools are
+  // allowed.
+  readonly codex: {
+    readonly deny: readonly string[];
+    readonly denyNames: readonly string[];
+  } | null;
 }
 
 export interface ReadProfileInput {
@@ -90,12 +96,7 @@ export function readProfiles(profile: ReadProfileInput, hostDeny: readonly strin
     claude: { tools: tools.map((tool) => CLAUDE_TOOLS[tool]), deny },
     codex:
       tools.length === READ_TOOLS.length
-        ? {
-            filesystem: Object.fromEntries([
-              [':root', 'deny'],
-              ...denyPaths.map((path) => [path, 'deny'] as const),
-            ]),
-          }
+        ? { deny: denyPaths, denyNames: ['.git', ...FIXED_DENY_NAMES] }
         : null,
   };
 }
