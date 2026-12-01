@@ -18,7 +18,24 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const folders = ['suite-format', 'vcs-local', 'bench', 'cli'];
+const folders = [
+  'suite-format',
+  'vcs-local',
+  'bench',
+  'schema',
+  'core',
+  'pricing',
+  'supervisor',
+  'router',
+  'cli',
+];
+// Files beside `src` that a package ships.
+const extraFiles = {
+  'suite-format': ['task-v1.schema.json'],
+  schema: ['result-v1.schema.json', 'config-v1.schema.json'],
+  pricing: ['price-catalog.json', 'price-catalog-v1.schema.json'],
+  supervisor: ['check-storage.js'],
+};
 const compiler = fileURLToPath(
   new URL('./bin/tsc', import.meta.resolve('typescript/package.json')),
 );
@@ -49,17 +66,20 @@ function stagePackages(stage) {
     const copy = join(stage, 'packages', folder);
     for (const file of ['package.json', 'src'])
       cpSync(join(original, file), join(copy, file), { recursive: true });
-    if (folder === 'suite-format')
-      cpSync(join(original, 'task-v1.schema.json'), join(copy, 'task-v1.schema.json'));
+    for (const file of extraFiles[folder] ?? []) cpSync(join(original, file), join(copy, file));
   }
-  const bench = join(stage, 'packages/bench');
-  mkdirSync(join(bench, 'node_modules/@temrax'), { recursive: true });
-  for (const folder of ['suite-format', 'vcs-local'])
-    symlinkSync(
-      join(stage, 'packages', folder),
-      join(bench, 'node_modules/@temrax', folder),
-      'junction',
-    );
+  // Each staged package sees its workspace dependencies as siblings, as in development.
+  for (const folder of folders) {
+    const copy = join(stage, 'packages', folder);
+    const dependencies = Object.keys(manifest(copy).dependencies ?? {});
+    if (dependencies.length > 0) mkdirSync(join(copy, 'node_modules/@temrax'), { recursive: true });
+    for (const name of dependencies)
+      symlinkSync(
+        join(stage, 'packages', name.replace('@temrax/', '')),
+        join(copy, 'node_modules', name),
+        'junction',
+      );
+  }
 }
 function packWorkspace(stage) {
   for (const folder of folders) {

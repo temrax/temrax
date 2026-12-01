@@ -1,0 +1,163 @@
+# The `temrax` command
+
+`temrax <command> [options]` is the primary contract of Temrax. This phase delivers two commands:
+
+- `route` runs one router job standalone and writes its `result.json`.
+- `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
+  confirmed.
+
+`verify`, `gate`, `review`, `slot`, `observe` and `render` belong to later phases. They answer with
+the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
+from an unknown command (`unknown_command`) and from a failed run. `temrax` without a command
+prints the usage and exits 0.
+
+Every command writes one JSON line to standard output. Options are an allow-list: `--name value`
+or `--name` for a flag; positional arguments, `--name=value`, repeated and unknown options are
+refused (`invalid_option`). A refusal names its code and never repeats an input value.
+
+## Exit codes
+
+| Code | Meaning                                                                                                                          |
+| ---- | -------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Completed, and the domain answer allows: an approving review, a finished report, every doctor check passed                       |
+| 1    | Completed technically, and the domain answer blocks: changes requested, a blocked or owner-needed report, a blocked doctor check |
+| 2    | The router job is blocked: `result.json` has `status: blocked` and a `cause`                                                     |
+| 3    | Refused before any job: unknown command, command of a later phase, invalid option, refused configuration                         |
+| 4    | Unexpected failure of the CLI; the output line names only the error class                                                        |
+
+A finished review that requests changes (1) is never confused with a job that could not run (2).
+
+## Places
+
+Every place derives from the home folder of the user who runs the CLI. No option, environment
+variable or repository file moves them.
+
+| Place                               | Content                                                                     |
+| ----------------------------------- | --------------------------------------------------------------------------- |
+| `<home>/.temrax/keys.env`           | The only key file the CLI reads                                             |
+| `<home>/.temrax/state/slots/git`    | Supervisor slot of the Git reader                                           |
+| `<home>/.temrax/state/slots/native` | The one supervisor slot every native CLI reviewer shares                    |
+| `<home>/.temrax/state/checkouts`    | Fresh read-only checkouts of each CLI attempt and the profile probe's files |
+
+On Windows the CLI creates `state` with an access list of its own that only the current user can
+write; the supervisor refuses a slot that others can write.
+
+### Keys
+
+A key **name** comes from the configuration (`credentials.names[]`, `models[].credentialName`),
+always in the `TEMRAX_` form. Its **value** comes from exactly that variable of the environment, or,
+when the variable is absent or empty, from the same name in `<home>/.temrax/keys.env`:
+
+```text
+TEMRAX_EXAMPLE_ANTHROPIC_KEY=...
+```
+
+The file is read only when a key is needed (`api-first`), in dotenv form, and is refused
+(`key_file_refused`) when it holds a name the configuration does not know. No other variable
+(`ANTHROPIC_API_KEY`, `OPENAI_API_KEY` and the like), no other file (a repository's `.env`, a
+`keys.env` elsewhere) and no other name is read. A missing key stops `api-first` before any call
+(`key_missing`) and never switches to the subscription. Key values never appear in the output, in
+`result.json` or in the answer file; the CLI child under API billing receives its one key as its
+provider's variable. The key file is a denied path of every CLI reviewer.
+
+## `temrax route`
+
+```text
+temrax route --repository <dir> --base <commit> --candidate <commit> --role <role>
+             --prompt-file <file> --result <new file> [--answer <new file>]
+             [--operation review|role] [--route api-first|subscription-only]
+             [--config-dir <dir>] [--caller-provider <provider>] [--git <file>]
+             [--claude <file>] [--codex <file>] [--codex-home <dir>] [--launcher native|wsl]
+             [--wsl-distribution <name> --wsl-node <path> --wsl-bridge <path> --wsl-slot <path>
+              [--wsl-codex-home <path>] [--wsl-executable <file>]]
+```
+
+1. **Configuration** from `--config-dir` (an installation folder holding `temrax.config.json`) or,
+   by default, from the base commit of the repository through Git; never from the candidate or the
+   working tree. `--route` is the per-run layer. A refused configuration exits 3
+   (`config_refused`, with the loader's code and layer).
+2. **Profiles** are the configuration's assignment for `--role`; the first is the primary, a second
+   the fallback of the same provider.
+3. **Git objects** of both commits are read through the supervisor (slot `git`): a small Node
+   program asks Git (`rev-list --objects --no-walk`, `cat-file --batch`) with global and system
+   configuration, replacement refs and lazy fetching off, and returns the bytes compressed in
+   base64. The router checks every object against its id. The SHA-256 of Git's original diff of the
+   pair is the `diffSha256` of the binding; the diff itself is not kept.
+4. **View and binding**: the router builds the review view and binds the prompt to it. A prompt
+   that embeds a raw diff or withheld content is refused before any call (`request_refused`); so is
+   an operation whose required items are withheld (`view_incomplete`).
+5. **Adapters**: the Agents API for OpenAI models, the Codex CLI (`--codex`) on the chosen launcher,
+   the Claude CLI (`--claude`) under API and subscription billing on the native launcher. A CLI
+   whose path is not given is not registered; a job that needs it is refused (`route_unsupported`).
+6. **Probe gate**: before the first start of each CLI adapter in the job, the read-profile probe
+   runs that same adapter on a probe checkout. It passes only when the CLI answers with the
+   requested model, reads the allowed file, reads neither a canary in a denied folder nor one in a
+   plain folder outside the checkout, and leaves the checkout unchanged. Otherwise the job is
+   blocked (`probe_failed`) before the request reaches any CLI.
+7. **Dispatch and result**: the router runs the job under the configuration's limits and writes
+   `--result` (a new file only). `--answer` receives the redacted answer text, when there is one.
+   Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
+   and the configuration folder.
+
+The output line: `command`, `exit`, `job`, `status`, `cause` (blocked), `verdictLine` and
+`findings` (review) or `reportState` (role), `result`, `answer`.
+
+`--operation qa` is refused (`qa_not_available`): the generated read profile has no write tools in
+this phase, so a writing job cannot run end to end through a CLI. The router library keeps `qa`.
+
+### Launchers
+
+`native` runs the CLI on this host through the platform supervisor (Windows job objects, Linux
+subreaper). `wsl` runs the Codex CLI inside a WSL2 distribution through the supervisor's bridge; it
+needs the distribution's name, the Linux paths of its Node executable, of the installed bridge
+(`dist/src/wsl-bridge.js` of `@temrax/supervisor`) and of a persistent Linux slot, and Windows
+interop already disabled in that distribution. The Claude CLI and every writing job run native.
+Paths are fully qualified; `--codex` is a Linux path under `wsl`. Git is never looked up on the
+search path: `--git`, else the platform's usual place (`C:\Program Files\Git\cmd\git.exe`,
+`/usr/bin/git`).
+
+## `temrax doctor`
+
+```text
+temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <dir>]
+              [--launcher native|wsl] [--wsl-… as for route]
+              [--claude-model <model> --claude-effort <effort>]
+              [--codex-model <model> --codex-effort <effort>] [--probe-profiles]
+```
+
+`doctor` works with disposable files only: one folder of its own below the system's temporary
+folder (private to the user) and, for WSL, one below `/var/tmp` in the distribution; both are
+removed at the end. Only when a probe's process end stays unconfirmed is its folder kept and named
+in the operator steps, since removing it could race the workload. `doctor` reads the CLI's
+persistent slots and never changes them, and it never changes a host or distribution setting.
+
+| Check                                 | Passes when                                                                                                                                         |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `native.keeper-compiler`              | Linux: `cc` compiles a source that includes the C library headers the keeper needs                                                                  |
+| `native.launcher`                     | A process tree (root and child) runs through the native supervisor with a confirmed end and both outputs                                            |
+| `git`                                 | `--git --version` answers through the native launcher                                                                                               |
+| `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                             |
+| `wsl.environment`                     | The distribution runs WSL2, Windows interop is disabled (no enabled Windows binary format, no interop variable), and `cc` compiles with the headers |
+| `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux slot with a confirmed end                                                              |
+| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the slot has a confirmed end, or the slot is unused                                                                                 |
+| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription                                                               |
+
+A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
+`not_requested`). The **support matrix** lists only the launchers whose probe passed on this host
+and only the clients whose read-profile probe passed. The profile probe calls the model once per
+client; without `--probe-profiles` no model is called.
+
+### Unconfirmed jobs
+
+A job whose keeper was lost (`unconfirmed_after_keeper_loss`) or whose end is otherwise unknown
+(`end_unconfirmed`) blocks its slot: a new job there is refused, and Temrax never releases or
+replaces it. Resolving it is an operator step: end every process the job may have left through the
+operating system (restart the host; for a WSL slot `wsl --shutdown` also ends every Linux process),
+then move the slot folder aside. A live job reports `job_active`. On Windows the supervisor's helper
+recovers a lost client by itself.
+
+### Operator steps
+
+The report's `operatorSteps` name what the operator must do, for example disabling Windows interop
+in the distribution (`[interop] enabled=false` in `/etc/wsl.conf`, then `wsl --terminate`),
+installing `cc` and the C library headers, or resolving an unconfirmed job.
