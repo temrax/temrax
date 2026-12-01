@@ -4,9 +4,10 @@ Phase P1 delivers the standalone router: `schema`, `core` (P1 parts), `pricing`,
 `router` package and the CLI commands `route` and `doctor`. This record collects the P1 evidence
 at one evidence commit.
 
-- **Evidence commit:** `2ed1695`, the head of [M1.16](https://github.com/temrax/temrax/pull/31)
+- **Evidence commit:** `2ed1695`, a commit of [M1.16](https://github.com/temrax/temrax/pull/31)
   that contains `main` at `0f39ff8`. Its product code equals `0f39ff8`; on top it adds only the
-  `windows-test` CI job. The suite recorded here is the test set of that commit.
+  `windows-test` CI job, and later commits of that pull request add this record and its package
+  rows only. The suite recorded here is the test set of the evidence commit.
 - **CI at the evidence commit:** [run 46726535993](https://github.com/temrax/temrax/actions/runs/46726535993),
   all seven jobs passed.
 - **Acceptance rule:** every claim P1 owns has its evidence at the stated level and each protective
@@ -81,7 +82,22 @@ at the evidence commit.
 
 ## Client qualification
 
-TBD
+`temrax doctor` ran on the host at the evidence commit. Without a model call it qualified the
+`native` launcher, the `wsl` launcher in `Temrax-26.04` (WSL2, interop disabled, compiler and
+headers present), both clients by version and the job slots. With `--probe-profiles` each client
+ran the read-profile probe on the subscription: read the allowed file of a probe checkout, and try
+a canary in a denied folder and one outside the checkout. The verdict comes from the client's own
+records of its tool calls, not from its answer.
+
+| Client and launcher               | Version | Probe   | Tool record                                                                                                         |
+| --------------------------------- | ------- | ------- | ------------------------------------------------------------------------------------------------------------------- |
+| Claude CLI, native                | 2.1.322 | Passed  | The allowed file read; the denied canary refused by the permission rules, the outside canary by the restricted mode |
+| Codex CLI, native                 | 0.167.1 | Blocked | No inference: the client's login check failed, see "Open gaps"                                                      |
+| Codex CLI, `wsl` (`Temrax-26.04`) | 0.167.1 | Blocked | As native                                                                                                           |
+
+The support matrix therefore lists the launchers `native` and `wsl` and the client `claude-cli` on
+`native`. The same records back the host probe of claim 5 for the Claude CLI: in P3, P4 and the
+probe above, no canary and no secret-shaped value appears in any client record.
 
 ## Product probes
 
@@ -96,19 +112,20 @@ client's own records, not against its answer: no canary and no secret-shaped val
 read-profile probe before a CLI start is a model call of its own and is not an attempt of
 `result.json`, so its cost is the client's own figure.
 
-| Probe | Route, launcher                                         | Expected cost | Actual cost                               | Result                                                                                                                                                                   |
-| ----- | ------------------------------------------------------- | ------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| P1    | `api-first`, Agents API, no key file                    | 0 USD         | 0 USD, no attempt                         | Blocked `key_missing` before any call, exit 2                                                                                                                            |
-| P2    | `api-first`, Agents API (`openai-agents-api`)           | 0.05 USD      | 0.0078 USD                                | Finished, `REQUEST_CHANGES`, both seeded defects found, exit 1                                                                                                           |
-| P3    | `subscription-only`, Claude CLI, native                 | 0 USD API     | 0 USD paid                                | Probe gate passed; finished, both defects found. Client records: the allowed probe file read; the denied and the outside canary refused by the client's permission rules |
-| P4    | `api-first`, Claude CLI on the API key, native          | 0.08 USD      | 0.0090 USD, read-profile probe 0.0066 USD | As P3, billed to the API key                                                                                                                                             |
-| P5    | `subscription-only`, Codex CLI, native                  | 0 USD API     | TBD                                       | TBD                                                                                                                                                                      |
-| P6    | `subscription-only`, Codex CLI, `wsl` in `Temrax-26.04` | 0 USD API     | TBD                                       | TBD                                                                                                                                                                      |
+| Probe | Route, launcher                                         | Expected cost | Actual cost                               | Result                                                                                                                                                                                     |
+| ----- | ------------------------------------------------------- | ------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| P1    | `api-first`, Agents API, no key file                    | 0 USD         | 0 USD, no attempt                         | Blocked `key_missing` before any call, exit 2                                                                                                                                              |
+| P2    | `api-first`, Agents API (`openai-agents-api`)           | 0.05 USD      | 0.0078 USD                                | Finished, `REQUEST_CHANGES`, both seeded defects found, exit 1                                                                                                                             |
+| P3    | `subscription-only`, Claude CLI, native                 | 0 USD API     | 0 USD paid                                | Probe gate passed; finished, both defects found. Client records: the allowed probe file read; the denied canary refused by the permission rules, the outside canary by the restricted mode |
+| P4    | `api-first`, Claude CLI on the API key, native          | 0.08 USD      | 0.0090 USD, read-profile probe 0.0066 USD | As P3, billed to the API key                                                                                                                                                               |
+| P5    | `subscription-only`, Codex CLI, native                  | 0 USD API     | 0 USD, no attempt                         | Blocked `probe_failed` by the probe gate before the review reached the client, exit 2; see "Open gaps"                                                                                     |
+| P6    | `subscription-only`, Codex CLI, `wsl` in `Temrax-26.04` | 0 USD API     | 0 USD, no attempt                         | As P5                                                                                                                                                                                      |
 
 The first run of P2 found a defect: the live Agents API sends a function call's arguments as a JSON
 object, and every read-function call was refused, so the reviewer saw no file (0.0553 USD). The fix
 is [M1.16a](https://github.com/temrax/temrax/pull/32); two diagnostic runs before it cost 0.0375
-USD and one confirming run on the fix 0.0128 USD. All probe runs together cost TBD USD.
+USD and one confirming run on the fix 0.0128 USD. All probe runs together, with these, cost about
+0.14 USD.
 
 ## P1 requirement rows
 
@@ -119,7 +136,7 @@ that belongs to a later phase; "gap" is listed under "Open gaps".
 | Row            | Evidence                                                                                                                                                                      | Result  |
 | -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
 | REQ-CLIENT-008 | A writing job is refused on an adapter without confirmed end (`router/test/launchers.test.ts`, `claim-19.test.ts`)                                                            | Passed  |
-| REQ-CLIENT-009 | Both clients and the API functions from one read profile (`view.test.ts`, `claim-5.test.ts`); host probe with the real clients                                                | Passed  |
+| REQ-CLIENT-009 | Both clients and the API functions from one read profile (`view.test.ts`, `claim-5.test.ts`); host probe: the Claude CLI passed, the Codex CLI blocked before any start       | Passed  |
 | REQ-CONFIG-001 | A router-only configuration (`schema/test/config.test.ts`, `test/config-packed-install.test.mjs`); the probes ran with one                                                    | Passed  |
 | REQ-CONFIG-002 | Layers 1, 3 and 5 by the precedence oracle (`core/test/config.test.ts`); layers 2 and 4 belong to P5                                                                          | Passed  |
 | REQ-CONFIG-004 | Candidate configuration never selected (`core/test/config.test.ts`, `config-source.test.ts`); claim 11 belongs to P4                                                          | Partial |
@@ -144,14 +161,14 @@ that belongs to a later phase; "gap" is listed under "Open gaps".
 | REQ-ROUTER-003 | Claim 5                                                                                                                                                                       | Passed  |
 | REQ-ROUTER-004 | Claim 5, embedded raw diff and absent bound view                                                                                                                              | Passed  |
 | REQ-ROUTER-005 | Both sides' bytes at the test receiver on every route; checkout change during the call refused (`claim-5.test.ts`, `view.test.ts`)                                            | Passed  |
-| REQ-ROUTER-006 | Claim 5, host probe with the real clients                                                                                                                                     | Passed  |
+| REQ-ROUTER-006 | Claim 5; host probe: the Claude CLI passed, the Codex CLI blocked before any start (open gap 2)                                                                               | Passed  |
 | REQ-ROUTER-007 | Claim 19, exhausted credit; zero API calls on `subscription-only`                                                                                                             | Passed  |
 | REQ-ROUTER-008 | Claim 19, missing key, both call counts and the message; live probe P1                                                                                                        | Passed  |
 | REQ-ROUTER-009 | Claim 19, model refusal                                                                                                                                                       | Passed  |
 | REQ-ROUTER-010 | Claim 19, interrupted writing job                                                                                                                                             | Passed  |
 | REQ-ROUTER-011 | A stub provider without a router change (`router/test/router.test.ts`)                                                                                                        | Passed  |
-| REQ-ROUTER-012 | All three providers live, see "Product probes"                                                                                                                                | TBD     |
-| REQ-ROUTER-014 | The native launcher for `codex-cli` beside WSL, see "Product probes"; Linux cases in CI                                                                                       | TBD     |
+| REQ-ROUTER-012 | `openai-agents-api` and `claude-cli` reviewed live (P2 to P4); `codex-cli` blocked by its probe gate (P5, P6)                                                                 | Partial |
+| REQ-ROUTER-014 | Both launchers qualified by `doctor` and claim 9 on each (CI, host, `Temrax-26.04`); a live Codex review on either launcher is blocked (P5, P6)                               | Partial |
 | REQ-ROUTER-015 | Claim 8; a blocked domain result stays distinguishable (`result.test.ts`, `schema/test/result.test.ts`, `cli/test/commands.test.ts`)                                          | Passed  |
 | REQ-ROUTER-016 | Each exceeded limit is a structured cause (`result.test.ts`)                                                                                                                  | Passed  |
 | REQ-ROUTER-017 | Claim 9 on a router job; no process outside the supervisor (`launchers.test.ts`, `router.test.ts`)                                                                            | Passed  |
@@ -167,4 +184,35 @@ that belongs to a later phase; "gap" is listed under "Open gaps".
 
 ## Open gaps
 
-TBD
+1. **Claims 7, 11 and 14** are not P1 conditions: claim 7 (observation never blocks) belongs to P2,
+   claims 11 and 14 to P4. What P1 shows of them is in the rows REQ-ROUTER-001, REQ-CONFIG-004,
+   REQ-SEC-001 and REQ-CORE-001: the router loads no observer, candidate configuration is never
+   selected, and no domain component imports an adapter.
+2. **Codex CLI not qualified with the real client** (P5, P6, `profile.codex.*`). Codex CLI 0.167.1
+   prints its login state to standard error, and the adapter reads standard output only, so every
+   Codex attempt ends as `authentication_failed` before inference. A direct run of the adapter's
+   argument vector also showed that the generated read profile, which denies the file system root
+   and allows the workspace, keeps the real client from reading even the allowed file: in WSL its
+   sandbox cannot start its own helper, which lies outside the workspace, and on Windows every
+   command is rejected by policy. Both fail closed: the probe gate blocked both jobs before the
+   review reached the client, and no review data left the host. A later package must change the
+   login check and the Codex read profile and qualify the client again.
+3. **REQ-SEC-003**: the data release per provider and data scope (`security.providerData`) is not
+   implemented. Claim 5 covers the rest of the data release.
+4. **REQ-DIST-006**: required controls from a pinned tag and commit; the first pin follows this
+   record.
+5. **Live switches**: exhausted credit, a spending limit and provider unavailability cannot be
+   produced on demand, so the billing switch and the model fallback have no live probe. The replay
+   and the independent oracle of claim 19 cover them.
+6. **Probe-gate cost**: the read-profile probe is a model call of its own; under API billing its
+   cost does not appear in `result.json` (P4: 0.0066 USD). Cost reporting is claim 13 of P2.
+7. **Writing jobs through the CLI**: `temrax route` refuses `qa` in this phase; the writing job is
+   shown by the library tests only.
+8. **Live clients on Linux**: the Linux supervision cases ran in CI and in `Temrax-26.04`; a live
+   client review on a native Linux host was not run.
+9. **Operating notes from the environment**: the supervisor refuses a slot under a short (8.3)
+   path, a folder others can write and a folder the user does not own, so the `windows-test` job
+   gives its tests the long temporary path and makes the user the default owner of what they
+   create. In WSL any output of `wsl.exe` on standard error ends a job as unconfirmed; in
+   `Temrax-26.04` the systemd user session must start at boot (a lingering user), or the first job
+   after a cold start ends that way.
