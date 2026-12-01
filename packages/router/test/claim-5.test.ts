@@ -538,6 +538,9 @@ test('a raw diff behind a line prefix or another line terminator is refused; pro
     'Header diff --git a/x b/x',
     '12: index 0123456..89abcde 100644',
     '| --- a/src/app.ts |',
+    'Xindex 0123456..89abcde 100644',
+    'X--- a/x',
+    'X+++ b/x',
   ])
     assert.throws(
       () => bindRequest(view, { operation: 'review', prompt }),
@@ -549,4 +552,29 @@ test('a raw diff behind a line prefix or another line terminator is refused; pro
       .operation,
     'review',
   );
+});
+
+test('patterns changed while a view is built neither change the view nor its recorded rules', async () => {
+  const objects = memoryObjects();
+  const base = objects.commit({ 'a.txt': 'a\n' });
+  const candidate = objects.commit({
+    'a.txt': 'b\n',
+    'private/x.txt': 'released under the first rules\n',
+  });
+  const security = { ...config.security, exclude: [] as string[] };
+  const changing = {
+    read: async (id: string) => {
+      if (!security.exclude.includes('private')) security.exclude.push('private');
+      return objects.read(id);
+    },
+  };
+  const view = await buildView({ objects: changing, base, candidate, security: { ...security } });
+  assert.ok(view.files.candidate.some((file) => file.path === 'private/x.txt'));
+  const strict = { ...config.security, exclude: ['private'] };
+  const h = receiver(view, { api: ['complete'], security: strict });
+  await assert.rejects(
+    h.run(requestFor(CHANNELS[0]!, view)),
+    (error: unknown) => error instanceof RouterRefusal && error.code === 'view_unbound',
+  );
+  assert.equal(h.apiRequests.length, 0);
 });

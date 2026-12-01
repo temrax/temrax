@@ -52,10 +52,10 @@ const ATTACHMENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 // line terminator splits lines.
 const RAW_DIFF_SIGNATURE = [
   /diff --(?:git|cc|combined) \S/u,
-  /\bindex [0-9a-f]{7,}\.\.[0-9a-f]{7,}/u,
+  /index [0-9a-f]{7,}\.\.[0-9a-f]{7,}/u,
   /@@+ -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )*\+\d+(?:,\d+)? @@/u,
-  /(?:^|[\s:>|])--- (?:a\/|\/dev\/null|base\/)/u,
-  /(?:^|[\s:>|])\+\+\+ (?:b\/|\/dev\/null|candidate\/)/u,
+  /--- (?:a\/|\/dev\/null|base\/)/u,
+  /\+\+\+ (?:b\/|\/dev\/null|candidate\/)/u,
   /GIT binary patch/u,
 ];
 

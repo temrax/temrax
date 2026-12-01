@@ -316,11 +316,16 @@ export interface ViewInput {
 // Builds the review view of a commit pair from Git objects only.
 export async function buildView(input: ViewInput): Promise<ReviewView> {
   const { objects, base, candidate } = input;
+  // One copy of the patterns, taken before the first read, decides the view and names it.
+  const security: SecurityRules = Object.freeze({
+    exclude: Object.freeze([...input.security.exclude]),
+    secretPatterns: Object.freeze([...input.security.secretPatterns]),
+  });
   if (!isObjectId(base) || !isObjectId(candidate) || base.length !== candidate.length)
     throw new ViewRefusal('base and candidate must be full object ids of one format');
   let rules: ReleaseRules;
   try {
-    rules = releaseRules(input.security);
+    rules = releaseRules(security);
   } catch {
     throw new ViewRefusal('invalid exclusion or secret pattern');
   }
@@ -349,7 +354,7 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
     format: VIEW_FORMAT,
     base,
     candidate,
-    rules: rulesDigest(input.security),
+    rules: rulesDigest(security),
     files,
     changes: changeList(sides.base, sides.candidate),
     omissions,
