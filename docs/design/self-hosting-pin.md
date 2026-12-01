@@ -1,0 +1,79 @@
+# Design note: first pin, stage plan and pinned review starter
+
+Scope: REQ-DIST-006 and step 1 of the self-hosting ladder in
+[record 0016](../architecture/adr/0016-self-hosting-and-stages.md). Temrax's own cross-family reviews
+move from an external review tool to the Temrax router at a pinned revision. This is a rule change:
+the first pin has no predecessor, so stage-0 CI and one review through the external tool check it,
+and that combination is also its fallback.
+
+## Decisions
+
+1. **Tag.** `pin-1`, an annotated tag on a commit of `main` whose required checks are green: the
+   head of `main` when this pull request is final. The tag is pushed only after this pull request
+   merges. Names of the form `pin-<n>` never match `v*`, so the release workflow (which triggers
+   only on pushed `v*` tags) does not run, and CI does not run on tag pushes. The tag ruleset that
+   blocks update and deletion of `refs/tags/v*` also covers `refs/tags/pin-*`, with no bypass
+   actor; it is applied before the tag is pushed. A later pin is a new tag `pin-<n+1>` set by a rule
+   pull request; no pin tag is moved or deleted.
+2. **Pin record.** `temrax.pin.json` at the repository root: `schemaVersion`, `tag`, `commit` (full
+   object id). Closed shape; anything else is refused.
+3. **Stage plan.** The records live in `delivery.stages` of the repository's own
+   `temrax.config.json` (the existing configuration contract: component, stage, date, evidence,
+   decision); `docs/delivery/self-hosting.md` shows them as a table, and a test keeps both equal.
+   The router enters as `observing`: for the next three own pull requests it is the only review
+   route on trial, and every `result.json` (view, omissions, cost) is read; a defect sends reviews
+   back to the external tool and lowers the stage by a rule pull request. `required` needs the
+   owner's decision after the trial and is not part of this change.
+4. **Review configuration.** The same root `temrax.config.json`: role `review-of-claude` (an OpenAI
+   model over the Agents API) and `review-of-codex` (an Anthropic model over the Claude CLI), key
+   names `TEMRAX_OPENAI_API_KEY` and `TEMRAX_ANTHROPIC_API_KEY`, route `api-first`, a job budget and
+   a job time limit. The router reads it from the base commit through Git, never from the candidate.
+5. **Tool checkout.** A separate clone of this repository at the pin, one folder per pin, outside
+   every worktree; nobody commits there; dependencies installed with the frozen lockfile.
+6. **Starter** `scripts/pinned-review.ts`, run from a checkout on `main`, never from a pull request
+   worktree. Options are an allow-list: `--author claude|codex`, `--repository`, `--base`,
+   `--candidate` (full ids), `--prompt-file`, `--out` (new folder), `--tool`, `--git`, `--claude`,
+   `--check`. It refuses unless all of these hold:
+   - the base is an ancestor of `refs/remotes/origin/main` and of the candidate;
+   - its own source is byte-equal to `scripts/pinned-review.ts` at the base;
+   - pin record and configuration are read at the base; the router's stage record is `observing` or
+     `required`; every profile of the author's role is of the other provider, and that provider is
+     `openai` or `anthropic`;
+   - the tool checkout is not inside the candidate repository, is clean, its `HEAD` is the pinned
+     commit, and the tag peels to that commit both locally and at `origin` (`ls-remote`): a moved,
+     deleted or missing tag refuses.
+
+   It then builds its own argument list for `temrax route` of the tool checkout: role by author,
+   `--route api-first`, `--caller-provider` of the author, `--result` and `--answer` in `--out`,
+   `--claude` only for the Codex author. It never passes `--codex`, `--launcher`, `--config-dir` or
+   any caller-supplied argument. With `--check` it verifies and stops before any model call. It
+   writes `starter.json` (pin, commits, role, argument list, exit code) next to `result.json`.
+
+7. **No Codex CLI.** Without `--codex` the Codex adapter is not registered; an OpenAI attempt that
+   would switch to the subscription stops instead. Enabling it is a later rule pull request after
+   the Codex route is qualified.
+8. **Budget.** `router.maxBudgetUsd` bounds the job: the Claude CLI receives it as its own spending
+   limit inside the attempt; the router starts no further API attempt once the spend reaches it and
+   marks the result `budget_exceeded` when an attempt overshoots. Inside one Agents API attempt the
+   pinned router has no spending stop: that attempt is bounded by the job time limit only. This is a
+   named gap with a follow-up router change and a later pin; until then the trial reads the cost of
+   every `result.json`.
+9. **Fallback.** A refusal of the starter, a blocked job (CLI exit 2, 3 or 4) or a defect found in
+   `result.json` sends that review to the external tool. The pull request names, per review round,
+   the router used and, for a fallback, the starter record or the cause. Nothing falls back
+   silently or automatically.
+
+## Threat model
+
+In scope: a starter that reads pin, plan or configuration from the pull request under review; a
+tag that can move, be deleted or starts the release workflow; a review routed over the Codex CLI
+before it is qualified; a silent fallback to the external tool without a record; a review whose
+cost is not bounded by the configured budget; private content in the repository (host paths, user
+or host names, identifiers). Out of scope (minor at most): the 0.1.0 release, npm and its
+environment; later ladder steps; the Codex route itself.
+
+## Proof
+
+One real review through the pinned router on an already reviewed commit pair, compared with the
+external tool's result for the same pair: verdict, findings per severity, cost per attempt, view
+hash and omissions.
