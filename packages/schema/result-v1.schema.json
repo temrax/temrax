@@ -1,0 +1,325 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Router result, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "job": {
+      "$ref": "#/$defs/text"
+    },
+    "operation": {
+      "enum": ["review", "qa", "role"]
+    },
+    "route": {
+      "enum": ["api-first", "subscription-only"]
+    },
+    "status": {
+      "enum": ["finished", "blocked"]
+    },
+    "binding": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/binding"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "attempts": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/attempt"
+      }
+    },
+    "verdictLine": {
+      "enum": ["VERDICT: APPROVE", "VERDICT: REQUEST_CHANGES"]
+    },
+    "findings": {
+      "$ref": "#/$defs/findings"
+    },
+    "reportState": {
+      "enum": ["finished", "owner_needed", "blocked"]
+    },
+    "cause": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]*$"
+    }
+  },
+  "required": ["schemaVersion", "job", "operation", "route", "status", "binding", "attempts"],
+  "additionalProperties": false,
+  "oneOf": [
+    {
+      "properties": {
+        "status": {
+          "const": "finished"
+        },
+        "binding": {
+          "$ref": "#/$defs/completeBinding"
+        },
+        "attempts": {
+          "minItems": 1
+        },
+        "cause": false,
+        "operation": {
+          "const": "review"
+        },
+        "reportState": false
+      },
+      "required": ["verdictLine", "findings"]
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "finished"
+        },
+        "binding": {
+          "$ref": "#/$defs/completeBinding"
+        },
+        "attempts": {
+          "minItems": 1
+        },
+        "cause": false,
+        "operation": {
+          "enum": ["qa", "role"]
+        },
+        "verdictLine": false,
+        "findings": false
+      },
+      "required": ["reportState"]
+    },
+    {
+      "properties": {
+        "status": {
+          "const": "blocked"
+        },
+        "verdictLine": false,
+        "findings": false,
+        "reportState": false
+      },
+      "required": ["cause"],
+      "anyOf": [
+        {
+          "properties": {
+            "binding": {
+              "$ref": "#/$defs/binding"
+            }
+          }
+        },
+        {
+          "properties": {
+            "binding": {
+              "type": "null"
+            },
+            "attempts": {
+              "maxItems": 0
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "$defs": {
+    "text": {
+      "type": "string",
+      "pattern": "\\S"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "objectId": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "cost": {
+      "anyOf": [
+        {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "format": {
+          "const": "evidence-bytes-v1"
+        },
+        "base": {
+          "$ref": "#/$defs/objectId"
+        },
+        "candidate": {
+          "$ref": "#/$defs/objectId"
+        },
+        "diffSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "viewSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "requestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/digest"
+          }
+        },
+        "omissions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "item": {
+                "$ref": "#/$defs/text"
+              },
+              "reason": {
+                "enum": ["excluded", "redacted", "unreadable"]
+              },
+              "requiredForOperation": {
+                "type": "boolean"
+              }
+            },
+            "required": ["item", "reason", "requiredForOperation"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "format",
+        "base",
+        "candidate",
+        "diffSha256",
+        "viewSha256",
+        "requestSha256",
+        "attachments",
+        "omissions"
+      ],
+      "additionalProperties": false
+    },
+    "attempt": {
+      "type": "object",
+      "properties": {
+        "sentViewSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "requestSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "model": {
+          "$ref": "#/$defs/text"
+        },
+        "effort": {
+          "$ref": "#/$defs/text"
+        },
+        "channel": {
+          "enum": ["openai-agents-api", "codex-cli", "claude-cli"]
+        },
+        "outcome": {
+          "enum": [
+            "completed",
+            "unavailable",
+            "credit_exhausted",
+            "spending_limit",
+            "model_refused",
+            "limit_exceeded",
+            "interrupted",
+            "invalid_response"
+          ]
+        },
+        "usage": {
+          "anyOf": [
+            {
+              "type": "object",
+              "properties": {
+                "inputTokens": {
+                  "$ref": "#/$defs/count"
+                },
+                "outputTokens": {
+                  "$ref": "#/$defs/count"
+                }
+              },
+              "required": ["inputTokens", "outputTokens"],
+              "additionalProperties": false
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "priceCatalog": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/text"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "apiEquivalentCostUsd": {
+          "$ref": "#/$defs/cost"
+        },
+        "amountPaidUsd": {
+          "$ref": "#/$defs/cost"
+        }
+      },
+      "required": [
+        "sentViewSha256",
+        "requestSha256",
+        "model",
+        "effort",
+        "channel",
+        "outcome",
+        "usage",
+        "priceCatalog",
+        "apiEquivalentCostUsd",
+        "amountPaidUsd"
+      ],
+      "additionalProperties": false
+    },
+    "findings": {
+      "type": "object",
+      "properties": {
+        "blocker": {
+          "$ref": "#/$defs/count"
+        },
+        "major": {
+          "$ref": "#/$defs/count"
+        },
+        "minor": {
+          "$ref": "#/$defs/count"
+        }
+      },
+      "required": ["blocker", "major", "minor"],
+      "additionalProperties": false
+    },
+    "completeBinding": {
+      "properties": {
+        "omissions": {
+          "items": {
+            "properties": {
+              "requiredForOperation": {
+                "const": false
+              }
+            }
+          }
+        }
+      },
+      "$ref": "#/$defs/binding"
+    }
+  }
+}
