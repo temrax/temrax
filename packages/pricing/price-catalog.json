@@ -1,0 +1,196 @@
+{
+  "schemaVersion": 1,
+  "models": {
+    "gpt-6.2-astra": {
+      "provider": "openai",
+      "inputPerMillion": 8,
+      "outputPerMillion": 40,
+      "reasoningPerMillion": 40,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.4,
+      "cacheWrite30mPerMillion": 10,
+      "cacheWrite12hPerMillion": 20,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 16,
+        "cachedInputPerMillion": 0.8,
+        "cacheWrite30mPerMillion": 20,
+        "cacheWrite12hPerMillion": 40,
+        "outputPerMillion": 60
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-11-18",
+      "notes": "Standard rates; long context above 272K input tokens. Reasoning tokens are part of output_tokens and priced at the output rate; the page does not price them separately. Container: the Tools row Containers lists one price per container size without a model column (1 GB $0.03 per 20-minute session)."
+    },
+    "gpt-6.2-sol": {
+      "provider": "openai",
+      "inputPerMillion": 2,
+      "outputPerMillion": 10,
+      "reasoningPerMillion": 10,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.1,
+      "cacheWrite30mPerMillion": 2.5,
+      "cacheWrite12hPerMillion": 5,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 4,
+        "cachedInputPerMillion": 0.2,
+        "cacheWrite30mPerMillion": 5,
+        "cacheWrite12hPerMillion": 10,
+        "outputPerMillion": 15
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-11-18",
+      "notes": "Standard rates; long context above 272K input tokens. Reasoning tokens are part of output_tokens and priced at the output rate; the page does not price them separately. Container: the Tools row Containers lists one price per container size without a model column (1 GB $0.03 per 20-minute session)."
+    },
+    "gpt-6-astra": {
+      "provider": "openai",
+      "inputPerMillion": 10,
+      "outputPerMillion": 50,
+      "reasoningPerMillion": 50,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 1,
+      "cacheWrite30mPerMillion": 12.5,
+      "cacheWrite12hPerMillion": 25,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 20,
+        "cachedInputPerMillion": 2,
+        "cacheWrite30mPerMillion": 25,
+        "cacheWrite12hPerMillion": 50,
+        "outputPerMillion": 75
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-11-08",
+      "notes": "Standard rates; long context above 272K input tokens. A 30-minute cache write costs 1.25 times the input rate. Reasoning tokens are part of output_tokens and priced at the output rate; the page does not price them separately. Container: 1 GB ($0.03 per 20-minute session, per-minute billing with 5-minute minimum) for container_size small (1 vCPU, 1 GB)."
+    },
+    "gpt-6.1-terra": {
+      "provider": "openai",
+      "inputPerMillion": 1,
+      "outputPerMillion": 5,
+      "reasoningPerMillion": 5,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.05,
+      "cacheWrite30mPerMillion": 1.25,
+      "cacheWrite12hPerMillion": 2.5,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 2,
+        "cachedInputPerMillion": 0.1,
+        "cacheWrite30mPerMillion": 2.5,
+        "cacheWrite12hPerMillion": 5,
+        "outputPerMillion": 7.5
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-11-08",
+      "notes": "Standard rates; long context above 272K input tokens. Reasoning tokens are part of output_tokens and priced at the output rate."
+    },
+    "gpt-6.1-sol": {
+      "provider": "openai",
+      "inputPerMillion": 2,
+      "outputPerMillion": 10,
+      "reasoningPerMillion": 10,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.1,
+      "cacheWrite30mPerMillion": 2.5,
+      "cacheWrite12hPerMillion": 5,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 4,
+        "cachedInputPerMillion": 0.2,
+        "cacheWrite30mPerMillion": 5,
+        "cacheWrite12hPerMillion": 10,
+        "outputPerMillion": 15
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-11-08",
+      "notes": "Standard rates; long context above 272K input tokens. Reasoning tokens are part of output_tokens and priced at the output rate."
+    },
+    "gpt-5.6-sol": {
+      "provider": "openai",
+      "inputPerMillion": 4,
+      "outputPerMillion": 20,
+      "reasoningPerMillion": 20,
+      "containerSmallPerSession": 0.03,
+      "cachedInputPerMillion": 0.4,
+      "cacheWrite30mPerMillion": 5,
+      "cacheWrite12hPerMillion": 10,
+      "longContext": {
+        "thresholdInputTokens": 272000,
+        "inputPerMillion": 8,
+        "cachedInputPerMillion": 0.8,
+        "cacheWrite30mPerMillion": 10,
+        "cacheWrite12hPerMillion": 20,
+        "outputPerMillion": 30
+      },
+      "source": "https://developers.openai.com/api/docs/pricing",
+      "retrievedAt": "2026-11-08",
+      "notes": "Standard rates; long context above 272K input tokens. Reasoning tokens are part of output_tokens and priced at the output rate."
+    },
+    "claude-fable-5-2": {
+      "provider": "anthropic",
+      "inputPerMillion": 8,
+      "outputPerMillion": 40,
+      "reasoningPerMillion": 40,
+      "cachedInputPerMillion": 0.2,
+      "cacheWrite5mPerMillion": 10,
+      "cacheWrite1hPerMillion": 16,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "retrievedAt": "2026-11-12",
+      "notes": "Base input and output. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $10, 1h cache writes $16, cache hits $0.20. Full 1M context at standard pricing; fast mode ($16/$80) is not part of this entry."
+    },
+    "claude-fable-5-1": {
+      "provider": "anthropic",
+      "inputPerMillion": 10,
+      "outputPerMillion": 50,
+      "reasoningPerMillion": 50,
+      "cachedInputPerMillion": 0.25,
+      "cacheWrite5mPerMillion": 12.5,
+      "cacheWrite1hPerMillion": 20,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "retrievedAt": "2026-11-08",
+      "notes": "Base input and output. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $12.50, 1h cache writes $20, cache hits $0.25. Full 1M context at standard pricing."
+    },
+    "claude-opus-5-5": {
+      "provider": "anthropic",
+      "inputPerMillion": 4,
+      "outputPerMillion": 20,
+      "reasoningPerMillion": 20,
+      "cachedInputPerMillion": 0.2,
+      "cacheWrite5mPerMillion": 5,
+      "cacheWrite1hPerMillion": 8,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "retrievedAt": "2026-11-08",
+      "notes": "Base input and output. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $5, 1h cache writes $8, cache hits $0.20. Full 1M context at standard pricing; fast mode ($8/$40) is not part of this entry."
+    },
+    "claude-sonnet-5-5": {
+      "provider": "anthropic",
+      "inputPerMillion": 2,
+      "outputPerMillion": 10,
+      "reasoningPerMillion": 10,
+      "cachedInputPerMillion": 0.1,
+      "cacheWrite5mPerMillion": 2.5,
+      "cacheWrite1hPerMillion": 4,
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "retrievedAt": "2026-11-08",
+      "notes": "Base input and output. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $2.50, 1h cache writes $4, cache hits $0.10. Full 1M context at standard pricing."
+    },
+    "claude-haiku-5-5": {
+      "provider": "anthropic",
+      "inputPerMillion": 0.1,
+      "outputPerMillion": 0.5,
+      "reasoningPerMillion": 0.5,
+      "cachedInputPerMillion": 0.01,
+      "cacheWrite5mPerMillion": 0.125,
+      "cacheWrite1hPerMillion": 0.2,
+      "promptThreshold": {
+        "inputTokens": 100000,
+        "inputPerMillion": 0.5,
+        "outputPerMillion": 2.5
+      },
+      "source": "https://platform.claude.com/docs/en/about-claude/pricing",
+      "retrievedAt": "2026-11-08",
+      "notes": "Rates for prompts up to 100,000 tokens; promptThreshold holds the rates of a request whose prompt (input, cache reads and writes) is over 100,000 tokens. A session is priced only while its summed prompt stays at or below the threshold. Thinking tokens are billed as output tokens. Not in the OpenAI cache group (30m/12h): 5m cache writes $0.125, 1h cache writes $0.20, cache hits $0.01."
+    }
+  }
+}
