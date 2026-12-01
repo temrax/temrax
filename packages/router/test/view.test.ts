@@ -434,6 +434,14 @@ test('both clients and the API functions come from the one read profile', () => 
   assert.deepEqual(claudeRules(all, '/tmp/view-1').allow, ['Read(//tmp/view-1/**)']);
 });
 
+test('the documented example configuration generates its read profiles', () => {
+  const example = JSON.parse(
+    readFileSync(new URL('../../../docs/examples/temrax.config.json', import.meta.url), 'utf8'),
+  ) as { security: { readProfile: { denyPaths: string[]; allowedTools: string[] } } };
+  const profiles = readProfiles(example.security.readProfile, []);
+  assert.deepEqual(profiles.denyPaths, example.security.readProfile.denyPaths);
+});
+
 // ---- CLI checkout ----
 
 test('a checkout holds exactly the released files, is read-only, and any change is detected', async (t) => {
