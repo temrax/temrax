@@ -272,6 +272,16 @@ test('REQ-PRICE-002: writes of unknown tier are priced at the higher write rate'
   // Without any cache details: 1000 × 25 for the input at the top.
   const bare: Usage = { input_tokens: 1000, output_tokens: 0 };
   assert.deepEqual(attemptCost(bare, entry('example-openai'), 'api'), upper(0.025));
+  // A split without its write count is inconsistent, not priced (review of the pull request).
+  const splitOnly: Usage = {
+    input_tokens: 1000,
+    output_tokens: 0,
+    input_tokens_details: {
+      cached_tokens: 0,
+      cache_write_tokens_details: { ttl_30m_tokens: 2000, ttl_12h_tokens: 0 },
+    },
+  };
+  assert.equal(attemptCost(splitOnly, entry('example-openai'), 'api').note, 'USAGE_INCONSISTENT');
   // No writes at all stay exact without a split: 1000 × 1.
   assert.equal(
     attemptCost(unsplit(1000, 1000, 0), entry('example-openai'), 'api').amountPaidUsd,

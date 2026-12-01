@@ -31,17 +31,19 @@ micro-USD; amounts are rounded to whole micro-USD.
 - `turnCost(usage, rates)` prices all input at the input rate (the uncached figure), or `null`
   without usage.
 - `costEstimate(usage, rates, { scope, upward })` gives the cache-aware range: `exact` when cache
-  reads and writes are known and long context is excluded, `interval` when only reads are known or
-  long-context rates are possible, `interval-wide` without cache details. Scope `day` sums many
-  responses and does not assess long context. A note says why no estimate exists:
+  reads and writes are known, the writes split into tiers (or none), and long context is
+  excluded; `interval` when writes lack their split, only reads are known, or long-context rates
+  are possible; `interval-wide` without cache details. A token of unknown kind is priced at the
+  lowest rate it may have for `minUsd` and at the highest for `maxUsd`, so the range holds the
+  real amount. Scope `day` sums many responses and does not assess long context. A split without
+  its write count is inconsistent. A note says why no estimate exists:
   `USAGE_MISSING`, `CACHE_PRICES_MISSING` or `USAGE_INCONSISTENT`.
 - `estimateRates(entry)` gives the rates `costEstimate` reads. An Anthropic entry carries its
   5-minute writes in the shorter tier (`ttl_30m_tokens`) and its 1-hour writes in the longer tier
   (`ttl_12h_tokens`) and has no long-context surcharge.
 - `attemptCost(usage, entry, billing)` reports the API-equivalent amount and the amount paid side
   by side. The API equivalent is exact when the estimate is exact, otherwise the top of the range,
-  so it is never below the API price: writes whose tier is unknown, and input tokens without
-  cache details, are priced at the higher write rate. Under `subscription` billing the amount
+  so it is never below the API price. Under `subscription` billing the amount
   paid is 0; under `api` billing it is the exact amount or `null` when only a range is known. A
   missing entry, a missing or inconsistent usage and a prompt above `promptThreshold` leave the
   API equivalent `null`; a missing entry leaves both amounts `null`.

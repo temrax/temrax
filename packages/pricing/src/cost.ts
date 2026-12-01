@@ -102,13 +102,15 @@ export function costEstimate(
       : null;
   const C = finite(details?.cached_tokens) ? details.cached_tokens : null;
   const W = finite(details?.cache_write_tokens) ? details.cache_write_tokens : null;
-  let W30: number | undefined | null = W;
-  let W12: number | undefined = 0;
+  // Writes of known tier: a split that adds up to the write count, or no writes at all.
+  let W30: number | null = W === 0 ? 0 : null;
+  let W12: number | null = W === 0 ? 0 : null;
   let splitBroken = false;
-  if (W !== null && details!.cache_write_tokens_details !== undefined) {
-    W30 = details!.cache_write_tokens_details?.ttl_30m_tokens;
-    W12 = details!.cache_write_tokens_details?.ttl_12h_tokens;
-    splitBroken = !finite(W30) || !finite(W12) || W30 + W12 !== W;
+  if (details?.cache_write_tokens_details !== undefined) {
+    const split = details.cache_write_tokens_details;
+    W30 = finite(split?.ttl_30m_tokens) ? split.ttl_30m_tokens : null;
+    W12 = finite(split?.ttl_12h_tokens) ? split.ttl_12h_tokens : null;
+    splitBroken = W === null || W30 === null || W12 === null || W30 + W12 !== W;
   }
   if (
     [I, O, C, W, W30, W12].some((value) => finite(value) && value < 0) ||
@@ -123,36 +125,45 @@ export function costEstimate(
     scope === 'day' ? 'not-assessed' : I <= long.thresholdInputTokens ? 'excluded' : 'possible';
   const upper: CacheRates = longContext === 'possible' ? long : rates;
   const micro = (sum: number) => (upward ? Math.ceil(sum) : Math.round(sum)) / 1e6;
-  // Only called when C and W are known; W30 and W12 are then numbers (split checked above).
-  const known = (group: CacheRates) =>
-    (I - C! - W!) * group.inputPerMillion +
-    C! * group.cachedInputPerMillion +
-    W30! * group.cacheWrite30mPerMillion +
-    W12! * group.cacheWrite12hPerMillion +
-    O * group.outputPerMillion;
+  // A token of unknown kind is priced at the lowest rate it may have for the bottom of the range
+  // and at the highest for the top.
+  const lowWrite = (group: CacheRates) =>
+    Math.min(group.cacheWrite30mPerMillion, group.cacheWrite12hPerMillion);
+  const highWrite = (group: CacheRates) =>
+    Math.max(group.cacheWrite30mPerMillion, group.cacheWrite12hPerMillion);
+  const reads = (group: CacheRates) =>
+    C! * group.cachedInputPerMillion + O * group.outputPerMillion;
   let method: EstimateMethod;
   let minUsd: number;
   let maxUsd: number;
-  if (C !== null && W !== null) {
+  if (C !== null && W !== null && W30 !== null && W12 !== null) {
+    const known = (group: CacheRates) =>
+      (I - C - W) * group.inputPerMillion +
+      W30 * group.cacheWrite30mPerMillion +
+      W12 * group.cacheWrite12hPerMillion +
+      reads(group);
     method = longContext === 'possible' ? 'interval' : 'exact';
     minUsd = micro(known(rates));
     maxUsd = micro(known(upper));
-  } else if (C !== null) {
+  } else if (C !== null && W !== null) {
+    // Writes without their split may be of either tier.
     method = 'interval';
-    minUsd = micro(
-      (I - C) * rates.inputPerMillion +
-        C * rates.cachedInputPerMillion +
-        O * rates.outputPerMillion,
-    );
-    maxUsd = micro(
-      (I - C) * upper.cacheWrite30mPerMillion +
-        C * upper.cachedInputPerMillion +
-        O * upper.outputPerMillion,
-    );
+    minUsd = micro((I - C - W) * rates.inputPerMillion + W * lowWrite(rates) + reads(rates));
+    maxUsd = micro((I - C - W) * upper.inputPerMillion + W * highWrite(upper) + reads(upper));
+  } else if (C !== null) {
+    // The tokens that are not cache reads may be plain input or writes of either tier.
+    method = 'interval';
+    minUsd = micro((I - C) * Math.min(rates.inputPerMillion, lowWrite(rates)) + reads(rates));
+    maxUsd = micro((I - C) * Math.max(upper.inputPerMillion, highWrite(upper)) + reads(upper));
   } else {
+    // Every input token may be a cache read, plain input or a write of either tier.
     method = 'interval-wide';
-    minUsd = micro(I * rates.cachedInputPerMillion + O * rates.outputPerMillion);
-    maxUsd = micro(I * upper.cacheWrite30mPerMillion + O * upper.outputPerMillion);
+    const lowest = (group: CacheRates) =>
+      Math.min(group.cachedInputPerMillion, group.inputPerMillion, lowWrite(group));
+    const highest = (group: CacheRates) =>
+      Math.max(group.cachedInputPerMillion, group.inputPerMillion, highWrite(group));
+    minUsd = micro(I * lowest(rates) + O * rates.outputPerMillion);
+    maxUsd = micro(I * highest(upper) + O * upper.outputPerMillion);
   }
   return {
     estimate: {
@@ -261,24 +272,15 @@ export function attemptCost(
       note: null,
     };
   // A write count without its split into tiers may hold writes of either tier.
-  // The tier of every write is known when cache reads and writes are both counted and the writes
-  // are 0 or split into tiers (costEstimate has checked the split).
-  const details = known.input_tokens_details;
-  const tiersKnown =
-    Number.isFinite(details?.cached_tokens) &&
-    Number.isFinite(details?.cache_write_tokens) &&
-    (details!.cache_write_tokens === 0 || details!.cache_write_tokens_details !== undefined);
-  if (nearest.estimate.method === 'exact' && tiersKnown)
+  if (nearest.estimate.method === 'exact')
     return {
       apiEquivalentUsd: nearest.estimate.exactUsd,
       apiEquivalentMethod: 'exact',
       amountPaidUsd: subscription ? 0 : nearest.estimate.exactUsd,
       note: null,
     };
-  // The top of the range keeps the catalog rates for writes of known tier and prices writes of
-  // unknown tier, and input tokens that may be such writes, at the higher write rate.
-  const top = tiersKnown ? rates : higherWriteRates(rates);
-  const { estimate } = costEstimate(known, top, { upward: true });
+  // The top of the range prices every token of unknown kind at the highest rate it may have.
+  const { estimate } = costEstimate(known, rates, { upward: true });
   return {
     apiEquivalentUsd: estimate!.maxUsd,
     apiEquivalentMethod: 'upper',
@@ -301,18 +303,4 @@ function flatRates(entry: PriceEntry): CostRates {
     reasoningPerMillion: entry.reasoningPerMillion,
     longContext: { thresholdInputTokens: Number.POSITIVE_INFINITY, ...group },
   };
-}
-
-// The shorter write tier at the higher of both write rates, in the standard and long-context group.
-function higherWriteRates(rates: CostRates): CostRates {
-  const top = <T extends { cacheWrite30mPerMillion?: number; cacheWrite12hPerMillion?: number }>(
-    group: T,
-  ): T => ({
-    ...group,
-    cacheWrite30mPerMillion: Math.max(
-      group.cacheWrite30mPerMillion!,
-      group.cacheWrite12hPerMillion!,
-    ),
-  });
-  return { ...top(rates), longContext: top(rates.longContext!) };
 }
