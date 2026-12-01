@@ -1,39 +1,47 @@
 # Windows job containment
 
-The Windows adapter in `packages/supervisor/src/windows` exposes `start(slot, command)`,
-`inspect(ticket)` and `cancel(ticket)`. The caller supplies a stable slot in a user-private state
-directory, an absolute executable, working directory and argument vector. A ticket binds the slot
-to one generation. The checkout monitor owns scheduling. Each active generation has a disposable
-native keeper that survives the calling Node process and exits after recording the end.
+**Interface.** Under `packages/supervisor/src/windows`, `start(slot, command)` takes an absolute
+executable, working directory and argument vector. A ticket names one slot generation.
+`inspect(ticket)` reads its state, `cancel(ticket)` records a generation-specific request and
+`reap(ticket)` checks the keeper's PID and Windows creation time through the OS. A restarted Node
+monitor recovers its ticket from the slot. The checkout scheduler belongs to its caller.
 
-**Admission and recovery.** An exclusive directory creation reserves the first generation or the
-one successor of a confirmed generation. Concurrent starts contend for the same reservation.
-An interrupted reservation stays occupied. State lives on a local filesystem under the user's
-access controls. The keeper alone publishes complete records by atomic rename. A fresh monitor
-reads the original generation, root PID and Windows creation time. Cancellation creates an
-idempotent request for that generation alone. The keeper acts on its retained job handle.
-A missing keeper, unreadable record or stale ticket cannot authorize a replacement. The caller
-must preserve the slot across restarts. Host administrators and hostile code with the same user's
-authority are outside this boundary.
+**Admission.** A disposable keeper runs independently of Node. It must establish independence from
+any enclosing host job before admission. Use Windows-permitted breakaway where available and verify
+non-membership. Refuse admission if enclosing limits retain the keeper, including kill-on-close,
+denied breakaway or process quotas. Failure to create a nested workload job also fails closed.
+The slot requires a local fixed volume and a current-user-owned directory with private write access.
+Reject unsafe ACLs and redirected paths. Host administrators, hostile same-user code and work
+created through unrelated services are outside this boundary.
 
-**Launch and termination.** The keeper owns a private console, an unnamed Job Object and the read
-end of a combined stdout/stderr pipe. It creates the root in a new console process group with
-`CreateProcessW`. A startup job list assigns the root at creation. The inherited handle list
-contains only standard input and the output writer. The job has kill-on-last-handle-close and
-both breakaway permissions disabled. Descendants stay members across reparenting and console
-detachment. An incompatible enclosing job or unsupported launch fails closed. Brokered work
-started by an unrelated service is outside the process tree.
+The keeper stages its identity in a sibling directory and renames it into the next generation
+without replacement. Only one contender wins. It publishes launch intent before calling Windows.
+A dead keeper with readable identity and no intent proves no launch and permits the next generation.
+After intent, lost evidence permanently blocks replacement. A failed creation permits retry only
+with a keeper receipt proving zero total and active members. Flush records before same-volume
+write-through rename without replacement. Ignore staging files. Only the keeper writes evidence.
+The monitor owns the idempotent cancel request.
 
-The keeper closes its writer immediately, drains bytes to the generation's output file, and
-queries the job's active process count. Cancellation calls `TerminateJobObject`. For both natural
-and requested stops, only zero active members and observed EOF after successful output drain
-permit the keeper to publish the terminal receipt for this generation. Until then the slot is
-occupied. Losing the keeper closes its job handle and leaves an unconfirmed generation if its
-receipt is missing. A vanished PID, timeout or successful cancellation call cannot create a receipt.
+**Execution and end.** The keeper owns a private console, the sole handle to a kill-on-close Job
+Object with both breakaway permissions disabled, and a combined stdout/stderr pipe. At creation
+Windows assigns the root to the job and a new console process group. Only input and the output
+writer are inherited. The keeper closes its writer and drains the reader concurrently. Cancellation
+terminates the job. Output storage errors switch the drain to discard mode and record incomplete
+output and lost bytes. A read error leaves EOF unknown. Only zero active members and observed EOF
+permit a terminal receipt with root identity, exit code and output status. The keeper retains its job
+handle during bounded receipt-publication retries.
 
-**Distribution and evidence.** The JavaScript distribution embeds newly written C# source. On
-Windows the adapter compiles it with the inbox 64-bit .NET Framework compiler in private local
-storage. Initial compilation adds launch latency. A missing compiler or compilation error returns
-a setup failure before workload launch. No binary ships. The existing Windows proof job also runs
-the adapter against the OS process-table and console witnesses, checking both sides of group
-isolation, tree cancellation, pipe completion and identity across separate monitor processes.
+A reserved, running or stop-requested generation blocks a successor. So does an unconfirmed result
+with a lost witness after intent, unreadable state, or an outstanding writer. A confirmed end or
+proven pre-launch failure admits one successor. Restarting Node preserves the keeper and both OS
+witnesses. Losing the keeper after launch intent without a receipt leaves no automatic release.
+
+**Distribution and proof.** Embed original C# 5 source in JavaScript. The inbox x64 .NET Framework
+compiler supplies the managed Win32 interop executable. Build in private temporary storage before
+reservation. Key cached builds by source and compiler version and publish atomically. First use
+adds compilation time. A missing compiler or policy blocking execution is a setup failure.
+
+On both supported Node lines, use the Windows proof job and independent console, process-identity
+and writer witnesses. Exercise a detached orphan, restart, concurrent starts, interrupted admission,
+stale or corrupt records, keeper loss, restrictive host jobs and output/receipt errors. Hold a writer
+past the last member to isolate EOF. Attempt replacement before and after each end condition.
