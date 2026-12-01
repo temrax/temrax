@@ -29,6 +29,12 @@ importers:
 
   packages/cli: {}
 
+  packages/core:
+    dependencies:
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
   packages/schema: {}
 
   packages/suite-format: {}

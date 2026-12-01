@@ -1,0 +1,67 @@
+{
+  "precedence": [
+    { "project": null, "override": null, "route": "api-first", "budget": 0 },
+    {
+      "project": {
+        "schemaVersion": 1,
+        "router": { "route": "subscription-only", "maxBudgetUsd": 2 }
+      },
+      "override": null,
+      "route": "subscription-only",
+      "budget": 2
+    },
+    {
+      "project": null,
+      "override": {
+        "schemaVersion": 1,
+        "router": { "route": "subscription-only", "maxBudgetUsd": 3 }
+      },
+      "route": "subscription-only",
+      "budget": 3
+    },
+    {
+      "project": {
+        "schemaVersion": 1,
+        "router": { "route": "subscription-only", "maxBudgetUsd": 2 }
+      },
+      "override": { "schemaVersion": 1, "router": { "route": "api-first", "maxBudgetUsd": 3 } },
+      "route": "api-first",
+      "budget": 3
+    },
+    {
+      "project": {
+        "schemaVersion": 1,
+        "router": { "route": "subscription-only", "maxBudgetUsd": 2 }
+      },
+      "override": { "schemaVersion": 1, "router": { "maxBudgetUsd": 0 } },
+      "route": "subscription-only",
+      "budget": 0
+    }
+  ],
+  "boundary": [
+    { "text": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\"}}", "expect": "accept" },
+    {
+      "text": "{\"schemaVersion\":1,\"router\":{\"route\":\"unknown\"}}",
+      "expect": "invalid_document"
+    },
+    { "text": "{\"schemaVersion\":2}", "expect": "unsupported_version" },
+    { "text": "{\"schemaVersion\":1.00000000000000001}", "expect": "invalid_document" },
+    { "text": "{\"schemaVersion\":10e-1}", "expect": "accept" },
+    { "text": "{\"schemaVersion\":1,\"unknown\":{}}", "expect": "invalid_document" },
+    { "text": "{\"schemaVersion\":1,\"router\":{\"extra\":true}}", "expect": "invalid_document" },
+    {
+      "text": "{\"schemaVersion\":1,\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]}}",
+      "expect": "accept"
+    },
+    {
+      "text": "{\"schemaVersion\":1,\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TOY_TOKEN\"}]}}",
+      "expect": "invalid_document"
+    },
+    {
+      "text": "{\"schemaVersion\":1,\"router\":{\"maxBudgetUsd\":-1e-9999}}",
+      "expect": "invalid_document"
+    },
+    { "text": "{\"schemaVersion\":1,\"router\":{\"maxBudgetUsd\":0}}", "expect": "accept" },
+    { "text": "{\"schemaVersion\":1,\"evidence\":{}}", "expect": "invalid_document" }
+  ]
+}

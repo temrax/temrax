@@ -1,0 +1,26 @@
+{
+  "name": "@temrax/core",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./config": "./src/config.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.ts"
+  },
+  "dependencies": {
+    "@temrax/schema": "workspace:0.0.0"
+  },
+  "publishConfig": {
+    "exports": {
+      "./config": {
+        "types": "./dist/src/config.d.ts",
+        "default": "./dist/src/config.js"
+      }
+    }
+  }
+}
