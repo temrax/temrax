@@ -9,7 +9,8 @@ and that combination is also its fallback.
 ## Decisions
 
 1. **Tag.** `pin-1`, an annotated tag on a commit of `main` whose required checks are green: the
-   head of `main` when this pull request is final. The tag is pushed only after this pull request
+   head of `main` when this pull request is final, which must contain the budget change of
+   decision 8. The tag is pushed only after this pull request
    merges. Names of the form `pin-<n>` never match `v*`, so the release workflow (which triggers
    only on pushed `v*` tags) does not run, and CI does not run on tag pushes. The tag ruleset that
    blocks update and deletion of `refs/tags/v*` also covers `refs/tags/pin-*`, with no bypass
@@ -52,12 +53,17 @@ and that combination is also its fallback.
 7. **No Codex CLI.** Without `--codex` the Codex adapter is not registered; an OpenAI attempt that
    would switch to the subscription stops instead. Enabling it is a later rule pull request after
    the Codex route is qualified.
-8. **Budget.** `router.maxBudgetUsd` bounds the job: the Claude CLI receives it as its own spending
-   limit inside the attempt; the router starts no further API attempt once the spend reaches it and
-   marks the result `budget_exceeded` when an attempt overshoots. Inside one Agents API attempt the
-   pinned router has no spending stop: that attempt is bounded by the job time limit only. This is a
-   named gap with a follow-up router change and a later pin; until then the trial reads the cost of
-   every `result.json`.
+8. **Budget.** `router.maxBudgetUsd` bounds the job, also inside an attempt. The router at
+   `2248f81` checked it only between attempts, and the Agents API reports usage only when a turn
+   ends, so one attempt could spend past it. A router change of its own (package M1.17a) comes
+   before the pin: every API attempt receives the remaining budget and the model's highest catalog
+   rates; the Agents API adapter bounds its turn (bytes of the context bound its input tokens, each
+   step reads the context again, a fixed allowance per step for output it does not show) and
+   cancels the turn before a step that would pass the remainder; the Claude CLI receives the lower
+   of its own limit and the remainder; an unpriced model starts no API attempt. The job then stops
+   with `budget_exceeded`. The router documentation names the two residuals (hidden output beyond
+   the allowance, the final answer of the last step). The pin is set only after that change has
+   merged, so the trial never runs without it.
 9. **Fallback.** A refusal of the starter, a blocked job (CLI exit 2, 3 or 4) or a defect found in
    `result.json` sends that review to the external tool. The pull request names, per review round,
    the router used and, for a fallback, the starter record or the cause. Nothing falls back
