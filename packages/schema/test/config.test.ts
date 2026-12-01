@@ -164,3 +164,13 @@ test('identity duplicates and unsafe model endpoints are refused', () => {
     refused(JSON.stringify(layer), 'invalid_document');
   }
 });
+
+test('credential URLs refuse with or without a username while uncredentialed URLs remain allowed', () => {
+  for (const user of ['', 'toy']) {
+    const url = 'redis://' + user + ':sample@cache.example.invalid';
+    refused(JSON.stringify({ schemaVersion: 1, security: { exclude: [url] } }), 'secret_value');
+  }
+  assert.doesNotThrow(() =>
+    parseConfig('{"schemaVersion":1,"security":{"exclude":["redis://cache.example.invalid"]}}'),
+  );
+});

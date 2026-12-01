@@ -13,6 +13,13 @@ const example = await readFile(
   'utf8',
 );
 const json = JSON.stringify;
+const gitExecutable = execFileSync(
+  process.platform === 'win32' ? 'where.exe' : 'which',
+  [process.platform === 'win32' ? 'git.exe' : 'git'],
+  { encoding: 'utf8', cwd: tmpdir() },
+)
+  .trim()
+  .split(/\r?\n/)[0]!;
 function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
   return (error) =>
     error instanceof ConfigRefusal &&
@@ -190,16 +197,18 @@ test('claim 8 trusted-base counter-test: candidate contents, cwd and replacement
   const candidate = git('rev-parse', 'HEAD');
   git('replace', base, candidate);
   await writeFile(join(repository, 'temrax.config.json'), 'untrusted working tree content');
-  const config = await loadConfig({ source: { kind: 'base', repository, commit: base } });
+  const config = await loadConfig({
+    source: { kind: 'base', repository, gitExecutable, commit: base },
+  });
   assert.equal(config.router.maxBudgetUsd, 7);
   assert.equal(config.router.effectLevel, 'required');
   await assert.rejects(
-    loadConfig({ source: { kind: 'base', repository, commit: 'HEAD' } }),
+    loadConfig({ source: { kind: 'base', repository, gitExecutable, commit: 'HEAD' } }),
     isRefusal('unsupported_source'),
   );
   const blob = git('--no-replace-objects', 'rev-parse', base + ':temrax.config.json');
   await assert.rejects(
-    loadConfig({ source: { kind: 'base', repository, commit: blob } }),
+    loadConfig({ source: { kind: 'base', repository, gitExecutable, commit: blob } }),
     isRefusal('unsupported_source'),
   );
 });

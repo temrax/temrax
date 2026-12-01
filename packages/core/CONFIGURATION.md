@@ -6,12 +6,17 @@ Import `loadConfig`, `resolveConfig` and `ConfigRefusal` from `@temrax/core/conf
 import { loadConfig } from '@temrax/core/config';
 
 const config = await loadConfig({
-  source: { kind: 'base', repository: trustedRepository, commit: trustedBaseCommit },
+  source: {
+    kind: 'base',
+    repository: trustedRepository,
+    commit: trustedBaseCommit,
+    gitExecutable: trustedGitExecutable,
+  },
   override: JSON.stringify({ schemaVersion: 1, router: { maxBudgetUsd: 2 } }),
 });
 ```
 
-The entry layer must obtain the repository and full commit from its protected base selection, or supply `{ kind: 'installation', directory: trustedInstallation }`. These directories must be absolute. A commit supplied by an attacker is not made trustworthy by calling it `base`. The loader has no candidate source and never searches the working directory. A base read disables Git replacement refs, requires a commit object and reads a regular-file blob at `temrax.config.json`. Missing files and source failures refuse; UTF-8 must be valid and a byte-order mark is refused. No credential file is read and no environment variable is resolved.
+The entry layer must obtain the repository and full commit from its protected base selection, or supply `{ kind: 'installation', directory: trustedInstallation }`. These directories must be fully qualified; on Windows a path rooted only at a separator is refused. Base sources also require the fully qualified Git executable selected by the trusted launcher, outside candidate control. Git never resolves a program name from the candidate working directory or PATH. Repository/object selectors inherited through Git environment variables are removed, global/system Git configuration is disabled, and lazy fetching is disabled. Git must resolve the supplied commit to exactly the same full object ID, including in SHA-256 repositories. A commit supplied by an attacker is not made trustworthy by calling it `base`. The loader has no candidate source and never searches the working directory. A base read disables Git replacement refs, requires a commit object and reads a regular-file blob at `temrax.config.json`. Missing files and source failures refuse; UTF-8 must be valid and a byte-order mark is refused. No credential file is read and no environment variable is resolved.
 
 `resolveConfig({ project?, override? })` is the pure boundary for replay and callers that already hold trusted text. The optional reader argument of `loadConfig` injects source I/O for deterministic tests. Both are trusted application seams, not facilities for passing candidate configuration. Run overrides arrive as JSON text in the launcher's call, never through an implicit file read.
 

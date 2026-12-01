@@ -1,39 +1,68 @@
 import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
-import { isAbsolute, join } from 'node:path';
+import { isAbsolute, join, parse } from 'node:path';
 import { ConfigRefusal } from '@temrax/schema/config';
 
 export type ConfigSource =
   | { readonly kind: 'installation'; readonly directory: string }
-  | { readonly kind: 'base'; readonly repository: string; readonly commit: string };
+  | {
+      readonly kind: 'base';
+      readonly repository: string;
+      readonly commit: string;
+      readonly gitExecutable: string;
+    };
+
+function isFullyQualified(value: unknown): value is string {
+  if (typeof value !== 'string' || !isAbsolute(value)) return false;
+  // On Windows a lone root separator still depends on the launcher's current drive.
+  return process.platform !== 'win32' || parse(value).root.length > 1;
+}
 
 export function validateConfigSource(source: ConfigSource): void {
   if (typeof source !== 'object' || source === null) throw new ConfigRefusal('unsupported_source');
   if (
     source.kind === 'installation' &&
-    typeof source.directory === 'string' &&
-    isAbsolute(source.directory) &&
+    isFullyQualified(source.directory) &&
     Object.keys(source).every((key) => ['kind', 'directory'].includes(key))
   )
     return;
   if (
     source.kind === 'base' &&
-    typeof source.repository === 'string' &&
-    isAbsolute(source.repository) &&
+    isFullyQualified(source.repository) &&
+    isFullyQualified(source.gitExecutable) &&
     typeof source.commit === 'string' &&
     /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(source.commit) &&
-    Object.keys(source).every((key) => ['kind', 'repository', 'commit'].includes(key))
+    Object.keys(source).every((key) =>
+      ['kind', 'repository', 'commit', 'gitExecutable'].includes(key),
+    )
   )
     return;
   throw new ConfigRefusal('unsupported_source');
 }
 
-function gitRead(repository: string, args: readonly string[]): Promise<Buffer> {
+type BaseSource = Extract<ConfigSource, { kind: 'base' }>;
+
+function gitEnvironment(): NodeJS.ProcessEnv {
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+  );
+  return {
+    ...inherited,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_ALLOW_PROTOCOL: '',
+    GIT_TERMINAL_PROMPT: '0',
+  };
+}
+
+function gitRead(source: BaseSource, args: readonly string[]): Promise<Buffer> {
   return new Promise((resolve, reject) => {
     execFile(
-      'git',
-      ['--no-replace-objects', '-C', repository, ...args],
-      { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024 },
+      source.gitExecutable,
+      ['--no-replace-objects', '-C', source.repository, ...args],
+      { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024, env: gitEnvironment() },
       (error, stdout) => {
         if (error) reject(new ConfigRefusal('source_unavailable', 'project'));
         else resolve(stdout);
@@ -42,21 +71,23 @@ function gitRead(repository: string, args: readonly string[]): Promise<Buffer> {
   });
 }
 
-async function readBase(source: Extract<ConfigSource, { kind: 'base' }>): Promise<Buffer> {
-  const type = await gitRead(source.repository, ['cat-file', '-t', source.commit]);
+async function readBase(source: BaseSource): Promise<Buffer> {
+  const type = await gitRead(source, ['cat-file', '-t', source.commit]);
   if (type.toString('utf8').trim() !== 'commit') throw new ConfigRefusal('unsupported_source');
-  const entry = await gitRead(source.repository, [
-    'ls-tree',
-    '-z',
-    source.commit,
-    '--',
-    'temrax.config.json',
+  const resolved = await gitRead(source, [
+    'rev-parse',
+    '--verify',
+    '--end-of-options',
+    source.commit + '^{commit}',
   ]);
+  if (resolved.toString('utf8').trim() !== source.commit)
+    throw new ConfigRefusal('unsupported_source');
+  const entry = await gitRead(source, ['ls-tree', '-z', source.commit, '--', 'temrax.config.json']);
   const object = /^100(?:644|755) blob ([0-9a-f]{40}|[0-9a-f]{64})\ttemrax\.config\.json\0$/u.exec(
     entry.toString('utf8'),
   )?.[1];
   if (!object) throw new ConfigRefusal('source_unavailable', 'project');
-  return gitRead(source.repository, ['cat-file', 'blob', object]);
+  return gitRead(source, ['cat-file', 'blob', object]);
 }
 
 export async function readConfigSource(source: ConfigSource): Promise<string> {

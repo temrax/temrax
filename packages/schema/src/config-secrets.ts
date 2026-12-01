@@ -7,7 +7,7 @@ const fixedPatterns = [
   /\bAKIA[A-Z0-9]{16}\b/u,
   /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u,
   /\bBearer\s+[A-Za-z0-9._~+/-]{16,}/iu,
-  /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]+:[^\s/@]+@/iu,
+  /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/iu,
 ];
 
 export function checkSecretStrings(strings: readonly string[]): void {
