@@ -1,3 +1,4 @@
+import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { attemptCost, bundledCatalog, modelProvider, priceEntry } from '@temrax/pricing';
 import type { AttemptCost, PriceCatalog, Usage } from '@temrax/pricing';
 import type { EffectiveConfig } from '@temrax/schema/config';
@@ -67,7 +68,7 @@ export interface DispatchResult {
   // The outcome of the last attempt, or null when the job stopped between attempts.
   readonly outcome: Outcome | null;
   // Why the job stopped between attempts: `aborted`, `deadline` or `restore_failed`.
-  readonly cause: 'aborted' | 'deadline' | 'restore_failed' | null;
+  readonly cause: 'aborted' | 'deadline' | 'restore_failed' | 'end_unconfirmed' | null;
   readonly text: string | null;
 }
 
@@ -118,7 +119,14 @@ export async function dispatch(
         'provider_mismatch',
         `profile ${profile.id} names provider ${profile.provider}, the price catalog ${listed}`,
       );
-    if (!registry.find(profile.provider, start, operation))
+    const selected = registry.find(profile.provider, start, operation);
+    if (
+      operation === 'qa' &&
+      selected &&
+      (!selected.execution?.write || !selected.execution.confirmedEnd)
+    )
+      throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
+    if (!selected)
       throw new RouterRefusal(
         'route_unsupported',
         `provider ${profile.provider} has no ${start} adapter for ${operation} on route ${route}`,
@@ -173,6 +181,8 @@ export async function dispatch(
     if (route === 'subscription-only' && billing === 'api')
       throw new Error('an API attempt on the subscription-only route');
     const adapter = registry.find(profile.provider, billing, operation)!;
+    if (operation === 'qa' && (!adapter.execution?.write || !adapter.execution.confirmedEnd))
+      throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
     let reported: AttemptReport;
     try {
       reported = await adapter.attempt({
@@ -185,6 +195,7 @@ export async function dispatch(
         deadline: request.deadline,
       });
     } catch (error) {
+      if (error instanceof UnconfirmedEnd) return stopped('end_unconfirmed');
       // An adapter failure is never read as unavailability.
       reported = report('invalid_response', {
         detail: `adapter error: ${error instanceof Error ? error.message : 'unknown'}`,
@@ -239,6 +250,15 @@ export async function dispatch(
     // A halt during the attempt keeps the partial state: no restore, no further attempt.
     if (request.signal?.aborted) return stopped('aborted');
     if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+    const nextAdapter =
+      action === 'switch_billing'
+        ? registry.find(profile.provider, 'subscription', operation)
+        : registry.find(profiles[index + 1]!.provider, spent ? 'subscription' : start, operation);
+    if (
+      operation === 'qa' &&
+      (!nextAdapter?.execution?.write || !nextAdapter.execution.confirmedEnd)
+    )
+      throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
     if (request.guard) {
       try {
         await request.guard.restore();

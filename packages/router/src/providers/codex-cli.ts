@@ -1,3 +1,5 @@
+import { isSupervised } from '@temrax/supervisor/execution';
+import { launcherBinding } from '../launchers/index.ts';
 import { isAbsolute } from 'node:path';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
@@ -31,7 +33,7 @@ export interface CodexCliOptions {
 const inline = (entries: readonly (readonly [string, string])[]) =>
   `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
 
-// The argument vector of the direct launcher: the executable itself, no shell, no WSL.
+// The argument vector of the native launcher: the executable itself, no shell, no WSL.
 export function codexArgs(
   cwd: string,
   model: string,
@@ -137,7 +139,7 @@ export function classifyCodex(run: ProcessOutcome): {
   return { thread: stream.thread, report: report('completed', { usage, text: stream.answer }) };
 }
 
-// The Codex CLI on the subscription (ChatGPT login), started by the direct launcher. It never
+// The Codex CLI on the subscription (ChatGPT login), started by the native launcher. It never
 // receives an API key: the login must be the subscription, or nothing runs.
 export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
   const invalid = (reason: string) => new TypeError(`codex-cli: ${reason}`);
@@ -148,6 +150,10 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     )
   )
     throw invalid('filesystem rules');
+  const binding = launcherBinding(options.launch);
+  if (binding && binding.modelEvidence !== options.modelEvidence)
+    throw invalid('launcher evidence binding');
+  if (!isSupervised(options.launch)) throw invalid('supervisor launcher required');
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CODEX_EFFORTS.includes(request.effort))
       return report('invalid_response', { detail: 'model or effort outside the allowed form' });
@@ -190,6 +196,16 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     };
   };
   return {
+    execution: {
+      read: true,
+      write: false,
+      workLocation: {
+        kind: launcherBinding(options.launch)?.location ?? 'native',
+        path: options.cwd,
+      },
+      providerSession: 'codex-thread',
+      confirmedEnd: isSupervised(options.launch),
+    },
     id: 'codex-cli',
     provider: 'openai',
     billing: 'subscription',

@@ -1,5 +1,5 @@
 // The launch contract of the CLI providers. The router itself starts no process: a launcher
-// (direct, WSL or native, bound to the supervisor) runs exactly the command it is given.
+// (WSL or native, bound to the supervisor) runs exactly the command it is given.
 export interface ProcessCommand {
   readonly executable: string;
   readonly args: readonly string[];
@@ -11,6 +11,7 @@ export interface ProcessCommand {
 }
 
 export interface ProcessOutcome {
+  readonly confirmedEnd?: boolean;
   // False when the executable could not be started at all.
   readonly started: boolean;
   readonly code: number | null;

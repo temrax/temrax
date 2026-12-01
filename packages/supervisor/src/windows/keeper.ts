@@ -2,6 +2,8 @@ export const keeperSource: string = String.raw`
 internal static class Keeper
 {
     static string generation, ticket;
+    static bool streaming;
+    static int timeout = 3600000;
     static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     static void Publish(string file, string message) {
         string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
@@ -27,10 +29,10 @@ internal static class Keeper
         internal bool eof;
         internal long lost;
         internal bool incomplete;
-        internal void Run(IntPtr reader, string destination, string folder, string token) {
-            FileStream output = null;
+        internal void Run(IntPtr reader, string destination, string folder, string token, Stream forwarded = null) {
+            Stream output = forwarded;
             try {
-                try { output = new FileStream(destination, FileMode.CreateNew,
+                try { if (forwarded == null) output = new FileStream(destination, FileMode.CreateNew,
                                               FileAccess.Write, FileShare.ReadWrite, 1); }
                 catch (IOException) { incomplete = true; }
                 catch (UnauthorizedAccessException) { incomplete = true; }
@@ -60,7 +62,7 @@ internal static class Keeper
                 }
             } finally {
                 if (output != null) {
-                    try { output.Flush(true); output.Dispose(); }
+                    try { if (output is FileStream) ((FileStream)output).Flush(true); output.Dispose(); }
                     catch (IOException) { incomplete = true; }
                 }
                 Win32.CloseHandle(reader);
@@ -72,15 +74,20 @@ internal static class Keeper
         var port = Win32.CompletionPort(job);
         try {
             IntPtr reader, writer;
-            var input = Win32.InputAndPipe(out reader, out writer);
+            var input = Win32.InputAndPipe(out reader, out writer, streaming);
+            IntPtr errorReader = IntPtr.Zero, errorWriter = writer;
+            if (streaming) {
+                var unused = Win32.InputAndPipe(out errorReader, out errorWriter);
+                Win32.CloseHandle(unused);
+            }
             Record("intent", "launch");
             Win32.ProcessHandles root;
-            try { root = Win32.LaunchRoot(exe, args, cwd, job, input, writer); }
+            try { root = Win32.LaunchRoot(exe, args, cwd, job, input, writer, errorWriter); }
             catch (Win32Exception) {
                 var counts = Win32.Members(job);
                 if (counts.total == 0 && counts.active == 0) Receipt("launch-failed");
                 throw;
-            } finally { Win32.CloseHandle(writer); Win32.CloseHandle(input); }
+            } finally { Win32.CloseHandle(writer); if (streaming) Win32.CloseHandle(errorWriter); Win32.CloseHandle(input); }
             long born = Win32.Birth(root.process);
             Record("root", root.pid, born);
             string cancellation = Path.Combine(generation, "cancel-" + ticket);
@@ -89,21 +96,27 @@ internal static class Keeper
             else Win32.Check(Win32.ResumeThread(root.thread) != UInt32.MaxValue);
             Win32.CloseHandle(root.thread);
             var drain = new Drain();
-            var pump = new System.Threading.Thread(() => drain.Run(reader, Path.Combine(generation, "output"), generation, ticket));
+            var pump = new System.Threading.Thread(() => drain.Run(reader, Path.Combine(generation, "output"), generation, ticket, streaming ? Console.OpenStandardOutput() : null));
             pump.IsBackground = true;
             pump.Start();
+            var errorDrain = new Drain();
+            var errorPump = new System.Threading.Thread(() => errorDrain.Run(errorReader, null, generation, ticket, Console.OpenStandardError()));
+            errorPump.IsBackground = true;
+            if (streaming) errorPump.Start();
+            var clock = Stopwatch.StartNew();
             while (!Win32.ObservedEmpty(port) || Win32.Members(job).active != 0) {
-                if (!cancelled && Directory.Exists(cancellation)) {
+                if (!cancelled && (Directory.Exists(cancellation) || clock.ElapsedMilliseconds >= timeout)) {
                     Win32.Check(Win32.TerminateJobObject(job, 1));
                     cancelled = true;
                 }
             }
             Record("empty", "zero-members");
             pump.Join();
+            if (streaming) errorPump.Join();
             uint exit;
             Win32.Check(Win32.GetExitCodeProcess(root.process, out exit));
             Win32.CloseHandle(root.process);
-            if (drain.eof) Receipt("confirmed-end", root.pid, born, exit, drain.incomplete ? "incomplete" : "complete", drain.lost);
+            if (drain.eof && (!streaming || errorDrain.eof)) Receipt("confirmed-end", root.pid, born, exit, drain.incomplete || errorDrain.incomplete ? "incomplete" : "complete", drain.lost + errorDrain.lost);
         } finally { Win32.CloseHandle(port); Win32.CloseHandle(job); }
     }
     // Identity probes distinguish a reused PID, a terminated process and a failed OS query.
@@ -131,15 +144,17 @@ internal static class Keeper
         if ((args[0] == "identity" && args.Length == 3) || (args[0] == "birth" && args.Length == 2)) return Identity(args);
         if (args[0] == "seal" && args.Length == 3) { Publish(Path.Combine(args[1], "keeper"), args[2] + "\nretired"); return 0; }
         if (args[0] == "cleanup" && args.Length == 2) return Cleanup(args[1]);
-        if (args.Length < 6 || args[0] != "keeper") return 2;
+        if (args.Length < 6 || (args[0] != "keeper" && args[0] != "stream")) return 2;
+        streaming = args[0] == "stream";
+        if (streaming) timeout = Int32.Parse(args[6]);
         generation = args[1];
         string attempt = args[2];
         ticket = args[3];
         try {
             using (var self = Process.GetCurrentProcess()) {
                 Record("keeper", self.Id, Win32.Birth(self.Handle));
-                if (Win32.GetConsoleCP() == 0) Win32.Check(Win32.AllocConsole());
-                Supervise(args[4], args.Skip(6).ToArray(), args[5]);
+                if (!streaming && Win32.GetConsoleCP() == 0) Win32.Check(Win32.AllocConsole());
+                Supervise(args[4], args.Skip(streaming ? 7 : 6).ToArray(), args[5]);
             }
             return 0;
         } catch (Exception error) {

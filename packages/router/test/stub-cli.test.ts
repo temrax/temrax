@@ -9,7 +9,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { claudeCliProvider, codexCliProvider, Secret } from '../src/index.ts';
 import type { ProcessCommand, ProcessLauncher } from '../src/index.ts';
-import { ANTHROPIC_KEY, claudeStatus, claudeStream, codexStream } from './support/fixtures.ts';
+import {
+  ANTHROPIC_KEY,
+  claudeStatus,
+  claudeStream,
+  codexStream,
+  supervisedFixture,
+} from './support/fixtures.ts';
 
 // The stub records what it received and answers from the files beside it.
 const STUB = `
@@ -82,7 +88,7 @@ test('stub Claude CLI under API billing: exact arguments, the key only as ANTHRO
       ANTHROPIC_AUTH_TOKEN: 'inherited',
       TEMRAX_EXAMPLE_ANTHROPIC_KEY: 'inherited',
     },
-    launch: launch(dir),
+    launch: supervisedFixture(launch(dir)),
     tools: ['Read', 'Grep', 'Glob'],
     deny: ['Read(**/.env*)'],
     maxBudgetUsd: 5,
@@ -116,7 +122,7 @@ test('stub Codex CLI on the subscription: no key variable reaches the process', 
       OPENAI_API_KEY: 'inherited',
       CODEX_API_KEY: 'inherited',
     },
-    launch: launch(dir),
+    launch: supervisedFixture(launch(dir)),
     filesystem: { ':root': 'deny' },
     modelEvidence: async () => ({ model: 'example-gpt-large', effort: 'high' }),
   });

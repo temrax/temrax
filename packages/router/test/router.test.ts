@@ -90,6 +90,13 @@ function stub(
   calls: AttemptRequest[] = [],
 ): ProviderAdapter {
   return {
+    execution: {
+      read: true,
+      write: true,
+      workLocation: { kind: 'native', path: 'fixture-workspace' },
+      providerSession: 'custom',
+      confirmedEnd: true,
+    },
     id: 'stub-channel',
     provider: 'stub',
     billing: 'api',
@@ -417,6 +424,9 @@ test('the router starts no process and opens no socket; only the declared packag
   const allowed = new Set([
     'node:crypto',
     'node:fs',
+    'node:fs/promises',
+    '@temrax/core',
+    '@temrax/supervisor/execution',
     'node:path',
     'node:timers',
     'node:timers/promises',

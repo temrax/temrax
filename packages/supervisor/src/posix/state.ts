@@ -1,3 +1,5 @@
+import { commandDigest, validateIO } from '../io.ts';
+import type { CommandIO } from '../io.ts';
 import { randomUUID } from 'node:crypto';
 import {
   linkSync,
@@ -21,7 +23,7 @@ export interface Identity {
   readonly pid: number;
   readonly created: string;
 }
-export interface Command {
+export interface Command extends CommandIO {
   readonly executable: string;
   readonly cwd: string;
   readonly args: readonly string[];
@@ -232,6 +234,7 @@ export function recover(slot: string): Ticket | undefined {
   return history(canonicalPath(resolve(slot))).at(-1);
 }
 export function validateCommand(command: Command): number {
+  validateIO(command);
   canonicalPath(command.executable);
   canonicalPath(command.cwd);
   if (
@@ -253,7 +256,12 @@ export function reserve(
   timeout: number,
 ): { ticket: Ticket; launch: boolean } {
   if (!uuid.test(requestId)) throw new Error('invalid-request-id');
-  const fingerprint = JSON.stringify([command.executable, command.cwd, command.args, timeout]);
+  const fingerprint = commandDigest(command, [
+    command.executable,
+    command.cwd,
+    command.args,
+    timeout,
+  ]);
   const prior = history(slot);
   for (const ticket of prior) {
     const request = requestAt(directory(ticket));

@@ -1,0 +1,55 @@
+import { createHash } from 'node:crypto';
+import type { ChildProcess } from 'node:child_process';
+// Same lossless text boundary as the core path contract; this native entry also runs standalone.
+const isPathText = (value: unknown): value is string =>
+  typeof value === 'string' && value.isWellFormed();
+
+export interface CommandIO {
+  readonly env?: Readonly<Record<string, string>>;
+  readonly input?: string;
+  readonly capture?: {
+    output(channel: 'stdout' | 'stderr', bytes: Buffer): void;
+    closed(): void;
+  };
+}
+
+export function validateIO(command: CommandIO): void {
+  if ((command.env !== undefined || command.input !== undefined) && !command.capture)
+    throw new Error('stream-required');
+  if (command.input !== undefined && !isPathText(command.input)) throw new Error('invalid-input');
+  const names = new Set<string>();
+  for (const [name, value] of Object.entries(command.env ?? {})) {
+    const key = process.platform === 'win32' ? name.toUpperCase() : name;
+    if (
+      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) ||
+      names.has(key) ||
+      !isPathText(value) ||
+      value.includes('\0')
+    )
+      throw new Error('invalid-environment');
+    names.add(key);
+  }
+}
+
+export function commandDigest(command: CommandIO, identity: readonly unknown[]): string {
+  return createHash('sha256')
+    .update(
+      JSON.stringify([
+        ...identity,
+        Object.entries(command.env ?? {}).sort(([a], [b]) => a.localeCompare(b)),
+        command.input ?? '',
+        Boolean(command.capture),
+      ]),
+    )
+    .digest('hex');
+}
+
+export function connectIO(child: ChildProcess, command: CommandIO): void {
+  if (!command.capture) return;
+  child.stdout!.on('data', (bytes: Buffer) => command.capture!.output('stdout', bytes));
+  child.stderr!.on('data', (bytes: Buffer) => command.capture!.output('stderr', bytes));
+  child.once('close', () => command.capture!.closed());
+  // A root may exit without reading its input. Its end still comes from the keeper.
+  child.stdin!.on('error', () => {});
+  child.stdin!.end(command.input ?? '', 'utf8');
+}

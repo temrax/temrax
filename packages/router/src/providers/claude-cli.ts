@@ -1,3 +1,5 @@
+import { isSupervised } from '@temrax/supervisor/execution';
+import { launcherBinding } from '../launchers/index.ts';
 import { isAbsolute } from 'node:path';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
@@ -159,6 +161,9 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
   if (operations.some((operation) => operation !== 'review' && operation !== 'qa'))
     throw invalid('operations');
   const settings = JSON.stringify({ permissions: { deny: [...options.deny] } });
+  if (launcherBinding(options.launch)?.location === 'wsl')
+    throw invalid('native launcher required');
+  if (!isSupervised(options.launch)) throw invalid('supervisor launcher required');
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
       return report('invalid_response', { detail: 'model or effort outside the allowed form' });
@@ -219,6 +224,16 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     return classifyClaude(run);
   };
   return {
+    execution: {
+      read: true,
+      write: isSupervised(options.launch),
+      workLocation: {
+        kind: launcherBinding(options.launch)?.location ?? 'native',
+        path: options.cwd,
+      },
+      providerSession: 'claude-session',
+      confirmedEnd: isSupervised(options.launch),
+    },
     id: 'claude-cli',
     provider: 'anthropic',
     billing: options.billing,

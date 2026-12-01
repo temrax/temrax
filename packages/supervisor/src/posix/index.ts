@@ -1,3 +1,4 @@
+import { connectIO } from '../io.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -36,13 +37,25 @@ export async function start(
   try {
     child = spawn(
       executable,
-      [folder, ticket.token, String(timeout), command.cwd, command.executable, ...command.args],
-      { detached: true, stdio: 'ignore' },
+      [
+        folder,
+        ticket.token,
+        (command.capture ? 'stream:' : '') + timeout,
+        command.cwd,
+        command.executable,
+        ...command.args,
+      ],
+      {
+        detached: true,
+        stdio: command.capture ? 'pipe' : 'ignore',
+        ...(command.env ? { env: command.env } : {}),
+      },
     );
   } catch (error) {
     seal(folder, ticket.token);
     throw error;
   }
+  connectIO(child, command);
   let spawnError: Error | undefined;
   child.once('error', (error) => {
     spawnError = error;

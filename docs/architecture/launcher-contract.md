@@ -6,8 +6,10 @@ existing Windows jobs and Linux subreapers; it does not replace their end proof.
 - `native` binds a `ProcessLauncher` to the platform supervisor and one persistent
   slot. Start, cancellation and observation belong to the supervisor. The router
   contains no process-creation API. A deadline or abort requests cancellation and
-  waits for the supervisor's terminal evidence. Unknown end throws a fixed refusal
-  and keeps replacement blocked. A root exit or pipe EOF alone is insufficient.
+  waits for the supervisor's terminal evidence. Unknown end has a distinct dispatch cause, forbids restore and further attempts,
+  and keeps replacement blocked. All native writers for a workplace share its slot;
+  WSL is read-only in this package. Launcher capability is derived from an opaque
+  supervisor-issued handle; an arbitrary function carries no confirmed-end capability. A root exit or pipe EOF alone is insufficient.
 - `Command` accepts an explicit environment and UTF-8 standard input. Values travel
   through inherited environment and pipes, never argv or persisted command text.
   Request identity stores a digest of the command, including environment and input.
@@ -16,14 +18,19 @@ existing Windows jobs and Linux subreapers; it does not replace their end proof.
   The receiving supervisor buffers and redacts secret environment values before
   returning output. Exceptions contain fixed codes, never raw OS command errors.
   Client pipe loss does not create an end proof; the keeper drains or discards and
-  preserves cancellation/deadline behavior. Existing file-output callers remain supported.
+  preserves cancellation/deadline behavior. Legacy file-output calls remain supported only without explicit environment or input;
+  these fields require streaming or are refused before reservation.
 - `wsl` uses an explicit distribution, Linux Node executable and installed supervisor
   bridge. The Windows supervisor owns `wsl.exe --distribution ... --exec ...`; the
   bridge accepts structured requests on stdin and starts the workload through the
   Linux supervisor. Cancellation is a protocol message, not killing `wsl.exe`.
   Transport loss is unconfirmed and leaves the persistent Linux slot occupied until
   its ordinary supervisor evidence permits replacement. A bounded bridge deadline
-  also requests cancellation. Only a validated Linux terminal response permits success.
+  also requests cancellation. The channel uses bounded length-prefixed JSON frames bound to one request UUID.
+  Workload stdout/stderr are separate base64 fields, never protocol text. A terminal
+  frame includes the Linux ticket (slot, generation, token) and terminal state;
+  unframed bytes, mismatched identity, duplicate terminal frames or transport failure
+  are unconfirmed. Only that validated Linux terminal response permits success.
   Windows interop must already be disabled in the distribution; the existing check
   remains mandatory. No launcher changes host settings. WSL evidence runs in a
   dedicated, already configured WSL2 distribution, including Windows-exec refusal.

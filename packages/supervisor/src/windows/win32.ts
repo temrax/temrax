@@ -64,6 +64,7 @@ internal static class Win32
     [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] internal static extern bool MoveFileExW(string source, string target, uint flags);
     [DllImport("kernel32", SetLastError=true)] internal static extern bool AllocConsole();
     [DllImport("kernel32")] internal static extern uint GetConsoleCP();
+    [DllImport("kernel32", SetLastError=true)] internal static extern IntPtr GetStdHandle(int id);
 
     internal static void Check(bool success) { if (!success) throw new Win32Exception(Marshal.GetLastWin32Error()); }
     internal static long Birth(IntPtr process) {
@@ -102,11 +103,13 @@ internal static class Win32
         Check(QueryInformationJobObject(job, BasicAccounting, out counts, Marshal.SizeOf(typeof(Counts)), IntPtr.Zero));
         return counts;
     }
-    internal static IntPtr InputAndPipe(out IntPtr reader, out IntPtr writer) {
+    internal static IntPtr InputAndPipe(out IntPtr reader, out IntPtr writer, bool streaming = false) {
         var security = new Inheritable { size = Marshal.SizeOf(typeof(Inheritable)), inherit = 1 };
         Check(CreatePipe(out reader, out writer, ref security, 0));
         Check(SetHandleInformation(reader, 1, 0));
-        var input = CreateFileW("NUL", 0x80000000, 3, ref security, 3, 0, IntPtr.Zero);
+        var input = streaming ? GetStdHandle(-10) : CreateFileW("NUL", 0x80000000, 3, ref security, 3, 0, IntPtr.Zero);
+        Check(input != IntPtr.Zero);
+        if (streaming) Check(SetHandleInformation(input, 1, 1));
         Check(input != InvalidHandle);
         return input;
     }
@@ -127,25 +130,27 @@ internal static class Win32
         Check(CreateProcessW(exe, line, IntPtr.Zero, IntPtr.Zero, inherit, flags, IntPtr.Zero, cwd, ref startup, out handles));
         return handles;
     }
-    internal static ProcessHandles LaunchRoot(string exe, string[] args, string cwd, IntPtr job, IntPtr input, IntPtr writer) {
+    internal static ProcessHandles LaunchRoot(string exe, string[] args, string cwd, IntPtr job, IntPtr input, IntPtr writer, IntPtr errors) {
         IntPtr bytes = IntPtr.Zero;
         InitializeProcThreadAttributeList(IntPtr.Zero, 2, 0, ref bytes);
         Check(bytes != IntPtr.Zero);
         var list = Marshal.AllocHGlobal(bytes);
-        var values = Marshal.AllocHGlobal(3 * IntPtr.Size);
+        var values = Marshal.AllocHGlobal(4 * IntPtr.Size);
         try {
             Check(InitializeProcThreadAttributeList(list, 2, 0, ref bytes));
             try {
                 Marshal.WriteIntPtr(values, input);
                 Marshal.WriteIntPtr(values, IntPtr.Size, writer);
-                Marshal.WriteIntPtr(values, 2 * IntPtr.Size, job);
-                Check(UpdateProcThreadAttribute(list, 0, (UIntPtr)0x20002, values, (UIntPtr)(2 * IntPtr.Size), IntPtr.Zero, IntPtr.Zero));
-                Check(UpdateProcThreadAttribute(list, 0, (UIntPtr)0x2000D, IntPtr.Add(values, 2 * IntPtr.Size), (UIntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero));
+                Marshal.WriteIntPtr(values, 2 * IntPtr.Size, errors);
+                Marshal.WriteIntPtr(values, 3 * IntPtr.Size, job);
+                Check(UpdateProcThreadAttribute(list, 0, (UIntPtr)0x20002, values, (UIntPtr)((errors == writer ? 2 : 3) * IntPtr.Size), IntPtr.Zero, IntPtr.Zero));
+                Check(UpdateProcThreadAttribute(list, 0, (UIntPtr)0x2000D, IntPtr.Add(values, 3 * IntPtr.Size), (UIntPtr)IntPtr.Size, IntPtr.Zero, IntPtr.Zero));
                 var start = new StartupEx { attributes = list };
                 start.start.size = Marshal.SizeOf(start);
                 start.start.flags = UseStdHandles;
                 start.start.input = input;
-                start.start.output = start.start.error = writer;
+                start.start.output = writer;
+                start.start.error = errors;
                 return Create(exe, args, cwd, ExtendedStartup | NewGroup | Suspended, ref start, true);
             } finally { DeleteProcThreadAttributeList(list); }
         } finally { Marshal.FreeHGlobal(list); Marshal.FreeHGlobal(values); }

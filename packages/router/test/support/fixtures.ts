@@ -1,7 +1,8 @@
+import { issueExecution } from '../../../supervisor/src/execution.ts';
 // Invented fixtures: model ids, key names and key values exist only in these tests.
 import { randomUUID } from 'node:crypto';
 import { parseCatalog } from '@temrax/pricing';
-import type { ProcessCommand, ProcessOutcome } from '../../src/index.ts';
+import type { ProcessCommand, ProcessOutcome, ProcessLauncher } from '../../src/index.ts';
 import type { ModelProfile } from '../../src/index.ts';
 
 export const OPENAI_KEY_NAME = 'TEMRAX_EXAMPLE_OPENAI_KEY';
@@ -76,17 +77,21 @@ export const ran = (stdout: string, fields: Partial<ProcessOutcome> = {}): Proce
 export const lines = (events: readonly unknown[]) =>
   events.map((event) => JSON.stringify(event)).join('\n') + '\n';
 
+// Test-only access to the internal issuer; it is absent from package exports.
+export const supervisedFixture = (launch: ProcessLauncher): ProcessLauncher =>
+  issueExecution(async (command) => ({ ...(await launch(command)), confirmedEnd: true }));
+
 // A launcher that answers each command from a queue and records what it was given.
 export function launcher(answers: ProcessOutcome[]) {
   const commands: ProcessCommand[] = [];
   return {
     commands,
-    launch: async (command: ProcessCommand) => {
+    launch: supervisedFixture(async (command: ProcessCommand) => {
       commands.push(command);
       const answer = answers.shift();
       if (!answer) throw new Error('unexpected launch');
       return answer;
-    },
+    }),
   };
 }
 

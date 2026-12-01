@@ -1,0 +1,163 @@
+import { mkdirSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
+import { isPathText } from '@temrax/core';
+import * as windows from './windows/index.ts';
+import * as posix from './posix/index.ts';
+import type { Ticket, State } from './windows/index.ts';
+
+export interface ExecutionCommand {
+  readonly executable: string;
+  readonly cwd: string;
+  readonly args: readonly string[];
+  readonly env: Readonly<Record<string, string>>;
+  readonly input: string;
+  readonly signal?: AbortSignal | undefined;
+  readonly deadline?: number | undefined;
+}
+export interface ExecutionResult {
+  readonly ticket?: Ticket;
+  readonly terminal?: State;
+  readonly started: boolean;
+  readonly code: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly aborted: boolean;
+  readonly expired: boolean;
+  readonly confirmedEnd: boolean;
+}
+export type Execution = (command: ExecutionCommand) => Promise<ExecutionResult>;
+const issued = new WeakSet<Execution>();
+export function isSupervised(execution: unknown): execution is Execution {
+  return typeof execution === 'function' && issued.has(execution as Execution);
+}
+// Used only by the shipped native and WSL implementations; not exported by the package.
+export function issueExecution(execution: Execution): Execution {
+  issued.add(execution);
+  return execution;
+}
+export class UnconfirmedEnd extends Error {
+  constructor() {
+    super('end-unconfirmed');
+    this.name = 'UnconfirmedEnd';
+  }
+}
+const refused = (command: ExecutionCommand): ExecutionResult => ({
+  started: false,
+  code: null,
+  stdout: '',
+  stderr: '',
+  confirmedEnd: true,
+  aborted: command.signal?.aborted === true,
+  expired: command.deadline !== undefined && Date.now() >= command.deadline,
+});
+function redact(value: string, env: Readonly<Record<string, string>>): string {
+  // Credential variables are redacted after joining chunks, including split values.
+  for (const secret of [
+    ...new Set(
+      Object.entries(env)
+        .filter(([name]) => /key|token|secret|password|auth/i.test(name))
+        .map(([, value]) => value),
+    ),
+  ]
+    .filter(Boolean)
+    .sort((a, b) => b.length - a.length))
+    value = value.split(secret).join('[redacted]');
+  return value;
+}
+
+export function nativeExecution(
+  slot: string,
+  environment: Readonly<Record<string, string>> = {},
+): Execution {
+  const supervisor = process.platform === 'win32' ? windows : posix;
+  let busy = false;
+  return issueExecution(async (input) => {
+    const command = { ...input, env: { ...input.env, ...environment } };
+    if (busy) throw new UnconfirmedEnd();
+    if (
+      command.signal?.aborted ||
+      (command.deadline !== undefined && Date.now() >= command.deadline)
+    )
+      return refused(command);
+    if (
+      ![command.executable, command.cwd, ...command.args].every(
+        (value) => isPathText(value) && !value.includes('\0'),
+      )
+    )
+      throw new Error('invalid-command');
+    const timeoutMs = Math.min(
+      2147483647,
+      Math.max(1, (command.deadline ?? Date.now() + 3600000) - Date.now()),
+    );
+    if (!Number.isSafeInteger(timeoutMs)) throw new Error('invalid-deadline');
+    busy = true;
+    const buffers: Record<'stdout' | 'stderr', Buffer[]> = { stdout: [], stderr: [] };
+    let size = 0,
+      overflow = false,
+      closed = false;
+    let ticket: Ticket | undefined;
+    let aborted = false,
+      expired = false;
+    try {
+      mkdirSync(slot, { recursive: true, mode: 0o700 });
+      ticket = await supervisor.start(slot, {
+        ...command,
+        timeoutMs,
+        capture: {
+          output(channel, bytes) {
+            size += bytes.length;
+            if (size <= 32 * 1024 * 1024) buffers[channel].push(bytes);
+            else overflow = true;
+          },
+          closed() {
+            closed = true;
+          },
+        },
+      });
+      let state: State;
+      for (;;) {
+        aborted ||= command.signal?.aborted === true;
+        expired ||= command.deadline !== undefined && Date.now() >= command.deadline;
+        state =
+          aborted || expired || overflow ? supervisor.cancel(ticket) : supervisor.inspect(ticket);
+        if (
+          state.state === 'confirmed-end' ||
+          state.state === 'launch-failed' ||
+          state.state === 'crash-cleanup'
+        )
+          break;
+        if (state.state === 'unconfirmed' && state.reason !== 'starting')
+          throw new UnconfirmedEnd();
+        await delay(20);
+      }
+      if (state.state !== 'confirmed-end')
+        return { ...refused(command), started: state.state === 'crash-cleanup' };
+      const drainDeadline = Date.now() + 5000;
+      while (!closed && Date.now() < drainDeadline) await delay(10);
+      if (!closed || overflow || state.output !== 'complete') throw new Error('output-incomplete');
+      return {
+        ticket,
+        terminal: state,
+        started: true,
+        code: state.exitCode,
+        stdout: redact(Buffer.concat(buffers.stdout).toString('utf8'), command.env),
+        stderr: redact(Buffer.concat(buffers.stderr).toString('utf8'), command.env),
+        aborted,
+        expired,
+        confirmedEnd: true,
+      };
+    } catch (error) {
+      // Never cancel a prior reservation when this start was refused as occupied.
+      if (!ticket) throw new UnconfirmedEnd();
+      if (ticket) {
+        const state = supervisor.cancel(ticket);
+        if (!['confirmed-end', 'launch-failed', 'crash-cleanup'].includes(state.state))
+          throw new UnconfirmedEnd();
+      }
+      if (error instanceof UnconfirmedEnd) throw error;
+      throw new Error('supervisor-execution-failed');
+    } finally {
+      busy = false;
+    }
+  });
+}
