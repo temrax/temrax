@@ -256,14 +256,19 @@ async function runSession(
         return halt('limit_exceeded', 'turn limit reached');
       turn ??= text(field(action, 'turn_id'));
       // The Agents API sends a call's arguments as a JSON object; JSON text is read as well. The
-      // read function checks either form, so a value of another shape is refused there.
+      // read function checks either form, so a value of another shape is refused there. A value
+      // too deeply nested to write as text is refused as this call's arguments (`null` is no
+      // argument record), not as a failure of the whole attempt.
       const given = field(action, 'arguments') ?? '';
+      let argumentText = 'null';
+      try {
+        argumentText = typeof given === 'string' ? given : JSON.stringify(given);
+      } catch {
+        // stays `null`
+      }
       let output: string;
       try {
-        output = functions.call(
-          String(field(action, 'name')),
-          typeof given === 'string' ? given : JSON.stringify(given),
-        );
+        output = functions.call(String(field(action, 'name')), argumentText);
       } catch {
         return halt('invalid_response', 'a read function failed');
       }
