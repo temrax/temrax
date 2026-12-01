@@ -78,6 +78,30 @@ test('the lists of this repository do not match themselves', () => {
   }
 });
 
+test('Z5 blocks Windows profile paths and lets only the bare variable name of local app data pass', () => {
+  // Built from parts, so this file holds none of the words the rules block.
+  const name = ['LOCAL', 'APP', 'DATA'].join('');
+  const folder = ['App', 'Data'].join('');
+  const z5 = (line: string) =>
+    scanText(publicOnly(), line, 'text').filter((finding) => finding.ruleClass === 'Z5');
+  for (const line of [
+    ['C:', 'Users', 'someone', 'Documents'].join('\\'),
+    ['C:', 'Users', 'someone', folder, 'Local'].join('/'),
+    `the ${folder} folder`,
+    `${folder.toLowerCase()}\\Roaming`,
+    `%${name}%\\Programs`,
+    `%${name.toLowerCase()}%`,
+    `$env:${name}`,
+    `\${env:${name}}\\Programs`,
+    `${name}\\Programs`,
+    `${name}/Programs`,
+    `'${name}\\\\Programs'`,
+  ])
+    assert.notDeepEqual(z5(line), [], line);
+  for (const line of [`'${name}',`, `the ${name} variable`, `process.env.${name}`, name.toLowerCase()])
+    assert.deepEqual(z5(line), [], line);
+});
+
 test('a zero-length match is a hit and cannot be an exception', () => {
   const rules = parseRules('Z0 - (?=x)', 'general.txt', 'general');
 
