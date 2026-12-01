@@ -37,6 +37,15 @@ importers:
 
   packages/pricing: {}
 
+  packages/router:
+    dependencies:
+      '@temrax/pricing':
+        specifier: workspace:0.0.0
+        version: link:../pricing
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
   packages/schema: {}
 
   packages/suite-format: {}
