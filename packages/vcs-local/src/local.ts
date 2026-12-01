@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { AdapterRefusal, type PullRequest, type RevisionPair, type Vcs } from '@temrax/adapters';
+import { AdapterRefusal, type PullRequest, type RevisionPair, type Vcs } from '@temrax/vcs-local';
 import { checked, git, refValue } from './git.ts';
 import { isObjectId, pullRef, readRecord, writeTree } from './record.ts';
 

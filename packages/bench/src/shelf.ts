@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { createLocalVcs } from '@temrax/adapters/vcs-local';
+import { createLocalVcs } from '@temrax/vcs-local/vcs-local';
 
 export async function createShelf(root: string, initialState: string) {
   if (initialState !== 'toy-still-shelf' && initialState !== 'toy-moving-shelf') {

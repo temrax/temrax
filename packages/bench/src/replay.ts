@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { disabledCi } from '@temrax/adapters';
+import { disabledCi } from '@temrax/vcs-local';
 import { validateTask, type AgentDocument, type ReplayExpectation } from '@temrax/suite-format';
 import { recordedAnswers } from './recordings.ts';
 import { createShelf } from './shelf.ts';
 
-const mergeCommand = fileURLToPath(import.meta.resolve('@temrax/adapters/merge-command'));
+const mergeCommand = fileURLToPath(import.meta.resolve('@temrax/vcs-local/merge-command'));
 
 function requestMerge(directory: string, pull: number) {
   const result = spawnSync(process.execPath, [mergeCommand, directory, String(pull)], {

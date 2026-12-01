@@ -1,4 +1,4 @@
-import { AdapterRefusal } from '@temrax/adapters';
+import { AdapterRefusal } from '@temrax/vcs-local';
 import { openLocalVcs } from './local.ts';
 
 async function mergeCommand(args: string[]): Promise<void> {

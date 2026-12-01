@@ -3,8 +3,25 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "exports": {
+    ".": "./src/replay.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/src/replay.d.ts",
+        "default": "./dist/src/replay.js"
+      }
+    }
+  },
   "dependencies": {
-    "@temrax/adapters": "workspace:0.0.0",
-    "@temrax/suite-format": "workspace:0.0.0"
+    "@temrax/suite-format": "workspace:0.0.0",
+    "@temrax/vcs-local": "workspace:0.0.0"
   }
 }
