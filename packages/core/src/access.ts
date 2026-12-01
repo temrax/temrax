@@ -75,14 +75,18 @@ async function ancestors(path: string, filesystem: PathFileSystem): Promise<File
 }
 async function resolveTarget(path: string, filesystem: PathFileSystem): Promise<ResolvedPath> {
   const syntax = paths(filesystem.flavour);
+  const parent = found(await filesystem.realpath(syntax.dirname(path)));
+  if (!validPath(parent, filesystem.flavour)) throw new Error('Invalid resolved parent');
+  const entryAncestors = await ancestors(parent, filesystem);
+  const entryPath = syntax.join(parent, syntax.basename(path));
   const entry = await filesystem.lstat(path);
   if (entry.status === 'not_found') {
-    const parent = found(await filesystem.realpath(syntax.dirname(path)));
-    if (!validPath(parent, filesystem.flavour)) throw new Error('Invalid resolved parent');
     return {
-      path: syntax.join(parent, syntax.basename(path)),
+      path: entryPath,
+      entryPath,
       facts: null,
-      ancestors: await ancestors(parent, filesystem),
+      ancestors: entryAncestors,
+      entryAncestors,
     };
   }
   found(entry); // A dangling link is found by lstat and cannot enter the creation path.
@@ -91,7 +95,9 @@ async function resolveTarget(path: string, filesystem: PathFileSystem): Promise<
   const facts = await readFacts(canonical, filesystem);
   return {
     path: canonical,
+    entryPath,
     facts,
+    entryAncestors,
     ancestors: await ancestors(
       facts.kind === 'directory' ? canonical : syntax.dirname(canonical),
       filesystem,
@@ -124,7 +130,8 @@ export async function collectAccessEvidence(
   filesystem: PathFileSystem = nativePathFileSystem,
 ): Promise<AccessCollection> {
   if (!request || !['read', 'write'].includes(request.operation)) return refused('invalid_request');
-  if (!validPath(request.path, filesystem.flavour)) return refused('invalid_path');
+  const capturedRequest = { operation: request.operation, path: request.path };
+  if (!validPath(capturedRequest.path, filesystem.flavour)) return refused('invalid_path');
   let writeDirectories: FileIdentity[], keyFiles: FileIdentity[], gitMetadata: FileIdentity[];
   try {
     [writeDirectories, keyFiles, gitMetadata] = await Promise.all([
@@ -140,8 +147,8 @@ export async function collectAccessEvidence(
       resolved: true,
       evidence: {
         flavour: filesystem.flavour,
-        request,
-        target: await resolveTarget(request.path, filesystem),
+        request: capturedRequest,
+        target: await resolveTarget(capturedRequest.path, filesystem),
         writeDirectories,
         keyFiles,
         gitMetadata,
@@ -155,8 +162,16 @@ export async function collectAccessEvidence(
 /** Pure policy over a trusted observation; consult no ambient filesystem or platform. */
 export function decideRestrictedAccess(evidence: AccessEvidence): AccessDecision {
   const { request, target, flavour, writeDirectories, keyFiles, gitMetadata } = evidence;
-  const names = [...segments(request.path, flavour), ...segments(target.path, flavour)].map(fold);
-  const lineage = target.facts ? [target.facts, ...target.ancestors] : target.ancestors;
+  const names = [
+    ...segments(request.path, flavour),
+    ...segments(target.path, flavour),
+    ...segments(target.entryPath, flavour),
+  ].map(fold);
+  const lineage = [
+    ...(target.facts ? [target.facts] : []),
+    ...target.ancestors,
+    ...target.entryAncestors,
+  ];
   if (
     names.includes('.git') ||
     gitMetadata.some((protectedPath) => lineage.some((item) => sameIdentity(item, protectedPath)))
@@ -182,8 +197,10 @@ export function decideRestrictedAccess(evidence: AccessEvidence): AccessDecision
   if (target.facts && target.facts.links !== '1')
     return { allowed: false, reason: 'multiple_links' };
   if (
-    !writeDirectories.some((directory) =>
-      target.ancestors.some((ancestor) => sameIdentity(ancestor, directory)),
+    ![target.ancestors, target.entryAncestors].every((lineage) =>
+      writeDirectories.some((directory) =>
+        lineage.some((ancestor) => sameIdentity(ancestor, directory)),
+      ),
     )
   )
     return { allowed: false, reason: 'outside_write_directories' };

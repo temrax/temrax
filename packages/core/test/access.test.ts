@@ -157,12 +157,17 @@ test(
     symlinkSync(join(root, 'notes/plain.txt'), join(root, 'notes/disguised.md'));
     symlinkSync(join(root, 'notes/absent.md'), join(root, 'notes/dangling.md'));
     symlinkSync(join(root, 'notes/old.md'), join(root, 'notes/link.md'));
+    symlinkSync(join(root, 'notes/old.md'), join(root, 'outside/link.md'));
     assert.deepEqual(await check('notes/disguised.md'), { allowed: false, reason: 'not_markdown' });
     assert.deepEqual(await check('notes/dangling.md'), {
       allowed: false,
       reason: 'path_unresolved',
     });
     assert.deepEqual(await check('notes/link.md'), { allowed: true });
+    assert.deepEqual(await check('outside/link.md'), {
+      allowed: false,
+      reason: 'outside_write_directories',
+    });
   },
 );
 
@@ -203,7 +208,13 @@ function windowsEvidence(): AccessEvidence {
   return {
     flavour: 'win32',
     request: { operation: 'write', path: 'T:\\allowed\\new.md' },
-    target: { path: 'T:\\canonical\\new.md', facts: null, ancestors: [directory] },
+    target: {
+      path: 'T:\\canonical\\new.md',
+      entryPath: 'T:\\canonical\\new.md',
+      facts: null,
+      ancestors: [directory],
+      entryAncestors: [directory],
+    },
     writeDirectories: [directory],
     keyFiles: [],
     gitMetadata: [],
@@ -303,5 +314,64 @@ test('zero inode observations fail closed', async (t) => {
       filesystem,
     ),
     { allowed: false, reason: 'policy_unresolved' },
+  );
+});
+
+test('collection snapshots the request before any asynchronous observation', async (t) => {
+  const { root, policy } = fixture(t);
+  const originalPath = join(root, 'notes/old.md');
+  const request = { operation: 'write' as const, path: originalPath };
+  const pending = collectAccessEvidence(request, policy);
+  request.path = join(root, 'outside/other.md');
+  const collected = await pending;
+  assert.equal(collected.resolved, true);
+  if (!collected.resolved) return;
+  assert.equal(collected.evidence.request.path, originalPath);
+  assert.deepEqual(decideRestrictedAccess(collected.evidence), { allowed: true });
+  assert.deepEqual(await checkRestrictedAccess(request, policy), {
+    allowed: false,
+    reason: 'outside_write_directories',
+  });
+  request.path = join(root, 'notes/plain.txt');
+  assert.equal(collected.evidence.request.path, originalPath);
+  assert.deepEqual(decideRestrictedAccess(collected.evidence), { allowed: true });
+});
+
+test('a write requires both the resolved target and the requested entry parent to be allowed', () => {
+  const evidence = windowsEvidence();
+  assert.deepEqual(decideRestrictedAccess(evidence), { allowed: true });
+  assert.deepEqual(
+    decideRestrictedAccess({
+      ...evidence,
+      target: { ...evidence.target, entryAncestors: [{ ...directory, inode: '800' }] },
+    }),
+    { allowed: false, reason: 'outside_write_directories' },
+  );
+  assert.deepEqual(
+    decideRestrictedAccess({
+      ...evidence,
+      target: { ...evidence.target, ancestors: [{ ...directory, inode: '800' }] },
+    }),
+    { allowed: false, reason: 'outside_write_directories' },
+  );
+});
+
+test('an allowed target does not bypass exclusions on the resolved entry parent', () => {
+  const evidence = windowsEvidence();
+  assert.deepEqual(
+    decideRestrictedAccess({
+      ...evidence,
+      target: { ...evidence.target, entryPath: 'T:\\canonical\\.git\\link.md' },
+    }),
+    { allowed: false, reason: 'git_metadata' },
+  );
+  const metadata = { device: '7', inode: '700' };
+  assert.deepEqual(
+    decideRestrictedAccess({
+      ...evidence,
+      gitMetadata: [metadata],
+      target: { ...evidence.target, entryAncestors: [metadata, directory] },
+    }),
+    { allowed: false, reason: 'git_metadata' },
   );
 });

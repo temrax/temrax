@@ -52,8 +52,10 @@ export interface AccessRefusal {
 
 export interface ResolvedPath {
   readonly path: string;
+  readonly entryPath: string;
   readonly facts: FileFacts | null;
   readonly ancestors: readonly FileIdentity[];
+  readonly entryAncestors: readonly FileIdentity[];
 }
 
 /** Trusted in-process observations, not a serialized authorization token. */
