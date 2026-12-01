@@ -1,0 +1,285 @@
+import { randomUUID } from 'node:crypto';
+import {
+  linkSync,
+  unlinkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { release } from 'node:os';
+import { decodeNativePath, isPathText } from '@temrax/core';
+import type { Ticket, State } from '../windows/index.ts';
+
+export type { Ticket, State };
+export interface Identity {
+  readonly pid: number;
+  readonly created: string;
+}
+export interface Command {
+  readonly executable: string;
+  readonly cwd: string;
+  readonly args: readonly string[];
+  readonly timeoutMs?: number;
+}
+export interface Request {
+  readonly id: string;
+  readonly token: string;
+  readonly command: string;
+  readonly parent: Identity;
+}
+export const unknown = (reason: string): State => ({ state: 'unconfirmed', reason });
+const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+const birth = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[0-9]+$/;
+export const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
+export const directory = (ticket: Pick<Ticket, 'slot' | 'generation'>) =>
+  join(ticket.slot, 'generation-' + ticket.generation);
+
+export function requirePlatform(): void {
+  if (process.platform !== 'linux') throw new Error('unsupported-platform');
+  if (/microsoft/i.test(release()) && !/wsl2/i.test(release()))
+    throw new Error('unsupported-wsl-version');
+  readFileSync('/proc/self/task/' + process.pid + '/children');
+  // Windows interop descendants are outside Linux ancestry. Refuse that environment.
+  if (process.env.WSL_INTEROP) throw new Error('unsupported-wsl-interop');
+  const registry = '/proc/sys/fs/binfmt_misc';
+  if (!statSync(registry).isDirectory()) throw new Error('platform-unavailable');
+  const registrations = readdirSync(registry);
+  if (
+    registrations.includes('status') &&
+    readFileSync(join(registry, 'status'), 'utf8').trim() === 'disabled'
+  )
+    return;
+  for (const name of registrations) {
+    if (name === 'status' || name === 'register') continue;
+    const entry = readFileSync(join(registry, name), 'utf8');
+    if (
+      entry.startsWith('enabled\n') &&
+      (/^interpreter .*\/init$/m.test(entry) || /^magic 4d5a/im.test(entry))
+    )
+      throw new Error('unsupported-wsl-interop');
+  }
+}
+export function canonicalPath(path: string): string {
+  if (!isPathText(path) || path.includes('\0') || !isAbsolute(path))
+    throw new Error('invalid-path');
+  return decodeNativePath(realpathSync.native(path, { encoding: 'buffer' }));
+}
+function text(folder: string, name: string): string | undefined {
+  const file = join(folder, name);
+  try {
+    if (!lstatSync(file).isFile()) throw new Error('record-unreadable');
+    return decodeNativePath(readFileSync(file));
+  } catch (error) {
+    if (absent(error)) return;
+    throw error;
+  }
+}
+export function processIdentity(pid: number): Identity | undefined {
+  const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+  if (!uuid.test(boot) || !Number.isSafeInteger(pid) || pid <= 0)
+    throw new Error('identity-unavailable');
+  let record: string;
+  try {
+    record = readFileSync('/proc/' + pid + '/stat', 'utf8');
+  } catch (error) {
+    if (absent(error)) return;
+    throw error;
+  }
+  const closing = record.lastIndexOf(')');
+  const fields = record.slice(closing + 2).split(' ');
+  if (closing < 1 || !/^[0-9]+$/.test(fields[19] ?? '')) throw new Error('identity-unavailable');
+  if (fields[0] === 'Z' || fields[0] === 'X') return;
+  return { pid, created: boot + ':' + fields[19] };
+}
+function validIdentity(value: unknown): value is Identity {
+  if (!value || typeof value !== 'object') return false;
+  const candidate = value as Identity;
+  return (
+    Number.isSafeInteger(candidate.pid) &&
+    candidate.pid > 0 &&
+    typeof candidate.created === 'string' &&
+    birth.test(candidate.created)
+  );
+}
+function isLiving(identity: Identity): boolean {
+  return processIdentity(identity.pid)?.created === identity.created;
+}
+function recordedIdentity(record: string | undefined, token: string): Identity | undefined {
+  if (record === undefined) return;
+  const fields = record.split('\n');
+  const result = { pid: Number(fields[1]), created: fields[2]! };
+  if (fields.length !== 3 || fields[0] !== token || !validIdentity(result))
+    throw new Error('identity-mismatch');
+  return result;
+}
+export function requestAt(folder: string): Request {
+  const raw = text(folder, 'request');
+  if (!raw) throw new Error('record-unreadable');
+  const request = JSON.parse(raw) as Request;
+  if (
+    !request ||
+    !uuid.test(request.id) ||
+    !uuid.test(request.token) ||
+    typeof request.command !== 'string' ||
+    !validIdentity(request.parent)
+  )
+    throw new Error('record-unreadable');
+  return request;
+}
+export function history(slot: string): Ticket[] {
+  const names = readdirSync(slot).filter((name) => name.startsWith('generation-'));
+  return names.map((_, index) => {
+    const generation = index + 1;
+    const folder = directory({ slot, generation });
+    if (!lstatSync(folder).isDirectory()) throw new Error('record-unreadable');
+    return { slot, generation, token: requestAt(folder).token };
+  });
+}
+export function seal(folder: string, token: string): void {
+  const staged = join(folder, 'seal-' + randomUUID());
+  writeFileSync(staged, token + '\nretired', { flag: 'wx', flush: true, mode: 0o600 });
+  try {
+    linkSync(staged, join(folder, 'keeper'));
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+  } finally {
+    unlinkSync(staged);
+  }
+}
+function receiptState(folder: string, token: string, receipt: string): State {
+  const root = recordedIdentity(text(folder, 'root'), token);
+  const fields = receipt.split('\n');
+  const [bound, pid, created, exit, output, lost] = fields;
+  if (
+    fields.length !== 6 ||
+    bound !== token ||
+    !root ||
+    String(root.pid) !== pid ||
+    root.created !== created ||
+    !/^[0-9]+$/.test(exit!) ||
+    Number(exit) > 255 ||
+    (output !== 'complete' && output !== 'incomplete') ||
+    !/^[0-9]+$/.test(lost!) ||
+    !Number.isSafeInteger(Number(lost)) ||
+    (output === 'complete' && lost !== '0')
+  )
+    return unknown('record-unreadable');
+  return { state: 'confirmed-end', root, exitCode: Number(exit), output, lostBytes: Number(lost) };
+}
+function inspectRecord(ticket: Ticket): State {
+  requirePlatform();
+  if (!Number.isSafeInteger(ticket.generation) || ticket.generation < 1 || !uuid.test(ticket.token))
+    return unknown('invalid-ticket');
+  const folder = directory(ticket);
+  if (!lstatSync(folder).isDirectory()) return unknown('record-unreadable');
+  const request = requestAt(folder);
+  if (request.token !== ticket.token) return unknown('identity-mismatch');
+  let owner = text(folder, 'keeper');
+  if (owner === undefined) {
+    if (!isLiving(request.parent)) {
+      seal(folder, ticket.token);
+      owner = text(folder, 'keeper');
+    }
+    if (owner === undefined) return unknown('starting');
+  }
+  if (owner === ticket.token + '\nretired') return { state: 'launch-failed' };
+  const keeper = recordedIdentity(owner, ticket.token)!;
+  const living = isLiving(keeper);
+  if (text(folder, 'read-error') !== undefined) return unknown('pipe-read-failed');
+  const receipt = text(folder, 'receipt');
+  if (receipt !== undefined) return receiptState(folder, ticket.token, receipt);
+  if (!living) return unknown('keeper-lost');
+  const root = recordedIdentity(text(folder, 'root'), ticket.token);
+  const stop = text(folder, 'cancel');
+  if (stop !== undefined && stop !== ticket.token) return unknown('record-unreadable');
+  return {
+    state: stop ? 'stop-requested' : root ? 'running' : 'reserved',
+    ...(root ? { root } : {}),
+  };
+}
+export function reap(ticket: Ticket): State {
+  try {
+    return inspectRecord(ticket);
+  } catch {
+    return unknown('record-unreadable');
+  }
+}
+export const inspect = reap;
+export function cancel(ticket: Ticket): State {
+  const state = inspect(ticket);
+  if (
+    state.state === 'running' ||
+    state.state === 'reserved' ||
+    (state.state === 'unconfirmed' && state.reason === 'starting')
+  ) {
+    try {
+      writeFileSync(join(directory(ticket), 'cancel'), ticket.token, { flag: 'wx', flush: true });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    }
+    return inspect(ticket);
+  }
+  return state;
+}
+export function recover(slot: string): Ticket | undefined {
+  requirePlatform();
+  return history(canonicalPath(resolve(slot))).at(-1);
+}
+export function validateCommand(command: Command): number {
+  canonicalPath(command.executable);
+  canonicalPath(command.cwd);
+  if (
+    !statSync(command.executable).isFile() ||
+    !statSync(command.cwd).isDirectory() ||
+    !Array.isArray(command.args) ||
+    !command.args.every((argument) => isPathText(argument) && !argument.includes('\0'))
+  )
+    throw new Error('invalid-command');
+  const timeout = command.timeoutMs ?? 3600000;
+  if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
+    throw new Error('invalid-deadline');
+  return timeout;
+}
+export function reserve(
+  slot: string,
+  command: Command,
+  requestId: string,
+  timeout: number,
+): { ticket: Ticket; launch: boolean } {
+  if (!uuid.test(requestId)) throw new Error('invalid-request-id');
+  const fingerprint = JSON.stringify([command.executable, command.cwd, command.args, timeout]);
+  const prior = history(slot);
+  for (const ticket of prior) {
+    const request = requestAt(directory(ticket));
+    if (request.id === requestId) {
+      if (request.command !== fingerprint) throw new Error('request-conflict');
+      return { ticket, launch: false };
+    }
+  }
+  const previous = prior.at(-1);
+  if (previous && !['confirmed-end', 'launch-failed'].includes(inspect(previous).state))
+    throw new Error('occupied');
+  const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };
+  const parent = processIdentity(process.pid);
+  if (!parent) throw new Error('identity-unavailable');
+  const staged = join(slot, 'attempt-' + ticket.token);
+  mkdirSync(staged, { mode: 0o700 });
+  writeFileSync(
+    join(staged, 'request'),
+    JSON.stringify({ id: requestId, token: ticket.token, command: fingerprint, parent }),
+    { flag: 'wx', flush: true, mode: 0o600 },
+  );
+  try {
+    renameSync(staged, directory(ticket));
+  } catch (error) {
+    if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
+    return reserve(slot, command, requestId, timeout);
+  }
+  return { ticket, launch: true };
+}
