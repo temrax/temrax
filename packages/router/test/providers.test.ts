@@ -584,7 +584,7 @@ test('openai-agents-api: error answers during a reconnect are classified, not re
 });
 
 test('openai-agents-api: a hanging request ends at the turn limit or the deadline and is still cleaned up', async () => {
-  for (const fields of [{ limits: { turnMs: 20 } }, { deadline: Date.now() + 20 }]) {
+  for (const fields of [{ limits: { turnMs: 20 } }, { deadlineInMs: 20 }]) {
     const requests: string[] = [];
     const createdEvent = created('example-gpt-large');
     let opened = false;
@@ -612,7 +612,9 @@ test('openai-agents-api: a hanging request ends at the turn limit or the deadlin
       limits: { usagePolls: 0, ...('limits' in fields ? fields.limits : {}) },
     });
     const result = await adapter.attempt(
-      openaiRequest('deadline' in fields ? { deadline: fields.deadline } : {}),
+      openaiRequest(
+        'deadlineInMs' in fields ? { deadline: Date.now() + fields.deadlineInMs! } : {},
+      ),
     );
     assert.equal(result.outcome, 'limit_exceeded');
     assert.ok(requests.some((item) => item.startsWith('DELETE')));
@@ -649,4 +651,43 @@ test('a role call never switches billing, whatever an adapter declares; no subsc
       ]),
     /role/u,
   );
+});
+
+test('openai-agents-api: a function result cut off by the turn limit is a limit; one that fails by itself is unavailability', async () => {
+  const action = {
+    type: 'function_call',
+    call_id: 'call-1',
+    turn_id: 'turn-1',
+    name: 'read_file',
+    arguments: '{}',
+  };
+  for (const [hang, outcome] of [
+    [true, 'limit_exceeded'],
+    [false, 'unavailable'],
+  ] as const) {
+    const t = transport(() =>
+      sse([
+        created('example-gpt-large'),
+        { type: 'agent.session.requires_action', session: { required_actions: [action] } },
+      ]),
+    );
+    const handler: Transport = (url, init) => {
+      if (init.method === 'POST' && JSON.stringify(init.body ?? '').includes('tool_result')) {
+        if (!hang) return Promise.reject(new TypeError('fetch failed'));
+        // The request hangs until the turn's signal aborts it.
+        return new Promise((_, reject) =>
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+        );
+      }
+      return t.handler(url, init);
+    };
+    const adapter = agentsApiProvider({
+      transport: handler,
+      functions,
+      instructions: 'Review.',
+      sleep: noSleep,
+      limits: { usagePolls: 0, turnMs: 30 },
+    });
+    assert.equal((await adapter.attempt(openaiRequest())).outcome, outcome);
+  }
 });

@@ -259,6 +259,12 @@ async function runSession(
           },
         });
       } catch {
+        // A request the turn's own timer or the caller aborted is a limit or an interruption;
+        // only a request that failed by itself is unavailability.
+        if (controller.signal.aborted) {
+          const halted = expiry();
+          return halt(halted.outcome, halted.detail ?? 'aborted');
+        }
         return halt('unavailable', 'no answer to a function result');
       }
       if (sent.status >= 300)
