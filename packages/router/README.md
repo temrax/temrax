@@ -117,16 +117,19 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
 
 - **Verdict.** Only a canonical line `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES` with nothing
   else on it (emphasis around the tokens, a heading mark and a closing period allowed) becomes the
-  verdict line. Every other verdict statement is prose: a label such as `Verdict:`, `Decision:` or
-  `Recommendation:` with a known value (a verdict label followed by further text included), a line
-  that is only `PASS`, `FAIL`, `APPROVED` and the like, or a sentence such as "I request changes",
-  "we cannot approve", "should not be merged" or "changes are required". A prose-only verdict is
-  recorded as the cause `verdict_prose_approve` or `verdict_prose_request_changes` and never read
-  as an approval. Two different canonical verdicts, a canonical verdict beside a different prose
-  verdict, or a canonical approval beside an in-scope blocker or major in the field form give
-  `verdict_contradictory`; nothing gives `verdict_missing`. Text in fenced code blocks states no
-  verdict. Prose recognition is a closed list of forms, so it can only block an approval, never
-  create one.
+  verdict line. Every other verdict statement is a prose signal, collected generously: the tokens
+  `APPROVE` and `REQUEST_CHANGES` anywhere in a line; a label such as `Verdict:`, `Decision:` or
+  `Recommendation:` with a known value, at the line start or anywhere in the line (a verdict label
+  followed by further text included); a line that is only `PASS`, `FAIL`, `APPROVED` and the like;
+  or a sentence such as "I request changes", "we can't approve", "should not be merged" or
+  "changes are required" (a negator earlier in the same clause, as in "no further changes are
+  required", turns such a phrase off). Inline code, fenced code blocks and the contract's
+  `FINDING:` lines carry no signal. A prose-only verdict is recorded as the cause
+  `verdict_prose_approve` or `verdict_prose_request_changes` and never read as an approval. Two
+  different canonical verdicts, a canonical verdict beside any different signal, or a canonical
+  approval beside an in-scope blocker or major in the field form give `verdict_contradictory`;
+  nothing gives `verdict_missing`. Prose recognition is a closed list of forms: a signal it misses
+  cannot create an approval, it only fails to block one, and a signal it finds wrongly blocks.
 - **Findings.** A finding is a line in the review contract's field form,
   `FINDING: <severity> | ...`, or a line that starts with its severity (`blocker`, `major`, `minor`,
   optionally in a list item, bold or brackets) followed by a location: a path with a line or line

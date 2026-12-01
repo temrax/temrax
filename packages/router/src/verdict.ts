@@ -44,22 +44,44 @@ function proseLines(text: string): string[] {
 // heading mark and a closing period. A verdict label with any further text is prose.
 const CANONICAL =
   /^[ \t]*(?:#{1,6}[ \t]+)?[*_`]*VERDICT[*_`]*[ \t]*:[*_` \t]*(APPROVE|REQUEST_CHANGES)[*_` \t]*\.?[*_` \t]*$/u;
-const LABEL =
+// Every other verdict statement is a signal. An approval stands only when no signal differs from
+// it, so the signals are collected generously: the canonical tokens anywhere, a verdict label at
+// the line start or (for the unambiguous labels) anywhere in the line, a bare value line, and
+// sentences from a closed list. Inline code and the contract's finding lines carry no signal.
+const TOKENS = /(?<![\p{L}\p{N}_])(APPROVE|REQUEST_CHANGES)(?![\p{L}\p{N}_])/gu;
+const LABEL_START =
   /^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+|>[ \t]*)?[*_`]*(?:final[ \t]+)?(?:verdict|decision|recommendation|result|outcome|conclusion|assessment|overall(?:[ \t]+(?:verdict|assessment|result))?)[*_`]*[ \t]*(?::|[ \t][-–—][ \t])[*_`" \t]*(.*)$/iu;
+// The value is read by lookahead, so a second label inside it is found as well.
+const LABEL_ANY =
+  /(?<![\p{L}\p{N}_])(?:verdict|decision|recommendation|conclusion|assessment)[*_`]*[ \t]*(?::|[ \t][-–—][ \t])[*_`" \t]*(?=([^\n]*))/giu;
 const PROSE_APPROVE =
   /^(?:approve|approved|approval|accept|accepted|pass|passed|lgtm)(?![\p{L}\p{N}_])/iu;
 const PROSE_CHANGES =
   /^(?:request[ _-]changes|changes[ _-]requested|changes[ _-]required|needs[ _-]changes|reject|rejected|fail|failed)(?![\p{L}\p{N}_])/iu;
 const BARE =
   /^[ \t]*(?:#{1,6}[ \t]+)?[*_`"]*(approve|approved|pass|passed|lgtm|request[ _-]changes|changes[ _-]requested|reject|rejected|fail|failed)[*_`"]*[ \t]*\.?[*_`"]*[ \t]*$/iu;
-// Verdicts stated in a sentence, anywhere in a line. Negative forms are listed first and win: a
-// sentence that withholds an approval is no approval.
+const NEGATION =
+  "(?:not|cannot|can[ \\t]+not|can['’]t|won['’]t|wouldn['’]t|don['’]t|doesn['’]t|couldn['’]t|shouldn['’]t|mustn['’]t)";
+// A negator earlier in the same clause turns a phrase off ("no further changes are required").
+const UNNEGATED = '(?<!\\b(?:no|not|without|never|nothing)\\b[^.;:!?]*)';
+// Negative forms win over positive ones in the same line only by adding their own signal: a line
+// with both gives both, which is a contradiction.
 const SENTENCE_CHANGES = [
   /\b(?:I|we)\s+(?:(?:would|will|must|hereby|therefore|thus|still|should|have\s+to|need\s+to)\s+)*(?:request(?:ing)?\s+changes|reject|block)\b/iu,
-  /\b(?:I|we)\s+(?:(?:would|will|must|should|can|could|do|does)\s*)?(?:not|n't|cannot)\s+(?:yet\s+)?(?:approve|accept)\b/iu,
-  /\b(?:do\s+not|don't|should\s+not|shouldn't|must\s+not|cannot|can't)\s+(?:yet\s+)?(?:be\s+)?merged?\b/iu,
+  new RegExp(
+    `\\b(?:I|we)\\s+(?:(?:would|will|must|should|can|could|do|does|still)\\s+)*${NEGATION}\\s+(?:yet\\s+)?(?:approve|accept|sign\\s+off)\\b`,
+    'iu',
+  ),
+  new RegExp(
+    `\\b(?:${NEGATION}|must\\s+not|should\\s+not|do\\s+not)\\s+(?:yet\\s+)?(?:be\\s+)?merged?\\b`,
+    'iu',
+  ),
   /\bnot\s+(?:yet\s+)?(?:ready|safe)\s+(?:to|for)\s+merg/iu,
-  /(?<!\bno\s)\bchanges\s+(?:are\s+)?(?:requested|required)\b/iu,
+  new RegExp(
+    `${UNNEGATED}\\bchanges\\s+(?:are\\s+|were\\s+|is\\s+)?(?:requested|required|needed)\\b`,
+    'iu',
+  ),
+  new RegExp(`${UNNEGATED}\\brequest(?:ing|ed)?\\s+changes\\b`, 'iu'),
 ];
 const SENTENCE_APPROVE =
   /\b(?:I|we)\s+(?:(?:would|will|hereby|therefore|thus|can)\s+)*(?:approve|accept)\b(?!\s+(?:once|after|if|when|only))/iu;
@@ -67,6 +89,8 @@ const SENTENCE_APPROVE =
 // an approval only without one.
 const SERIOUS_FINDING =
   /^\s*(?:[-*+]\s+)?(?:\*\*|__)?FINDING(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\[?(?:blocker|major)\]?(?:\*\*|__)?\s*\|\s*in-scope\s*\|/iu;
+const FINDING_LINE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?FINDING(?:\*\*|__)?\s*:/iu;
+const INLINE_CODE = /`+[^`]*`+/gu;
 
 function proseValue(value: string): Verdict | null {
   if (PROSE_APPROVE.test(value)) return 'APPROVE';
@@ -74,16 +98,20 @@ function proseValue(value: string): Verdict | null {
   return null;
 }
 
-// Every verdict a non-canonical line states: by a label, as a bare value or in a sentence.
-function proseVerdicts(line: string): Verdict[] {
+// Every verdict signal of a non-canonical line.
+function proseVerdicts(raw: string): Verdict[] {
+  const line = raw.replace(INLINE_CODE, ' ');
   const found: Verdict[] = [];
-  const labelled = LABEL.exec(line);
-  const value = labelled ? proseValue(labelled[1]!) : null;
-  if (value) found.push(value);
+  for (const token of line.matchAll(TOKENS)) found.push(token[1] as Verdict);
+  const values = [LABEL_START.exec(line)?.[1], ...[...line.matchAll(LABEL_ANY)].map((m) => m[1])];
+  for (const value of values) {
+    const verdict = value === undefined ? null : proseValue(value);
+    if (verdict) found.push(verdict);
+  }
   const bare = BARE.exec(line);
   if (bare) found.push(proseValue(bare[1]!)!);
   if (SENTENCE_CHANGES.some((pattern) => pattern.test(line))) found.push('REQUEST_CHANGES');
-  else if (SENTENCE_APPROVE.test(line)) found.push('APPROVE');
+  if (SENTENCE_APPROVE.test(line)) found.push('APPROVE');
   return found;
 }
 
@@ -101,6 +129,7 @@ export function parseVerdict(text: string | null): VerdictReading {
       continue;
     }
     if (SERIOUS_FINDING.test(line)) serious = true;
+    if (FINDING_LINE.test(line)) continue;
     for (const value of proseVerdicts(line)) prose.add(value);
   }
   if (canonical.size > 1) return { kind: 'contradictory' };
