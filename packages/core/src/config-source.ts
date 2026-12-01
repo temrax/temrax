@@ -62,7 +62,7 @@ function gitRead(source: BaseSource, args: readonly string[]): Promise<Buffer> {
     execFile(
       source.gitExecutable,
       ['--no-replace-objects', '-C', source.repository, ...args],
-      { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024, env: gitEnvironment() },
+      { encoding: 'buffer', maxBuffer: 4 * 1024 * 1024, env: gitEnvironment(), windowsHide: true },
       (error, stdout) => {
         if (error) reject(new ConfigRefusal('source_unavailable', 'project'));
         else resolve(stdout);

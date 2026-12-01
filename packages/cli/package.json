@@ -3,6 +3,15 @@
   "version": "0.0.0",
   "private": true,
   "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/temrax/temrax.git",
+    "directory": "packages/cli"
+  },
+  "engines": {
+    "node": ">=24.12.0"
+  },
   "bin": {
     "temrax": "./src/main.ts"
   },
@@ -13,6 +22,7 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "publishConfig": {
+    "access": "public",
     "bin": {
       "temrax": "./dist/src/main.js"
     }
