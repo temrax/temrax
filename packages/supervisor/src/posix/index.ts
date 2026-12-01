@@ -1,3 +1,4 @@
+import { connectIO } from '../io.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -31,31 +32,60 @@ export async function start(
   const executable = prepare(slot);
   const { ticket, launch } = reserve(slot, command, requestId, timeout);
   if (!launch) return ticket;
+  try {
+    return await launchReserved(executable, ticket, command, timeout);
+  } catch {
+    throw new Error('launch-unconfirmed', { cause: ticket });
+  }
+}
+
+async function launchReserved(
+  executable: string,
+  ticket: Ticket,
+  command: Command,
+  timeout: number,
+): Promise<Ticket> {
   const folder = directory(ticket);
   let child;
   try {
     child = spawn(
       executable,
-      [folder, ticket.token, String(timeout), command.cwd, command.executable, ...command.args],
-      { detached: true, stdio: 'ignore' },
+      [
+        folder,
+        ticket.token,
+        (command.capture ? 'stream:' : '') + timeout,
+        command.cwd,
+        command.executable,
+        ...command.args,
+      ],
+      {
+        detached: true,
+        stdio: command.capture ? 'pipe' : 'ignore',
+        ...(command.env ? { env: command.env } : {}),
+      },
     );
   } catch (error) {
     seal(folder, ticket.token);
     throw error;
   }
+  connectIO(child, command);
   let spawnError: Error | undefined;
   child.once('error', (error) => {
     spawnError = error;
-    seal(folder, ticket.token);
   });
   child.unref();
   const deadline = Date.now() + 15000;
   do {
-    if (spawnError) throw spawnError;
+    if (spawnError) {
+      seal(folder, ticket.token);
+      throw spawnError;
+    }
     const state = inspect(ticket);
     if (state.state === 'confirmed-end' || ('root' in state && state.root)) return ticket;
-    if (child.exitCode !== null || child.signalCode !== null)
+    if (child.exitCode !== null || child.signalCode !== null) {
+      seal(folder, ticket.token);
       throw new Error('launch-unconfirmed', { cause: ticket });
+    }
     await delay(10);
   } while (Date.now() < deadline);
   throw new Error('launch-unconfirmed', { cause: ticket });

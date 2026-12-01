@@ -7,7 +7,6 @@ import { join, relative, sep } from 'node:path';
 import {
   agentsApiProvider,
   claudeCliProvider,
-  codexCliProvider,
   dispatch,
   ProviderRegistry,
   readFunctions,
@@ -24,6 +23,8 @@ import type {
 import { json, noSleep, sse, usage } from './agents.ts';
 import type { Recorded } from './agents.ts';
 import {
+  fixtureCodexProvider as codexCliProvider,
+  supervisedFixture,
   catalog,
   claudeStatus,
   claudeStream,
@@ -158,7 +159,7 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
     answer: (step: CliStep, args: readonly string[]) => ProcessOutcome,
   ) => {
     const queue = [...steps];
-    return async (command: ProcessCommand): Promise<ProcessOutcome> => {
+    return supervisedFixture(async (command: ProcessCommand): Promise<ProcessOutcome> => {
       launches.push({ channel, args: command.args });
       const inference = command.args[0] === 'exec' || command.args[0] === '--print';
       if (!inference) return login();
@@ -175,7 +176,7 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
       });
       script.duringInference?.(command.cwd);
       return answer(step, command.args);
-    };
+    });
   };
   const claudeAnswer = (step: CliStep, args: readonly string[]) => {
     const model = args[args.indexOf('--model') + 1]!;

@@ -3,7 +3,6 @@
 import {
   agentsApiProvider,
   claudeCliProvider,
-  codexCliProvider,
   dispatch,
   ProviderRegistry,
 } from '../../src/index.ts';
@@ -14,10 +13,22 @@ import type {
   ProcessOutcome,
   ProfileProbe,
   WorkspaceGuard,
+  ProviderAdapter,
 } from '../../src/index.ts';
 import { noSleep, transport } from './agents.ts';
-import { catalog, claudeStatus, config, EXECUTABLE, keys, launcher, ran } from './fixtures.ts';
 import { bound, checkoutRoot } from './view.ts';
+import {
+  fixtureCodexProvider as codexCliProvider,
+  catalog,
+  claudeStatus,
+  config,
+  EXECUTABLE,
+  keys,
+  launcher,
+  ran,
+  supervisedFixture,
+  WORKDIR,
+} from './fixtures.ts';
 
 export interface WorldScript {
   // Answers to each session request of the Agents API, in order.
@@ -53,10 +64,10 @@ export function world(script: WorldScript) {
   const interleave = (runs: ProcessOutcome[], status: unknown) =>
     runs.flatMap((run) => [ran(JSON.stringify(status)), run]);
   const hooked = (channel: string, launch: ReturnType<typeof launcher>['launch']) =>
-    (async (command) => {
+    supervisedFixture(async (command) => {
       if (['exec', '--print'].includes(command.args[0] ?? '')) script.onInference?.(channel);
       return launch(command);
-    }) as ReturnType<typeof launcher>['launch'];
+    });
   const codex = launcher(
     (script.codex ?? []).flatMap((run) => [ran('Logged in using ChatGPT'), run]),
   );
@@ -65,6 +76,17 @@ export function world(script: WorldScript) {
     interleave(script.claudeSubscription ?? [], claudeStatus.subscription),
   );
   const base = { PATH: '/usr/bin', HOME: '/home/example' };
+  // These transports simulate the trusted execution boundary for billing-only tests.
+  const simulated = (adapter: ProviderAdapter): ProviderAdapter => ({
+    ...adapter,
+    execution: {
+      read: true,
+      write: true,
+      workLocation: { kind: 'native', path: 'fixture-workspace' },
+      providerSession: 'custom',
+      confirmedEnd: true,
+    },
+  });
   const registry = new ProviderRegistry([
     agentsApiProvider({
       transport: api.handler,
@@ -77,20 +99,24 @@ export function world(script: WorldScript) {
       launch: hooked('codex-cli', codex.launch),
       modelEvidence: async () => evidence.codex,
     }),
-    claudeCliProvider({
-      billing: 'api',
-      executable: EXECUTABLE,
-      environment: base,
-      launch: hooked('claude-cli/api', claudeApi.launch),
-      maxBudgetUsd: 5,
-    }),
-    claudeCliProvider({
-      billing: 'subscription',
-      executable: EXECUTABLE,
-      environment: base,
-      launch: hooked('claude-cli/subscription', claudeSubscription.launch),
-      maxBudgetUsd: 5,
-    }),
+    simulated(
+      claudeCliProvider({
+        billing: 'api',
+        executable: EXECUTABLE,
+        environment: base,
+        launch: hooked('claude-cli/api', claudeApi.launch),
+        maxBudgetUsd: 5,
+      }),
+    ),
+    simulated(
+      claudeCliProvider({
+        billing: 'subscription',
+        executable: EXECUTABLE,
+        environment: base,
+        launch: hooked('claude-cli/subscription', claudeSubscription.launch),
+        maxBudgetUsd: 5,
+      }),
+    ),
   ]);
   const evidence = {
     codex: { model: 'example-gpt-large', effort: 'high' } as {

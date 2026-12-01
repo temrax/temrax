@@ -101,7 +101,7 @@ outcomes per operation after which the job may switch to the same provider's sub
   functions it is given, answers every function call once, cancels a turn that did not end and
   deletes the session. It checks the session's model, effort and tools before the first function
   call. The base URL must be https without credentials.
-- `codex-cli` runs the Codex CLI directly (no shell, no WSL) on the subscription: `login status`
+- `codex-cli` runs the Codex CLI through its native or WSL supervisor launcher on the subscription: `login status`
   must show the ChatGPT login before anything runs, and the model that answered comes from the
   session record the launcher reads (`modelEvidence`).
 - `claude-cli` runs the Claude CLI in restricted mode with only the given tools and deny rules.
@@ -154,6 +154,45 @@ inspects as `[REDACTED]`; details and answer texts are redacted of every key val
 `limit_exceeded`, `interrupted` and `invalid_response` are the attempt outcomes of the result
 schema. `authentication_failed`, `rate_limited`, `content_rejected` and `model_mismatch` end an
 attempt for a reason that is never unavailability.
+
+## Supervised CLI launchers
+
+Create `nativeLauncher({ slot, codexHome })` and pass its `launch` and `modelEvidence`
+together to `codexCliProvider`. The native launcher runs on Windows and Linux.
+`claudeCliProvider` takes the same native `launch`; its billing remains independent.
+A plain callback is refused by CLI providers: only a supervisor-issued execution
+handle can start a CLI. Tests use an internal fixture issuer that is not exported.
+
+The slot is persistent state, not a fresh directory per attempt. All native writing
+adapters for one workplace must use the same slot, including subscription and API
+billing. On Windows its directory must have the private owner ACL required by the
+supervisor. A rejected replacement leaves the original job running. A failed end
+proof produces `end_unconfirmed`; there is no restore, billing switch or fallback.
+
+`wslLauncher({ executable, distribution, node, bridge, slot, codexHome })` uses the
+Windows WSL executable and an explicit Linux Node executable and installed supervisor
+bridge (`dist/src/wsl-bridge.js`). Its slot and Codex home are Linux absolute paths.
+The distribution must already have Windows interop disabled. The launcher never
+changes its settings. `wslPath(options, windowsPath)` uses the supervised system
+converter and verifies the reverse conversion before returning a Linux path. Resolve
+cwd and permission paths before building provider arguments. WSL serves the read-only
+Codex provider; Claude and writing jobs use native execution in this package.
+
+Both launchers set `CODEX_HOME` and read session evidence from its `sessions` tree.
+Missing, ambiguous, malformed or conflicting records fail model evidence. There is
+no fallback to the host's default home. The profile probe and data release still gate
+CLI inference through dispatch; launcher construction does not qualify a profile.
+
+Provider `execution` declares read/write access, work location, session kind and
+confirmed end. QA admission requires both write and confirmed end before invoking
+an adapter; billing switches and fallbacks recheck the next adapter before restore.
+Unknown declarations cannot authorize a writing job.
+
+Native tests run in the regular suite, including Linux CI. The optional WSL host proof
+uses `TEMRAX_TEST_WSL`, a JSON object matching `WslOptions`; its `slot` is a disposable
+parent for test-owned subdirectories. It exercises grandchild/orphan cancellation,
+blocked replacement and its allowed twin, lossless paths, session home and actual
+Windows-executable refusal in a dedicated interop-disabled WSL2 distribution.
 
 ## Jobs and `result.json`
 
@@ -254,4 +293,9 @@ attempt went above it;
 
 The router has no dependency on an observer. A test loads the package entry in a child process and
 records every module Node's resolver reaches: all of them belong to the router, `schema`, `core` or
-`pricing`.
+`pricing` or `supervisor`.
+
+The launcher resolves each released checkout and every absolute deny path before the Codex
+argument vector is built. WSL conversion checks the Windows roundtrip; generated permission
+text is never rewritten. The profile probe remains before every CLI attempt. A checkout whose
+process end is unconfirmed is retained, because removing it could race the workload.

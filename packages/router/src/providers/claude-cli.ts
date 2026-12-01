@@ -1,3 +1,5 @@
+import { isSupervised } from '@temrax/supervisor/execution';
+import { launcherBinding } from '../launchers/index.ts';
 import { isAbsolute } from 'node:path';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
@@ -151,6 +153,10 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
   // A role call runs only through the OpenAI API.
   if (operations.some((operation) => operation !== 'review' && operation !== 'qa'))
     throw invalid('operations');
+  if (!isSupervised(options.launch)) throw invalid('supervisor launcher required');
+  const binding = launcherBinding(options.launch);
+  if (!binding) throw invalid('launcher binding required');
+  if (binding.location === 'wsl') throw invalid('native launcher required');
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
       return report('invalid_response', { detail: 'model or effort outside the allowed form' });
@@ -177,7 +183,12 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       (name) => HOST_SESSION.test(name) || CACHE_DISABLE.test(name),
     );
     if (request.credential) env.ANTHROPIC_API_KEY = request.credential.reveal();
-    const common = { executable: options.executable, cwd: checkout, env };
+    const common = {
+      executable: options.executable,
+      cwd: checkout,
+      env,
+      sensitiveValues: request.credential ? [request.credential.reveal()] : [],
+    };
     const status = await options.launch({
       ...common,
       args: ['--restricted', '--settings', settings, 'auth', 'status', '--json'],
@@ -222,6 +233,16 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     return classifyClaude(run);
   };
   return {
+    execution: {
+      read: true,
+      write: isSupervised(options.launch),
+      workLocation: {
+        kind: binding.location,
+        path: null,
+      },
+      providerSession: 'claude-session',
+      confirmedEnd: isSupervised(options.launch),
+    },
     id: 'claude-cli',
     provider: 'anthropic',
     billing: options.billing,

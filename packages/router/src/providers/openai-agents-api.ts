@@ -487,6 +487,13 @@ export function agentsApiProvider(options: AgentsApiOptions): ProviderAdapter {
   if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
     throw new TypeError('openai-agents-api: the base URL must be https without credentials');
   return {
+    execution: {
+      read: true,
+      write: false,
+      workLocation: { kind: 'remote', path: null },
+      providerSession: 'agents-session',
+      confirmedEnd: false,
+    },
     id: 'openai-agents-api',
     provider: 'openai',
     billing: 'api',

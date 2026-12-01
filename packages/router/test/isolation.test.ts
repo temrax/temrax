@@ -10,12 +10,13 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const routerRoot = new URL('../', import.meta.url);
 const packagesRoot = new URL('../../', import.meta.url);
 
-test('the router declares no observer and loads only its own, schema, core and pricing modules', () => {
+test('the router declares no observer and loads only its own, schema, core, pricing and supervisor modules', () => {
   const manifest = JSON.parse(readFileSync(new URL('package.json', routerRoot), 'utf8'));
   assert.deepEqual(Object.keys(manifest.dependencies).sort(), [
     '@temrax/core',
     '@temrax/pricing',
     '@temrax/schema',
+    '@temrax/supervisor',
   ]);
   assert.equal(manifest.peerDependencies, undefined);
   assert.equal(manifest.optionalDependencies, undefined);
@@ -37,7 +38,7 @@ test('the router declares no observer and loads only its own, schema, core and p
   assert.equal(child.status, 0, child.stderr);
   const urls: string[] = JSON.parse(child.stdout);
   assert.ok(urls.length > 10);
-  const allowed = ['router', 'schema', 'core', 'pricing'].map(
+  const allowed = ['router', 'schema', 'core', 'pricing', 'supervisor'].map(
     (name) =>
       pathToFileURL(realpathSync(fileURLToPath(new URL(`${name}/`, packagesRoot)))).href + '/',
   );

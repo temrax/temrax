@@ -84,6 +84,13 @@ function adapter(
     provider,
     billing,
     operations,
+    execution: {
+      read: true,
+      write: operations.includes('qa'),
+      workLocation: { kind: 'native', path: null },
+      providerSession: 'custom',
+      confirmedEnd: true,
+    },
     usageFormat: 'invented',
     readsView: 'functions',
     ...(switchReasons && { switchReasons }),

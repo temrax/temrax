@@ -68,7 +68,18 @@ export interface AttemptReport {
 // A provider adapter: one transport for one provider and one kind of billing. `switchReasons`
 // lists, per operation, the outcomes after which an API attempt may switch to the same
 // provider's subscription; only API adapters may declare them.
+export interface ExecutionCapabilities {
+  readonly read: boolean;
+  readonly write: boolean;
+  readonly workLocation: {
+    readonly kind: 'native' | 'wsl' | 'remote';
+    readonly path: string | null;
+  };
+  readonly providerSession: 'codex-thread' | 'claude-session' | 'agents-session' | 'custom';
+  readonly confirmedEnd: boolean;
+}
 export interface ProviderAdapter {
+  readonly execution?: ExecutionCapabilities;
   readonly id: string;
   readonly provider: string;
   readonly billing: Billing;

@@ -5,7 +5,8 @@
   "type": "module",
   "exports": {
     "./windows": "./src/windows/index.ts",
-    "./posix": "./src/posix/index.ts"
+    "./posix": "./src/posix/index.ts",
+    "./execution": "./src/public-execution.ts"
   },
   "imports": {
     "#windows-storage": "./check-storage.js"
@@ -26,6 +27,10 @@
       "./posix": {
         "types": "./dist/src/posix/index.d.ts",
         "default": "./dist/src/posix/index.js"
+      },
+      "./execution": {
+        "types": "./dist/src/public-execution.d.ts",
+        "default": "./dist/src/public-execution.js"
       }
     }
   },

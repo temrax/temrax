@@ -6,7 +6,6 @@ import {
   agentsApiProvider,
   claudeCliProvider,
   codexArgs,
-  codexCliProvider,
   decide,
   ProviderRegistry,
   Secret,
@@ -26,6 +25,7 @@ import {
   usage,
 } from './support/agents.ts';
 import {
+  fixtureCodexProvider as codexCliProvider,
   ANTHROPIC_KEY,
   claudeStatus,
   claudeStream,

@@ -19,6 +19,7 @@ export const keeperSource = String.raw`
 static const char *token;
 static char boot[80];
 static int folder_fd;
+static int streaming;
 
 static void fail(void) { _exit(125); }
 static void checked(int okay) { if (!okay) fail(); }
@@ -117,68 +118,78 @@ static void close_extra_descriptors(void) {
     checked(limit > 0);
     for (int fd = 3; fd < limit; fd++) close(fd);
 }
-static void workload(int output[2], int gate[2], const char *cwd, char **command) {
-    close(output[0]); close(gate[1]);
+static void workload(int output[2], int errors[2], int gate[2], const char *cwd, char **command) {
+    close(output[0]); close(errors[0]); close(gate[1]);
     checked(setsid() >= 0);
     char permission = 0;
     ssize_t count;
     do { count = read(gate[0], &permission, 1); } while (count < 0 && errno == EINTR);
     if (count != 1 || permission != 'G') _exit(125);
     checked(chdir(cwd) == 0);
-    int input = open("/dev/null", O_RDONLY);
-    checked(input >= 0 && dup2(input, 0) == 0);
-    checked(dup2(output[1], 1) == 1 && dup2(output[1], 2) == 2);
+    if (!streaming) {
+        int input = open("/dev/null", O_RDONLY);
+        checked(input >= 0 && dup2(input, 0) == 0);
+    }
+    checked(dup2(output[1], 1) == 1 && dup2(streaming ? errors[1] : output[1], 2) == 2);
     close_extra_descriptors();
     signal(SIGPIPE, SIG_DFL);
     execv(command[0], command);
     _exit(127);
 }
-static void supervise(pid_t root, unsigned long long ticks, int reader, long long deadline) {
-    int log = open("output", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    int incomplete = log < 0, eof = 0, empty = 0, root_exit = 125, root_reaped = 0;
-    unsigned long long lost = 0;
-    checked(fcntl(reader, F_SETFL, O_NONBLOCK) == 0);
-    while (!empty || !eof) {
+struct drain { int reader, destination, eof, incomplete; unsigned long long lost; };
+static void drain_turn(struct drain *pipe) {
+    for (int turn = 0; turn < 16 && !pipe->eof; turn++) {
+        char bytes[32768];
+        ssize_t count = read(pipe->reader, bytes, sizeof bytes);
+        if (count > 0) {
+            ssize_t saved = 0;
+            while (!pipe->incomplete && saved < count) {
+                ssize_t written = write(pipe->destination, bytes + saved, (size_t)(count - saved));
+                if (written < 0 && errno == EINTR) continue;
+                if (written <= 0) pipe->incomplete = 1;
+                else saved += written;
+            }
+            pipe->lost += (unsigned long long)(count - saved);
+        } else if (count == 0) pipe->eof = 1;
+        else if (errno == EAGAIN) break;
+        else if (errno != EINTR) { publish("read-error", token); fail(); }
+    }
+}
+static void supervise(pid_t root, unsigned long long ticks, int reader, int errors, long long deadline) {
+    int log = streaming ? STDOUT_FILENO : open("output", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+    struct drain pipes[2] = {{reader, log, 0, log < 0, 0}, {errors, STDERR_FILENO, 0, 0, 0}};
+    int empty = 0, root_exit = 125, root_reaped = 0;
+    for (int i = 0; i < 2; i++) {
+        checked(fcntl(pipes[i].reader, F_SETFL, O_NONBLOCK) == 0);
+        // A lost/stalled consumer must not prevent cancellation and confirmed end.
+        if (streaming) checked(fcntl(pipes[i].destination, F_SETFL, O_NONBLOCK) == 0);
+    }
+    while (!empty || !pipes[0].eof || !pipes[1].eof) {
         if (stopping() || milliseconds() >= deadline) kill_children();
         empty = reap_children(root, &root_exit, &root_reaped);
-        // Bound each drain turn so a busy writer cannot starve cancellation/deadline checks.
-        for (int turn = 0; turn < 16 && !eof; turn++) {
-            char bytes[32768];
-            ssize_t count = read(reader, bytes, sizeof bytes);
-            if (count > 0) {
-                ssize_t saved = 0;
-                while (!incomplete && saved < count) {
-                    ssize_t written = write(log, bytes + saved, (size_t)(count - saved));
-                    if (written < 0 && errno == EINTR) continue;
-                    if (written <= 0) incomplete = 1;
-                    else saved += written;
-                }
-                lost += (unsigned long long)(count - saved);
-            } else if (count == 0) eof = 1;
-            else if (errno == EAGAIN) break;
-            else if (errno != EINTR) { publish("read-error", token); fail(); }
-        }
-        if (!empty || !eof) {
-            struct pollfd pending = { reader, POLLIN, 0 };
-            if (eof) { struct timespec pause = {0, 10000000}; nanosleep(&pause, NULL); }
-            else checked(poll(&pending, 1, 10) >= 0 || errno == EINTR);
+        for (int i = 0; i < 2; i++) drain_turn(&pipes[i]);
+        if (!empty || !pipes[0].eof || !pipes[1].eof) {
+            struct timespec pause = {0, 10000000}; nanosleep(&pause, NULL);
         }
     }
-    if (log >= 0) {
-        if (fsync(log) != 0) incomplete = 1;
-        if (close(log) != 0) incomplete = 1;
+    if (!streaming && log >= 0) {
+        if (fsync(log) != 0) pipes[0].incomplete = 1;
+        if (close(log) != 0) pipes[0].incomplete = 1;
     }
-    close(reader);
+    close(reader); close(errors);
     char receipt[400];
     snprintf(receipt, sizeof receipt, "%s\n%ld\n%s:%llu\n%d\n%s\n%llu",
-             token, (long)root, boot, ticks, root_exit, incomplete ? "incomplete" : "complete", lost);
+             token, (long)root, boot, ticks, root_exit,
+             pipes[0].incomplete || pipes[1].incomplete ? "incomplete" : "complete",
+             pipes[0].lost + pipes[1].lost);
     publish("receipt", receipt);
 }
 int main(int argc, char **argv) {
     if (argc < 6) return 2;
     token = argv[2];
     char *end;
-    long long timeout = strtoll(argv[3], &end, 10);
+    streaming = strncmp(argv[3], "stream:", 7) == 0;
+    long long timeout = strtoll(argv[3] + (streaming ? 7 : 0), &end, 10);
     checked(*end == 0 && timeout > 0 && timeout <= 2147483647);
     checked(chdir(argv[1]) == 0);
     folder_fd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -197,13 +208,13 @@ int main(int argc, char **argv) {
     checked(prctl(PR_SET_CHILD_SUBREAPER, 1L, 0L, 0L, 0L) == 0);
     kill_children(); // Also require CONFIG_PROC_CHILDREN before any workload exists.
     record_identity("keeper", getpid(), birth(getpid()));
-    int output[2], gate[2];
-    checked(pipe2(output, O_CLOEXEC) == 0 && pipe2(gate, O_CLOEXEC) == 0);
+    int output[2], errors[2], gate[2];
+    checked(pipe2(output, O_CLOEXEC) == 0 && pipe2(errors, O_CLOEXEC) == 0 && pipe2(gate, O_CLOEXEC) == 0);
     long long deadline = milliseconds() + timeout;
     pid_t root = fork();
     checked(root >= 0);
-    if (root == 0) workload(output, gate, argv[4], &argv[5]);
-    close(output[1]); close(gate[0]);
+    if (root == 0) workload(output, errors, gate, argv[4], &argv[5]);
+    close(output[1]); close(errors[1]); close(gate[0]);
     unsigned long long ticks = birth(root);
     record_identity("root", root, ticks);
     if (!stopping()) {
@@ -213,7 +224,7 @@ int main(int argc, char **argv) {
         checked(sent == 1 || (sent < 0 && errno == EPIPE));
     }
     close(gate[1]);
-    supervise(root, ticks, output[0], deadline);
+    supervise(root, ticks, output[0], errors[0], deadline);
     return 0;
 }
 `;

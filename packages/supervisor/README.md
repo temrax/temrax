@@ -42,3 +42,23 @@ representations; unsupported native names and ill-formed Unicode refuse rather t
 See the [design](../../docs/delivery/posix-job-containment.md) and the OS acceptance cases in
 `test/posix.test.ts`. Checkout-wide slot scheduling is a consumer responsibility; this adapter
 retains the existing per-job ownership model.
+
+## Streaming execution
+
+The `./execution` entry exports `nativeExecution`, `wslExecution`, `isSupervised`
+and the fixed `UnconfirmedEnd` error. A streaming execution accepts explicit `env`
+and UTF-8 `input`, returns separate stdout/stderr, and waits for the platform's
+confirmed-end evidence. A deadline or abort requests tree cancellation first.
+Output is bounded to 32 MiB; overflow cancels the tree and refuses incomplete output.
+Callers list credential values in `sensitiveValues`, including credentials with arbitrary
+environment names or embedded in input. These and recognized credential environment
+variables are redacted after joining output chunks; the CLI provider supplies its key explicitly. No streaming
+output or input is written to a supervisor job file; the request stores a command
+digest. Explicit environment or input on the legacy file-output interface is refused.
+
+The WSL bridge is installed with the package and runs on Linux with the same package
+dependencies. The caller supplies its Linux path and the Linux Node executable. Its
+stdin/stdout protocol uses bounded length-prefixed frames; workload streams are
+base64 payload fields. Only a request-bound response with the actual Linux ticket
+and confirmed terminal state permits completion. Lost or malformed transport is
+unconfirmed. Existing keeper-loss recovery restrictions remain in effect.

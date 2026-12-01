@@ -35,6 +35,8 @@ export interface Checkout {
   // True while the checkout, its ancestors and their identities are as they were written and no
   // file system event touched them since.
   intact(): Promise<boolean>;
+  // Stops watching without changing files when a workload may still be using the checkout.
+  retain(): void;
   // Stops watching and removes the checkout.
   remove(): Promise<void>;
 }
@@ -147,6 +149,10 @@ export async function openCheckout(view: ReviewView, parent: string): Promise<Ch
     ];
     for (const watcher of watchers) watcher.on('error', note);
     let removed = false;
+    const retain = () => {
+      removed = true;
+      for (const watcher of watchers) watcher.close();
+    };
     return {
       path: root,
       intact: async () => {
@@ -162,9 +168,9 @@ export async function openCheckout(view: ReviewView, parent: string): Promise<Ch
           return false;
         }
       },
+      retain,
       remove: async () => {
-        removed = true;
-        for (const watcher of watchers) watcher.close();
+        retain();
         await setModes(root, 0o644, 0o755);
         await rm(root, { recursive: true, force: true });
       },

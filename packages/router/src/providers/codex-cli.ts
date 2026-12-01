@@ -1,3 +1,5 @@
+import { isSupervised } from '@temrax/supervisor/execution';
+import { launcherBinding, checkPathControls, PathResolutionStopped } from '../launchers/index.ts';
 import { isAbsolute } from 'node:path';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
@@ -27,7 +29,7 @@ export interface CodexCliOptions {
 const inline = (entries: readonly (readonly [string, string])[]) =>
   `{${entries.map(([key, value]) => `${JSON.stringify(key)}=${value}`).join(',')}}`;
 
-// The argument vector of the direct launcher: the executable itself, no shell, no WSL.
+// The argument vector of the native launcher: the executable itself, no shell, no WSL.
 export function codexArgs(
   cwd: string,
   model: string,
@@ -133,25 +135,48 @@ export function classifyCodex(run: ProcessOutcome): {
   return { thread: stream.thread, report: report('completed', { usage, text: stream.answer }) };
 }
 
-// The Codex CLI on the subscription (ChatGPT login), started by the direct launcher. It never
+// The Codex CLI on the subscription (ChatGPT login), started by the native launcher. It never
 // receives an API key: the login must be the subscription, or nothing runs.
 export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
   const invalid = (reason: string) => new TypeError(`codex-cli: ${reason}`);
   if (!isAbsolute(options.executable)) throw invalid('absolute paths');
+  const binding = launcherBinding(options.launch);
+  if (!binding) throw invalid('launcher binding required');
+  if (binding.modelEvidence !== options.modelEvidence) throw invalid('launcher evidence binding');
+  if (!isSupervised(options.launch)) throw invalid('supervisor launcher required');
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CODEX_EFFORTS.includes(request.effort))
       return report('invalid_response', { detail: 'model or effort outside the allowed form' });
     if (request.credential !== null)
       return report('authentication_failed', { detail: 'a subscription attempt takes no key' });
     // The reviewer reads the fresh checkout of the bound view under the generated profile only.
-    const checkout = request.release?.checkout;
-    if (typeof checkout !== 'string' || !isAbsolute(checkout))
+    const hostCheckout = request.release?.checkout;
+    if (typeof hostCheckout !== 'string' || !isAbsolute(hostCheckout))
       return report('invalid_response', { detail: 'no released checkout' });
     const profile = request.release.profiles.codex;
     if (profile === null)
       return report('invalid_response', {
         detail: 'the read profile allows only some read tools, which the Codex CLI cannot enforce',
       });
+    // Translate structured host paths before building argv or TOML; never rewrite rule text.
+    let checkout: string;
+    const filesystem: Record<string, 'deny'> = {};
+    const resolve = async (path: string) => {
+      checkPathControls(request);
+      const resolved = await binding.resolvePath(path, request);
+      checkPathControls(request);
+      return resolved;
+    };
+    try {
+      checkout = await resolve(hostCheckout);
+      for (const [path, access] of Object.entries(profile.filesystem))
+        filesystem[path === ':root' ? path : await resolve(path)] = access;
+    } catch (error) {
+      if (!(error instanceof PathResolutionStopped)) throw error;
+      return report(error.reason === 'aborted' ? 'interrupted' : 'limit_exceeded', {
+        detail: error.reason,
+      });
+    }
     const env = childEnvironment(options.environment);
     const common = { executable: options.executable, cwd: checkout, env };
     const login = await options.launch({
@@ -170,7 +195,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       });
     const run = await options.launch({
       ...common,
-      args: codexArgs(checkout, request.model, request.effort, profile.filesystem),
+      args: codexArgs(checkout, request.model, request.effort, filesystem),
       input: request.prompt,
       signal: request.signal,
       deadline: request.deadline,
@@ -189,6 +214,16 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     };
   };
   return {
+    execution: {
+      read: true,
+      write: false,
+      workLocation: {
+        kind: binding.location,
+        path: null,
+      },
+      providerSession: 'codex-thread',
+      confirmedEnd: isSupervised(options.launch),
+    },
     id: 'codex-cli',
     provider: 'openai',
     billing: 'subscription',

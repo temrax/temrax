@@ -383,3 +383,26 @@ test('claim 19: an unchanged target the job replaced by a link to equal outside 
   assert.equal(state, 'partial');
   assert.equal(read(outsideFile), ORIGINAL);
 });
+
+test('an unconfirmed supervisor end keeps QA partial state and prevents fallback', async (t) => {
+  const { UnconfirmedEnd } = await import('@temrax/supervisor/execution');
+  const space = workspace(t);
+  const outcome = await qa(
+    space.write(),
+    {
+      anthropicSubscription: [
+        () => {
+          writeFileSync(space.target, 'partial before unconfirmed end');
+          throw new UnconfirmedEnd();
+        },
+        answer('finished'),
+      ],
+    },
+    { profiles: [anthropicPrimary, anthropicFallback] },
+  );
+  assert.equal(cause(outcome.result), 'end_unconfirmed');
+  assert.equal(outcome.workspace, 'partial');
+  assert.equal(outcome.calls.length, 1);
+  assert.equal(read(space.target), 'partial before unconfirmed end');
+  assert.equal(read(join(space.root, 'state', 'halt', '0')), 'partial before unconfirmed end');
+});

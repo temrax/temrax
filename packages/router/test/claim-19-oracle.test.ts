@@ -2716,6 +2716,13 @@ function world(row: Row) {
       provider,
       billing,
       operations,
+      execution: {
+        read: true,
+        write: true,
+        workLocation: { kind: 'native', path: 'fixture-workspace' },
+        providerSession: 'custom',
+        confirmedEnd: true,
+      },
       usageFormat: provider,
       readsView: 'functions',
       ...(switchReasons === undefined ? {} : { switchReasons }),

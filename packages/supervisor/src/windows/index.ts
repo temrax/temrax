@@ -1,3 +1,5 @@
+import { commandDigest, connectIO, validateIO } from '../io.ts';
+import type { CommandIO } from '../io.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
@@ -18,7 +20,8 @@ export interface Ticket {
   readonly generation: number;
   readonly token: string;
 }
-export interface Command {
+export interface Command extends CommandIO {
+  readonly timeoutMs?: number;
   readonly executable: string;
   readonly cwd: string;
   readonly args: readonly string[];
@@ -231,9 +234,18 @@ export async function start(
   requestId: string = randomUUID(),
 ): Promise<Ticket> {
   if (!nonce.test(requestId)) throw new Error('invalid-request-id');
+  validateIO(command);
+  const timeout = command.timeoutMs ?? 3600000;
+  if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
+    throw new Error('invalid-deadline');
   const exe = prepare(slot);
   slot = resolve(slot);
-  const fingerprint = JSON.stringify([command.executable, command.cwd, command.args]);
+  const fingerprint = commandDigest(command, [
+    command.executable,
+    command.cwd,
+    command.args,
+    timeout,
+  ]);
   const prior = history(slot);
   for (const ticket of prior) {
     const request = requestAt(directory(ticket));
@@ -282,6 +294,21 @@ export async function start(
       throw error;
     return start(slot, command, requestId);
   }
+  try {
+    return await launchReserved(exe, ticket, attempt, command, timeout);
+  } catch {
+    throw new Error('launch-unconfirmed', { cause: ticket });
+  }
+}
+
+async function launchReserved(
+  exe: string,
+  ticket: Ticket,
+  attempt: string,
+  command: Command,
+  timeout: number,
+): Promise<Ticket> {
+  const folder = directory(ticket);
   // A child that never bound the exclusive keeper file cannot have created a root.
   const retireUnbound = () => {
     if (!fields(folder, 'keeper')) native(exe, ['seal', folder, ticket.token]);
@@ -290,13 +317,28 @@ export async function start(
   try {
     child = spawn(
       exe,
-      ['keeper', folder, attempt, ticket.token, command.executable, command.cwd, ...command.args],
-      { detached: true, windowsHide: true, stdio: 'ignore' },
+      [
+        command.capture ? 'stream' : 'file',
+        folder,
+        attempt,
+        ticket.token,
+        command.executable,
+        command.cwd,
+        String(timeout),
+        ...command.args,
+      ],
+      {
+        detached: true,
+        windowsHide: true,
+        stdio: command.capture ? 'pipe' : 'ignore',
+        ...(command.env ? { env: command.env } : {}),
+      },
     );
   } catch (error) {
     retireUnbound();
     throw error;
   }
+  connectIO(child, command);
   let spawnError: Error | undefined;
   child.once('error', (error) => {
     spawnError = error;

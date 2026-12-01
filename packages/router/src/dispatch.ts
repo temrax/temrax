@@ -1,3 +1,4 @@
+import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { attemptCost, bundledCatalog, modelProvider, priceEntry } from '@temrax/pricing';
 import type { AttemptCost, PriceCatalog, Usage } from '@temrax/pricing';
 import type { EffectiveConfig } from '@temrax/schema/config';
@@ -120,6 +121,7 @@ export interface DispatchResult {
     | 'restore_failed'
     | 'probe_failed'
     | 'checkout_failed'
+    | 'end_unconfirmed'
     | null;
   readonly text: string | null;
   // The view, request and omissions every attempt of the job was bound to.
@@ -127,7 +129,7 @@ export interface DispatchResult {
 }
 
 // After a CLI attempt: a checkout that changed during the call voids the answer, which then
-// stops the job (an invalid answer never falls back). The checkout is removed in every case.
+// stops the job (an invalid answer never falls back). An unconfirmed end retains its checkout.
 async function closeCheckout(checkout: Checkout, reported: AttemptReport): Promise<AttemptReport> {
   const intact = await checkout.intact();
   let removed = true;
@@ -227,7 +229,14 @@ export async function dispatch(
         'provider_mismatch',
         `profile ${profile.id} names provider ${profile.provider}, the price catalog ${listed}`,
       );
-    if (!registry.find(profile.provider, start, operation))
+    const selected = registry.find(profile.provider, start, operation);
+    if (
+      operation === 'qa' &&
+      selected &&
+      (!selected.execution?.write || !selected.execution.confirmedEnd)
+    )
+      throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
+    if (!selected)
       throw new RouterRefusal(
         'route_unsupported',
         `provider ${profile.provider} has no ${start} adapter for ${operation} on route ${route}`,
@@ -335,6 +344,8 @@ export async function dispatch(
     if (route === 'subscription-only' && billing === 'api')
       throw new Error('an API attempt on the subscription-only route');
     const adapter = registry.find(profile.provider, billing, operation)!;
+    if (operation === 'qa' && (!adapter.execution?.write || !adapter.execution.confirmedEnd))
+      throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
     let checkout: Checkout | null = null;
     if (adapter.readsView === 'checkout') {
       if (!(await probeAllows(adapter))) return stopped('probe_failed');
@@ -357,6 +368,10 @@ export async function dispatch(
         deadline: request.deadline,
       });
     } catch (error) {
+      if (error instanceof UnconfirmedEnd) {
+        checkout?.retain();
+        return stopped('end_unconfirmed');
+      }
       // An adapter failure is never read as unavailability.
       reported = report('invalid_response', {
         detail: `adapter error: ${error instanceof Error ? error.message : 'unknown'}`,
@@ -417,6 +432,15 @@ export async function dispatch(
     // A halt during the attempt keeps the partial state: no restore, no further attempt.
     if (request.signal?.aborted) return stopped('aborted');
     if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+    const nextAdapter =
+      action === 'switch_billing'
+        ? registry.find(profile.provider, 'subscription', operation)
+        : registry.find(profiles[index + 1]!.provider, spent ? 'subscription' : start, operation);
+    if (
+      operation === 'qa' &&
+      (!nextAdapter?.execution?.write || !nextAdapter.execution.confirmedEnd)
+    )
+      throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
     // A spent budget that forbids the next API attempt is a halt as well: it stops before the
     // restore, so the partial state stays.
     // The same billing the switch or fallback below sets.

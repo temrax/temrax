@@ -54,6 +54,10 @@ export type {
   ReadFunctions,
   Transport,
 } from './providers/openai-agents-api.ts';
+
+export { nativeLauncher, wslLauncher, wslPath } from './launchers/index.ts';
+export type { Launcher } from './launchers/index.ts';
+export type { ExecutionCapabilities } from './types.ts';
 export { GitObjectError, objectId } from './view/git-objects.ts';
 export type { GitObject, GitObjects } from './view/git-objects.ts';
 export {
