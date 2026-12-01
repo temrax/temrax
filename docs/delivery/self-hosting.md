@@ -80,6 +80,12 @@ The job budget `router.maxBudgetUsd` holds inside each API attempt (see the rout
 [limits and budgets](../../packages/router/README.md#limits-and-budgets)); the job time limit is
 `router.timeoutMs`.
 
+The router refuses a review request that contains a line or a long token of a file it withholds
+(`request_refused`, before any call). In this repository some test files are withheld because they
+hold secret-shaped test lines, and they name source paths; a contract that names such a path is
+refused. Until the check is narrowed, a contract names those files by description (for example
+"the Agents API adapter in the router's providers folder"); the reviewer finds them in the view.
+
 ## Fallback
 
 A refusal of the starter (exit 3), a blocked job (exit 2, 3 or 4 of `temrax route`) or a defect
