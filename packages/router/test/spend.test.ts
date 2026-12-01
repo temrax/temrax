@@ -17,8 +17,10 @@ import {
   claudeStream,
   EXECUTABLE,
   launcher,
+  lines,
   OPENAI_KEY,
   ran,
+  SESSION,
   WORKDIR,
 } from './support/fixtures.ts';
 import {
@@ -60,10 +62,18 @@ const readCall = {
   arguments: '{"path":"src/example.ts"}',
 };
 
-const api = () => {
+// Text events the model shows before its function call.
+const shown = (id: string, size: number) => ({
+  type: 'agent.session.turn.output_text.delta',
+  event_id: id,
+  delta: 'w'.repeat(size),
+});
+
+const api = (before: Record<string, unknown>[] = []) => {
   const t = transport(() =>
     sse([
       created('example-gpt-large'),
+      ...before,
       { type: 'agent.session.requires_action', session: { required_actions: [readCall] } },
       ...completedTurn('example-gpt-large').slice(1),
     ]),
@@ -84,6 +94,11 @@ const perInputToken = (remainingUsd: number): SpendLimit => ({
   remainingUsd,
   inputPerMillion: 1_000_000,
   outputPerMillion: 0,
+});
+const perOutputToken = (remainingUsd: number): SpendLimit => ({
+  remainingUsd,
+  inputPerMillion: 0,
+  outputPerMillion: 1_000_000,
 });
 
 test('spend limit: the highest input-side and output-side rate of an entry', () => {
@@ -170,11 +185,6 @@ test('openai-agents-api: the step after a function call starts only within the b
 });
 
 test('openai-agents-api: each step reserves its hidden output allowance', async () => {
-  const perOutputToken = (remainingUsd: number): SpendLimit => ({
-    remainingUsd,
-    inputPerMillion: 0,
-    outputPerMillion: 1_000_000,
-  });
   // One allowance fits the first step; the second needs a second allowance plus the shown call.
   const stopped = api();
   const result = await stopped.adapter.attempt(
@@ -187,6 +197,82 @@ test('openai-agents-api: each step reserves its hidden output allowance', async 
     openaiRequest(perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 100)),
   );
   assert.equal(completed.outcome, 'completed');
+});
+
+test('openai-agents-api: text shown before a function call counts as output and context', async () => {
+  // Without text the second step fits in two allowances plus 100 (previous case). 500 shown bytes
+  // do not.
+  const stopped = api([shown('evt-1', 500)]);
+  const result = await stopped.adapter.attempt(
+    openaiRequest(perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 100)),
+  );
+  assert.equal(result.budgetReached, true);
+  assert.equal(toolResults(stopped.requests), 0);
+  // The same text read by the next step counts as input as well: room for the first context, the
+  // second context without the text, but not for the text read again.
+  const reread = api([shown('evt-1', 500)]);
+  const before = await reread.adapter.attempt(
+    openaiRequest(perInputToken(FIRST_CONTEXT * 2 + 2000)),
+  );
+  assert.equal(before.budgetReached, undefined);
+  assert.equal(toolResults(reread.requests), 1);
+  const longer = api([shown('evt-1', 5000)]);
+  const after = await longer.adapter.attempt(
+    openaiRequest(perInputToken(FIRST_CONTEXT * 2 + 2000)),
+  );
+  assert.equal(after.budgetReached, true);
+});
+
+test('openai-agents-api: a repeated text event counts once, distinct events each count', async () => {
+  const limit = perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 700);
+  const repeated = api([shown('evt-1', 400), shown('evt-1', 400)]);
+  assert.equal((await repeated.adapter.attempt(openaiRequest(limit))).outcome, 'completed');
+  const distinct = api([shown('evt-1', 400), shown('evt-2', 400)]);
+  assert.equal((await distinct.adapter.attempt(openaiRequest(limit))).budgetReached, true);
+});
+
+test('claude-cli: a run ended at the job remainder reports the job budget; at its own limit it does not', async () => {
+  const ended = async (remainingUsd: number) => {
+    const h = launcher([
+      ran(JSON.stringify(claudeStatus.api)),
+      ran(
+        lines([
+          { type: 'system', subtype: 'init', session_id: SESSION, model: 'example-claude-large' },
+          {
+            type: 'result',
+            subtype: 'error_max_budget_usd',
+            is_error: true,
+            session_id: SESSION,
+            usage: { input_tokens: 10, output_tokens: 5 },
+          },
+        ]),
+        { code: 1 },
+      ),
+    ]);
+    const adapter = claudeCliProvider({
+      billing: 'api',
+      executable: EXECUTABLE,
+      environment: { PATH: '/usr/bin' },
+      launch: h.launch,
+      maxBudgetUsd: 1,
+    });
+    return adapter.attempt({
+      operation: 'review',
+      model: 'example-claude-large',
+      effort: 'high',
+      prompt: PROMPT,
+      credential: new Secret(ANTHROPIC_KEY),
+      release,
+      spend: { remainingUsd, inputPerMillion: 2, outputPerMillion: 10 },
+    });
+  };
+  const atRemainder = await ended(0.5);
+  assert.equal(atRemainder.outcome, 'limit_exceeded');
+  assert.equal(atRemainder.budgetReached, true);
+  assert.equal((await ended(1)).budgetReached, true);
+  const atOwnLimit = await ended(3);
+  assert.equal(atOwnLimit.outcome, 'limit_exceeded');
+  assert.equal(atOwnLimit.budgetReached, undefined);
 });
 
 test('claude-cli: the spending limit is the lower of its own and the job remainder', async () => {
