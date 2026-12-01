@@ -39,6 +39,8 @@ function stagePackages(stage) {
     'tsconfig.json',
     'pnpm-workspace.yaml',
     'scripts/build-package.ts',
+    'LICENSE',
+    'NOTICE',
   ]) {
     cpSync(join(root, file), join(stage, file));
   }
