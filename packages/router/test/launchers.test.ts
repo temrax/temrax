@@ -150,8 +150,20 @@ test('the tool calls of a session record: each call with its output, the exit co
       output: '{"exit_code":0} {"exit_code":1}',
     }),
     item({ type: 'function_call', name: 'exec_command', call_id: 'c5', arguments: '{}' }),
-    // Another tool keeps its own name.
+    // Another tool keeps its own name; a script that reaches any other tool is no command.
     item({ type: 'function_call', name: 'spawn_agent', call_id: 'c6', arguments: '{}' }),
+    item({
+      type: 'custom_tool_call',
+      name: 'exec',
+      call_id: 'c7',
+      input: 'await tools.exec_command({cmd:"ls"}); await tools.view_image({path:"/x"})',
+    }),
+    item({
+      type: 'custom_tool_call',
+      name: 'exec',
+      call_id: 'c8',
+      input: "tools['view_image']({})",
+    }),
     item({ type: 'web_search_call', action: { query: 'any' } }),
   ]);
   assert.deepEqual(
@@ -163,6 +175,12 @@ test('the tool calls of a session record: each call with its output, the exit co
       ['command', 'two commands', null],
       ['command', '{}', null],
       ['spawn_agent', '{}', null],
+      [
+        'exec:other-tool',
+        'await tools.exec_command({cmd:"ls"}); await tools.view_image({path:"/x"})',
+        null,
+      ],
+      ['exec:other-tool', "tools['view_image']({})", null],
       ['web_search_call', '{"query":"any"}', null],
     ],
   );

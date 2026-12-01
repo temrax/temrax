@@ -64,8 +64,16 @@ export function sessionToolCalls(events: readonly Event[]): ToolCall[] {
       const output =
         typeof payload.call_id === 'string' ? (outputs.get(payload.call_id) ?? '') : '';
       const input = payload.input ?? payload.arguments ?? payload.action ?? '';
+      // A code-mode script counts as a command only when every mention of its `tools` object is a
+      // call of a command tool by name; any other use (another tool, a computed name) is no command.
+      const text = typeof input === 'string' ? input : '';
+      const mentions = [...text.matchAll(/\btools\b/gu)].length;
+      const commands = [...text.matchAll(/\btools\.([A-Za-z_]\w*)\s*\(/gu)].filter((match) =>
+        COMMAND_TOOLS.has(match[1]!),
+      ).length;
+      const other = name === 'exec' && mentions !== commands ? 'exec:other-tool' : null;
       calls.push({
-        tool: COMMAND_TOOLS.has(name) || kind === 'local_shell_call' ? 'command' : name,
+        tool: other ?? (COMMAND_TOOLS.has(name) || kind === 'local_shell_call' ? 'command' : name),
         input: typeof input === 'string' ? input : (JSON.stringify(input) ?? ''),
         exitCode: exitCode(output),
         output,

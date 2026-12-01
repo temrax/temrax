@@ -169,7 +169,8 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   as `/usr/local`); from a user install under the home, the sandbox cannot start Codex's helper and
   every command is refused. No `config.toml` of the Codex home is loaded (`--ignore-user-config`),
   so none can add to the profile. Features a review does not need are off (connectors, plugins,
-  hooks, browsers, computer use, sub-agents, memories); Codex 0.167.1 still offers its
+  hooks, browsers, computer use, sub-agents, memories, and the image tools, whose viewer reads a
+  file in the client's own process); Codex 0.167.1 still offers its
   agent-collaboration tools, and a call to one fails the profile probe.
 - **Profile probe:** before the first start of each CLI adapter in a job, `cli.probe` must return
   true; a missing probe, `false` or an exception stops the job with cause `probe_failed` before any

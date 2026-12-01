@@ -21,7 +21,9 @@ export const LOGIN_STATUS: readonly string[] = [
   'forced_login_method="chatgpt"',
 ];
 // Client features a review needs none of: connectors, plugins, hooks, browsers, computer use,
-// sub-agents and memories. Unknown names are refused by `--strict-config`.
+// memories, and the image tools (the image viewer reads a file in the client's own process,
+// outside the sandbox). Unknown names are refused by `--strict-config`. The sub-agent switches are
+// set too, but 0.167.1 still offers its agent-collaboration tools; a call to one fails the probe.
 export const TOOLS_OFF: readonly string[] = [
   'apps',
   'plugins',
@@ -33,6 +35,8 @@ export const TOOLS_OFF: readonly string[] = [
   'multi_agent',
   'multi_agent_v2',
   'memories',
+  'view_image',
+  'image_generation',
 ];
 const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
