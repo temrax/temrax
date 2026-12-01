@@ -116,6 +116,10 @@
               {
                 "context": "windows-proof",
                 "integration_id": 15368
+              },
+              {
+                "context": "windows-test",
+                "integration_id": 15368
               }
             ]
           }
