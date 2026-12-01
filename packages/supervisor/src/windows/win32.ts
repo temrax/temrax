@@ -10,7 +10,7 @@ using Microsoft.Win32.SafeHandles;
 
 internal static class Win32
 {
-    internal const uint NewGroup = 0x200, NewConsole = 0x10, Breakaway = 0x01000000;
+    internal const uint NewGroup = 0x200, Suspended = 4;
     const uint ExtendedStartup = 0x80000, UseStdHandles = 0x100, KillOnClose = 0x2000;
     const int BasicAccounting = 1, ExtendedLimits = 9;
     internal const int BrokenPipe = 109;
@@ -38,7 +38,14 @@ internal static class Win32
     }
 
     [DllImport("kernel32", SetLastError=true)] internal static extern bool CloseHandle(IntPtr handle);
-    [DllImport("kernel32", SetLastError=true)] static extern IntPtr CreateJobObjectW(IntPtr security, IntPtr name);
+    [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] static extern IntPtr CreateJobObjectW(IntPtr security, string name);
+    [DllImport("kernel32", SetLastError=true, CharSet=CharSet.Unicode)] internal static extern IntPtr OpenJobObjectW(uint access, bool inherit, string name);
+    [StructLayout(LayoutKind.Sequential)] struct PortAssociation { public IntPtr key, port; }
+    [DllImport("kernel32", SetLastError=true)] static extern IntPtr CreateIoCompletionPort(IntPtr file, IntPtr existing, IntPtr key, uint threads);
+    [DllImport("kernel32", SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref PortAssociation value, int length);
+    [DllImport("kernel32", SetLastError=true)] static extern bool GetQueuedCompletionStatus(IntPtr port, out uint message, out IntPtr key, out IntPtr process, uint timeout);
+    [DllImport("kernel32", SetLastError=true)] internal static extern uint ResumeThread(IntPtr thread);
+    [DllImport("kernel32", SetLastError=true)] internal static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
     [DllImport("kernel32", SetLastError=true)] static extern bool SetInformationJobObject(IntPtr job, int kind, ref Limits value, int length);
     [DllImport("kernel32", SetLastError=true)] static extern bool QueryInformationJobObject(IntPtr job, int kind, out Counts value, int length, IntPtr returned);
     [DllImport("kernel32", SetLastError=true)] internal static extern bool TerminateJobObject(IntPtr job, uint exit);
@@ -64,13 +71,31 @@ internal static class Win32
         Check(GetProcessTimes(process, out created, out ended, out kernel, out user));
         return created;
     }
-    internal static IntPtr NewJob() {
-        var job = CreateJobObjectW(IntPtr.Zero, IntPtr.Zero);
+    internal static string JobName(string ticket) { return @"Global\Temrax.Job." + Guid.ParseExact(ticket, "D").ToString("D"); }
+    internal static IntPtr NewJob(string ticket) {
+        var job = CreateJobObjectW(IntPtr.Zero, JobName(ticket));
+        int error = Marshal.GetLastWin32Error();
+        if (job != IntPtr.Zero && error == 183) { CloseHandle(job); throw new IOException("job-name-occupied"); }
         Check(job != IntPtr.Zero);
         var limits = new Limits();
         limits.basic.flags = KillOnClose;
         Check(SetInformationJobObject(job, ExtendedLimits, ref limits, Marshal.SizeOf(limits)));
         return job;
+    }
+    internal static IntPtr CompletionPort(IntPtr job) {
+        var port = CreateIoCompletionPort(InvalidHandle, IntPtr.Zero, IntPtr.Zero, 1);
+        Check(port != IntPtr.Zero);
+        var binding = new PortAssociation { key = new IntPtr(1), port = port };
+        Check(SetInformationJobObject(job, 7, ref binding, Marshal.SizeOf(binding)));
+        return port;
+    }
+    internal static bool ObservedEmpty(IntPtr port) {
+        uint message; IntPtr key, process;
+        if (GetQueuedCompletionStatus(port, out message, out key, out process, 50))
+            return key == new IntPtr(1) && message == 4;
+        int error = Marshal.GetLastWin32Error();
+        if (error == 258) return false;
+        throw new Win32Exception(error);
     }
     internal static Counts Members(IntPtr job) {
         Counts counts;
@@ -121,7 +146,7 @@ internal static class Win32
                 start.start.flags = UseStdHandles;
                 start.start.input = input;
                 start.start.output = start.start.error = writer;
-                return Create(exe, args, cwd, ExtendedStartup | NewGroup, ref start, true);
+                return Create(exe, args, cwd, ExtendedStartup | NewGroup | Suspended, ref start, true);
             } finally { DeleteProcThreadAttributeList(list); }
         } finally { Marshal.FreeHGlobal(list); Marshal.FreeHGlobal(values); }
     }

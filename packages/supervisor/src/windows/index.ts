@@ -1,6 +1,14 @@
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import {
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { prepare } from './compiler.ts';
@@ -22,7 +30,7 @@ interface Identity {
 export type State =
   | { readonly state: 'unconfirmed'; readonly reason: string }
   | { readonly state: 'reserved' | 'running' | 'stop-requested'; readonly root?: Identity }
-  | { readonly state: 'launch-failed' }
+  | { readonly state: 'launch-failed' | 'crash-cleanup' }
   | {
       readonly state: 'confirmed-end';
       readonly root: Identity;
@@ -79,19 +87,48 @@ function confirmed(record: string[], root: Identity | undefined): State {
   }
   return unknown('record-unreadable');
 }
+interface RequestRecord {
+  id: string;
+  token: string;
+  command: string;
+  parent: Identity;
+}
+function requestAt(folder: string): RequestRecord | undefined {
+  const record = fields(folder, 'request');
+  if (!record) return;
+  const [id, token, command, pid, created] = record;
+  const parent = identity([token!, pid!, created!]);
+  if (record.length !== 5 || !nonce.test(id!) || !nonce.test(token!) || !command || !parent)
+    throw new Error('record-unreadable');
+  return { id: id!, token: token!, command, parent };
+}
+function native(exe: string, args: string[]) {
+  return spawnSync(exe, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+}
+function living(exe: string, target: Identity) {
+  return native(exe, ['identity', String(target.pid), target.created]).status;
+}
 function inspectWith(exe: string, t: Ticket): State {
   if (!Number.isSafeInteger(t.generation) || t.generation < 1 || !nonce.test(t.token))
     return unknown('invalid-ticket');
   const folder = directory(t);
   if (!lstatSync(folder).isDirectory()) return unknown('record-unreadable');
   const owner = fields(folder, 'keeper');
+  const request = requestAt(folder);
+  if (request && request.token !== t.token) return unknown('identity-mismatch');
+  if (request && !owner) {
+    if (living(exe, request.parent) === 3) {
+      // The helper binds itself via the same exclusive file before it can create any process.
+      if (native(exe, ['seal', folder, t.token]).status === 0) return { state: 'launch-failed' };
+    }
+    return unknown('starting');
+  }
+  if (request && owner?.length === 2 && owner[0] === t.token && owner[1] === 'retired')
+    return { state: 'launch-failed' };
   const keeper = identity(owner);
   if (!keeper || owner![0] !== t.token) return unknown('identity-mismatch');
   // Check identity first. Evidence read after confirmed death can no longer race a writer.
-  const live = spawnSync(exe, ['identity', String(keeper.pid), keeper.created], {
-    windowsHide: true,
-    timeout: 5000,
-  });
+  const live = living(exe, keeper);
   const intent = fields(folder, 'intent'),
     rootRecord = fields(folder, 'root'),
     receipt = fields(folder, 'receipt');
@@ -108,8 +145,14 @@ function inspectWith(exe: string, t: Ticket): State {
     return confirmed(receipt, identity(terminalRoot));
   }
   if (!intent && root) return unknown('record-unreadable');
-  if (live.status === 3) return intent ? unknown('witness-lost') : { state: 'launch-failed' };
-  if (live.status !== 0) return unknown('identity-unavailable');
+  if (live === 3) {
+    if (!intent) return { state: 'launch-failed' };
+    if (!request) return unknown('witness-lost');
+    if (native(exe, ['cleanup', request.token]).status !== 0 || (root && living(exe, root) !== 3))
+      return unknown('cleanup-pending');
+    return { state: 'crash-cleanup' };
+  }
+  if (live !== 0) return unknown('identity-unavailable');
   const empty = fields(folder, 'empty');
   if (empty)
     return unknown(
@@ -117,14 +160,14 @@ function inspectWith(exe: string, t: Ticket): State {
         ? 'writer-outstanding'
         : 'record-unreadable',
     );
-  let request = false;
+  let stopRequested = false;
   try {
-    request = lstatSync(join(folder, 'cancel-' + t.token)).isDirectory();
+    stopRequested = lstatSync(join(folder, 'cancel-' + t.token)).isDirectory();
   } catch (error) {
     if (!absent(error)) throw error;
   }
 
-  return { state: request ? 'stop-requested' : root ? 'running' : 'reserved', root };
+  return { state: stopRequested ? 'stop-requested' : root ? 'running' : 'reserved', root };
 }
 export function reap(ticket: Ticket): State {
   try {
@@ -135,8 +178,8 @@ export function reap(ticket: Ticket): State {
 }
 export const inspect = reap;
 
-function latest(slot: string): Ticket | undefined {
-  let current: Ticket | undefined;
+function history(slot: string): Ticket[] {
+  const tickets: Ticket[] = [];
   const generations = readdirSync(slot).filter((name) => name.startsWith('generation-'));
   for (let generation = 1; generation <= generations.length; generation++) {
     const folder = directory({ slot, generation });
@@ -145,15 +188,15 @@ function latest(slot: string): Ticket | undefined {
     } catch {
       throw new Error('invalid-generation');
     }
-    const token = fields(folder, 'keeper')?.[0];
+    const token = requestAt(folder)?.token ?? fields(folder, 'keeper')?.[0];
     if (!token || !nonce.test(token)) throw new Error('record-unreadable');
-    current = { slot, generation, token };
+    tickets.push({ slot, generation, token });
   }
-  return current;
+  return tickets;
 }
 export function recover(slot: string): Ticket | undefined {
   prepare(slot);
-  return latest(resolve(slot));
+  return history(resolve(slot)).at(-1);
 }
 export function cancel(ticket: Ticket): State {
   const state = inspect(ticket);
@@ -167,7 +210,23 @@ export function cancel(ticket: Ticket): State {
   }
   return state;
 }
-export async function start(slot: string, command: Command): Promise<Ticket> {
+export async function start(
+  slot: string,
+  command: Command,
+  requestId: string = randomUUID(),
+): Promise<Ticket> {
+  if (!nonce.test(requestId)) throw new Error('invalid-request-id');
+  const exe = prepare(slot);
+  slot = resolve(slot);
+  const fingerprint = JSON.stringify([command.executable, command.cwd, command.args]);
+  const prior = history(slot);
+  for (const ticket of prior) {
+    const request = requestAt(directory(ticket));
+    if (request?.id === requestId) {
+      if (request.command !== fingerprint) throw new Error('request-conflict');
+      return ticket;
+    }
+  }
   if (
     !isAbsolute(command.executable) ||
     !isAbsolute(command.cwd) ||
@@ -176,20 +235,53 @@ export async function start(slot: string, command: Command): Promise<Ticket> {
     !command.args.every((arg) => typeof arg === 'string' && !arg.includes('\0'))
   )
     throw new Error('invalid-command');
-  const exe = prepare(slot);
-  slot = resolve(slot);
-  const previous = latest(slot);
-  if (previous && !['confirmed-end', 'launch-failed'].includes(inspectWith(exe, previous).state))
+  const previous = prior.at(-1);
+  if (
+    previous &&
+    !['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(inspectWith(exe, previous).state)
+  )
     throw new Error('occupied');
   const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };
   const attempt = join(slot, 'attempt-' + ticket.token);
   mkdirSync(attempt);
   const folder = directory(ticket);
-  const child = spawn(
-    exe,
-    ['keeper', folder, attempt, ticket.token, command.executable, command.cwd, ...command.args],
-    { detached: true, windowsHide: true, stdio: 'ignore' },
+  const staged = join(attempt, 'reservation');
+  mkdirSync(staged);
+  const birth = native(exe, ['birth', String(process.pid)]);
+  if (birth.status !== 0 || !/^[1-9]\d{16,17}$/.test(birth.stdout))
+    throw new Error('identity-unavailable');
+  writeFileSync(
+    join(staged, 'request'),
+    [requestId, ticket.token, fingerprint, process.pid, birth.stdout].join('\n'),
+    { flag: 'wx', flush: true },
   );
+  try {
+    renameSync(staged, folder);
+  } catch (error) {
+    if (
+      !['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
+        (error as NodeJS.ErrnoException).code ?? '',
+      ) ||
+      !lstatSync(folder).isDirectory()
+    )
+      throw error;
+    return start(slot, command, requestId);
+  }
+  // A child that never bound the exclusive keeper file cannot have created a root.
+  const retireUnbound = () => {
+    if (!fields(folder, 'keeper')) native(exe, ['seal', folder, ticket.token]);
+  };
+  let child;
+  try {
+    child = spawn(
+      exe,
+      ['keeper', folder, attempt, ticket.token, command.executable, command.cwd, ...command.args],
+      { detached: true, windowsHide: true, stdio: 'ignore' },
+    );
+  } catch (error) {
+    retireUnbound();
+    throw error;
+  }
   let spawnError: Error | undefined;
   child.once('error', (error) => {
     spawnError = error;
@@ -197,10 +289,20 @@ export async function start(slot: string, command: Command): Promise<Ticket> {
   child.unref();
   const deadline = Date.now() + 15000;
   do {
-    if (spawnError) throw spawnError;
+    if (spawnError) {
+      retireUnbound();
+      throw spawnError;
+    }
     const error = fields(attempt, 'error');
-    if (error) throw new Error(error[0]);
+    if (error) {
+      retireUnbound();
+      throw new Error(error[0]);
+    }
     if (fields(folder, 'root')?.[0] === ticket.token) return ticket;
+    if (child.exitCode !== null || child.signalCode !== null) {
+      retireUnbound();
+      throw new Error('launch-unconfirmed', { cause: ticket });
+    }
     await delay(25);
   } while (Date.now() < deadline);
   throw new Error('launch-unconfirmed', { cause: ticket });

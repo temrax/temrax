@@ -13,10 +13,10 @@ publish its fully written request file exclusively at the next generation number
 the helper. Concurrent claimants re-read the winner. Only the original winner spawns. Unknown
 outcomes block replacement. Persist the helper PID and creation time before permitting a root.
 
-**Containment.** Create a fresh, request-specific named Job Object in the local session. Refuse
+**Containment.** Create a fresh, request-specific named Job Object in the fixed global namespace. Refuse
 a name collision. The helper owns the only long-lived job handle, sets kill-on-close and
 associates the completion port while the job is empty. Create the root suspended in a new
-console group with job assignment applied at creation. Record its PID and creation time before
+console group using `PROC_THREAD_ATTRIBUTE_JOB_LIST` to assign it at birth. Record its PID and creation time before
 resume. Only the intended standard I/O handles are inherited. Close the helper's pipe writer.
 Ordinary descendants stay in the job, including those with their own console. Use nesting inside
 an existing execution job and refuse incompatible nesting. No process requests breakaway.
@@ -28,16 +28,18 @@ Record normal completion only after the job's completion port delivers
 `JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` and the output reader observes EOF. A missing notification,
 read failure or outstanding writer leaves completion unconfirmed. Persist the receipt atomically.
 
-**Helper loss.** After proving helper death, reap opens the recorded job name for query, closing
-any probe handle immediately. Windows terminates members on final handle close. For a recorded
-root, confirm crash cleanup only when Windows reports the exact name absent and the recorded
-PID/birth pair gone. Distinguish this result from ordinary completion with observed EOF and exit
-code. This inference covers pipe inheritance within the job. Access errors, a surviving identity,
-missing root evidence after launch intent, or a reservation without a bound helper remain unknown.
-A proven pre-launch failure may retire its reservation. Each replacement requires terminal evidence.
+**Helper loss.** Verify helper death by PID and birth time. Reopen the request's fixed job name.
+Only `ERROR_FILE_NOT_FOUND` counts as absence. On success, read the active count, terminate any
+remaining members through that handle and confirm zero before releasing it. Other errors leave
+cleanup unconfirmed. A recorded root must also be gone. Report crash cleanup separately from
+normal EOF and exit status. Assignment at birth and disabled breakaway bind ordinary descendants
+to this job. Before the helper binds its identity, a dead spawner's reservation may be retired
+by winning the same exclusive binding file as the helper. An already bound helper is rechecked.
 
 **Delivery and proof.** Ship C# source embedded in JavaScript. Cold start needs the inbox x64
 .NET compiler and compilation time. Missing compiler or setup failure refuses launch. Exercise
 separate group start, cancellation through the orphan, confirmed end with a held-writer refusal,
 and identity across two supervisor lifetimes on local and hosted Windows. Use OS witnesses
-independent of the adapter, including helper loss and a lost start reply.
+independent of the adapter. Try starting a replacement while a writer survives and after an
+unknown helper loss. Verify that its executable leaves no launch marker. After a confirmed end,
+verify that a replacement actually runs once. Retry a lost start reply and observe one root.

@@ -57,7 +57,8 @@ internal static class Keeper
         }
     }
     static void Supervise(string exe, string[] args, string cwd) {
-        var job = Win32.NewJob();
+        var job = Win32.NewJob(ticket);
+        var port = Win32.CompletionPort(job);
         try {
             IntPtr reader, writer;
             var input = Win32.InputAndPipe(out reader, out writer);
@@ -69,20 +70,20 @@ internal static class Keeper
                 if (counts.total == 0 && counts.active == 0) Receipt("launch-failed");
                 throw;
             } finally { Win32.CloseHandle(writer); Win32.CloseHandle(input); }
-            Win32.CloseHandle(root.thread);
             long born = Win32.Birth(root.process);
             Record("root", root.pid, born);
+            Win32.Check(Win32.ResumeThread(root.thread) != UInt32.MaxValue);
+            Win32.CloseHandle(root.thread);
             var drain = new Drain();
             var pump = new System.Threading.Thread(() => drain.Run(reader, Path.Combine(generation, "output")));
             pump.IsBackground = true;
             pump.Start();
             bool cancelled = false;
-            while (Win32.Members(job).active != 0) {
+            while (!Win32.ObservedEmpty(port) || Win32.Members(job).active != 0) {
                 if (!cancelled && Directory.Exists(Path.Combine(generation, "cancel-" + ticket))) {
                     Win32.Check(Win32.TerminateJobObject(job, 1));
                     cancelled = true;
                 }
-                System.Threading.Thread.Sleep(25);
             }
             Record("empty", "zero-members");
             pump.Join();
@@ -90,45 +91,41 @@ internal static class Keeper
             Win32.Check(Win32.GetExitCodeProcess(root.process, out exit));
             Win32.CloseHandle(root.process);
             if (drain.eof) Receipt("confirmed-end", root.pid, born, exit, drain.incomplete ? "incomplete" : "complete", drain.lost);
+        } finally { Win32.CloseHandle(port); Win32.CloseHandle(job); }
+    }
+    // Identity probes distinguish a reused PID, a terminated process and a failed OS query.
+    static int Identity(string[] args) {
+        var process = Win32.OpenProcess(0x101000, false, UInt32.Parse(args[1]));
+        if (process == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87 ? 3 : 4;
+        try {
+            long birth = Win32.Birth(process);
+            if (args[0] == "birth") { Console.Write(birth); return 0; }
+            if (birth.ToString() != args[2]) return 3;
+            uint wait = Win32.WaitForSingleObject(process, 0);
+            return wait == 0 ? 3 : wait == 258 ? 0 : 4;
+        } finally { Win32.CloseHandle(process); }
+    }
+    static int Cleanup(string token) {
+        var job = Win32.OpenJobObjectW(0x0004 | 0x0008, false, Win32.JobName(token));
+        if (job == IntPtr.Zero) return Marshal.GetLastWin32Error() == 2 ? 0 : 4;
+        try {
+            if (Win32.Members(job).active == 0) return 0;
+            Win32.Check(Win32.TerminateJobObject(job, 1));
+            return Win32.Members(job).active == 0 ? 0 : 4;
         } finally { Win32.CloseHandle(job); }
     }
-    static int Identity(string[] args) {
-        var process = Win32.OpenProcess(0x1000, false, UInt32.Parse(args[1]));
-        if (process == IntPtr.Zero) return Marshal.GetLastWin32Error() == 87 ? 3 : 4;
-        try { return Win32.Birth(process).ToString() == args[2] ? 0 : 3; }
-        finally { Win32.CloseHandle(process); }
-    }
     static int Dispatch(string[] args) {
-        if (args[0] == "identity" && args.Length == 3) return Identity(args);
-        if (args.Length < 6 || (args[0] != "keeper" && args[0] != "independent")) return 2;
+        if ((args[0] == "identity" && args.Length == 3) || (args[0] == "birth" && args.Length == 2)) return Identity(args);
+        if (args[0] == "seal" && args.Length == 3) { Publish(Path.Combine(args[1], "keeper"), args[2] + "\nretired"); return 0; }
+        if (args[0] == "cleanup" && args.Length == 2) return Cleanup(args[1]);
+        if (args.Length < 6 || args[0] != "keeper") return 2;
+        generation = args[1];
         string attempt = args[2];
+        ticket = args[3];
         try {
             using (var self = Process.GetCurrentProcess()) {
-                bool inside;
-                Win32.Check(Win32.IsProcessInJob(self.Handle, IntPtr.Zero, out inside));
-                if (inside) {
-                    if (args[0] == "independent") { Publish(Path.Combine(attempt, "error"), "host-job-retained after permitted creation"); return 2; }
-                    args[0] = "independent";
-                    var start = new Win32.StartupEx();
-                    start.start.size = Marshal.SizeOf(typeof(Win32.Startup));
-                    start.start.flags = 1;
-                    Win32.ProcessHandles child;
-                    try { child = Win32.Create(self.MainModule.FileName, args, Environment.CurrentDirectory,
-                                             Win32.Breakaway | Win32.NewConsole, ref start, false); }
-                    catch (Win32Exception error) { Publish(Path.Combine(attempt, "error"), "host-job-retained creation error " + error.NativeErrorCode); return 2; }
-                    Win32.CloseHandle(child.thread); Win32.CloseHandle(child.process);
-                    return 0;
-                }
+                Record("keeper", self.Id, Win32.Birth(self.Handle));
                 if (Win32.GetConsoleCP() == 0) Win32.Check(Win32.AllocConsole());
-                generation = args[1];
-                ticket = args[3];
-                string staging = Path.Combine(attempt, "reservation");
-                Directory.CreateDirectory(staging);
-                Publish(Path.Combine(staging, "keeper"), ticket + "\n" + self.Id + "\n" + Win32.Birth(self.Handle));
-                if (!Win32.MoveFileExW(staging, generation, 8)) {
-                    if (Directory.Exists(generation)) { Publish(Path.Combine(attempt,"error"), "occupied"); return 2; }
-                    throw new Win32Exception(Marshal.GetLastWin32Error());
-                }
                 Supervise(args[4], args.Skip(6).ToArray(), args[5]);
             }
             return 0;
@@ -138,7 +135,7 @@ internal static class Keeper
         }
     }
     static int Main(string[] args) {
-        try { return Dispatch(args); } catch (Exception) { return 2; }
+        try { return Dispatch(args); } catch (Exception) { return 4; }
     }
 }
 `;

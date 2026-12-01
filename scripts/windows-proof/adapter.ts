@@ -31,6 +31,12 @@ const command = (args: readonly string[]): Command => ({
   cwd: scratch,
 });
 const short = command(['-e', 'process.stdout.write("finished")']);
+const replacementMarker = join(scratch, 'replacement-runs');
+const replacement = command([
+  '-e',
+  "require('node:fs').appendFileSync(process.argv[1], 'started\\n')",
+  replacementMarker,
+]);
 const signal = (name: string) => writeFileSync(join(scratch, name), '');
 const folder = (t: Ticket) => join(t.slot, 'generation-' + t.generation);
 const cases: string[] = [];
@@ -68,7 +74,8 @@ async function completed(t: Ticket) {
   await until(() => inspect(t).state === 'confirmed-end', 'Missing terminal receipt');
 }
 async function blocked() {
-  await assert.rejects(start(slot, short), /occupied/);
+  await assert.rejects(start(slot, replacement), /occupied/);
+  assert.equal(existsSync(replacementMarker), false);
 }
 async function proof() {
   protect();
@@ -78,16 +85,11 @@ async function proof() {
     execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
   )![1]!;
   execFileSync(systemTool('icacls.exe'), [evidence, '/setowner', '*' + sid]);
-  await checkState(evidence, scratch, short);
+  await checkState(evidence, scratch, replacement);
+  assert.equal(existsSync(replacementMarker), false);
   cases.push(
     'Pre-intent death, post-intent witness loss, incomplete and stale receipts, and output failure passed their controls.',
   );
-  if (process.argv.includes('--expect-host-refusal')) {
-    await assert.rejects(start(slot, short), /host-job-retained/);
-    assert.equal(recover(slot), undefined);
-    cases.push('Enclosing job retained the keeper. The slot remained unreserved.');
-    return;
-  }
   const compiler = join(
     process.env.SystemRoot!,
     'Microsoft.NET',
@@ -239,16 +241,79 @@ async function proof() {
   writeFileSync(specPath, JSON.stringify(short));
   const confined = await direct(command([client, 'start', nested, specPath]));
   await completed(confined);
-  assert.match(readFileSync(join(folder(confined), 'output'), 'utf8'), /host-job-retained/);
-  assert.equal(recover(nested), undefined);
+  const nestedTicket = recover(nested);
+  assert(nestedTicket);
+  await completed(nestedTicket);
+  assert.equal(readFileSync(join(folder(nestedTicket), 'output'), 'utf8'), 'finished');
+  cases.push('A nested workload completed inside the enclosing job.');
+
+  const crashWitness = join(scratch, 'CrashWitness.exe');
+  execFileSync(
+    compiler,
+    [
+      '/nologo',
+      '/out:' + crashWitness,
+      fileURLToPath(new URL('./CrashWitness.cs', import.meta.url)),
+    ],
+    { cwd: scratch, windowsHide: true, env: { ...process.env, TEMP: scratch, TMP: scratch } },
+  );
+  for (const mode of ['close', 'hold']) {
+    const crashRun = randomUUID();
+    const work = join(scratch, crashRun);
+    mkdirSync(work);
+    let witness: Promise<void> | undefined;
+    try {
+      const crashTree = await direct(command([fixture, work, crashRun, 'root']));
+      await until(() => observe(crashRun).size === 5, 'Missing crash fixture processes');
+      writeFileSync(join(work, 'orphanize'), '');
+      await until(
+        () => !observe(crashRun).has('bridge'),
+        'Crash fixture orphan still has its parent',
+      );
+      const observed = observe(crashRun);
+      assert(observed.has('orphan') && observed.has('grandchild'));
+      witness = exec(crashWitness, [slot, String(crashTree.generation), crashTree.token, mode], {
+        cwd: work,
+        windowsHide: true,
+        timeout: 50000,
+      }).then(() => {});
+      // Keep the native witness outcome available even if it fails before the ready file appears.
+      void witness.catch(() => {});
+      await until(() => existsSync(join(work, 'helper.exited')), 'Helper crash was not witnessed');
+      if (mode === 'hold')
+        assert(sameProcess(observed.get('orphan')!, observe(crashRun).get('orphan')));
+      await until(
+        () => inspect(crashTree).state === 'crash-cleanup',
+        'Missing automatic crash cleanup',
+      );
+      assert.equal(observe(crashRun).size, 0);
+      const afterCrash = await direct(short);
+      await completed(afterCrash);
+      assert.equal(readFileSync(join(folder(afterCrash), 'output'), 'utf8'), 'finished');
+    } finally {
+      writeFileSync(join(work, 'release.job'), '');
+      writeFileSync(join(work, 'stop'), '');
+      await witness;
+      await until(() => observe(crashRun).size === 0, 'Crash fixture cleanup incomplete');
+    }
+  }
   cases.push(
-    'An attempted keeper launch inside the protected workload could not break away or reserve its own slot.',
+    'After actual helper death, absent-job and still-open-job recovery removed the observed descendants and admitted a replacement.',
   );
 
-  const successor = await direct(short);
+  const requestId = randomUUID();
+  const successor = await start(slot, replacement, requestId);
+  tickets.push(successor);
+  assert.deepEqual(await start(slot, replacement, requestId), successor);
   await completed(successor);
-  assert.equal(readFileSync(join(folder(successor), 'output'), 'utf8'), 'finished');
-  cases.push('A confirmed end admitted one successor and preserved the output.');
+  assert.equal(readFileSync(replacementMarker, 'utf8'), 'started\n');
+  await completed(await direct(short));
+  assert.deepEqual(await start(slot, replacement, requestId), successor);
+  await assert.rejects(start(slot, short, requestId), /request-conflict/);
+  assert.equal(readFileSync(replacementMarker, 'utf8'), 'started\n');
+  cases.push(
+    'A confirmed end admitted one observed replacement. Retrying after another generation returned the original ticket.',
+  );
 }
 try {
   await proof();
