@@ -327,3 +327,27 @@ test(
     }
   },
 );
+
+test(
+  'WSL slash and backslash UNC deny paths resolve to the same Linux target',
+  { skip: !options },
+  async () => {
+    const config = { ...options!, slot: posix.join(options!.slot, randomUUID()) };
+    const binding = wslLauncher({ ...config, codexHome: posix.join(config.slot, 'codex') });
+    observer(config, "require('node:fs').mkdirSync(process.argv[1],{recursive:true})", [
+      config.slot,
+    ]);
+    try {
+      const unc = '//wsl.localhost/' + config.distribution + config.slot;
+      for (const path of [unc, unc.replaceAll('/', String.fromCharCode(92))])
+        assert.equal(
+          await binding.resolvePath(path, { deadline: Date.now() + 15000 }),
+          config.slot,
+        );
+    } finally {
+      observer(config, "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})", [
+        config.slot,
+      ]);
+    }
+  },
+);

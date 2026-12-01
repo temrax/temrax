@@ -1,5 +1,5 @@
 import { isSupervised } from '@temrax/supervisor/execution';
-import { launcherBinding } from '../launchers/index.ts';
+import { launcherBinding, checkPathControls, PathResolutionStopped } from '../launchers/index.ts';
 import { isAbsolute } from 'node:path';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
@@ -159,10 +159,24 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
         detail: 'the read profile allows only some read tools, which the Codex CLI cannot enforce',
       });
     // Translate structured host paths before building argv or TOML; never rewrite rule text.
-    const checkout = await binding.resolvePath(hostCheckout);
+    let checkout: string;
     const filesystem: Record<string, 'deny'> = {};
-    for (const [path, access] of Object.entries(profile.filesystem))
-      filesystem[path === ':root' ? path : await binding.resolvePath(path)] = access;
+    const resolve = async (path: string) => {
+      checkPathControls(request);
+      const resolved = await binding.resolvePath(path, request);
+      checkPathControls(request);
+      return resolved;
+    };
+    try {
+      checkout = await resolve(hostCheckout);
+      for (const [path, access] of Object.entries(profile.filesystem))
+        filesystem[path === ':root' ? path : await resolve(path)] = access;
+    } catch (error) {
+      if (!(error instanceof PathResolutionStopped)) throw error;
+      return report(error.reason === 'aborted' ? 'interrupted' : 'limit_exceeded', {
+        detail: error.reason,
+      });
+    }
     const env = childEnvironment(options.environment);
     const common = { executable: options.executable, cwd: checkout, env };
     const login = await options.launch({
