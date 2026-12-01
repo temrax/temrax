@@ -1,55 +1,47 @@
 # Windows job containment
 
-**Interface.** Under `packages/supervisor/src/windows`, `start(slot, command)` takes an absolute
-executable, working directory and argument vector. A ticket names one slot generation.
-`inspect(ticket)` reads its state, `cancel(ticket)` records a generation-specific request and
-`reap(ticket)` checks the keeper's PID and Windows creation time through the OS. A restarted Node
-monitor recovers its ticket from the slot. The checkout scheduler belongs to its caller.
+**Admission authority.** The deployment starts a trusted checkout host before any replaceable
+monitor. That host is the launcher. Only it may bind a stable scheduler slot or authorize an
+exact executable, working directory and argument vector for an explicit generation. Its authority
+comes from a deployment-provisioned control directory: the host principal has write access and
+monitor tokens have read access only. A directory supplied by a monitor cannot establish this
+authority. This prerequisite needs agreement with the checkout host and Windows CI bootstrap.
 
-**Admission.** A disposable keeper belongs to the execution host for this checkout. An unconfined
-caller can use the direct launch. A confined caller needs a host-owned launcher that starts the
-keeper as a sibling of the replaceable monitor, within the host's existing Windows job. The
-launcher binds one user-private slot to that host lifetime. The monitor submits a generation
-request through the slot. It cannot authorize its own launcher or request host breakaway.
-Before admitting work, the host must qualify that launch path with two distinct monitor lifetimes:
-after the first exits, the second must recover the same keeper by PID and creation time and
-observe its job and pipe witness. A retained client-owned job, unknown ownership, failed
-qualification or failed nested-job creation refuses admission. Loss of the qualified host after
-intent follows the same permanent blocking rule as loss of the keeper.
+The host holds an exclusive open file in that directory throughout the session. It publishes a
+fresh binding nonce and its PID and creation time. It owns the handles to a dedicated host Job
+Object and to the stricter client job in which it creates monitors. A monitor receives only its
+generation ticket and a generation-specific cancel endpoint. There is no monitor command-launch
+endpoint. The host uses an anonymous one-way pipe for each keeper, inherits only its read handle
+and binds authorization to the active host, nonce and exact next generation. On revocation the
+host closes the channel and stops admissions. Host loss closes the pipe and unlocks the binding.
+An old request or a second host cannot reuse that binding. A new host must read the same slot history.
 
-The slot requires a local fixed volume and a current-user-owned directory with private write
-access. Reject unsafe ACLs and redirected paths. Host administrators, hostile same-user code and
-work created through unrelated services are outside this boundary.
+**Ordering.** Check the local fixed volume, private ACLs and absence of reparse points. Verify
+the trusted binding and host identity. Create the keeper inside the host job at process creation.
+Use the retained OS handles to verify host membership and absence from the client job. Verify
+the monitor belongs to the client job and the host and keeper predate or were created independently
+of it. Keep inherited execution-host restrictions. Refuse incompatible nesting, lost authority or
+unverifiable membership before intent. The host qualifies the binding once with disposable state:
+terminate a probe monitor and its client job and recover the same keeper and pipe with a new monitor.
+No path requests host breakaway. An unconfined direct launch requires an OS check of the caller.
 
-The keeper stages its identity in a sibling directory and renames it into the next generation
-without replacement. Only one contender wins. It publishes launch intent before calling Windows.
-A dead keeper with readable identity and no intent proves no launch and permits the next generation.
-After intent, lost evidence permanently blocks replacement. A failed creation permits retry only
-with a keeper receipt proving zero total and active members. Flush records before same-volume
-write-through rename without replacement. Ignore staging files. Only the keeper writes evidence.
-The monitor owns the idempotent cancel request.
+**Workload.** Create and query a kill-on-close nested workload job with both breakaway flags clear.
+Publish keeper identity by exclusive directory rename into the authorized generation. Flush intent
+before creating the root in its own console group and assigning it to the job at creation. Only input
+and the output writer are inherited. Close the keeper's writer and drain to disk. On storage failure
+keep draining and count lost output. Cancel terminates the workload job. A terminal receipt requires
+zero active members and observed EOF, root identity, exit code and output status. Flush immutable
+records before write-through rename. Keep the job handle during bounded receipt retries.
 
-**Execution and end.** The keeper owns a private console, the sole handle to a kill-on-close Job
-Object with both breakaway permissions disabled, and a combined stdout/stderr pipe. At creation
-Windows assigns the root to the job and a new console process group. Only input and the output
-writer are inherited. The keeper closes its writer and drains the reader concurrently. Cancellation
-terminates the job. Output storage errors switch the drain to discard mode and record incomplete
-output and lost bytes. A read error leaves EOF unknown. Only zero active members and observed EOF
-permit a terminal receipt with root identity, exit code and output status. The keeper retains its job
-handle during bounded receipt-publication retries.
+**Recovery.** A proven dead keeper before intent or a creation-failure receipt with zero total and
+active members permits retry. After intent, missing evidence blocks replacement across host
+lifetimes. A surviving keeper can still confirm the end. Revocation stops pending launches and
+requests cancellation of admitted work. No operator override creates an end receipt.
 
-A reserved, running or stop-requested generation blocks a successor. So does an unconfirmed result
-with a lost witness after intent, unreadable state, or an outstanding writer. A confirmed end or
-proven pre-launch failure admits one successor. Restarting Node preserves the keeper and both OS
-witnesses. Losing the keeper after launch intent without a receipt leaves no automatic release.
-
-**Distribution and proof.** Embed original C# 5 source in JavaScript. The inbox x64 .NET Framework
-compiler supplies the managed Win32 interop executable. Build in private temporary storage before
-reservation. Key cached builds by source and compiler version and publish atomically. First use
-adds compilation time. A missing compiler or policy blocking execution is a setup failure.
-
-On both supported Node lines, use the Windows proof job and independent console, process-identity
-and writer witnesses. Exercise cancellation with a live grandchild and detached orphan, an ordinary grandchild surviving
-its root, denied workload breakaway, monitor and host loss, concurrent starts, interrupted admission,
-stale or corrupt records, keeper loss, restrictive host jobs and output/receipt errors. Hold a writer
-past the last member to isolate EOF. Attempt replacement before and after each end condition.
+**Interface and delivery.** The host calls `start`. Monitors use `recover`, `inspect`, `cancel`
+and `reap` with persisted PID and creation time. JavaScript embeds original C# 5 source. Compile
+locally before reservation with the inbox x64 .NET compiler, cache by source and tool identity, and
+verify the private cache. First launch costs one compilation. Compiler or policy refusal is a setup
+failure. Both Node lines exercise OS group isolation, a live grandchild and detached orphan, an
+ordinary grandchild outliving the root, retained writers, host refusal and revocation, concurrent
+admission, stale records and interrupted I/O.
