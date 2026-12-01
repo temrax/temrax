@@ -16,7 +16,7 @@ import { keeperSource } from './keeper.ts';
 import { win32Source } from './win32.ts';
 
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
-const directoryCheck = fileURLToPath(new URL('./check-storage.js', import.meta.url));
+const directoryCheck = fileURLToPath(import.meta.resolve('#windows-storage'));
 
 export function prepare(slot: string) {
   if (process.platform !== 'win32' || process.arch !== 'x64' || !isAbsolute(slot)) {

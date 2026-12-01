@@ -5,6 +5,11 @@ using Microsoft.Win32.SafeHandles;
 class DrainWitness
 {
     static int Main(string[] args) {
+        using (var caller = System.Diagnostics.Process.GetProcessById(Int32.Parse(args[1]))) {
+            bool member;
+            Win32.Check(Win32.IsProcessInJob(caller.Handle, IntPtr.Zero, out member));
+            Console.WriteLine("Node monitor in enclosing job: " + member);
+        }
         IntPtr reader, writer;
         var input = Win32.InputAndPipe(out reader, out writer);
         Win32.CloseHandle(input);

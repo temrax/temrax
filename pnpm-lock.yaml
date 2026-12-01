@@ -31,6 +31,8 @@ importers:
 
   packages/suite-format: {}
 
+  packages/supervisor: {}
+
   packages/vcs-local: {}
 
 packages:

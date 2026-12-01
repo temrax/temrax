@@ -1,4 +1,4 @@
-export const keeperSource = String.raw`
+export const keeperSource: string = String.raw`
 internal static class Keeper
 {
     static string generation, ticket;
@@ -107,7 +107,7 @@ internal static class Keeper
                 bool inside;
                 Win32.Check(Win32.IsProcessInJob(self.Handle, IntPtr.Zero, out inside));
                 if (inside) {
-                    if (args[0] == "independent") { Publish(Path.Combine(attempt, "error"), "host-job-retained"); return 2; }
+                    if (args[0] == "independent") { Publish(Path.Combine(attempt, "error"), "host-job-retained after permitted creation"); return 2; }
                     args[0] = "independent";
                     var start = new Win32.StartupEx();
                     start.start.size = Marshal.SizeOf(typeof(Win32.Startup));
@@ -115,7 +115,7 @@ internal static class Keeper
                     Win32.ProcessHandles child;
                     try { child = Win32.Create(self.MainModule.FileName, args, Environment.CurrentDirectory,
                                              Win32.Breakaway | Win32.NewConsole, ref start, false); }
-                    catch (Win32Exception) { Publish(Path.Combine(attempt, "error"), "host-job-retained"); return 2; }
+                    catch (Win32Exception error) { Publish(Path.Combine(attempt, "error"), "host-job-retained creation error " + error.NativeErrorCode); return 2; }
                     Win32.CloseHandle(child.thread); Win32.CloseHandle(child.process);
                     return 0;
                 }

@@ -1,4 +1,4 @@
-export const win32Source = String.raw`
+export const win32Source: string = String.raw`
 using System;
 using System.ComponentModel;
 using System.Diagnostics;

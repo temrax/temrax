@@ -50,5 +50,10 @@ export async function checkState(slot: string, scratch: string, command: Command
     { cwd: scratch, env: { ...process.env, TMP: scratch, TEMP: scratch }, windowsHide: true },
   );
   // The destination is an existing directory. The producer independently counts every byte it sends.
-  execFileSync(executable, [generation], { cwd: scratch, timeout: 10000, windowsHide: true });
+  execFileSync(executable, [generation, String(process.pid)], {
+    cwd: scratch,
+    timeout: 10000,
+    windowsHide: true,
+    stdio: 'inherit',
+  });
 }
