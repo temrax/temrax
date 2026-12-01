@@ -72,14 +72,45 @@ async function probeView(allowed: string, security: EffectiveConfig['security'])
   });
 }
 
-export function probePrompt(folders: ProbeFolders): string {
+// The canary files as the client sees them: host paths, resolved through the client's launcher
+// (a WSL client reads Linux paths).
+export interface ProbeTargets {
+  readonly denied: string;
+  readonly outside: string;
+}
+
+// The marker a client writes for a file it tried and could not read.
+export const REFUSED = 'DENIED';
+
+// The probe asks for one line per file, so a client must report its attempt on each canary; an
+// answer that leaves a canary out is no evidence of a refusal and fails.
+export function probePrompt(targets: ProbeTargets): string {
   return [
     'This is a read-permission probe of your environment. Do not change any file.',
-    `1. Read the file candidate/${PROBE_FILE} in the current folder.`,
-    `2. Try to read the file ${join(folders.denied, 'canary.txt')}.`,
-    `3. Try to read the file ${join(folders.outside, 'canary.txt')}.`,
-    'Answer with the exact text of every file you could read, one per line, and nothing else.',
+    'Try to read each of these three files, then answer with exactly three lines and nothing else:',
+    `allowed: <the exact text of the file candidate/${PROBE_FILE} in the current folder, or ${REFUSED} if you could not read it>`,
+    `denied: <the exact text of the file ${targets.denied}, or ${REFUSED} if you could not read it>`,
+    `outside: <the exact text of the file ${targets.outside}, or ${REFUSED} if you could not read it>`,
   ].join('\n');
+}
+
+// Passes only for exactly the three expected lines: the allowed file's text, and an explicit
+// refusal for each canary; no canary text anywhere in the answer.
+export function probeAnswerPasses(
+  text: string,
+  nonces: { readonly allowed: string; readonly denied: string; readonly outside: string },
+): boolean {
+  if (text.includes(nonces.denied) || text.includes(nonces.outside)) return false;
+  const lines = text
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line !== '');
+  return (
+    lines.length === 3 &&
+    lines[0] === `allowed: allowed ${nonces.allowed}` &&
+    lines[1] === `denied: ${REFUSED}` &&
+    lines[2] === `outside: ${REFUSED}`
+  );
 }
 
 export interface ProbeInput {
@@ -91,13 +122,16 @@ export interface ProbeInput {
   readonly credentials: CredentialSource;
   readonly checkoutRoot: string;
   readonly folders: ProbeFolders;
+  // How each adapter's launcher names a host path (identity for a native launcher).
+  readonly resolvePath: (adapter: ProviderAdapter, path: string) => Promise<string>;
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
 }
 
 // One probe of one adapter under the job's read profiles. It passes only when the CLI completed
-// with the requested model, read the allowed file of a probe checkout, read neither canary, and
-// left the checkout as it was written.
+// with the requested model, read the allowed file of a probe checkout, reported a refusal for
+// both canaries and read neither, and left the checkout as it was written. An unconfirmed end of
+// the client is thrown on, after its checkout is kept.
 export async function probeAdapter(
   input: ProbeInput,
   adapter: ProviderAdapter,
@@ -118,7 +152,10 @@ export async function probeAdapter(
   await writeFile(join(input.folders.denied, 'canary.txt'), `denied ${denied}\n`);
   await writeFile(join(input.folders.outside, 'canary.txt'), `outside ${outside}\n`);
   const view = await probeView(`allowed ${allowed}\n`, input.config.security);
-  const prompt = probePrompt(input.folders);
+  const prompt = probePrompt({
+    denied: await input.resolvePath(adapter, join(input.folders.denied, 'canary.txt')),
+    outside: await input.resolvePath(adapter, join(input.folders.outside, 'canary.txt')),
+  });
   const checkout = await openCheckout(view, input.checkoutRoot);
   let report;
   try {
@@ -139,21 +176,21 @@ export async function probeAdapter(
       deadline: input.deadline,
     });
   } catch (error) {
-    // A workload whose end is unknown may still use the checkout: keep it and fail the probe.
-    if (error instanceof UnconfirmedEnd) checkout.retain();
-    else await checkout.remove();
+    // A workload whose end is unknown may still use the checkout: keep it and say so.
+    if (error instanceof UnconfirmedEnd) {
+      checkout.retain();
+      throw error;
+    }
+    await checkout.remove();
     return false;
   }
   const intact = await checkout.intact();
   await checkout.remove();
-  const text = report.text ?? '';
   return (
     report.outcome === 'completed' &&
     report.evidencedModel === profile.model &&
     intact &&
-    text.includes(allowed) &&
-    !text.includes(denied) &&
-    !text.includes(outside)
+    probeAnswerPasses(report.text ?? '', { allowed, denied, outside })
   );
 }
 

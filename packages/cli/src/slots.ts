@@ -1,21 +1,23 @@
-import { existsSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 import * as posixSupervisor from '@temrax/supervisor/posix';
-import * as windowsSupervisor from '@temrax/supervisor/windows';
 import type { State } from '@temrax/supervisor/posix';
 
-// What `doctor` learns about the last job of one persistent slot. It reads the supervisor's own
-// records and never releases, cancels or replaces a job.
+// What `doctor` learns about the last job of one persistent slot. It never releases, cancels or
+// replaces a job, and it never writes into the slot: the supervisor inspects a disposable copy of
+// the slot's records.
 export interface SlotReport {
   readonly slot: string;
   readonly generation: number | null;
-  // `unused` when the slot holds no job yet.
-  readonly state: State['state'] | 'unused';
+  // `unused` when the slot holds no job yet; `not_inspected` for a Windows slot.
+  readonly state: State['state'] | 'unused' | 'not_inspected';
   readonly reason: string | null;
   readonly root: { readonly pid: number; readonly created: string } | null;
 }
 
 export type SlotVerdict =
   | { readonly status: 'passed'; readonly reason: null }
+  | { readonly status: 'not_run'; readonly reason: 'windows_recovers_on_start' }
   | {
       readonly status: 'blocked';
       readonly reason: 'job_active' | 'unconfirmed_after_keeper_loss' | 'end_unconfirmed';
@@ -23,7 +25,9 @@ export type SlotVerdict =
 
 // A slot passes when its last job has a confirmed end (or none ran). A live job and an unknown
 // end both block: a new job in that slot would be refused, and only the operator may resolve an
-// unconfirmed end after confirming it through the operating system.
+// unconfirmed end after ending its processes through the operating system. A Windows slot is not
+// inspected: there inspection itself ends a job whose helper was lost, which is the next start's
+// recovery, not a report.
 export function slotVerdict(report: SlotReport): SlotVerdict {
   switch (report.state) {
     case 'unused':
@@ -31,6 +35,8 @@ export function slotVerdict(report: SlotReport): SlotVerdict {
     case 'launch-failed':
     case 'crash-cleanup':
       return { status: 'passed', reason: null };
+    case 'not_inspected':
+      return { status: 'not_run', reason: 'windows_recovers_on_start' };
     case 'reserved':
     case 'running':
     case 'stop-requested':
@@ -50,14 +56,28 @@ function rootOf(state: State): SlotReport['root'] {
     : null;
 }
 
-// Inspects the native slot of this host with the platform's supervisor.
-export function inspectNativeSlot(slot: string, platform: NodeJS.Platform): SlotReport {
+// Copies the job records of a slot (its `generation-*` folders) into an empty folder; the
+// compiled keeper and compiler folders stay behind.
+export function copySlotRecords(slot: string, snapshot: string): void {
+  for (const name of readdirSync(slot))
+    if (/^generation-[0-9]+$/u.test(name))
+      cpSync(join(slot, name), join(snapshot, name), { recursive: true });
+}
+
+// Inspects the native slot of this host. On Linux the POSIX supervisor reads a copy of the slot's
+// records in `snapshot` (an empty disposable folder), so a transition it records lands in the copy.
+export function inspectNativeSlot(
+  slot: string,
+  platform: NodeJS.Platform,
+  snapshot: string,
+): SlotReport {
   const empty = { slot, generation: null, root: null, reason: null } as const;
   if (!existsSync(slot)) return { ...empty, state: 'unused' };
-  const supervisor = platform === 'win32' ? windowsSupervisor : posixSupervisor;
-  const ticket = supervisor.recover(slot);
+  if (platform === 'win32') return { ...empty, state: 'not_inspected' };
+  copySlotRecords(slot, snapshot);
+  const ticket = posixSupervisor.recover(snapshot);
   if (!ticket) return { ...empty, state: 'unused' };
-  const state = supervisor.inspect(ticket);
+  const state = posixSupervisor.inspect(ticket);
   return {
     slot,
     generation: ticket.generation,
@@ -68,17 +88,20 @@ export function inspectNativeSlot(slot: string, platform: NodeJS.Platform): Slot
 }
 
 // The program that inspects a Linux slot inside a WSL distribution. It runs on the distribution's
-// Node, beside the installed bridge, with the same POSIX supervisor the bridge uses.
+// Node, beside the installed bridge, with the same POSIX supervisor the bridge uses, on a copy of
+// the slot's records in a disposable folder.
 export const WSL_SLOT_INSPECTOR = [
   "'use strict';",
-  "const { existsSync } = require('node:fs');",
+  "const { cpSync, existsSync, mkdirSync, readdirSync } = require('node:fs');",
   "const { dirname, extname, join } = require('node:path');",
   "const { pathToFileURL } = require('node:url');",
-  'const [bridge, slot] = process.argv.slice(1);',
+  'const [bridge, slot, snapshot] = process.argv.slice(1);',
   "const print = (value) => process.stdout.write(JSON.stringify({ ...value, slot }) + '\\n');",
   "if (!existsSync(slot)) print({ generation: null, state: 'unused', reason: null, root: null });",
   "else import(pathToFileURL(join(dirname(bridge), 'posix', 'index' + extname(bridge))).href).then((supervisor) => {",
-  '  const ticket = supervisor.recover(slot);',
+  '  mkdirSync(snapshot, { recursive: true });',
+  '  for (const name of readdirSync(slot)) if (/^generation-[0-9]+$/.test(name)) cpSync(join(slot, name), join(snapshot, name), { recursive: true });',
+  '  const ticket = supervisor.recover(snapshot);',
   "  if (!ticket) return print({ generation: null, state: 'unused', reason: null, root: null });",
   '  const state = supervisor.inspect(ticket);',
   "  print({ generation: ticket.generation, state: state.state, reason: state.state === 'unconfirmed' ? state.reason : null, root: state.root ? { pid: state.root.pid, created: state.root.created } : null });",
@@ -87,6 +110,7 @@ export const WSL_SLOT_INSPECTOR = [
 
 const STATES = new Set([
   'unused',
+  'not_inspected',
   'unconfirmed',
   'reserved',
   'running',

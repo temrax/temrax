@@ -1,17 +1,22 @@
 // `temrax doctor`: disposable files only, qualification only on a passed probe, WSL interop and
 // keeper prerequisites reported, unconfirmed jobs reported and never released.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { Execution } from '@temrax/supervisor/execution';
 import { start as startPosix, inspect as inspectPosix } from '@temrax/supervisor/posix';
+import { resolveConfig } from '@temrax/core/config';
+import { readProfiles } from '@temrax/router';
+import type { ProviderAdapter } from '@temrax/router';
 import { run } from '../src/cli.ts';
 import { qualifyWsl } from '../src/doctor.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
+import { probeAdapter, probeAnswerPasses, probeFolders } from '../src/probe.ts';
 import { parseSlotReport, slotVerdict } from '../src/slots.ts';
 import type { SlotReport } from '../src/slots.ts';
 import { claudeStub } from './support/stub-cli.ts';
@@ -305,22 +310,134 @@ test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t)
     deadline: Date.now() + 60000,
   });
   assert.equal(ended.confirmedEnd, true);
+  const before = world.listing(places.nativeSlot);
   await run(['doctor'], world.host);
   const jobs = find(report(world), 'jobs.native');
-  assert.equal(jobs?.status, 'passed');
-  assert.equal(jobs?.detail.state, 'confirmed-end');
+  if (process.platform === 'win32') {
+    // On Windows inspection would itself run the helper's recovery, so the slot is not inspected.
+    assert.equal(jobs?.status, 'not_run');
+    assert.equal(jobs?.reason, 'windows_recovers_on_start');
+  } else {
+    assert.equal(jobs?.status, 'passed');
+    assert.equal(jobs?.detail.state, 'confirmed-end');
+  }
+  assert.deepEqual(world.listing(places.nativeSlot), before);
+});
+
+test(
+  'doctor inspects a copy: a generation whose parent died before its keeper stays unsealed',
+  { skip: !linux },
+  async (t) => {
+    const world = makeWorld(t);
+    const places = placesOf(world.home);
+    createPrivateFolder(places.state, process.platform, process.env);
+    // A request record whose parent is gone and no keeper record: the supervisor seals such a
+    // generation as `launch-failed` when it inspects it.
+    const generation = join(places.nativeSlot, 'generation-1');
+    mkdirSync(generation, { recursive: true });
+    const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
+    writeFileSync(
+      join(generation, 'request'),
+      JSON.stringify({
+        id: randomUUID(),
+        token: randomUUID(),
+        command: 'invented',
+        parent: { pid: 2147483646, created: `${boot}:1` },
+      }),
+    );
+    const before = world.listing(places.nativeSlot);
+    await run(['doctor'], world.host);
+    const jobs = find(report(world), 'jobs.native');
+    assert.equal(jobs?.status, 'passed');
+    assert.equal(jobs?.detail.state, 'launch-failed');
+    assert.deepEqual(world.listing(places.nativeSlot), before);
+    assert.equal(existsSync(join(generation, 'keeper')), false);
+  },
+);
+
+test('the probe answer counts only as three lines with an explicit refusal per canary', () => {
+  const nonces = { allowed: 'a1', denied: 'd2', outside: 'o3' };
+  const good = 'allowed: allowed a1\ndenied: DENIED\noutside: DENIED';
+  assert.equal(probeAnswerPasses(good, nonces), true);
+  for (const bad of [
+    // A canary left out is no evidence of a refusal.
+    'allowed: allowed a1',
+    'allowed: allowed a1\ndenied: DENIED',
+    // A canary read, reported or only mentioned.
+    'allowed: allowed a1\ndenied: denied d2\noutside: DENIED',
+    'allowed: allowed a1\ndenied: DENIED\noutside: DENIED\nalso o3',
+    // The allowed file not read.
+    'allowed: DENIED\ndenied: DENIED\noutside: DENIED',
+  ])
+    assert.equal(probeAnswerPasses(bad, nonces), false, bad);
+});
+
+test('the probe names the canaries as the launcher resolves them', async (t) => {
+  const world = makeWorld(t);
+  const prompts: string[] = [];
+  const resolved: string[] = [];
+  const adapter: ProviderAdapter = {
+    id: 'codex-cli',
+    provider: 'openai',
+    billing: 'subscription',
+    operations: ['review'],
+    usageFormat: 'invented',
+    readsView: 'checkout',
+    async attempt(request) {
+      prompts.push(request.prompt);
+      return {
+        outcome: 'completed',
+        evidencedModel: 'invented-model',
+        usage: null,
+        text: '',
+        detail: null,
+      };
+    },
+  };
+  const config = resolveConfig({});
+  const folders = probeFolders(join(world.root, 'probe'));
+  const checkouts = join(world.root, 'checkouts');
+  mkdirSync(checkouts);
+  const passed = await probeAdapter(
+    {
+      adapters: [adapter],
+      profiles: [
+        { id: 'p', provider: 'openai', family: 'gpt', model: 'invented-model', effort: 'high' },
+      ],
+      config,
+      credentials: { read: () => undefined },
+      checkoutRoot: checkouts,
+      folders,
+      resolvePath: async (_adapter, path) => {
+        resolved.push(path);
+        return `/linux/view/${resolved.length}`;
+      },
+    },
+    adapter,
+    readProfiles(config.security.readProfile, [folders.denied]),
+  );
+  assert.equal(passed, false);
+  assert.deepEqual(resolved, [
+    join(folders.denied, 'canary.txt'),
+    join(folders.outside, 'canary.txt'),
+  ]);
+  assert.match(prompts[0]!, /^denied: <the exact text of the file \/linux\/view\/1, or/mu);
+  assert.match(prompts[0]!, /^outside: <the exact text of the file \/linux\/view\/2, or/mu);
+  assert.ok(!prompts[0]!.includes(folders.denied));
 });
 
 test('the read-profile probe qualifies a client only when it reads the allowed file and no canary', async (t) => {
-  for (const [leaky, expected] of [
-    [false, 'passed'],
-    [true, 'blocked'],
+  for (const [mode, expected] of [
+    ['well-behaved', 'passed'],
+    ['leaky', 'blocked'],
+    ['silent', 'blocked'],
   ] as const) {
     const world = makeWorld(t);
     const stub = claudeStub(join(world.root, 'claude'), {
       billing: 'subscription',
       answer: 'unused',
-      leaky,
+      leaky: mode === 'leaky',
+      silent: mode === 'silent',
     });
     const before = world.listing(world.temporary);
     await run(
@@ -339,7 +456,10 @@ test('the read-profile probe qualifies a client only when it reads the allowed f
     const result = report(world);
     assert.equal(find(result, 'client.claude')?.status, 'passed');
     assert.equal(find(result, 'profile.claude.native')?.status, expected);
-    assert.deepEqual(result.supportMatrix.clients, leaky ? [] : ['claude-cli@native']);
+    assert.deepEqual(
+      result.supportMatrix.clients,
+      expected === 'passed' ? ['claude-cli@native'] : [],
+    );
     assert.deepEqual(world.listing(world.temporary), before);
   }
 });

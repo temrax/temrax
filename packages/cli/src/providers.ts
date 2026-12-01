@@ -38,8 +38,8 @@ export interface AdapterInput {
 
 export interface Adapters {
   readonly adapters: readonly ProviderAdapter[];
-  // The launcher each CLI adapter runs on, by adapter id and billing.
-  readonly launchers: ReadonlyMap<string, LauncherName>;
+  // The launcher binding of each CLI adapter; it names host paths as the client sees them.
+  readonly launchers: ReadonlyMap<ProviderAdapter, Launcher>;
 }
 
 // The variables a native CLI child may inherit from the CLI's own environment: what a client needs
@@ -114,7 +114,7 @@ export function linuxEnvironment(codexHome: string): Record<string, string> {
 export function jobAdapters(input: AdapterInput): Adapters {
   const providers = new Set(input.profiles.map((profile) => profile.provider));
   const adapters: ProviderAdapter[] = [];
-  const launchers = new Map<string, LauncherName>();
+  const launchers = new Map<ProviderAdapter, Launcher>();
   let native: Launcher | undefined;
   const nativeBinding = () =>
     (native ??= nativeLauncher({
@@ -128,30 +128,39 @@ export function jobAdapters(input: AdapterInput): Adapters {
       if (launcher === 'wsl' && wsl === undefined)
         throw new Error('the wsl launcher needs its settings');
       const binding = launcher === 'wsl' ? wslLauncher(wsl!) : nativeBinding();
-      adapters.push(
-        codexCliProvider({
-          executable: codex,
-          environment: launcher === 'wsl' ? linuxEnvironment(wsl!.codexHome) : input.environment,
-          launch: binding.launch,
-          modelEvidence: binding.modelEvidence,
-        }),
-      );
-      launchers.set('codex-cli/subscription', launcher);
+      const adapter = codexCliProvider({
+        executable: codex,
+        environment: launcher === 'wsl' ? linuxEnvironment(wsl!.codexHome) : input.environment,
+        launch: binding.launch,
+        modelEvidence: binding.modelEvidence,
+      });
+      adapters.push(adapter);
+      launchers.set(adapter, binding);
     }
   }
   if (providers.has('anthropic') && input.settings.claude !== undefined) {
     for (const billing of ['api', 'subscription'] as const) {
-      adapters.push(
-        claudeCliProvider({
-          billing,
-          executable: input.settings.claude,
-          environment: input.environment,
-          launch: nativeBinding().launch,
-          maxBudgetUsd: input.maxBudgetUsd,
-        }),
-      );
-      launchers.set(`claude-cli/${billing}`, 'native');
+      const adapter = claudeCliProvider({
+        billing,
+        executable: input.settings.claude,
+        environment: input.environment,
+        launch: nativeBinding().launch,
+        maxBudgetUsd: input.maxBudgetUsd,
+      });
+      adapters.push(adapter);
+      launchers.set(adapter, nativeBinding());
     }
   }
   return { adapters, launchers };
+}
+
+// How a probe names a host path for an adapter: through the adapter's launcher, unchanged for an
+// adapter without one.
+export function launcherPaths(
+  launchers: ReadonlyMap<ProviderAdapter, Launcher>,
+): (adapter: ProviderAdapter, path: string) => Promise<string> {
+  return async (adapter, path) => {
+    const binding = launchers.get(adapter);
+    return binding ? binding.resolvePath(path) : path;
+  };
 }

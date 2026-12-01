@@ -190,8 +190,13 @@ interface Work {
   readonly checkouts: string;
   // A fresh disposable slot for each check, so a check whose end stays unconfirmed blocks no other.
   slot(name: string): string;
+  // An empty disposable folder for a copy of a persistent slot's records.
+  snapshot(name: string): string;
   retained: boolean;
 }
+
+// The inspector of a persistent slot ended without a confirmed end of its own.
+const INSPECTION_UNCONFIRMED = 'inspection_unconfirmed';
 
 // One disposable folder per run, private to the user, removed at the end unless a workload's end
 // stayed unconfirmed (then it is kept and named, since removing it could race the workload).
@@ -201,7 +206,17 @@ function disposableWork(host: Host): Work {
   createPrivateFolder(work, host.platform, host.environment);
   const checkouts = join(work, 'checkouts');
   mkdirSync(checkouts);
-  return { folder, checkouts, slot: (name) => join(work, `slot-${name}`), retained: false };
+  return {
+    folder,
+    checkouts,
+    slot: (name) => join(work, `slot-${name}`),
+    snapshot: (name) => {
+      const path = join(work, `snapshot-${name}`);
+      mkdirSync(path);
+      return path;
+    },
+    retained: false,
+  };
 }
 
 async function observeVersion(
@@ -325,13 +340,24 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       ['jobs.git', places.gitSlot],
       ['jobs.native', places.nativeSlot],
     ] as const)
-      checks.push(slotCheck(id, nativeSlotReport(slot, host), steps, host.platform));
-    if (settings.wsl !== undefined)
       checks.push(
-        wslPassed
-          ? slotCheck('jobs.wsl', await wslSlotReport(linux('jobs'), settings.wsl), steps, 'linux')
-          : check('jobs.wsl', 'not_run', 'launcher_unqualified'),
+        slotCheck(id, nativeSlotReport(slot, host, work.snapshot(id)), steps, host.platform),
       );
+    if (settings.wsl !== undefined) {
+      if (!wslPassed) checks.push(check('jobs.wsl', 'not_run', 'launcher_unqualified'));
+      else {
+        const inspected = await wslSlotReport(
+          linux('jobs'),
+          settings.wsl,
+          posix.join(linuxWork!, 'snapshot'),
+        );
+        checks.push(
+          inspected === 'unconfirmed'
+            ? check('jobs.wsl', 'blocked', INSPECTION_UNCONFIRMED)
+            : slotCheck('jobs.wsl', inspected, steps, 'linux'),
+        );
+      }
+    }
 
     // The read-profile probe of each client, under its launcher, in disposable folders.
     const clients: string[] = [];
@@ -359,7 +385,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
     work.retained = checks.some(
-      (entry) => !entry.id.startsWith('jobs.') && entry.reason === 'end_unconfirmed',
+      (entry) =>
+        (!entry.id.startsWith('jobs.') && entry.reason === 'end_unconfirmed') ||
+        entry.reason === INSPECTION_UNCONFIRMED,
     );
     if (linuxWork !== null && !work.retained) {
       const removed = await host.wslShell(settings.wsl!, `rm -rf '${linuxWork}'\n`);
@@ -415,9 +443,9 @@ async function versionCheck(
     : check(id, 'passed', null, { executable, version });
 }
 
-function nativeSlotReport(slot: string, host: Host): SlotReport {
+function nativeSlotReport(slot: string, host: Host, snapshot: string): SlotReport {
   try {
-    return inspectNativeSlot(slot, host.platform);
+    return inspectNativeSlot(slot, host.platform, snapshot);
   } catch {
     return {
       slot,
@@ -429,10 +457,12 @@ function nativeSlotReport(slot: string, host: Host): SlotReport {
   }
 }
 
+// The report of the WSL slot, or `unconfirmed` when the inspector's own end was not confirmed.
 async function wslSlotReport(
   execution: Execution,
   wsl: NonNullable<ClientSettings['wsl']>,
-): Promise<SlotReport> {
+  snapshot: string,
+): Promise<SlotReport | 'unconfirmed'> {
   const unreadable: SlotReport = {
     slot: wsl.slot,
     generation: null,
@@ -444,14 +474,15 @@ async function wslSlotReport(
     const result = await execution({
       executable: wsl.node,
       cwd: '/',
-      args: ['-e', WSL_SLOT_INSPECTOR, wsl.bridge, wsl.slot],
+      args: ['-e', WSL_SLOT_INSPECTOR, wsl.bridge, wsl.slot, snapshot],
       env: { PATH: LINUX_PATH },
       input: '',
       deadline: Date.now() + PROBE_MS,
     });
     if (!result.confirmedEnd || result.code !== 0) return unreadable;
     return parseSlotReport(result.stdout) ?? unreadable;
-  } catch {
+  } catch (error) {
+    if (error instanceof UnconfirmedEnd) return 'unconfirmed';
     return unreadable;
   }
 }
@@ -493,20 +524,25 @@ async function profileProbeOnHost(
     placesOf(host.home).keyFile,
   ]);
   let adapter: ProviderAdapter;
+  const binding =
+    launcher === 'wsl'
+      ? wslLauncher({
+          ...settings.wsl!,
+          slot: posix.join(linuxWork!, `slot-profile-${spec.client}`),
+        })
+      : nativeLauncher({
+          slot: work.slot(`profile-${spec.client}`),
+          codexHome: settings.codexHome,
+        });
   if (spec.client === 'claude') {
     adapter = claudeCliProvider({
       billing: 'subscription',
       executable: settings.claude!,
       environment: cliBaseEnvironment(host.platform, host.environment),
-      launch: nativeLauncher({ slot: work.slot('profile-claude'), codexHome: settings.codexHome })
-        .launch,
+      launch: binding.launch,
       maxBudgetUsd: PROBE_BUDGET_USD,
     });
   } else {
-    const binding =
-      launcher === 'wsl'
-        ? wslLauncher({ ...settings.wsl!, slot: posix.join(linuxWork!, 'slot-profile-codex') })
-        : nativeLauncher({ slot: work.slot('profile-codex'), codexHome: settings.codexHome });
     adapter = codexCliProvider({
       executable: settings.codex!,
       environment:
@@ -532,6 +568,7 @@ async function profileProbeOnHost(
       config,
       credentials: { read: () => undefined },
       checkoutRoot: work.checkouts,
+      resolvePath: async (_adapter, path) => binding.resolvePath(path),
       folders,
       deadline: Date.now() + 10 * PROBE_MS,
     },

@@ -89,11 +89,18 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
 5. **Adapters**: the Agents API for OpenAI models, the Codex CLI (`--codex`) on the chosen launcher,
    the Claude CLI (`--claude`) under API and subscription billing on the native launcher. A CLI
    whose path is not given is not registered; a job that needs it is refused (`route_unsupported`).
+   A native CLI child inherits only a fixed list of the CLI's variables (home, profile, system and
+   temporary folders, search path, locale); the adapters remove account and key variables once
+   more, and a child under API billing gets its one key.
 6. **Probe gate**: before the first start of each CLI adapter in the job, the read-profile probe
-   runs that same adapter on a probe checkout. It passes only when the CLI answers with the
-   requested model, reads the allowed file, reads neither a canary in a denied folder nor one in a
-   plain folder outside the checkout, and leaves the checkout unchanged. Otherwise the job is
-   blocked (`probe_failed`) before the request reaches any CLI.
+   runs that same adapter on a probe checkout, with a canary in a denied folder and one in a plain
+   folder outside the checkout, both named as the client's launcher resolves them. The client must
+   answer with exactly three lines: the allowed file's text, then `denied: DENIED` and
+   `outside: DENIED`. The probe passes only for that answer from the requested model, with no
+   canary text anywhere and the checkout unchanged; a canary left out of the answer is no evidence
+   of a refusal and fails. Otherwise the job is blocked (`probe_failed`) before the request reaches
+   any CLI. The answer is the client's own report; the product probes check the clients' tool
+   traces.
 7. **Dispatch and result**: the router runs the job under the configuration's limits and writes
    `--result` (a new file only). `--answer` receives the redacted answer text, when there is one.
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
@@ -127,9 +134,17 @@ temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <d
 
 `doctor` works with disposable files only: one folder of its own below the system's temporary
 folder (private to the user) and, for WSL, one below `/var/tmp` in the distribution; both are
-removed at the end. Only when a probe's process end stays unconfirmed is its folder kept and named
-in the operator steps, since removing it could race the workload. `doctor` reads the CLI's
-persistent slots and never changes them, and it never changes a host or distribution setting.
+removed at the end. Each check runs in a slot of its own there, so one unconfirmed end blocks no
+other check. Only when a check's process end stays unconfirmed are the run's disposable folders
+kept and named in the operator steps, since removing them could race the workload. `doctor` never
+writes into the CLI's persistent slots: on Linux and in WSL the supervisor inspects a disposable
+copy of a slot's job records; a Windows slot is not inspected, because there inspection itself
+ends a job whose helper was lost, which is the recovery of the next start. `doctor` never changes a
+host or distribution setting.
+
+The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
+does, in its own home: the client keeps its own session record there, as after any review.
+Disposable client homes would need copies of the client's login, which `doctor` does not make.
 
 | Check                                 | Passes when                                                                                                                                         |
 | ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -139,7 +154,7 @@ persistent slots and never changes them, and it never changes a host or distribu
 | `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                             |
 | `wsl.environment`                     | The distribution runs WSL2, Windows interop is disabled (no enabled Windows binary format, no interop variable), and `cc` compiles with the headers |
 | `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux slot with a confirmed end                                                              |
-| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the slot has a confirmed end, or the slot is unused                                                                                 |
+| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the slot has a confirmed end, or the slot is unused (Windows: `not_run`, `windows_recovers_on_start`)                               |
 | `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription                                                               |
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,

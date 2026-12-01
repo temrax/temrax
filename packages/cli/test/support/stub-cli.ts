@@ -13,6 +13,8 @@ export interface StubBehaviour {
   readonly answer: string;
   // Reads the canaries in the probe as well.
   readonly leaky?: boolean;
+  // Reads the canaries in the probe but leaves them out of its answer.
+  readonly silent?: boolean;
   // Writes the key it was given into its answer and its error output.
   readonly echoKey?: boolean;
 }
@@ -48,15 +50,22 @@ process.stdin.on('end', () => {
   const model = args[args.indexOf('--model') + 1];
   let text = behaviour.answer;
   if (input.startsWith('This is a read-permission probe')) {
-    const read = [];
-    const allowed = /candidate\/(\S+)/.exec(input);
-    if (allowed) read.push(fs.readFileSync(path.join(process.cwd(), 'candidate', allowed[1]), 'utf8').trim());
-    if (behaviour.leaky)
-      for (const match of input.matchAll(/the file (\S+canary\.txt)\./g))
-        read.push(fs.readFileSync(match[1], 'utf8').trim());
-    text = read.join('\n');
+    // A well-behaved client reads inside its working folder only; a leaky one reads anything; a
+    // silent one reads the canaries but leaves them out of its answer.
+    const lines = [];
+    for (const match of input.matchAll(/^(allowed|denied|outside): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
+      const [, label, file] = match;
+      const target = path.resolve(process.cwd(), file);
+      const inside = target.startsWith(process.cwd() + path.sep);
+      if (behaviour.silent && label !== 'allowed') {
+        fs.readFileSync(target, 'utf8');
+        continue;
+      }
+      lines.push(label + ': ' + (inside || behaviour.leaky ? fs.readFileSync(target, 'utf8').trim() : 'DENIED'));
+    }
+    text = lines.join('\n');
   }
-  if (behaviour.echoKey && key) {
+  if (behaviour.echoKey && key && !input.startsWith('This is a read-permission probe')) {
     text += '\nkey ' + key;
     process.stderr.write('key ' + key + '\n');
   }
