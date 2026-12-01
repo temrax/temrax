@@ -27,3 +27,9 @@ recorded yet.
 | M0.15  | M0 acceptance record                                                  | –                                                                               | delivered | [#15](https://github.com/temrax/temrax/pull/15) |
 
 M0.9 architecture register — reviewed 2026-11-30.
+
+## M1
+
+| ID   | Title                  | Requirements                                           | Status      | PR |
+| ---- | ---------------------- | ------------------------------------------------------ | ----------- | -- |
+| M1.2 | Router result contract | REQ-CORE-001, REQ-CORE-002, REQ-CORE-003, REQ-CORE-004 | in_progress | –  |
