@@ -123,7 +123,8 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
   different canonical verdicts, a line naming both, or a canonical verdict beside a different
   prose verdict give `verdict_contradictory`; nothing gives `verdict_missing`. Text in fenced code
   blocks states no verdict.
-- **Findings.** A finding is a line that starts with its severity (`blocker`, `major`, `minor`,
+- **Findings.** A finding is a line in the review contract's field form,
+  `FINDING: <severity> | ...`, or a line that starts with its severity (`blocker`, `major`, `minor`,
   optionally in a list item, bold or brackets) followed by a location: a path with a line or line
   range, or an image file, bare, in backticks or as a Markdown link. Severity words without a
   location are not counted.

@@ -132,6 +132,20 @@ test('a finding needs its severity first and a location; prose about severities 
   ])
     assert.deepEqual(countFindings(line), none, line);
   assert.deepEqual(countFindings(null), none);
+  // The field form the review contracts ask for.
+  assert.deepEqual(
+    countFindings(
+      [
+        'VERDICT: REQUEST_CHANGES',
+        'FINDING: major | in-scope | T3 | src/qa.ts:12 | evidence | change',
+        '- FINDING: **minor** | out-of-scope | other | README.md:3 | evidence | change',
+        'FINDING: blocker | in-scope | T1 | src/job.ts:4 | evidence | change',
+        'FINDING: none',
+        'FINDING: major issues are listed below',
+      ].join('\n'),
+    ),
+    { blocker: 1, major: 1, minor: 1 },
+  );
 });
 
 test('the report state is the first line alone, with an optional label', () => {

@@ -97,9 +97,12 @@ export function parseVerdict(text: string | null): VerdictReading {
   return { kind: 'missing' };
 }
 
-// A finding is a line that starts with its severity and names a location: a path with a line or
-// line range, or an image file; bare, in backticks or as a Markdown link. A severity without a
-// location ("Major: none", "## Majors", "1 blocker, 2 major") is no finding.
+// A finding is either a line in the review contract's field form, `FINDING: <severity> | ...`, or
+// a line that starts with its severity and names a location: a path with a line or line range, or
+// an image file; bare, in backticks or as a Markdown link. A severity without a location
+// ("Major: none", "## Majors", "1 blocker, 2 major") and `FINDING: none` are no finding.
+const FIELD_FINDING =
+  /^\s*(?:[-*+]\s+)?(?:\*\*|__)?FINDING(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\[?(blocker|major|minor)\]?(?:\*\*|__)?\s*\|/iu;
 const LOCATION =
   '(?:`[^\\s`]+(?::\\d+(?:-\\d+)?|\\.(?:png|jpe?g|webp))`|\\[[^\\s\\]]+(?::\\d+(?:-\\d+)?|\\.(?:png|jpe?g|webp))\\]\\([^\\s)]+\\)|[^\\s`]+(?::\\d+(?:-\\d+)?|\\.(?:png|jpe?g|webp),?))';
 const FINDING = new RegExp(
@@ -110,7 +113,8 @@ const FINDING = new RegExp(
 export function countFindings(text: string | null): FindingCounts {
   const counts = { blocker: 0, major: 0, minor: 0 };
   for (const line of proseLines(text ?? '')) {
-    const severity = FINDING.exec(line)?.[1]?.toLowerCase() as keyof FindingCounts | undefined;
+    const severity = (FIELD_FINDING.exec(line) ?? FINDING.exec(line))?.[1]?.toLowerCase() as
+      keyof FindingCounts | undefined;
     if (severity) counts[severity] += 1;
   }
   return counts;
