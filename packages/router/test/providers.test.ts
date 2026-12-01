@@ -396,6 +396,8 @@ test('codex-cli: the profile is an allow-list on every platform, with the subscr
     'forced_login_method="chatgpt"',
     'windows.sandbox="mxc"',
     'windows.allow_mxc=true',
+    'features={apps=false,plugins=false,hooks=false,browser_use=false,browser_use_external=false,' +
+      'in_app_browser=false,computer_use=false,multi_agent=false,multi_agent_v2=false,memories=false}',
     'approval_policy="never"',
     'web_search="disabled"',
   ])

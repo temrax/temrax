@@ -20,6 +20,20 @@ export const LOGIN_STATUS: readonly string[] = [
   '-c',
   'forced_login_method="chatgpt"',
 ];
+// Client features a review needs none of: connectors, plugins, hooks, browsers, computer use,
+// sub-agents and memories. Unknown names are refused by `--strict-config`.
+export const TOOLS_OFF: readonly string[] = [
+  'apps',
+  'plugins',
+  'hooks',
+  'browser_use',
+  'browser_use_external',
+  'in_app_browser',
+  'computer_use',
+  'multi_agent',
+  'multi_agent_v2',
+  'memories',
+];
 const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 // What the session record of a finished thread says about the model and effort that answered,
@@ -72,6 +86,8 @@ export function codexConfig(profile: CodexProfile): string[] {
     'windows.sandbox="mxc"',
     '-c',
     'windows.allow_mxc=true',
+    '-c',
+    `features={${TOOLS_OFF.map((feature) => `${feature}=false`).join(',')}}`,
   ];
 }
 
