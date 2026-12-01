@@ -21,7 +21,7 @@ export function survives(observed: Witness): boolean {
   try {
     current = readFileSync('/proc/' + observed.pid + '/stat', 'utf8');
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
     throw error;
   }
   const before = nativeFields(observed.stat),
@@ -39,7 +39,7 @@ export function holdsOutput(observed: Witness): boolean {
     try {
       return readlinkSync(join(directory, name)) === observed.pipe;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+      if (['ENOENT', 'ESRCH'].includes((error as NodeJS.ErrnoException).code ?? '')) return false;
       throw error;
     }
   });

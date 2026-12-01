@@ -3,7 +3,6 @@
 import {
   agentsApiProvider,
   claudeCliProvider,
-  codexCliProvider,
   dispatch,
   ProviderRegistry,
 } from '../../src/index.ts';
@@ -18,6 +17,7 @@ import type {
 import { noSleep, transport } from './agents.ts';
 import { functions } from './agents.ts';
 import {
+  fixtureCodexProvider as codexCliProvider,
   catalog,
   claudeStatus,
   config,

@@ -22,7 +22,7 @@ import {
   dispatch,
   ProviderRegistry,
 } from '../src/index.ts';
-import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { nativeExecution, wslExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { start as startWindows } from '@temrax/supervisor/windows';
 import { start as startPosix } from '@temrax/supervisor/posix';
 import {
@@ -291,3 +291,40 @@ for (const scenario of ['grandchild', 'orphan'])
       }
     },
   );
+
+test('raw supervisor handles cannot bypass the provider launcher or evidence binding', () => {
+  const raw = nativeExecution(WORKDIR);
+  assert.throws(
+    () =>
+      codexCliProvider({
+        executable: EXECUTABLE,
+        cwd: WORKDIR,
+        environment: {},
+        launch: raw,
+        filesystem: {},
+        modelEvidence: async () => ({ model: 'wrong-home', effort: null }),
+      }),
+    /launcher binding required/,
+  );
+  const wsl = wslExecution({
+    executable: EXECUTABLE,
+    distribution: 'fixture',
+    node: '/fixture/node',
+    bridge: '/fixture/bridge',
+    slot: '/fixture/slot',
+  });
+  assert.throws(
+    () =>
+      claudeCliProvider({
+        billing: 'subscription',
+        executable: EXECUTABLE,
+        cwd: WORKDIR,
+        environment: {},
+        launch: wsl,
+        tools: [],
+        deny: [],
+        maxBudgetUsd: 1,
+      }),
+    /launcher binding required/,
+  );
+});

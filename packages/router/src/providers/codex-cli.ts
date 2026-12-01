@@ -151,8 +151,8 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
   )
     throw invalid('filesystem rules');
   const binding = launcherBinding(options.launch);
-  if (binding && binding.modelEvidence !== options.modelEvidence)
-    throw invalid('launcher evidence binding');
+  if (!binding) throw invalid('launcher binding required');
+  if (binding.modelEvidence !== options.modelEvidence) throw invalid('launcher evidence binding');
   if (!isSupervised(options.launch)) throw invalid('supervisor launcher required');
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CODEX_EFFORTS.includes(request.effort))
@@ -200,7 +200,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       read: true,
       write: false,
       workLocation: {
-        kind: launcherBinding(options.launch)?.location ?? 'native',
+        kind: binding.location,
         path: options.cwd,
       },
       providerSession: 'codex-thread',

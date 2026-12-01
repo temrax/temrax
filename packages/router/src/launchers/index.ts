@@ -11,6 +11,12 @@ export interface Launcher {
   readonly modelEvidence: (thread: string) => Promise<ModelEvidence | null>;
 }
 const bindings = new WeakMap<ProcessLauncher, Launcher>();
+// Internal construction seam; not part of the package's public exports.
+export function registerLauncher(binding: Launcher): Launcher {
+  bindings.set(binding.launch, binding);
+  return binding;
+}
+
 export const launcherBinding = (launch: ProcessLauncher): Launcher | undefined =>
   bindings.get(launch);
 export function nativeLauncher(options: {
@@ -28,8 +34,7 @@ export function nativeLauncher(options: {
     launch: nativeExecution(options.slot, { CODEX_HOME: options.codexHome }),
     modelEvidence: (thread) => nativeModelEvidence(options.codexHome, thread),
   };
-  bindings.set(binding.launch, binding);
-  return binding;
+  return registerLauncher(binding);
 }
 export function wslLauncher(options: WslOptions & { readonly codexHome: string }): Launcher {
   if (
@@ -57,8 +62,7 @@ export function wslLauncher(options: WslOptions & { readonly codexHome: string }
       }
     },
   };
-  bindings.set(binding.launch, binding);
-  return binding;
+  return registerLauncher(binding);
 }
 // Resolve before constructing provider argv and permission tables; never rewrite their text.
 export async function wslPath(options: WslOptions, path: string): Promise<string> {

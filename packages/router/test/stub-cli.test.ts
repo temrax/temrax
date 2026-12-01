@@ -7,9 +7,10 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { claudeCliProvider, codexCliProvider, Secret } from '../src/index.ts';
+import { claudeCliProvider, Secret } from '../src/index.ts';
 import type { ProcessCommand, ProcessLauncher } from '../src/index.ts';
 import {
+  fixtureCodexProvider as codexCliProvider,
   ANTHROPIC_KEY,
   claudeStatus,
   claudeStream,

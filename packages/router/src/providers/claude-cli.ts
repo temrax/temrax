@@ -161,9 +161,10 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
   if (operations.some((operation) => operation !== 'review' && operation !== 'qa'))
     throw invalid('operations');
   const settings = JSON.stringify({ permissions: { deny: [...options.deny] } });
-  if (launcherBinding(options.launch)?.location === 'wsl')
-    throw invalid('native launcher required');
   if (!isSupervised(options.launch)) throw invalid('supervisor launcher required');
+  const binding = launcherBinding(options.launch);
+  if (!binding) throw invalid('launcher binding required');
+  if (binding.location === 'wsl') throw invalid('native launcher required');
   const attempt = async (request: AttemptRequest): Promise<AttemptReport> => {
     if (!MODEL_PATTERN.test(request.model) || !CLAUDE_EFFORTS.includes(request.effort))
       return report('invalid_response', { detail: 'model or effort outside the allowed form' });
@@ -228,7 +229,7 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
       read: true,
       write: isSupervised(options.launch),
       workLocation: {
-        kind: launcherBinding(options.launch)?.location ?? 'native',
+        kind: binding.location,
         path: options.cwd,
       },
       providerSession: 'claude-session',
