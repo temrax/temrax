@@ -1,0 +1,45 @@
+# Windows job containment
+
+The Windows adapter in `packages/supervisor` manages one native helper per job. It handles an
+accidentally surviving grandchild or detached pipe writer, supervisor restart, helper crash, a
+lost start reply and premature end reports. The workload uses the caller's normal token on a
+single-user host. Deliberate interference by the workload or monitor, privilege separation and
+multi-user operation are outside the contract.
+
+**Start once.** The caller retains a request UUID before asking for a start. The adapter first
+looks up that ID across the job history. A retry returns its ticket and state, including after
+a later generation starts. Conflicting command data is refused. To claim a new generation,
+publish its fully written request file exclusively at the next generation number before spawning
+the helper. Concurrent claimants re-read the winner. Only the original winner spawns. Unknown
+outcomes block replacement. Persist the helper PID and creation time before permitting a root.
+
+**Containment.** Create a fresh, request-specific named Job Object in the fixed global namespace. Refuse
+a name collision. The helper owns the only long-lived job handle, sets kill-on-close and
+associates the completion port while the job is empty. Create the root suspended in a new
+console group using `PROC_THREAD_ATTRIBUTE_JOB_LIST` to assign it at birth. Record its PID and creation time before
+resume. Only the intended standard I/O handles are inherited. Close the helper's pipe writer.
+Ordinary descendants stay in the job, including those with their own console. Use nesting inside
+an existing execution job and refuse incompatible nesting. No process requests breakaway.
+
+**Observe and cancel.** The job file and request-specific cancellation marker form the local
+filesystem channel. A recovered ticket can record cancellation before helper binding. A fresh supervisor verifies the helper's recorded identity, reads the same
+job and can request whole-job termination. The helper drains output even after a storage error.
+Record normal completion only after the job's completion port delivers
+`JOB_OBJECT_MSG_ACTIVE_PROCESS_ZERO` and the output reader observes EOF. A missing notification,
+read failure or outstanding writer leaves completion unconfirmed. Persist a non-EOF read error before the helper exits. Persist the receipt atomically.
+
+**Helper loss.** Verify helper death by PID and birth time. Reopen the request's fixed job name.
+Only `ERROR_FILE_NOT_FOUND` counts as absence. On success, read the active count, terminate any
+remaining members through that handle and confirm zero before releasing it. Other errors leave
+cleanup unconfirmed. A recorded root must also be gone. Report crash cleanup separately from
+normal EOF and exit status. Assignment at birth and disabled breakaway bind ordinary descendants
+to this job. Before the helper binds its identity, a dead spawner's reservation may be retired
+by winning the same exclusive binding file as the helper. An already bound helper is rechecked.
+
+**Delivery and proof.** Ship C# source embedded in JavaScript. Cold start needs the inbox x64
+.NET compiler and compilation time. Missing compiler or setup failure refuses launch. Exercise
+separate group start, cancellation through the orphan, confirmed end with a held-writer refusal,
+and identity across two supervisor lifetimes on local and hosted Windows. Use OS witnesses
+independent of the adapter. Try starting a replacement while a writer survives and after an
+unknown helper loss. Verify that its executable leaves no launch marker. After a confirmed end,
+verify that a replacement actually runs once. Retry a lost start reply and observe one root.

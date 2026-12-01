@@ -68,7 +68,7 @@ class GroupWitness
         if (role == "leader" && !AllocConsole()) return 10;
         if (role == "sender" && !AttachConsole(uint.Parse(args[1]))) return 11;
         if (!SetConsoleCtrlHandler(handler, true)) return 12;
-        if (role == "leader") return Lead();
+        if (role == "leader" || role == "contained") return Lead();
         if (role == "member") return Receive(role);
         return Send(uint.Parse(args[1]));
     }

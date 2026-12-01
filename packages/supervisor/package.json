@@ -1,0 +1,27 @@
+{
+  "name": "@temrax/supervisor",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./windows": "./src/windows/index.ts"
+  },
+  "imports": {
+    "#windows-storage": "./check-storage.js"
+  },
+  "files": [
+    "dist",
+    "check-storage.js"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      "./windows": {
+        "types": "./dist/src/windows/index.d.ts",
+        "default": "./dist/src/windows/index.js"
+      }
+    }
+  }
+}
