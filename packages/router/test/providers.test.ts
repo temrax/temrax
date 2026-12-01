@@ -1,0 +1,533 @@
+// The three shipped adapters against stub CLIs and a stub transport. Several cases carry over the
+// source billing module's cases (named "source:").
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  agentsApiProvider,
+  claudeCliProvider,
+  codexArgs,
+  codexCliProvider,
+  Secret,
+} from '../src/index.ts';
+import type { AttemptRequest } from '../src/index.ts';
+import { classifyClaude, claudeUsage, modelRefused } from '../src/providers/claude-cli.ts';
+import { classifyCodex } from '../src/providers/codex-cli.ts';
+import { limitOutcome, serverEvents, statusOutcome } from '../src/providers/openai-agents-api.ts';
+import {
+  completedTurn,
+  created,
+  functions,
+  json,
+  noSleep,
+  sse,
+  transport,
+  usage,
+} from './support/agents.ts';
+import {
+  ANTHROPIC_KEY,
+  claudeStatus,
+  claudeStream,
+  codexStream,
+  EXECUTABLE,
+  launcher,
+  lines,
+  OPENAI_KEY,
+  ran,
+  SESSION,
+  THREAD,
+  WORKDIR,
+} from './support/fixtures.ts';
+
+const request = (fields: Partial<AttemptRequest> = {}): AttemptRequest => ({
+  operation: 'review',
+  model: 'example-claude-large',
+  effort: 'high',
+  prompt: 'Review the change.',
+  credential: null,
+  ...fields,
+});
+
+const claude = (
+  billing: 'api' | 'subscription',
+  answers: ReturnType<typeof ran>[],
+  environment = {},
+) => {
+  const h = launcher(answers);
+  const adapter = claudeCliProvider({
+    billing,
+    executable: EXECUTABLE,
+    cwd: WORKDIR,
+    environment: { PATH: '/usr/bin', ...environment },
+    launch: h.launch,
+    tools: ['Read', 'Grep', 'Glob'],
+    deny: ['Read(**/.env*)'],
+    maxBudgetUsd: 5,
+  });
+  return { ...h, adapter };
+};
+
+// ---- claude-cli ----
+
+test('claude-cli: API billing sets only its key; the status check precedes inference (source: API success)', async () => {
+  const h = claude(
+    'api',
+    [ran(JSON.stringify(claudeStatus.api)), ran(claudeStream('example-claude-large', 'success'))],
+    {
+      ANTHROPIC_AUTH_TOKEN: 'inherited-token',
+      CLAUDE_CODE_OAUTH_TOKEN: 'inherited-oauth',
+      OPENAI_API_KEY: 'inherited-openai',
+      TEMRAX_EXAMPLE_OTHER_KEY: 'inherited-other',
+      CLAUDECODE: '1',
+      CLAUDE_CODE_ENTRYPOINT: 'claude-desktop',
+      DISABLE_PROMPT_CACHING: '1',
+      KEEP_CONTEXT: 'same',
+    },
+  );
+  const result = await h.adapter.attempt(request({ credential: new Secret(ANTHROPIC_KEY) }));
+  assert.equal(result.outcome, 'completed');
+  assert.equal(result.evidencedModel, 'example-claude-large');
+  assert.equal(result.text, 'VERDICT: APPROVE');
+  assert.deepEqual(h.commands[0]!.args.slice(-3), ['auth', 'status', '--json']);
+  assert.equal(h.commands[1]!.args[0], '--print');
+  for (const command of h.commands)
+    assert.deepEqual(command.env, {
+      PATH: '/usr/bin',
+      KEEP_CONTEXT: 'same',
+      ANTHROPIC_API_KEY: ANTHROPIC_KEY,
+    });
+  assert.equal(h.commands[1]!.input, 'Review the change.');
+});
+
+test('claude-cli: the subscription child gets no key and must show the subscription login', async () => {
+  const h = claude(
+    'subscription',
+    [
+      ran(JSON.stringify(claudeStatus.subscription)),
+      ran(claudeStream('example-claude-large', 'success')),
+    ],
+    {
+      ANTHROPIC_API_KEY: 'inherited-key',
+    },
+  );
+  assert.equal((await h.adapter.attempt(request())).outcome, 'completed');
+  for (const command of h.commands) assert.equal(command.env.ANTHROPIC_API_KEY, undefined);
+});
+
+test('claude-cli: a status that is not the required billing starts no inference (source: authentication failure)', async () => {
+  for (const [billing, status] of [
+    ['api', claudeStatus.subscription],
+    ['subscription', claudeStatus.api],
+    ['subscription', { ...claudeStatus.subscription, apiProvider: 'bedrock' }],
+    ['api', { ...claudeStatus.api, apiKeySource: 'apiKeyHelper' }],
+  ] as const) {
+    const h = claude(billing, [ran(JSON.stringify(status))]);
+    const result = await h.adapter.attempt(
+      request({ credential: billing === 'api' ? new Secret(ANTHROPIC_KEY) : null }),
+    );
+    assert.equal(result.outcome, 'authentication_failed');
+    assert.equal(h.commands.length, 1);
+  }
+  const garbled = claude('api', [ran('not json')]);
+  assert.equal(
+    (await garbled.adapter.attempt(request({ credential: new Secret(ANTHROPIC_KEY) }))).outcome,
+    'authentication_failed',
+  );
+  const absent = claude('api', [ran('', { started: false, code: null })]);
+  assert.equal(
+    (await absent.adapter.attempt(request({ credential: new Secret(ANTHROPIC_KEY) }))).outcome,
+    'unavailable',
+  );
+});
+
+test('claude-cli: a foreign endpoint or custom headers are refused (source: foreign endpoints fail)', async () => {
+  for (const environment of [
+    { ANTHROPIC_BASE_URL: 'https://gateway.example.com' },
+    { ANTHROPIC_CUSTOM_HEADERS: 'x-example: 1' },
+  ]) {
+    const h = claude('api', [], environment);
+    const result = await h.adapter.attempt(request({ credential: new Secret(ANTHROPIC_KEY) }));
+    assert.equal(result.outcome, 'authentication_failed');
+    assert.equal(h.commands.length, 0);
+  }
+  const official = claude(
+    'api',
+    [ran(JSON.stringify(claudeStatus.api)), ran(claudeStream('example-claude-large', 'success'))],
+    {
+      ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+    },
+  );
+  assert.equal(
+    (await official.adapter.attempt(request({ credential: new Secret(ANTHROPIC_KEY) }))).outcome,
+    'completed',
+  );
+  assert.equal(official.commands[1]!.env.ANTHROPIC_BASE_URL, undefined);
+});
+
+test('claude-cli: only the structured error code of a failing run classifies it, never the text (source)', () => {
+  const failing = (end: Parameters<typeof claudeStream>[1]) =>
+    classifyClaude(ran(claudeStream('m', end), { code: 1 }));
+  assert.equal(failing('credit').outcome, 'credit_exhausted');
+  assert.equal(failing('server').outcome, 'unavailable');
+  assert.equal(failing('rate').outcome, 'rate_limited');
+  assert.equal(failing('auth').outcome, 'authentication_failed');
+  assert.equal(failing('invalid').outcome, 'content_rejected');
+  // The same events in a run that exits 0 or whose result is not an error do not count.
+  assert.equal(
+    classifyClaude(ran(claudeStream('m', 'credit'), { code: 0 })).outcome,
+    'invalid_response',
+  );
+  // A billing text without the code is no credit exhaustion.
+  const text = lines([
+    {
+      type: 'assistant',
+      message: { content: [{ type: 'text', text: 'Credit balance is too low' }] },
+    },
+    { type: 'result', is_error: true, result: 'Credit balance is too low' },
+  ]);
+  assert.equal(classifyClaude(ran(text, { code: 1 })).outcome, 'invalid_response');
+  // An earlier billing error followed by another error does not count.
+  const later = lines([
+    { type: 'assistant', error: 'billing_error' },
+    { type: 'assistant', error: 'unknown' },
+    { type: 'result', is_error: true },
+  ]);
+  assert.equal(classifyClaude(ran(later, { code: 1 })).outcome, 'invalid_response');
+});
+
+test('claude-cli: refusal outranks every other end; abort, deadline, budget and malformed output', () => {
+  assert.equal(
+    classifyClaude(ran(claudeStream('m', 'refusal'), { code: 1 })).outcome,
+    'model_refused',
+  );
+  assert.ok(modelRefused([{ type: 'stream_event', event: { delta: { stop_reason: 'refusal' } } }]));
+  assert.equal(classifyClaude(ran('', { aborted: true, code: 130 })).outcome, 'interrupted');
+  assert.equal(classifyClaude(ran('', { expired: true, code: 124 })).outcome, 'limit_exceeded');
+  assert.equal(
+    classifyClaude(ran('{"type":"system"}\n{broken', { code: 0 })).outcome,
+    'invalid_response',
+  );
+  const budget = lines([{ type: 'result', subtype: 'error_max_budget_usd', is_error: true }]);
+  assert.equal(classifyClaude(ran(budget, { code: 1 })).outcome, 'limit_exceeded');
+});
+
+test('claude-cli: cache reads and writes join the input; the write split maps to the two tiers (source: cache usage)', () => {
+  assert.deepEqual(
+    claudeUsage({
+      input_tokens: 10,
+      output_tokens: 5,
+      cache_read_input_tokens: 100,
+      cache_creation_input_tokens: 30,
+      cache_creation: { ephemeral_5m_input_tokens: 20, ephemeral_1h_input_tokens: 10 },
+    }),
+    {
+      input_tokens: 140,
+      output_tokens: 5,
+      input_tokens_details: {
+        cached_tokens: 100,
+        cache_write_tokens: 30,
+        cache_write_tokens_details: { ttl_30m_tokens: 20, ttl_12h_tokens: 10 },
+      },
+    },
+  );
+  assert.equal(claudeUsage({ output_tokens: 5 }), null);
+  assert.deepEqual(claudeUsage({ input_tokens: 1, output_tokens: 2 }), {
+    input_tokens: 1,
+    output_tokens: 2,
+  });
+});
+
+test('claude-cli: wrong options and argument forms are refused before any launch', async () => {
+  assert.throws(
+    () =>
+      claudeCliProvider({
+        billing: 'api',
+        executable: 'claude',
+        cwd: WORKDIR,
+        environment: {},
+        launch: launcher([]).launch,
+        tools: [],
+        deny: [],
+        maxBudgetUsd: 1,
+      }),
+    /absolute/u,
+  );
+  assert.throws(
+    () =>
+      claudeCliProvider({
+        billing: 'api',
+        executable: EXECUTABLE,
+        cwd: WORKDIR,
+        environment: {},
+        launch: launcher([]).launch,
+        tools: ['Read,Bash'],
+        deny: [],
+        maxBudgetUsd: 1,
+      }),
+    /tools/u,
+  );
+  const h = claude('api', []);
+  for (const fields of [{ model: '--settings' }, { effort: 'ultra' }])
+    assert.equal(
+      (await h.adapter.attempt(request({ ...fields, credential: new Secret(ANTHROPIC_KEY) })))
+        .outcome,
+      'invalid_response',
+    );
+  const mismatched = claude('api', []);
+  assert.equal((await mismatched.adapter.attempt(request())).outcome, 'authentication_failed');
+  assert.equal(h.commands.length + mismatched.commands.length, 0);
+});
+
+// ---- codex-cli ----
+
+const codex = (
+  answers: ReturnType<typeof ran>[],
+  evidence = { model: 'example-gpt-large', effort: 'high' as string | null },
+) => {
+  const h = launcher(answers);
+  const asked: string[] = [];
+  const adapter = codexCliProvider({
+    executable: EXECUTABLE,
+    cwd: WORKDIR,
+    environment: {
+      PATH: '/usr/bin',
+      OPENAI_API_KEY: 'inherited',
+      CODEX_API_KEY: 'inherited',
+      TEMRAX_EXAMPLE_OPENAI_KEY: 'inherited',
+      KEEP: '1',
+    },
+    launch: h.launch,
+    filesystem: { ':root': 'deny', '~/.ssh': 'deny' },
+    modelEvidence: async (thread) => {
+      asked.push(thread);
+      return evidence;
+    },
+  });
+  return { ...h, adapter, asked };
+};
+
+test('codex-cli: direct launcher, subscription login, no key variable, own argument vector', async () => {
+  const h = codex([ran('Logged in using ChatGPT'), ran(codexStream('success'))]);
+  const result = await h.adapter.attempt(request({ model: 'example-gpt-large' }));
+  assert.equal(result.outcome, 'completed');
+  assert.equal(result.evidencedModel, 'example-gpt-large');
+  assert.deepEqual(result.usage, {
+    input_tokens: 100,
+    output_tokens: 50,
+    input_tokens_details: { cached_tokens: 20 },
+  });
+  assert.deepEqual(h.commands[0]!.args, ['login', 'status']);
+  assert.deepEqual(
+    h.commands[1]!.args,
+    codexArgs(WORKDIR, 'example-gpt-large', 'high', { ':root': 'deny', '~/.ssh': 'deny' }),
+  );
+  assert.equal(h.commands[1]!.executable, EXECUTABLE);
+  for (const command of h.commands) assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1' });
+  assert.deepEqual(h.asked, [THREAD]);
+  const args = h.commands[1]!.args;
+  assert.ok(args.includes('approval_policy="never"') && args.includes('web_search="disabled"'));
+  assert.ok(!args.includes('-s') && !args.includes('--sandbox'));
+});
+
+test('codex-cli: an API-key login or a failed status starts nothing; a key on the request is refused', async () => {
+  for (const status of [
+    ran('Logged in using an API key'),
+    ran('Not logged in', { code: 1 }),
+    ran('Not logged in. Run the login to use ChatGPT.'),
+    ran('', { stderr: 'Logged in using ChatGPT' }),
+  ]) {
+    const h = codex([status]);
+    assert.equal(
+      (await h.adapter.attempt(request({ model: 'example-gpt-large' }))).outcome,
+      'authentication_failed',
+    );
+    assert.equal(h.commands.length, 1);
+  }
+  const keyed = codex([]);
+  assert.equal(
+    (
+      await keyed.adapter.attempt(
+        request({ model: 'example-gpt-large', credential: new Secret(OPENAI_KEY) }),
+      )
+    ).outcome,
+    'authentication_failed',
+  );
+  assert.equal(keyed.commands.length, 0);
+});
+
+test('codex-cli: model evidence decides; text failures never count as unavailability once a thread ran', async () => {
+  const other = codex([ran('Logged in using ChatGPT'), ran(codexStream('success'))], {
+    model: 'example-gpt-small',
+    effort: 'high',
+  });
+  assert.equal(
+    (await other.adapter.attempt(request({ model: 'example-gpt-large' }))).outcome,
+    'model_mismatch',
+  );
+  const effort = codex([ran('Logged in using ChatGPT'), ran(codexStream('success'))], {
+    model: 'example-gpt-large',
+    effort: 'low',
+  });
+  assert.equal(
+    (await effort.adapter.attempt(request({ model: 'example-gpt-large' }))).outcome,
+    'model_mismatch',
+  );
+  assert.equal(
+    classifyCodex(ran(codexStream('failed'), { code: 1 })).report.outcome,
+    'interrupted',
+  );
+  assert.equal(
+    classifyCodex(ran(codexStream('no-thread'), { code: 1 })).report.outcome,
+    'unavailable',
+  );
+  assert.equal(
+    classifyCodex(ran('', { started: false, code: null })).report.outcome,
+    'unavailable',
+  );
+  assert.equal(classifyCodex(ran('not json')).report.outcome, 'invalid_response');
+  assert.equal(
+    classifyCodex(ran(lines([{ type: 'thread.started', thread_id: 'x' }]))).report.outcome,
+    'invalid_response',
+  );
+});
+
+// ---- openai-agents-api ----
+
+const api = (create: () => Response) => {
+  const t = transport(create);
+  const adapter = agentsApiProvider({
+    transport: t.handler,
+    functions,
+    instructions: 'Review.',
+    sleep: noSleep,
+    limits: { usagePolls: 1, usagePollMs: 0 },
+  });
+  return { ...t, adapter };
+};
+const openaiRequest = (fields: Partial<AttemptRequest> = {}) =>
+  request({ model: 'example-gpt-large', credential: new Secret(OPENAI_KEY), ...fields });
+
+test('openai-agents-api: a completed turn, the key only in the Authorization header, the session deleted', async () => {
+  const h = api(() => sse(completedTurn('example-gpt-large')));
+  const result = await h.adapter.attempt(openaiRequest());
+  assert.equal(result.outcome, 'completed');
+  assert.equal(result.text, 'VERDICT: APPROVE');
+  assert.deepEqual(result.usage, usage);
+  const [create] = h.requests;
+  assert.equal(create!.headers.Authorization, `Bearer ${OPENAI_KEY}`);
+  assert.ok(!JSON.stringify(create!.body).includes(OPENAI_KEY));
+  assert.deepEqual((create!.body as { environment: unknown }).environment, { type: 'none' });
+  assert.ok(h.requests.some((item) => item.method === 'DELETE' && item.url.endsWith(SESSION)));
+});
+
+test('openai-agents-api: every function call is answered once with its read function', async () => {
+  const action = {
+    type: 'function_call',
+    call_id: 'call-1',
+    turn_id: 'turn-1',
+    name: 'read_file',
+    arguments: '{}',
+  };
+  const h = api(() =>
+    sse([
+      created('example-gpt-large'),
+      { type: 'agent.session.requires_action', session: { required_actions: [action, action] } },
+      ...completedTurn('example-gpt-large').slice(1),
+    ]),
+  );
+  assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
+  const results = h.requests.filter((item) =>
+    JSON.stringify(item.body ?? '').includes('tool_result'),
+  );
+  assert.equal(results.length, 1);
+  assert.match(JSON.stringify(results[0]!.body), /stub output of read_file/u);
+});
+
+test('openai-agents-api: another model, effort or tool set stops before any function call', async () => {
+  for (const event of [
+    created('example-gpt-small'),
+    created('example-gpt-large', 'low'),
+    created('example-gpt-large', 'high', [{ type: 'function', name: 'list_files' }]),
+  ]) {
+    const h = api(() => sse([event, { type: 'agent.session.turn.completed', usage }]));
+    const result = await h.adapter.attempt(openaiRequest());
+    assert.ok(['model_mismatch', 'invalid_response'].includes(result.outcome), result.outcome);
+  }
+});
+
+test('openai-agents-api: error answers classify by status and structured code only', () => {
+  assert.equal(statusOutcome(429, { code: 'credit_balance_exhausted' }), 'credit_exhausted');
+  assert.equal(statusOutcome(429, { type: 'insufficient_quota' }), 'credit_exhausted');
+  assert.equal(statusOutcome(429, { code: 'organization_spend_limit_exceeded' }), 'spending_limit');
+  assert.equal(
+    statusOutcome(429, { code: 'rate_limit_exceeded', message: 'credit' }),
+    'rate_limited',
+  );
+  assert.equal(statusOutcome(401, {}), 'authentication_failed');
+  assert.equal(statusOutcome(403, {}), 'authentication_failed');
+  assert.equal(statusOutcome(404, { code: 'model_not_found' }), 'unavailable');
+  assert.equal(statusOutcome(404, {}), 'invalid_response');
+  assert.equal(statusOutcome(400, {}), 'content_rejected');
+  assert.equal(statusOutcome(503, {}), 'unavailable');
+  assert.equal(statusOutcome(302, {}), 'invalid_response');
+  assert.equal(limitOutcome({ message: 'credit_balance_exhausted' }), null);
+});
+
+test('openai-agents-api: in-turn limits, failures, a lost network and a lost stream', async () => {
+  const inTurn = api(() =>
+    sse([
+      created('example-gpt-large'),
+      { type: 'error', error: { code: 'credit_balance_exhausted' } },
+    ]),
+  );
+  assert.equal((await inTurn.adapter.attempt(openaiRequest())).outcome, 'credit_exhausted');
+  const failed = api(() =>
+    sse([
+      created('example-gpt-large'),
+      { type: 'agent.session.turn.failed', turn: { error: { code: 'server_error' } } },
+    ]),
+  );
+  assert.equal((await failed.adapter.attempt(openaiRequest())).outcome, 'interrupted');
+  const network = api(() => {
+    throw new TypeError('fetch failed');
+  });
+  assert.equal((await network.adapter.attempt(openaiRequest())).outcome, 'unavailable');
+  // The registration itself: review switches on the three reasons, role on none.
+  assert.deepEqual(inTurn.adapter.switchReasons, {
+    review: ['credit_exhausted', 'spending_limit', 'unavailable'],
+  });
+  const garbled = api(() => new Response('data: {not json\n\n'));
+  assert.equal((await garbled.adapter.attempt(openaiRequest())).outcome, 'invalid_response');
+  const lost = api(() => sse([created('example-gpt-large')]));
+  const result = await lost.adapter.attempt(openaiRequest());
+  assert.equal(result.outcome, 'unavailable');
+  assert.ok(
+    lost.requests.some((item) =>
+      JSON.stringify(item.body ?? '').includes('agent.session.input.cancel'),
+    ),
+  );
+});
+
+test('openai-agents-api: an https base URL without credentials only', () => {
+  for (const baseUrl of [
+    'http://api.example.com/v1',
+    'https://user:pass@api.example.com/v1',
+    'https://api.example.com/v1?x=1',
+  ])
+    assert.throws(
+      () =>
+        agentsApiProvider({
+          transport: transport(() => json({})).handler,
+          functions,
+          instructions: '',
+          baseUrl,
+        }),
+      /https/u,
+    );
+});
+
+test('openai-agents-api: the event stream parser joins data lines and skips the end marker', async () => {
+  const body = 'data: {"type":"a"}\r\n\r\ndata: [DONE]\n\nevent: x\ndata: {"type":\ndata: "b"}\n\n';
+  const events = [];
+  for await (const event of serverEvents(new Response(body))) events.push(event);
+  assert.deepEqual(events, [{ type: 'a' }, { type: 'b' }]);
+});

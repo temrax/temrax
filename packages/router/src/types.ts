@@ -1,0 +1,84 @@
+import type { Usage } from '@temrax/pricing';
+import type { Operation } from '@temrax/schema';
+import type { ConfigRoute, ModelConfig } from '@temrax/schema/config';
+import type { Secret } from './secret.ts';
+
+export type { Operation };
+export type Route = ConfigRoute;
+export type Billing = 'api' | 'subscription';
+export type ModelProfile = ModelConfig;
+
+export const OPERATIONS: readonly Operation[] = ['review', 'qa', 'role'];
+export const ROUTES: readonly Route[] = ['api-first', 'subscription-only'];
+
+// What one attempt ended with. The first eight are the attempt outcomes of the result schema;
+// the last four end an attempt for a reason that is never a provider's unavailability.
+export const OUTCOMES = [
+  'completed',
+  'unavailable',
+  'credit_exhausted',
+  'spending_limit',
+  'model_refused',
+  'limit_exceeded',
+  'interrupted',
+  'invalid_response',
+  'authentication_failed',
+  'rate_limited',
+  'content_rejected',
+  'model_mismatch',
+] as const;
+export type Outcome = (typeof OUTCOMES)[number];
+
+// The input of one attempt. `credential` is set only for an attempt under API billing.
+export interface AttemptRequest {
+  readonly operation: Operation;
+  readonly model: string;
+  readonly effort: string;
+  readonly prompt: string;
+  readonly credential: Secret | null;
+  readonly signal?: AbortSignal | undefined;
+  readonly deadline?: number | undefined;
+}
+
+// What a provider reports. `evidencedModel` is the model the provider says answered, never the
+// requested one copied over; `usage` uses the provider-neutral form of `@temrax/pricing`.
+export interface AttemptReport {
+  readonly outcome: Outcome;
+  readonly evidencedModel: string | null;
+  readonly usage: Usage | null;
+  readonly text: string | null;
+  readonly detail: string | null;
+}
+
+// A provider adapter: one transport for one provider and one kind of billing. `switchReasons`
+// lists, per operation, the outcomes after which an API attempt may switch to the same
+// provider's subscription; only API adapters may declare them.
+export interface ProviderAdapter {
+  readonly id: string;
+  readonly provider: string;
+  readonly billing: Billing;
+  readonly operations: readonly Operation[];
+  readonly usageFormat: string;
+  readonly switchReasons?: Readonly<Partial<Record<Operation, readonly Outcome[]>>>;
+  attempt(request: AttemptRequest): Promise<AttemptReport>;
+}
+
+export const MODEL_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/u;
+
+export function report(
+  outcome: Outcome,
+  fields: Partial<Omit<AttemptReport, 'outcome'>> = {},
+): AttemptReport {
+  return {
+    outcome,
+    evidencedModel: fields.evidencedModel ?? null,
+    usage: fields.usage ?? null,
+    text: fields.text ?? null,
+    detail: fields.detail ?? null,
+  };
+}
+
+// A finite count of zero or more, or undefined.
+export function count(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+}

@@ -1,0 +1,418 @@
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
+import type { Usage } from '@temrax/pricing';
+import { count, MODEL_PATTERN, report } from '../types.ts';
+import type { AttemptReport, AttemptRequest, Outcome, ProviderAdapter } from '../types.ts';
+import { field, text } from './process.ts';
+
+export const OPENAI_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+export const DEFAULT_BASE_URL = 'https://api.openai.com/v1';
+
+// The HTTP transport, `fetch` in production and a stub in tests.
+export type Transport = (url: string, init: RequestInit) => Promise<Response>;
+
+// The read-only functions bound to the review view. The router answers each call of the model
+// with `call`; the view itself is built and released elsewhere.
+export interface ReadFunctions {
+  readonly definitions: readonly { readonly type: 'function'; readonly name: string }[];
+  call(name: string, args: string): string;
+}
+
+export interface AgentsApiLimits {
+  readonly turnMs: number;
+  readonly functionCalls: number;
+  readonly reconnects: number;
+  readonly usagePolls: number;
+  readonly usagePollMs: number;
+}
+
+export const DEFAULT_LIMITS: AgentsApiLimits = {
+  turnMs: 45 * 60 * 1000,
+  functionCalls: 300,
+  reconnects: 3,
+  usagePolls: 20,
+  usagePollMs: 15 * 1000,
+};
+
+export interface AgentsApiOptions {
+  readonly transport: Transport;
+  readonly functions: ReadFunctions;
+  readonly instructions: string;
+  readonly baseUrl?: string;
+  readonly limits?: Partial<AgentsApiLimits>;
+  readonly sleep?: (ms: number) => Promise<void>;
+  readonly clock?: () => number;
+}
+
+type Json = Record<string, unknown>;
+
+// The error codes that end API billing for a reason of money, not of availability.
+const LIMIT_CODES: Readonly<Record<string, Outcome>> = {
+  credit_balance_exhausted: 'credit_exhausted',
+  project_spend_limit_exceeded: 'spending_limit',
+  organization_spend_limit_exceeded: 'spending_limit',
+};
+
+export function limitOutcome(error: unknown): Outcome | null {
+  const code = text(field(error, 'code'));
+  if (code !== null && Object.hasOwn(LIMIT_CODES, code)) return LIMIT_CODES[code]!;
+  return field(error, 'type') === 'insufficient_quota' ? 'credit_exhausted' : null;
+}
+
+// An HTTP error answer. Only a model the API does not serve and a server-side failure count as
+// unavailable; authentication, rate limits and refused requests stop.
+export function statusOutcome(status: number, error: unknown): Outcome {
+  if (status === 429) return limitOutcome(error) ?? 'rate_limited';
+  if (status === 401 || status === 403) return 'authentication_failed';
+  if (status === 404)
+    return field(error, 'code') === 'model_not_found' ? 'unavailable' : 'invalid_response';
+  if (status === 400 || status === 422) return 'content_rejected';
+  if (status >= 500 && status <= 599) return 'unavailable';
+  return 'invalid_response';
+}
+
+export async function* serverEvents(response: Response): AsyncGenerator<Json> {
+  if (!response.body) return;
+  const decoder = new TextDecoder();
+  let buffer = '';
+  for await (const chunk of response.body) {
+    buffer += decoder.decode(chunk, { stream: true });
+    let index;
+    while ((index = buffer.search(/\r?\n\r?\n/u)) >= 0) {
+      const block = buffer.slice(0, index);
+      buffer = buffer.slice(index).replace(/^\r?\n\r?\n/u, '');
+      const data = block
+        .split(/\r?\n/u)
+        .filter((line) => line.startsWith('data:'))
+        .map((line) => line.slice(5).trimStart())
+        .join('\n');
+      if (!data || data === '[DONE]') continue;
+      const value: unknown = JSON.parse(data);
+      if (value && typeof value === 'object' && !Array.isArray(value)) yield value as Json;
+    }
+  }
+}
+
+export function agentsUsage(native: unknown): Usage | null {
+  const input = count(field(native, 'input_tokens'));
+  const output = count(field(native, 'output_tokens'));
+  if (input === undefined || output === undefined) return null;
+  const cached = count(field(field(native, 'input_tokens_details'), 'cached_tokens'));
+  const reasoning = count(field(field(native, 'output_tokens_details'), 'reasoning_tokens'));
+  return {
+    input_tokens: input,
+    output_tokens: output,
+    ...(cached === undefined ? {} : { input_tokens_details: { cached_tokens: cached } }),
+    ...(reasoning === undefined ? {} : { output_tokens_details: { reasoning_tokens: reasoning } }),
+  };
+}
+
+const TERMINAL = /^agent\.session\.turn\.(completed|failed|cancelled)$/u;
+
+// One review or role call over the OpenAI Agents API: a session without environment and with only
+// the read functions, every call of the model answered once, the session cancelled if its turn
+// did not end and deleted in every case.
+async function runSession(
+  options: AgentsApiOptions,
+  request: AttemptRequest,
+): Promise<AttemptReport> {
+  const limits = { ...DEFAULT_LIMITS, ...options.limits };
+  const sleep = options.sleep ?? ((ms: number) => delay(ms));
+  const clock = options.clock ?? Date.now;
+  const base = options.baseUrl ?? DEFAULT_BASE_URL;
+  const key = request.credential;
+  if (key === null) return report('authentication_failed', { detail: 'API billing without key' });
+  if (!MODEL_PATTERN.test(request.model) || !OPENAI_EFFORTS.includes(request.effort))
+    return report('invalid_response', { detail: 'model or effort outside the allowed form' });
+  const names = options.functions.definitions.map((definition) => definition.name).sort();
+
+  const controller = new AbortController();
+  const stopOnCaller = () => controller.abort();
+  request.signal?.addEventListener('abort', stopOnCaller);
+  const started = clock();
+  const expired = () =>
+    clock() - started > limits.turnMs ||
+    (request.deadline !== undefined && clock() >= request.deadline);
+
+  const call = async (
+    method: string,
+    route: string,
+    {
+      body,
+      stream = false,
+      idempotent = false,
+    }: { body?: unknown; stream?: boolean; idempotent?: boolean } = {},
+  ) => {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${key.reveal()}`,
+      'OpenAI-Beta': 'agents=v1',
+    };
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    if (idempotent) headers['Idempotency-Key'] = randomUUID();
+    const response = await options.transport(`${base}${route}`, {
+      method,
+      headers,
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      ...(stream ? { signal: controller.signal } : {}),
+    });
+    if (stream && response.ok) return { status: response.status, response, json: undefined };
+    const raw = await response.text();
+    let json: unknown;
+    try {
+      json = raw ? JSON.parse(raw) : undefined;
+    } catch {
+      json = undefined;
+    }
+    return { status: response.status, response: undefined, json };
+  };
+
+  let session: string | null = null;
+  let verified = false;
+  let stop: AttemptReport | null = null;
+  let terminal: { type: string; error: unknown } | null = null;
+  let answer: string | null = null;
+  let usage: Usage | null = null;
+  let evidencedModel: string | null = null;
+  let turn: string | null = null;
+  const answered = new Set<string>();
+  const halt = (outcome: Outcome, detail: string) => {
+    stop ??= report(outcome, { detail });
+    return 'stop' as const;
+  };
+
+  const verify = (created: unknown): boolean => {
+    const agent = field(created, 'agent');
+    evidencedModel = text(field(agent, 'model'));
+    if (
+      evidencedModel !== request.model ||
+      field(field(agent, 'reasoning'), 'effort') !== request.effort
+    ) {
+      halt('model_mismatch', 'the session runs another model or effort');
+      return false;
+    }
+    const tools = field(agent, 'tools');
+    const list = Array.isArray(tools) ? tools : [];
+    if (
+      list.length !== names.length ||
+      list.some((tool) => field(tool, 'type') !== 'function') ||
+      list
+        .map((tool) => String(field(tool, 'name')))
+        .sort()
+        .join('\n') !== names.join('\n') ||
+      field(field(created, 'environment'), 'type') !== 'none'
+    ) {
+      halt('invalid_response', 'the session does not have exactly the read functions');
+      return false;
+    }
+    return true;
+  };
+
+  const respond = async (actions: unknown) => {
+    for (const action of Array.isArray(actions) ? actions : []) {
+      const id = text(field(action, 'call_id'));
+      if (field(action, 'type') !== 'function_call' || id === null || answered.has(id)) continue;
+      if (!verified) return halt('invalid_response', 'a function call before the session check');
+      answered.add(id);
+      if (answered.size > limits.functionCalls || expired())
+        return halt('limit_exceeded', 'turn limit reached');
+      turn ??= text(field(action, 'turn_id'));
+      let output: string;
+      try {
+        output = options.functions.call(
+          String(field(action, 'name')),
+          String(field(action, 'arguments') ?? ''),
+        );
+      } catch {
+        return halt('invalid_response', 'a read function failed');
+      }
+      let sent;
+      try {
+        sent = await call('POST', `/agents/sessions/${session}/events`, {
+          idempotent: true,
+          body: {
+            events: [
+              {
+                type: 'agent.session.input.tool_result',
+                turn_id: field(action, 'turn_id'),
+                call_id: id,
+                success: true,
+                output,
+              },
+            ],
+          },
+        });
+      } catch {
+        return halt('unavailable', 'no answer to a function result');
+      }
+      if (sent.status >= 300)
+        return halt(
+          statusOutcome(sent.status, field(sent.json, 'error')),
+          `function result answered ${sent.status}`,
+        );
+    }
+    return undefined;
+  };
+
+  const consume = async (response: Response): Promise<'terminal' | 'stop' | 'eof'> => {
+    try {
+      for await (const event of serverEvents(response)) {
+        if (expired()) return halt('limit_exceeded', 'turn limit reached');
+        const type = text(event.type) ?? '';
+        if (type === 'agent.session.created') {
+          session = text(field(event.session, 'id'));
+          if (!verify(event.session)) return 'stop';
+          verified = true;
+        }
+        session ??= text(event.session_id);
+        turn ??= text(event.turn_id);
+        if (type === 'agent.session.requires_action') {
+          const required = field(event.session, 'required_actions');
+          if (Array.isArray(required)) await respond(required);
+          else {
+            const state = await call('GET', `/agents/sessions/${session}`);
+            await respond(field(state.json, 'required_actions'));
+          }
+          if (stop) return 'stop';
+        }
+        if (type === 'agent.session.turn.output_text.done') answer = text(event.text);
+        if (TERMINAL.test(type)) {
+          if (!verified) return halt('invalid_response', 'a turn ended before the session check');
+          terminal = { type, error: field(event.turn, 'error') ?? event.error ?? null };
+          turn = text(event.turn_id) ?? turn;
+          usage = agentsUsage(event.usage ?? field(event.turn, 'usage'));
+          return 'terminal';
+        }
+        if (type === 'agent.session.failed' || type === 'error') {
+          const limit = limitOutcome(event.error ?? field(event.session, 'error'));
+          return halt(limit ?? 'interrupted', 'the session failed');
+        }
+      }
+    } catch (error) {
+      // An unreadable event is an invalid answer, never unavailability.
+      if (error instanceof SyntaxError) return halt('invalid_response', 'malformed event');
+      // A broken stream counts as ended; the bounded reconnect decides.
+    }
+    if (controller.signal.aborted)
+      return request.signal?.aborted
+        ? halt('interrupted', 'aborted')
+        : halt('limit_exceeded', 'turn limit');
+    return 'eof';
+  };
+
+  try {
+    let created;
+    try {
+      created = await call('POST', '/agents/sessions', {
+        stream: true,
+        body: {
+          agent: {
+            model: request.model,
+            reasoning: { effort: request.effort },
+            instructions: options.instructions,
+            tools: options.functions.definitions,
+          },
+          environment: { type: 'none' },
+          input: request.prompt,
+          stream: true,
+        },
+      });
+    } catch {
+      return request.signal?.aborted
+        ? report('interrupted', { detail: 'aborted' })
+        : report('unavailable', { detail: 'no answer to the session request' });
+    }
+    if (!created.response)
+      return report(statusOutcome(created.status, field(created.json, 'error')), {
+        detail: `the session request answered ${created.status}`,
+      });
+    let state = await consume(created.response);
+    let reconnects = 0;
+    while (state === 'eof') {
+      if (session === null || reconnects >= limits.reconnects) {
+        halt('unavailable', 'the event stream ended without a terminal event');
+        break;
+      }
+      reconnects += 1;
+      try {
+        const current = await call('GET', `/agents/sessions/${session}`);
+        await respond(field(current.json, 'required_actions'));
+        if (stop) break;
+        const reopened = await call('GET', `/agents/sessions/${session}/events?stream=true`, {
+          stream: true,
+        });
+        state = reopened.response ? await consume(reopened.response) : 'eof';
+      } catch {
+        state = controller.signal.aborted ? halt('interrupted', 'aborted') : 'eof';
+      }
+    }
+    if (session !== null && terminal === null) {
+      try {
+        await call('POST', `/agents/sessions/${session}/events`, {
+          idempotent: true,
+          body: { events: [{ type: 'agent.session.input.cancel' }] },
+        });
+        for (let poll = 0; poll < 10; poll++) {
+          const current = await call('GET', `/agents/sessions/${session}`);
+          if (field(current.json, 'status') !== 'in_progress') break;
+          await sleep(3000);
+        }
+      } catch {
+        // The deletion below still runs.
+      }
+    }
+    // Usage may arrive late; missing usage is never 0.
+    for (let poll = 1; session !== null && usage === null && poll <= limits.usagePolls; poll++) {
+      await sleep(limits.usagePollMs);
+      try {
+        const read = await call(
+          'GET',
+          turn ? `/agents/sessions/${session}/turns/${turn}` : `/agents/sessions/${session}`,
+        );
+        usage = agentsUsage(field(read.json, 'usage'));
+      } catch {
+        usage = null;
+      }
+    }
+    const known = { evidencedModel, usage };
+    const ended = terminal as { type: string; error: unknown } | null;
+    const halted = stop as AttemptReport | null;
+    if (halted) return { ...halted, ...known };
+    if (ended?.type === 'agent.session.turn.completed')
+      return report('completed', { ...known, text: answer });
+    if (ended?.type === 'agent.session.turn.failed')
+      return report(limitOutcome(ended.error) ?? 'interrupted', {
+        ...known,
+        detail: 'the turn failed',
+      });
+    return report('interrupted', { ...known, detail: 'the turn was cancelled' });
+  } finally {
+    request.signal?.removeEventListener('abort', stopOnCaller);
+    if (session !== null) {
+      for (let attempt = 1; attempt <= 3; attempt++) {
+        const removed = await call('DELETE', `/agents/sessions/${session}`).catch(() => ({
+          status: 0,
+        }));
+        if ((removed.status >= 200 && removed.status < 300) || removed.status === 404) break;
+        if ((removed.status !== 409 && removed.status !== 0) || attempt === 3) break;
+        await sleep(5000 * attempt);
+      }
+    }
+  }
+}
+
+// The OpenAI Agents API under API billing. A review may switch to the subscription on exhausted
+// credit, a reached spending limit or unavailability; a role call runs on the API only.
+export function agentsApiProvider(options: AgentsApiOptions): ProviderAdapter {
+  const url = new URL(options.baseUrl ?? DEFAULT_BASE_URL);
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash)
+    throw new TypeError('openai-agents-api: the base URL must be https without credentials');
+  return {
+    id: 'openai-agents-api',
+    provider: 'openai',
+    billing: 'api',
+    operations: ['review', 'role'],
+    usageFormat: 'openai-agents-session',
+    switchReasons: { review: ['credit_exhausted', 'spending_limit', 'unavailable'] },
+    attempt: (request) => runSession(options, request),
+  };
+}
