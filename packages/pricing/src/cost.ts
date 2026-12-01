@@ -234,36 +234,85 @@ export function attemptCost(
     amountPaidUsd: subscription ? 0 : null,
     note,
   });
-  const uncached = turnCost(usage, entry);
-  if (uncached === null) return unknown('USAGE_MISSING');
+  if (turnCost(usage, entry) === null) return unknown('USAGE_MISSING');
+  const known = usage!;
+  // Reasoning tokens are a part of the output tokens.
+  const reasoning = known.output_tokens_details?.reasoning_tokens;
+  if (
+    reasoning !== undefined &&
+    !(Number.isFinite(reasoning) && reasoning >= 0 && reasoning <= known.output_tokens!)
+  )
+    return unknown('USAGE_INCONSISTENT');
   // Above a per-request prompt threshold the summed usage cannot say which requests paid the
   // higher rates.
   const threshold = entry.promptThreshold?.inputTokens;
-  if (threshold !== undefined && usage!.input_tokens! > threshold)
+  if (threshold !== undefined && known.input_tokens! > threshold)
     return unknown('PROMPT_THRESHOLD');
   const rates = estimateRates(entry);
+  // Without a cache group a flat group prices every input token at the input rate; costEstimate
+  // still checks the usage and rounds the amount.
+  const nearest = costEstimate(known, rates ?? flatRates(entry));
+  if (nearest.estimate === null) return unknown('USAGE_INCONSISTENT');
   if (rates === null)
     return {
-      apiEquivalentUsd: Math.round(uncached * 1e6) / 1e6,
+      apiEquivalentUsd: nearest.estimate.uncachedEquivalentUsd,
       apiEquivalentMethod: 'no-cache',
       amountPaidUsd: subscription ? 0 : null,
       note: null,
     };
-  const nearest = costEstimate(usage, rates);
-  // The rates hold a cache group and the usage is known, so only an inconsistent usage remains.
-  if (nearest.estimate === null) return unknown('USAGE_INCONSISTENT');
-  if (nearest.estimate.method === 'exact')
+  // A write count without its split into tiers may hold writes of either tier.
+  // The tier of every write is known when cache reads and writes are both counted and the writes
+  // are 0 or split into tiers (costEstimate has checked the split).
+  const details = known.input_tokens_details;
+  const tiersKnown =
+    Number.isFinite(details?.cached_tokens) &&
+    Number.isFinite(details?.cache_write_tokens) &&
+    (details!.cache_write_tokens === 0 || details!.cache_write_tokens_details !== undefined);
+  if (nearest.estimate.method === 'exact' && tiersKnown)
     return {
       apiEquivalentUsd: nearest.estimate.exactUsd,
       apiEquivalentMethod: 'exact',
       amountPaidUsd: subscription ? 0 : nearest.estimate.exactUsd,
       note: null,
     };
-  const { estimate } = costEstimate(usage, rates, { upward: true });
+  // The top of the range keeps the catalog rates for writes of known tier and prices writes of
+  // unknown tier, and input tokens that may be such writes, at the higher write rate.
+  const top = tiersKnown ? rates : higherWriteRates(rates);
+  const { estimate } = costEstimate(known, top, { upward: true });
   return {
     apiEquivalentUsd: estimate!.maxUsd,
     apiEquivalentMethod: 'upper',
     amountPaidUsd: subscription ? 0 : null,
     note: null,
   };
+}
+
+// Every rate of the cache group equals the input or output rate, without long context.
+function flatRates(entry: PriceEntry): CostRates {
+  const group = {
+    inputPerMillion: entry.inputPerMillion,
+    cachedInputPerMillion: entry.inputPerMillion,
+    cacheWrite30mPerMillion: entry.inputPerMillion,
+    cacheWrite12hPerMillion: entry.inputPerMillion,
+    outputPerMillion: entry.outputPerMillion,
+  };
+  return {
+    ...group,
+    reasoningPerMillion: entry.reasoningPerMillion,
+    longContext: { thresholdInputTokens: Number.POSITIVE_INFINITY, ...group },
+  };
+}
+
+// The shorter write tier at the higher of both write rates, in the standard and long-context group.
+function higherWriteRates(rates: CostRates): CostRates {
+  const top = <T extends { cacheWrite30mPerMillion?: number; cacheWrite12hPerMillion?: number }>(
+    group: T,
+  ): T => ({
+    ...group,
+    cacheWrite30mPerMillion: Math.max(
+      group.cacheWrite30mPerMillion!,
+      group.cacheWrite12hPerMillion!,
+    ),
+  });
+  return { ...top(rates), longContext: top(rates.longContext!) };
 }

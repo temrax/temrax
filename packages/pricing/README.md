@@ -40,7 +40,8 @@ micro-USD; amounts are rounded to whole micro-USD.
   (`ttl_12h_tokens`) and has no long-context surcharge.
 - `attemptCost(usage, entry, billing)` reports the API-equivalent amount and the amount paid side
   by side. The API equivalent is exact when the estimate is exact, otherwise the top of the range,
-  so it is never below the API price. Under `subscription` billing the amount paid is 0; under
-  `api` billing it is the exact amount or `null` when only a range is known. A missing entry, a
-  missing or inconsistent usage and a prompt above `promptThreshold` leave the API equivalent
-  `null`; a missing entry leaves both amounts `null`.
+  so it is never below the API price: writes whose tier is unknown, and input tokens without
+  cache details, are priced at the higher write rate. Under `subscription` billing the amount
+  paid is 0; under `api` billing it is the exact amount or `null` when only a range is known. A
+  missing entry, a missing or inconsistent usage and a prompt above `promptThreshold` leave the
+  API equivalent `null`; a missing entry leaves both amounts `null`.

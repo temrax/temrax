@@ -198,14 +198,15 @@ test('REQ-PRICE-002: each cache tier and long context at hand-calculated rates',
     });
   });
   await t.test('API-equivalent and amount paid are reported apart', () => {
-    // Cache reads only: 600 × 12.5 + 400 × 1 = 7900 at the top, 600 × 10 + 400 = 6400 at least.
+    // Cache reads only: the other 600 tokens may be 12-hour writes, 600 × 25 + 400 × 1 = 15400 at
+    // the top (review round 1: the shorter write rate gave 7900, below the API price).
     const usage: Usage = {
       input_tokens: 1000,
       output_tokens: 0,
       input_tokens_details: { cached_tokens: 400 },
     };
     assert.deepEqual(attemptCost(usage, entry('example-openai'), 'subscription'), {
-      apiEquivalentUsd: 0.0079,
+      apiEquivalentUsd: 0.0154,
       apiEquivalentMethod: 'upper',
       amountPaidUsd: 0,
       note: null,
@@ -218,6 +219,90 @@ test('REQ-PRICE-002: each cache tier and long context at hand-calculated rates',
       note: null,
     });
   });
+});
+
+test('REQ-PRICE-002: writes of unknown tier are priced at the higher write rate', () => {
+  const unsplit = (input: number, cached: number, writes: number): Usage => ({
+    input_tokens: input,
+    output_tokens: 0,
+    input_tokens_details: { cached_tokens: cached, cache_write_tokens: writes },
+  });
+  const upper = (usd: number) => ({
+    apiEquivalentUsd: usd,
+    apiEquivalentMethod: 'upper',
+    amountPaidUsd: null,
+    note: null,
+  });
+  // OpenAI: 1000 writes without a split, 1000 × 25 = 25000 micro-USD, not 1000 × 12.5.
+  assert.deepEqual(
+    attemptCost(unsplit(1000, 0, 1000), entry('example-openai'), 'api'),
+    upper(0.025),
+  );
+  // Anthropic: 1000 writes without a split, 1000 × 8 (1 hour) = 8000, not 1000 × 5 (5 minutes).
+  assert.deepEqual(
+    attemptCost(unsplit(1000, 0, 1000), entry('example-anthropic'), 'api'),
+    upper(0.008),
+  );
+  // Long context, cache reads only: 100000 × 50 + 200000 × 2 + 1000 × 75 at the long-context
+  // rates, with the 12-hour write rate for the unknown rest.
+  const long: Usage = {
+    input_tokens: 300000,
+    output_tokens: 1000,
+    input_tokens_details: { cached_tokens: 200000 },
+  };
+  assert.deepEqual(attemptCost(long, entry('example-openai'), 'subscription'), {
+    ...upper(5.475),
+    amountPaidUsd: 0,
+  });
+  // Long context with writes of known tier keeps their own long-context rate (review round 2):
+  // 300000 × 25 for 30-minute writes, 300000 × 50 for 12-hour writes.
+  assert.deepEqual(
+    attemptCost(tokens(300000, 0, 0, 300000), entry('example-openai'), 'api'),
+    upper(7.5),
+  );
+  assert.deepEqual(
+    attemptCost(tokens(300000, 0, 0, 0, 300000), entry('example-openai'), 'api'),
+    upper(15),
+  );
+  // The same writes without their split may be either tier: 300000 × 50.
+  assert.deepEqual(
+    attemptCost(unsplit(300000, 0, 300000), entry('example-openai'), 'api'),
+    upper(15),
+  );
+  // Without any cache details: 1000 × 25 for the input at the top.
+  const bare: Usage = { input_tokens: 1000, output_tokens: 0 };
+  assert.deepEqual(attemptCost(bare, entry('example-openai'), 'api'), upper(0.025));
+  // No writes at all stay exact without a split: 1000 × 1.
+  assert.equal(
+    attemptCost(unsplit(1000, 1000, 0), entry('example-openai'), 'api').amountPaidUsd,
+    0.001,
+  );
+});
+
+test('REQ-PRICE-003: inconsistent usage is unknown with or without a cache group', () => {
+  const inconsistent = (usage: Usage, model: string) =>
+    assert.deepEqual(attemptCost(usage, entry(model), 'api'), {
+      apiEquivalentUsd: null,
+      apiEquivalentMethod: null,
+      amountPaidUsd: null,
+      note: 'USAGE_INCONSISTENT',
+    });
+  for (const model of ['example-plain', 'example-openai', 'example-anthropic']) {
+    inconsistent({ input_tokens: -1, output_tokens: 0 }, model);
+    inconsistent({ input_tokens: 10, output_tokens: -1 }, model);
+    inconsistent(
+      { input_tokens: 10, output_tokens: 0, input_tokens_details: { cached_tokens: 20 } },
+      model,
+    );
+    inconsistent(
+      { input_tokens: 10, output_tokens: 5, output_tokens_details: { reasoning_tokens: 6 } },
+      model,
+    );
+    inconsistent(
+      { input_tokens: 10, output_tokens: 5, output_tokens_details: { reasoning_tokens: -1 } },
+      model,
+    );
+  }
 });
 
 test('REQ-PRICE-003: a model without a catalog entry has unknown cost, never 0', () => {
