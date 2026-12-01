@@ -23,131 +23,73 @@
     "name": "Unknown future writer",
     "base": "review",
     "expect": "unsupported_version",
-    "edits": [
-      [
-        "schemaVersion",
-        2
-      ]
-    ]
+    "edits": [["schemaVersion", 2]]
   },
   {
     "name": "Missing version",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "schemaVersion"
-      ]
-    ]
+    "edits": [["schemaVersion"]]
   },
   {
     "name": "String version",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "schemaVersion",
-        "1"
-      ]
-    ]
+    "edits": [["schemaVersion", "1"]]
   },
   {
     "name": "Wrong domain vocabulary",
     "base": "role",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "reportState",
-        "pending"
-      ]
-    ]
+    "edits": [["reportState", "pending"]]
   },
   {
     "name": "Review cannot carry a domain state",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "reportState",
-        "finished"
-      ]
-    ]
+    "edits": [["reportState", "finished"]]
   },
   {
     "name": "QA cannot carry a review verdict",
     "base": "qa",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "verdictLine",
-        "VERDICT: APPROVE"
-      ]
-    ]
+    "edits": [["verdictLine", "VERDICT: APPROVE"]]
   },
   {
     "name": "Refusal cannot carry a verdict",
     "base": "refusal",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "verdictLine",
-        "VERDICT: APPROVE"
-      ]
-    ]
+    "edits": [["verdictLine", "VERDICT: APPROVE"]]
   },
   {
     "name": "Unknown verdict",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "verdictLine",
-        "VERDICT: passed"
-      ]
-    ]
+    "edits": [["verdictLine", "VERDICT: passed"]]
   },
   {
     "name": "Change request",
     "base": "review",
     "expect": "accept",
-    "edits": [
-      [
-        "verdictLine",
-        "VERDICT: REQUEST_CHANGES"
-      ]
-    ]
+    "edits": [["verdictLine", "VERDICT: REQUEST_CHANGES"]]
   },
   {
     "name": "Counts must be integers",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "findings.major",
-        0.5
-      ]
-    ]
+    "edits": [["findings.major", 0.5]]
   },
   {
     "name": "Unknown view",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "binding.viewSha256",
-        "toy-view"
-      ]
-    ]
+    "edits": [["binding.viewSha256", "toy-view"]]
   },
   {
     "name": "No omitted items must be explicit",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "binding.omissions"
-      ]
-    ]
+    "edits": [["binding.omissions"]]
   },
   {
     "name": "Labelled omission",
@@ -170,53 +112,29 @@
     "name": "Binding absent after dispatch",
     "base": "qa",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "binding",
-        null
-      ]
-    ]
+    "edits": [["binding", null]]
   },
   {
     "name": "Finished without an attempt",
     "base": "role",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "attempts",
-        []
-      ]
-    ]
+    "edits": [["attempts", []]]
   },
   {
     "name": "Unpriced attempt",
     "base": "qa",
     "expect": "accept",
     "edits": [
-      [
-        "attempts.0.priceCatalog",
-        null
-      ],
-      [
-        "attempts.0.apiEquivalentCostUsd",
-        null
-      ],
-      [
-        "attempts.0.usage",
-        null
-      ]
+      ["attempts.0.priceCatalog", null],
+      ["attempts.0.apiEquivalentCostUsd", null],
+      ["attempts.0.usage", null]
     ]
   },
   {
     "name": "Negative billed amount",
     "base": "qa",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "attempts.0.amountPaidUsd",
-        -1
-      ]
-    ]
+    "edits": [["attempts.0.amountPaidUsd", -1]]
   },
   {
     "name": "Different request sent",
@@ -247,10 +165,7 @@
     "base": "review",
     "expect": "invalid_document",
     "edits": [
-      [
-        "binding.candidate",
-        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-      ]
+      ["binding.candidate", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
     ],
     "semantic": true
   },
@@ -343,12 +258,7 @@
     "name": "No completion in a finished result",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "attempts.0.outcome",
-        "interrupted"
-      ]
-    ],
+    "edits": [["attempts.0.outcome", "interrupted"]],
     "semantic": true
   },
   {
@@ -389,53 +299,33 @@
           }
         ]
       ],
-      [
-        "cause",
-        "interrupted"
-      ]
+      ["cause", "interrupted"]
     ]
   },
   {
     "name": "Unexpected evidence field",
     "base": "qa",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "extra",
-        false
-      ]
-    ]
+    "edits": [["extra", false]]
   },
   {
     "name": "Invalid version zero",
     "base": "review",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "schemaVersion",
-        0
-      ]
-    ]
+    "edits": [["schemaVersion", 0]]
   },
   {
     "name": "Missing cause",
     "base": "refusal",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "cause"
-      ]
-    ]
+    "edits": [["cause"]]
   },
   {
     "name": "Short digest",
     "base": "review",
     "expect": "invalid_document",
     "edits": [
-      [
-        "binding.diffSha256",
-        "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
-      ]
+      ["binding.diffSha256", "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]
     ]
   },
   {
@@ -443,24 +333,14 @@
     "base": "review",
     "expect": "accept",
     "edits": [
-      [
-        "binding.attachments",
-        [
-          "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
-        ]
-      ]
+      ["binding.attachments", ["ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]]
     ]
   },
   {
     "name": "Missing last attempt success",
     "base": "qa",
     "expect": "invalid_document",
-    "edits": [
-      [
-        "attempts.0.outcome",
-        "unavailable"
-      ]
-    ],
+    "edits": [["attempts.0.outcome", "unavailable"]],
     "semantic": true
   }
 ]

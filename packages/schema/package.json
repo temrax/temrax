@@ -1,0 +1,10 @@
+{
+  "name": "@temrax/schema",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/result.ts",
+    "./result-v1.schema.json": "./result-v1.schema.json"
+  }
+}
