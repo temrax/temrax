@@ -438,3 +438,61 @@ test('the Agents API session gets the router instructions and exactly the bound 
   assert.equal(body.agent.instructions, INSTRUCTIONS);
   assert.equal(body.input, request.bound.text);
 });
+
+// ---- Protective review round 1 ----
+
+test('content below a withheld directory or a secret-like name is refused in a request; allowed text is sent', async () => {
+  const below = 'only-below-an-excluded-directory-0001';
+  const metadata = 'only-in-git-metadata-below-a-folder-02';
+  const named = 'only-below-a-secret-like-name-0003';
+  const objects = memoryObjects();
+  const view = await buildView({
+    objects,
+    base: objects.commit({ 'a.txt': 'a\n' }),
+    candidate: objects.commit({
+      'a.txt': 'b\n',
+      'private/deep/notes.txt': `${below}\n`,
+      'vendor/.git/config': `${metadata}\n`,
+      [`${['sk', 'x'.repeat(20)].join('-')}/file.txt`]: `${named}\n`,
+    }),
+    security: { ...config.security, exclude: ['private'] },
+  });
+  for (const text of [below, metadata, named])
+    assert.throws(
+      () => bindRequest(view, { operation: 'review', prompt: `Look at ${text}.` }),
+      (error: unknown) => error instanceof RouterRefusal && error.code === 'request_refused',
+      text,
+    );
+  assert.equal(
+    bindRequest(view, { operation: 'review', prompt: 'Look at a.txt.' }).operation,
+    'review',
+  );
+});
+
+test('a view built under other exclusion or secret patterns than the configuration is never sent; the matching twin is', async () => {
+  const objects = memoryObjects();
+  const input = {
+    objects,
+    base: objects.commit({ 'a.txt': 'a\n' }),
+    candidate: objects.commit({
+      'a.txt': 'b\n',
+      'private/x.txt': 'withheld under the configuration\n',
+    }),
+  };
+  const configured = {
+    ...config.security,
+    exclude: ['private'],
+    secretPatterns: ['EXAMPLE_TOKEN_[0-9]{8}'],
+  };
+  const loose = await buildView({ ...input, security: config.security });
+  const h = receiver(loose, { api: ['complete'], security: configured });
+  await assert.rejects(
+    h.run(requestFor(CHANNELS[0]!, loose)),
+    (error: unknown) => error instanceof RouterRefusal && error.code === 'view_unbound',
+  );
+  assert.equal(h.apiRequests.length, 0);
+  const strict = await buildView({ ...input, security: configured });
+  const twin = receiver(strict, { api: ['complete'], security: configured });
+  assert.equal((await twin.run(requestFor(CHANNELS[0]!, strict))).status, 'finished');
+  assert.ok(!twin.everything().includes('withheld under the configuration'));
+});

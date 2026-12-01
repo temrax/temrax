@@ -8,7 +8,7 @@ import {
   readVerified,
   treeEntries,
 } from './git-objects.ts';
-import type { GitObjects } from './git-objects.ts';
+import type { GitObjects, TreeEntry } from './git-objects.ts';
 import { unifiedDiff } from './line-diff.ts';
 import {
   blobText,
@@ -66,6 +66,8 @@ export interface ReviewView {
   readonly format: typeof VIEW_FORMAT;
   readonly base: string;
   readonly candidate: string;
+  // The digest of the exclusion and secret patterns the view was built with (`rulesDigest`).
+  readonly rules: string;
   readonly files: Readonly<Record<Side, readonly ReleasedFile[]>>;
   readonly changes: readonly Change[];
   readonly omissions: readonly Omission[];
@@ -98,6 +100,17 @@ const viewRules = new WeakMap<ReviewView, ReleaseRules>();
 export const sha256 = (text: string | Uint8Array): string =>
   createHash('sha256').update(text).digest('hex');
 
+// Names the configured exclusion and secret patterns, so dispatch can refuse a view built under
+// other release rules than the configuration it runs with.
+export function rulesDigest(security: SecurityRules): string {
+  return sha256(
+    JSON.stringify({
+      exclude: [...security.exclude],
+      secretPatterns: [...security.secretPatterns],
+    }),
+  );
+}
+
 const byBytes = (a: string, b: string) => Buffer.compare(Buffer.from(a), Buffer.from(b));
 
 // A label for a name that must not appear itself: not UTF-8, or secret-like.
@@ -125,6 +138,22 @@ async function sideUnits(
         if (token.length >= WITHHELD_TOKEN_CHARACTERS) withheld.add(token);
     }
   };
+  // The content of a withheld entry (a blob, or every blob below a withheld directory) is read
+  // only to refuse a request that carries it; none of it is released.
+  let withheldReads = 0;
+  const keepWithheldBelow = async (entry: TreeEntry, depth: number): Promise<void> => {
+    if (entry.mode === MODES.submodule) return;
+    withheldReads += 1;
+    if (withheldReads > MAX_ENTRIES)
+      throw new ViewRefusal(`more than ${MAX_ENTRIES} withheld entries`);
+    if (entry.mode !== MODES.tree) {
+      keepWithheld(blobText(await readVerified(objects, entry.id, 'blob')));
+      return;
+    }
+    if (depth > MAX_DEPTH) throw new ViewRefusal('tree too deep');
+    for (const child of treeEntries(await readVerified(objects, entry.id, 'tree'), length))
+      await keepWithheldBelow(child, depth + 1);
+  };
   const walk = async (tree: string, prefix: string, depth: number): Promise<void> => {
     if (depth > MAX_DEPTH) throw new ViewRefusal('tree too deep');
     for (const entry of treeEntries(await readVerified(objects, tree, 'tree'), length)) {
@@ -132,23 +161,28 @@ async function sideUnits(
       const slash = directory ? '/' : '';
       const unit = (path: string, state: UnitState, text: string | null = null) =>
         add({ path, id: entry.id, mode: entry.mode, state, text });
+      const withhold = async (path: string, state: WithheldReason) => {
+        unit(path, state);
+        await keepWithheldBelow(entry, depth + 1);
+      };
       const name = entryName(entry.name);
       if (name === null) {
-        unit(`${prefix}${hiddenName('name not UTF-8', entry.name)}${slash}`, 'unreadable');
+        await withhold(
+          `${prefix}${hiddenName('name not UTF-8', entry.name)}${slash}`,
+          'unreadable',
+        );
         continue;
       }
       const path = `${prefix}${name}`;
       if (rules.secret(path)) {
-        unit(`${prefix}${hiddenName('secret-like name', path)}${slash}`, 'redacted');
+        await withhold(`${prefix}${hiddenName('secret-like name', path)}${slash}`, 'redacted');
         continue;
       }
       if (rules.excluded(path)) {
-        unit(`${path}${slash}`, 'excluded');
-        if (!directory && entry.mode !== MODES.link && entry.mode !== MODES.submodule)
-          keepWithheld(blobText(await readVerified(objects, entry.id, 'blob')));
+        await withhold(`${path}${slash}`, 'excluded');
         continue;
       }
-      if (!isSafeName(name)) unit(`${path}${slash}`, 'unreadable');
+      if (!isSafeName(name)) await withhold(`${path}${slash}`, 'unreadable');
       else if (directory) await walk(entry.id, `${path}/`, depth + 1);
       else if (entry.mode === MODES.link || entry.mode === MODES.submodule)
         unit(path, 'unreadable');
@@ -241,6 +275,7 @@ export function viewManifest(view: Omit<ReviewView, 'manifest' | 'sha256'>): str
     format: view.format,
     base: view.base,
     candidate: view.candidate,
+    rules: view.rules,
     files: Object.fromEntries(
       SIDES.map((side) => [
         side,
@@ -314,6 +349,7 @@ export async function buildView(input: ViewInput): Promise<ReviewView> {
     format: VIEW_FORMAT,
     base,
     candidate,
+    rules: rulesDigest(input.security),
     files,
     changes: changeList(sides.base, sides.candidate),
     omissions,

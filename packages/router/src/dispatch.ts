@@ -25,7 +25,7 @@ import { readProfiles } from './view/read-profile.ts';
 import type { ReadProfiles } from './view/read-profile.ts';
 import { isBoundRequest } from './view/request.ts';
 import type { BoundRequest, ViewBinding } from './view/request.ts';
-import { isIntactView } from './view/view.ts';
+import { isIntactView, rulesDigest } from './view/view.ts';
 
 // The seam of a writing job: `save` before the first attempt, `restore` before every billing
 // switch and model fallback. After a stop nothing is restored, so the partial state stays.
@@ -181,6 +181,12 @@ export async function dispatch(
   context: DispatchContext,
 ): Promise<DispatchResult> {
   checkRequest(request);
+  // The view must have been built under the release rules of the configuration this job runs with.
+  if (request.bound.view.rules !== rulesDigest(context.config.security))
+    throw new RouterRefusal(
+      'view_unbound',
+      'the view was built under other exclusion or secret patterns than the configuration; nothing is sent',
+    );
   const { operation, profiles } = request;
   const { registry } = context;
   const catalog = context.catalog ?? bundledCatalog;
