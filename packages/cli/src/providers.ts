@@ -42,6 +42,67 @@ export interface Adapters {
   readonly launchers: ReadonlyMap<string, LauncherName>;
 }
 
+// The variables a native CLI child may inherit from the CLI's own environment: what a client needs
+// to find its home, its configuration and the system. Everything else stays behind, so no account,
+// key or endpoint variable and no name the supervisor refuses (such as `ProgramFiles(x86)`) can
+// reach a child; the adapters remove account and key variables once more.
+const BASE_VARIABLES: Readonly<Record<'win32' | 'posix', readonly string[]>> = {
+  win32: [
+    'COMPUTERNAME',
+    'ComSpec',
+    'HOMEDRIVE',
+    'HOMEPATH',
+    'NUMBER_OF_PROCESSORS',
+    'OS',
+    'PATH',
+    'PATHEXT',
+    'PROCESSOR_ARCHITECTURE',
+    'ProgramData',
+    'ProgramFiles',
+    'SystemDrive',
+    'SystemRoot',
+    'TEMP',
+    'TMP',
+    'USERDOMAIN',
+    'USERNAME',
+    'USERPROFILE',
+    'windir',
+  ],
+  posix: [
+    'HOME',
+    'LANG',
+    'LC_ALL',
+    'LOGNAME',
+    'PATH',
+    'SHELL',
+    'TERM',
+    'TMPDIR',
+    'USER',
+    'XDG_CACHE_HOME',
+    'XDG_CONFIG_HOME',
+    'XDG_DATA_HOME',
+    'XDG_STATE_HOME',
+  ],
+};
+
+export function cliBaseEnvironment(
+  platform: NodeJS.Platform,
+  environment: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const windows = platform === 'win32';
+  const allowed = BASE_VARIABLES[windows ? 'win32' : 'posix'];
+  const base: Record<string, string> = {};
+  for (const name of allowed) {
+    // Windows names are case-insensitive: take the variable under whatever case it has.
+    const found = windows
+      ? Object.keys(environment).find((key) => key.toUpperCase() === name.toUpperCase())
+      : name;
+    const value = found === undefined ? undefined : environment[found];
+    if (typeof value === 'string' && value !== '' && !value.includes('\0')) base[name] = value;
+  }
+  return base;
+}
+
 // A Linux child inherits nothing from the Windows host: a fixed search path and the home that
 // holds its Codex home.
 export function linuxEnvironment(codexHome: string): Record<string, string> {

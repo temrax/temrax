@@ -4,7 +4,6 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import {
-  childEnvironment,
   claudeCliProvider,
   codexCliProvider,
   nativeLauncher,
@@ -21,7 +20,7 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { probeAdapter, probeFolders } from './probe.ts';
-import { linuxEnvironment } from './providers.ts';
+import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
 import { inspectNativeSlot, parseSlotReport, slotVerdict, WSL_SLOT_INSPECTOR } from './slots.ts';
@@ -188,8 +187,9 @@ export function parseWslEnvironment(text: string): WslEnvironment {
 
 interface Work {
   readonly folder: string;
-  readonly slot: string;
   readonly checkouts: string;
+  // A fresh disposable slot for each check, so a check whose end stays unconfirmed blocks no other.
+  slot(name: string): string;
   retained: boolean;
 }
 
@@ -201,7 +201,7 @@ function disposableWork(host: Host): Work {
   createPrivateFolder(work, host.platform, host.environment);
   const checkouts = join(work, 'checkouts');
   mkdirSync(checkouts);
-  return { folder, slot: join(work, 'slot'), checkouts, retained: false };
+  return { folder, checkouts, slot: (name) => join(work, `slot-${name}`), retained: false };
 }
 
 async function observeVersion(
@@ -261,13 +261,12 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   try {
     // Native launcher.
     if (host.platform === 'linux') checks.push(keeperCompiler());
-    const native = host.execution(work.slot);
+    const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
       'native.launcher',
-      () => runTree(native, host.node, work.folder, env),
+      () => runTree(native('launcher'), host.node, work.folder, env),
       'probe_failed',
     );
-    if (nativeCheck.reason === 'end_unconfirmed') work.retained = true;
     checks.push(nativeCheck);
     const nativePassed = nativeCheck.status === 'passed';
 
@@ -275,7 +274,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       const path = hostPath(host, git, '--git');
       checks.push(
         nativePassed
-          ? await versionCheck('git', native, path, work.folder, env)
+          ? await versionCheck('git', native('git'), path, work.folder, env)
           : check('git', 'not_run', 'launcher_unqualified'),
       );
     }
@@ -284,23 +283,22 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     if (settings.claude !== undefined)
       checks.push(
         nativePassed
-          ? await versionCheck('client.claude', native, settings.claude, work.folder, {
-              ...childEnvironment(host.environment),
+          ? await versionCheck('client.claude', native('claude'), settings.claude, work.folder, {
+              ...cliBaseEnvironment(host.platform, host.environment),
             })
           : check('client.claude', 'not_run', 'launcher_unqualified'),
       );
 
     // The WSL distribution.
     let wslPassed = false;
-    let wslExecutionOf: Execution | null = null;
     let linuxWork: string | null = null;
     if (settings.wsl !== undefined) {
       const qualified = await qualifyWsl(host, settings.wsl, checks, steps);
       wslPassed = qualified.passed;
-      wslExecutionOf = qualified.execution;
       linuxWork = qualified.linuxWork;
-      if (qualified.unconfirmed) work.retained = true;
     }
+    const linux = (name: string) =>
+      host.wslExecution({ ...settings.wsl!, slot: posix.join(linuxWork!, `slot-${name}`) });
     if (settings.codex !== undefined) {
       const onWsl = settings.launcher === 'wsl';
       checks.push(
@@ -308,15 +306,15 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
           ? wslPassed
             ? await versionCheck(
                 'client.codex',
-                wslExecutionOf!,
+                linux('codex'),
                 settings.codex,
                 '/',
                 linuxEnvironment(settings.wsl!.codexHome),
               )
             : check('client.codex', 'not_run', 'launcher_unqualified')
           : nativePassed
-            ? await versionCheck('client.codex', native, settings.codex, work.folder, {
-                ...childEnvironment(host.environment),
+            ? await versionCheck('client.codex', native('codex'), settings.codex, work.folder, {
+                ...cliBaseEnvironment(host.platform, host.environment),
               })
             : check('client.codex', 'not_run', 'launcher_unqualified'),
       );
@@ -331,12 +329,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     if (settings.wsl !== undefined)
       checks.push(
         wslPassed
-          ? slotCheck(
-              'jobs.wsl',
-              await wslSlotReport(wslExecutionOf!, settings.wsl),
-              steps,
-              'linux',
-            )
+          ? slotCheck('jobs.wsl', await wslSlotReport(linux('jobs'), settings.wsl), steps, 'linux')
           : check('jobs.wsl', 'not_run', 'launcher_unqualified'),
       );
 
@@ -360,11 +353,14 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         'probe_failed',
         { model: spec.model, billing: 'subscription' },
       );
-      if (result.reason === 'end_unconfirmed') work.retained = true;
       checks.push(result);
       if (result.status === 'passed') clients.push(`${spec.client}-cli@${launcher}`);
     }
 
+    // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
+    work.retained = checks.some(
+      (entry) => !entry.id.startsWith('jobs.') && entry.reason === 'end_unconfirmed',
+    );
     if (linuxWork !== null && !work.retained) {
       const removed = await host.wslShell(settings.wsl!, `rm -rf '${linuxWork}'\n`);
       if (removed.code !== 0)
@@ -376,7 +372,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     if (wslPassed) launchers.push('wsl');
     if (work.retained)
       steps.push(
-        `A probe ended without a confirmed end; its disposable folder ${work.folder} is kept. Remove it after confirming through the operating system that none of its processes remains.`,
+        `A check ended without a confirmed end; its disposable folder ${work.folder}${linuxWork === null ? '' : ` and ${linuxWork} in the WSL distribution`} are kept. Remove them after confirming through the operating system that none of their processes remains.`,
       );
     const exit = checks.some((entry) => entry.status === 'blocked')
       ? EXIT.domainBlocked
@@ -501,19 +497,22 @@ async function profileProbeOnHost(
     adapter = claudeCliProvider({
       billing: 'subscription',
       executable: settings.claude!,
-      environment: host.environment,
-      launch: nativeLauncher({ slot: work.slot, codexHome: settings.codexHome }).launch,
+      environment: cliBaseEnvironment(host.platform, host.environment),
+      launch: nativeLauncher({ slot: work.slot('profile-claude'), codexHome: settings.codexHome })
+        .launch,
       maxBudgetUsd: PROBE_BUDGET_USD,
     });
   } else {
     const binding =
       launcher === 'wsl'
-        ? wslLauncher({ ...settings.wsl!, slot: posix.join(linuxWork!, 'slot') })
-        : nativeLauncher({ slot: work.slot, codexHome: settings.codexHome });
+        ? wslLauncher({ ...settings.wsl!, slot: posix.join(linuxWork!, 'slot-profile-codex') })
+        : nativeLauncher({ slot: work.slot('profile-codex'), codexHome: settings.codexHome });
     adapter = codexCliProvider({
       executable: settings.codex!,
       environment:
-        launcher === 'wsl' ? linuxEnvironment(settings.wsl!.codexHome) : host.environment,
+        launcher === 'wsl'
+          ? linuxEnvironment(settings.wsl!.codexHome)
+          : cliBaseEnvironment(host.platform, host.environment),
       launch: binding.launch,
       modelEvidence: binding.modelEvidence,
     });
@@ -543,7 +542,6 @@ async function profileProbeOnHost(
 
 export interface WslQualification {
   readonly passed: boolean;
-  readonly execution: Execution | null;
   // The disposable Linux folder of this run, removed by the caller.
   readonly linuxWork: string | null;
   readonly unconfirmed: boolean;
@@ -560,7 +558,6 @@ export async function qualifyWsl(
 ): Promise<WslQualification> {
   const none: WslQualification = {
     passed: false,
-    execution: null,
     linuxWork: null,
     unconfirmed: false,
   };
@@ -593,7 +590,7 @@ export async function qualifyWsl(
     );
   if (reason !== null) return none;
   const linuxWork = `/var/tmp/temrax-doctor-${randomUUID()}`;
-  const execution = host.wslExecution({ ...wsl, slot: posix.join(linuxWork, 'slot') });
+  const execution = host.wslExecution({ ...wsl, slot: posix.join(linuxWork, 'slot-launcher') });
   const launcherCheck = await probe(
     'wsl.launcher',
     () => runTree(execution, wsl.node, linuxCwd, { PATH: LINUX_PATH }),
@@ -603,7 +600,6 @@ export async function qualifyWsl(
   checks.push(launcherCheck);
   return {
     passed: launcherCheck.status === 'passed',
-    execution,
     linuxWork,
     unconfirmed: launcherCheck.reason === 'end_unconfirmed',
   };

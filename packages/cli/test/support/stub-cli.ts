@@ -22,6 +22,8 @@ export interface StubCall {
   readonly input: string;
   readonly cwd: string;
   readonly key: string | null;
+  // The names of every variable the stub was started with.
+  readonly names: string[];
 }
 
 const SCRIPT = String.raw`
@@ -35,7 +37,7 @@ process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => (input += chunk));
 process.stdin.on('end', () => {
   const key = process.env.ANTHROPIC_API_KEY ?? null;
-  fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ args, input, cwd: process.cwd(), key }) + '\n');
+  fs.appendFileSync(path.join(dir, 'calls.jsonl'), JSON.stringify({ args, input, cwd: process.cwd(), key, names: Object.keys(process.env) }) + '\n');
   if (args.includes('--version')) return process.stdout.write('9.9.9 (Invented Code)\n');
   if (args.includes('auth') && args.includes('status')) {
     const status = behaviour.billing === 'api'

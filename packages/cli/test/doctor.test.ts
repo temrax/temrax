@@ -359,3 +359,30 @@ test('without --probe-profiles no model is called and the client is not qualifie
   assert.deepEqual(result.supportMatrix.clients, []);
   assert.ok(stub.calls().every((call) => call.args.includes('--version')));
 });
+
+test('a client check without a confirmed end keeps the disposable folder and blocks no other check', async (t) => {
+  const world = makeWorld(t);
+  const stub = claudeStub(join(world.root, 'claude'), {
+    billing: 'subscription',
+    answer: 'unused',
+  });
+  // The Claude check's own slot never confirms an end; every other check runs normally.
+  const host = {
+    ...world.host,
+    execution: (slot: string): Execution =>
+      slot.endsWith('slot-claude')
+        ? async () => {
+            throw new UnconfirmedEnd();
+          }
+        : nativeExecution(slot),
+  };
+  const exit = await run(['doctor', '--claude', stub.executable, '--git', gitPath()], host);
+  assert.equal(exit, EXIT.domainBlocked);
+  const result = report(world);
+  assert.equal(find(result, 'client.claude')?.reason, 'end_unconfirmed');
+  assert.equal(find(result, 'native.launcher')?.status, 'passed');
+  assert.equal(find(result, 'git')?.status, 'passed');
+  const kept = world.listing(world.temporary).filter((path) => !/[\\/]/u.test(path));
+  assert.equal(kept.length, 1);
+  assert.ok(result.operatorSteps.some((step) => step.includes(join(world.temporary, kept[0]!))));
+});

@@ -28,7 +28,7 @@ import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
 import { probeFolders, profileProbe } from './probe.ts';
-import { jobAdapters } from './providers.ts';
+import { cliBaseEnvironment, jobAdapters } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 export const ROUTE_OPTIONS = {
@@ -279,7 +279,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
       profiles,
       settings,
       nativeSlot: places.nativeSlot,
-      environment: host.environment,
+      environment: cliBaseEnvironment(host.platform, host.environment),
       transport: host.transport,
       maxBudgetUsd: config.router.maxBudgetUsd,
     });

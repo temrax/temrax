@@ -173,3 +173,32 @@ test('a key file holding a name the configuration does not know is refused witho
   assert.ok(!text.includes(KEY_VALUE) && !world.lines.join('\n').includes(KEY_VALUE));
   assert.deepEqual(stub.calls(), []);
 });
+
+test('a CLI child gets only the allow-listed variables of a full environment', async (t) => {
+  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+  // A real environment holds names the supervisor refuses and account variables of other tools.
+  const host = {
+    ...world.host,
+    environment: {
+      ...world.host.environment,
+      'ProgramFiles(x86)': world.root,
+      'CommonProgramFiles(x86)': world.root,
+      OPENAI_API_KEY: KEY_VALUE,
+      ANTHROPIC_BASE_URL: 'https://endpoint.example.invalid',
+      EXAMPLE_TOOL_TOKEN: KEY_VALUE,
+    },
+  };
+  const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), host);
+  assert.equal(exit, EXIT.passed);
+  // The run passing shows that no name the supervisor refuses, such as `ProgramFiles(x86)`, was
+  // handed on; no account or key variable of another tool reaches the child.
+  const refused = ['OPENAI_API_KEY', 'ANTHROPIC_BASE_URL', 'EXAMPLE_TOOL_TOKEN'];
+  for (const call of stub.calls()) {
+    const names = call.names.map((name) => name.toUpperCase());
+    for (const name of refused) assert.ok(!names.includes(name), name);
+    // On Linux the child's environment is exactly what the supervisor was given; on Windows the
+    // test's starter program adds the system's own variables, so only the refused names are checked.
+    if (process.platform !== 'win32')
+      for (const name of names) assert.ok(['PATH', 'CODEX_HOME'].includes(name), name);
+  }
+});
