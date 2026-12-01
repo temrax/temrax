@@ -1,5 +1,5 @@
 import document from '../result-v1.schema.json' with { type: 'json' };
-import type { Result } from './types.ts';
+import { JsonDecimal } from './decimal.ts';
 
 type Check = (value: unknown) => boolean;
 type Schema =
@@ -26,18 +26,33 @@ type Schema =
     };
 
 export function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !(value instanceof JsonDecimal)
+  );
 }
 
 const typeChecks = new Map<string, Check>([
   ['object', isRecord],
   ['array', Array.isArray],
-  ['integer', Number.isInteger],
-  ['number', Number.isFinite],
+  ['integer', (value) => value instanceof JsonDecimal && value.isInteger()],
+  ['number', (value) => value instanceof JsonDecimal],
   ['boolean', (value) => typeof value === 'boolean'],
   ['string', (value) => typeof value === 'string'],
   ['null', (value) => value === null],
 ]);
+
+function numericCheck(
+  limit: number,
+  accepts: (order: number) => boolean,
+  otherTypesMatch: boolean,
+): Check {
+  if (!Number.isSafeInteger(limit) || limit < 0) throw new Error('Unsupported schema bound');
+  return (value) =>
+    value instanceof JsonDecimal ? accepts(value.compareTo(limit)) : otherTypesMatch;
+}
 
 // Only the trusted, packaged schema is compiled. References never leave this document.
 export function compileResultSchema(root: Exclude<Schema, boolean>): Check {
@@ -76,6 +91,8 @@ export function compileResultSchema(root: Exclude<Schema, boolean>): Check {
         return check;
       }
       case 'const':
+        if (typeof schema.const === 'number')
+          return numericCheck(schema.const, (order) => order === 0, false);
         return (value) => value === schema.const;
       case 'enum':
         return (value) => typeof value === 'string' && schema.enum!.includes(value);
@@ -84,9 +101,9 @@ export function compileResultSchema(root: Exclude<Schema, boolean>): Check {
         return (value) => typeof value !== 'string' || pattern.test(value);
       }
       case 'minimum':
-        return (value) => typeof value !== 'number' || value >= schema.minimum!;
+        return numericCheck(schema.minimum!, (order) => order >= 0, true);
       case 'maximum':
-        return (value) => typeof value !== 'number' || value <= schema.maximum!;
+        return numericCheck(schema.maximum!, (order) => order <= 0, true);
       case 'required':
         return (value) =>
           !isRecord(value) || schema.required!.every((key) => Object.hasOwn(value, key));
@@ -128,7 +145,4 @@ export function compileResultSchema(root: Exclude<Schema, boolean>): Check {
   return compile(root);
 }
 
-const matches = compileResultSchema(document);
-export function matchesResultSchema(value: unknown): value is Result {
-  return matches(value);
-}
+export const matchesResultSchema = compileResultSchema(document);

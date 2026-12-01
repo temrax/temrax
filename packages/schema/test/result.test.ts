@@ -94,3 +94,27 @@ test('callers can distinguish a technical refusal and a completed blocked domain
   assert.equal(qa.reportState, 'blocked');
   assert.equal(qa.attempts[0].outcome, 'completed');
 });
+
+test('raw numerical spellings preserve version, count and money constraints', () => {
+  const source = historicalExample('review');
+  const examples = [
+    ['"schemaVersion": 1', '1.00000000000000001', 'invalid_document'],
+    ['"schemaVersion": 1', '1e-9999', 'invalid_document'],
+    ['"schemaVersion": 1', '1e9999', 'unsupported_version'],
+    ['"schemaVersion": 1', '1.0', 'accept'],
+    ['"schemaVersion": 1', '10e-1', 'accept'],
+    ['"schemaVersion": 1', '1e0', 'accept'],
+    ['"minor": 1', '1.00000000000000001', 'invalid_document'],
+    ['"inputTokens": 15', '15.00000000000000001', 'invalid_document'],
+    ['"apiEquivalentCostUsd": 0.01', '-1e-9999', 'invalid_document'],
+    ['"apiEquivalentCostUsd": 0.01', '9007199254740991.01', 'invalid_document'],
+    ['"apiEquivalentCostUsd": 0.01', '9007199254740990.99', 'accept'],
+    ['"apiEquivalentCostUsd": 0.01', '-0.0e99', 'accept'],
+  ] as const;
+  for (const [original, token, expected] of examples) {
+    const text = source.replace(original, original.split(': ')[0] + ': ' + token);
+    assert.notEqual(text, source);
+    if (expected === 'accept') assert.deepEqual(parseResult(text), JSON.parse(text));
+    else refused(text, expected);
+  }
+});

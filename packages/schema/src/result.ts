@@ -1,3 +1,4 @@
+import { JsonDecimal, preserveDecimal } from './decimal.ts';
 import { isRecord, matchesResultSchema } from './schema.ts';
 import type { Result } from './types.ts';
 
@@ -34,19 +35,22 @@ export function parseResult(text: string): Result {
   if (typeof text !== 'string') throw new ResultRefusal('invalid_json');
   let document: unknown;
   try {
-    document = JSON.parse(text);
+    document = JSON.parse(text, preserveDecimal);
   } catch (error) {
+    if (error instanceof RangeError) throw new ResultRefusal('invalid_document');
     if (error instanceof SyntaxError) throw new ResultRefusal('invalid_json');
     throw error;
   }
   if (!isRecord(document) || !Object.hasOwn(document, 'schemaVersion'))
     throw new ResultRefusal('invalid_document');
   const version = document.schemaVersion;
-  if (typeof version !== 'number' || !Number.isInteger(version) || version < 1)
+  if (!(version instanceof JsonDecimal) || !version.isInteger() || version.compareTo(1) < 0)
     throw new ResultRefusal('invalid_document');
-  if (version !== 1) throw new ResultRefusal('unsupported_version');
+  if (version.compareTo(1) !== 0) throw new ResultRefusal('unsupported_version');
   if (!matchesResultSchema(document)) throw new ResultRefusal('invalid_document');
 
-  if (!hasConsistentEvidence(document)) throw new ResultRefusal('invalid_document');
-  return document;
+  // Decode to the public JavaScript representation only after exact decimal validation.
+  const result: Result = JSON.parse(text);
+  if (!hasConsistentEvidence(result)) throw new ResultRefusal('invalid_document');
+  return result;
 }
