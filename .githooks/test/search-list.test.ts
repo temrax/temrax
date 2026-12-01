@@ -91,6 +91,11 @@ test('Z5 blocks Windows profile paths and lets only the bare variable name of lo
     `${folder.toLowerCase()}\\Roaming`,
     `%${name}%\\Programs`,
     `%${name.toLowerCase()}%`,
+    // cmd.exe substring, substitution and delayed expansions.
+    `%${name}:~0%\\Programs`,
+    `%${name}:x=y%`,
+    `!${name}!\\Programs`,
+    `!${name}:~3!`,
     `$env:${name}`,
     `\${env:${name}}\\Programs`,
     `${name}\\Programs`,
