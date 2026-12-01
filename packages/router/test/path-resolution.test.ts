@@ -11,6 +11,7 @@ import { wslLauncher, registerLauncher } from '../src/launchers/index.ts';
 import { codexCliProvider } from '../src/providers/codex-cli.ts';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { launcher, EXECUTABLE, WORKDIR, ran, codexStream } from './support/fixtures.ts';
+import { readProfiles } from '../src/view/read-profile.ts';
 import { releaseFor } from './support/view.ts';
 import type { AttemptRequest } from '../src/types.ts';
 
@@ -25,9 +26,13 @@ const wsl = wslLauncher({
 
 test('slash UNC paths require conversion while Linux paths remain unchanged', async () => {
   assert.equal(await wsl.resolvePath('/fixture/private'), '/fixture/private');
-  const unc = '//wsl.localhost/Fixture/fixture/private';
-  for (const path of [unc, unc.replaceAll('/', String.fromCharCode(92))])
-    await assert.rejects(wsl.resolvePath(path), /invalid-wsl-configuration/);
+  const backslash = String.fromCharCode(92);
+  for (const prefix of ['//', '/' + backslash, backslash + '/', backslash + backslash]) {
+    const path = prefix + 'wsl.localhost/Fixture/fixture/private';
+    const profiles = readProfiles({ denyPaths: [path], allowedTools: [] }, []);
+    assert.equal(profiles.codex?.filesystem[path], 'deny');
+    await assert.rejects(wsl.resolvePath(profiles.denyPaths[0]!), /invalid-wsl-configuration/);
+  }
 });
 
 for (const stop of ['abort', 'deadline'] as const) {

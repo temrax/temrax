@@ -66,8 +66,9 @@ export function wslLauncher(options: WslOptions & { readonly codexHome: string }
     async resolvePath(path, controls = {}) {
       checkPathControls(controls);
       if (!isPathText(path) || path.includes('\0')) throw new Error('invalid-path');
-      // A slash-form UNC path is Windows input, even though POSIX calls it absolute.
-      if (posix.isAbsolute(path) && !path.startsWith('//')) return path;
+      // Ask the Windows parser for a UNC root before accepting a POSIX absolute path.
+      const windowsRoot = win32.normalize(win32.parse(path).root);
+      if (posix.isAbsolute(path) && !windowsRoot.startsWith('\\\\')) return path;
       return wslPath(options, path, controls);
     },
     launch: wslExecution(options, { CODEX_HOME: options.codexHome }),

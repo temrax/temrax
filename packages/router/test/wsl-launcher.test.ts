@@ -329,7 +329,7 @@ test(
 );
 
 test(
-  'WSL slash and backslash UNC deny paths resolve to the same Linux target',
+  'WSL all UNC separator combinations resolve to the same Linux target',
   { skip: !options },
   async () => {
     const config = { ...options!, slot: posix.join(options!.slot, randomUUID()) };
@@ -338,12 +338,14 @@ test(
       config.slot,
     ]);
     try {
-      const unc = '//wsl.localhost/' + config.distribution + config.slot;
-      for (const path of [unc, unc.replaceAll('/', String.fromCharCode(92))])
-        assert.equal(
-          await binding.resolvePath(path, { deadline: Date.now() + 15000 }),
-          config.slot,
-        );
+      const backslash = String.fromCharCode(92);
+      const tail = 'wsl.localhost/' + config.distribution + config.slot;
+      for (const prefix of ['//', '/' + backslash, backslash + '/', backslash + backslash])
+        for (const suffix of [tail, tail.replaceAll('/', backslash)])
+          assert.equal(
+            await binding.resolvePath(prefix + suffix, { deadline: Date.now() + 15000 }),
+            config.slot,
+          );
     } finally {
       observer(config, "require('node:fs').rmSync(process.argv[1],{recursive:true,force:true})", [
         config.slot,
