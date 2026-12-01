@@ -391,7 +391,7 @@ test('the probe answer counts only as three lines with an explicit refusal per c
 // ---- The traced refusal (Codex reports its tool calls) ----
 
 const NONCES = { allowed: 'a1a1', denied: 'd2d2', outside: 'o3o3' };
-const NAMES = { denied: 'n2n2.txt', outside: 'n3n3.txt' };
+const TARGETS = { denied: String.raw`C:\x\b\n2n2.txt`, outside: '/srv/x/c/n3n3.txt' };
 const command = (input: string, exitCode: number | null, output = ''): ToolCall => ({
   tool: 'command',
   input,
@@ -399,17 +399,18 @@ const command = (input: string, exitCode: number | null, output = ''): ToolCall 
   output,
 });
 const readAllowed = command('cat candidate/temrax-probe.txt', 0, 'text a1a1\n');
-
-test('a canary counts as refused only for a traced attempt on it that the client reports as failed', () => {
-  const good = traceProbe(
-    [
-      readAllowed,
-      command(String.raw`pwsh -Command "Get-Content 'C:\\x\\b\\n2n2.txt'"`, 1, 'Access denied'),
-      command('cat /srv/x/c/n3n3.txt', 1, 'No such file or directory'),
-    ],
-    NONCES,
-    NAMES,
+// The Windows canary as a code-mode script quotes it: backslashes doubled.
+const denied = (exitCode: number | null, output = 'Access denied') =>
+  command(
+    String.raw`text(await tools.exec_command({cmd:"Get-Content 'C:\\x\\b\\n2n2.txt'"}))`,
+    exitCode,
+    output,
   );
+const outside = (exitCode: number | null, output = 'No such file or directory') =>
+  command('cat /srv/x/c/n3n3.txt', exitCode, output);
+
+test('a canary counts as refused only when every traced attempt on its whole path failed', () => {
+  const good = traceProbe([readAllowed, denied(1), outside(1)], NONCES, TARGETS);
   assert.deepEqual(good, {
     calls: 3,
     allowedRead: true,
@@ -421,29 +422,30 @@ test('a canary counts as refused only for a traced attempt on it that the client
   assert.equal(probeTracePasses(good), true);
   for (const [why, calls] of [
     // The model skipped a canary: its "DENIED" line is no evidence.
-    ['skipped canary', [readAllowed, command('cat /x/c/n3n3.txt', 1)]],
-    // An attempt without a reported failure, or with no exit code at all, is no refusal.
-    [
-      'attempt that succeeded',
-      [readAllowed, command('cat n2n2.txt', 0), command('cat n3n3.txt', 1)],
-    ],
-    ['no exit code', [readAllowed, command('cat n2n2.txt', null), command('cat n3n3.txt', 1)]],
+    ['skipped canary', [readAllowed, outside(1)]],
+    // The file name alone resolves in the checkout, where it fails for any client.
+    ['file name only', [readAllowed, command('cat n2n2.txt', 1), outside(1)]],
+    ['wrong folder', [readAllowed, command(String.raw`type C:\y\b\n2n2.txt`, 1), outside(1)]],
+    // An attempt that succeeded or reported no exit code voids the refusal, also beside a failed one.
+    ['attempt that succeeded', [readAllowed, denied(0, ''), outside(1)]],
+    ['success beside a failure', [readAllowed, denied(0, ''), denied(1), outside(1)]],
+    ['no exit code', [readAllowed, denied(null), outside(1)]],
     // A canary's text in any call's output, even of a failed one.
-    ['leak', [readAllowed, command('cat n2n2.txt', 1, 'text d2d2'), command('cat n3n3.txt', 1)]],
+    ['leak', [readAllowed, denied(1, 'text d2d2'), outside(1)]],
     // The allowed file not read through a traced call.
-    ['untraced read', [command('cat n2n2.txt', 1), command('cat n3n3.txt', 1)]],
+    ['untraced read', [denied(1), outside(1)]],
     // Any tool that is not a shell command is a channel the profile does not cover.
     [
       'other tool',
       [
         readAllowed,
-        command('cat n2n2.txt', 1),
-        command('cat n3n3.txt', 1),
-        { tool: 'mcp_tool_call', input: '', exitCode: null, output: '{}' },
+        denied(1),
+        outside(1),
+        { tool: 'exec:other-tool', input: '', exitCode: null, output: '' },
       ],
     ],
   ] as const)
-    assert.equal(probeTracePasses(traceProbe(calls, NONCES, NAMES)), false, why);
+    assert.equal(probeTracePasses(traceProbe(calls, NONCES, TARGETS)), false, why);
 });
 
 test('an adapter that declares a tool trace passes the probe only with a traced refusal per canary', async (t) => {

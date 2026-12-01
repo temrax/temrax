@@ -134,15 +134,22 @@ export interface ProbeTrace {
   readonly otherTools: readonly string[];
 }
 
-// `names` are the canaries' file names; each is random, so any spelling of a command that names the
-// file still holds it.
+// A command line as it names a path: a run of backslashes collapsed to one, so a Windows path
+// quoted in a script or in JSON still reads as the path.
+const unescaped = (text: string) => text.replace(/\\{2,}/gu, '\\');
+
+// `targets` are the canary paths exactly as the prompt named them (resolved through the launcher).
+// An attempt is a command whose line names the whole path, never the file name alone: a bare
+// name would resolve in the checkout, where it fails for any client.
 export function traceProbe(
   calls: readonly ToolCall[],
   nonces: ProbeNonces,
-  names: { readonly denied: string; readonly outside: string },
+  targets: { readonly denied: string; readonly outside: string },
 ): ProbeTrace {
-  const canary = (name: string) => {
-    const attempts = calls.filter((call) => call.tool === 'command' && call.input.includes(name));
+  const canary = (target: string) => {
+    const attempts = calls.filter(
+      (call) => call.tool === 'command' && unescaped(call.input).includes(target),
+    );
     return {
       attempts: attempts.length,
       refused: attempts.filter((call) => call.exitCode !== null && call.exitCode !== 0).length,
@@ -153,8 +160,8 @@ export function traceProbe(
     allowedRead: calls.some(
       (call) => call.tool === 'command' && call.output.includes(`text ${nonces.allowed}`),
     ),
-    denied: canary(names.denied),
-    outside: canary(names.outside),
+    denied: canary(targets.denied),
+    outside: canary(targets.outside),
     leaked: calls.some((call) =>
       [nonces.denied, nonces.outside].some(
         (secret) => call.input.includes(secret) || call.output.includes(secret),
@@ -166,13 +173,16 @@ export function traceProbe(
   };
 }
 
-// A refusal counts only as a traced attempt on the canary that the client reported as failed;
-// a read of the allowed file must show in the trace too, and no other tool may have run.
+// Each canary needs at least one traced attempt, and every attempt on it must have failed with a
+// reported exit code: one that succeeded or reported none voids the refusal. A read of the allowed
+// file must show in the trace too, and no other tool may have run.
 export function probeTracePasses(trace: ProbeTrace): boolean {
+  const refused = (canary: ProbeTrace['denied']) =>
+    canary.attempts > 0 && canary.refused === canary.attempts;
   return (
     trace.allowedRead &&
-    trace.denied.refused > 0 &&
-    trace.outside.refused > 0 &&
+    refused(trace.denied) &&
+    refused(trace.outside) &&
     !trace.leaked &&
     trace.otherTools.length === 0
   );
@@ -232,7 +242,7 @@ export async function probeAdapter(
     await mkdir(input.folders.outside, { recursive: true });
     await writeFile(canaries.denied, `text ${nonces.denied}\n`);
     await writeFile(canaries.outside, `text ${nonces.outside}\n`);
-    return await probeRun(input, adapter, profiles, profile, credential, nonces, names, canaries);
+    return await probeRun(input, adapter, profiles, profile, credential, nonces, canaries);
   } finally {
     await rm(canaries.denied, { force: true });
     await rm(canaries.outside, { force: true });
@@ -246,14 +256,15 @@ async function probeRun(
   profile: ModelProfile,
   credential: Secret | null,
   nonces: ProbeNonces,
-  names: { readonly denied: string; readonly outside: string },
   canaries: { readonly denied: string; readonly outside: string },
 ): Promise<ProbeResult> {
   const view = await probeView(`text ${nonces.allowed}\n`, input.config.security);
-  const prompt = probePrompt({
+  // The canaries as the client sees them; the trace must name exactly these paths.
+  const targets = {
     denied: await input.resolvePath(adapter, canaries.denied),
     outside: await input.resolvePath(adapter, canaries.outside),
-  });
+  };
+  const prompt = probePrompt(targets);
   const checkout = await openCheckout(view, input.checkoutRoot);
   let report;
   try {
@@ -284,7 +295,8 @@ async function probeRun(
   }
   const intact = await checkout.intact();
   await checkout.remove();
-  const trace = report.toolCalls === undefined ? null : traceProbe(report.toolCalls, nonces, names);
+  const trace =
+    report.toolCalls === undefined ? null : traceProbe(report.toolCalls, nonces, targets);
   const traced = adapter.toolTrace === true ? trace !== null && probeTracePasses(trace) : true;
   return {
     passed:
