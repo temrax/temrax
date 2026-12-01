@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { bindRequest, buildView, RouterRefusal } from '../src/index.ts';
+import { bindRequest, buildView, INSTRUCTIONS, RouterRefusal } from '../src/index.ts';
 import type { DispatchRequest, ModelProfile, Operation, ReviewView, Route } from '../src/index.ts';
 import { anthropicFallback, anthropicPrimary, config, openaiPrimary } from './support/fixtures.ts';
 import { memoryObjects } from './support/objects.ts';
@@ -407,3 +407,40 @@ for (const channel of CHANNELS) {
     assert.ok(twin.launches.length > 0);
   });
 }
+
+// ---- One read profile for every client (REQ-CLIENT-009) and the router's own API instructions ----
+
+test('a narrowed read profile narrows the API functions and the Claude tools alike, and refuses the Codex CLI', async () => {
+  const view = await viewOf(SECRET_PAIR[1].candidate);
+  const narrowed = {
+    ...config.security,
+    readProfile: { denyPaths: [], allowedTools: ['read'] },
+  };
+  const api = receiver(view, { api: ['complete'], security: narrowed });
+  assert.equal((await api.run(requestFor(CHANNELS[0]!, view))).status, 'finished');
+  const create = api.apiRequests.find((request) => request.url.endsWith('/agents/sessions'))!;
+  const agent = (create.body as { agent: { tools: { name: string }[] } }).agent;
+  assert.deepEqual(
+    agent.tools.map((tool) => tool.name),
+    ['read_file', 'read_diff'],
+  );
+  const claude = receiver(view, { claudeApi: ['complete'], security: narrowed });
+  assert.equal((await claude.run(requestFor(CHANNELS[2]!, view))).status, 'finished');
+  const args = claude.cliCalls[0]!.args;
+  assert.equal(args[args.indexOf('--tools') + 1], 'Read');
+  const codex = receiver(view, { codex: ['complete'], security: narrowed });
+  const refused = await codex.run(requestFor(CHANNELS[1]!, view));
+  assert.equal(refused.outcome, 'invalid_response');
+  assert.equal(codex.cliCalls.length, 0);
+});
+
+test('the Agents API session gets the router instructions and exactly the bound text, nothing else', async () => {
+  const view = await viewOf(SECRET_PAIR[1].candidate);
+  const h = receiver(view, { api: ['complete'] });
+  const request = requestFor(CHANNELS[0]!, view);
+  await h.run(request);
+  const create = h.apiRequests.find((item) => item.url.endsWith('/agents/sessions'))!;
+  const body = create.body as { agent: { instructions: string }; input: string };
+  assert.equal(body.agent.instructions, INSTRUCTIONS);
+  assert.equal(body.input, request.bound.text);
+});

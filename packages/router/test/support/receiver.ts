@@ -11,6 +11,7 @@ import {
   dispatch,
   ProviderRegistry,
   readFunctions,
+  readProfiles,
 } from '../../src/index.ts';
 import type {
   DispatchRequest,
@@ -121,7 +122,10 @@ export function readEverything(view: ReviewView) {
 
 export function receiver(view: ReviewView, script: ReceiverScript) {
   const apiSteps = [...(script.api ?? [])];
-  const definitions = readFunctions(view).definitions;
+  const definitions = readFunctions(
+    view,
+    readProfiles((script.security ?? config.security).readProfile, []).functions,
+  ).definitions;
   const api = recordingTransport((model) => {
     const step = apiSteps.shift();
     if (step === undefined) throw new Error('unexpected API session');

@@ -8,6 +8,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -452,6 +453,16 @@ test('a checkout holds exactly the released files, is read-only, and any change 
   chmodSync(join(checkout.path, 'base', 'src', 'a.ts'), 0o644);
   chmodSync(join(checkout.path, 'base', 'src', 'a.ts'), 0o444);
   assert.equal(await checkout.intact(), false, 'a mode change and its revert are detected');
+});
+
+test('a checkout moved away and back during the call is detected', async (t) => {
+  const view = await pair({}, { 'a.txt': 'a\n' });
+  const checkout = await openCheckout(view, checkoutRoot());
+  t.after(() => checkout.remove());
+  renameSync(checkout.path, `${checkout.path}-moved`);
+  renameSync(`${checkout.path}-moved`, checkout.path);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await checkout.intact(), false);
 });
 
 test('a checkout root that is not canonical is refused; a removed checkout leaves nothing', async (t) => {
