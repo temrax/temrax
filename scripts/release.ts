@@ -74,6 +74,7 @@ export interface PackedPackage {
   readonly tarball: string;
   readonly sha512: string;
   readonly files: readonly string[];
+  readonly entries: readonly string[];
   readonly build: BuildRecord;
 }
 
@@ -373,6 +374,7 @@ export function pack(out: string): ReleaseManifest {
       tarball,
       sha512: sha512(join(tarballs, tarball)),
       files: walk(extracted).sort(),
+      entries: entryLines(readJson<Manifest>(join(extracted, 'package.json'))),
       build,
     });
   }
@@ -390,6 +392,7 @@ export function pack(out: string): ReleaseManifest {
     process.stdout.write(
       `${entry.name}@${entry.version} ${entry.tarball} ${entry.sha512}\n` +
         `  built with TypeScript ${entry.build.builtWith}; ${how}\n` +
+        entry.entries.map((line) => `  ${line}\n`).join('') +
         entry.files.map((file) => `  ${file}\n`).join(''),
     );
   }
@@ -433,6 +436,34 @@ interface NpmDryRun {
   readonly files?: readonly { readonly path: string }[];
 }
 
+/**
+ * npm's `publish --json` report: one package object (npm 11.9), or that object under the
+ * package's name as the only key (npm 11.20). Anything else is refused.
+ */
+export function dryRunReport(output: string, name: string): NpmDryRun {
+  const report = JSON.parse(output) as Record<string, unknown>;
+  if (typeof report['name'] === 'string') return report as NpmDryRun;
+  const keys = Object.keys(report);
+  const inner = report[name];
+  if (keys.length === 1 && keys[0] === name && typeof inner === 'object' && inner !== null)
+    return inner as NpmDryRun;
+  throw new Error(`npm's dry-run report for ${name} has an unknown shape`);
+}
+
+/** The packed manifest's entry points and binaries, one line each, for the dry-run report. */
+export function entryLines(packed: Manifest): string[] {
+  const lines = Object.entries(packed.exports ?? {}).map(([key, target]) =>
+    typeof target === 'string'
+      ? `export ${key} -> ${target}`
+      : `export ${key} -> ${Object.entries(target as Record<string, string>)
+          .map(([condition, file]) => `${condition} ${file}`)
+          .join(', ')}`,
+  );
+  const bin = typeof packed.bin === 'object' ? packed.bin : {};
+  for (const [name, file] of Object.entries(bin)) lines.push(`bin ${name} -> ${file}`);
+  return lines;
+}
+
 export function publish(from: string, dryRun: boolean): void {
   const manifest = readRelease(from);
   if (!dryRun) {
@@ -452,7 +483,7 @@ export function publish(from: string, dryRun: boolean): void {
       run('npm', args, from);
       continue;
     }
-    const report = JSON.parse(run('npm', [...args, '--dry-run'], from, true)) as NpmDryRun;
+    const report = dryRunReport(run('npm', [...args, '--dry-run'], from, true), entry.name);
     const files = (report.files ?? []).map((file) => file.path).sort();
     const differences = compareFiles(files, entry.files);
     if (report.name !== entry.name || report.version !== entry.version || differences.length > 0)
@@ -460,7 +491,8 @@ export function publish(from: string, dryRun: boolean): void {
         `npm would publish something else for ${entry.name}:\n${differences.join('\n')}`,
       );
     process.stdout.write(
-      `${entry.name}@${entry.version}: npm would publish the ${files.length} checked files\n`,
+      `${entry.name}@${entry.version}: npm would publish the ${files.length} checked files\n` +
+        entry.entries.map((line) => `  ${line}\n`).join(''),
     );
   }
 }

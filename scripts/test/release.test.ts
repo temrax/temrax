@@ -18,6 +18,8 @@ import {
   checkReleaseWorkflow,
   checkTag,
   compareFiles,
+  dryRunReport,
+  entryLines,
   expectedFiles,
   npmQualifies,
   parseArguments,
@@ -412,6 +414,7 @@ function release(t: test.TestContext, privateFlag = false): string {
           tarball: 'temrax-lantern-0.1.0.tgz',
           sha512: sha512(tarball),
           files: ['package.json'],
+          entries: [],
         },
       ],
     }),
@@ -443,6 +446,41 @@ test('npm qualifies for trusted publishing from 11.5.1', () => {
     assert.equal(npmQualifies(version), true, version);
   for (const version of ['11.5.0', '10.9.4', '11.4.99'])
     assert.equal(npmQualifies(version), false, version);
+});
+
+test("npm's dry-run report is read in both known shapes and refused in any other", () => {
+  const inner = { name: '@temrax/lantern', version: '0.1.0', files: [{ path: 'package.json' }] };
+  assert.deepEqual(dryRunReport(JSON.stringify(inner), '@temrax/lantern'), inner);
+  assert.deepEqual(
+    dryRunReport(JSON.stringify({ '@temrax/lantern': inner }), '@temrax/lantern'),
+    inner,
+  );
+  for (const other of [
+    { '@temrax/other': inner },
+    { '@temrax/lantern': inner, '@temrax/other': inner },
+    { '@temrax/lantern': 'text' },
+    {},
+  ])
+    assert.throws(() => dryRunReport(JSON.stringify(other), '@temrax/lantern'), /unknown shape/);
+});
+
+test('the dry-run report names every entry point and the binary', () => {
+  assert.deepEqual(
+    entryLines({
+      name: 'temrax',
+      version: '0.1.0',
+      exports: {
+        '.': { types: './dist/src/index.d.ts', default: './dist/src/index.js' },
+        './data.json': './dist/data.json',
+      },
+      bin: { temrax: './dist/src/main.js' },
+    }),
+    [
+      'export . -> types ./dist/src/index.d.ts, default ./dist/src/index.js',
+      'export ./data.json -> ./dist/data.json',
+      'bin temrax -> ./dist/src/main.js',
+    ],
+  );
 });
 
 // ---- Version and arguments ----
