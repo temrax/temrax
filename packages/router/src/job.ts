@@ -117,7 +117,14 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     0,
   );
   if (spent > limits.budgetUsd.job) limit = 'budget_exceeded';
-  else if (dispatched.outcome === 'limit_exceeded' && clock() >= deadline)
+  // A job whose deadline passed is late however its last attempt ended, unless the attempt stopped
+  // for a reason of its own (a refusal, an invalid answer and the like keep their cause).
+  else if (
+    dispatched.cause === null &&
+    clock() >= deadline &&
+    (dispatched.status === 'finished' ||
+      (dispatched.outcome !== null && HALT_OUTCOMES.includes(dispatched.outcome)))
+  )
     limit = 'time_limit_exceeded';
   else if (
     dispatched.status === 'finished' &&

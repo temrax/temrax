@@ -26,6 +26,7 @@ import {
   ended,
   job,
   scripted,
+  USAGE,
 } from './support/jobs.ts';
 import type { Script, Step } from './support/jobs.ts';
 
@@ -292,4 +293,93 @@ test('a state directory that exists already stops the job before any call', asyn
   assert.equal(cause(result), 'save_failed');
   assert.deepEqual(calls, []);
   assert.equal(read(space.target), ORIGINAL);
+});
+
+test('a target the job turned into a directory still ends in a result: the restore fails', async (t) => {
+  const space = workspace(t);
+  const { result, workspace: state } = await qa(space.write(), {
+    anthropicSubscription: [
+      (request) => {
+        rmSync(space.target);
+        mkdirSync(space.target);
+        return ended('model_refused')(request);
+      },
+    ],
+  });
+  assert.equal(cause(result), 'restore_failed');
+  assert.equal(state, 'partial');
+});
+
+test('claim 19: a budget that forbids the next API attempt halts before the restore', async (t) => {
+  const space = workspace(t);
+  const exact = { ...job({ operation: 'qa' }).limits, budgetUsd: { job: 0.3 } };
+  const halted = await qa(
+    space.write(),
+    {
+      anthropicApi: [ended('unavailable', USAGE)],
+      anthropicSubscription: [
+        writes(space.target, 'partial on the subscription', ended('unavailable')),
+      ],
+    },
+    {
+      configuredRoute: 'api-first',
+      profiles: [anthropicPrimary, anthropicFallback],
+      limits: exact,
+    },
+  );
+  assert.equal(cause(halted.result), 'budget_exceeded');
+  assert.equal(halted.calls.length, 2);
+  assert.equal(halted.workspace, 'partial');
+  assert.equal(read(space.target), 'partial on the subscription');
+  assert.equal(read(join(space.root, 'state', 'halt', '0')), 'partial on the subscription');
+
+  // The twin with budget left: the workspace is restored and the fallback profile runs.
+  const twin = workspace(t);
+  const seen: string[] = [];
+  const ran = await qa(
+    twin.write(),
+    {
+      anthropicApi: [
+        ended('unavailable', USAGE),
+        (request) => {
+          seen.push(read(twin.target));
+          return answer('finished')(request);
+        },
+      ],
+      anthropicSubscription: [
+        writes(twin.target, 'partial on the subscription', ended('unavailable')),
+      ],
+    },
+    { configuredRoute: 'api-first', profiles: [anthropicPrimary, anthropicFallback] },
+  );
+  assert.equal(ran.result.status, 'finished');
+  assert.deepEqual(seen, [ORIGINAL]);
+});
+
+test('claim 19: an unchanged target the job replaced by a link to equal outside bytes fails the restore', async (t) => {
+  const space = workspace(t);
+  const outsideFile = join(space.outside, 'same-bytes.md');
+  writeFileSync(outsideFile, ORIGINAL);
+  const {
+    result,
+    calls,
+    workspace: state,
+  } = await qa(
+    space.write(),
+    {
+      anthropicSubscription: [
+        (request) => {
+          rmSync(space.target);
+          linkSync(outsideFile, space.target);
+          return ended('unavailable')(request);
+        },
+        answer('finished'),
+      ],
+    },
+    { profiles: [anthropicPrimary, anthropicFallback] },
+  );
+  assert.equal(cause(result), 'restore_failed');
+  assert.equal(calls.length, 1, 'the fallback never writes through the link');
+  assert.equal(state, 'partial');
+  assert.equal(read(outsideFile), ORIGINAL);
 });

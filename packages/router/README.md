@@ -115,14 +115,18 @@ A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `bud
 
 ## Verdict, findings and report state
 
-- **Verdict.** Only a canonical line `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES` (emphasis
-  around the tokens and a heading mark allowed) becomes the verdict line. A verdict stated only in
-  prose, by a label such as `Verdict:`, `Decision:` or `Recommendation:` with a known value, or by
-  a line that is only `PASS`, `FAIL`, `APPROVED` and the like, is recorded as the cause
-  `verdict_prose_approve` or `verdict_prose_request_changes` and never read as an approval. Two
-  different canonical verdicts, a line naming both, or a canonical verdict beside a different
-  prose verdict give `verdict_contradictory`; nothing gives `verdict_missing`. Text in fenced code
-  blocks states no verdict.
+- **Verdict.** Only a canonical line `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES` with nothing
+  else on it (emphasis around the tokens, a heading mark and a closing period allowed) becomes the
+  verdict line. Every other verdict statement is prose: a label such as `Verdict:`, `Decision:` or
+  `Recommendation:` with a known value (a verdict label followed by further text included), a line
+  that is only `PASS`, `FAIL`, `APPROVED` and the like, or a sentence such as "I request changes",
+  "we cannot approve", "should not be merged" or "changes are required". A prose-only verdict is
+  recorded as the cause `verdict_prose_approve` or `verdict_prose_request_changes` and never read
+  as an approval. Two different canonical verdicts, a canonical verdict beside a different prose
+  verdict, or a canonical approval beside an in-scope blocker or major in the field form give
+  `verdict_contradictory`; nothing gives `verdict_missing`. Text in fenced code blocks states no
+  verdict. Prose recognition is a closed list of forms, so it can only block an approval, never
+  create one.
 - **Findings.** A finding is a line in the review contract's field form,
   `FINDING: <severity> | ...`, or a line that starts with its severity (`blocker`, `major`, `minor`,
   optionally in a list item, bold or brackets) followed by a location: a path with a line or line
@@ -141,9 +145,10 @@ The file guard then
 
 1. saves every target's initial bytes to `<state>/before` (with a manifest of paths and SHA-256)
    before the first attempt;
-2. restores every changed target before each billing switch and model fallback, after checking it
-   again with the shared rule: a target the job replaced by a link or moved out of the allowed
-   directories is never written through, and the job stops with `restore_failed`;
+2. before each billing switch and model fallback checks every target again with the shared rule,
+   changed or not, and restores each changed one: a target the job replaced by a link or moved out
+   of the allowed directories is never written through or handed to the next attempt, and the job
+   stops with `restore_failed`;
 3. on a halt (the caller's stop, a time limit, a budget, an interrupted attempt or any other
    limit) leaves the partial state in place and copies it to `<state>/halt`;
 4. after any other failed end restores the initial state, removing files the job created.
@@ -155,8 +160,10 @@ The file guard then
 carries `router.timeoutMs` and `router.maxBudgetUsd`; `routerLimits(config.router)` maps them and
 takes the other limits from `ROUTER_LIMIT_DEFAULTS`. Each exceedance is a cause in the result:
 `prompt_limit_exceeded` and `image_limit_exceeded` before any call; `time_limit_exceeded` when the
-job's deadline passes; `budget_exceeded` when the API attempts have spent the job budget (no
-further API attempt starts; a zero budget allows none) or a finished attempt went above it;
+job's deadline passes, also for an answer that completed after it; `budget_exceeded` when the API
+attempts have spent the job budget (no further API attempt starts, and the job halts before any
+restore, so a writing job keeps its partial state; a zero budget allows none) or a finished
+attempt went above it;
 `answer_limit_exceeded` for an answer above `answerBytes`. A provider's own limit stays
 `limit_exceeded`.
 

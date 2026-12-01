@@ -39,11 +39,11 @@ function proseLines(text: string): string[] {
   return kept;
 }
 
-const VERDICTS = /\b(APPROVE|REQUEST_CHANGES)\b/gu;
 // The canonical line, as the contract asks for it: `VERDICT: APPROVE` or
-// `VERDICT: REQUEST_CHANGES`, with optional emphasis around the tokens and an optional heading mark.
+// `VERDICT: REQUEST_CHANGES` and nothing else on the line, apart from emphasis around the tokens, a
+// heading mark and a closing period. A verdict label with any further text is prose.
 const CANONICAL =
-  /^[ \t]*(?:#{1,6}[ \t]+)?[*_`]*VERDICT[*_`]*[ \t]*:[*_` \t]*(APPROVE|REQUEST_CHANGES)\b(.*)$/u;
+  /^[ \t]*(?:#{1,6}[ \t]+)?[*_`]*VERDICT[*_`]*[ \t]*:[*_` \t]*(APPROVE|REQUEST_CHANGES)[*_` \t]*\.?[*_` \t]*$/u;
 const LABEL =
   /^[ \t]*(?:#{1,6}[ \t]+|[-*+][ \t]+|>[ \t]*)?[*_`]*(?:final[ \t]+)?(?:verdict|decision|recommendation|result|outcome|conclusion|assessment|overall(?:[ \t]+(?:verdict|assessment|result))?)[*_`]*[ \t]*(?::|[ \t][-–—][ \t])[*_`" \t]*(.*)$/iu;
 const PROSE_APPROVE =
@@ -52,6 +52,21 @@ const PROSE_CHANGES =
   /^(?:request[ _-]changes|changes[ _-]requested|changes[ _-]required|needs[ _-]changes|reject|rejected|fail|failed)(?![\p{L}\p{N}_])/iu;
 const BARE =
   /^[ \t]*(?:#{1,6}[ \t]+)?[*_`"]*(approve|approved|pass|passed|lgtm|request[ _-]changes|changes[ _-]requested|reject|rejected|fail|failed)[*_`"]*[ \t]*\.?[*_`"]*[ \t]*$/iu;
+// Verdicts stated in a sentence, anywhere in a line. Negative forms are listed first and win: a
+// sentence that withholds an approval is no approval.
+const SENTENCE_CHANGES = [
+  /\b(?:I|we)\s+(?:(?:would|will|must|hereby|therefore|thus|still|should|have\s+to|need\s+to)\s+)*(?:request(?:ing)?\s+changes|reject|block)\b/iu,
+  /\b(?:I|we)\s+(?:(?:would|will|must|should|can|could|do|does)\s*)?(?:not|n't|cannot)\s+(?:yet\s+)?(?:approve|accept)\b/iu,
+  /\b(?:do\s+not|don't|should\s+not|shouldn't|must\s+not|cannot|can't)\s+(?:yet\s+)?(?:be\s+)?merged?\b/iu,
+  /\bnot\s+(?:yet\s+)?(?:ready|safe)\s+(?:to|for)\s+merg/iu,
+  /(?<!\bno\s)\bchanges\s+(?:are\s+)?(?:requested|required)\b/iu,
+];
+const SENTENCE_APPROVE =
+  /\b(?:I|we)\s+(?:(?:would|will|hereby|therefore|thus|can)\s+)*(?:approve|accept)\b(?!\s+(?:once|after|if|when|only))/iu;
+// A blocker or major the reviewer marks in scope, in the contract's field form; the contract allows
+// an approval only without one.
+const SERIOUS_FINDING =
+  /^\s*(?:[-*+]\s+)?(?:\*\*|__)?FINDING(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\[?(?:blocker|major)\]?(?:\*\*|__)?\s*\|\s*in-scope\s*\|/iu;
 
 function proseValue(value: string): Verdict | null {
   if (PROSE_APPROVE.test(value)) return 'APPROVE';
@@ -59,38 +74,41 @@ function proseValue(value: string): Verdict | null {
   return null;
 }
 
-// Reads the verdict of a review answer. The canonical line must stand alone in its value: a line
-// that names both verdicts (an echoed template) contradicts itself. Two different canonical
-// verdicts, or a canonical verdict and a different prose verdict, are a contradiction.
+// Every verdict a non-canonical line states: by a label, as a bare value or in a sentence.
+function proseVerdicts(line: string): Verdict[] {
+  const found: Verdict[] = [];
+  const labelled = LABEL.exec(line);
+  const value = labelled ? proseValue(labelled[1]!) : null;
+  if (value) found.push(value);
+  const bare = BARE.exec(line);
+  if (bare) found.push(proseValue(bare[1]!)!);
+  if (SENTENCE_CHANGES.some((pattern) => pattern.test(line))) found.push('REQUEST_CHANGES');
+  else if (SENTENCE_APPROVE.test(line)) found.push('APPROVE');
+  return found;
+}
+
+// Reads the verdict of a review answer. Only a canonical line can become the verdict; every other
+// verdict statement is prose. Two different canonical verdicts, a canonical verdict beside a
+// different prose verdict, and an approval beside an in-scope blocker or major are contradictions.
 export function parseVerdict(text: string | null): VerdictReading {
   const canonical = new Set<Verdict>();
   const prose = new Set<Verdict>();
-  let selfContradicting = false;
+  let serious = false;
   for (const line of proseLines(text ?? '')) {
     const strict = CANONICAL.exec(line);
     if (strict) {
       canonical.add(strict[1] as Verdict);
-      for (const other of strict[2]!.matchAll(VERDICTS)) {
-        canonical.add(other[1] as Verdict);
-        selfContradicting = true;
-      }
       continue;
     }
-    const labelled = LABEL.exec(line);
-    const value = labelled ? proseValue(labelled[1]!) : null;
-    if (value) {
-      prose.add(value);
-      continue;
-    }
-    const bare = BARE.exec(line);
-    if (bare) prose.add(proseValue(bare[1]!)!);
+    if (SERIOUS_FINDING.test(line)) serious = true;
+    for (const value of proseVerdicts(line)) prose.add(value);
   }
-  if (selfContradicting || canonical.size > 1) return { kind: 'contradictory' };
+  if (canonical.size > 1) return { kind: 'contradictory' };
   if (canonical.size === 1) {
     const only = [...canonical][0]!;
-    return [...prose].some((value) => value !== only)
-      ? { kind: 'contradictory' }
-      : { kind: 'line', verdict: only };
+    if ([...prose].some((value) => value !== only)) return { kind: 'contradictory' };
+    if (only === 'APPROVE' && serious) return { kind: 'contradictory' };
+    return { kind: 'line', verdict: only };
   }
   if (prose.size > 1) return { kind: 'contradictory' };
   if (prose.size === 1) return { kind: 'prose', verdict: [...prose][0]! };

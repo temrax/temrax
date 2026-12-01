@@ -40,9 +40,9 @@ const last = (result: Result) => result.attempts.at(-1)?.outcome;
 
 // ---- Verdict reading ----
 
-test('a canonical verdict line is the verdict; emphasis and a heading mark are allowed', () => {
+test('a canonical verdict line is the verdict; emphasis, a heading mark and a period are allowed', () => {
   assert.deepEqual(parseVerdict('Notes.\nVERDICT: APPROVE'), { kind: 'line', verdict: 'APPROVE' });
-  assert.deepEqual(parseVerdict('VERDICT: **REQUEST_CHANGES** for candidate x'), {
+  assert.deepEqual(parseVerdict('VERDICT: **REQUEST_CHANGES**.'), {
     kind: 'line',
     verdict: 'REQUEST_CHANGES',
   });
@@ -67,6 +67,11 @@ test('a prose-only verdict is recorded as prose, never as a verdict line', () =>
     '- Recommendation: LGTM',
     'Summary of the review.\n\nPASS',
     'verdict: APPROVE',
+    // Any text after the canonical token makes the line prose.
+    'VERDICT: APPROVE; Decision: reject',
+    'VERDICT: APPROVE; request changes before merging',
+    'VERDICT: APPROVE or REQUEST_CHANGES',
+    'We approve this change.',
   ])
     assert.deepEqual(prose(text), { kind: 'prose', verdict: 'APPROVE' }, text);
   for (const text of [
@@ -75,6 +80,9 @@ test('a prose-only verdict is recorded as prose, never as a verdict line', () =>
     '**Outcome:** rejected',
     'Overall assessment: changes requested',
     '> Conclusion: fail',
+    'VERDICT: REQUEST_CHANGES for candidate x',
+    'I request changes before merging.',
+    'We cannot approve this yet.',
   ])
     assert.deepEqual(prose(text), { kind: 'prose', verdict: 'REQUEST_CHANGES' }, text);
 });
@@ -84,10 +92,30 @@ test('a contradicting or self-contradicting verdict is never an approval', () =>
     'VERDICT: APPROVE\nVERDICT: REQUEST_CHANGES',
     'VERDICT: APPROVE\n\nFAIL',
     'Recommendation: request changes\nVERDICT: APPROVE',
-    'VERDICT: APPROVE or REQUEST_CHANGES',
     'Verdict: approve\nDecision: reject',
+    // Sentence-form verdicts beside a canonical approval.
+    'VERDICT: APPROVE\nI request changes before merging.',
+    'VERDICT: APPROVE\nWe cannot approve this yet.',
+    'VERDICT: APPROVE\nThis should not be merged as it stands.',
+    'VERDICT: APPROVE\nThe change is not ready to merge.',
+    'VERDICT: APPROVE\nChanges are required in the guard.',
+    // An approval beside an in-scope blocker or major in the contract's field form.
+    'VERDICT: APPROVE\nFINDING: major | in-scope | T1 | src/a.ts:1 | evidence | change',
+    'VERDICT: APPROVE\n- FINDING: **blocker** | in-scope | T4 | src/b.ts:2 | evidence | change',
   ])
     assert.deepEqual(parseVerdict(text), { kind: 'contradictory' }, text);
+  // The permitted twins.
+  for (const [text, verdict] of [
+    ['VERDICT: APPROVE\nI approve; no changes are required.', 'APPROVE'],
+    ['VERDICT: REQUEST_CHANGES\nI request changes before merging.', 'REQUEST_CHANGES'],
+    ['VERDICT: APPROVE\nFINDING: major | out-of-scope | other | src/a.ts:1 | e | c', 'APPROVE'],
+    ['VERDICT: APPROVE\nFINDING: minor | in-scope | T1 | src/a.ts:1 | e | c', 'APPROVE'],
+    [
+      'VERDICT: REQUEST_CHANGES\nFINDING: major | in-scope | T1 | src/a.ts:1 | e | c',
+      'REQUEST_CHANGES',
+    ],
+  ] as const)
+    assert.deepEqual(parseVerdict(text), { kind: 'line', verdict }, text);
 });
 
 test('no verdict, an unknown token or a verdict inside a code fence is missing', () => {
@@ -551,4 +579,58 @@ test('each exceeded limit is a structured cause in the result', async () => {
     { clock },
   );
   assert.equal(blocked(outcome.result), 'limit_exceeded');
+});
+
+test('a completed answer after the job deadline is late, not finished; before it, it finishes', async () => {
+  let now = 1_000;
+  const timed = { ...LIMITS, limits: { ...LIMITS.limits, jobTimeoutMs: 100 } };
+  const late = await runJob(
+    job({ operation: 'review', limits: timed }),
+    context(
+      scripted({
+        openaiApi: [
+          (request) => {
+            now += 100;
+            return answer('VERDICT: APPROVE')(request);
+          },
+        ],
+      }).registry,
+      { clock: () => now },
+    ),
+  );
+  assert.equal(blocked(late.result), 'time_limit_exceeded');
+  assert.equal(last(late.result), 'limit_exceeded');
+  now = 1_000;
+  const onTime = await runJob(
+    job({ operation: 'review', limits: timed }),
+    context(
+      scripted({
+        openaiApi: [
+          (request) => {
+            now += 99;
+            return answer('VERDICT: APPROVE')(request);
+          },
+        ],
+      }).registry,
+      { clock: () => now },
+    ),
+  );
+  assert.equal(onTime.result.status, 'finished');
+  // A stop for a reason of its own keeps that reason even past the deadline.
+  now = 1_000;
+  const refused = await runJob(
+    job({ operation: 'review', limits: timed }),
+    context(
+      scripted({
+        openaiApi: [
+          (request) => {
+            now += 100;
+            return ended('model_refused')(request);
+          },
+        ],
+      }).registry,
+      { clock: () => now },
+    ),
+  );
+  assert.equal(blocked(refused.result), 'model_refused');
 });

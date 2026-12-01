@@ -77,9 +77,9 @@ export interface FileWorkspaceGuard extends WorkspaceGuard {
 }
 
 // The workspace guard of a writing job over files. `save` keeps the initial state in memory and in
-// <stateDirectory>/before before the first attempt. `restore` writes back every changed target,
-// each on its own, after checking it again with the shared rule: a target the job replaced by a
-// link, or moved out of the allowed directories, is never written through, and the restore fails.
+// <stateDirectory>/before before the first attempt. `restore` checks every target again with the
+// shared rule and writes back each changed one on its own: a target the job replaced by a link, or
+// moved out of the allowed directories, is never written through, and the restore fails.
 export function fileWorkspaceGuard(
   write: QaWrite,
   filesystem: PathFileSystem = nativePathFileSystem,
@@ -101,13 +101,15 @@ export function fileWorkspaceGuard(
       for (const [index, target] of targets.entries()) {
         try {
           const original = initial[index] ?? null;
-          if (sameBytes(readTarget(target), original)) continue;
+          // Every target is checked, also an unchanged one: the next attempt writes to it, and a
+          // link to an outside file with the same bytes must not survive the restore.
           const decision = await checkRestrictedAccess(
             { operation: 'write', path: target },
             write.policy,
             filesystem,
           );
           if (!decision.allowed) throw new Error(decision.reason);
+          if (sameBytes(readTarget(target), original)) continue;
           if (original === null) rmSync(target, { force: true });
           else writeFileSync(target, original);
         } catch {
@@ -122,7 +124,14 @@ export function fileWorkspaceGuard(
     changed() {
       if (saved === null) return false;
       const initial = saved;
-      return current().some((bytes, index) => !sameBytes(bytes, initial[index] ?? null));
+      // A target that can no longer be read as a file (the job made it a directory, say) changed.
+      return targets.some((target, index) => {
+        try {
+          return !sameBytes(readTarget(target), initial[index] ?? null);
+        } catch {
+          return true;
+        }
+      });
     },
   };
 }

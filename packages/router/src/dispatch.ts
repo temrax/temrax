@@ -247,6 +247,12 @@ export async function dispatch(
     // A halt during the attempt keeps the partial state: no restore, no further attempt.
     if (request.signal?.aborted) return stopped('aborted');
     if (request.deadline !== undefined && clock() >= request.deadline) return stopped('deadline');
+    // A spent budget that forbids the next API attempt is a halt as well: it stops before the
+    // restore, so the partial state stays.
+    // The same billing the switch or fallback below sets.
+    const nextBilling: Billing = action === 'switch_billing' || spent ? 'subscription' : start;
+    if (nextBilling === 'api' && request.budgetUsd !== undefined && !(spentUsd < request.budgetUsd))
+      return stopped('budget');
     if (request.guard) {
       try {
         await request.guard.restore();
