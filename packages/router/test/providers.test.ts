@@ -439,6 +439,65 @@ test('openai-agents-api: every function call is answered once with its read func
   assert.match(JSON.stringify(results[0]!.body), /1: export const example = 2;/u);
 });
 
+// The live Agents API sends a call's arguments as a JSON object, not as JSON text.
+test('openai-agents-api: arguments as a JSON object are read like JSON text; another shape is refused', async () => {
+  const answered = async (given: unknown) => {
+    const action = {
+      type: 'function_call',
+      call_id: 'call-1',
+      turn_id: 'turn-1',
+      name: 'read_file',
+      arguments: given,
+    };
+    const h = api(() =>
+      sse([
+        created('example-gpt-large'),
+        { type: 'agent.session.requires_action', session: { required_actions: [action] } },
+        ...completedTurn('example-gpt-large').slice(1),
+      ]),
+    );
+    assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
+    const results = h.requests.filter((item) =>
+      JSON.stringify(item.body ?? '').includes('tool_result'),
+    );
+    assert.equal(results.length, 1);
+    return JSON.stringify(results[0]!.body);
+  };
+  assert.match(await answered({ path: 'src/example.ts' }), /1: export const example = 2;/u);
+  assert.match(await answered('{"path":"src/example.ts"}'), /1: export const example = 2;/u);
+  for (const given of [['src/example.ts'], 7, true])
+    assert.match(await answered(given), /refused: invalid arguments/u, JSON.stringify(given));
+});
+
+// A value too deeply nested to write as text refuses that one call; the next call is answered.
+test('openai-agents-api: deeply nested arguments refuse their call only; the attempt goes on', async () => {
+  const depth = 20000;
+  const deep = `${'['.repeat(depth)}${']'.repeat(depth)}`;
+  const call = (id: string, args: string) =>
+    `{"type":"function_call","call_id":"${id}","turn_id":"turn-1","name":"read_file","arguments":${args}}`;
+  const events = [
+    `data: ${JSON.stringify(created('example-gpt-large'))}`,
+    `data: {"type":"agent.session.requires_action","session":{"required_actions":[${call('call-1', `{"path":${deep}}`)},${call('call-2', '{"path":"src/example.ts"}')}]}}`,
+    ...completedTurn('example-gpt-large')
+      .slice(1)
+      .map((event) => `data: ${JSON.stringify(event)}`),
+  ];
+  const h = api(
+    () =>
+      new Response(events.map((line) => `${line}\n\n`).join(''), {
+        status: 200,
+        headers: { 'content-type': 'text/event-stream' },
+      }),
+  );
+  assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
+  const results = h.requests
+    .filter((item) => JSON.stringify(item.body ?? '').includes('tool_result'))
+    .map((item) => JSON.stringify(item.body));
+  assert.equal(results.length, 2);
+  assert.match(results[0]!, /refused: invalid arguments/u);
+  assert.match(results[1]!, /1: export const example = 2;/u);
+});
+
 test('openai-agents-api: another model, effort or tool set stops before any function call', async () => {
   for (const event of [
     created('example-gpt-small'),
