@@ -102,7 +102,7 @@
           {
             "item": "toy-cover",
             "reason": "excluded",
-            "mandatory": true
+            "requiredForOperation": false
           }
         ]
       ]
@@ -342,5 +342,66 @@
     "expect": "invalid_document",
     "edits": [["attempts.0.outcome", "unavailable"]],
     "semantic": true
+  },
+  {
+    "name": "Omitted required input prevents a completed review",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [
+      [
+        "binding.omissions",
+        [
+          {
+            "item": "toy-cover",
+            "reason": "excluded",
+            "requiredForOperation": true
+          }
+        ]
+      ]
+    ]
+  },
+  {
+    "name": "Omitted required input prevents a completed domain report",
+    "base": "qa",
+    "expect": "invalid_document",
+    "edits": [
+      [
+        "binding.omissions",
+        [
+          {
+            "item": "toy-cover",
+            "reason": "unreadable",
+            "requiredForOperation": true
+          }
+        ]
+      ]
+    ]
+  },
+  {
+    "edits": [
+      [
+        "binding",
+        {
+          "format": "evidence-bytes-v1",
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "candidate": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "diffSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "viewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "attachments": [],
+          "omissions": [
+            {
+              "requiredForOperation": true,
+              "reason": "excluded",
+              "item": "toy-cover"
+            }
+          ]
+        }
+      ],
+      ["cause", "required_input_omitted"]
+    ],
+    "base": "refusal",
+    "name": "A refusal preserves missing required content",
+    "expect": "accept"
   }
 ]

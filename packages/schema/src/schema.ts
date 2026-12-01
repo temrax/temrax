@@ -10,7 +10,7 @@ type Schema =
       readonly $defs?: Readonly<Record<string, Schema>>;
       readonly $ref?: string;
       readonly type?: string;
-      readonly const?: string | number;
+      readonly const?: string | number | boolean;
       readonly enum?: readonly string[];
       readonly minimum?: number;
       readonly maximum?: number;

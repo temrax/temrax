@@ -57,7 +57,7 @@
           "const": "finished"
         },
         "binding": {
-          "$ref": "#/$defs/binding"
+          "$ref": "#/$defs/completeBinding"
         },
         "attempts": {
           "minItems": 1
@@ -76,7 +76,7 @@
           "const": "finished"
         },
         "binding": {
-          "$ref": "#/$defs/binding"
+          "$ref": "#/$defs/completeBinding"
         },
         "attempts": {
           "minItems": 1
@@ -189,11 +189,11 @@
               "reason": {
                 "enum": ["excluded", "redacted", "unreadable"]
               },
-              "mandatory": {
+              "requiredForOperation": {
                 "type": "boolean"
               }
             },
-            "required": ["item", "reason", "mandatory"],
+            "required": ["item", "reason", "requiredForOperation"],
             "additionalProperties": false
           }
         }
@@ -306,6 +306,20 @@
       },
       "required": ["blocker", "major", "minor"],
       "additionalProperties": false
+    },
+    "completeBinding": {
+      "properties": {
+        "omissions": {
+          "items": {
+            "properties": {
+              "requiredForOperation": {
+                "const": false
+              }
+            }
+          }
+        }
+      },
+      "$ref": "#/$defs/binding"
     }
   }
 }

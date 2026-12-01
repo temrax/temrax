@@ -12,7 +12,7 @@ interface Binding {
   readonly omissions: readonly {
     readonly item: string;
     readonly reason: 'excluded' | 'redacted' | 'unreadable';
-    readonly mandatory: boolean;
+    readonly requiredForOperation: boolean;
   }[];
 }
 
