@@ -516,8 +516,9 @@ async function runSession(
       }
     }
     const known = { evidencedModel, usage };
-    // A refusal outranks every other end, as with the Claude CLI.
-    if (refused) return report('model_refused', { ...known, detail: 'the model refused' });
+    // A refusal outranks every other end, as with the Claude CLI; a budget stop keeps its signal.
+    if (refused)
+      return report('model_refused', { ...known, detail: 'the model refused', budgetReached });
     const ended = terminal as { type: string; error: unknown } | null;
     const halted = stop as AttemptReport | null;
     if (halted) return { ...halted, ...known, ...(budgetReached ? { budgetReached: true } : {}) };

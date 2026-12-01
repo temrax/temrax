@@ -270,6 +270,33 @@ test('openai-agents-api: under a spend limit a lost event stream ends the attemp
     });
     return { requests: t.requests, attempt: adapter.attempt(openaiRequest(spend)) };
   };
+  // A refusal before the loss stays the outcome and keeps the budget signal.
+  const refusedThenLost = transport(() =>
+    sse([
+      created('example-gpt-large'),
+      { type: 'agent.session.turn.output_refusal.done', turn_id: 'turn-1' },
+    ]),
+  );
+  const refusing = agentsApiProvider({
+    transport: refusedThenLost.handler,
+    sleep: noSleep,
+    limits: { usagePolls: 0 },
+  });
+  const refusal = await refusing.attempt(openaiRequest(perInputToken(FIRST_CONTEXT * 100)));
+  assert.equal(refusal.outcome, 'model_refused');
+  assert.equal(refusal.budgetReached, true);
+  const refusalFree = agentsApiProvider({
+    transport: transport(() =>
+      sse([
+        created('example-gpt-large'),
+        { type: 'agent.session.turn.output_refusal.done', turn_id: 'turn-1' },
+      ]),
+    ).handler,
+    sleep: noSleep,
+    limits: { usagePolls: 0 },
+  });
+  assert.equal((await refusalFree.attempt(openaiRequest(undefined))).budgetReached, undefined);
+
   for (const pending of [[readCall], []]) {
     const limited = lost(perInputToken(FIRST_CONTEXT * 100), pending);
     const stopped = await limited.attempt;
