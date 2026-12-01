@@ -255,11 +255,14 @@ async function runSession(
       if (answered.size > limits.functionCalls || expired())
         return halt('limit_exceeded', 'turn limit reached');
       turn ??= text(field(action, 'turn_id'));
+      // The Agents API sends a call's arguments as a JSON object; JSON text is read as well. The
+      // read function checks either form, so a value of another shape is refused there.
+      const given = field(action, 'arguments') ?? '';
       let output: string;
       try {
         output = functions.call(
           String(field(action, 'name')),
-          String(field(action, 'arguments') ?? ''),
+          typeof given === 'string' ? given : JSON.stringify(given),
         );
       } catch {
         return halt('invalid_response', 'a read function failed');

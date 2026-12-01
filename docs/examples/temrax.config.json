@@ -35,7 +35,7 @@
     "exclude": ["private/**"],
     "secretPatterns": ["TOY_SECRET_[A-Z0-9]{8}"],
     "readProfile": {
-      "denyPaths": ["private/**"],
+      "denyPaths": ["/srv/toy-keys"],
       "allowedTools": ["read", "search"]
     }
   }
