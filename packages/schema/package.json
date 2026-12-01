@@ -6,5 +6,20 @@
   "exports": {
     ".": "./src/result.ts",
     "./result-v1.schema.json": "./result-v1.schema.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/src/result.d.ts",
+        "default": "./dist/src/result.js"
+      },
+      "./result-v1.schema.json": "./dist/result-v1.schema.json"
+    }
   }
 }

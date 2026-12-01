@@ -6,5 +6,20 @@
   "exports": {
     ".": "./src/validate.ts",
     "./task-v1.schema.json": "./task-v1.schema.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/src/validate.d.ts",
+        "default": "./dist/src/validate.js"
+      },
+      "./task-v1.schema.json": "./dist/task-v1.schema.json"
+    }
   }
 }

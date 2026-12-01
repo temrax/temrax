@@ -1,5 +1,5 @@
 {
-  "name": "@temrax/adapters",
+  "name": "@temrax/vcs-local",
   "version": "0.0.0",
   "private": true,
   "type": "module",
@@ -7,5 +7,27 @@
     ".": "./src/contracts.ts",
     "./vcs-local": "./src/local.ts",
     "./merge-command": "./src/merge.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.ts"
+  },
+  "publishConfig": {
+    "exports": {
+      ".": {
+        "types": "./dist/src/contracts.d.ts",
+        "default": "./dist/src/contracts.js"
+      },
+      "./vcs-local": {
+        "types": "./dist/src/local.d.ts",
+        "default": "./dist/src/local.js"
+      },
+      "./merge-command": {
+        "types": "./dist/src/merge.d.ts",
+        "default": "./dist/src/merge.js"
+      }
+    }
   }
 }
