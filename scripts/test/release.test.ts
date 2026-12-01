@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { compareDeclarations } from '../build-package.ts';
 import { builtTarget } from '../built-package-hooks.ts';
 import {
   checkCiWorkflow,
@@ -523,6 +524,29 @@ test('the release command accepts only its own forms', () => {
     ['check-workflows', 'x'],
   ])
     assert.throws(() => parseArguments(args), /Usage/, JSON.stringify(args));
+});
+
+// ---- Declarations of both compilers ----
+
+test('declarations of both compilers match only when every file is byte-equal', (t) => {
+  const base = scratch(t);
+  const write = (side: string, files: Record<string, string>) => {
+    for (const [name, text] of Object.entries(files)) {
+      mkdirSync(join(base, side, name, '..'), { recursive: true });
+      writeFileSync(join(base, side, name), text);
+    }
+    return join(base, side);
+  };
+  const same = { 'src/index.d.ts': 'export declare const a = 1;\n', 'src/index.js': 'x' };
+  assert.deepEqual(
+    compareDeclarations(write('a', same), write('b', { ...same, 'src/index.js': 'y' })),
+    [],
+  );
+  const quotes = write('c', { ...same, 'src/index.d.ts': "export declare const a: 'x';\n" });
+  const doubled = write('d', { ...same, 'src/index.d.ts': 'export declare const a: "x";\n' });
+  assert.deepEqual(compareDeclarations(quotes, doubled), ['src/index.d.ts']);
+  const extra = write('e', { ...same, 'src/inner/more.d.ts': 'export {};\n' });
+  assert.deepEqual(compareDeclarations(write('f', same), extra), ['src/inner/more.d.ts']);
 });
 
 // ---- The suite against the built package ----
