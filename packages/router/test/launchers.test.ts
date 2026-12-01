@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { sessionToolCalls } from '../src/launchers/evidence.ts';
 import {
   nativeLauncher,
   codexCliProvider,
@@ -116,6 +117,59 @@ test('native supervisor passes input/environment, separates output and never per
   }
 });
 
+test('the tool calls of a session record: each call with its output, the exit code only when one is reported', () => {
+  const item = (payload: Record<string, unknown>) => ({ type: 'response_item', payload });
+  const calls = sessionToolCalls([
+    { type: 'session_meta', payload: { id: 'any' } },
+    item({ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'hi' }] }),
+    // Code mode: a script whose nested command reports its exit code in a JSON result.
+    item({ type: 'custom_tool_call', name: 'exec', call_id: 'c1', input: 'cat candidate/a.txt' }),
+    item({
+      type: 'custom_tool_call_output',
+      call_id: 'c1',
+      output: [
+        { type: 'input_text', text: 'Script completed' },
+        { type: 'input_text', text: '{"exit_code":0,"output":"text a\\n"}' },
+      ],
+    }),
+    // A refused read, as the record holds it while the event stream leaves it out.
+    item({ type: 'custom_tool_call', name: 'exec', call_id: 'c2', input: 'cat /x/b/n2.txt' }),
+    item({
+      type: 'custom_tool_call_output',
+      call_id: 'c2',
+      output: [{ type: 'input_text', text: '{"exit_code":1,"output":"Permission denied"}' }],
+    }),
+    // A direct command tool with a text result.
+    item({ type: 'function_call', name: 'exec_command', call_id: 'c3', arguments: '{"cmd":"ls"}' }),
+    item({ type: 'function_call_output', call_id: 'c3', output: 'Process exited with code 2\n' }),
+    // Two different exit codes in one script, and a call without any output: no exit code.
+    item({ type: 'custom_tool_call', name: 'exec', call_id: 'c4', input: 'two commands' }),
+    item({
+      type: 'custom_tool_call_output',
+      call_id: 'c4',
+      output: '{"exit_code":0} {"exit_code":1}',
+    }),
+    item({ type: 'function_call', name: 'exec_command', call_id: 'c5', arguments: '{}' }),
+    // Another tool keeps its own name.
+    item({ type: 'function_call', name: 'spawn_agent', call_id: 'c6', arguments: '{}' }),
+    item({ type: 'web_search_call', action: { query: 'any' } }),
+  ]);
+  assert.deepEqual(
+    calls.map(({ tool, input, exitCode }) => [tool, input, exitCode]),
+    [
+      ['command', 'cat candidate/a.txt', 0],
+      ['command', 'cat /x/b/n2.txt', 1],
+      ['command', '{"cmd":"ls"}', 2],
+      ['command', 'two commands', null],
+      ['command', '{}', null],
+      ['spawn_agent', '{}', null],
+      ['web_search_call', '{"query":"any"}', null],
+    ],
+  );
+  assert.equal(calls[0]!.output, 'Script completed\n{"exit_code":0,"output":"text a\\n"}');
+  assert.equal(calls[4]!.output, '');
+});
+
 test('native model evidence follows the bound Codex home and refuses wrong identity or conflicting turns', async () => {
   const env = scratch(),
     thread = randomUUID(),
@@ -134,6 +188,7 @@ test('native model evidence follows the bound Codex home and refuses wrong ident
     assert.deepEqual(await env.binding.modelEvidence(thread), {
       model: 'example-model',
       effort: 'high',
+      toolCalls: [],
     });
     writeFileSync(record, rows(randomUUID(), ['example-model']));
     assert.equal(await env.binding.modelEvidence(thread), null);

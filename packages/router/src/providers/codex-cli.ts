@@ -22,10 +22,12 @@ export const LOGIN_STATUS: readonly string[] = [
 ];
 const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
-// What the session record of a finished thread says about the model and effort that answered.
+// What the session record of a finished thread says about the model and effort that answered,
+// and every tool call of the thread with its output.
 export interface ModelEvidence {
   readonly model: string | null;
   readonly effort: string | null;
+  readonly toolCalls?: readonly ToolCall[];
 }
 
 export interface CodexCliOptions {
@@ -122,27 +124,6 @@ interface Stream {
   readonly answer: string | null;
   readonly usage: Usage | null;
   readonly failed: boolean;
-  readonly calls: readonly ToolCall[];
-}
-
-// Items that are no tool call: the model's own text and plan, and the client's notices.
-const NOT_A_CALL = new Set(['agent_message', 'reasoning', 'todo_list', 'error']);
-
-// One completed item as a tool call: a shell command with its command line, exit code and output,
-// or any other item type with the whole item as its output.
-function toolCall(item: unknown): ToolCall | null {
-  const type = text(field(item, 'type'));
-  if (type !== null && NOT_A_CALL.has(type)) return null;
-  if (type === 'command_execution') {
-    const code = field(item, 'exit_code');
-    return {
-      tool: 'command',
-      input: text(field(item, 'command')) ?? '',
-      exitCode: typeof code === 'number' && Number.isSafeInteger(code) ? code : null,
-      output: text(field(item, 'aggregated_output')) ?? '',
-    };
-  }
-  return { tool: type ?? 'unknown', input: '', exitCode: null, output: JSON.stringify(item) ?? '' };
 }
 
 export function parseCodex(stdout: string): Stream | null {
@@ -152,19 +133,14 @@ export function parseCodex(stdout: string): Stream | null {
   let answer: string | null = null;
   let usage: Usage | null = null;
   let failed = false;
-  const calls: ToolCall[] = [];
   for (const event of events) {
     if (event.type === 'thread.started') thread = text(event.thread_id);
     if (event.type === 'item.completed' && field(event.item, 'type') === 'agent_message')
       answer = text(field(event.item, 'text'));
-    if (event.type === 'item.completed') {
-      const call = toolCall(event.item);
-      if (call !== null) calls.push(call);
-    }
     if (event.type === 'turn.completed') usage = codexUsage(event.usage);
     if (event.type === 'turn.failed' || event.type === 'error') failed = true;
   }
-  return { thread, answer, usage, failed, calls };
+  return { thread, answer, usage, failed };
 }
 
 // The CLI reports failures only as text; none of it is read as unavailability once a thread ran.
@@ -195,10 +171,7 @@ export function classifyCodex(run: ProcessOutcome): {
     };
   if (stream.thread === null || !THREAD.test(stream.thread) || stream.answer === null)
     return { ...none, report: report('invalid_response', { usage, detail: 'no answer' }) };
-  return {
-    thread: stream.thread,
-    report: { ...report('completed', { usage, text: stream.answer }), toolCalls: stream.calls },
-  };
+  return { thread: stream.thread, report: report('completed', { usage, text: stream.answer }) };
 }
 
 // The Codex CLI on the subscription (ChatGPT login), started by its native or WSL launcher. It
@@ -276,10 +249,13 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       evidence === null ||
       evidence.model !== request.model ||
       (evidence.effort !== null && evidence.effort !== request.effort);
+    // The tool calls come from the session record: the event stream leaves out a command that a
+    // deny rule refused.
     return {
       ...classified,
       outcome: mismatch ? 'model_mismatch' : 'completed',
       evidencedModel: evidence?.model ?? null,
+      ...(evidence?.toolCalls === undefined ? {} : { toolCalls: evidence.toolCalls }),
     };
   };
   return {

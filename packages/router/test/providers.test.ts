@@ -12,7 +12,7 @@ import {
   ProviderRegistry,
   Secret,
 } from '../src/index.ts';
-import type { AttemptRequest, Transport } from '../src/index.ts';
+import type { AttemptRequest, ModelEvidence, Transport } from '../src/index.ts';
 import { classifyClaude, claudeUsage, modelRefused } from '../src/providers/claude-cli.ts';
 import { classifyCodex } from '../src/providers/codex-cli.ts';
 import { limitOutcome, serverEvents, statusOutcome } from '../src/providers/openai-agents-api.ts';
@@ -280,7 +280,7 @@ test('claude-cli: wrong options and argument forms are refused before any launch
 
 const codex = (
   answers: ReturnType<typeof ran>[],
-  evidence = { model: 'example-gpt-large', effort: 'high' as string | null },
+  evidence: ModelEvidence | null = { model: 'example-gpt-large', effort: 'high' },
 ) => {
   const h = launcher(answers);
   const asked: string[] = [];
@@ -407,49 +407,35 @@ test('codex-cli: the profile is an allow-list on every platform, with the subscr
   assert.ok(args.includes('--strict-config') && !args.includes('--sandbox'));
 });
 
-test('codex-cli: a completed attempt reports its tool calls from the stream', async () => {
+test('codex-cli: a completed attempt reports the tool calls of its session record, not of the stream', async () => {
+  const calls = [
+    { tool: 'command', input: 'cat candidate/a.txt', exitCode: 0, output: 'text a\n' },
+    { tool: 'command', input: 'cat /x/b.txt', exitCode: 1, output: 'Permission denied' },
+  ];
+  // The stream reports one command only; the record has both, and only the record counts.
   const stream = lines([
     { type: 'thread.started', thread_id: THREAD },
-    { type: 'item.completed', item: { type: 'reasoning', text: 'any wording' } },
-    { type: 'item.completed', item: { type: 'error', message: 'a notice' } },
     {
       type: 'item.completed',
-      item: {
-        type: 'command_execution',
-        command: 'cat candidate/a.txt',
-        aggregated_output: 'text a\n',
-        exit_code: 0,
-        status: 'completed',
-      },
+      item: { type: 'command_execution', command: 'cat candidate/a.txt', exit_code: 0 },
     },
-    {
-      type: 'item.completed',
-      item: {
-        type: 'command_execution',
-        command: 'cat /x/b.txt',
-        aggregated_output: 'Permission denied',
-        exit_code: 1,
-        status: 'failed',
-      },
-    },
-    { type: 'item.completed', item: { type: 'mcp_tool_call', server: 'any' } },
     { type: 'item.completed', item: { type: 'agent_message', text: 'answer' } },
     { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
   ]);
-  const h = codex([ran(''), ran(stream)]);
+  const h = codex([ran(''), ran(stream)], {
+    model: 'example-gpt-large',
+    effort: 'high',
+    toolCalls: calls,
+  });
   const result = await h.adapter.attempt(request({ model: 'example-gpt-large' }));
   assert.equal(result.outcome, 'completed');
   assert.equal(h.adapter.toolTrace, true);
-  assert.deepEqual(result.toolCalls, [
-    { tool: 'command', input: 'cat candidate/a.txt', exitCode: 0, output: 'text a\n' },
-    { tool: 'command', input: 'cat /x/b.txt', exitCode: 1, output: 'Permission denied' },
-    {
-      tool: 'mcp_tool_call',
-      input: '',
-      exitCode: null,
-      output: '{"type":"mcp_tool_call","server":"any"}',
-    },
-  ]);
+  assert.deepEqual(result.toolCalls, calls);
+  // Without a record there is no trace, and the attempt is a model mismatch.
+  const none = codex([ran(''), ran(stream)], null);
+  const missing = await none.adapter.attempt(request({ model: 'example-gpt-large' }));
+  assert.equal(missing.outcome, 'model_mismatch');
+  assert.equal(missing.toolCalls, undefined);
 });
 
 test('codex-cli: a key on the request is refused before any start', async () => {
