@@ -2,10 +2,10 @@
 
 `@temrax/router` decides how one operation reaches a model: which provider adapter runs it, under
 which billing, what follows an attempt that did not complete, and where the key comes from. It
-depends only on `@temrax/schema` and `@temrax/pricing`, starts no process and opens no socket of
-its own: the CLI adapters run their commands through an injected launcher, and the API adapter
-through an injected transport. The review view, the result file and the launchers are not part of
-this package yet.
+depends only on `@temrax/schema`, `@temrax/core` and `@temrax/pricing`, starts no process and opens no
+socket of its own: the CLI adapters run their commands through an injected launcher, and the API adapter
+through an injected transport. The review view and the launchers are not part of this package yet; the job takes the hashes of
+the bound view as its input.
 
 ## Providers
 
@@ -76,3 +76,91 @@ inspects as `[REDACTED]`; details and answer texts are redacted of every key val
 `limit_exceeded`, `interrupted` and `invalid_response` are the attempt outcomes of the result
 schema. `authentication_failed`, `rate_limited`, `content_rejected` and `model_mismatch` end an
 attempt for a reason that is never unavailability.
+
+## Jobs and `result.json`
+
+`runJob(request, context)` runs one job and returns a schema-valid `result.json` value of
+`@temrax/schema` (version 1), the redacted answer text as evidence for the caller, and for `qa`
+what happened to the workspace. The request carries the job id, operation, route, profiles,
+prompt, image count, limits and the **binding** of the view the caller built: base, candidate and
+the hashes of diff, view and request. Every attempt records that view and request hash, its model,
+effort, channel, outcome, usage, the price catalog and both amounts (API equivalent and amount
+paid). The result records the route the job asked for; each attempt's channel shows the billing it
+ran on. `writeResultFile(file, result)` writes a new file only; every result the router builds is
+read back through the schema reader first, so an invalid document never leaves the router.
+
+A job ends in exactly one of two technical states:
+
+- `finished`: the last attempt completed with a usable answer. A review carries its canonical
+  verdict line and finding counts; QA and role carry the report state (`finished`,
+  `owner_needed`, `blocked`). A finished job whose report state is `blocked` stays distinguishable
+  from a technically blocked job.
+- `blocked` with a `cause`: a refusal before any call (the `RouterRefusal` code, an exceeded
+  limit, a refused QA target) with no attempt, or the reason the attempts ended. A blocked result
+  never ends in a completed attempt: a completed answer without a usable verdict or report state is
+  recorded as `invalid_response`, and the cause says what was missing.
+
+Attempt outcomes that the result schema lacks are stops, never switch reasons, so they are always
+the last attempt; the cause keeps their name and the attempt the nearest schema outcome:
+
+| Router outcome          | Attempt outcome    | Cause                   |
+| ----------------------- | ------------------ | ----------------------- |
+| `authentication_failed` | `invalid_response` | `authentication_failed` |
+| `rate_limited`          | `limit_exceeded`   | `rate_limited`          |
+| `content_rejected`      | `model_refused`    | `content_rejected`      |
+| `model_mismatch`        | `invalid_response` | `model_mismatch`        |
+
+A stop between attempts names its reason: `aborted`, `time_limit_exceeded`, `budget_exceeded` or
+`restore_failed`.
+
+## Verdict, findings and report state
+
+- **Verdict.** Only a canonical line `VERDICT: APPROVE` or `VERDICT: REQUEST_CHANGES` (emphasis
+  around the tokens and a heading mark allowed) becomes the verdict line. A verdict stated only in
+  prose, by a label such as `Verdict:`, `Decision:` or `Recommendation:` with a known value, or by
+  a line that is only `PASS`, `FAIL`, `APPROVED` and the like, is recorded as the cause
+  `verdict_prose_approve` or `verdict_prose_request_changes` and never read as an approval. Two
+  different canonical verdicts, a line naming both, or a canonical verdict beside a different
+  prose verdict give `verdict_contradictory`; nothing gives `verdict_missing`. Text in fenced code
+  blocks states no verdict.
+- **Findings.** A finding is a line that starts with its severity (`blocker`, `major`, `minor`,
+  optionally in a list item, bold or brackets) followed by a location: a path with a line or line
+  range, or an image file, bare, in backticks or as a Markdown link. Severity words without a
+  location are not counted.
+- **Report state.** The first line of a QA or role answer, alone, with an optional `State:` or
+  `Status:` label. Otherwise `state_missing`.
+
+## The `qa` writing job
+
+A QA job names its target files, the restricted-writer policy and a new state directory. Every
+target must pass the shared rule of `@temrax/core` (`checkRestrictedAccess`, links resolved: only
+Markdown in the configured directories, never key files or Git metadata) before anything else
+happens; a refused target blocks the job with the cause `write_refused_<reason>` and no attempt.
+The file guard then
+
+1. saves every target's initial bytes to `<state>/before` (with a manifest of paths and SHA-256)
+   before the first attempt;
+2. restores every changed target before each billing switch and model fallback, after checking it
+   again with the shared rule: a target the job replaced by a link or moved out of the allowed
+   directories is never written through, and the job stops with `restore_failed`;
+3. on a halt (the caller's stop, a time limit, a budget, an interrupted attempt or any other
+   limit) leaves the partial state in place and copies it to `<state>/halt`;
+4. after any other failed end restores the initial state, removing files the job created.
+
+## Limits and budgets
+
+`RouterLimits` has the shape of the settings `router.limits.*` (`jobTimeoutMs`, `promptBytes`,
+`answerBytes`), `router.budgetUsd.*` (`job`) and `router.imageLimit`. Configuration version 1
+carries `router.timeoutMs` and `router.maxBudgetUsd`; `routerLimits(config.router)` maps them and
+takes the other limits from `ROUTER_LIMIT_DEFAULTS`. Each exceedance is a cause in the result:
+`prompt_limit_exceeded` and `image_limit_exceeded` before any call; `time_limit_exceeded` when the
+job's deadline passes; `budget_exceeded` when the API attempts have spent the job budget (no
+further API attempt starts; a zero budget allows none) or a finished attempt went above it;
+`answer_limit_exceeded` for an answer above `answerBytes`. A provider's own limit stays
+`limit_exceeded`.
+
+## Isolation
+
+The router has no dependency on an observer. A test loads the package entry in a child process and
+records every module Node's resolver reaches: all of them belong to the router, `schema`, `core` or
+`pricing`.

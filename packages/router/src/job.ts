@@ -1,0 +1,166 @@
+import type { PathFileSystem } from '@temrax/core';
+import type { Result } from '@temrax/schema';
+import { dispatch } from './dispatch.ts';
+import type { DispatchContext, DispatchResult } from './dispatch.ts';
+import { checkLimits } from './limits.ts';
+import type { LimitCause, RouterLimits } from './limits.ts';
+import { checkQaTargets, fileWorkspaceGuard } from './qa.ts';
+import type { FileWorkspaceGuard, QaWrite } from './qa.ts';
+import { RouterRefusal } from './refusal.ts';
+import { dispatchedResult, refusedResult } from './result.ts';
+import type { Binding, ResultHead } from './result.ts';
+import type { ModelProfile, Operation, Outcome, Route } from './types.ts';
+
+export interface JobRequest {
+  readonly job: string;
+  readonly operation: Operation;
+  readonly configuredRoute: Route;
+  readonly callerProvider: string | null;
+  readonly profiles: readonly ModelProfile[];
+  readonly prompt: string;
+  // How many images the request attaches.
+  readonly images?: number | undefined;
+  // The bound view: base, candidate and the hashes of view and request (M1.12 builds the view).
+  readonly binding: Binding;
+  readonly limits: RouterLimits;
+  // Required for `qa`, refused for every other operation.
+  readonly qa?: QaWrite | undefined;
+  readonly signal?: AbortSignal | undefined;
+}
+
+export interface JobContext extends DispatchContext {
+  // The identifier of the price catalog the attempts are priced with.
+  readonly priceCatalog: string | null;
+  readonly filesystem?: PathFileSystem | undefined;
+}
+
+export interface JobResult {
+  readonly result: Result;
+  // The redacted answer text of the last attempt, kept by the caller as evidence; null when no
+  // attempt answered.
+  readonly text: string | null;
+  // For `qa`: whether the targets kept a partial state after a halt, and whether they were
+  // restored after another failed end.
+  readonly workspace: 'kept' | 'partial' | 'restored' | 'unchanged' | null;
+}
+
+// Halts keep the partial state of a writing job; every other failed end restores it.
+const HALT_OUTCOMES: readonly Outcome[] = ['interrupted', 'limit_exceeded'];
+
+function isHalt(dispatched: DispatchResult, limit: LimitCause | undefined): boolean {
+  if (limit !== undefined) return true;
+  if (dispatched.cause !== null && dispatched.cause !== 'restore_failed') return true;
+  return dispatched.outcome !== null && HALT_OUTCOMES.includes(dispatched.outcome);
+}
+
+// Runs one job: the limits before any call, the restricted-writer check of a QA job's targets,
+// dispatch over the bound view, and the schema-valid result. Every refusal and every exceedance
+// is a blocked result with its own cause; nothing here throws for a job the router can describe.
+export async function runJob(request: JobRequest, context: JobContext): Promise<JobResult> {
+  const head: ResultHead = {
+    job: request.job,
+    operation: request.operation,
+    route: request.configuredRoute,
+  };
+  const { binding } = request;
+  const limits = checkLimits(request.limits);
+  const clock = context.clock ?? Date.now;
+  const refused = (cause: string): JobResult => ({
+    result: refusedResult(head, binding, cause),
+    text: null,
+    workspace: request.operation === 'qa' ? 'unchanged' : null,
+  });
+
+  if (typeof request.prompt !== 'string') return refused('invalid_request');
+  if (Buffer.byteLength(request.prompt, 'utf8') > limits.limits.promptBytes)
+    return refused('prompt_limit_exceeded');
+  const images = request.images ?? 0;
+  if (!Number.isSafeInteger(images) || images < 0) return refused('invalid_request');
+  if (images > limits.imageLimit) return refused('image_limit_exceeded');
+
+  let guard: FileWorkspaceGuard | undefined;
+  if (request.operation === 'qa') {
+    if (!request.qa) return refused('invalid_request');
+    const refusal = await checkQaTargets(request.qa, context.filesystem);
+    if (refusal !== null) return refused(`write_refused_${refusal.reason}`);
+    guard = fileWorkspaceGuard(request.qa, context.filesystem);
+  } else if (request.qa) return refused('invalid_request');
+
+  const deadline = clock() + limits.limits.jobTimeoutMs;
+  let dispatched: DispatchResult;
+  try {
+    dispatched = await dispatch(
+      {
+        operation: request.operation,
+        configuredRoute: request.configuredRoute,
+        callerProvider: request.callerProvider,
+        profiles: request.profiles,
+        prompt: request.prompt,
+        guard,
+        signal: request.signal,
+        deadline,
+        budgetUsd: limits.budgetUsd.job,
+      },
+      context,
+    );
+  } catch (error) {
+    if (error instanceof RouterRefusal) return refused(error.code);
+    throw error;
+  }
+
+  let limit: LimitCause | undefined;
+  const spent = dispatched.attempts.reduce(
+    (sum, attempt) =>
+      attempt.billing === 'api'
+        ? sum + (attempt.cost.amountPaidUsd ?? attempt.cost.apiEquivalentUsd ?? 0)
+        : sum,
+    0,
+  );
+  if (spent > limits.budgetUsd.job) limit = 'budget_exceeded';
+  else if (dispatched.outcome === 'limit_exceeded' && clock() >= deadline)
+    limit = 'time_limit_exceeded';
+  else if (
+    dispatched.status === 'finished' &&
+    Buffer.byteLength(dispatched.text ?? '', 'utf8') > limits.limits.answerBytes
+  )
+    limit = 'answer_limit_exceeded';
+
+  let result = dispatchedResult({
+    head,
+    binding,
+    dispatched,
+    priceCatalog: context.priceCatalog,
+    limit,
+  });
+
+  let workspace: JobResult['workspace'] = null;
+  if (guard) {
+    if (result.status === 'finished') workspace = 'kept';
+    else if (dispatched.cause === 'restore_failed') workspace = 'partial';
+    else if (!guard.changed()) workspace = 'unchanged';
+    else if (isHalt(dispatched, limit)) {
+      workspace = 'partial';
+      try {
+        guard.keepPartial();
+      } catch {
+        // The partial state stays in the workspace; only its copy failed.
+      }
+    } else {
+      try {
+        await guard.restore();
+        workspace = 'restored';
+      } catch {
+        workspace = 'partial';
+        result = dispatchedResult({
+          head,
+          binding,
+          dispatched,
+          priceCatalog: context.priceCatalog,
+          limit,
+          cause: 'restore_failed',
+        });
+      }
+    }
+  }
+  return { result, text: dispatched.text, workspace };
+}
