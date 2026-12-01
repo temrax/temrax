@@ -1,0 +1,175 @@
+// `temrax route` end to end on the native launcher: a real Git repository, the real supervisor and
+// an invented Claude CLI. No network, no listening port; every file below the test's own folder.
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { parseResult } from '@temrax/schema';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import { claudeStub } from './support/stub-cli.ts';
+import type { StubBehaviour } from './support/stub-cli.ts';
+import { gitPath, KEY_NAME, KEY_VALUE, makeWorld, MODEL } from './support/world.ts';
+import type { World } from './support/world.ts';
+
+const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
+
+function routeArgs(world: World, executable: string, extra: string[] = []): string[] {
+  return [
+    'route',
+    '--repository',
+    world.repository,
+    '--base',
+    world.base,
+    '--candidate',
+    world.candidate,
+    '--role',
+    'reviewer',
+    '--prompt-file',
+    world.file('prompt.txt', PROMPT),
+    '--result',
+    join(world.root, 'result.json'),
+    '--answer',
+    join(world.root, 'answer.txt'),
+    '--git',
+    gitPath(),
+    '--claude',
+    executable,
+    ...extra,
+  ];
+}
+
+function setup(t: test.TestContext, behaviour: StubBehaviour) {
+  const world = makeWorld(t);
+  const stub = claudeStub(join(world.root, 'claude'), behaviour);
+  return { world, stub };
+}
+
+function resultOf(world: World) {
+  return parseResult(readFileSync(join(world.root, 'result.json'), 'utf8'));
+}
+
+const SUBSCRIPTION = ['--route', 'subscription-only'];
+// The bound request carries the prompt; the probe has its own text.
+const reviewCalls = <T extends { readonly input: string }>(calls: readonly T[]): T[] =>
+  calls.filter((call) => call.input.includes(PROMPT));
+
+test('route end to end on the native launcher: probe, review, result.json and exit 0 for an approval', async (t) => {
+  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+  const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
+  assert.equal(exit, EXIT.passed);
+  const result = resultOf(world);
+  assert.equal(result.status, 'finished');
+  assert.equal(result.operation === 'review' && result.verdictLine, 'VERDICT: APPROVE');
+  assert.equal(result.binding?.base, world.base);
+  assert.equal(result.binding?.candidate, world.candidate);
+  assert.equal(result.attempts[0]?.channel, 'claude-cli');
+  assert.equal(result.attempts[0]?.model, MODEL);
+  // The probe ran first (status and run), then the review (status and run), each in a checkout.
+  const calls = stub.calls();
+  assert.equal(calls.length, 4);
+  assert.match(calls[1]!.input, /^This is a read-permission probe/u);
+  assert.equal(reviewCalls(calls).length, 1);
+  assert.notEqual(reviewCalls(calls)[0]!.cwd, world.repository);
+  assert.equal(readFileSync(join(world.root, 'answer.txt'), 'utf8'), 'VERDICT: APPROVE');
+  const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+  assert.equal(summary.exit, EXIT.passed);
+  assert.equal(summary.verdictLine, 'VERDICT: APPROVE');
+});
+
+test('a finished review that requests changes exits 1, apart from a blocked job', async (t) => {
+  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: REQUEST_CHANGES' });
+  const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
+  assert.equal(exit, EXIT.domainBlocked);
+  assert.equal(resultOf(world).status, 'finished');
+});
+
+test('a failed profile probe blocks the job before the review reaches the CLI (exit 2)', async (t) => {
+  const { world, stub } = setup(t, {
+    billing: 'subscription',
+    answer: 'VERDICT: APPROVE',
+    leaky: true,
+  });
+  const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
+  assert.equal(exit, EXIT.jobBlocked);
+  const result = resultOf(world);
+  assert.equal(result.status === 'blocked' && result.cause, 'probe_failed');
+  assert.equal(reviewCalls(stub.calls()).length, 0);
+  assert.equal(JSON.parse(world.lines.at(-1)!).cause, 'probe_failed');
+});
+
+test('a prompt that embeds a raw diff has no bound view: nothing starts and the job is blocked', async (t) => {
+  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+  const args = routeArgs(world, stub.executable, SUBSCRIPTION);
+  const raw =
+    'diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n';
+  writeFileSync(args[args.indexOf('--prompt-file') + 1]!, `${PROMPT}\n${raw}`);
+  const exit = await run(args, world.host);
+  assert.equal(exit, EXIT.jobBlocked);
+  const result = resultOf(world);
+  assert.equal(result.status === 'blocked' && result.cause, 'request_refused');
+  assert.equal(result.attempts.length, 0);
+  assert.deepEqual(stub.calls(), []);
+});
+
+test('the key from the key file reaches only the CLI child: no output, result or answer holds it', async (t) => {
+  const { world, stub } = setup(t, {
+    billing: 'api',
+    answer: 'VERDICT: APPROVE',
+    echoKey: true,
+  });
+  writeFileSync(placesOf(world.home).keyFile, `${KEY_NAME}=${KEY_VALUE}\n`);
+  const exit = await run(routeArgs(world, stub.executable), world.host);
+  assert.equal(exit, EXIT.passed);
+  // Permitted: the child under API billing gets its one key.
+  assert.ok(stub.calls().some((call) => call.key === KEY_VALUE));
+  for (const text of [
+    world.lines.join('\n'),
+    readFileSync(join(world.root, 'result.json'), 'utf8'),
+    readFileSync(join(world.root, 'answer.txt'), 'utf8'),
+  ])
+    assert.ok(!text.includes(KEY_VALUE));
+});
+
+test('a key under another name or in another file is never read: the job stops before any start', async (t) => {
+  const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+  writeFileSync(join(world.repository, 'keys.env'), `${KEY_NAME}=${KEY_VALUE}\n`);
+  writeFileSync(join(world.home, '.env'), `${KEY_NAME}=${KEY_VALUE}\n`);
+  const host = {
+    ...world.host,
+    environment: { ...world.host.environment, ANTHROPIC_API_KEY: KEY_VALUE },
+  };
+  const exit = await run(routeArgs(world, stub.executable), host);
+  assert.equal(exit, EXIT.jobBlocked);
+  const result = resultOf(world);
+  assert.equal(result.status === 'blocked' && result.cause, 'key_missing');
+  assert.deepEqual(stub.calls(), []);
+  assert.ok(!world.lines.join('\n').includes(KEY_VALUE));
+});
+
+test('the configured key name in the environment is read (twin of the refused places)', async (t) => {
+  const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+  const host = {
+    ...world.host,
+    environment: { ...world.host.environment, [KEY_NAME]: KEY_VALUE },
+  };
+  const exit = await run(routeArgs(world, stub.executable), host);
+  assert.equal(exit, EXIT.passed);
+  assert.ok(stub.calls().some((call) => call.key === KEY_VALUE));
+  assert.ok(!world.lines.join('\n').includes(KEY_VALUE));
+});
+
+test('a key file holding a name the configuration does not know is refused without its value', async (t) => {
+  const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+  writeFileSync(
+    placesOf(world.home).keyFile,
+    `${KEY_NAME}=${KEY_VALUE}\nTEMRAX_EXAMPLE_OTHER_KEY=${KEY_VALUE}-other\n`,
+  );
+  const exit = await run(routeArgs(world, stub.executable), world.host);
+  assert.equal(exit, EXIT.jobBlocked);
+  const text = readFileSync(join(world.root, 'result.json'), 'utf8');
+  assert.equal(JSON.parse(text).cause, 'key_file_refused');
+  assert.ok(!text.includes(KEY_VALUE) && !world.lines.join('\n').includes(KEY_VALUE));
+  assert.deepEqual(stub.calls(), []);
+});

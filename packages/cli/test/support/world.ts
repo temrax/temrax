@@ -1,0 +1,172 @@
+// An invented world for the CLI tests: a home folder, a temporary folder and a Git repository
+// with two commits, all below one folder of the test's own. Every name, model and key is invented.
+import { execFileSync } from 'node:child_process';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, relative } from 'node:path';
+import type { TestContext } from 'node:test';
+import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
+import type { Host } from '../../src/host.ts';
+import { createPrivateFolder } from '../../src/places.ts';
+
+export const MODEL = 'example-claude-large';
+export const KEY_NAME = 'TEMRAX_EXAMPLE_ANTHROPIC_KEY';
+// Shaped like no real key: a fixed prefix of invented words and digits.
+export const KEY_VALUE = 'invented-key-value-4815162342-never-real';
+
+export const CONFIG = {
+  schemaVersion: 1,
+  router: {
+    route: 'api-first',
+    assignments: [{ role: 'reviewer', profiles: ['claude-review'] }],
+    maxBudgetUsd: 2,
+    timeoutMs: 120000,
+  },
+  models: [
+    {
+      id: 'claude-review',
+      provider: 'anthropic',
+      family: 'claude',
+      model: MODEL,
+      effort: 'high',
+    },
+  ],
+  credentials: { names: [{ provider: 'anthropic', name: KEY_NAME }] },
+};
+
+export function gitPath(): string {
+  if (process.platform === 'win32') return 'C:\\Program Files\\Git\\cmd\\git.exe';
+  return '/usr/bin/git';
+}
+
+// A checkout kept after an unconfirmed end is read-only; the test may remove it once it is done.
+function removeAll(folder: string): void {
+  if (process.platform !== 'win32')
+    for (const entry of readdirSync(folder, { recursive: true, withFileTypes: true }))
+      if (entry.isDirectory()) chmodSync(join(entry.parentPath, entry.name), 0o700);
+  chmodSync(folder, 0o700);
+  rmSync(folder, { recursive: true, force: true });
+}
+
+export interface World {
+  readonly root: string;
+  readonly home: string;
+  readonly temporary: string;
+  readonly repository: string;
+  readonly base: string;
+  readonly candidate: string;
+  readonly lines: string[];
+  readonly host: Host;
+  // A file below the world's own folder.
+  file(name: string, content: string): string;
+  // Every file below a folder, relative to it.
+  listing(folder: string): string[];
+}
+
+function git(repository: string, args: string[]): string {
+  return execFileSync(gitPath(), ['-C', repository, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    },
+  }).trim();
+}
+
+function commitAll(repository: string, message: string): string {
+  git(repository, ['add', '--all']);
+  git(repository, [
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '--message',
+    message,
+  ]);
+  return git(repository, ['rev-parse', 'HEAD']);
+}
+
+export function makeWorld(
+  t: TestContext,
+  options: { readonly config?: unknown; readonly candidateFiles?: Record<string, string> } = {},
+): World {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-cli-')));
+  t.after(() => removeAll(root));
+  const home = join(root, 'home');
+  const temporary = join(root, 'temporary');
+  const repository = join(root, 'repository');
+  mkdirSync(home);
+  mkdirSync(temporary);
+  // The home of the test is private as a real user's home is: the supervisor refuses slots that
+  // other users can write.
+  createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
+  mkdirSync(repository);
+  git(repository, ['init', '--quiet', '--initial-branch', 'main']);
+  writeFileSync(
+    join(repository, 'temrax.config.json'),
+    JSON.stringify(options.config ?? CONFIG, null, 2),
+  );
+  writeFileSync(join(repository, 'example.ts'), 'export const example = 1;\n');
+  const base = commitAll(repository, 'invented base');
+  writeFileSync(join(repository, 'example.ts'), 'export const example = 2;\n');
+  for (const [name, content] of Object.entries(options.candidateFiles ?? {}))
+    writeFileSync(join(repository, name), content);
+  const candidate = commitAll(repository, 'invented candidate');
+  const lines: string[] = [];
+  const host: Host = {
+    platform: process.platform,
+    environment: {
+      PATH: process.env.PATH,
+      ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot } : {}),
+    },
+    home,
+    temporary,
+    node: process.execPath,
+    transport: () => {
+      throw new Error('no network in tests');
+    },
+    write: (line) => lines.push(line),
+    execution: (slot) => nativeExecution(slot),
+    wslExecution: (wsl) => wslExecution(wsl),
+    wslShell: async () => ({ code: null, stdout: '' }),
+  };
+  return {
+    root,
+    home,
+    temporary,
+    repository,
+    base,
+    candidate,
+    lines,
+    host,
+    file(name, content) {
+      const path = join(root, name);
+      writeFileSync(path, content);
+      return path;
+    },
+    listing(folder) {
+      const found: string[] = [];
+      const walk = (current: string) => {
+        for (const name of readdirSync(current)) {
+          const path = join(current, name);
+          found.push(relative(folder, path));
+          if (statSync(path).isDirectory()) walk(path);
+        }
+      };
+      walk(folder);
+      return found.sort();
+    },
+  };
+}

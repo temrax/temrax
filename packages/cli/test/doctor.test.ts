@@ -1,0 +1,361 @@
+// `temrax doctor`: disposable files only, qualification only on a passed probe, WSL interop and
+// keeper prerequisites reported, unconfirmed jobs reported and never released.
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import type { Execution } from '@temrax/supervisor/execution';
+import { start as startPosix, inspect as inspectPosix } from '@temrax/supervisor/posix';
+import { run } from '../src/cli.ts';
+import { qualifyWsl } from '../src/doctor.ts';
+import type { Check, DoctorReport } from '../src/doctor.ts';
+import { EXIT } from '../src/outcome.ts';
+import { createPrivateFolder, placesOf } from '../src/places.ts';
+import { parseSlotReport, slotVerdict } from '../src/slots.ts';
+import type { SlotReport } from '../src/slots.ts';
+import { claudeStub } from './support/stub-cli.ts';
+import { gitPath, makeWorld, MODEL } from './support/world.ts';
+import type { World } from './support/world.ts';
+
+const linux = process.platform === 'linux';
+
+function report(world: World): DoctorReport {
+  return JSON.parse(world.lines.at(-1)!) as DoctorReport;
+}
+
+const find = (doctorReport: DoctorReport, id: string): Check | undefined =>
+  doctorReport.checks.find((entry) => entry.id === id);
+
+test('doctor qualifies the native launcher by a real process tree and leaves no file behind', async (t) => {
+  const world = makeWorld(t);
+  const before = world.listing(world.root);
+  const exit = await run(['doctor'], world.host);
+  assert.equal(exit, EXIT.passed);
+  const result = report(world);
+  assert.equal(find(result, 'native.launcher')?.status, 'passed');
+  assert.deepEqual(result.supportMatrix.launchers, ['native']);
+  assert.deepEqual(world.listing(world.root), before);
+});
+
+test('a launcher whose probe fails is not qualified, and doctor exits 1', async (t) => {
+  const world = makeWorld(t);
+  const failing: Execution = async () => ({
+    started: true,
+    code: 0,
+    stdout: '',
+    stderr: '',
+    aborted: false,
+    expired: false,
+    confirmedEnd: false,
+  });
+  const before = world.listing(world.root);
+  const exit = await run(['doctor'], { ...world.host, execution: () => failing });
+  assert.equal(exit, EXIT.domainBlocked);
+  const result = report(world);
+  assert.deepEqual(find(result, 'native.launcher'), {
+    id: 'native.launcher',
+    status: 'blocked',
+    reason: 'probe_failed',
+    detail: {},
+  });
+  assert.deepEqual(result.supportMatrix.launchers, []);
+  assert.deepEqual(world.listing(world.root), before);
+});
+
+test('a probe without a confirmed end keeps only its own disposable folder and names it', async (t) => {
+  const world = makeWorld(t);
+  const unknown: Execution = async () => {
+    throw new UnconfirmedEnd();
+  };
+  const exit = await run(['doctor'], { ...world.host, execution: () => unknown });
+  assert.equal(exit, EXIT.domainBlocked);
+  const result = report(world);
+  assert.equal(find(result, 'native.launcher')?.reason, 'end_unconfirmed');
+  assert.deepEqual(result.supportMatrix.launchers, []);
+  const kept = world
+    .listing(world.temporary)
+    .filter((path) => !path.includes('\\') && !path.includes('/'));
+  assert.equal(kept.length, 1);
+  assert.ok(result.operatorSteps.some((step) => step.includes(join(world.temporary, kept[0]!))));
+});
+
+const WSL2 = 'kernel=6.0.0-invented-microsoft-standard-WSL2';
+
+function wslWorld(t: test.TestContext, shell: string) {
+  const world = makeWorld(t);
+  const slotParent = join(world.home, '.temrax', 'linux-stand-in');
+  createPrivateFolder(slotParent, process.platform, process.env);
+  let executions = 0;
+  const host = {
+    wslShell: async () => ({ code: 0, stdout: shell }),
+    // A stand-in for the bridge: the same supervised execution, on this host.
+    wslExecution: () => {
+      executions += 1;
+      return nativeExecution(join(slotParent, 'slot'));
+    },
+  };
+  const wsl = {
+    executable: join(world.root, 'wsl.exe'),
+    distribution: 'Invented-Linux',
+    node: process.execPath,
+    bridge: '/invented/bridge.js',
+    slot: '/invented/slot',
+    codexHome: '/invented/codex',
+  };
+  return { world, host, wsl, executions: () => executions };
+}
+
+test('WSL with Windows interop enabled is not qualified and its launcher never runs', async (t) => {
+  const { host, wsl, executions } = wslWorld(
+    t,
+    `status=enabled\nwindows-registration=WSLInterop\ncc=present\nheaders=present\n${WSL2}\n`,
+  );
+  const checks: Check[] = [];
+  const steps: string[] = [];
+  const qualified = await qualifyWsl(host, wsl, checks, steps);
+  assert.equal(qualified.passed, false);
+  assert.equal(checks[0]?.reason, 'windows_interop_enabled');
+  assert.equal(checks.length, 1);
+  assert.equal(executions(), 0);
+  assert.match(steps[0]!, /Disable Windows interop in the WSL distribution Invented-Linux/u);
+});
+
+test('WSL with interop disabled and a keeper compiler is qualified by its own process tree', async (t) => {
+  const { world, host, wsl, executions } = wslWorld(
+    t,
+    `status=disabled\ncc=present\nheaders=present\n${WSL2}\n`,
+  );
+  const checks: Check[] = [];
+  const qualified = await qualifyWsl(host, wsl, checks, [], world.temporary);
+  assert.deepEqual(
+    checks.map((entry) => [entry.id, entry.status]),
+    [
+      ['wsl.environment', 'passed'],
+      ['wsl.launcher', 'passed'],
+    ],
+  );
+  assert.equal(qualified.passed, true);
+  assert.equal(executions(), 1);
+});
+
+test('WSL without the keeper compiler or with a variable that reaches Windows is not qualified', async (t) => {
+  for (const [shell, reason] of [
+    [`status=disabled\ncc=present\n${WSL2}\n`, 'compiler_unavailable'],
+    [
+      `status=disabled\ninterop-variable=set\ncc=present\nheaders=present\n${WSL2}\n`,
+      'windows_interop_enabled',
+    ],
+    ['status=disabled\ncc=present\nheaders=present\nkernel=4.4.0-invented-Microsoft\n', 'not_wsl2'],
+  ] as const) {
+    const { host, wsl, executions } = wslWorld(t, shell);
+    const checks: Check[] = [];
+    const qualified = await qualifyWsl(host, wsl, checks, []);
+    assert.equal(qualified.passed, false);
+    assert.equal(checks[0]?.reason, reason);
+    assert.equal(executions(), 0);
+  }
+});
+
+test('an unreachable distribution is reported, not qualified', async (t) => {
+  const { host, wsl } = wslWorld(t, '');
+  const checks: Check[] = [];
+  const qualified = await qualifyWsl(
+    { ...host, wslShell: async () => ({ code: null, stdout: '' }) },
+    wsl,
+    checks,
+    [],
+  );
+  assert.equal(qualified.passed, false);
+  assert.equal(checks[0]?.reason, 'distribution_unreachable');
+});
+
+const slot = (fields: Partial<SlotReport>): SlotReport => ({
+  slot: '/invented/slot',
+  generation: 3,
+  state: 'confirmed-end',
+  reason: null,
+  root: null,
+  ...fields,
+});
+
+test('slot verdicts: an unconfirmed job after keeper loss blocks; a confirmed end passes', () => {
+  assert.deepEqual(slotVerdict(slot({ state: 'unconfirmed', reason: 'keeper-lost' })), {
+    status: 'blocked',
+    reason: 'unconfirmed_after_keeper_loss',
+  });
+  assert.deepEqual(slotVerdict(slot({ state: 'unconfirmed', reason: 'record-unreadable' })), {
+    status: 'blocked',
+    reason: 'end_unconfirmed',
+  });
+  assert.deepEqual(slotVerdict(slot({ state: 'running' })), {
+    status: 'blocked',
+    reason: 'job_active',
+  });
+  for (const state of ['confirmed-end', 'launch-failed', 'crash-cleanup', 'unused'] as const)
+    assert.deepEqual(slotVerdict(slot({ state })), { status: 'passed', reason: null });
+});
+
+test('the WSL slot inspector answer is read strictly', () => {
+  const good = JSON.stringify(slot({ state: 'unconfirmed', reason: 'keeper-lost' }));
+  assert.equal(parseSlotReport(good)?.reason, 'keeper-lost');
+  for (const bad of [
+    'not json',
+    JSON.stringify({ ...slot({}), state: 'released' }),
+    JSON.stringify({ ...slot({}), root: { pid: 'one', created: 'x' } }),
+  ])
+    assert.equal(parseSlotReport(bad), null);
+});
+
+test(
+  'claim 9: doctor reports a job left unconfirmed after keeper loss and never releases it',
+  { skip: !linux },
+  async (t) => {
+    const world = makeWorld(t);
+    const places = placesOf(world.home);
+    createPrivateFolder(places.state, process.platform, process.env);
+    const ticket = await startPosix(places.nativeSlot, {
+      executable: process.execPath,
+      cwd: world.root,
+      args: ['-e', 'setTimeout(() => {}, 120000)'],
+      timeoutMs: 180000,
+    });
+    const generation = join(ticket.slot, 'generation-1');
+    // The root outlives its keeper as an orphan; the test ends it itself afterwards.
+    const begin = Date.now() + 15000;
+    let running = inspectPosix(ticket);
+    while (running.state !== 'running' || !('root' in running) || !running.root) {
+      assert.ok(Date.now() < begin);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      running = inspectPosix(ticket);
+    }
+    const root = running.root.pid;
+    t.after(() => {
+      try {
+        process.kill(root, 'SIGKILL');
+      } catch {
+        // Already gone.
+      }
+    });
+    const keeper = readFileSync(join(generation, 'keeper'), 'utf8').split('\n');
+    process.kill(Number(keeper[1]), 'SIGKILL');
+    const end = Date.now() + 15000;
+    while (inspectPosix(ticket).state !== 'unconfirmed') {
+      assert.ok(Date.now() < end);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const before = world.listing(places.nativeSlot);
+    const exit = await run(['doctor'], world.host);
+    assert.equal(exit, EXIT.domainBlocked);
+    const result = report(world);
+    const jobs = find(result, 'jobs.native');
+    assert.equal(jobs?.status, 'blocked');
+    assert.equal(jobs?.reason, 'unconfirmed_after_keeper_loss');
+    assert.equal(jobs?.detail.generation, 1);
+    assert.ok(result.operatorSteps.some((step) => step.includes('never releases or replaces it')));
+    // Nothing was released or replaced: the slot is as it was, and still unconfirmed.
+    assert.deepEqual(world.listing(places.nativeSlot), before);
+    assert.deepEqual(inspectPosix(ticket), { state: 'unconfirmed', reason: 'keeper-lost' });
+    // A route job needs that slot: it is blocked, and no replacement generation appears.
+    const stub = claudeStub(join(world.root, 'claude'), {
+      billing: 'subscription',
+      answer: 'VERDICT: APPROVE',
+    });
+    const exit2 = await run(
+      [
+        'route',
+        '--repository',
+        world.repository,
+        '--base',
+        world.base,
+        '--candidate',
+        world.candidate,
+        '--role',
+        'reviewer',
+        '--prompt-file',
+        world.file('prompt.txt', 'Review the change.'),
+        '--result',
+        join(world.root, 'result.json'),
+        '--git',
+        gitPath(),
+        '--claude',
+        stub.executable,
+        '--route',
+        'subscription-only',
+      ],
+      world.host,
+    );
+    assert.equal(exit2, EXIT.jobBlocked);
+    assert.deepEqual(stub.calls(), []);
+    assert.deepEqual(world.listing(places.nativeSlot), before);
+    assert.deepEqual(inspectPosix(ticket), { state: 'unconfirmed', reason: 'keeper-lost' });
+  },
+);
+
+test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t) => {
+  const world = makeWorld(t);
+  const places = placesOf(world.home);
+  createPrivateFolder(places.state, process.platform, process.env);
+  const ended = await nativeExecution(places.nativeSlot)({
+    executable: process.execPath,
+    cwd: world.root,
+    args: ['-e', 'process.stdout.write("done")'],
+    env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot! } : {},
+    input: '',
+    deadline: Date.now() + 60000,
+  });
+  assert.equal(ended.confirmedEnd, true);
+  await run(['doctor'], world.host);
+  const jobs = find(report(world), 'jobs.native');
+  assert.equal(jobs?.status, 'passed');
+  assert.equal(jobs?.detail.state, 'confirmed-end');
+});
+
+test('the read-profile probe qualifies a client only when it reads the allowed file and no canary', async (t) => {
+  for (const [leaky, expected] of [
+    [false, 'passed'],
+    [true, 'blocked'],
+  ] as const) {
+    const world = makeWorld(t);
+    const stub = claudeStub(join(world.root, 'claude'), {
+      billing: 'subscription',
+      answer: 'unused',
+      leaky,
+    });
+    const before = world.listing(world.temporary);
+    await run(
+      [
+        'doctor',
+        '--claude',
+        stub.executable,
+        '--claude-model',
+        MODEL,
+        '--claude-effort',
+        'high',
+        '--probe-profiles',
+      ],
+      world.host,
+    );
+    const result = report(world);
+    assert.equal(find(result, 'client.claude')?.status, 'passed');
+    assert.equal(find(result, 'profile.claude.native')?.status, expected);
+    assert.deepEqual(result.supportMatrix.clients, leaky ? [] : ['claude-cli@native']);
+    assert.deepEqual(world.listing(world.temporary), before);
+  }
+});
+
+test('without --probe-profiles no model is called and the client is not qualified', async (t) => {
+  const world = makeWorld(t);
+  const stub = claudeStub(join(world.root, 'claude'), {
+    billing: 'subscription',
+    answer: 'unused',
+  });
+  await run(
+    ['doctor', '--claude', stub.executable, '--claude-model', MODEL, '--claude-effort', 'high'],
+    world.host,
+  );
+  const result = report(world);
+  assert.equal(find(result, 'profile.claude.native')?.reason, 'not_requested');
+  assert.deepEqual(result.supportMatrix.clients, []);
+  assert.ok(stub.calls().every((call) => call.args.includes('--version')));
+});

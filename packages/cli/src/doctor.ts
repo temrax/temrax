@@ -1,6 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import {
@@ -24,13 +24,7 @@ import { probeAdapter, probeFolders } from './probe.ts';
 import { linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
-import {
-  bootChanged,
-  inspectNativeSlot,
-  parseSlotReport,
-  slotVerdict,
-  WSL_SLOT_INSPECTOR,
-} from './slots.ts';
+import { inspectNativeSlot, parseSlotReport, slotVerdict, WSL_SLOT_INSPECTOR } from './slots.ts';
 import type { SlotReport } from './slots.ts';
 
 export const DOCTOR_OPTIONS = {
@@ -301,48 +295,11 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     let wslExecutionOf: Execution | null = null;
     let linuxWork: string | null = null;
     if (settings.wsl !== undefined) {
-      const wsl = settings.wsl;
-      const environment = await host.wslShell(wsl, WSL_ENVIRONMENT);
-      const parsed = environment.code === 0 ? parseWslEnvironment(environment.stdout) : null;
-      if (parsed === null)
-        checks.push(check('wsl.environment', 'blocked', 'distribution_unreachable'));
-      else {
-        const reason = !parsed.wsl2
-          ? 'not_wsl2'
-          : !parsed.interopDisabled
-            ? 'windows_interop_enabled'
-            : !parsed.compiler || !parsed.headers
-              ? 'compiler_unavailable'
-              : null;
-        checks.push(
-          check('wsl.environment', reason === null ? 'passed' : 'blocked', reason, {
-            distribution: wsl.distribution,
-            ...parsed,
-          }),
-        );
-        if (reason === 'windows_interop_enabled')
-          steps.push(
-            `Disable Windows interop in the WSL distribution ${wsl.distribution} ([interop] enabled=false in /etc/wsl.conf, then wsl --terminate ${wsl.distribution}). Temrax never changes this setting.`,
-          );
-        if (reason === 'compiler_unavailable')
-          steps.push(
-            `Install a C compiler (cc) and the C library headers in the WSL distribution ${wsl.distribution}.`,
-          );
-        if (reason === null) {
-          linuxWork = `/var/tmp/temrax-doctor-${randomUUID()}`;
-          wslExecutionOf = host.wslExecution({ ...wsl, slot: posix.join(linuxWork, 'slot') });
-          const execution = wslExecutionOf;
-          const launcherCheck = await probe(
-            'wsl.launcher',
-            () => runTree(execution, wsl.node, '/', { PATH: LINUX_PATH }),
-            'probe_failed',
-            { distribution: wsl.distribution },
-          );
-          if (launcherCheck.reason === 'end_unconfirmed') work.retained = true;
-          checks.push(launcherCheck);
-          wslPassed = launcherCheck.status === 'passed';
-        }
-      }
+      const qualified = await qualifyWsl(host, settings.wsl, checks, steps);
+      wslPassed = qualified.passed;
+      wslExecutionOf = qualified.execution;
+      linuxWork = qualified.linuxWork;
+      if (qualified.unconfirmed) work.retained = true;
     }
     if (settings.codex !== undefined) {
       const onWsl = settings.launcher === 'wsl';
@@ -464,13 +421,7 @@ async function versionCheck(
 
 function nativeSlotReport(slot: string, host: Host): SlotReport {
   try {
-    return inspectNativeSlot(slot, host.platform, () => {
-      try {
-        return readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
-      } catch {
-        return null;
-      }
-    });
+    return inspectNativeSlot(slot, host.platform);
   } catch {
     return {
       slot,
@@ -478,7 +429,6 @@ function nativeSlotReport(slot: string, host: Host): SlotReport {
       state: 'unconfirmed',
       reason: 'record-unreadable',
       root: null,
-      bootId: null,
     };
   }
 }
@@ -493,7 +443,6 @@ async function wslSlotReport(
     state: 'unconfirmed',
     reason: 'record-unreadable',
     root: null,
-    bootId: null,
   };
   try {
     const result = await execution({
@@ -518,10 +467,10 @@ function slotCheck(
   platform: NodeJS.Platform,
 ): Check {
   const verdict = slotVerdict(report);
-  const detail = { ...report, bootIdChanged: bootChanged(report) };
+  const detail = { ...report };
   if (verdict.reason === 'unconfirmed_after_keeper_loss')
     steps.push(
-      `The job of generation ${report.generation} in slot ${report.slot} has no confirmed end: its keeper was lost. Temrax never releases or replaces it. Confirm through the operating system that none of its processes remains (${platform === 'win32' ? 'restart the host' : 'restart the host, or for a WSL slot run wsl --shutdown'}; afterwards the boot id differs from the one in the root's identity), then move the slot folder aside.`,
+      `The job of generation ${report.generation} in slot ${report.slot} has no confirmed end: its keeper was lost. Temrax never releases or replaces it. End every process it may have left through the operating system (${platform === 'win32' ? 'restart the host' : 'restart the host, or for a WSL slot run wsl --shutdown'}), then move the slot folder aside.`,
     );
   if (verdict.reason === 'end_unconfirmed')
     steps.push(
@@ -590,4 +539,72 @@ async function profileProbeOnHost(
     adapter,
     profiles,
   );
+}
+
+export interface WslQualification {
+  readonly passed: boolean;
+  readonly execution: Execution | null;
+  // The disposable Linux folder of this run, removed by the caller.
+  readonly linuxWork: string | null;
+  readonly unconfirmed: boolean;
+}
+
+// Qualifies the `wsl` launcher: the distribution's environment first (interop disabled, keeper
+// compiler), then a process tree through the bridge in a disposable Linux slot. Reports only.
+export async function qualifyWsl(
+  host: Pick<Host, 'wslShell' | 'wslExecution'>,
+  wsl: NonNullable<ClientSettings['wsl']>,
+  checks: Check[],
+  steps: string[],
+  linuxCwd = '/',
+): Promise<WslQualification> {
+  const none: WslQualification = {
+    passed: false,
+    execution: null,
+    linuxWork: null,
+    unconfirmed: false,
+  };
+  const environment = await host.wslShell(wsl, WSL_ENVIRONMENT);
+  const parsed = environment.code === 0 ? parseWslEnvironment(environment.stdout) : null;
+  if (parsed === null) {
+    checks.push(check('wsl.environment', 'blocked', 'distribution_unreachable'));
+    return none;
+  }
+  const reason = !parsed.wsl2
+    ? 'not_wsl2'
+    : !parsed.interopDisabled
+      ? 'windows_interop_enabled'
+      : !parsed.compiler || !parsed.headers
+        ? 'compiler_unavailable'
+        : null;
+  checks.push(
+    check('wsl.environment', reason === null ? 'passed' : 'blocked', reason, {
+      distribution: wsl.distribution,
+      ...parsed,
+    }),
+  );
+  if (reason === 'windows_interop_enabled')
+    steps.push(
+      `Disable Windows interop in the WSL distribution ${wsl.distribution} ([interop] enabled=false in /etc/wsl.conf, then wsl --terminate ${wsl.distribution}). Temrax never changes this setting.`,
+    );
+  if (reason === 'compiler_unavailable')
+    steps.push(
+      `Install a C compiler (cc) and the C library headers in the WSL distribution ${wsl.distribution}.`,
+    );
+  if (reason !== null) return none;
+  const linuxWork = `/var/tmp/temrax-doctor-${randomUUID()}`;
+  const execution = host.wslExecution({ ...wsl, slot: posix.join(linuxWork, 'slot') });
+  const launcherCheck = await probe(
+    'wsl.launcher',
+    () => runTree(execution, wsl.node, linuxCwd, { PATH: LINUX_PATH }),
+    'probe_failed',
+    { distribution: wsl.distribution },
+  );
+  checks.push(launcherCheck);
+  return {
+    passed: launcherCheck.status === 'passed',
+    execution,
+    linuxWork,
+    unconfirmed: launcherCheck.reason === 'end_unconfirmed',
+  };
 }

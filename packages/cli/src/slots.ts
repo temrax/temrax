@@ -12,8 +12,6 @@ export interface SlotReport {
   readonly state: State['state'] | 'unused';
   readonly reason: string | null;
   readonly root: { readonly pid: number; readonly created: string } | null;
-  // POSIX only: the boot id of the running kernel, to compare with the root's recorded one.
-  readonly bootId: string | null;
 }
 
 export type SlotVerdict =
@@ -53,12 +51,8 @@ function rootOf(state: State): SlotReport['root'] {
 }
 
 // Inspects the native slot of this host with the platform's supervisor.
-export function inspectNativeSlot(
-  slot: string,
-  platform: NodeJS.Platform,
-  bootId: () => string | null,
-): SlotReport {
-  const empty = { slot, generation: null, root: null, bootId: null, reason: null } as const;
+export function inspectNativeSlot(slot: string, platform: NodeJS.Platform): SlotReport {
+  const empty = { slot, generation: null, root: null, reason: null } as const;
   if (!existsSync(slot)) return { ...empty, state: 'unused' };
   const supervisor = platform === 'win32' ? windowsSupervisor : posixSupervisor;
   const ticket = supervisor.recover(slot);
@@ -70,7 +64,6 @@ export function inspectNativeSlot(
     state: state.state,
     reason: state.state === 'unconfirmed' ? state.reason : null,
     root: rootOf(state),
-    bootId: platform === 'win32' ? null : bootId(),
   };
 }
 
@@ -78,12 +71,11 @@ export function inspectNativeSlot(
 // Node, beside the installed bridge, with the same POSIX supervisor the bridge uses.
 export const WSL_SLOT_INSPECTOR = [
   "'use strict';",
-  "const { existsSync, readFileSync } = require('node:fs');",
+  "const { existsSync } = require('node:fs');",
   "const { dirname, extname, join } = require('node:path');",
   "const { pathToFileURL } = require('node:url');",
   'const [bridge, slot] = process.argv.slice(1);',
-  "const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();",
-  "const print = (value) => process.stdout.write(JSON.stringify({ ...value, slot, bootId: boot }) + '\\n');",
+  "const print = (value) => process.stdout.write(JSON.stringify({ ...value, slot }) + '\\n');",
   "if (!existsSync(slot)) print({ generation: null, state: 'unused', reason: null, root: null });",
   "else import(pathToFileURL(join(dirname(bridge), 'posix', 'index' + extname(bridge))).href).then((supervisor) => {",
   '  const ticket = supervisor.recover(slot);',
@@ -112,8 +104,7 @@ export function parseSlotReport(text: string): SlotReport | null {
       typeof value.slot !== 'string' ||
       !STATES.has(String(value.state)) ||
       !(value.generation === null || Number.isSafeInteger(value.generation)) ||
-      !(value.reason === null || typeof value.reason === 'string') ||
-      !(value.bootId === null || typeof value.bootId === 'string')
+      !(value.reason === null || typeof value.reason === 'string')
     )
       return null;
     const root = value.root;
@@ -128,12 +119,4 @@ export function parseSlotReport(text: string): SlotReport | null {
   } catch {
     return null;
   }
-}
-
-// Whether the kernel restarted since the root of the job started: the root's identity holds the
-// boot id it was born under. Only POSIX identities carry it.
-export function bootChanged(report: SlotReport): boolean | null {
-  if (report.root === null || report.bootId === null) return null;
-  const [boot] = report.root.created.split(':');
-  return boot === undefined ? null : boot !== report.bootId;
 }
