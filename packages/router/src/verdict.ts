@@ -62,8 +62,13 @@ const BARE =
   /^[ \t]*(?:#{1,6}[ \t]+)?[*_`"]*(approve|approved|pass|passed|lgtm|request[ _-]changes|changes[ _-]requested|reject|rejected|fail|failed)[*_`"]*[ \t]*\.?[*_`"]*[ \t]*$/iu;
 const NEGATION =
   "(?:not|cannot|can[ \\t]+not|can['’]t|won['’]t|wouldn['’]t|don['’]t|doesn['’]t|couldn['’]t|shouldn['’]t|mustn['’]t)";
-// A negator earlier in the same clause turns a phrase off ("no further changes are required").
-const UNNEGATED = '(?<!\\b(?:no|not|without|never|nothing)\\b[^.;:!?]*)';
+// A negator earlier in the same clause turns a phrase off ("no further changes are required", "we
+// don't need to request changes"). A clause ends at a punctuation mark or a contrasting
+// conjunction, so "no tests failed, but changes are required" keeps its signal.
+const NEGATOR =
+  "(?:no|not|without|never|nothing|cannot|(?:do|does|did|is|are|was|were|wo|would|ca|could|should|must|need|has|have)n['’]t)";
+const SAME_CLAUSE = '(?:(?!\\b(?:but|however|although|though|yet|whereas|while)\\b)[^.;:!?,])*';
+const UNNEGATED = `(?<!\\b${NEGATOR}\\b${SAME_CLAUSE})`;
 // Negative forms win over positive ones in the same line only by adding their own signal: a line
 // with both gives both, which is a contradiction.
 const SENTENCE_CHANGES = [
@@ -90,7 +95,9 @@ const SENTENCE_APPROVE =
 const SERIOUS_FINDING =
   /^\s*(?:[-*+]\s+)?(?:\*\*|__)?FINDING(?:\*\*|__)?\s*:\s*(?:\*\*|__)?\[?(?:blocker|major)\]?(?:\*\*|__)?\s*\|\s*in-scope\s*\|/iu;
 const FINDING_LINE = /^\s*(?:[-*+]\s+)?(?:\*\*|__)?FINDING(?:\*\*|__)?\s*:/iu;
-const INLINE_CODE = /`+[^`]*`+/gu;
+// A code span opens and closes with backtick runs of the same length, as in CommonMark, so a span
+// in double backticks may hold single ones.
+const INLINE_CODE = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/gu;
 
 function proseValue(value: string): Verdict | null {
   if (PROSE_APPROVE.test(value)) return 'APPROVE';

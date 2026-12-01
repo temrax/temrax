@@ -103,6 +103,9 @@ test('a contradicting or self-contradicting verdict is never an approval', () =>
     "VERDICT: APPROVE\nWe can't approve this yet.",
     'VERDICT: APPROVE\nNo blocking issue; changes are required in the guard.',
     'VERDICT: APPROVE\nPlease request changes before merging.',
+    // A negator does not reach across a clause boundary.
+    'VERDICT: APPROVE\nNo tests failed, but changes are required in the guard.',
+    'VERDICT: APPROVE\nNothing is blocking, however changes are required.',
     // A verdict label with further text, alone or beside a canonical line.
     'VERDICT: APPROVE; Decision: reject',
     'VERDICT: APPROVE; request changes before merging',
@@ -120,6 +123,9 @@ test('a contradicting or self-contradicting verdict is never an approval', () =>
     ['VERDICT: APPROVE\nI approve; no changes are required.', 'APPROVE'],
     ['VERDICT: APPROVE\nNo further changes are required.', 'APPROVE'],
     ['VERDICT: APPROVE\nThere is no need to request changes.', 'APPROVE'],
+    ["VERDICT: APPROVE\nWe don't need to request changes.", 'APPROVE'],
+    ['VERDICT: APPROVE\nWe don’t need to request changes.', 'APPROVE'],
+    ['VERDICT: APPROVE\nThe contract quotes `` `REQUEST_CHANGES` `` as a token.', 'APPROVE'],
     [
       'VERDICT: APPROVE\nThe contract asks for `VERDICT: REQUEST_CHANGES` only for a major.',
       'APPROVE',
@@ -249,6 +255,12 @@ test('the prose-verdict cases: prose only, verdict line, both contradicting, non
     ['VERDICT: APPROVE', null, 'completed'],
     ['VERDICT: APPROVE\nNo further changes are required.', null, 'completed'],
     ["VERDICT: APPROVE\nWe can't approve this yet.", 'verdict_contradictory', 'invalid_response'],
+    [
+      'VERDICT: APPROVE\nNo tests failed, but changes are required in the guard.',
+      'verdict_contradictory',
+      'invalid_response',
+    ],
+    ["VERDICT: APPROVE\nWe don't need to request changes.", null, 'completed'],
     ['VERDICT: APPROVE\nRecommendation: reject', 'verdict_contradictory', 'invalid_response'],
     ['Looks fine to me.', 'verdict_missing', 'invalid_response'],
   ];
