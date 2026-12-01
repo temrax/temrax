@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { AdapterRefusal, disabledCi, localCi, type Adapters } from '@temrax/adapters';
+import { AdapterRefusal, disabledCi, localCi, type Adapters } from '@temrax/vcs-local';
 import { createLocalVcs, openLocalVcs } from '../src/local.ts';
 import { fixture } from './fixture.ts';
 

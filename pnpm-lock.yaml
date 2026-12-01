@@ -20,12 +20,12 @@ importers:
 
   packages/bench:
     dependencies:
-      '@temrax/adapters':
-        specifier: workspace:0.0.0
-        version: link:../vcs-local
       '@temrax/suite-format':
         specifier: workspace:0.0.0
         version: link:../suite-format
+      '@temrax/vcs-local':
+        specifier: workspace:0.0.0
+        version: link:../vcs-local
 
   packages/cli: {}
 

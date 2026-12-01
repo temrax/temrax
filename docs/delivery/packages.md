@@ -30,6 +30,6 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M1
 
-| ID   | Title                                        | Requirements               | Status      | PR  |
-| ---- | -------------------------------------------- | -------------------------- | ----------- | --- |
-| M1.3 | Package boundaries and dependency directions | REQ-CORE-008, REQ-DIST-004 | in_progress | –   |
+| ID   | Title                                        | Requirements               | Status    | PR                                              |
+| ---- | -------------------------------------------- | -------------------------- | --------- | ----------------------------------------------- |
+| M1.3 | Package boundaries and dependency directions | REQ-CORE-008, REQ-DIST-004 | delivered | [#17](https://github.com/temrax/temrax/pull/17) |

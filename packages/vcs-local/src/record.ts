@@ -1,4 +1,4 @@
-import { AdapterRefusal, type PullRequest } from '@temrax/adapters';
+import { AdapterRefusal, type PullRequest } from '@temrax/vcs-local';
 import { checked, git } from './git.ts';
 
 export function isObjectId(value: unknown): value is string {
