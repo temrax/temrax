@@ -294,6 +294,13 @@ async function runSession(
     return true;
   };
 
+  const unanswered = (actions: unknown) =>
+    Array.isArray(actions) &&
+    actions.some((action) => {
+      const id = text(field(action, 'call_id'));
+      return field(action, 'type') === 'function_call' && id !== null && !answered.has(id);
+    });
+
   const respond = async (actions: unknown) => {
     for (const action of Array.isArray(actions) ? actions : []) {
       const id = text(field(action, 'call_id'));
@@ -460,7 +467,15 @@ async function runSession(
           );
           break;
         }
-        await respond(field(current.json, 'required_actions'));
+        const pending = field(current.json, 'required_actions');
+        // Under a spend limit a call recovered from the session state comes without the text the
+        // model showed before it, so the next step cannot be bounded: the attempt stops instead.
+        if (spend !== undefined && unanswered(pending)) {
+          budgetReached = true;
+          halt('limit_exceeded', 'a recovered function call without the text shown before it');
+          break;
+        }
+        await respond(pending);
         if (stop) break;
         const reopened = await call('GET', `/agents/sessions/${session}/events?stream=true`, {
           stream: true,

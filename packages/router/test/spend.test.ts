@@ -6,11 +6,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseCatalog } from '@temrax/pricing';
 import { agentsApiProvider, claudeCliProvider, runJob, Secret } from '../src/index.ts';
-import type { AttemptRequest, SpendLimit } from '../src/index.ts';
+import type { AttemptRequest, SpendLimit, Transport } from '../src/index.ts';
 import { INSTRUCTIONS, STEP_OUTPUT_ALLOWANCE } from '../src/providers/openai-agents-api.ts';
 import { spendLimit } from '../src/spend.ts';
 import { report } from '../src/types.ts';
-import { completedTurn, created, noSleep, sse, transport } from './support/agents.ts';
+import { completedTurn, created, json, noSleep, sse, transport } from './support/agents.ts';
 import {
   ANTHROPIC_KEY,
   claudeStatus,
@@ -229,6 +229,39 @@ test('openai-agents-api: a repeated text event counts once, distinct events each
   assert.equal((await repeated.adapter.attempt(openaiRequest(limit))).outcome, 'completed');
   const distinct = api([shown('evt-1', 400), shown('evt-2', 400)]);
   assert.equal((await distinct.adapter.attempt(openaiRequest(limit))).budgetReached, true);
+});
+
+test('openai-agents-api: under a spend limit a call recovered after a lost stream starts no step', async () => {
+  // The stream ends after the session check; the session state then holds an open call whose
+  // preceding text the adapter never saw.
+  const recovered = (spend: SpendLimit | undefined) => {
+    const t = transport(() => sse([created('example-gpt-large')]));
+    let reopened = false;
+    const handler: Transport = async (url, init) => {
+      if (init.method === 'GET' && url.endsWith(SESSION))
+        return json({ status: 'in_progress', required_actions: [readCall] });
+      if (init.method === 'GET' && url.includes('/events?stream=true') && !reopened) {
+        reopened = true;
+        return sse(completedTurn('example-gpt-large').slice(1));
+      }
+      return t.handler(url, init);
+    };
+    const adapter = agentsApiProvider({
+      transport: handler,
+      sleep: noSleep,
+      limits: { usagePolls: 0 },
+    });
+    return { requests: t.requests, attempt: adapter.attempt(openaiRequest(spend)) };
+  };
+  const limited = recovered(perInputToken(FIRST_CONTEXT * 100));
+  const stopped = await limited.attempt;
+  assert.equal(stopped.outcome, 'limit_exceeded');
+  assert.equal(stopped.budgetReached, true);
+  assert.equal(toolResults(limited.requests), 0);
+  // Twin without a spend limit: the recovered call is answered as before.
+  const free = recovered(undefined);
+  assert.equal((await free.attempt).outcome, 'completed');
+  assert.equal(toolResults(free.requests), 1);
 });
 
 test('claude-cli: a run ended at the job remainder reports the job budget; at its own limit it does not', async () => {
