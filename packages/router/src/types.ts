@@ -76,6 +76,9 @@ export interface ProviderAdapter {
   readonly usageFormat: string;
   // How the adapter reads the view: through the read functions, or in a fresh checkout.
   readonly readsView: 'functions' | 'checkout';
+  // For an API adapter: the base URL it sends the key and the request to. A profile that names an
+  // endpoint runs only on an API adapter with exactly that endpoint.
+  readonly endpoint?: string;
   readonly switchReasons?: Readonly<Partial<Record<Operation, readonly Outcome[]>>>;
   attempt(request: AttemptRequest): Promise<AttemptReport>;
 }

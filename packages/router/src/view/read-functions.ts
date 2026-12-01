@@ -9,6 +9,7 @@ import type { Change, ReleasedFile, ReviewView, Side } from './view.ts';
 // MAX_LINE_BYTES, so every page holds at least one line and nothing becomes unreachable.
 export const MAX_ANSWER_BYTES = 256 * 1024;
 const MAX_QUERY_CHARACTERS = 200;
+export const NO_FINAL_NEWLINE = '\\ No newline at end of file';
 
 const commitParameter = {
   type: 'string',
@@ -199,6 +200,9 @@ export function readFunctions(
         return refuse('invalid line range');
       const end = Math.min(last as number, lines.length);
       const numbered = lines.slice(0, end).map((line, index) => `${index + 1}: ${line}`);
+      // A last line without a final newline is marked, so the answer keeps every byte of the file.
+      if (end === lines.length && !file.text.endsWith('\n'))
+        numbered[end - 1] = `${numbered[end - 1]}\n${NO_FINAL_NEWLINE}`;
       return page(numbered, (first as number) - 1, (next) => `start_line=${next + 1}`);
     },
     search_code(args) {

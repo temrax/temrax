@@ -46,22 +46,23 @@ export interface RequestInput {
 
 const ATTACHMENT_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/u;
 
-// Lines that make a text carry a raw diff: Git and unified diff headers, hunk headers (also of
-// combined diffs) and binary patches. Leading blanks and quote marks do not hide them.
-const RAW_DIFF_LINE = [
-  /^diff --(?:git|cc|combined) /u,
-  /^index [0-9a-f]{7,}\.\.[0-9a-f]{7,}/u,
-  /^@@+ -\d+(?:,\d+)? .*\+\d+(?:,\d+)? @@/u,
-  /^--- (?:a\/|\/dev\/null|base\/)/u,
-  /^\+\+\+ (?:b\/|\/dev\/null|candidate\/)/u,
-  /^GIT binary patch$/u,
+// Signatures that make a text carry a raw diff: Git and unified diff headers, index lines, hunk
+// headers (also of combined diffs) and binary patches. They count anywhere in a line, so a prefix
+// (`--line-prefix`, quote marks, line numbers, table bars) does not hide them, and every Unicode
+// line terminator splits lines.
+const RAW_DIFF_SIGNATURE = [
+  /diff --(?:git|cc|combined) \S/u,
+  /\bindex [0-9a-f]{7,}\.\.[0-9a-f]{7,}/u,
+  /@@+ -\d+(?:,\d+)? (?:-\d+(?:,\d+)? )*\+\d+(?:,\d+)? @@/u,
+  /(?:^|[\s:>|])--- (?:a\/|\/dev\/null|base\/)/u,
+  /(?:^|[\s:>|])\+\+\+ (?:b\/|\/dev\/null|candidate\/)/u,
+  /GIT binary patch/u,
 ];
 
 export function carriesRawDiff(text: string): boolean {
   return text
-    .split('\n')
-    .map((line) => line.replace(/\r$/u, '').replace(/^[ \t>]+/u, ''))
-    .some((line) => RAW_DIFF_LINE.some((pattern) => pattern.test(line)));
+    .split(/\r\n|[\n\r\u0085\u2028\u2029]/u)
+    .some((line) => RAW_DIFF_SIGNATURE.some((pattern) => pattern.test(line)));
 }
 
 const bound = new WeakSet<BoundRequest>();

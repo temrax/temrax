@@ -131,12 +131,19 @@ export async function openCheckout(view: ReviewView, parent: string): Promise<Ch
     const note = () => {
       touched = true;
     };
-    const name = basename(root);
+    // Every link of the path the CLI resolves is watched: the checkout recursively, and each
+    // ancestor in its own parent, so a move or replacement of any of them during the call counts
+    // even when it is restored before the end.
+    const links: { folder: string; name: string }[] = [];
+    for (let current = root; dirname(current) !== current; current = dirname(current))
+      links.push({ folder: dirname(current), name: basename(current) });
     watchers = [
       watch(root, { recursive: true }, (event) => event === 'rename' && note()),
-      watch(parent, { recursive: false }, (event, file) => {
-        if (event === 'rename' && (file === null || file === name)) note();
-      }),
+      ...links.map(({ folder, name }) =>
+        watch(folder, { recursive: false }, (event, file) => {
+          if (event === 'rename' && (file === null || file === name)) note();
+        }),
+      ),
     ];
     for (const watcher of watchers) watcher.on('error', note);
     let removed = false;

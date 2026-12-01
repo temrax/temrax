@@ -493,6 +493,7 @@ export function agentsApiProvider(options: AgentsApiOptions): ProviderAdapter {
     operations: ['review', 'role'],
     usageFormat: 'openai-agents-session',
     readsView: 'functions',
+    endpoint: url.href,
     switchReasons: { review: ['credit_exhausted', 'spending_limit', 'unavailable'] },
     attempt: (request) => runSession(options, request),
   };

@@ -474,3 +474,26 @@ test('a checkout root that is not canonical is refused; a removed checkout leave
   assert.throws(() => readFileSync(join(checkout.path, 'changes.txt')));
   t.diagnostic('removed');
 });
+
+test('an ancestor of the checkout moved away and back during the call is detected', async (t) => {
+  const view = await pair({}, { 'a.txt': 'a\n' });
+  const outer = join(checkoutRoot(), `outer-${process.pid}`);
+  mkdirSync(join(outer, 'inner'), { recursive: true });
+  const checkout = await openCheckout(view, join(outer, 'inner'));
+  t.after(async () => {
+    await checkout.remove();
+    rmSync(outer, { recursive: true, force: true });
+  });
+  // Some hosts refuse to move a folder below which a watch is open; that refusal protects the
+  // checkout as well. Where the move happens, it must be detected even after the restore.
+  try {
+    renameSync(outer, `${outer}-moved`);
+  } catch (error) {
+    assert.ok(['EPERM', 'EBUSY', 'EACCES'].includes((error as { code?: string }).code ?? ''));
+    assert.equal(process.platform, 'win32');
+    return;
+  }
+  renameSync(`${outer}-moved`, outer);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(await checkout.intact(), false);
+});

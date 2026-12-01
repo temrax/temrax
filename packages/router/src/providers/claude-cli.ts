@@ -228,6 +228,7 @@ export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
     operations,
     usageFormat: 'claude-stream-json',
     readsView: 'checkout',
+    ...(options.billing === 'api' ? { endpoint: 'https://api.anthropic.com/' } : {}),
     // Anthropic switches on exhausted credit and on unavailability; it has no spending limit code.
     ...(options.billing === 'api'
       ? {

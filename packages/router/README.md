@@ -47,7 +47,11 @@ prompt or attachment that embeds a raw diff (diff, index or hunk headers, `---`/
 binary patch), holds secret-like content, or holds a line (8 or more non-space characters) or a
 token (16 or more characters) of a withheld blob; and an `operation` whose `required` items are
 withheld (`view_incomplete`, which carries the binding with its omissions for the gate). `dispatch`
-refuses a request that is not bound or whose view changed (`view_unbound`). The binding
+refuses a request that is not bound, whose view changed, or whose view was built under other
+exclusion or secret patterns than the configuration it runs with (`view_unbound`; the view
+records their digest), and a profile whose `endpoint` is not the one its API adapter sends to
+(`endpoint_mismatch`), all before any call. Content of a withheld entry, also below a withheld
+directory, is read only for the request check and never released. The binding
 (`viewSha256`, `requestSha256`, attachment digests, omissions with `requiredForOperation`) is in
 every attempt record and in the dispatch result; the digest of the retained original diff is the
 caller's.
@@ -58,7 +62,8 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
 
 - **API route:** the read functions over the view in memory, with exact path lookup and no file
   system access: `list_files` (`prefix`, `commit`, `start`), `read_file` (`path`, `commit`,
-  `start_line`, `end_line`; lines as `<n>: <text>`), `search_code` (literal `query`, `prefix`,
+  `start_line`, `end_line`; lines as `<n>: <text>`, a last line without a final newline followed by
+  `\ No newline at end of file`), `search_code` (literal `query`, `prefix`,
   `commit`, `start`) and `read_diff` (without `path`: the commit pair, change list and omissions;
   with `path`: that diff). An answer over 256 KiB stops at a whole line and names the argument that
   continues it. A refusal is a fixed text that never echoes the call.

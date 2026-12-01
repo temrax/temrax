@@ -213,7 +213,7 @@ const numbered = (text: string) =>
     .replace(/\n$/u, '')
     .split('\n')
     .map((line, index) => `${index + 1}: ${line}`)
-    .join('\n');
+    .join('\n') + (text.endsWith('\n') ? '' : '\n\\ No newline at end of file');
 
 function requestFor(
   channel: Channel,
@@ -495,4 +495,58 @@ test('a view built under other exclusion or secret patterns than the configurati
   const twin = receiver(strict, { api: ['complete'], security: configured });
   assert.equal((await twin.run(requestFor(CHANNELS[0]!, strict))).status, 'finished');
   assert.ok(!twin.everything().includes('withheld under the configuration'));
+});
+
+// ---- Review round 1 ----
+
+test('a profile endpoint the API adapter does not send to refuses before any call; the matching endpoint runs', async () => {
+  const view = await viewOf(SECRET_PAIR[1].candidate);
+  for (const [endpoint, allowed] of [
+    ['https://other.example.com/v1', false],
+    ['https://api.openai.com/v1/', true],
+  ] as const) {
+    const h = receiver(view, { api: ['complete'] });
+    const request = {
+      ...requestFor(CHANNELS[0]!, view),
+      profiles: [{ ...openaiPrimary, endpoint }],
+    };
+    if (allowed) assert.equal((await h.run(request)).status, 'finished');
+    else {
+      await assert.rejects(
+        h.run(request),
+        (error: unknown) => error instanceof RouterRefusal && error.code === 'endpoint_mismatch',
+      );
+      assert.equal(h.apiRequests.length, 0);
+    }
+  }
+  const claude = receiver(view, { claudeApi: ['complete'] });
+  await assert.rejects(
+    claude.run({
+      ...requestFor(CHANNELS[2]!, view),
+      profiles: [{ ...anthropicPrimary, endpoint: 'https://proxy.example.com' }],
+    }),
+    (error: unknown) => error instanceof RouterRefusal && error.code === 'endpoint_mismatch',
+  );
+  assert.equal(claude.launches.length, 0);
+});
+
+test('a raw diff behind a line prefix or another line terminator is refused; prose about diffs passes', async () => {
+  const view = await viewOf(SECRET_PAIR[1].candidate);
+  for (const prompt of [
+    'NOTE:diff --git a/x b/x\nNOTE:--- a/x\nNOTE:+++ b/x\nNOTE:@@ -1 +1 @@',
+    'Header\r@@ -1,2 +1,3 @@\rbody',
+    'Header diff --git a/x b/x',
+    '12: index 0123456..89abcde 100644',
+    '| --- a/src/app.ts |',
+  ])
+    assert.throws(
+      () => bindRequest(view, { operation: 'review', prompt }),
+      (error: unknown) => error instanceof RouterRefusal && error.code === 'request_refused',
+      JSON.stringify(prompt),
+    );
+  assert.equal(
+    bindRequest(view, { operation: 'review', prompt: 'Explain the hunks of the diff in the view.' })
+      .operation,
+    'review',
+  );
 });

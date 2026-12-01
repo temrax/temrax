@@ -139,6 +139,17 @@ async function closeCheckout(checkout: Checkout, reported: AttemptReport): Promi
     : { ...reported, detail: `${reported.detail ?? 'attempt ended'}${note}` };
 }
 
+// Whether a configured endpoint is the adapter's: equal https URLs, a trailing slash ignored.
+function sameEndpoint(configured: string, adapter: string | undefined): boolean {
+  if (adapter === undefined) return false;
+  try {
+    const normal = (value: string) => new URL(value).href.replace(/\/+$/u, '');
+    return normal(configured) === normal(adapter);
+  } catch {
+    return false;
+  }
+}
+
 function checkRequest(request: DispatchRequest): void {
   const invalid = (reason: string) => new RouterRefusal('invalid_request', reason);
   if (!OPERATIONS.includes(request.operation)) throw invalid('unknown operation');
@@ -210,6 +221,17 @@ export async function dispatch(
       throw new RouterRefusal(
         'route_unsupported',
         `provider ${profile.provider} has no ${start} adapter for ${operation} on route ${route}`,
+      );
+    // The key and the bound request go only to the endpoint the trusted configuration names.
+    const api = route === 'api-first' ? registry.find(profile.provider, 'api', operation) : null;
+    if (
+      profile.endpoint !== undefined &&
+      api &&
+      sameEndpoint(profile.endpoint, api.endpoint) === false
+    )
+      throw new RouterRefusal(
+        'endpoint_mismatch',
+        `profile ${profile.id} names an endpoint its ${api.id} adapter does not send to; nothing was called`,
       );
   }
 

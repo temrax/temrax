@@ -123,7 +123,7 @@ const numbered = (text: string) =>
         .replace(/\n$/u, '')
         .split('\n')
         .map((line, index) => `${index + 1}: ${line}`)
-        .join('\n');
+        .join('\n') + (text.endsWith('\n') ? '' : '\n\\ No newline at end of file');
 
 for (const channel of CHANNELS)
   test(`Gegenprobe, ${channel.name}: the receiver gets the oracle bytes of both commits and every omission, never the canary`, async () => {
