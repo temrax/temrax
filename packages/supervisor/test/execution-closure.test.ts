@@ -195,3 +195,66 @@ test('repeated cancellation I/O failure remains an unconfirmed end', async () =>
     rmSync(slot, { recursive: true, force: true });
   }
 });
+
+for (const progress of [true, false]) {
+  test(`pending output receipt ${progress ? 'preserves a progressing burst' : 'fails closed after progress stops'}`, async (t) => {
+    const slot = mkdtempSync(join(tmpdir(), 'temrax-pending-output-'));
+    const ticket = { slot, generation: 1, token: randomUUID() };
+    const terminal: State = {
+      state: 'confirmed-end',
+      root: { pid: 17, created: 'fixture-birth' },
+      exitCode: 0,
+      output: 'complete',
+      lostBytes: 0,
+    };
+    let capture: NonNullable<import('../src/windows/index.ts').Command['capture']>;
+    let reads = 0,
+      cancellations = 0,
+      now = 0;
+    t.mock.method(Date, 'now', () => now);
+    const execute = executionWith(
+      {
+        async start(_slot, command) {
+          capture = command.capture!;
+          return ticket;
+        },
+        inspect() {
+          reads++;
+          now += progress ? 4000 : 6000;
+          if (progress && reads <= 4) capture.output('stdout', Buffer.alloc(1024 * 1024, 65));
+          if (progress && reads === 5) {
+            capture.closed();
+            return terminal;
+          }
+          return { state: 'unconfirmed', reason: 'writer-outstanding' };
+        },
+        cancel() {
+          cancellations++;
+          return progress ? terminal : { state: 'unconfirmed', reason: 'writer-outstanding' };
+        },
+      },
+      slot,
+    );
+    try {
+      const result = execute({
+        executable: process.execPath,
+        cwd: slot,
+        args: [],
+        env: {},
+        input: '',
+      });
+      if (progress) {
+        const completed = await result;
+        assert.equal(completed.confirmedEnd, true);
+        assert.equal(completed.stdout, 'A'.repeat(4 * 1024 * 1024));
+        assert.equal(cancellations, 0);
+      } else {
+        await assert.rejects(result, UnconfirmedEnd);
+        assert.equal(reads, 2);
+        assert.equal(cancellations, 1);
+      }
+    } finally {
+      rmSync(slot, { recursive: true, force: true });
+    }
+  });
+}

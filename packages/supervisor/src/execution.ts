@@ -30,6 +30,7 @@ export interface ExecutionResult {
 }
 export type Execution = (command: ExecutionCommand) => Promise<ExecutionResult>;
 const issued = new WeakSet<Execution>();
+const OUTPUT_STALL_MS = 5000;
 export function isSupervised(execution: unknown): execution is Execution {
   return typeof execution === 'function' && issued.has(execution as Execution);
 }
@@ -114,6 +115,8 @@ export function executionWith(
       throw new Error('invalid-sensitive-value');
     busy = true;
     const buffers: Record<'stdout' | 'stderr', Buffer[]> = { stdout: [], stderr: [] };
+    let outputProgressAt = Date.now();
+    let outputWaitStarted: number | undefined;
     let size = 0,
       overflow = false,
       closed = false;
@@ -132,6 +135,7 @@ export function executionWith(
           capture: {
             output(channel, bytes) {
               size += bytes.length;
+              if (bytes.length > 0) outputProgressAt = Date.now();
               if (size <= 32 * 1024 * 1024) buffers[channel].push(bytes);
               else overflow = true;
             },
@@ -168,13 +172,18 @@ export function executionWith(
           state.state === 'crash-cleanup'
         )
           break;
-        if (state.state === 'unconfirmed' && state.reason !== 'starting')
-          throw new UnconfirmedEnd();
+        if (state.state === 'unconfirmed' && state.reason !== 'starting') {
+          if (state.reason !== 'writer-outstanding') throw new UnconfirmedEnd();
+          // Empty containment precedes the final pipe receipt. Keep draining while output moves.
+          outputWaitStarted ??= Date.now();
+          if (Date.now() - Math.max(outputWaitStarted, outputProgressAt) >= OUTPUT_STALL_MS)
+            throw new UnconfirmedEnd();
+        }
         await delay(20);
       }
       if (state.state !== 'confirmed-end')
         return { ...refused(command), started: state.state === 'crash-cleanup' };
-      const drainDeadline = Date.now() + 5000;
+      const drainDeadline = Date.now() + OUTPUT_STALL_MS;
       while (!closed && Date.now() < drainDeadline) await delay(10);
       if (!closed || overflow || state.output !== 'complete') throw new Error('output-incomplete');
       return {
