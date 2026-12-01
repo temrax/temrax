@@ -89,7 +89,12 @@ test('each prefix defines its complete stable ID set and populated columns', () 
         row.every((cell) => cell.length > 0),
         id,
       );
-      assert.ok(['Must', 'Should', 'May'].includes(priority), id);
+      if (id === 'REQ-SEC-007') {
+        assert.equal(priority, 'Withdrawn', id);
+        assert.equal(row[3], 'Withdrawn', id);
+      } else {
+        assert.ok(['Must', 'Should', 'May'].includes(priority), id);
+      }
       for (const link of architecture.split(', ')) {
         const match = /^\[(\d{4})\]\(\.\.\/architecture\/adr\/((\d{4})-[a-z0-9-]+\.md)\)$/.exec(
           link,
