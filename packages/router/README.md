@@ -2,10 +2,90 @@
 
 `@temrax/router` decides how one operation reaches a model: which provider adapter runs it, under
 which billing, what follows an attempt that did not complete, and where the key comes from. It
-depends only on `@temrax/schema`, `@temrax/core` and `@temrax/pricing`, starts no process and opens no socket of
-its own: the CLI adapters run their commands through an injected launcher, and the API adapter
-through an injected transport. Every request is bound to a review view of a commit pair; the
-launchers are not part of this package yet.
+depends only on `@temrax/schema`, `@temrax/core`, `@temrax/pricing` and `@temrax/supervisor`, and
+opens no socket of its own: the CLI adapters run their commands through a supervised launcher, and
+the API adapter through an injected transport. Every request is bound to a review view of a commit
+pair. The CLI `temrax route` uses this library; this page is for programs that call it directly.
+
+## Use as a library
+
+Install the package with the Node version of the project (Node 24.12 or later):
+
+```sh
+npm install @temrax/router @temrax/core @temrax/pricing
+```
+
+One review over the OpenAI Agents API, from configuration to `result.json`:
+
+```ts
+import { loadConfig } from '@temrax/core/config';
+import { bundledCatalog } from '@temrax/pricing';
+import {
+  agentsApiProvider,
+  bindRequest,
+  buildView,
+  environmentCredentials,
+  ProviderRegistry,
+  routerLimits,
+  runJob,
+  writeResultFile,
+  type GitObjects,
+} from '@temrax/router';
+
+// The caller binds Git: read(id) returns an object's type and raw content, for example from
+// `git cat-file`. The router hashes every object it reads and refuses one that does not match.
+declare const objects: GitObjects;
+declare const base: string;
+declare const candidate: string;
+declare const diffSha256: string; // digest of the original diff the caller keeps as evidence
+
+const config = await loadConfig({ source: { kind: 'installation', directory: process.cwd() } });
+const view = await buildView({ objects, base, candidate, security: config.security });
+const prompt = 'Review the change. End with VERDICT: APPROVE or VERDICT: REQUEST_CHANGES.';
+const bound = bindRequest(view, { operation: 'review', prompt });
+const profile = config.models.find((model) => model.id === 'reviewer');
+if (profile === undefined) throw new Error('No model profile named reviewer');
+
+const { result, text } = await runJob(
+  {
+    job: 'review-1',
+    operation: 'review',
+    configuredRoute: config.router.route,
+    callerProvider: null,
+    profiles: [profile],
+    prompt,
+    bound,
+    binding: { ...bound.binding, diffSha256 },
+    limits: routerLimits(config.router),
+  },
+  {
+    registry: new ProviderRegistry([agentsApiProvider({ transport: fetch })]),
+    credentials: environmentCredentials(process.env),
+    config,
+    catalog: bundledCatalog,
+    priceCatalog: 'bundled',
+  },
+);
+await writeResultFile('result.json', result);
+console.log(result.status, text);
+```
+
+- **Configuration.** `temrax.config.json` in the project folder, checked against
+  `@temrax/schema/config-v1.schema.json` (the reference for every field). The router reads
+  `router.route`, `router.timeoutMs` and `router.maxBudgetUsd`, the model profiles in `models[]`,
+  `credentials.names` and `security`. [An example](../../docs/examples/temrax.config.json) holds
+  every section.
+- **Keys.** The process environment or a key file holds the key under its configured `TEMRAX_`
+  name (see [Keys](#keys)). A missing key stops the job before any call; it never switches billing.
+- **What leaves the host.** Only the view's released files, its change list, the diffs of released
+  files and the bound prompt (see [Review view and data release](#review-view-and-data-release)).
+  The result names every omission.
+- **Billing and fallback** follow [Billing and fallback](#billing-and-fallback); `result.json`
+  records every attempt with its channel, model, outcome, usage and cost (see
+  [Jobs and `result.json`](#jobs-and-resultjson)).
+- **CLI providers** need a supervised launcher and a profile probe (see
+  [Supervised CLI launchers](#supervised-cli-launchers)); the CLI's `temrax doctor` runs that
+  probe.
 
 ## Review view and data release
 
