@@ -6,13 +6,20 @@ executable, working directory and argument vector. A ticket names one slot gener
 `reap(ticket)` checks the keeper's PID and Windows creation time through the OS. A restarted Node
 monitor recovers its ticket from the slot. The checkout scheduler belongs to its caller.
 
-**Admission.** A disposable keeper runs independently of Node. It must establish independence from
-any enclosing host job before admission. Use Windows-permitted breakaway where available and verify
-non-membership. Refuse admission if enclosing limits retain the keeper, including kill-on-close,
-denied breakaway or process quotas. Failure to create a nested workload job also fails closed.
-The slot requires a local fixed volume and a current-user-owned directory with private write access.
-Reject unsafe ACLs and redirected paths. Host administrators, hostile same-user code and work
-created through unrelated services are outside this boundary.
+**Admission.** A disposable keeper belongs to the execution host for this checkout. An unconfined
+caller can use the direct launch. A confined caller needs a host-owned launcher that starts the
+keeper as a sibling of the replaceable monitor, within the host's existing Windows job. The
+launcher binds one user-private slot to that host lifetime. The monitor submits a generation
+request through the slot. It cannot authorize its own launcher or request host breakaway.
+Before admitting work, the host must qualify that launch path with two distinct monitor lifetimes:
+after the first exits, the second must recover the same keeper by PID and creation time and
+observe its job and pipe witness. A retained client-owned job, unknown ownership, failed
+qualification or failed nested-job creation refuses admission. Loss of the qualified host after
+intent follows the same permanent blocking rule as loss of the keeper.
+
+The slot requires a local fixed volume and a current-user-owned directory with private write
+access. Reject unsafe ACLs and redirected paths. Host administrators, hostile same-user code and
+work created through unrelated services are outside this boundary.
 
 The keeper stages its identity in a sibling directory and renames it into the next generation
 without replacement. Only one contender wins. It publishes launch intent before calling Windows.
@@ -42,6 +49,7 @@ reservation. Key cached builds by source and compiler version and publish atomic
 adds compilation time. A missing compiler or policy blocking execution is a setup failure.
 
 On both supported Node lines, use the Windows proof job and independent console, process-identity
-and writer witnesses. Exercise a detached orphan, restart, concurrent starts, interrupted admission,
+and writer witnesses. Exercise cancellation with a live grandchild and detached orphan, an ordinary grandchild surviving
+its root, denied workload breakaway, monitor and host loss, concurrent starts, interrupted admission,
 stale or corrupt records, keeper loss, restrictive host jobs and output/receipt errors. Hold a writer
 past the last member to isolate EOF. Attempt replacement before and after each end condition.
