@@ -1,3 +1,4 @@
+import { checkState } from './state-evidence.ts';
 import assert from 'node:assert/strict';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -71,6 +72,16 @@ async function blocked() {
 }
 async function proof() {
   protect();
+  const evidence = join(scratch, 'evidence');
+  mkdirSync(evidence);
+  const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(
+    execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
+  )![1]!;
+  execFileSync(systemTool('icacls.exe'), [evidence, '/setowner', '*' + sid]);
+  await checkState(evidence, scratch, short);
+  cases.push(
+    'Pre-intent death, post-intent witness loss, incomplete and stale receipts, and output failure passed their controls.',
+  );
   if (process.argv.includes('--expect-host-refusal')) {
     await assert.rejects(start(slot, short), /host-job-retained/);
     assert.equal(recover(slot), undefined);

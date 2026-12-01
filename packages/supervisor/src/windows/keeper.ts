@@ -23,14 +23,14 @@ internal static class Keeper
             System.Threading.Thread.Sleep(100);
         }
     }
-    sealed class Drain {
+    internal sealed class Drain {
         internal bool eof;
         internal long lost;
         internal bool incomplete;
-        internal void Run(IntPtr reader) {
+        internal void Run(IntPtr reader, string destination) {
             FileStream output = null;
             try {
-                try { output = new FileStream(Path.Combine(generation, "output"), FileMode.CreateNew,
+                try { output = new FileStream(destination, FileMode.CreateNew,
                                               FileAccess.Write, FileShare.ReadWrite, 1); }
                 catch (IOException) { incomplete = true; }
                 catch (UnauthorizedAccessException) { incomplete = true; }
@@ -73,7 +73,7 @@ internal static class Keeper
             long born = Win32.Birth(root.process);
             Record("root", root.pid, born);
             var drain = new Drain();
-            var pump = new System.Threading.Thread(() => drain.Run(reader));
+            var pump = new System.Threading.Thread(() => drain.Run(reader, Path.Combine(generation, "output")));
             pump.IsBackground = true;
             pump.Start();
             bool cancelled = false;
