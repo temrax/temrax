@@ -29,6 +29,8 @@ importers:
 
   packages/cli: {}
 
+  packages/schema: {}
+
   packages/suite-format: {}
 
   packages/supervisor: {}

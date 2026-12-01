@@ -1,0 +1,407 @@
+[
+  {
+    "name": "Completed review",
+    "base": "review",
+    "expect": "accept"
+  },
+  {
+    "name": "Blocked domain outcome after completed QA",
+    "base": "qa",
+    "expect": "accept"
+  },
+  {
+    "name": "Role needs a decision",
+    "base": "role",
+    "expect": "accept"
+  },
+  {
+    "name": "Technical refusal before dispatch",
+    "base": "refusal",
+    "expect": "accept"
+  },
+  {
+    "name": "Unknown future writer",
+    "base": "review",
+    "expect": "unsupported_version",
+    "edits": [["schemaVersion", 2]]
+  },
+  {
+    "name": "Missing version",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["schemaVersion"]]
+  },
+  {
+    "name": "String version",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["schemaVersion", "1"]]
+  },
+  {
+    "name": "Wrong domain vocabulary",
+    "base": "role",
+    "expect": "invalid_document",
+    "edits": [["reportState", "pending"]]
+  },
+  {
+    "name": "Review cannot carry a domain state",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["reportState", "finished"]]
+  },
+  {
+    "name": "QA cannot carry a review verdict",
+    "base": "qa",
+    "expect": "invalid_document",
+    "edits": [["verdictLine", "VERDICT: APPROVE"]]
+  },
+  {
+    "name": "Refusal cannot carry a verdict",
+    "base": "refusal",
+    "expect": "invalid_document",
+    "edits": [["verdictLine", "VERDICT: APPROVE"]]
+  },
+  {
+    "name": "Unknown verdict",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["verdictLine", "VERDICT: passed"]]
+  },
+  {
+    "name": "Change request",
+    "base": "review",
+    "expect": "accept",
+    "edits": [["verdictLine", "VERDICT: REQUEST_CHANGES"]]
+  },
+  {
+    "name": "Counts must be integers",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["findings.major", 0.5]]
+  },
+  {
+    "name": "Unknown view",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["binding.viewSha256", "toy-view"]]
+  },
+  {
+    "name": "No omitted items must be explicit",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["binding.omissions"]]
+  },
+  {
+    "name": "Labelled omission",
+    "base": "review",
+    "expect": "accept",
+    "edits": [
+      [
+        "binding.omissions",
+        [
+          {
+            "item": "toy-cover",
+            "reason": "excluded",
+            "requiredForOperation": false
+          }
+        ]
+      ]
+    ]
+  },
+  {
+    "name": "Binding absent after dispatch",
+    "base": "qa",
+    "expect": "invalid_document",
+    "edits": [["binding", null]]
+  },
+  {
+    "name": "Finished without an attempt",
+    "base": "role",
+    "expect": "invalid_document",
+    "edits": [["attempts", []]]
+  },
+  {
+    "name": "Unpriced attempt",
+    "base": "qa",
+    "expect": "accept",
+    "edits": [
+      ["attempts.0.priceCatalog", null],
+      ["attempts.0.apiEquivalentCostUsd", null],
+      ["attempts.0.usage", null]
+    ]
+  },
+  {
+    "name": "Negative billed amount",
+    "base": "qa",
+    "expect": "invalid_document",
+    "edits": [["attempts.0.amountPaidUsd", -1]]
+  },
+  {
+    "name": "Different request sent",
+    "base": "role",
+    "expect": "invalid_document",
+    "edits": [
+      [
+        "attempts.0.requestSha256",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ]
+    ],
+    "semantic": true
+  },
+  {
+    "name": "Different view sent",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [
+      [
+        "attempts.0.sentViewSha256",
+        "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+      ]
+    ],
+    "semantic": true
+  },
+  {
+    "name": "Mixed object formats",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [
+      ["binding.candidate", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+    ],
+    "semantic": true
+  },
+  {
+    "name": "Completed after recoverable outage",
+    "base": "review",
+    "expect": "accept",
+    "edits": [
+      [
+        "attempts",
+        [
+          {
+            "sentViewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "model": "toy-kite",
+            "effort": "high",
+            "channel": "claude-cli",
+            "outcome": "unavailable",
+            "usage": {
+              "inputTokens": 15,
+              "outputTokens": 8
+            },
+            "priceCatalog": "toy-paper-prices",
+            "apiEquivalentCostUsd": 0.01,
+            "amountPaidUsd": null
+          },
+          {
+            "sentViewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "model": "toy-kite",
+            "effort": "high",
+            "channel": "claude-cli",
+            "outcome": "completed",
+            "usage": {
+              "inputTokens": 15,
+              "outputTokens": 8
+            },
+            "priceCatalog": "toy-paper-prices",
+            "apiEquivalentCostUsd": 0.01,
+            "amountPaidUsd": null
+          }
+        ]
+      ]
+    ]
+  },
+  {
+    "name": "Cannot continue past a refusal",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [
+      [
+        "attempts",
+        [
+          {
+            "sentViewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "model": "toy-kite",
+            "effort": "high",
+            "channel": "claude-cli",
+            "outcome": "model_refused",
+            "usage": {
+              "inputTokens": 15,
+              "outputTokens": 8
+            },
+            "priceCatalog": "toy-paper-prices",
+            "apiEquivalentCostUsd": 0.01,
+            "amountPaidUsd": null
+          },
+          {
+            "sentViewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "model": "toy-kite",
+            "effort": "high",
+            "channel": "claude-cli",
+            "outcome": "completed",
+            "usage": {
+              "inputTokens": 15,
+              "outputTokens": 8
+            },
+            "priceCatalog": "toy-paper-prices",
+            "apiEquivalentCostUsd": 0.01,
+            "amountPaidUsd": null
+          }
+        ]
+      ]
+    ],
+    "semantic": true
+  },
+  {
+    "name": "No completion in a finished result",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["attempts.0.outcome", "interrupted"]],
+    "semantic": true
+  },
+  {
+    "name": "Technical refusal after dispatch",
+    "base": "refusal",
+    "expect": "accept",
+    "edits": [
+      [
+        "binding",
+        {
+          "format": "evidence-bytes-v1",
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "candidate": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "diffSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "viewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "attachments": [],
+          "omissions": []
+        }
+      ],
+      [
+        "attempts",
+        [
+          {
+            "sentViewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+            "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+            "model": "toy-kite",
+            "effort": "high",
+            "channel": "claude-cli",
+            "outcome": "interrupted",
+            "usage": {
+              "inputTokens": 15,
+              "outputTokens": 8
+            },
+            "priceCatalog": "toy-paper-prices",
+            "apiEquivalentCostUsd": 0.01,
+            "amountPaidUsd": null
+          }
+        ]
+      ],
+      ["cause", "interrupted"]
+    ]
+  },
+  {
+    "name": "Unexpected evidence field",
+    "base": "qa",
+    "expect": "invalid_document",
+    "edits": [["extra", false]]
+  },
+  {
+    "name": "Invalid version zero",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [["schemaVersion", 0]]
+  },
+  {
+    "name": "Missing cause",
+    "base": "refusal",
+    "expect": "invalid_document",
+    "edits": [["cause"]]
+  },
+  {
+    "name": "Short digest",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [
+      ["binding.diffSha256", "ccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"]
+    ]
+  },
+  {
+    "name": "Attachment digest bound",
+    "base": "review",
+    "expect": "accept",
+    "edits": [
+      ["binding.attachments", ["ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"]]
+    ]
+  },
+  {
+    "name": "Missing last attempt success",
+    "base": "qa",
+    "expect": "invalid_document",
+    "edits": [["attempts.0.outcome", "unavailable"]],
+    "semantic": true
+  },
+  {
+    "name": "Omitted required input prevents a completed review",
+    "base": "review",
+    "expect": "invalid_document",
+    "edits": [
+      [
+        "binding.omissions",
+        [
+          {
+            "item": "toy-cover",
+            "reason": "excluded",
+            "requiredForOperation": true
+          }
+        ]
+      ]
+    ]
+  },
+  {
+    "name": "Omitted required input prevents a completed domain report",
+    "base": "qa",
+    "expect": "invalid_document",
+    "edits": [
+      [
+        "binding.omissions",
+        [
+          {
+            "item": "toy-cover",
+            "reason": "unreadable",
+            "requiredForOperation": true
+          }
+        ]
+      ]
+    ]
+  },
+  {
+    "edits": [
+      [
+        "binding",
+        {
+          "format": "evidence-bytes-v1",
+          "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "candidate": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "diffSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "viewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "attachments": [],
+          "omissions": [
+            {
+              "requiredForOperation": true,
+              "reason": "excluded",
+              "item": "toy-cover"
+            }
+          ]
+        }
+      ],
+      ["cause", "required_input_omitted"]
+    ],
+    "base": "refusal",
+    "name": "A refusal preserves missing required content",
+    "expect": "accept"
+  }
+]

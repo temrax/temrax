@@ -33,5 +33,6 @@ M0.9 architecture register — reviewed 2026-11-30.
 | ID   | Title                                        | Requirements                                                                                     | Status      | PR                                              |
 | ---- | -------------------------------------------- | ------------------------------------------------------------------------------------------------ | ----------- | ----------------------------------------------- |
 | M1.1 | Align the requirements register with M1      | REQ-ROUTER-014, REQ-SEC-007, REQ-DIST-001, REQ-DIST-013, REQ-PROD-018, REQ-PROD-019, REQ-SEC-005 | delivered   | [#16](https://github.com/temrax/temrax/pull/16) |
+| M1.2 | Router result contract                       | REQ-CORE-001, REQ-CORE-002, REQ-CORE-003, REQ-CORE-004                                           | delivered   | [#19](https://github.com/temrax/temrax/pull/19) |
 | M1.3 | Package boundaries and dependency directions | REQ-CORE-008, REQ-DIST-004                                                                       | delivered   | [#17](https://github.com/temrax/temrax/pull/17) |
 | M1.7 | Windows native helper                        | REQ-SUP-001                                                                                      | in_progress | [#18](https://github.com/temrax/temrax/pull/18) |

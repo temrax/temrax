@@ -1,0 +1,35 @@
+{
+  "schemaVersion": 1,
+  "job": "toy-kite",
+  "operation": "role",
+  "route": "api-first",
+  "status": "finished",
+  "binding": {
+    "format": "evidence-bytes-v1",
+    "base": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "candidate": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "diffSha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "viewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "attachments": [],
+    "omissions": []
+  },
+  "attempts": [
+    {
+      "sentViewSha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "requestSha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "model": "toy-kite",
+      "effort": "high",
+      "channel": "claude-cli",
+      "outcome": "completed",
+      "usage": {
+        "inputTokens": 15,
+        "outputTokens": 8
+      },
+      "priceCatalog": "toy-paper-prices",
+      "apiEquivalentCostUsd": 0.01,
+      "amountPaidUsd": null
+    }
+  ],
+  "reportState": "owner_needed"
+}
