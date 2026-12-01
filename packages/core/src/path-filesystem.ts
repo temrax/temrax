@@ -1,10 +1,24 @@
 import { realpath } from 'node:fs';
 import { lstat, stat } from 'node:fs/promises';
 import type { BigIntStats } from 'node:fs';
-import { promisify } from 'node:util';
 import type { FileFacts, Lookup, PathFileSystem } from './access-types.ts';
 
-const resolveNativePath = promisify(realpath.native);
+function resolveNativePath(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    realpath.native(path, { encoding: 'buffer' }, (error, bytes) => {
+      if (error) {
+        reject(error);
+        return;
+      }
+      try {
+        // An unrepresentable native name must not select a different directory after decoding.
+        resolve(new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes));
+      } catch {
+        reject(new Error('Native path is not representable as UTF-8'));
+      }
+    });
+  });
+}
 
 async function lookup<T>(read: () => Promise<T>): Promise<Lookup<T>> {
   try {

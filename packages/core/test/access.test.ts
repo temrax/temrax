@@ -375,3 +375,47 @@ test('an allowed target does not bypass exclusions on the resolved entry parent'
     { allowed: false, reason: 'git_metadata' },
   );
 });
+
+test(
+  'non-UTF-8 native paths cannot substitute the identity of a replacement-character directory',
+  {
+    skip:
+      process.platform === 'win32'
+        ? 'Raw POSIX filename bytes are not a Windows path representation.'
+        : false,
+  },
+  async (t) => {
+    const root = mkdtempSync(join(tmpdir(), 'temrax-path-bytes-'));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const rawDirectory = Buffer.concat([Buffer.from(root + '/'), Buffer.from([0xff])]);
+    const replacementDirectory = join(root, '\uFFFD');
+    mkdirSync(rawDirectory);
+    mkdirSync(replacementDirectory);
+    const alias = join(root, 'alias');
+    symlinkSync(rawDirectory, alias);
+    const policy: AccessPolicy = { writeDirectories: [alias], keyFiles: [], gitMetadata: [] };
+    assert.deepEqual(await nativePathFileSystem.realpath(alias), { status: 'failed' });
+    assert.deepEqual(
+      await checkRestrictedAccess(
+        { operation: 'write', path: join(replacementDirectory, 'new.md') },
+        policy,
+      ),
+      { allowed: false, reason: 'policy_unresolved' },
+    );
+    const representablePolicy = { ...policy, writeDirectories: [replacementDirectory] };
+    assert.deepEqual(
+      await checkRestrictedAccess(
+        { operation: 'write', path: join(replacementDirectory, 'new.md') },
+        representablePolicy,
+      ),
+      { allowed: true },
+    );
+    assert.deepEqual(
+      await checkRestrictedAccess(
+        { operation: 'write', path: join(alias, 'new.md') },
+        representablePolicy,
+      ),
+      { allowed: false, reason: 'path_unresolved' },
+    );
+  },
+);
