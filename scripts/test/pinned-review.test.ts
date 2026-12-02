@@ -10,6 +10,7 @@ import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import {
+  codexHomeOf,
   CONFIG_PATH,
   parseOptions,
   PIN_PATH,
@@ -176,6 +177,7 @@ function fixture(t: TestContext, baseConfig = config()): Fixture {
       tool,
       git: GIT,
       claude: null,
+      codex: null,
       check: true,
       ...fields,
     }),
@@ -219,6 +221,54 @@ test('the starter reads pin and configuration at the base and builds its own arg
   assert.equal(codex[codex.indexOf('--caller-provider') + 1], 'openai');
   assert.equal(codex[codex.indexOf('--claude') + 1], claudeCli);
   assert.ok(!codex.includes('--codex'));
+});
+
+test('the Codex CLI joins only as the subscription fallback of a Claude author, in its own home', (t) => {
+  const f = fixture(t);
+  const executable = join(f.root, 'codex.exe');
+  write(f.root, 'codex.exe', 'invented client\n');
+  const home = codexHomeOf(join(f.root, 'user'));
+  mkdirSync(home, { recursive: true });
+  const argv = prepare(f.input({ codex: { executable, home } }), STARTER).argv;
+  const option = (name: string) => argv[argv.indexOf(name) + 1];
+  // The job still starts on the API: route, caller and role are those of a Claude author.
+  assert.equal(option('--route'), 'api-first');
+  assert.equal(option('--caller-provider'), 'anthropic');
+  assert.equal(option('--role'), 'review-of-claude');
+  assert.deepEqual(argv.slice(argv.indexOf('--codex')), [
+    '--codex',
+    executable,
+    '--codex-home',
+    join(f.root, 'user', '.temrax', 'codex-native'),
+    '--launcher',
+    'native',
+  ]);
+  for (const never of ['--config-dir', '--claude', '--wsl-distribution'])
+    assert.ok(!argv.includes(never), never);
+
+  assert.equal(
+    refusal(() =>
+      prepare(f.input({ codex: { executable: join(f.root, 'none.exe'), home } }), STARTER),
+    ),
+    'codex_missing',
+  );
+  assert.equal(
+    refusal(() =>
+      prepare(f.input({ codex: { executable, home: join(f.root, 'no-home') } }), STARTER),
+    ),
+    'codex_home_missing',
+  );
+  const inCheckout = join(f.candidate, '.temrax', 'codex-native');
+  mkdirSync(inCheckout, { recursive: true });
+  assert.equal(
+    refusal(() => prepare(f.input({ codex: { executable, home: inCheckout } }), STARTER)),
+    'codex_home_inside_checkout',
+  );
+  assert.equal(
+    refusal(() => prepare(f.input({ codex: { executable, home: f.tool } }), STARTER)),
+    'codex_home_inside_checkout',
+  );
+  assert.ok(!existsSync(join(f.root, 'out')));
 });
 
 test('a starter or base taken from the pull request is refused', (t) => {
@@ -344,8 +394,31 @@ test('options are an allow-list with absolute paths and full commit ids', () => 
     join(root, 't'),
   ];
   assert.equal(parseOptions(good).author, 'claude');
-  const refused = (args: string[]) => refusal(() => parseOptions(args));
-  assert.equal(refused([...good, '--codex', join(root, 'c')]), 'invalid_option');
+  assert.equal(parseOptions(good).codex, null);
+  const refused = (args: string[], platform: NodeJS.Platform = process.platform) =>
+    refusal(() => parseOptions(args, platform));
+
+  // The Codex fallback: a Claude author on Windows, with the home fixed below the user's home.
+  const withCodex = [...good, '--codex', join(root, 'c.exe')];
+  assert.deepEqual(parseOptions(withCodex, 'win32', join(root, 'u')).codex, {
+    executable: join(root, 'c.exe'),
+    home: join(root, 'u', '.temrax', 'codex-native'),
+  });
+  assert.equal(refused(withCodex, 'linux'), 'invalid_option');
+  assert.equal(refused(withCodex, 'darwin'), 'invalid_option');
+  assert.equal(
+    refused(
+      withCodex
+        .map((value) => (value === 'claude' ? 'codex' : value))
+        .concat('--claude', join(root, 'cl')),
+      'win32',
+    ),
+    'invalid_option',
+  );
+  assert.equal(refused([...good, '--codex', 'codex.exe'], 'win32'), 'invalid_option');
+  assert.equal(refused([...good, '--codex-home', join(root, 'h')], 'win32'), 'invalid_option');
+  assert.equal(refused([...good, '--launcher', 'wsl'], 'win32'), 'invalid_option');
+
   assert.equal(refused([...good, '--config-dir', join(root, 'c')]), 'invalid_option');
   assert.equal(refused([...good, 'positional']), 'invalid_option');
   assert.equal(refused([...good, '--author', 'claude']), 'invalid_option');

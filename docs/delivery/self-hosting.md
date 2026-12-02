@@ -21,7 +21,7 @@ Both are rule pull requests. The table equals the configuration records; a test 
 | ----------- | ----------- | --------- | ---------- | -------- | -------------------------------------------- |
 | `stage0-ci` | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md) |
 | `hooks`     | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md) |
-| `router`    | 1           | observing | 2026-12-02 | `pin-1`  | [router-evidence.md](router-evidence.md)     |
+| `router`    | 1           | observing | 2026-12-02 | `pin-2`  | [router-evidence.md](router-evidence.md)     |
 
 <!-- stage-plan:end -->
 
@@ -54,7 +54,8 @@ From a checkout on `main` (never from a pull request worktree):
 node scripts/pinned-review.ts --author claude|codex --repository <checkout of the pull request>
      --base <full commit of main> --candidate <full commit> --prompt-file <contract>
      --out <new folder outside both checkouts> --tool <pinned clone>
-     [--git <git executable>] [--claude <Claude CLI, for a Codex author>] [--check]
+     [--git <git executable>] [--claude <Claude CLI, for a Codex author>]
+     [--codex <Codex CLI, for a Claude author on Windows>] [--check]
 ```
 
 The starter refuses before any model call unless:
@@ -65,15 +66,27 @@ The starter refuses before any model call unless:
    is `observing` or `required`, and every profile of the author's role is of the other provider;
 4. the pinned clone is outside the pull request's checkout, clean, at the pinned commit, and the
    tag names that commit both in the clone and at `origin`; a moved, deleted or missing tag
-   refuses.
+   refuses;
+5. with `--codex`: the author is Claude, the host is Windows, the Codex CLI exists, and its home
+   `.temrax/codex-native` below the user's home exists outside both checkouts.
 
 It then runs `temrax route` of the pinned clone with an argument list of its own: role
 `review-of-claude` (an OpenAI reviewer over the Agents API) for a Claude author or
 `review-of-codex` (an Anthropic reviewer over the Claude CLI) for a Codex author, route
 `api-first`, the author's provider as caller, `result.json` and `answer.md` in `--out`. It never
-passes the Codex CLI, a launcher choice or a configuration folder, so the router reads its
-configuration from the base and an OpenAI attempt cannot switch to the Codex CLI. `--check` stops
-after the checks. `starter.json` in `--out` records the pin, the commits, the role, the argument
+passes a configuration folder, so the router reads its configuration from the base. `--check`
+stops after the checks.
+
+**The Codex CLI as subscription fallback.** For a Claude author on Windows, `--codex` adds the
+Codex CLI on the `native` launcher with the Codex home `.temrax/codex-native` below the user's
+home; the caller cannot name another home or launcher. The router registers it as the OpenAI
+provider's subscription adapter. The job still starts on the Agents API: the billing rule reaches
+the Codex CLI only after the API attempt ended with exhausted credit, a reached spending limit or
+an unavailable API, and only after the client's read-profile probe passed in that job. The client
+runs under a forced subscription login and gets no API key, so it cannot bill the API account. A
+Codex author never gets it: its reviewer is Anthropic's, and the Codex CLI would review its own
+provider's work. Without `--codex` such an outcome stops the job, and the round falls back as
+below. `starter.json` in `--out` records the pin, the commits, the role, the argument
 list and the exit code.
 
 The job budget `router.maxBudgetUsd` holds inside each API attempt (see the router's
@@ -84,7 +97,7 @@ A contract never quotes content of a file the view withholds; the router refuses
 before any call (`request_refused`). No tracked file of this repository is withheld by the fixed
 secret recognizers, and a test keeps it so.
 
-The job budget of Temrax's own reviews is a ceiling for the worst case, 10 USD per job. Inside an
+The job budget of Temrax's own reviews is a ceiling for the worst case, 8 USD per job. Inside an
 Agents API attempt the router bounds the cost without the provider's usage, which arrives only when
 the turn ends, and that bound is several times the billed cost (open gap below); a lower ceiling
 stops ordinary reviews before their verdict.
