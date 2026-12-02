@@ -118,6 +118,9 @@ test('a rooted or home path starts after any character but a letter, digit or un
       const outcome = kept(intervention({ note: `voir${mark}${c[form]} fin` }), on);
       assert.ok(!outcome.line.includes(c[form]!), `${form} after ${mark.codePointAt(0)}`);
       assert.ok(!outcome.line.includes('canary-person') && !outcome.line.includes('private/'));
+      // The path itself is recognized and replaced; the note stays.
+      assert.equal(outcome.changes.note, 'rewritten', `${form} after ${mark.codePointAt(0)}`);
+      assert.equal(outcome.changes.paths, 1);
     }
   // After a letter or digit of any script the slash stays a separator inside a word: no change.
   const words = kept(intervention({ note: 'either/or, 3/4, é/x and n/a stay' }), on);
