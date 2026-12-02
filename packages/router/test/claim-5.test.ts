@@ -198,6 +198,22 @@ const BLOCKED_PAIR: readonly [Pair, Pair] = [
   },
 ];
 
+// A released source file whose path a withheld test file also holds (the test is withheld for a
+// secret-shaped line), and a line that occurs only in that test.
+const RELEASED_SOURCE = 'packages/example/src/providers/example-adapter.ts';
+const WITHHELD_TEST = 'packages/example/test/example-adapter.test.ts';
+const WITHHELD_ONLY_LINE = "const onlyInTheTest = 'invented-withheld-only-value';";
+const PATH_IN_WITHHELD: Record<string, FileSpec> = {
+  ...BASE,
+  [RELEASED_SOURCE]: 'export const adapter = (): string => "example";\n',
+  [WITHHELD_TEST]: [
+    "import { adapter } from '../src/providers/example-adapter.ts';",
+    WITHHELD_ONLY_LINE,
+    `const fixture = "${SECRET}";`,
+    '',
+  ].join('\n'),
+};
+
 async function viewOf(candidate: Record<string, FileSpec>): Promise<ReviewView> {
   const objects = memoryObjects();
   return buildView({
@@ -351,6 +367,28 @@ for (const channel of CHANNELS) {
     const result = await h.run({ ...proper, expectedViewSha256: view.sha256 });
     assert.equal(result.status, 'finished');
     assert.ok(h.apiRequests.length + h.launches.length > 0);
+  });
+
+  test(`claim 5, ${channel.name}: a request naming a released path that a withheld file also holds is sent; a line only the withheld file holds is refused before any call`, async () => {
+    const view = await viewOf(PATH_IN_WITHHELD);
+    assert.ok(view.omissions.some((omission) => omission.item === `candidate:${WITHHELD_TEST}`));
+    const twin = receiver(view, channel.script);
+    assert.throws(
+      () =>
+        bindRequest(view, {
+          operation: channel.operation,
+          prompt: `Check ${RELEASED_SOURCE}; the test says ${WITHHELD_ONLY_LINE}`,
+        }),
+      (error: unknown) => error instanceof RouterRefusal && error.code === 'request_refused',
+    );
+    assert.equal(twin.apiRequests.length + twin.launches.length + twin.probes.length, 0);
+    const prompt = `Review ${RELEASED_SOURCE} and its test ${WITHHELD_TEST}.`;
+    const result = await twin.run(requestFor(channel, view, prompt));
+    assert.equal(result.status, 'finished');
+    const everything = twin.everything();
+    assert.ok(everything.includes(prompt));
+    for (const text of [SECRET, WITHHELD_ONLY_LINE])
+      assert.ok(!everything.includes(text), `leaked: ${text}`);
   });
 
   if (!channel.cli) continue;

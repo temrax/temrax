@@ -333,6 +333,75 @@ test('a request binds its exact bytes, refuses raw diffs, secrets and withheld c
   );
 });
 
+test('a withheld fragment refuses a request only when the bound view does not release it too', async () => {
+  const withheld = [
+    'see src/release-check-adapter.ts',
+    'name shared-released-token-value',
+    'export const shared = 1; // shared released line',
+    'token withheld-only-token-value-0001',
+    'a line only the withheld file holds',
+    'child private/inner-withheld-name.txt',
+    'joined notes/joined-nametail-of-text-piece',
+    'candidate:private/ (excluded)',
+    'base side base-only-released-value',
+    '',
+  ].join('\n');
+  // Unchanged files, so their paths and texts are released only as files, not in the change list.
+  const files = {
+    'src/release-check-adapter.ts':
+      'export const name = "shared-released-token-value";\nexport const shared = 1; // shared released line\n',
+    'notes/joined-name': 'tail-of-text-piece\n',
+    'private/inner-withheld-name.txt': 'withheld below a directory\n',
+  };
+  const view = await pair(
+    { ...files, 'a.txt': 'a\n', 'rotated.txt': 'base-only-released-value\n' },
+    // The candidate side of rotated.txt is redacted, so its base text is released on that side only.
+    { ...files, 'a.txt': 'b\n', 'rotated.txt': `token sk-${'d'.repeat(20)}\n`, '.env': withheld },
+    { exclude: ['private'] },
+  );
+  const bind = (prompt: string, attachments = [] as { name: string; text: string }[]) =>
+    bindRequest(view, { operation: 'review', prompt, attachments });
+  // Released: a path, a token of a released text, a whole released line, an omission line.
+  for (const prompt of [
+    'Review src/release-check-adapter.ts.',
+    'The name is shared-released-token-value.',
+    'Quoted: export const shared = 1; // shared released line',
+    'The omission candidate:private/ (excluded) is expected.',
+    'The base had base-only-released-value.',
+  ])
+    assert.equal(bind(prompt).operation, 'review', prompt);
+  assert.equal(
+    bind('Review.', [{ name: 'notes.md', text: 'Start with src/release-check-adapter.ts.' }])
+      .operation,
+    'review',
+  );
+  // Withheld only: a token, a line, a path below a withheld directory, a token that only spans two
+  // released pieces, and the same next to released fragments or in an attachment.
+  for (const [prompt, attachments] of [
+    ['Is withheld-only-token-value-0001 used?', []],
+    ['Quoted: a line only the withheld file holds', []],
+    ['Look at private/inner-withheld-name.txt.', []],
+    ['Look at notes/joined-nametail-of-text-piece.', []],
+    ['Review src/release-check-adapter.ts and withheld-only-token-value-0001.', []],
+    ['Review.', [{ name: 'notes.md', text: 'a line only the withheld file holds' }]],
+  ] as const)
+    assert.throws(
+      () => bind(prompt, [...attachments]),
+      (error: unknown) => error instanceof RouterRefusal && error.code === 'request_refused',
+      prompt,
+    );
+  // Released in another view does not count for this one.
+  const other = await pair({ 'a.txt': 'a\n' }, { 'b.txt': 'withheld-only-token-value-0001\n' });
+  assert.equal(
+    bindRequest(other, { operation: 'review', prompt: 'withheld-only-token-value-0001' }).operation,
+    'review',
+  );
+  assert.throws(
+    () => bind('withheld-only-token-value-0001'),
+    (error: unknown) => error instanceof RouterRefusal && error.code === 'request_refused',
+  );
+});
+
 // ---- Read functions ----
 
 test('read functions answer from the view only: exact paths, no Git metadata, no traversal, fixed refusals', async () => {

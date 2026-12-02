@@ -201,7 +201,9 @@ test('fields and versions', async (t) => {
   });
   await t.test('source and date are checked', () => {
     assert.throws(() => one({ ...openai, source: 'http://example.com/pricing' }), invalid);
-    assert.throws(() => one({ ...openai, source: 'https://user:secret@example.com/' }), invalid);
+    // Joined at run time, so this file itself holds no URL with credentials.
+    const withCredentials = ['https://user', 'secret@example.com/'].join(':');
+    assert.throws(() => one({ ...openai, source: withCredentials }), invalid);
     assert.throws(() => one({ ...openai, retrievedAt: '2026-02-30' }), invalid);
     assert.throws(() => one({ ...openai, retrievedAt: '2026-1-02' }), invalid);
     assert.throws(() => one({ ...openai, notes: 'x'.repeat(1025) }), invalid);

@@ -34,6 +34,8 @@ export type {
   Outcome,
   ProviderAdapter,
   Route,
+  SpendLimit,
+  SpendRates,
   ToolCall,
 } from './types.ts';
 export { childEnvironment } from './providers/process.ts';

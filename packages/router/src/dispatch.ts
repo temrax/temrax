@@ -8,6 +8,7 @@ import type { CredentialSource } from './credentials.ts';
 import { RouterRefusal } from './refusal.ts';
 import type { ProviderRegistry } from './registry.ts';
 import { Secret, redactor } from './secret.ts';
+import { spendLimit } from './spend.ts';
 import { OPERATIONS, OUTCOMES, ROUTES, report } from './types.ts';
 import type {
   AttemptRelease,
@@ -18,6 +19,7 @@ import type {
   Outcome,
   ProviderAdapter,
   Route,
+  SpendLimit,
 } from './types.ts';
 import { openCheckout } from './view/checkout.ts';
 import type { Checkout } from './view/checkout.ts';
@@ -346,6 +348,14 @@ export async function dispatch(
     const adapter = registry.find(profile.provider, billing, operation)!;
     if (operation === 'qa' && (!adapter.execution?.write || !adapter.execution.confirmedEnd))
       throw new RouterRefusal('route_unsupported', 'a writing adapter needs confirmed end');
+    // An API attempt of a job with a budget gets what is left of it and the model's highest
+    // rates. A model the catalog cannot price cannot be bounded, so no such attempt starts.
+    let spend: SpendLimit | undefined;
+    if (billing === 'api' && request.budgetUsd !== undefined) {
+      const priced = priceEntry(catalog, profile.model);
+      if (priced === null) return stopped('budget');
+      spend = spendLimit(priced, request.budgetUsd - spentUsd);
+    }
     let checkout: Checkout | null = null;
     if (adapter.readsView === 'checkout') {
       if (!(await probeAllows(adapter))) return stopped('probe_failed');
@@ -366,6 +376,7 @@ export async function dispatch(
         release: release(checkout?.path ?? null),
         signal: request.signal,
         deadline: request.deadline,
+        spend,
       });
     } catch (error) {
       if (error instanceof UnconfirmedEnd) {
@@ -407,6 +418,8 @@ export async function dispatch(
       viewSha256: bound.binding.viewSha256,
       requestSha256: bound.binding.requestSha256,
     });
+    // The adapter stopped before a step that could have passed the budget.
+    if (billing === 'api' && reported.budgetReached === true) return stopped('budget');
 
     const action = decide({
       operation,
