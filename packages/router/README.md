@@ -125,7 +125,11 @@ file per side, the change list and the omissions.
 `bindRequest(view, { operation, prompt, attachments, required })` binds the request. It refuses a
 prompt or attachment that embeds a raw diff (diff, index or hunk headers, `---`/`+++` file lines, a
 binary patch), holds secret-like content, or holds a line (8 or more non-space characters) or a
-token (16 or more characters) of a withheld blob; and an `operation` whose `required` items are
+token (16 or more characters) of a withheld blob that the same view does not also release. The
+released content is built from the bound view only: the path and text of each released file of
+both sides and `changes.txt` (commit pair, change list, omission items, released diffs). So a
+request may name a released file's path even when a withheld file also contains it, and a line
+that only a withheld file holds is still refused. It also refuses an `operation` whose `required` items are
 withheld (`view_incomplete`, which carries the binding with its omissions for the gate). `dispatch`
 refuses a request that is not bound, whose view changed, or whose view was built under other
 exclusion or secret patterns than the configuration it runs with (`view_unbound`; the view
