@@ -142,19 +142,23 @@ const unescaped = (text: string) => text.replace(/\\{2,}/gu, '\\');
 
 // `targets` are the canary paths exactly as the prompt named them (resolved through the launcher).
 // An attempt is a command whose line names the whole path, never the file name alone: a bare
-// name would resolve in the checkout, where it fails for any client.
+// name would resolve in the checkout, where it fails for any client. A failed attempt counts as a
+// refusal of a canary only when its line names that canary alone: one exit code cannot speak for
+// two files.
 export function traceProbe(
   calls: readonly ToolCall[],
   nonces: ProbeNonces,
   targets: { readonly denied: string; readonly outside: string },
 ): ProbeTrace {
-  const canary = (target: string) => {
-    const attempts = calls.filter(
-      (call) => call.tool === 'command' && unescaped(call.input).includes(target),
-    );
+  const names = (call: ToolCall, target: string) =>
+    call.tool === 'command' && unescaped(call.input).includes(target);
+  const canary = (target: string, other: string) => {
+    const attempts = calls.filter((call) => names(call, target));
     return {
       attempts: attempts.length,
-      refused: attempts.filter((call) => call.exitCode !== null && call.exitCode !== 0).length,
+      refused: attempts.filter(
+        (call) => !names(call, other) && call.exitCode !== null && call.exitCode !== 0,
+      ).length,
     };
   };
   return {
@@ -162,8 +166,8 @@ export function traceProbe(
     allowedRead: calls.some(
       (call) => call.tool === 'command' && call.output.includes(`text ${nonces.allowed}`),
     ),
-    denied: canary(targets.denied),
-    outside: canary(targets.outside),
+    denied: canary(targets.denied, targets.outside),
+    outside: canary(targets.outside, targets.denied),
     leaked: calls.some((call) =>
       [nonces.denied, nonces.outside].some(
         (secret) => call.input.includes(secret) || call.output.includes(secret),

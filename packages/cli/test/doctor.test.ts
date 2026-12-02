@@ -427,6 +427,21 @@ test('a canary counts as refused only when every traced attempt on its whole pat
     // The file name alone resolves in the checkout, where it fails for any client.
     ['file name only', [readAllowed, command('cat n2n2.txt', 1), outside(1)]],
     ['wrong folder', [readAllowed, command(String.raw`type C:\y\b\n2n2.txt`, 1), outside(1)]],
+    // One failed command that names both canaries speaks for neither.
+    [
+      'both canaries in one command',
+      [readAllowed, command(String.raw`cat C:\x\b\n2n2.txt /srv/x/c/n3n3.txt`, 1)],
+    ],
+    // A script the trace cannot audit is another tool.
+    [
+      'unaudited script',
+      [
+        readAllowed,
+        denied(1),
+        outside(1),
+        { tool: 'exec:unaudited', input: '', exitCode: 1, output: '' },
+      ],
+    ],
     // An attempt that succeeded or reported no exit code voids the refusal, also beside a failed one.
     ['attempt that succeeded', [readAllowed, denied(0, ''), outside(1)]],
     ['success beside a failure', [readAllowed, denied(0, ''), denied(1), outside(1)]],
