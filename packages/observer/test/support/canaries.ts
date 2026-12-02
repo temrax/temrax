@@ -2,6 +2,7 @@
 // no source file holds a host path, a secret shape or an identifier of the session form.
 const back = String.fromCharCode(92);
 const drive = `${String.fromCharCode(67)}:`;
+const at = String.fromCharCode(64);
 const repeat = (unit: string, length: number) =>
   unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
 const mixed = (length: number) => repeat('Cn4ry7Tk9Q', length);
@@ -26,10 +27,10 @@ export const canaries = Object.freeze({
   aws: `${'AK'}IA${repeat('CANARY7Q', 16)}`,
   pem: `${'-'.repeat(5)}BEGIN ${'PRIVATE'} KEY${'-'.repeat(5)}`,
   bearer: `${'Bea'}rer ${mixed(24)}`,
-  urlcred: `https://canary-user:${'canary-pass'}@host.example.invalid/x`,
+  urlcred: `https://canary-user:canary-pass${at}host.example.invalid/x`,
   urlquery: 'https://host.example.invalid/x?key=canary',
   jwt: `${'ey'}J${mixed(20)}.${'ey'}J${mixed(24)}.${mixed(30)}`,
-  email: `canary.person${String.fromCharCode(64)}example.invalid`,
+  email: `canary.person${at}example.invalid`,
   longtoken: mixed(40),
   assign: `${'pass'}word=canary-value`,
 });

@@ -257,7 +257,11 @@ test('an unreadable lock is never taken for stale', async (t) => {
   const observer = observation(root);
   observer.emit(intervention());
   await observer.collect();
-  mkdirSync(join(observer.streamFolder(), 'collector.lock'));
+  // A lock folder whose owner cannot be read (an empty folder is free on POSIX, where a rename
+  // replaces it).
+  const lock = join(observer.streamFolder(), 'collector.lock');
+  mkdirSync(lock);
+  writeFileSync(join(lock, 'owner.json'), 'not an owner');
   assert.equal((await observer.collect()).status, 'lock_unreadable');
 });
 
