@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 //
 //   node scripts/pinned-review.ts --author claude|codex --repository <dir> --base <commit>
 //        --candidate <commit> --prompt-file <file> --out <new dir> --tool <dir>
-//        [--git <file>] [--claude <file>] [--check]
+//        [--git <file>] [--claude <file>] [--codex <file>] [--check]
 //
 // The starter builds its own argument list; nothing the caller supplies is passed through.
 
@@ -29,6 +30,7 @@ const OPTIONS = {
   '--tool': 'value',
   '--git': 'value',
   '--claude': 'value',
+  '--codex': 'value',
   '--check': 'flag',
 } as const;
 type OptionName = keyof typeof OPTIONS;
@@ -45,6 +47,13 @@ export type Author = keyof typeof AUTHORS;
 
 // Stages in which the router is Temrax's review route.
 const ROUTER_IN_USE = ['observing', 'required'];
+
+// The Codex home of the subscription fallback: a home of its own below the user's home, never the
+// client's default home and never a folder the caller names, so the fallback runs on the login
+// placed there for Temrax's reviews.
+export function codexHomeOf(home: string): string {
+  return join(home, '.temrax', 'codex-native');
+}
 
 export class StarterRefusal extends Error {
   readonly code: string;
@@ -64,6 +73,8 @@ export interface StarterInput {
   readonly tool: string;
   readonly git: string;
   readonly claude: string | null;
+  // The Codex CLI and its home for the subscription fallback of the OpenAI reviewer, or none.
+  readonly codex: { readonly executable: string; readonly home: string } | null;
   readonly check: boolean;
 }
 
@@ -78,7 +89,11 @@ export interface Prepared {
   readonly argv: readonly string[];
 }
 
-export function parseOptions(args: readonly string[], platform = process.platform): StarterInput {
+export function parseOptions(
+  args: readonly string[],
+  platform = process.platform,
+  home = homedir(),
+): StarterInput {
   const values = new Map<OptionName, string | true>();
   for (let index = 0; index < args.length; index += 1) {
     const name = args[index]!;
@@ -126,6 +141,20 @@ export function parseOptions(args: readonly string[], platform = process.platfor
     throw new StarterRefusal('invalid_option', 'a Codex author needs --claude for the reviewer');
   if (author === 'claude' && claude !== null)
     throw new StarterRefusal('invalid_option', 'a Claude author has an API reviewer; no --claude');
+  // The Codex CLI is the OpenAI reviewer's subscription client: only for a Claude author, whose
+  // reviewer runs over the API first, and only on the launcher it is qualified on here (native
+  // Windows). For a Codex author it would review its own provider's work.
+  const codex = text('--codex');
+  if (codex !== null && author !== 'claude')
+    throw new StarterRefusal(
+      'invalid_option',
+      'a Codex author has an Anthropic reviewer; no --codex',
+    );
+  if (codex !== null && platform !== 'win32')
+    throw new StarterRefusal(
+      'invalid_option',
+      'the Codex fallback is qualified for the native launcher on Windows only',
+    );
   let git = text('--git');
   if (git === null) {
     git = platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
@@ -142,6 +171,7 @@ export function parseOptions(args: readonly string[], platform = process.platfor
     tool: path('--tool'),
     git,
     claude: claude === null ? null : path('--claude'),
+    codex: codex === null ? null : { executable: path('--codex'), home: codexHomeOf(home) },
     check: values.get('--check') === true,
   };
 }
@@ -304,6 +334,20 @@ export function prepare(input: StarterInput, self: Buffer): Prepared {
       'the output folder must lie outside both checkouts',
     );
   if (!existsSync(input.promptFile)) throw new StarterRefusal('prompt_missing', 'no prompt file');
+  if (input.codex !== null) {
+    if (!existsSync(input.codex.executable))
+      throw new StarterRefusal('codex_missing', 'the Codex CLI is not at the given place');
+    const codexHome = realDirectory(input.codex.home, 'codex_home_missing');
+    if (
+      [repository, tool].some(
+        (checkout) => inside(checkout, codexHome) || inside(codexHome, checkout),
+      )
+    )
+      throw new StarterRefusal(
+        'codex_home_inside_checkout',
+        'the Codex home must lie outside both checkouts',
+      );
+  }
 
   // The base is a commit of main; the candidate builds on it.
   if (
@@ -373,6 +417,19 @@ export function prepare(input: StarterInput, self: Buffer): Prepared {
     '--git',
     git,
     ...(input.claude === null ? [] : ['--claude', input.claude]),
+    // Registered as the OpenAI provider's subscription adapter: the job starts on the API and
+    // reaches it only through the router's billing rule (exhausted credit, a spending limit or an
+    // unavailable API), after its read-profile probe passed.
+    ...(input.codex === null
+      ? []
+      : [
+          '--codex',
+          input.codex.executable,
+          '--codex-home',
+          input.codex.home,
+          '--launcher',
+          'native',
+        ]),
   ];
   return { pin, role, argv };
 }

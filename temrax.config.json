@@ -6,7 +6,7 @@
       { "role": "review-of-claude", "profiles": ["openai-review"] },
       { "role": "review-of-codex", "profiles": ["anthropic-review"] }
     ],
-    "maxBudgetUsd": 10,
+    "maxBudgetUsd": 20,
     "timeoutMs": 1800000
   },
   "models": [
