@@ -17,26 +17,31 @@ export function spendLimit(entry: PriceEntry, remainingUsd: number): SpendLimit 
   const output = highest([entry.outputPerMillion, entry.reasoningPerMillion]);
   if (entry.provider === 'openai') {
     const long = entry.longContext;
+    const ordinaryInput = highest([
+      entry.inputPerMillion,
+      entry.cachedInputPerMillion,
+      entry.cacheWrite30mPerMillion,
+      entry.promptThreshold?.inputPerMillion,
+    ]);
+    const ordinaryOutput = highest([output, entry.promptThreshold?.outputPerMillion]);
     return {
       remainingUsd,
-      inputPerMillion: highest([
-        entry.inputPerMillion,
-        entry.cachedInputPerMillion,
-        entry.cacheWrite30mPerMillion,
-        entry.promptThreshold?.inputPerMillion,
-      ]),
-      outputPerMillion: highest([output, entry.promptThreshold?.outputPerMillion]),
+      inputPerMillion: ordinaryInput,
+      outputPerMillion: ordinaryOutput,
+      // Bytes at or above the threshold do not prove the tokens are: the upper tier keeps every
+      // ordinary rate as well, so it never prices below a rate that can still apply.
       ...(long === undefined
         ? {}
         : {
             above: {
               thresholdTokens: long.thresholdInputTokens,
               inputPerMillion: highest([
+                ordinaryInput,
                 long.inputPerMillion,
                 long.cachedInputPerMillion,
                 long.cacheWrite30mPerMillion,
               ]),
-              outputPerMillion: highest([long.outputPerMillion, output]),
+              outputPerMillion: highest([ordinaryOutput, long.outputPerMillion]),
             },
           }),
     };

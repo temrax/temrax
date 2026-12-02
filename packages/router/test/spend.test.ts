@@ -129,6 +129,27 @@ test('spend limit: the highest input-side and output-side rate of an entry', () 
           source: 'https://prices.example.com/models',
           retrievedAt: '2026-11-30',
         },
+        'example-gpt-threshold-high': {
+          provider: 'openai',
+          inputPerMillion: 2,
+          cachedInputPerMillion: 0.1,
+          cacheWrite30mPerMillion: 2.5,
+          cacheWrite12hPerMillion: 5,
+          outputPerMillion: 10,
+          reasoningPerMillion: 10,
+          containerSmallPerSession: 0.03,
+          promptThreshold: { inputTokens: 100_000, inputPerMillion: 9, outputPerMillion: 20 },
+          longContext: {
+            thresholdInputTokens: 200_000,
+            inputPerMillion: 4,
+            cachedInputPerMillion: 0.2,
+            cacheWrite30mPerMillion: 6,
+            cacheWrite12hPerMillion: 7,
+            outputPerMillion: 15,
+          },
+          source: 'https://prices.example.com/models',
+          retrievedAt: '2026-11-30',
+        },
         'example-claude-tiered': {
           provider: 'anthropic',
           inputPerMillion: 3,
@@ -151,6 +172,14 @@ test('spend limit: the highest input-side and output-side rate of an entry', () 
     inputPerMillion: 2.5,
     outputPerMillion: 12,
     above: { thresholdTokens: 200_000, inputPerMillion: 6, outputPerMillion: 15 },
+  });
+  // An ordinary or prompt-threshold rate above the long-context rates stays in the upper tier: bytes
+  // at the threshold do not prove the tokens are.
+  assert.deepEqual(spendLimit(entries.models['example-gpt-threshold-high']!, 1), {
+    remainingUsd: 1,
+    inputPerMillion: 9,
+    outputPerMillion: 20,
+    above: { thresholdTokens: 200_000, inputPerMillion: 9, outputPerMillion: 20 },
   });
   assert.deepEqual(spendLimit(entries.models['example-claude-tiered']!, 0.5), {
     remainingUsd: 0.5,
@@ -185,6 +214,55 @@ test('openai-agents-api: a step is priced at the tier its context reaches', asyn
   const flat = api();
   const lower = { remainingUsd: FIRST_CONTEXT, inputPerMillion: 0, outputPerMillion: 0 };
   assert.equal((await flat.adapter.attempt(openaiRequest(lower))).outcome, 'completed');
+});
+
+test('openai-agents-api: a repeated event never takes back the reservation of an admitted step', async () => {
+  // Step 1 reads the first context; its call is reported at 10 input tokens. Step 2 reads the
+  // first context plus call and result; the same event then arrives again with the old report.
+  // Step 3 would read step 2's context plus a second call and result, with no report.
+  const call = (id: string) => ({ ...readCall, call_id: id });
+  const shownCall = bytes(readCall.name) + bytes(readCall.arguments);
+  const result = bytes(release.functions.call(readCall.name, readCall.arguments));
+  const second = FIRST_CONTEXT + shownCall + result;
+  const third = second + shownCall + result;
+  const run = async (remainingUsd: number) => {
+    const t = transport(() =>
+      sse([
+        created('example-gpt-large'),
+        {
+          type: 'agent.session.requires_action',
+          session: {
+            required_actions: [call('call-1')],
+            usage: { input_tokens: 10, output_tokens: 0 },
+          },
+        },
+        {
+          type: 'agent.session.requires_action',
+          session: {
+            required_actions: [call('call-1')],
+            usage: { input_tokens: 10, output_tokens: 0 },
+          },
+        },
+        { type: 'agent.session.requires_action', session: { required_actions: [call('call-2')] } },
+        ...completedTurn('example-gpt-large').slice(1),
+      ]),
+    );
+    const adapter = agentsApiProvider({
+      transport: t.handler,
+      sleep: noSleep,
+      limits: { usagePolls: 1, usagePollMs: 0 },
+    });
+    const report = await adapter.attempt(openaiRequest(perInputToken(remainingUsd)));
+    return { report, results: toolResults(t.requests) };
+  };
+  // The report replaces step 1 (10), steps 2 and 3 are still reserved: one dollar short stops
+  // before step 3.
+  const short = await run(10 + second + third - 1);
+  assert.equal(short.report.budgetReached, true);
+  assert.equal(short.results, 1);
+  const enough = await run(10 + second + third);
+  assert.equal(enough.report.outcome, 'completed');
+  assert.equal(enough.results, 2);
 });
 
 test('openai-agents-api: usage reported before a function result replaces a higher estimate', async () => {

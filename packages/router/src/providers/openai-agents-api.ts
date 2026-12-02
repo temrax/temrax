@@ -173,15 +173,27 @@ async function runSession(
   const shownOutput = (size: number) => {
     if (rates !== null) bound += boundUsd(rates, 0, size);
   };
-  // Usage the provider reports while the model waits for a function result counts every token of
-  // the finished steps, in tiers it does not split. Priced at the highest rates, with one more
-  // output allowance as margin, it replaces the estimate of those steps when it is lower.
-  const reported = (native: unknown) => {
+  // Usage the provider reports with a new function call, while the model waits for its result,
+  // counts every token of the finished steps, in tiers it does not split. Priced at the highest
+  // rates, with one more output allowance as margin, it replaces the estimate of those steps when
+  // it is lower. It counts only once, before the next step is admitted, and only when it grew: a
+  // repeated event or an older report never takes back the reservation of an admitted step.
+  let lastReported = -1;
+  const reported = (native: unknown, actions: unknown) => {
     if (spend === undefined) return;
+    const fresh =
+      Array.isArray(actions) &&
+      actions.some((action) => {
+        const id = text(field(action, 'call_id'));
+        return field(action, 'type') === 'function_call' && id !== null && !answered.has(id);
+      });
+    if (!fresh) return;
     const counted = agentsUsage(native);
     const input = counted?.input_tokens;
     const output = counted?.output_tokens;
     if (input === undefined || output === undefined) return;
+    if (!(input + output > lastReported)) return;
+    lastReported = input + output;
     const top = highestRates(spend);
     const exact = boundUsd(top, input, output) + boundUsd(top, 0, STEP_OUTPUT_ALLOWANCE);
     bound = Math.min(bound, exact);
@@ -391,7 +403,7 @@ async function runSession(
           verified = true;
         }
         if (type === 'agent.session.requires_action') {
-          reported(field(event.session, 'usage'));
+          reported(field(event.session, 'usage'), field(event.session, 'required_actions'));
           const required = field(event.session, 'required_actions');
           if (Array.isArray(required)) await respond(required);
           else {
