@@ -43,7 +43,8 @@ export interface Adapters {
 }
 
 // The variables a native CLI child may inherit from the CLI's own environment: what a client needs
-// to find its home, its configuration and the system. Everything else stays behind, so no account,
+// to find its home, its configuration and the system (the Codex CLI's Windows sandbox refuses every
+// command without the local application data folder). Everything else stays behind, so no account,
 // key or endpoint variable and no name the supervisor refuses (such as `ProgramFiles(x86)`) can
 // reach a child; the adapters remove account and key variables once more.
 const BASE_VARIABLES: Readonly<Record<'win32' | 'posix', readonly string[]>> = {
@@ -52,6 +53,7 @@ const BASE_VARIABLES: Readonly<Record<'win32' | 'posix', readonly string[]>> = {
     'ComSpec',
     'HOMEDRIVE',
     'HOMEPATH',
+    'LOCALAPPDATA',
     'NUMBER_OF_PROCESSORS',
     'OS',
     'PATH',

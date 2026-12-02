@@ -25,6 +25,7 @@ import {
 } from '../src/probe.ts';
 import { parseSlotReport, slotVerdict } from '../src/slots.ts';
 import type { SlotReport } from '../src/slots.ts';
+import { cliBaseEnvironment } from '../src/providers.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import { gitPath, makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
@@ -648,4 +649,14 @@ test('a client check without a confirmed end keeps the disposable folder and blo
   const kept = world.listing(world.temporary).filter((path) => !/[\\/]/u.test(path));
   assert.equal(kept.length, 1);
   assert.ok(result.operatorSteps.some((step) => step.includes(join(world.temporary, kept[0]!))));
+});
+
+test('a native Windows child inherits the local application data folder, no account variable', () => {
+  const base = cliBaseEnvironment('win32', {
+    ['LocalAppData']: 'folder-value',
+    OPENAI_API_KEY: 'invented',
+    UNLISTED_NAME: 'other',
+  });
+  assert.deepEqual(base, { ['LOCALAPPDATA']: 'folder-value' });
+  assert.deepEqual(cliBaseEnvironment('linux', { ['LOCALAPPDATA']: 'folder-value' }), {});
 });
