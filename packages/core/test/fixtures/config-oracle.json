@@ -44,7 +44,7 @@
       "text": "{\"schemaVersion\":1,\"router\":{\"route\":\"unknown\"}}",
       "expect": "invalid_document"
     },
-    { "text": "{\"schemaVersion\":2}", "expect": "unsupported_version" },
+    { "text": "{\"schemaVersion\":3}", "expect": "unsupported_version" },
     { "text": "{\"schemaVersion\":1.00000000000000001}", "expect": "invalid_document" },
     { "text": "{\"schemaVersion\":10e-1}", "expect": "accept" },
     { "text": "{\"schemaVersion\":1,\"unknown\":{}}", "expect": "invalid_document" },

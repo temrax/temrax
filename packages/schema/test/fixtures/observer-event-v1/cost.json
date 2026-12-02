@@ -1,0 +1,18 @@
+{
+  "schemaVersion": 1,
+  "kind": "cost",
+  "eventId": "2222222222222222222222222222222222222222222222222222222222222222",
+  "occurredAt": "2026-01-02T03:04:05.123Z",
+  "observedAt": "2026-01-02T03:04:06Z",
+  "stream": "operational",
+  "source": { "adapter": "toy-adapter", "adapterVersion": 1, "formatVersion": "1" },
+  "context": {
+    "delivery": "TOY.1",
+    "cut": "TOY-CUT",
+    "run": "toy-run-1",
+    "role": "toy-role",
+    "client": "toy-client",
+    "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  },
+  "payload": { "basis": "api_equivalent", "amountUsd": 0.25, "priceCatalog": "toy-catalog-1" }
+}

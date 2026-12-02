@@ -16,6 +16,10 @@ Both canonical and requested names are checked. Missing final Markdown files are
 
 `runEnvironmentProbes` observes, qualifies and runs each supplied probe sequentially, including later probes after a refusal. Pass a trusted exact client/version capability list and a clock. A runner owns its deadlines and cleanup. Runtime schema checking of process responses belongs to the adapter before it returns its in-process value. There are no built-in client names, provider calls, processes, network requests, random operations or generated identifiers.
 
+## Observation seams
+
+`@temrax/core/observation` holds the shared-kernel side of observation, so telemetry adapters and the observer both depend on core and never on each other. `TelemetrySource` names an adapter, its version and the exact external format versions it decodes; the caller observes the version first, decodes only a listed one and validates every returned line with `parseObserverEvent`, turning an unknown version, a decoder failure or a refused line into a `gap` event. `ObservationDestination` is the replaceable journal storage: `append(line)` and `lines()`, no update and no delete; the collector owns it and resumes after the last valid sequence. `observationSettings` and `observationNamespace` are described in the [configuration loader](CONFIGURATION.md).
+
 ## Acceptance map
 
 | Requirements                             | Evidence                                                                                                                                                                    |
