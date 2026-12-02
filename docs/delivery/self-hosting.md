@@ -86,8 +86,8 @@ secret recognizers, and a test keeps it so.
 
 The job budget of Temrax's own reviews is a ceiling for the worst case, 10 USD per job. Inside an
 Agents API attempt the router bounds the cost without the provider's usage, which arrives only when
-the turn ends, and that bound is far above the billed cost (open gap below); a lower ceiling stops
-ordinary reviews before their verdict.
+the turn ends, and that bound is several times the billed cost (open gap below); a lower ceiling
+stops ordinary reviews before their verdict.
 
 ## Proof
 
@@ -109,11 +109,34 @@ before, with that round's contract unchanged:
 Before the router changes the same run was refused (`request_refused`: a path in the contract also
 occurred in a withheld test file) or stopped by the budget bound at about 0.06 USD of billed cost.
 
-**Open gap: the in-attempt budget bound is about 17 times the billed cost.** It assumes that each
-model step is billed for the whole context again and counts one token per byte; the billed usage of
-the proof's stopped runs was about one seventeenth of the bound. The bound stays an upper bound, so
-the budget holds, but a realistic ceiling needs a tighter bound. A follow-up router package before
-the 0.1.0 release closes it.
+The in-attempt bound was then about 17 times the billed cost. A run of the same pair that recorded
+every event showed why: the adapter reserved one model step for each of 26 answered function
+calls, but the model made only 5 responses, each with up to five calls. The bound now reserves one
+step per model response (see the router's limits and budgets). The same pair through the router of
+that change, with a job budget of 8 USD, the original contract and an unchanged view hash
+(`1038755d…`):
+
+| Response | Context read (bytes) | Reservation (USD) | Bound so far (USD) |
+| -------- | -------------------- | ----------------- | ------------------ |
+| 1        | 5,305                | 0.054             | 0.054              |
+| 2        | 22,635               | 0.098             | 0.156              |
+| 3        | 57,212               | 0.184             | 0.343              |
+| 4        | 81,658               | 0.245             | 0.592              |
+| 5        | 86,946               | 0.258             | 0.859              |
+| 6        | 88,743               | 0.263             | 1.123              |
+| End      |                      |                   | 1.135              |
+
+The review finished with `REQUEST_CHANGES`, 0 blocker, 1 major, 0 minor: the same defect as above.
+Usage 180,957 input and 4,091 output tokens in 6 responses with 20 function calls, 0.194 USD API
+equivalent; the bound at the end was 1.135 USD, 5.9 times that cost. The provider reports no usage
+per response; its spend reading at the start of responses 2 to 6 (0, 1, 4, 7 and 11 US cents) trails
+the cost by about one response.
+
+**Open gap: the in-attempt budget bound stays about 5 to 9 times the billed cost** on the Agents API
+route. The API reports usage only when the turn ends, so the bound still counts one token per byte
+and every context token at the uncached rate. The bound stays an upper bound, so the budget holds.
+A route that reports usage per model response would close the gap; it is a candidate for a later
+package.
 
 ## Fallback
 
