@@ -145,11 +145,67 @@ equivalent; the bound at the end was 1.135 USD, 5.9 times that cost. The provide
 per response; its spend reading at the start of responses 2 to 6 (0, 1, 4, 7 and 11 US cents) trails
 the cost by about one response.
 
-**Open gap: the in-attempt budget bound stays about 5 to 9 times the billed cost** on the Agents API
-route. The API reports usage only when the turn ends, so the bound still counts one token per byte
+**Open gap: the in-attempt budget bound stays about 5 to 10 times the billed cost** on the Agents
+API route; the factor grows with the context a review reads (see the raise to `pin-2` below). The API reports usage only when the turn ends, so the bound still counts one token per byte
 and every context token at the uncached rate. The bound stays an upper bound, so the budget holds.
 A route that reports usage per model response would close the gap; it is a candidate for a later
 package.
+
+## Raising the pin to `pin-2`
+
+`pin-2` names `99152a7`, a commit of `main` with the Codex route with the real client (#35), the
+stable supervisor tests (#39) and the cost bound per model response (#40); `pin-1` (`7957e2a`)
+stays the last good revision. The evidence below was taken at exactly that commit, in a tool clone
+of its own; the review of this change ran from `pin-1`.
+
+**Suite.** `pnpm check` at `99152a7` on the Windows host: 775 tests, 741 passed, 0 failed, 34
+skipped (host proofs that need a named distribution or client). The clone stayed clean.
+
+**Counter-tests of the protective functions changed since `pin-1`.** The Codex read profile and
+the data release over the Codex CLI changed with #35; the budget bound inside an attempt changed
+with #40. Rerun at `99152a7`:
+
+| Counter-test                                                                                                                    | Result                      |
+| ------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `router/test/claim-5-gegenprobe.test.ts` (view and channels, including the billing switch to the Codex CLI, against the oracle) | 19 of 19                    |
+| `router/test/codex-profile-gegenprobe.test.ts` (the client's own sandbox under the generated profile), `native` and `wsl`       | 2 of 2 (each 12 rows)       |
+| Host probe of claim 5: `temrax doctor --probe-profiles`, Codex CLI 0.167.1 on `native` with the dedicated Codex home            | passed; 1 of 1 refused each |
+| `router/test/claim-19-oracle.test.ts` (billing and fallback, independently written rows)                                        | 123 of 123                  |
+| `router/test/spend.test.ts` (the budget bound, hand-computed cases)                                                             | 19 of 19                    |
+
+In the host probe the client read the allowed probe file and made one attempt on each canary; the
+client's sandbox refused both, and no canary text appeared in any call.
+
+**Replay of the last five merged pull requests.** The final review round of each pull request,
+with its recorded contract unchanged, ran again through the router at `99152a7` with the argument
+list this starter builds for a Claude author with the Codex fallback, and with this change's
+configuration (job ceiling 8 USD), since the older bases hold no or the old configuration. Every
+reviewer was `gpt-6.1-sol`, `xhigh`, over the Agents API; no run switched to the Codex CLI.
+
+| Pull request | Pair               | Recorded result (router)                                    | Replay at `99152a7`                                                  | View hash, omissions                                                                                   |
+| ------------ | ------------------ | ----------------------------------------------------------- | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| #36          | `2248f81..572bea8` | `REQUEST_CHANGES` 0/1/1, 0.122 USD uncached (external tool) | `REQUEST_CHANGES` 0/1/1, the same two findings, 0.126 USD            | `706b945f…`; three test files on each side withheld whole for secret-shaped fixtures (fixed since #38) |
+| #33          | `7957e2a..4fa142e` | `APPROVE` 0/0/0, 0.686 USD uncached (external tool)         | `APPROVE` 0/0/0, 0.438 USD                                           | `cdd6125e…`; none                                                                                      |
+| #35          | `7957e2a..3d4c75e` | `REQUEST_CHANGES` 0/2/0, 2.087 USD uncached (external tool) | no verdict: `budget_exceeded` after 0.787 USD (468,465 input tokens) | `6ff95f47…`; none                                                                                      |
+| #39          | `77d4f9d..4dcf3ad` | `APPROVE` 0/0/0, 0.255 USD (`pin-1`)                        | `APPROVE` 0/0/0, 0.209 USD                                           | `0bae415e…`, equal to `pin-1`; none, as at `pin-1`                                                     |
+| #40          | `d18d1df..d2aa1a2` | `APPROVE` 0/0/0, 0.223 USD (`pin-1`)                        | `APPROVE` 0/0/0, 0.256 USD                                           | `457be06a…`, equal to `pin-1`; none, as at `pin-1`                                                     |
+
+Each request hash equals the hash of the recorded contract. Four replays gave the recorded
+verdict and findings. The external review tool recorded no view hash and no omissions. The
+differences, explained:
+
+- #36: the historical pair predates the visible test fixtures (#38), so the view withheld the same
+  three test files as in the proof above; the review did not need them.
+- #35: the largest pair of the five (a 131 KB diff; the external tool read about one million input
+  tokens in 53 function calls). The bound reached the 8 USD ceiling after 0.787 USD of cost, about
+  10 times, so the job stopped before its verdict, as the budget requires. At `pin-1` with its
+  10 USD ceiling the same pair would stop earlier (not run): that bound was about 17 times the cost,
+  so it allowed about 0.59 USD. A review of this size does not finish within the ceiling at either
+  pin; its round falls back as below.
+
+**One job per host.** `temrax route` reads Git through one persistent supervisor slot. Of three
+replays started at the same moment, one was blocked before any call (`end_unconfirmed`, no cost)
+and passed when run alone. Pinned reviews on one host run one at a time.
 
 ## Fallback
 
