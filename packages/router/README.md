@@ -402,10 +402,10 @@ attempt went above it;
 
 Inside an API attempt the budget holds as well. Each API attempt receives what is left of the job
 budget (`AttemptRequest.spend`) together with the rates that apply to its model: for OpenAI the
-highest of the input, cached-input and 30-minute cache-write rates and of the output and reasoning
-rates, and the long-context rates (`above`) for a step whose context reaches the long-context
-threshold (a context of fewer bytes than the threshold has fewer tokens); the 12-hour cache-write
-rate does not apply because the adapter never asks for extended retention. For Anthropic the limit
+highest of the input, cached-input and both cache-write rates (the request leaves the cache
+retention to the provider, so a 12-hour write may occur) and of the output and reasoning rates,
+the long-context rates (`above`) for a request whose input reaches the long-context threshold, and
+the cache-aware rates that price a reported usage (`usage`). For Anthropic the limit
 keeps the highest rate of every tier. Under a budget, a model the catalog cannot price starts no API
 attempt.
 The Claude CLI receives the lower of its own limit and the remainder as its spending limit. The
@@ -421,10 +421,11 @@ reported usage (`usage.input_tokens`, `input_tokens_details.cached_tokens`, `cac
 and its split into the 30-minute and 12-hour tiers, `output_tokens` with the reasoning tokens in
 them) at the tier that applied: above the long-context threshold the whole request at the
 long-context rates. A detail the usage does not report is priced at the highest rate it may have; a
-response without input and output counts, with more reasoning than output, or with an error answer
-counts at its worst case, while every other response keeps its reported cost. A response
-that reports more input than was counted or more output than the limit stops the attempt
-(`invalid_response`), because the worst case no longer held. Real spend therefore stays within the
+response without input and output counts, with more reasoning than output, with an error answer,
+or that did not complete counts at least at its worst case, while every other response keeps its
+reported cost. A response that reports more input than was counted or more output than the limit,
+each count read on its own, stops the attempt (`invalid_response`), because the worst case no
+longer held; it counts at the bound of what it reported. Real spend therefore stays within the
 budget, and the bound passes it by at most one response's worst case. The attempt reports what it
 spent (`spentUsd`); dispatch counts the higher of that and the priced usage of the attempt.
 

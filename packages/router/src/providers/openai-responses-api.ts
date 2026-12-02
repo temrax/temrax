@@ -355,9 +355,39 @@ async function runResponses(
         break;
       }
       const response = reply.json;
-      const reported = reply.status < 300 ? responsesUsage(field(response, 'usage')) : null;
-      const priced = spend === undefined || reported === null ? null : responseUsd(spend, reported);
-      spentUsd += priced ?? worst;
+      const native = reply.status < 300 ? field(response, 'usage') : undefined;
+      const reported = native === undefined ? null : responsesUsage(native);
+      const status = reply.status < 300 ? text(field(response, 'status')) : null;
+      // Each count the provider reports, read on its own: a count that is no count, or more input
+      // than was counted, or more output than the request allowed, shows that the worst case did
+      // not hold, even when the rest of the usage is missing.
+      const reportedInput = field(native, 'input_tokens');
+      const reportedOutput = field(native, 'output_tokens');
+      const beyond = (value: unknown, limit: number | null) => {
+        if (value === undefined || value === null) return false;
+        const tokens = count(value);
+        return tokens === undefined || (limit !== null && tokens > limit);
+      };
+      const exceeded = beyond(reportedInput, counted) || beyond(reportedOutput, MAX_OUTPUT_TOKENS);
+      if (spend !== undefined) {
+        // A completed response within its worst case costs what its usage says. Any other response
+        // counts at least at its worst case; one beyond it at the bound of what it reported.
+        const priced = reported === null ? null : responseUsd(spend, reported);
+        let charge =
+          priced !== null && status === 'completed' && !exceeded
+            ? priced
+            : Math.max(priced ?? 0, worst);
+        if (exceeded)
+          charge = Math.max(
+            charge,
+            responseBoundUsd(
+              spend,
+              Math.max(count(reportedInput) ?? 0, counted ?? 0),
+              Math.max(count(reportedOutput) ?? 0, MAX_OUTPUT_TOKENS),
+            ),
+          );
+        spentUsd += charge;
+      }
       usage = addUsage(usage, reported);
       if (reply.status >= 300) {
         halt(
@@ -371,12 +401,7 @@ async function runResponses(
         break;
       }
       if (!verify(response)) break;
-      // The worst case holds only while the provider keeps the counted input and the output limit.
-      if (
-        reported !== null &&
-        (reported.output_tokens! > MAX_OUTPUT_TOKENS ||
-          (counted !== null && reported.input_tokens! > counted))
-      ) {
+      if (exceeded) {
         halt('invalid_response', 'the response used more tokens than its worst case allowed');
         break;
       }
@@ -386,7 +411,6 @@ async function runResponses(
         refused = true;
         break;
       }
-      const status = text(field(response, 'status'));
       if (status === 'incomplete') {
         const reason = field(field(response, 'incomplete_details'), 'reason');
         if (reason === 'max_output_tokens')

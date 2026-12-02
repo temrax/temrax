@@ -207,15 +207,16 @@ test('spend limit: the highest input-side and output-side rate of an entry, and 
       },
     }),
   );
-  // Below the threshold: input 2, cached 0.1, 30-minute write 2.5 (the 12-hour write 5 is never
-  // requested); output 10, reasoning 12. At or above it: 4, 0.2, 6 (not 7); output 15. A reported
+  // Below the threshold: input 2, cached 0.1, 30-minute write 2.5, 12-hour write 5 (the request
+  // leaves the retention to the provider); output 10, reasoning 12. At or above it: 4, 0.2, 6, 7;
+  // output 15. A reported
   // usage is priced at the entry's own rates, with every output token at least at the reasoning
   // rate 12 below the threshold and at 15 above it.
   assert.deepEqual(spendLimit(entries.models['example-gpt-tiered']!, 1.5), {
     remainingUsd: 1.5,
-    inputPerMillion: 2.5,
+    inputPerMillion: 5,
     outputPerMillion: 12,
-    above: { thresholdTokens: 200_000, inputPerMillion: 6, outputPerMillion: 15 },
+    above: { thresholdTokens: 200_000, inputPerMillion: 7, outputPerMillion: 15 },
     usage: {
       inputPerMillion: 2,
       outputPerMillion: 12,
@@ -293,18 +294,34 @@ test('response cost: a request above the long-context threshold is priced whole 
   // Twin at exactly the threshold, which is not above it: 10,000 x 2 + 150,000 x 0.1 + 40,000 x
   // 2.5 + 3,000 x 10 = 20,000 + 15,000 + 100,000 + 30,000 = 165,000.
   near(responseUsd(spend, used(200_000, 150_000, 40_000, 3_000)), 0.165, 'at the threshold');
-  // The worst case of a response: counted input at the highest input-side rate of its tier and
-  // the output limit at the highest output-side rate. 199,999 x 2.5 + 32,000 x 10 = 819,997.5;
-  // 250,000 x 5 + 32,000 x 15 = 1,730,000.
+  // The worst case of a response: counted input at the highest input-side rate of its tier (the
+  // 12-hour write: 5, above the threshold 10) and the output limit at the highest output-side
+  // rate. 199,999 x 5 + 32,000 x 10 = 1,319,995; 250,000 x 10 + 32,000 x 15 = 2,980,000.
   assert.equal(MAX_OUTPUT_TOKENS, 32_000);
-  near(responseBoundUsd(spend, 199_999, MAX_OUTPUT_TOKENS), 0.8199975, 'worst below');
-  near(responseBoundUsd(spend, 250_000, MAX_OUTPUT_TOKENS), 1.73, 'worst above');
+  near(responseBoundUsd(spend, 199_999, MAX_OUTPUT_TOKENS), 1.319995, 'worst below');
+  near(responseBoundUsd(spend, 250_000, MAX_OUTPUT_TOKENS), 2.98, 'worst above');
+  // A response that writes its whole input with 12-hour retention and uses its whole output
+  // costs exactly its worst case in either tier: 10,000 x 5 + 320,000 = 370,000, and
+  // 250,000 x 10 + 32,000 x 15 = 2,980,000. With the 30-minute rate as the input side (2.5 and 5)
+  // the worst cases would be 0.345 and 1.73, below these costs.
+  const twelveHours = (input: number) => ({
+    input_tokens: input,
+    output_tokens: MAX_OUTPUT_TOKENS,
+    input_tokens_details: {
+      cached_tokens: 0,
+      cache_write_tokens: input,
+      cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: input },
+    },
+  });
+  near(responseUsd(spend, twelveHours(10_000)), 0.37, '12-hour writes below');
+  near(responseBoundUsd(spend, 10_000, MAX_OUTPUT_TOKENS), 0.37, 'worst of 10,000');
+  near(responseUsd(spend, twelveHours(250_000)), 2.98, '12-hour writes above');
 });
 
 // Two responses: the first calls a read function (500 counted, 500 written, 100 output), the second
 // answers (800 counted: 500 cached, 300 written; 200 output). Costs 0.00225 and 0.0028; worst cases
-// 500 x 2.5 + 32,000 x 10 = 0.32125 and 800 x 2.5 + 320,000 = 0.322. Before the second response
-// the bound is 0.00225 + 0.322 = 0.32425.
+// 500 x 5 + 32,000 x 10 = 0.3225 and 800 x 5 + 320,000 = 0.324. Before the second response the
+// bound is 0.00225 + 0.324 = 0.32625.
 test('openai-agents-api: a run inside the budget completes; its twin stops before the response that would pass it', async () => {
   const run = (remainingUsd: number) =>
     attempt(
@@ -312,19 +329,19 @@ test('openai-agents-api: a run inside the budget completes; its twin stops befor
       [asking('call-1', used(500, 0, 500, 100, 60)), answering(used(800, 500, 300, 200, 50))],
       limit(remainingUsd),
     );
-  const inside = await run(0.3243);
+  const inside = await run(0.3263);
   assert.equal(inside.result.outcome, 'completed');
   assert.deepEqual(inside.kinds, ['count', 'create', 'count', 'create']);
   near(inside.result.spentUsd, 0.00505, 'spent');
   assert.deepEqual(inside.result.usage, used(1_300, 500, 800, 300, 110));
-  const stopped = await run(0.3242);
+  const stopped = await run(0.3262);
   assert.equal(stopped.result.outcome, 'limit_exceeded');
   assert.equal(stopped.result.budgetReached, true);
   assert.equal(stopped.result.detail, 'the budget allows no further model response');
   assert.deepEqual(stopped.kinds, ['count', 'create', 'count']);
   near(stopped.result.spentUsd, 0.00225, 'spent before the stop');
-  // A budget below the first worst case (0.32125) sends no response request at all.
-  const none = await run(0.3212);
+  // A budget below the first worst case (0.3225) sends no response request at all.
+  const none = await run(0.3224);
   assert.equal(none.result.outcome, 'limit_exceeded');
   assert.equal(none.result.budgetReached, true);
   assert.equal(none.result.detail, 'the budget allows no model response');
@@ -342,11 +359,11 @@ test('openai-agents-api: a run inside the budget completes; its twin stops befor
   assert.deepEqual(count!.body, shared);
 });
 
-// Three responses: the first reports no usage and counts at its worst case 0.32125; the second
+// Three responses: the first reports no usage and counts at its worst case 0.3225; the second
 // reports 800 input (500 cached, 300 written) and 100 output: 50 + 750 + 1,000 = 0.0018; the
 // third answers (900 counted: 800 cached, 100 written, 300 output: 80 + 250 + 3,000 = 0.00333).
-// Before the third the bound is 0.32125 + 0.0018 + (900 x 2.5 + 320,000 = 0.32225) = 0.6453. Had
-// the second response counted at its worst case too, the bound would be 0.9655.
+// Before the third the bound is 0.3225 + 0.0018 + (900 x 5 + 320,000 = 0.3245) = 0.6488. Had the
+// second response counted at its worst case too, the bound would be 0.971.
 test('openai-agents-api: a response without usage counts at its worst case, for that response only', async () => {
   const run = (remainingUsd: number) =>
     attempt(
@@ -358,12 +375,12 @@ test('openai-agents-api: a response without usage counts at its worst case, for 
       ],
       limit(remainingUsd),
     );
-  const inside = await run(0.6454);
+  const inside = await run(0.6489);
   assert.equal(inside.result.outcome, 'completed');
-  near(inside.result.spentUsd, 0.32638, 'spent');
+  near(inside.result.spentUsd, 0.32763, 'spent');
   // The attempt's usage is unknown once one response reported none.
   assert.equal(inside.result.usage, null);
-  const stopped = await run(0.6452);
+  const stopped = await run(0.6487);
   assert.equal(stopped.result.outcome, 'limit_exceeded');
   assert.equal(stopped.result.budgetReached, true);
   assert.deepEqual(stopped.kinds, ['count', 'create', 'count', 'create', 'count']);
@@ -375,7 +392,7 @@ test('openai-agents-api: a response without usage counts at its worst case, for 
       asking('call-2', used(800, 500, 300, 100)),
       answering(used(900, 800, 100, 300, 100)),
     ],
-    limit(0.6452),
+    limit(0.6487),
   );
   assert.equal(reported.result.outcome, 'completed');
   near(reported.result.spentUsd, 0.00738, 'spent with every usage');
@@ -386,7 +403,7 @@ test('openai-agents-api: a response without usage counts at its worst case, for 
     limit(1),
   );
   assert.equal(refused.result.outcome, 'rate_limited');
-  near(refused.result.spentUsd, 0.32125, 'spent by an error answer');
+  near(refused.result.spentUsd, 0.3225, 'spent by an error answer');
 });
 
 test('openai-agents-api: cached and uncached input are priced apart in what the attempt spent', async () => {
@@ -402,17 +419,17 @@ test('openai-agents-api: cached and uncached input are priced apart in what the 
 });
 
 test('openai-agents-api: a long-context response is reserved and priced at its tier', async () => {
-  // Worst case 199,999 x 2.5 + 32,000 x 10 = 0.8199975 fits a budget of 1; 250,000 counted
-  // tokens reach the upper tier: 250,000 x 5 + 32,000 x 15 = 1.73 does not, and nothing is sent.
+  // Worst case 199,999 x 5 + 32,000 x 10 = 1.319995 fits a budget of 1.5; 250,000 counted tokens
+  // reach the upper tier: 250,000 x 10 + 32,000 x 15 = 2.98 does not, and nothing is sent.
   const below = await attempt(
     [199_999],
     [answering(used(199_999, 150_000, 40_000, 3_000))],
-    limit(1),
+    limit(1.5),
   );
   assert.equal(below.result.outcome, 'completed');
   // 9,999 x 2 + 150,000 x 0.1 + 40,000 x 2.5 + 3,000 x 10 = 164,998 micro-dollars.
   near(below.result.spentUsd, 0.164998, 'below');
-  const above = await attempt([250_000], [], limit(1));
+  const above = await attempt([250_000], [], limit(1.5));
   assert.equal(above.result.outcome, 'limit_exceeded');
   assert.equal(above.result.budgetReached, true);
   assert.deepEqual(above.kinds, ['count']);
@@ -420,7 +437,7 @@ test('openai-agents-api: a long-context response is reserved and priced at its t
   const long = await attempt(
     [250_000],
     [answering(used(250_000, 200_000, 40_000, 3_000))],
-    limit(2),
+    limit(3),
   );
   assert.equal(long.result.outcome, 'completed');
   near(long.result.spentUsd, 0.325, 'long');
@@ -435,25 +452,66 @@ test('openai-agents-api: reasoning tokens count as output; a usage with more rea
   );
   near(withReasoning.result.spentUsd, 0.02555, 'reasoning in the output');
   // 2,001 reasoning tokens in 2,000 output: the usage says nothing, so the response counts at its
-  // worst case 10,000 x 2.5 + 32,000 x 10 = 0.345.
+  // worst case 10,000 x 5 + 32,000 x 10 = 0.37.
   const inconsistent = await attempt(
     [10_000],
     [answering(used(10_000, 8_000, 1_500, 2_000, 2_001))],
     limit(1),
   );
-  near(inconsistent.result.spentUsd, 0.345, 'inconsistent usage');
+  near(inconsistent.result.spentUsd, 0.37, 'inconsistent usage');
 });
 
-test('openai-agents-api: a response that used more than its worst case allowed stops the attempt', async () => {
-  for (const [usage, outcome] of [
-    [used(1_000, 0, 0, 100), 'completed'],
-    [used(1_001, 0, 0, 100), 'invalid_response'],
-    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS), 'completed'],
-    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS + 1), 'invalid_response'],
+// Each reported count is checked on its own: input above the 1,000 counted tokens or output above
+// the limit stops the attempt even when the other count is missing. A stopped response counts at
+// the bound of what it reported: 1,001 x 5 + 32,000 x 10 = 0.325005; 1,000 x 5 + 32,001 x 10 =
+// 0.32501. A response within both counts but with a missing count costs its worst case 0.325.
+test('openai-agents-api: a response that used more than its worst case allowed stops the attempt, whatever else its usage lacks', async () => {
+  const only = (fields: Record<string, unknown>) => fields;
+  for (const [usage, outcome, spent] of [
+    [used(1_000, 0, 0, 100), 'completed', 0.003],
+    [used(1_001, 0, 0, 100), 'invalid_response', 0.325005],
+    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS), 'completed', 0.322],
+    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS + 1), 'invalid_response', 0.32501],
+    [only({ output_tokens: MAX_OUTPUT_TOKENS + 1 }), 'invalid_response', 0.32501],
+    [only({ output_tokens: MAX_OUTPUT_TOKENS }), 'completed', 0.325],
+    [only({ input_tokens: 1_001 }), 'invalid_response', 0.325005],
+    [only({ input_tokens: 1_000 }), 'completed', 0.325],
+    [only({ input_tokens: 1_000, output_tokens: -1 }), 'invalid_response', 0.325],
+    [only({ input_tokens: '1000', output_tokens: 100 }), 'invalid_response', 0.325],
   ] as const) {
     const run = await attempt([1_000], [answering(usage)], limit(5));
     assert.equal(run.result.outcome, outcome, JSON.stringify(usage));
+    near(run.result.spentUsd, spent, JSON.stringify(usage));
   }
+});
+
+// A response that did not complete counts at least at its worst case (1,000 x 5 + 320,000 =
+// 0.325) although it reports usage; its completed twin costs what the usage says
+// (1,000 x 2 + 200 x 10 = 0.004).
+test('openai-agents-api: a failed or incomplete response counts at its worst case even with usage', async () => {
+  const ended = (status: string, extra: Record<string, unknown>) => () =>
+    json(
+      response('example-gpt-large', [reasoning], {
+        status,
+        usage: used(1_000, 0, 0, 200),
+        extra,
+      }),
+    );
+  for (const [answer, outcome] of [
+    [ended('failed', { error: { code: 'server_error' } }), 'interrupted'],
+    [ended('failed', { error: { code: 'credit_balance_exhausted' } }), 'credit_exhausted'],
+    [
+      ended('incomplete', { incomplete_details: { reason: 'max_output_tokens' } }),
+      'limit_exceeded',
+    ],
+  ] as const) {
+    const run = await attempt([1_000], [answer], limit(5));
+    assert.equal(run.result.outcome, outcome);
+    near(run.result.spentUsd, 0.325, outcome);
+  }
+  const twin = await attempt([1_000], [answering(used(1_000, 0, 0, 200))], limit(5));
+  assert.equal(twin.result.outcome, 'completed');
+  near(twin.result.spentUsd, 0.004, 'completed');
 });
 
 test('openai-agents-api: exhausted credit or a spending limit on the input count switch like on a response', async () => {

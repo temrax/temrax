@@ -9,10 +9,10 @@ const highest = (rates: (number | undefined)[]) =>
 // The rates a bound prices a model step at, in US dollars per million tokens, from a price entry.
 //
 // OpenAI: below the long-context threshold the input side is the highest of the input, cached
-// input and 30-minute cache-write rates, the output side the higher of output and reasoning. The
-// adapter never asks for extended (12-hour) cache retention, so that write rate does not apply. A
-// request at or above the threshold is priced at the long-context rates (`above`); a token is at
-// least one byte, so a context of fewer bytes than the threshold has fewer tokens as well.
+// input and both cache-write rates (the request leaves the cache retention to the provider, so a
+// 12-hour write may occur), the output side the higher of output and reasoning. A request at or
+// above the threshold is priced at the long-context rates (`above`), which keep every ordinary rate
+// as well.
 //
 // For reported usage an OpenAI entry with a cache group and no prompt threshold also gives its
 // cache-aware rates (`usage`), with reasoning priced at least at the reasoning rate in both tiers.
@@ -45,6 +45,7 @@ export function spendLimit(entry: PriceEntry, remainingUsd: number): SpendLimit 
       entry.inputPerMillion,
       entry.cachedInputPerMillion,
       entry.cacheWrite30mPerMillion,
+      entry.cacheWrite12hPerMillion,
       entry.promptThreshold?.inputPerMillion,
     ]);
     const ordinaryOutput = highest([output, entry.promptThreshold?.outputPerMillion]);
@@ -52,8 +53,8 @@ export function spendLimit(entry: PriceEntry, remainingUsd: number): SpendLimit 
       remainingUsd,
       inputPerMillion: ordinaryInput,
       outputPerMillion: ordinaryOutput,
-      // Bytes at or above the threshold do not prove the tokens are: the upper tier keeps every
-      // ordinary rate as well, so it never prices below a rate that can still apply.
+      // The upper tier keeps every ordinary rate as well, so it never prices below a rate that can
+      // still apply.
       ...(long === undefined
         ? {}
         : {
@@ -64,6 +65,7 @@ export function spendLimit(entry: PriceEntry, remainingUsd: number): SpendLimit 
                 long.inputPerMillion,
                 long.cachedInputPerMillion,
                 long.cacheWrite30mPerMillion,
+                long.cacheWrite12hPerMillion,
               ]),
               outputPerMillion: highest([ordinaryOutput, long.outputPerMillion]),
             },
