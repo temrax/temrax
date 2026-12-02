@@ -280,6 +280,136 @@ test('openai-agents-api: usage reported before a function result replaces a high
   }
 });
 
+// One reservation per model response. The provider announces each response it starts with
+// `agent.session.in_progress`; a response may make several function calls and the next response
+// runs only when every call has its result. At one dollar per input token the bound is the sum of
+// the contexts of the reserved responses, each the byte count of what that response reads.
+const callNamed = (id: string) => ({ ...readCall, call_id: id });
+const RESUMED = { type: 'agent.session.in_progress', session: { status: 'in_progress' } };
+// What one answered call adds to the context: the call the model showed and its result.
+const PER_CALL =
+  bytes(readCall.name) +
+  bytes(readCall.arguments) +
+  bytes(release.functions.call(readCall.name, readCall.arguments));
+const waitingFor = (ids: string[], usage?: Record<string, unknown>) => ({
+  type: 'agent.session.requires_action',
+  session: {
+    status: 'requires_action',
+    required_actions: ids.map(callNamed),
+    ...(usage === undefined ? {} : { usage }),
+  },
+});
+const streamed = async (events: Record<string, unknown>[], spend: SpendLimit) => {
+  const t = transport(() =>
+    sse([created('example-gpt-large'), ...events, ...completedTurn('example-gpt-large').slice(1)]),
+  );
+  const adapter = agentsApiProvider({
+    transport: t.handler,
+    sleep: noSleep,
+    limits: { usagePolls: 1, usagePollMs: 0 },
+  });
+  const result = await adapter.attempt(openaiRequest(spend));
+  return { result, results: toolResults(t.requests) };
+};
+
+test('openai-agents-api: the calls of one announced response reserve one step', async () => {
+  // Response 1 reads the first context and makes two calls; response 2 reads both calls and
+  // results. Bound: FIRST_CONTEXT + (FIRST_CONTEXT + 2 * PER_CALL).
+  const events = [RESUMED, waitingFor(['call-1', 'call-2']), RESUMED];
+  const need = FIRST_CONTEXT + (FIRST_CONTEXT + 2 * PER_CALL);
+  const enough = await streamed(events, perInputToken(need));
+  assert.equal(enough.result.outcome, 'completed');
+  assert.equal(enough.result.budgetReached, undefined);
+  assert.equal(enough.results, 2);
+  // One dollar less: the first result raises the reservation of response 2 to FIRST_CONTEXT +
+  // PER_CALL, the second would raise it past the budget.
+  const short = await streamed(events, perInputToken(need - 1));
+  assert.equal(short.result.outcome, 'limit_exceeded');
+  assert.equal(short.result.budgetReached, true);
+  assert.equal(short.results, 1);
+  // Without the announcement every result reserves a step of its own, as before: the same budget
+  // that let the announced response finish stops the unannounced one after one result.
+  const unannounced = await streamed([waitingFor(['call-1', 'call-2'])], perInputToken(need));
+  assert.equal(unannounced.result.budgetReached, true);
+  assert.equal(unannounced.results, 1);
+  const perCall = FIRST_CONTEXT + (FIRST_CONTEXT + PER_CALL) + (FIRST_CONTEXT + 2 * PER_CALL);
+  const covered = await streamed([waitingFor(['call-1', 'call-2'])], perInputToken(perCall));
+  assert.equal(covered.result.outcome, 'completed');
+  // An announcement that comes only after the first call does not change that for the attempt.
+  const late = await streamed(
+    [waitingFor(['call-1']), RESUMED, waitingFor(['call-2']), RESUMED],
+    perInputToken(need),
+  );
+  assert.equal(late.result.budgetReached, true);
+  assert.equal(late.results, 1);
+});
+
+test('openai-agents-api: calls a waiting response adds later raise its one reservation', async () => {
+  // The model shows its first call, gets its result, then shows a second call of the same
+  // response: still one reservation for the response that follows.
+  const events = [RESUMED, waitingFor(['call-1']), waitingFor(['call-1', 'call-2']), RESUMED];
+  const need = FIRST_CONTEXT + (FIRST_CONTEXT + 2 * PER_CALL);
+  const enough = await streamed(events, perInputToken(need));
+  assert.equal(enough.result.outcome, 'completed');
+  assert.equal(enough.results, 2);
+  const short = await streamed(events, perInputToken(need - 1));
+  assert.equal(short.result.budgetReached, true);
+  assert.equal(short.results, 1);
+});
+
+test('openai-agents-api: every announced response needs a reservation of its own', async () => {
+  // Response 2 starts after the first result and makes the second call: response 3 reads both.
+  const events = [RESUMED, waitingFor(['call-1']), RESUMED, waitingFor(['call-2']), RESUMED];
+  const need = FIRST_CONTEXT + (FIRST_CONTEXT + PER_CALL) + (FIRST_CONTEXT + 2 * PER_CALL);
+  const enough = await streamed(events, perInputToken(need));
+  assert.equal(enough.result.outcome, 'completed');
+  assert.equal(enough.results, 2);
+  const short = await streamed(events, perInputToken(need - 1));
+  assert.equal(short.result.budgetReached, true);
+  assert.equal(short.results, 1);
+});
+
+test('openai-agents-api: a usage report keeps the reservation of a response not yet started', async () => {
+  // One dollar per output token, nothing for input: a reservation is one output allowance, and a
+  // shown call costs its bytes. After the first result the bound is the first response's allowance,
+  // the first call and response 2's allowance. A report of 10 output tokens then replaces the
+  // finished step (10 plus one allowance as margin), not response 2's allowance; the second call
+  // adds its bytes and raises response 2's reservation by nothing.
+  const shownCall = bytes(readCall.name) + bytes(readCall.arguments);
+  const events = [
+    RESUMED,
+    waitingFor(['call-1']),
+    waitingFor(['call-1', 'call-2'], { input_tokens: 0, output_tokens: 10 }),
+    RESUMED,
+  ];
+  const need = 10 + 2 * STEP_OUTPUT_ALLOWANCE + shownCall;
+  const enough = await streamed(events, perOutputToken(need));
+  assert.equal(enough.result.outcome, 'completed');
+  assert.equal(enough.results, 2);
+  const short = await streamed(events, perOutputToken(need - 1));
+  assert.equal(short.result.budgetReached, true);
+  assert.equal(short.results, 1);
+});
+
+test('openai-agents-api: a raised reservation is priced at the tier its context reaches', async () => {
+  // Free below the threshold, one dollar per token at or above it. The first context and the
+  // reservation after one result stay below it; the raise after the second result reaches it, so
+  // the whole reservation costs its full context at the upper tier.
+  const threshold = FIRST_CONTEXT + 2 * PER_CALL;
+  const tiered = (remainingUsd: number): SpendLimit => ({
+    remainingUsd,
+    inputPerMillion: 0,
+    outputPerMillion: 0,
+    above: { thresholdTokens: threshold, inputPerMillion: 1_000_000, outputPerMillion: 0 },
+  });
+  const events = [RESUMED, waitingFor(['call-1']), waitingFor(['call-1', 'call-2']), RESUMED];
+  const enough = await streamed(events, tiered(threshold));
+  assert.equal(enough.result.outcome, 'completed');
+  const short = await streamed(events, tiered(threshold - 1));
+  assert.equal(short.result.budgetReached, true);
+  assert.equal(short.results, 1);
+});
+
 test('openai-agents-api: a budget that allows no first step makes no request at all', async () => {
   const h = api();
   const result = await h.adapter.attempt(openaiRequest(perInputToken(FIRST_CONTEXT - 1)));

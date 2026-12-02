@@ -170,6 +170,27 @@ async function runSession(
   let bound = 0;
   let rates: SpendRates | null = null;
   let budgetReached = false;
+  // The model answers its function calls in responses: one response may make several calls, and the
+  // provider runs the next response only once every call has its result. It announces each
+  // response it starts with `agent.session.in_progress`. When it announced the first response
+  // before the first function call, one reservation stands for one response: `waiting` holds the
+  // reservation, in US dollars, of the response that has not started yet, and the announcement of
+  // a response starts it. Without that first announcement every function result reserves a step
+  // of its own.
+  let waiting: number | null = null;
+  let announced = false;
+  let perResponse = false;
+  let decided = false;
+  const announce = (type: string) => {
+    if (type !== 'agent.session.in_progress') return;
+    if (!decided) announced = true;
+    waiting = null;
+  };
+  const decide = () => {
+    if (decided) return;
+    decided = true;
+    perResponse = announced;
+  };
   const shownOutput = (size: number) => {
     if (rates !== null) bound += boundUsd(rates, 0, size);
   };
@@ -196,7 +217,9 @@ async function runSession(
     lastReported = input + output;
     const top = highestRates(spend);
     const exact = boundUsd(top, input, output) + boundUsd(top, 0, STEP_OUTPUT_ALLOWANCE);
-    bound = Math.min(bound, exact);
+    // A response that has not started is no finished step: its reservation stays.
+    const pending = perResponse && waiting !== null ? waiting : 0;
+    bound = Math.min(bound, exact + pending);
   };
   // Text the model shows is output of its step and context of the next one. Every text delta and
   // every finished text counts in full, so a text sent both ways counts twice: the bound only gets
@@ -208,17 +231,23 @@ async function runSession(
     shownOutput(size);
     context += size;
   };
-  // Admits the next model step, or refuses it when its bound would pass the remaining budget.
+  // Admits the next model step, or refuses it when its bound would pass the remaining budget. While
+  // reservations stand for whole responses, a response that has not started yet holds one
+  // reservation: a later function result of the same response raises it to the grown context
+  // instead of adding a step. The context only grows and the upper tier keeps every lower rate, so
+  // a raised reservation never holds less than before.
   const admitStep = (): boolean => {
     if (spend === undefined) return true;
     const next = stepRates(spend, context);
     const step = boundUsd(next, context, STEP_OUTPUT_ALLOWANCE);
-    if (!(bound + step <= spend.remainingUsd)) {
+    const held = perResponse && waiting !== null ? waiting : 0;
+    if (!(bound - held + step <= spend.remainingUsd)) {
       budgetReached = true;
       return false;
     }
-    bound += step;
+    bound += step - held;
     rates = next;
+    waiting = step;
     return true;
   };
   if (!admitStep())
@@ -402,7 +431,9 @@ async function runSession(
           if (!verify(event.session)) return 'stop';
           verified = true;
         }
+        announce(type);
         if (type === 'agent.session.requires_action') {
+          decide();
           reported(field(event.session, 'usage'), field(event.session, 'required_actions'));
           const required = field(event.session, 'required_actions');
           if (Array.isArray(required)) await respond(required);
