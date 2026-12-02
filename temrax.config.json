@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "router": {
+    "route": "api-first",
+    "assignments": [
+      { "role": "review-of-claude", "profiles": ["openai-review"] },
+      { "role": "review-of-codex", "profiles": ["anthropic-review"] }
+    ],
+    "maxBudgetUsd": 10,
+    "timeoutMs": 1800000
+  },
+  "models": [
+    {
+      "id": "openai-review",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-6.1-sol",
+      "effort": "xhigh",
+      "credentialName": "TEMRAX_OPENAI_API_KEY"
+    },
+    {
+      "id": "anthropic-review",
+      "provider": "anthropic",
+      "family": "claude",
+      "model": "claude-opus-5-5",
+      "effort": "high",
+      "credentialName": "TEMRAX_ANTHROPIC_API_KEY"
+    }
+  ],
+  "credentials": {
+    "names": [
+      { "provider": "openai", "name": "TEMRAX_OPENAI_API_KEY" },
+      { "provider": "anthropic", "name": "TEMRAX_ANTHROPIC_API_KEY" }
+    ]
+  },
+  "delivery": {
+    "stages": [
+      {
+        "component": "stage0-ci",
+        "stage": "required",
+        "date": "2026-12-01",
+        "evidence": "docs/delivery/scaffold-evidence.md",
+        "decision": "M0 acceptance, pull request #15"
+      },
+      {
+        "component": "hooks",
+        "stage": "required",
+        "date": "2026-12-01",
+        "evidence": "docs/delivery/scaffold-evidence.md",
+        "decision": "M0 acceptance, pull request #15"
+      },
+      {
+        "component": "router",
+        "stage": "observing",
+        "date": "2026-12-02",
+        "evidence": "docs/delivery/router-evidence.md",
+        "decision": "first pin pin-1, pull request #33"
+      }
+    ]
+  }
+}
