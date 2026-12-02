@@ -38,7 +38,7 @@ export const canaries = Object.freeze({
 /** Replaces `{{name}}` placeholders in every string of a JSON value. */
 export function expand<T>(value: T): T {
   if (typeof value === 'string')
-    return value.replace(/\{\{([A-Za-z-]+)\}\}/gu, (whole, name: string) => {
+    return value.replace(/\{\{([A-Za-z0-9-]+)\}\}/gu, (whole, name: string) => {
       const canary = (canaries as Readonly<Record<string, string>>)[name];
       if (canary === undefined) throw new Error(`Unknown placeholder ${whole}`);
       return canary;
