@@ -6,11 +6,11 @@ import {
   type ConfigLayer,
   type ConfigLayerName,
   type EffectiveConfig,
-  type ObservationSettings,
+  observationDefaults,
 } from '@temrax/schema/config';
 import { readConfigSource, validateConfigSource, type ConfigSource } from './config-source.ts';
 
-export { ConfigRefusal } from '@temrax/schema/config';
+export { ConfigRefusal, observationDefaults } from '@temrax/schema/config';
 export type {
   ConfigLayer,
   EffectiveConfig,
@@ -32,15 +32,6 @@ const defaultText = JSON.stringify({
   models: [],
   credentials: { names: [] },
   security: { exclude: [], secretPatterns: [], readProfile: { denyPaths: [], allowedTools: [] } },
-});
-
-/** Layer 1 of the observation section; applies to version 2 and to observers of version 1. */
-export const observationDefaults: ObservationSettings = Object.freeze({
-  destination: 'file',
-  namespace: 'observation',
-  freeText: false,
-  paths: 'pseudonymize',
-  predicate: 'default',
 });
 
 export interface ConfigLayers {

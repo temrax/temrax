@@ -5,7 +5,8 @@
     "journal entries: the oracle wrote entries without their own schemaVersion because the text did not name it; the text now says an entry has schemaVersion 1 and the rows carry it.",
     "version tokens 1.0 and 10e-1 (events, journal entries, configurations): the oracle expected invalid_document; the frozen readers compare the exact decimal value, so they read as 1 (the configuration oracle of the version-1 contract accepts 10e-1); the text now says so and the rows expect accept.",
     "review_outcome valid (blocked) omitted verdict and findings; the text now says both are null unless the review finished, and the row carries them as null.",
-    "two configuration rows and their layer rows named a second credential with the same provider, which version 1 already refuses as a duplicate; the second credential now has provider toy-other."
+    "two configuration rows and their layer rows named a second credential with the same provider, which version 1 already refuses as a duplicate; the second credential now has provider toy-other.",
+    "secret-shaped canaries are stored as placeholders (<toy-secret:token>, <toy-secret:key-header>, <toy-secret:credential-url>, <toy-secret:bearer>) and built at run time by the test, so the fixture itself holds no secret shape and stays visible to reviews; the filled rows equal the oracle as written."
   ],
   "events": [
     {
@@ -362,7 +363,7 @@
       "name": "version 2 with secret is secret_value first",
       "reader": "event",
       "freeText": false,
-      "text": "{\"schemaVersion\":2,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"\u0073k-inventedinventedinventedinvented\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "text": "{\"schemaVersion\":2,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"<toy-secret:token>\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
       "expect": "secret_value"
     },
     {
@@ -845,49 +846,49 @@
       "name": "secret token in note with switch",
       "reader": "event",
       "freeText": true,
-      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy key \u0073k-inventedinventedinventedinvented\"}}",
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy key <toy-secret:token>\"}}",
       "expect": "secret_value"
     },
     {
       "name": "secret token in note without switch",
       "reader": "event",
       "freeText": false,
-      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy key \u0073k-inventedinventedinventedinvented\"}}",
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy key <toy-secret:token>\"}}",
       "expect": "secret_value"
     },
     {
       "name": "secret token in identifier field",
       "reader": "event",
       "freeText": false,
-      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"\u0073k-inventedinventedinventedinvented\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"<toy-secret:token>\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
       "expect": "secret_value"
     },
     {
       "name": "secret token as unknown key name",
       "reader": "event",
       "freeText": false,
-      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"\u0073k-inventedinventedinventedinvented\":\"toy\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"<toy-secret:token>\":\"toy\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
       "expect": "secret_value"
     },
     {
       "name": "private key header in note",
       "reader": "event",
       "freeText": true,
-      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"\u002d----BEGIN PRIVATE KEY-----\"}}",
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"<toy-secret:key-header>\"}}",
       "expect": "secret_value"
     },
     {
       "name": "credential-bearing URL in note",
       "reader": "event",
       "freeText": true,
-      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"see https://toyuser:toypassword@toy.example.invalid/x\"}}",
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"see <toy-secret:credential-url>toy.example.invalid/x\"}}",
       "expect": "secret_value"
     },
     {
       "name": "bearer token in note",
       "reader": "event",
       "freeText": true,
-      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"Bearer inventedinventedinventedinventedinvented\"}}",
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"<toy-secret:bearer>\"}}",
       "expect": "secret_value"
     },
     {
@@ -1230,7 +1231,7 @@
       "name": "journal: inner secret",
       "reader": "journal",
       "freeText": false,
-      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"\u0073k-inventedinventedinventedinvented\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"<toy-secret:token>\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
       "expect": "secret_value"
     },
     {
@@ -1497,12 +1498,12 @@
     },
     {
       "name": "config: v2 observation secret-shaped predicate",
-      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"\u0073k-inventedinventedinventedinvented\"}}",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"<toy-secret:token>\"}}",
       "expect": "secret_value"
     },
     {
       "name": "config: v3 with secret is secret_value first",
-      "text": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"\u0073k-inventedinventedinventedinvented\"}}",
+      "text": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"<toy-secret:token>\"}}",
       "expect": "secret_value"
     },
     {

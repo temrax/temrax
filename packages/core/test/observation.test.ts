@@ -154,7 +154,6 @@ test('T6: the observation seams in core import only the schema package', () => {
   const source = read('../src/observation.ts');
   const specifiers = [...source.matchAll(/from '([^']+)'/gu)].map((match) => match[1]);
   assert.deepEqual([...new Set(specifiers)].sort(), [
-    './config.ts',
     '@temrax/schema/config',
     '@temrax/schema/observer-event',
   ]);

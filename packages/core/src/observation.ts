@@ -2,16 +2,15 @@
 // Telemetry adapters and the observer both depend on these and never on each other.
 import {
   ConfigRefusal,
+  observationDefaults,
   observationVariablePrefix,
   type EffectiveConfig,
   type ObservationDestinationKind,
   type ObservationSettings,
 } from '@temrax/schema/config';
 import type { EventContext, ObservationStream } from '@temrax/schema/observer-event';
-import { observationDefaults } from './config.ts';
 
-export { observationDefaults } from './config.ts';
-export { observationVariablePrefix } from '@temrax/schema/config';
+export { observationDefaults, observationVariablePrefix } from '@temrax/schema/config';
 export type { ObservationDestinationKind, ObservationSettings } from '@temrax/schema/config';
 
 /** One raw record of an external telemetry format, as the entry layer read it. */

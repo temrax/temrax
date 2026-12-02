@@ -6,7 +6,27 @@ import { parseConfig } from '@temrax/schema/config';
 import { parseJournalEntry, parseObserverEvent } from '@temrax/schema/observer-event';
 import { resolveConfig } from '@temrax/core/config';
 import { observationNamespace, observationSettings } from '@temrax/core/observation';
-import oracle from './fixtures/observation-oracle.json' with { type: 'json' };
+import written from './fixtures/observation-oracle.json' with { type: 'json' };
+
+// Secret-shaped canaries are built here, so the fixture holds none and reviews can read it.
+const canaries: Record<string, string> = {
+  '<toy-secret:token>': ['sk', 'invented'.repeat(4)].join('-'),
+  '<toy-secret:key-header>': ['-----BEGIN', 'PRIVATE', 'KEY-----'].join(' '),
+  '<toy-secret:credential-url>': 'https://toyuser' + ':' + 'toypassword' + '@',
+  '<toy-secret:bearer>': ['Bearer', 'invented'.repeat(5)].join(' '),
+};
+function fill<T>(value: T): T {
+  if (typeof value === 'string')
+    return Object.entries(canaries).reduce(
+      (text: string, [key, canary]) => text.replaceAll(key, canary),
+      value as string,
+    ) as T;
+  if (Array.isArray(value)) return value.map(fill) as T;
+  if (value !== null && typeof value === 'object')
+    return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, fill(child)])) as T;
+  return value;
+}
+const oracle = fill(written);
 
 function outcome(read: () => unknown): string {
   try {

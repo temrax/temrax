@@ -1,7 +1,12 @@
 import schemaV1 from '../config-v1.schema.json' with { type: 'json' };
 import schemaV2 from '../config-v2.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
-import { ConfigRefusal, type ConfigLayer, type ConfigVersion } from './config-types.ts';
+import {
+  ConfigRefusal,
+  type ConfigLayer,
+  type ConfigVersion,
+  type ObservationSettings,
+} from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
 import { decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
 
@@ -21,6 +26,14 @@ const supportedVersions: readonly ConfigVersion[] = [1, 2];
 const maximumConfigLength = 1024 * 1024;
 /** Variable names with this prefix belong to observation; credentials cannot use them. */
 export const observationVariablePrefix = 'TEMRAX_OBS_';
+/** Layer 1 of the observation section; applies to version 2 and to observers of version 1. */
+export const observationDefaults: ObservationSettings = Object.freeze({
+  destination: 'file',
+  namespace: 'observation',
+  freeText: false,
+  paths: 'pseudonymize',
+  predicate: 'default',
+});
 
 const refuse = (code: ConfigRefusal['code']) => new ConfigRefusal(code);
 
