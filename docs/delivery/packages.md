@@ -60,7 +60,8 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M2
 
-| ID   | Title                                   | Requirements                                                                                                          | Status    | PR                                              |
-| ---- | --------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | --------- | ----------------------------------------------- |
-| M2.1 | Observation contracts                   | REQ-OBS-002, REQ-OBS-003, REQ-OBS-005, REQ-OBS-006, REQ-OBS-009, REQ-OBS-011, REQ-OBS-012, REQ-SPEC-013, REQ-CORE-011 | delivered | [#43](https://github.com/temrax/temrax/pull/43) |
-| M2.0 | Align the requirements register with M2 | REQ-CORE-011, REQ-OBS-007, REQ-OBS-013, REQ-SPEC-013                                                                  | delivered | [#42](https://github.com/temrax/temrax/pull/42) |
+| ID   | Title                                      | Requirements                                                                                                          | Status      | PR                                              |
+| ---- | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------- |
+| M2.2 | Journal, inbox, storage and privacy filter | REQ-OBS-002, REQ-OBS-006, REQ-OBS-007, REQ-OBS-009                                                                    | in_progress | -                                               |
+| M2.1 | Observation contracts                      | REQ-OBS-002, REQ-OBS-003, REQ-OBS-005, REQ-OBS-006, REQ-OBS-009, REQ-OBS-011, REQ-OBS-012, REQ-SPEC-013, REQ-CORE-011 | delivered   | [#43](https://github.com/temrax/temrax/pull/43) |
+| M2.0 | Align the requirements register with M2    | REQ-CORE-011, REQ-OBS-007, REQ-OBS-013, REQ-SPEC-013                                                                  | delivered   | [#42](https://github.com/temrax/temrax/pull/42) |
