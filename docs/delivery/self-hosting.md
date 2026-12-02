@@ -84,6 +84,37 @@ A contract never quotes content of a file the view withholds; the router refuses
 before any call (`request_refused`). No tracked file of this repository is withheld by the fixed
 secret recognizers, and a test keeps it so.
 
+The job budget of Temrax's own reviews is a ceiling for the worst case, 10 USD per job. Inside an
+Agents API attempt the router bounds the cost without the provider's usage, which arrives only when
+the turn ends, and that bound is far above the billed cost (open gap below); a lower ceiling stops
+ordinary reviews before their verdict.
+
+## Proof
+
+One review through the router at `1024260` (`main` with the in-attempt budget, the applicable
+rates and the narrowed request check), on a commit pair the external review tool had reviewed
+before, with that round's contract unchanged:
+
+| Item             | External review tool               | Temrax router                                                                                            |
+| ---------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| Pair             | `90851fa..688125c`                 | same                                                                                                     |
+| Reviewer         | `gpt-6.1-sol`, `xhigh`, Agents API | same                                                                                                     |
+| Verdict          | `REQUEST_CHANGES`                  | `REQUEST_CHANGES`                                                                                        |
+| Findings         | 0 blocker, 1 major, 0 minor        | 0 blocker, 1 major, 0 minor: the same defect (deeply nested arguments end the attempt)                   |
+| Tokens           | 175,149 input, 3,674 output        | 635,565 input, 10,954 output                                                                             |
+| Cost per attempt | 0.387 USD uncached equivalent      | 0.662 USD API equivalent                                                                                 |
+| View hash        | none recorded                      | `1038755d…`, bound to request and result                                                                 |
+| Omissions        | none recorded                      | three test files on each side, withheld whole for secret-shaped fixtures (fixed since for later commits) |
+
+Before the router changes the same run was refused (`request_refused`: a path in the contract also
+occurred in a withheld test file) or stopped by the budget bound at about 0.06 USD of billed cost.
+
+**Open gap: the in-attempt budget bound is about 17 times the billed cost.** It assumes that each
+model step is billed for the whole context again and counts one token per byte; the billed usage of
+the proof's stopped runs was about one seventeenth of the bound. The bound stays an upper bound, so
+the budget holds, but a realistic ceiling needs a tighter bound. A follow-up router package before
+the 0.1.0 release closes it.
+
 ## Fallback
 
 A refusal of the starter (exit 3), a blocked job (exit 2, 3 or 4 of `temrax route`) or a defect
