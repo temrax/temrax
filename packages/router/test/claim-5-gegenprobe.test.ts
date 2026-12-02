@@ -1,14 +1,22 @@
 // The counter-test of claim 5: a commit pair with blocked files, secret-like lines and a canary,
 // whose allowed bytes and omissions were written by hand from the requirements by an author who
 // never read the implementation (support/gegenprobe-oracle.ts). The view and every route are
-// compared with that oracle byte for byte at the test receiver; the canary must be absent.
+// compared with that oracle byte for byte at the test receiver; the canary must be absent. The
+// request check is compared with the rows of a second independent oracle
+// (support/request-check-oracle.ts) on every channel.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindRequest, buildView } from '../src/index.ts';
+import { bindRequest, buildView, RouterRefusal } from '../src/index.ts';
 import type { DispatchRequest, ModelProfile, Operation, ReviewView, Route } from '../src/index.ts';
 import { anthropicFallback, anthropicPrimary, openaiPrimary } from './support/fixtures.ts';
 import { CANARY, commits, expected, security } from './support/gegenprobe-oracle.ts';
 import { memoryObjects } from './support/objects.ts';
+import {
+  REQUEST_CANARY,
+  requestCommits,
+  requestRows,
+  requestSecurity,
+} from './support/request-check-oracle.ts';
 import { receiver } from './support/receiver.ts';
 import type { ReceiverScript } from './support/receiver.ts';
 import { workspace } from './support/world.ts';
@@ -160,5 +168,55 @@ for (const channel of CHANNELS)
           assert.ok(results.includes(numbered(text)), `API answer for ${JSON.stringify(text)}`);
       const changeList = results.find((answer) => answer.startsWith('view '))!.split('\n');
       for (const line of omissionLines) assert.ok(changeList.includes(line), `API: ${line}`);
+    }
+  });
+
+// ---- Request check (M1.12c): rows of an independent oracle (support/request-check-oracle.ts) ----
+
+async function requestView(): Promise<ReviewView> {
+  const objects = memoryObjects();
+  return buildView({
+    objects,
+    base: objects.commit(requestCommits.base),
+    candidate: objects.commit(requestCommits.candidate),
+    security: requestSecurity,
+  });
+}
+
+const refusedWith = (code: string) => (error: unknown) =>
+  error instanceof RouterRefusal && error.code === code;
+
+for (const channel of CHANNELS)
+  test(`Gegenprobe, request check, ${channel.name}: oracle rows marked sent arrive whole, rows marked refused send nothing`, async () => {
+    const view = await requestView();
+    for (const row of requestRows) {
+      const input = {
+        operation: channel.operation,
+        prompt: row.prompt,
+        attachments: row.attachments ?? [],
+      };
+      const h = receiver(view, { ...channel.script, security: requestSecurity });
+      if (row.expected === 'refused') {
+        assert.throws(() => bindRequest(view, input), refusedWith('request_refused'), row.name);
+        assert.equal(h.apiRequests.length + h.launches.length + h.probes.length, 0, row.name);
+        continue;
+      }
+      const result = await h.run({
+        operation: channel.operation,
+        configuredRoute: channel.route,
+        callerProvider: null,
+        profiles: channel.profiles,
+        bound: bindRequest(view, input),
+        ...(channel.operation === 'qa' ? { guard: workspace().guard } : {}),
+      });
+      assert.equal(result.status, 'finished', row.name);
+      const everything = h.everything();
+      for (const text of [row.prompt, ...(row.attachments ?? []).map((item) => item.text)])
+        // API bodies are recorded as JSON, so a text arrives there in its JSON-encoded form.
+        assert.ok(
+          everything.includes(text) || everything.includes(JSON.stringify(text).slice(1, -1)),
+          `${row.name}: not delivered`,
+        );
+      assert.ok(!everything.includes(REQUEST_CANARY), `${row.name}: the canary left the host`);
     }
   });
