@@ -376,14 +376,12 @@ for (const scenario of ['grandchild', 'orphan'])
         assert.equal(result.aborted, true);
         if (process.platform === 'win32') assert.equal(observe(run).size, 0);
         else assert.equal(survives(witness(env.folder, 'leaf')), false);
-        assert.equal(
-          (
-            await env.binding.launch(
-              command(env.folder, ['-e', 'process.stdout.write("replacement")']),
-            )
-          ).stdout,
-          'replacement',
+        const next = await env.binding.launch(
+          command(env.folder, ['-e', 'process.stdout.write("replacement")']),
         );
+        // One host run once saw empty output here; name the end state if it ever recurs.
+        const { code, stderr, confirmedEnd } = next;
+        assert.equal(next.stdout, 'replacement', JSON.stringify({ code, stderr, confirmedEnd }));
       } finally {
         abort.abort();
         await pending.catch(() => {});

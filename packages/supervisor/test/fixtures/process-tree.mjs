@@ -5,19 +5,24 @@ import {
   existsSync,
   readFileSync,
   readlinkSync,
+  renameSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
 const [folder, scenario, role = 'root'] = process.argv.slice(2);
 const stat = readFileSync('/proc/self/stat', 'utf8');
+// Observers treat an existing witness as complete, so it appears only by an atomic rename:
+// writing the final name directly would expose a created but still empty file.
+const record = join(folder, role + '.json');
 writeFileSync(
-  join(folder, role + '.json'),
+  record + '.partial',
   JSON.stringify({
     pid: process.pid,
     stat,
     pipe: readlinkSync('/proc/self/fd/1'),
   }),
 );
+renameSync(record + '.partial', record);
 if (role === 'root') appendFileSync(join(folder, 'launches'), 'root\n');
 setTimeout(() => process.exit(0), 15000);
 if (role === 'root' || role === 'branch') {
