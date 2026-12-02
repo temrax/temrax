@@ -32,7 +32,12 @@ const folders = [
 // Files beside `src` that a package ships.
 const extraFiles = {
   'suite-format': ['task-v1.schema.json'],
-  schema: ['result-v1.schema.json', 'config-v1.schema.json'],
+  schema: [
+    'result-v1.schema.json',
+    'config-v1.schema.json',
+    'config-v2.schema.json',
+    'observer-event-v1.schema.json',
+  ],
   pricing: ['price-catalog.json', 'price-catalog-v1.schema.json'],
   supervisor: ['check-storage.js'],
 };

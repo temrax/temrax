@@ -16,7 +16,10 @@
     ".": "./src/result.ts",
     "./result-v1.schema.json": "./result-v1.schema.json",
     "./config": "./src/config.ts",
-    "./config-v1.schema.json": "./config-v1.schema.json"
+    "./config-v1.schema.json": "./config-v1.schema.json",
+    "./config-v2.schema.json": "./config-v2.schema.json",
+    "./observer-event": "./src/observer-event.ts",
+    "./observer-event-v1.schema.json": "./observer-event-v1.schema.json"
   },
   "files": [
     "dist"
@@ -36,7 +39,13 @@
         "types": "./dist/src/config.d.ts",
         "default": "./dist/src/config.js"
       },
-      "./config-v1.schema.json": "./dist/config-v1.schema.json"
+      "./config-v1.schema.json": "./dist/config-v1.schema.json",
+      "./config-v2.schema.json": "./dist/config-v2.schema.json",
+      "./observer-event": {
+        "types": "./dist/src/observer-event.d.ts",
+        "default": "./dist/src/observer-event.js"
+      },
+      "./observer-event-v1.schema.json": "./dist/observer-event-v1.schema.json"
     }
   }
 }
