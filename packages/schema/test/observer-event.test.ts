@@ -135,14 +135,27 @@ test('T5: identifiers hold no path, address, space or raw session identifier', (
     value.context[field!] = text;
     refused(json(value), 'invalid_document');
   }
-  for (const model of ['toy/model', 'toy model', 'toy@model', 'x'.repeat(129)]) {
+  for (const model of [
+    'toy/model',
+    'toy model',
+    'toy@model',
+    'C:private.txt',
+    'toy:model',
+    'x'.repeat(129),
+  ]) {
     const value = event('usage');
     value.payload.model = model;
     refused(json(value), 'invalid_document');
+    const entry = JSON.parse(read('journal-entry.json'));
+    entry.event.payload.model = model;
+    assert.throws(() => parseJournalEntry(json(entry)), { code: 'invalid_document' });
   }
   const value = event('usage');
-  value.payload.model = 'toy.model-1:0[1m]';
+  value.payload.model = 'toy.model-1[1m]';
   accepted(json(value));
+  const entry = JSON.parse(read('journal-entry.json'));
+  entry.event.payload.model = 'toy.model-1[1m]';
+  assert.doesNotThrow(() => parseJournalEntry(json(entry)));
 });
 
 test('T5: free text is off by default and only a bounded single line where switched on', () => {
