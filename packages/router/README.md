@@ -409,10 +409,16 @@ at least one UTF-8 byte, every model step reads the whole context again, and eac
 what it shows plus `STEP_OUTPUT_ALLOWANCE` tokens it does not show. Before the first step and before
 each function result that would start another step, the adapter checks that bound at the rates of
 the step's tier and, when it would pass the remainder, cancels the turn instead (`limit_exceeded`, reported with
-`budgetReached`); the job then stops with `budget_exceeded`. Every text delta and every finished text the model shows counts in full as output of its step and context of the next (a text sent both ways counts twice). The bound needs every event of the turn, so under a budget a lost event stream ends the attempt (`limit_exceeded`, `budgetReached`) instead of reconnecting. Usage the provider reports while the model waits for a function result
+`budgetReached`); the job then stops with `budget_exceeded`. A model step is one response of the
+model, which may make several function calls; the provider runs the next response only when every
+call has its result and announces each response it starts with `agent.session.in_progress`. When it
+announced the first response before the first function call, one reservation stands for the
+response that follows: a further result before that response starts raises the reservation to the
+grown context (at the tier that context reaches) instead of adding a step. Without that first
+announcement every function result reserves a step of its own. Every text delta and every finished text the model shows counts in full as output of its step and context of the next (a text sent both ways counts twice). The bound needs every event of the turn, so under a budget a lost event stream ends the attempt (`limit_exceeded`, `budgetReached`) instead of reconnecting. Usage the provider reports while the model waits for a function result
 counts the tokens of the finished steps: priced at the highest rates of the limit, plus one output
-allowance as margin, it replaces the estimate of those steps when it is lower, so the bound stays
-an upper bound. Two things stay outside the bound:
+allowance as margin, it replaces the estimate of those steps when it is lower; the reservation of a
+response that has not started stays, so the bound stays an upper bound. Two things stay outside the bound:
 hidden output of a step beyond the allowance, and the final answer of the last step. The usage the
 provider reports at the end decides `budget_exceeded` as before.
 
