@@ -3,7 +3,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
-import { readTelemetryRecord, routerResultSource } from '../src/index.ts';
+import {
+  readTelemetryRecord,
+  routerResultSource,
+  TelemetryRecordRefusal,
+  verifyResultSource,
+} from '../src/index.ts';
 import {
   eventsOf,
   fixtureObject,
@@ -135,12 +140,35 @@ test('records that are not one UTF-8 JSON object are invalid-record gaps', () =>
     new TextEncoder().encode('[1]'),
     new TextEncoder().encode('{"schemaVersion": 1'),
     new TextEncoder().encode(`{"__proto__": {}, ${text.slice(1)}`),
-    new Uint8Array(1024 * 1024 + 1).fill(0x20),
+    // A valid result padded past the 1 MiB bound.
+    new TextEncoder().encode(text + ' '.repeat(1024 * 1024)),
   ];
   for (const bytes of records)
     assert.deepEqual(gapsOf(readTelemetryRecord(routerResultSource, { bytes }, telemetry)), [
       gap('source', 'invalid_record', null),
     ]);
+  const bound = new TextEncoder().encode(text + ' '.repeat(1024 * 1024 - text.length));
+  assert.equal(bound.byteLength, 1024 * 1024);
+  assert.equal(
+    kindsOf(readTelemetryRecord(routerResultSource, { bytes: bound }, telemetry))[0],
+    'review_outcome',
+  );
+});
+
+test('each adapter decodes only the format versions it lists, even when called directly', () => {
+  assert.throws(
+    () => routerResultSource.decode(recordOf(fixtureText(name)), '2', telemetry),
+    TelemetryRecordRefusal,
+  );
+  assert.throws(
+    () =>
+      verifyResultSource.decode(
+        recordOf(fixtureText('verify-result-recorded.json')),
+        '1',
+        telemetry,
+      ),
+    TelemetryRecordRefusal,
+  );
 });
 
 test('blocked, qa and role results give an outcome without verdict or findings', () => {
