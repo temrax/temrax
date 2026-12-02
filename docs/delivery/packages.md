@@ -57,3 +57,9 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M1.6b  | Stable claim 9 tests                                           | REQ-SUP-001                                                                                                                  | delivered   | [#39](https://github.com/temrax/temrax/pull/39) |
 | M1.19  | Cost bound per model response                                  | REQ-ROUTER-016                                                                                                               | delivered   | [#40](https://github.com/temrax/temrax/pull/40) |
 | M1.20  | Raise the pin to pin-2                                         | REQ-DIST-006                                                                                                                 | in_progress | –                                               |
+
+## M2
+
+| ID   | Title                 | Requirements                                                                                                          | Status    | PR                                              |
+| ---- | --------------------- | --------------------------------------------------------------------------------------------------------------------- | --------- | ----------------------------------------------- |
+| M2.1 | Observation contracts | REQ-OBS-002, REQ-OBS-003, REQ-OBS-005, REQ-OBS-006, REQ-OBS-009, REQ-OBS-011, REQ-OBS-012, REQ-SPEC-013, REQ-CORE-011 | delivered | [#43](https://github.com/temrax/temrax/pull/43) |

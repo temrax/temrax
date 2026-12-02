@@ -54,7 +54,12 @@ test('configuration works from packed JavaScript and schemas across the installe
     for (const file of ['package.json', 'src'])
       cpSync(join(original, file), join(copy, file), { recursive: true });
     if (name === 'schema') {
-      for (const file of ['result-v1.schema.json', 'config-v1.schema.json'])
+      for (const file of [
+        'result-v1.schema.json',
+        'config-v1.schema.json',
+        'config-v2.schema.json',
+        'observer-event-v1.schema.json',
+      ])
         cpSync(join(original, file), join(copy, file));
     }
   }
@@ -94,6 +99,15 @@ test('configuration works from packed JavaScript and schemas across the installe
     assert.equal(resolveConfig().router.maxBudgetUsd, 0);
     assert.equal(parseConfig('{"schemaVersion":1}').schemaVersion, 1);
     assert.equal(schema.properties.schemaVersion.const, 1);
+    import schemaV2 from '@temrax/schema/config-v2.schema.json' with { type: 'json' };
+    import events from '@temrax/schema/observer-event-v1.schema.json' with { type: 'json' };
+    import { parseObserverEvent } from '@temrax/schema/observer-event';
+    import { observationNamespace, observationSettings } from '@temrax/core/observation';
+    assert.equal(schemaV2.properties.schemaVersion.const, 2);
+    assert.equal(events.$defs.event.properties.schemaVersion.const, 1);
+    assert.throws(() => parseObserverEvent('{"schemaVersion":2}'), { code: 'unsupported_version' });
+    const effective = resolveConfig({ project: '{"schemaVersion":2}' });
+    assert.equal(observationNamespace(observationSettings(effective)).name, 'observation');
   `,
   );
   execFileSync(process.execPath, [join(consumer, 'probe.mjs')], {
