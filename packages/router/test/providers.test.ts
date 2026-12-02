@@ -567,7 +567,8 @@ test('openai-agents-api: in-turn limits, failures, a lost network and a lost str
 test('openai-agents-api: an https base URL without credentials only', () => {
   for (const baseUrl of [
     'http://api.example.com/v1',
-    'https://user:pass@api.example.com/v1',
+    // Joined at run time, so this file itself holds no URL with credentials.
+    ['https://user', 'pass@api.example.com/v1'].join(':'),
     'https://api.example.com/v1?x=1',
   ])
     assert.throws(

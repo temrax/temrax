@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Usage } from '@temrax/pricing';
-import { boundUsd } from '../spend.ts';
+import { boundUsd, highestRates, stepRates } from '../spend.ts';
+import type { SpendRates } from '../types.ts';
 import { count, MODEL_PATTERN, report } from '../types.ts';
 import type { AttemptReport, AttemptRequest, Outcome, ProviderAdapter } from '../types.ts';
 import { field, text } from './process.ts';
@@ -164,9 +165,39 @@ async function runSession(
   const spend = request.spend;
   let context =
     utf8(INSTRUCTIONS) + utf8(JSON.stringify(functions.definitions)) + utf8(request.prompt);
-  let inputBound = 0;
-  let outputBound = 0;
+  // The bound in US dollars of every admitted step and everything shown so far, and the rates of the
+  // step that runs now.
+  let bound = 0;
+  let rates: SpendRates | null = null;
   let budgetReached = false;
+  const shownOutput = (size: number) => {
+    if (rates !== null) bound += boundUsd(rates, 0, size);
+  };
+  // Usage the provider reports with a new function call, while the model waits for its result,
+  // counts every token of the finished steps, in tiers it does not split. Priced at the highest
+  // rates, with one more output allowance as margin, it replaces the estimate of those steps when
+  // it is lower. It counts only once, before the next step is admitted, and only when it grew: a
+  // repeated event or an older report never takes back the reservation of an admitted step.
+  let lastReported = -1;
+  const reported = (native: unknown, actions: unknown) => {
+    if (spend === undefined) return;
+    const fresh =
+      Array.isArray(actions) &&
+      actions.some((action) => {
+        const id = text(field(action, 'call_id'));
+        return field(action, 'type') === 'function_call' && id !== null && !answered.has(id);
+      });
+    if (!fresh) return;
+    const counted = agentsUsage(native);
+    const input = counted?.input_tokens;
+    const output = counted?.output_tokens;
+    if (input === undefined || output === undefined) return;
+    if (!(input + output > lastReported)) return;
+    lastReported = input + output;
+    const top = highestRates(spend);
+    const exact = boundUsd(top, input, output) + boundUsd(top, 0, STEP_OUTPUT_ALLOWANCE);
+    bound = Math.min(bound, exact);
+  };
   // Text the model shows is output of its step and context of the next one. Every text delta and
   // every finished text counts in full, so a text sent both ways counts twice: the bound only gets
   // stricter, and no text depends on matching its pieces.
@@ -174,20 +205,20 @@ async function runSession(
     let size = 0;
     if (type.endsWith('.delta') && typeof event.delta === 'string') size = utf8(event.delta);
     else if (type.endsWith('.done') && typeof event.text === 'string') size = utf8(event.text);
-    outputBound += size;
+    shownOutput(size);
     context += size;
   };
   // Admits the next model step, or refuses it when its bound would pass the remaining budget.
   const admitStep = (): boolean => {
     if (spend === undefined) return true;
-    const input = inputBound + context;
-    const output = outputBound + STEP_OUTPUT_ALLOWANCE;
-    if (!(boundUsd(spend, input, output) <= spend.remainingUsd)) {
+    const next = stepRates(spend, context);
+    const step = boundUsd(next, context, STEP_OUTPUT_ALLOWANCE);
+    if (!(bound + step <= spend.remainingUsd)) {
       budgetReached = true;
       return false;
     }
-    inputBound = input;
-    outputBound = output;
+    bound += step;
+    rates = next;
     return true;
   };
   if (!admitStep())
@@ -321,7 +352,7 @@ async function runSession(
       // The call is output the model showed; call and result are context of the next step,
       // which starts only when its bound stays within the budget.
       const shown = utf8(name) + utf8(argumentText);
-      outputBound += shown;
+      shownOutput(shown);
       context += shown + utf8(output);
       if (!admitStep()) return halt('limit_exceeded', 'the budget allows no further model step');
       let sent;
@@ -372,6 +403,7 @@ async function runSession(
           verified = true;
         }
         if (type === 'agent.session.requires_action') {
+          reported(field(event.session, 'usage'), field(event.session, 'required_actions'));
           const required = field(event.session, 'required_actions');
           if (Array.isArray(required)) await respond(required);
           else {

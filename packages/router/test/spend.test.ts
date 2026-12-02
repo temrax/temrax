@@ -69,12 +69,15 @@ const shown = (id: string, size: number) => ({
   delta: 'w'.repeat(size),
 });
 
-const api = (before: Record<string, unknown>[] = []) => {
+const api = (before: Record<string, unknown>[] = [], usage?: Record<string, unknown>) => {
   const t = transport(() =>
     sse([
       created('example-gpt-large'),
       ...before,
-      { type: 'agent.session.requires_action', session: { required_actions: [readCall] } },
+      {
+        type: 'agent.session.requires_action',
+        session: { required_actions: [readCall], ...(usage === undefined ? {} : { usage }) },
+      },
       ...completedTurn('example-gpt-large').slice(1),
     ]),
   );
@@ -126,6 +129,27 @@ test('spend limit: the highest input-side and output-side rate of an entry', () 
           source: 'https://prices.example.com/models',
           retrievedAt: '2026-11-30',
         },
+        'example-gpt-threshold-high': {
+          provider: 'openai',
+          inputPerMillion: 2,
+          cachedInputPerMillion: 0.1,
+          cacheWrite30mPerMillion: 2.5,
+          cacheWrite12hPerMillion: 5,
+          outputPerMillion: 10,
+          reasoningPerMillion: 10,
+          containerSmallPerSession: 0.03,
+          promptThreshold: { inputTokens: 100_000, inputPerMillion: 9, outputPerMillion: 20 },
+          longContext: {
+            thresholdInputTokens: 200_000,
+            inputPerMillion: 4,
+            cachedInputPerMillion: 0.2,
+            cacheWrite30mPerMillion: 6,
+            cacheWrite12hPerMillion: 7,
+            outputPerMillion: 15,
+          },
+          source: 'https://prices.example.com/models',
+          retrievedAt: '2026-11-30',
+        },
         'example-claude-tiered': {
           provider: 'anthropic',
           inputPerMillion: 3,
@@ -141,16 +165,119 @@ test('spend limit: the highest input-side and output-side rate of an entry', () 
       },
     }),
   );
+  // Below the threshold: input 2, cached 0.1, 30-minute write 2.5 (the 12-hour write 5 is never
+  // requested); output 10, reasoning 12. At or above it: 4, 0.2, 6 (not 7); output 15.
   assert.deepEqual(spendLimit(entries.models['example-gpt-tiered']!, 1.5), {
     remainingUsd: 1.5,
-    inputPerMillion: 7,
-    outputPerMillion: 15,
+    inputPerMillion: 2.5,
+    outputPerMillion: 12,
+    above: { thresholdTokens: 200_000, inputPerMillion: 6, outputPerMillion: 15 },
+  });
+  // An ordinary or prompt-threshold rate above the long-context rates stays in the upper tier: bytes
+  // at the threshold do not prove the tokens are.
+  assert.deepEqual(spendLimit(entries.models['example-gpt-threshold-high']!, 1), {
+    remainingUsd: 1,
+    inputPerMillion: 9,
+    outputPerMillion: 20,
+    above: { thresholdTokens: 200_000, inputPerMillion: 9, outputPerMillion: 20 },
   });
   assert.deepEqual(spendLimit(entries.models['example-claude-tiered']!, 0.5), {
     remainingUsd: 0.5,
     inputPerMillion: 6.5,
     outputPerMillion: 22.5,
   });
+});
+
+test('openai-agents-api: a step is priced at the tier its context reaches', async () => {
+  // The first step reads less than the threshold and costs nothing at the lower tier; the second
+  // reads more and costs one dollar per token at the upper tier.
+  const tiered = (remainingUsd: number): SpendLimit => ({
+    remainingUsd,
+    inputPerMillion: 0,
+    outputPerMillion: 0,
+    above: { thresholdTokens: FIRST_CONTEXT + 1, inputPerMillion: 1_000_000, outputPerMillion: 0 },
+  });
+  // Half a first context: the first step runs (free below the threshold), the second does not.
+  const stopped = api();
+  const result = await stopped.adapter.attempt(openaiRequest(tiered(FIRST_CONTEXT / 2)));
+  assert.equal(result.budgetReached, true);
+  assert.ok(
+    stopped.requests.some((item) => item.method === 'POST' && item.url.endsWith('/sessions')),
+  );
+  assert.equal(toolResults(stopped.requests), 0);
+  const open = api();
+  assert.equal(
+    (await open.adapter.attempt(openaiRequest(tiered(FIRST_CONTEXT * 3)))).outcome,
+    'completed',
+  );
+  // Without the upper tier the same budget of nothing but the first context suffices.
+  const flat = api();
+  const lower = { remainingUsd: FIRST_CONTEXT, inputPerMillion: 0, outputPerMillion: 0 };
+  assert.equal((await flat.adapter.attempt(openaiRequest(lower))).outcome, 'completed');
+});
+
+test('openai-agents-api: a repeated event never takes back the reservation of an admitted step', async () => {
+  // Step 1 reads the first context; its call is reported at 10 input tokens. Step 2 reads the
+  // first context plus call and result; the same event then arrives again with the old report.
+  // Step 3 would read step 2's context plus a second call and result, with no report.
+  const call = (id: string) => ({ ...readCall, call_id: id });
+  const shownCall = bytes(readCall.name) + bytes(readCall.arguments);
+  const result = bytes(release.functions.call(readCall.name, readCall.arguments));
+  const second = FIRST_CONTEXT + shownCall + result;
+  const third = second + shownCall + result;
+  const run = async (remainingUsd: number) => {
+    const t = transport(() =>
+      sse([
+        created('example-gpt-large'),
+        {
+          type: 'agent.session.requires_action',
+          session: {
+            required_actions: [call('call-1')],
+            usage: { input_tokens: 10, output_tokens: 0 },
+          },
+        },
+        {
+          type: 'agent.session.requires_action',
+          session: {
+            required_actions: [call('call-1')],
+            usage: { input_tokens: 10, output_tokens: 0 },
+          },
+        },
+        { type: 'agent.session.requires_action', session: { required_actions: [call('call-2')] } },
+        ...completedTurn('example-gpt-large').slice(1),
+      ]),
+    );
+    const adapter = agentsApiProvider({
+      transport: t.handler,
+      sleep: noSleep,
+      limits: { usagePolls: 1, usagePollMs: 0 },
+    });
+    const report = await adapter.attempt(openaiRequest(perInputToken(remainingUsd)));
+    return { report, results: toolResults(t.requests) };
+  };
+  // The report replaces step 1 (10), steps 2 and 3 are still reserved: one dollar short stops
+  // before step 3.
+  const short = await run(10 + second + third - 1);
+  assert.equal(short.report.budgetReached, true);
+  assert.equal(short.results, 1);
+  const enough = await run(10 + second + third);
+  assert.equal(enough.report.outcome, 'completed');
+  assert.equal(enough.results, 2);
+});
+
+test('openai-agents-api: usage reported before a function result replaces a higher estimate', async () => {
+  // 1.5 first contexts stop the second step on the estimate alone (an earlier case); reported usage
+  // of 10 input tokens for the first step leaves room for it.
+  const reported = api([], { input_tokens: 10, output_tokens: 0 });
+  const done = await reported.adapter.attempt(openaiRequest(perInputToken(FIRST_CONTEXT * 1.5)));
+  assert.equal(done.outcome, 'completed');
+  assert.equal(toolResults(reported.requests), 1);
+  // A report above the estimate never raises it, and a report without counts changes nothing.
+  for (const usage of [{ input_tokens: 10_000_000, output_tokens: 0 }, { status: 'pending' }]) {
+    const other = api([], usage);
+    const result = await other.adapter.attempt(openaiRequest(perInputToken(FIRST_CONTEXT * 1.5)));
+    assert.equal(result.budgetReached, true);
+  }
 });
 
 test('openai-agents-api: a budget that allows no first step makes no request at all', async () => {

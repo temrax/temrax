@@ -57,13 +57,19 @@ export interface AttemptRequest {
   readonly spend?: SpendLimit | undefined;
 }
 
-// What an API attempt may still spend, in US dollars, and the highest input-side and output-side
-// rates the price catalog gives for its model. An adapter that learns its usage only at the end
-// starts no model step whose conservative bound would pass `remainingUsd`.
-export interface SpendLimit {
-  readonly remainingUsd: number;
+// Rates in US dollars per million tokens.
+export interface SpendRates {
   readonly inputPerMillion: number;
   readonly outputPerMillion: number;
+}
+
+// What an API attempt may still spend, in US dollars, and the rates that apply to its model: the
+// rates of an ordinary request, and `above` for a request at or above a long-context threshold.
+// An adapter that learns its usage only at the end starts no model step whose conservative bound
+// would pass `remainingUsd`.
+export interface SpendLimit extends SpendRates {
+  readonly remainingUsd: number;
+  readonly above?: (SpendRates & { readonly thresholdTokens: number }) | undefined;
 }
 
 // What a provider reports. `evidencedModel` is the model the provider says answered, never the

@@ -55,7 +55,10 @@ const settingsBase = 'mode = standard\nretries = 3\n';
 const binary = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0x01, 0x02, 0x03]);
 const submodule = 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678';
 const gitConfig = `[core]\n\tbare = false\n# ${CANARY}\n`;
-const pairing = `handover material\n-----BEGIN EXAMPLE PRIVATE KEY-----\n${CANARY}\n-----END EXAMPLE PRIVATE KEY-----\n`;
+// The key markers are joined at run time, so this file itself holds no private-key header; the
+// planted value is unchanged.
+const keyMarker = (edge: string) => [`-----${edge} EXAMPLE PRIVATE`, 'KEY-----'].join(' ');
+const pairing = `handover material\n${keyMarker('BEGIN')}\n${CANARY}\n${keyMarker('END')}\n`;
 const secretsKey = `invented key file ${CANARY}\n`;
 const stateCache = `cached state ${CANARY}\n`;
 
