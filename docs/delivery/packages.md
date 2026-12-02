@@ -56,3 +56,9 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M1.17  | First pin, stage plan and pinned review starter                | REQ-DIST-006                                                                                                                 | delivered | [#33](https://github.com/temrax/temrax/pull/33) |
 | M1.6b  | Stable claim 9 tests                                           | REQ-SUP-001                                                                                                                  | delivered | [#39](https://github.com/temrax/temrax/pull/39) |
 | M1.19  | Cost bound per model response                                  | REQ-ROUTER-016                                                                                                               | delivered | [#40](https://github.com/temrax/temrax/pull/40) |
+
+## M2
+
+| ID   | Title                                   | Requirements                                         | Status      | PR  |
+| ---- | --------------------------------------- | ---------------------------------------------------- | ----------- | --- |
+| M2.0 | Align the requirements register with M2 | REQ-CORE-011, REQ-OBS-007, REQ-OBS-013, REQ-SPEC-013 | in_progress | –   |
