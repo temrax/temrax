@@ -194,14 +194,32 @@ Each request hash equals the hash of the recorded contract. Four replays gave th
 verdict and findings. The external review tool recorded no view hash and no omissions. The
 differences, explained:
 
-- #36: the historical pair predates the visible test fixtures (#38), so the view withheld the same
-  three test files as in the proof above; the review did not need them.
+- #36: both runs found the same two defects in the search-list rule for the local application data
+  variable: a major (a quoted variable name followed by an appended path segment passes the rule)
+  and a minor (a name between mismatched quote characters passes). The historical pair predates the
+  visible test fixtures (#38), so the view withheld, as `redacted` on the base and the candidate
+  side each, `packages/pricing/test/catalog.test.ts`, `packages/router/test/providers.test.ts` and
+  `packages/router/test/support/gegenprobe-oracle.ts`; the change touched none of them.
 - #35: the largest pair of the five (a 131 KB diff; the external tool read about one million input
   tokens in 53 function calls). The bound reached the 8 USD ceiling after 0.787 USD of cost, about
   10 times, so the job stopped before its verdict, as the budget requires. At `pin-1` with its
   10 USD ceiling the same pair would stop earlier (not run): that bound was about 17 times the cost,
   so it allowed about 0.59 USD. A review of this size does not finish within the ceiling at either
   pin; its round falls back as below.
+
+The records of each replay, from its `result.json` (one attempt each, channel
+`openai-agents-api`; costs are the router's API equivalent from the bundled price catalogue):
+
+| Pull request | Attempt outcome  | Input tokens | Output tokens | Cost (USD) | View hash (SHA-256)                                                | Request hash (SHA-256)                                             |
+| ------------ | ---------------- | ------------ | ------------- | ---------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| #36          | `completed`      | 83,547       | 5,107         | 0.125654   | `706b945f33e1b695907e018a4519cacfe2531147066e0d68485aae736c2d5520` | `1038aeb68f2b089bf72dea4df90595a75aab40a1293476a0f0f9a84f6f27ed2f` |
+| #33          | `completed`      | 305,026      | 4,152         | 0.438385   | `cdd6125e9e254df3a5c7cf1c418a4cefe981bec50105dbd590c2780a2a9074f9` | `90087bae2eb7b5c7d87b325a9971a3451583904dd8f9c0a59d17aa006722bc35` |
+| #35          | `limit_exceeded` | 468,465      | 1,967         | 0.786629   | `6ff95f474a5ae3dd41c37cbbcc1acc78d31d7d796936bce77fd512fbe73b4549` | `bc085548ae70b1a3203fa88b6c5f33b3266298d660c16a48f81b956777649a11` |
+| #39          | `completed`      | 171,848      | 2,055         | 0.209392   | `0bae415e771e5312f972cf9132180cd62c2c26ec11ad3fad57d4a219bb3917ef` | `25d0fabefe2f2d10f5ddb33573e5e8032258b9da3ead4e155df00c2308e41589` |
+| #40          | `completed`      | 215,667      | 4,400         | 0.255770   | `457be06af406930a90b262ded7cdcab752e4f1c685f48dc98e6378d06ff00fda` | `11f0c2c313999901bac667eef2c6907c5829fdecfb8388c5b196a6f773d79435` |
+
+The recorded `pin-1` results of #39 and #40 name the same view and request hashes in full; the
+external review tool recorded the contract hash, which equals the request hash above.
 
 **One job per host.** `temrax route` reads Git through one persistent supervisor slot. Of three
 replays started at the same moment, one was blocked before any call (`end_unconfirmed`, no cost)
