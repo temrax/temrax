@@ -97,10 +97,11 @@ A contract never quotes content of a file the view withholds; the router refuses
 before any call (`request_refused`). No tracked file of this repository is withheld by the fixed
 secret recognizers, and a test keeps it so.
 
-The job budget of Temrax's own reviews is a ceiling for the worst case, 8 USD per job. Inside an
+The job budget of Temrax's own reviews is a ceiling for the worst case, 20 USD per job. Inside an
 Agents API attempt the router bounds the cost without the provider's usage, which arrives only when
 the turn ends, and that bound is several times the billed cost (open gap below); a lower ceiling
-stops ordinary reviews before their verdict.
+stops large reviews before their verdict. The ceiling is the owner's decision; the replay of #35
+under the raise to `pin-2` below shows why 8 USD was not enough.
 
 ## Proof
 
@@ -179,7 +180,8 @@ client's sandbox refused both, and no canary text appeared in any call.
 **Replay of the last five merged pull requests.** The final review round of each pull request,
 with its recorded contract unchanged, ran again through the router at `99152a7` with the argument
 list this starter builds for a Claude author with the Codex fallback, and with this change's
-configuration (job ceiling 8 USD), since the older bases hold no or the old configuration. Every
+configuration as first proposed (job ceiling 8 USD), since the older bases hold no or the old
+configuration; #35 ran a second time with the ceiling of 20 USD. Every
 reviewer was `gpt-6.1-sol`, `xhigh`, over the Agents API; no run switched to the Codex CLI.
 
 | Pull request | Pair               | Recorded result (router)                                    | Replay at `99152a7`                                                  | View hash, omissions                                                                                   |
@@ -204,8 +206,12 @@ differences, explained:
   tokens in 53 function calls). The bound reached the 8 USD ceiling after 0.787 USD of cost, about
   10 times, so the job stopped before its verdict, as the budget requires. At `pin-1` with its
   10 USD ceiling the same pair would stop earlier (not run): that bound was about 17 times the cost,
-  so it allowed about 0.59 USD. A review of this size does not finish within the ceiling at either
-  pin; its round falls back as below.
+  so it allowed about 0.59 USD. Run again with the 20 USD ceiling, it stopped the same way after
+  1.296 USD of cost (1,137,663 input and 6,669 output tokens, 18 model responses): a temporary
+  record of each reservation showed the bound at 18.09 USD, 14 times the cost, before a further
+  response of 1.96 USD. Past 272 KB of context every response is reserved at the long-context
+  rate for its whole context, about 1.9 USD per response here. A review of this size does not
+  finish within either ceiling; its round falls back as below.
 
 The records of each replay, from its `result.json` (one attempt each, channel
 `openai-agents-api`; costs are the router's API equivalent from the bundled price catalogue):
