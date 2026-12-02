@@ -61,33 +61,26 @@ the binding, omissions, the cause and the effort are not carried. A result witho
 ## `verifyResultSource`
 
 Adapter `verify-result`, version 1, format version `recorded-1`: the recorded verify-result format,
-the record verify wrote before Temrax's own verification exists (live verification is a named gap
-of this phase). It has no version field and is known by exactly these 17 keys; a record with
-another key set is an unknown format, and one with `schemaVersion` a later format this adapter
-version does not decode. Bound 1 MiB.
+the verifier-neutral core of the record a verify wrote before Temrax's own verification exists
+(live verification is a named gap of this phase). It has no version field and is known by exactly
+these nine scalar keys, each checked; a record with another key set is an unknown format, and one
+with `schemaVersion` a later format this adapter version does not decode. A record that also
+carries the producing verifier's own plan, step list, test selection, window or working state is
+such another format: that content belongs to the verifier and is not read at all. Bound 1 MiB.
 
-| Key                  | Shape                                            | Read                                                      |
-| -------------------- | ------------------------------------------------ | --------------------------------------------------------- |
-| `main`               | boolean                                          | no                                                        |
-| `run`                | text, 1 to 256 characters, no control character  | as `SHA-256("verify-run\n" + run)` only                   |
-| `scope`              | text                                             | no                                                        |
-| `verdict`            | `GREEN`, `RED` or `UNKNOWN`                      | status `passed`, `failed`, `blocked`                      |
-| `gate`               | boolean or `null`                                | `gateValid`                                               |
-| `seconds`            | count or `null`                                  | no                                                        |
-| `base_count`         | count or `null`                                  | `complete` is whether it is present (verify ran its plan) |
-| `selection`          | object or `null`, opaque                         | no                                                        |
-| `steps`              | array, opaque                                    | no                                                        |
-| `window`, `process`  | object or `null`, opaque                         | no                                                        |
-| `selected_tests`     | array or `null`, opaque                          | no                                                        |
-| `candidate`          | commit (40 or 64 lowercase hex digits) or `null` | `candidate`                                               |
-| `tree`, `base_sha`   | commit or `null`                                 | no                                                        |
-| `branch`, `delivery` | text or `null`                                   | no                                                        |
+| Key                | Shape                                            | Read                                                      |
+| ------------------ | ------------------------------------------------ | --------------------------------------------------------- |
+| `main`             | boolean                                          | no                                                        |
+| `run`              | text, 1 to 256 characters, no control character  | as `SHA-256("verify-run\n" + run)` only                   |
+| `verdict`          | `GREEN`, `RED` or `UNKNOWN`                      | status `passed`, `failed`, `blocked`                      |
+| `gate`             | boolean or `null`                                | `gateValid`                                               |
+| `seconds`          | count or `null`                                  | no                                                        |
+| `base_count`       | count or `null`                                  | `complete` is whether it is present (verify ran its plan) |
+| `candidate`        | commit (40 or 64 lowercase hex digits) or `null` | `candidate`                                               |
+| `tree`, `base_sha` | commit or `null`                                 | no                                                        |
 
-The five opaque keys hold the producing verifier's own plan, step list and working state. Their
-content belongs to that verifier, so this adapter checks only their JSON type, never reads them and
-never carries them: no output value depends on them. A record whose `candidate` is `null` gives a
-gap `attribution`/`missing_source` and no outcome. A record with a key of the wrong shape is refused
-as a whole.
+A record whose `candidate` is `null` gives a gap `attribution`/`missing_source` and no outcome. A
+record with a key of the wrong shape is refused as a whole.
 
 ## Tests
 

@@ -49,9 +49,6 @@ test('verdicts map to statuses; an exit record without a plan is incomplete', ()
   const exit = outcome((record) => {
     record.verdict = 'UNKNOWN';
     record.base_count = null;
-    record.selection = null;
-    record.steps = [];
-    record.selected_tests = null;
   });
   assert.deepEqual([exit.status, exit.complete], ['blocked', false]);
   assert.equal(outcome((record) => (record.base_count = 0)).complete, true);
@@ -59,24 +56,24 @@ test('verdicts map to statuses; an exit record without a plan is incomplete', ()
   assert.equal(outcome((record) => (record.candidate = 'a'.repeat(64))).candidate, 'a'.repeat(64));
 });
 
-test('the opaque containers are never read: their content changes no output value', () => {
-  const payload = (record: object) => eventsOf(read(record))[0]!.payload;
-  const expected = payload(fixtureObject(name));
-  const changed = twin((record) => {
-    record.selection = { unexpected: true };
-    record.steps = [null, 'example', { other: 1 }];
-    record.window = {};
-    record.selected_tests = [1];
-    record.process = { unexpected: [] };
-  });
-  assert.deepEqual(payload(changed), expected);
-  const emptied = twin((record) => {
-    record.selection = null;
-    record.window = null;
-    record.selected_tests = null;
-    record.process = null;
-  });
-  assert.deepEqual(payload(emptied), expected);
+test('a record that carries a verifier plan, step list or working state is another format', () => {
+  const containers = {
+    scope: 'example-scope',
+    selection: { unexpected: true },
+    steps: [null],
+    window: null,
+    selected_tests: [],
+    process: {},
+  };
+  for (const [key, value] of Object.entries(containers))
+    assert.deepEqual(
+      gapsOf(read({ ...fixtureObject(name), [key]: value })),
+      [gap('source', 'unknown_format_version', null)],
+      key,
+    );
+  assert.deepEqual(gapsOf(read({ ...fixtureObject(name), ...containers })), [
+    gap('source', 'unknown_format_version', null),
+  ]);
 });
 
 test('counts are judged by their exact source token, not by the rounded number', () => {
@@ -110,20 +107,17 @@ test('claim 8: the valid twin is read; an invalid twin and an unknown version ar
     twin((record) => (record.run = 'line\nbreak')),
     twin((record) => (record.gate = 'yes')),
     twin((record) => (record.seconds = -1)),
-    twin((record) => (record.steps = null)),
-    twin((record) => (record.steps = {})),
-    twin((record) => (record.selection = [])),
-    twin((record) => (record.window = 'example')),
-    twin((record) => (record.selected_tests = {})),
     twin((record) => (record.main = 'false')),
-    twin((record) => (record.process = [])),
+    twin((record) => (record.base_count = '3')),
+    twin((record) => (record.tree = 'example')),
+    twin((record) => (record.base_sha = 7)),
   ];
   for (const record of invalid)
     assert.deepEqual(gapsOf(read(record)), [gap('source', 'invalid_record', 'recorded-1')]);
   // A record with an unknown or a missing field is not the recorded format: nothing is read from it.
   for (const record of [
     { ...fixtureObject(name), note: 'example' },
-    twin((record) => delete record.window),
+    twin((record) => delete record.tree),
   ])
     assert.deepEqual(gapsOf(read(record)), [gap('source', 'unknown_format_version', null)]);
   // A versioned verify result is a later format this adapter version does not decode.

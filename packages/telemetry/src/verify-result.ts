@@ -3,7 +3,6 @@ import type { VerificationOutcomePayload } from '@temrax/schema/observer-event';
 import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
 import {
   isCountToken,
-  isPlainObject,
   readJsonObject,
   schemaVersionOf,
   sha256,
@@ -38,29 +37,20 @@ const verdicts = {
   UNKNOWN: 'blocked',
 } as const satisfies Record<string, VerificationOutcomePayload['status']>;
 
-// Every key of the recorded format with the shape it must have; a key of another shape refuses the
-// whole record. The five containers `selection`, `steps`, `window`, `selected_tests` and
-// `process` hold the producing verifier's own plan, step list and working state: they are opaque
-// to this adapter, checked for their JSON type only, never read and never carried, so no output
-// depends on their content.
+// Every key of the recorded format, each a scalar with the exact shape it must have; a key of
+// another shape refuses the whole record. The format is the verifier-neutral core of the record a
+// verify wrote: its own plan, step list, test selection, window and working state belong to that
+// verifier and are not part of it, so a record that carries them is another format.
 const recordedFields: Readonly<Record<string, FieldCheck>> = {
   main: (value) => typeof value === 'boolean',
   run: isText,
-  scope: isText,
   verdict: (value) => typeof value === 'string' && Object.hasOwn(verdicts, value),
   gate: isNullOr((value) => typeof value === 'boolean'),
   seconds: isNullOr(isCount),
   base_count: isNullOr(isCount),
-  selection: isNullOr(isPlainObject),
-  steps: Array.isArray,
-  window: isNullOr(isPlainObject),
-  selected_tests: isNullOr(Array.isArray),
   candidate: isNullOr(isCommit),
   tree: isNullOr(isCommit),
   base_sha: isNullOr(isCommit),
-  branch: isNullOr(isText),
-  delivery: isNullOr(isText),
-  process: isNullOr(isPlainObject),
 };
 const recordedKeys = Object.keys(recordedFields).sort();
 
@@ -135,10 +125,11 @@ function decodeVerification(
 }
 
 /**
- * A recorded verify result (the record verify wrote before Temrax's own verify exists; live
- * verify is a named gap of this phase) as one `verification_outcome`. Only the verdict, the gate
- * state, whether verify ran its plan (a base count present) and the candidate commit are read; the
- * run id leaves only as a SHA-256 pseudonym. Nothing else leaves the record.
+ * A recorded verify result (the verifier-neutral core of the record a verify wrote before Temrax's
+ * own verification exists; live verification is a named gap of this phase) as one
+ * `verification_outcome`. Nine scalar keys, all checked; the verdict, the gate state, whether
+ * verify ran its plan (a base count present) and the candidate commit are read, the run id leaves
+ * only as a SHA-256 pseudonym, and nothing else leaves the record.
  */
 export const verifyResultSource: TelemetrySource = Object.freeze({
   adapter,
