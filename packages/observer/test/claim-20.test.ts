@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { filterEvent, readJournal, type FilterSettings } from '../src/index.ts';
+import { filterEvent, filterStored, readJournal, type FilterSettings } from '../src/index.ts';
 import { pseudonym } from '../src/digest.ts';
 import { canaries } from './support/canaries.ts';
 import { allBytes, intervention, observation, settings, world } from './support/world.ts';
@@ -101,6 +101,54 @@ test('a path with spaces continues over words with separators; key= and parenthe
   assert.equal(plain.changes.note, 'kept');
 });
 
+test('a rooted or home path starts after any character but a letter, digit or underscore', () => {
+  const before = [
+    String.fromCharCode(0xa0),
+    '>',
+    '|',
+    '-',
+    String.fromCharCode(0xff1a),
+    String.fromCharCode(0x2192),
+    '_',
+    '*',
+    '.',
+  ];
+  for (const mark of before)
+    for (const form of ['posixhome', 'tilde']) {
+      const outcome = kept(intervention({ note: `voir${mark}${c[form]} fin` }), on);
+      assert.ok(!outcome.line.includes(c[form]!), `${form} after ${mark.codePointAt(0)}`);
+      assert.ok(!outcome.line.includes('canary-person') && !outcome.line.includes('private/'));
+    }
+  // After a letter or digit of any script the slash stays a separator inside a word: no change.
+  const words = kept(intervention({ note: 'either/or, 3/4, é/x and n/a stay' }), on);
+  assert.equal(noteOf(words.line), 'either/or, 3/4, é/x and n/a stay');
+});
+
+test('anything left that looks like part of a path drops the note', () => {
+  const back = String.fromCharCode(92);
+  const leftovers = [`Project${back}client${back}plan.txt is cut`, `a${back}b`];
+  for (const note of leftovers) {
+    const outcome = kept(intervention({ note }), on);
+    assert.equal(outcome.changes.note, 'dropped_shape', note);
+    assert.ok(!outcome.line.includes('canary-person'));
+  }
+});
+
+test('filtering a filtered record changes nothing (the collector filters again)', () => {
+  const note = `see ${c['winpath-spaces']} and ${c.tilde}, thread ${c.uuid}`;
+  for (const chosen of [on, shorten]) {
+    const once = kept(intervention({ note, session: c.uuid2 }), chosen);
+    const twice = filterStored(once.event, chosen);
+    assert.equal(twice.status, 'kept');
+    if (twice.status !== 'kept') return;
+    assert.equal(twice.line, once.line);
+    assert.deepEqual(
+      [twice.changes.session, twice.changes.note, twice.changes.paths, twice.changes.identifiers],
+      ['kept', 'kept', 0, 0],
+    );
+  }
+});
+
 test('the same path always gets the same pseudonym; another path another one', () => {
   const first = noteOf(kept(intervention({ note: c.winpath }), on).line);
   const again = noteOf(kept(intervention({ note: c.winpath }), on).line);
@@ -122,22 +170,18 @@ test('identifiers of the UUID form in a note become pseudonyms', () => {
   }
 });
 
-test('a raw session identifier becomes its pseudonym; a pseudonym stays as it is', () => {
-  const raw = kept(intervention({ session: c.uuid }), on);
-  const session = (raw.event.context as { session?: string }).session;
-  assert.equal(session, pseudonym('session', c.uuid!));
-  assert.ok(!raw.line.includes(c.uuid!));
-  assert.equal(raw.changes.session, 'pseudonymized');
-  const other = kept(intervention({ session: 'toy-session-7' }), on);
-  assert.equal(
-    (other.event.context as { session?: string }).session,
-    pseudonym('session', 'toy-session-7'),
-  );
-  const digest = 'e'.repeat(64);
-  const twin = kept(intervention({ session: digest }), on);
-  assert.equal((twin.event.context as { session?: string }).session, digest);
-  assert.equal(twin.changes.session, 'kept');
+test('a candidate session identifier always becomes its pseudonym, whatever its shape', () => {
+  for (const value of [c.uuid!, 'toy-session-7', 'e'.repeat(64), pseudonym('session', c.uuid!)]) {
+    const outcome = kept(intervention({ session: value }), on);
+    assert.equal(outcome.event.context.session, pseudonym('session', value));
+    assert.ok(!outcome.line.includes(value));
+    assert.equal(outcome.changes.session, 'pseudonymized');
+  }
   assert.equal(kept(intervention(), on).changes.session, 'absent');
+  // The collector's second pass keeps the pseudonym the emitter wrote.
+  const stored = kept(intervention({ session: c.uuid }), on);
+  const again = filterStored(stored.event, on);
+  assert.equal(again.status === 'kept' && again.line, stored.line);
 });
 
 test('secret shapes in a note drop the whole note and keep the record', () => {
@@ -206,6 +250,37 @@ test('a session-like identifier in any identifier field becomes a pseudonym, rec
   assert.ok(!outcome.line.includes(c.uuid!) && !outcome.line.includes(c.uuid2!));
   assert.equal(outcome.changes.identifiers, 2);
   assert.equal(outcome.event.context.cut, 'TOY-CUT');
+});
+
+test('a session-like identifier joined by an underscore or a letter is still pseudonymized', () => {
+  const short = (value: string) => `id-${pseudonym('identifier', value).slice(0, 12)}`;
+  for (const [value, expected] of [
+    [`run_${c.uuid}`, `run_${short(c.uuid!)}`],
+    [`${c.uuid}_2`, `${short(c.uuid!)}_2`],
+    [`${c.uuid}v2`, `${short(c.uuid!)}v2`],
+    [`v${c.UUID}`, `v${short(c.uuid!)}`],
+  ] as const) {
+    for (const field of ['run', 'delivery', 'cut'] as const) {
+      const candidate = intervention();
+      (candidate.context as Record<string, unknown>)[field] = value;
+      const outcome = kept(candidate, off);
+      assert.equal(outcome.event.context[field], expected, `${field} ${expected}`);
+      assert.ok(!outcome.line.toLowerCase().includes(c.uuid!));
+    }
+    const span = {
+      ...intervention(),
+      kind: 'time_span',
+      payload: {
+        span: value,
+        edge: 'start',
+        phase: 'toy-phase',
+        activity: 'work',
+        waitReason: null,
+      },
+    };
+    const outcome = kept(span, off);
+    assert.equal((outcome.event.payload as { span: string }).span, expected);
+  }
 });
 
 test('prompt, answer and transcript fields refuse the record wherever they appear', () => {

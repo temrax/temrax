@@ -46,6 +46,10 @@ const identity = {
   GIT_COMMITTER_EMAIL: 'observer@temrax.invalid',
 };
 
+// A hooks folder that never exists: the repository's own hooks (such as `reference-transaction`,
+// which `update-ref` runs) never start.
+const noHooks = '/dev/null/temrax-no-hooks';
+
 function environment(extra: Record<string, string> = {}): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
@@ -78,7 +82,7 @@ export function runGit(
   return new Promise((resolve, reject) => {
     const child = execFile(
       'git',
-      ['-c', 'protocol.allow=never', ...args],
+      ['-c', 'protocol.allow=never', '-c', `core.hooksPath=${noHooks}`, ...args],
       {
         cwd: repository,
         env: environment(extra),
@@ -119,12 +123,13 @@ async function checked(
 async function readTip(repository: string, ref: string): Promise<string | null> {
   const listing = await checked(repository, [
     'for-each-ref',
-    '--format=%(refname) %(objectname) %(objecttype)',
+    '--format=%(refname) %(objectname) %(objecttype) %(symref)',
     ref,
   ]);
   for (const line of listing.split('\n')) {
-    const [name, object, type] = line.split(' ');
+    const [name, object, type, target] = line.split(' ');
     if (name !== ref) continue;
+    if (target) throw new DestinationBroken('ref_symbolic');
     if (type !== 'commit' || !oid.test(object ?? '')) throw new DestinationBroken('ref_not_commit');
     return object!;
   }
@@ -214,7 +219,7 @@ export function gitRefDestination(layout: StreamLayout): JournalDestination {
       return { torn: false };
     },
     async appendAll(lines) {
-      checkLines(lines);
+      checkLines(lines, layout.stream);
       if (lines.length === 0) return;
       if (expected === undefined) throw new DestinationConflict();
       const parent = expected;
@@ -243,7 +248,7 @@ export function gitRefDestination(layout: StreamLayout): JournalDestination {
       if (![blob, tree, commit].every((value) => oid.test(value))) throw new GitFailure('object');
       const update = await runGit(
         repository,
-        ['update-ref', '--stdin'],
+        ['update-ref', '--no-deref', '--stdin'],
         parent === null ? `create ${ref} ${commit}\n` : `update ${ref} ${commit} ${parent}\n`,
       );
       if (update.code !== 0) throw new DestinationConflict();

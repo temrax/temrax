@@ -1,5 +1,6 @@
 export {
   filterEvent,
+  filterStored,
   type FilterChanges,
   type FilterOutcome,
   type FilterRefusalReason,
@@ -28,8 +29,13 @@ export {
   type JournalTip,
   type ReadOptions,
 } from './journal.ts';
-export { DestinationBroken, DestinationConflict, type JournalDestination } from './destination.ts';
+export {
+  DestinationBroken,
+  DestinationConflict,
+  JournalLineRefused,
+  type JournalDestination,
+} from './destination.ts';
 export { fileDestination } from './file-destination.ts';
 export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destination.ts';
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';
-export { acquireLock, LockLost, type Lease, type LockOutcome } from './lock.ts';
+export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';

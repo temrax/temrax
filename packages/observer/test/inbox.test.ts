@@ -81,7 +81,9 @@ test('emit does not wait for a collector that holds the lock', (t) => {
   const root = world(t, { repository: false });
   const observer = observation(root);
   assert.equal(observer.emit(intervention()).status, 'written');
-  const held = acquireLock(observer.streamFolder());
+  const held = acquireLock(observer.streamFolder(), {
+    retired: join(observer.streamFolder(), 'retired-locks'),
+  });
   assert.equal(held.status, 'acquired');
   t.after(() => held.status === 'acquired' && held.lease.release());
   const started = performance.now();

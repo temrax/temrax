@@ -2,11 +2,20 @@
 // compare-and-swap and the resumption after an interrupted write.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendFileSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { parseObserverEvent } from '@temrax/schema/observer-event';
 import {
   DestinationConflict,
+  JournalLineRefused,
   journalLines,
   openDestination,
   readJournal,
@@ -78,8 +87,8 @@ for (const kind of ['file', 'git-ref'] as const) {
     const root = world(t);
     const destination = destinationOf(root, kind);
     await append(destination, 1);
-    await readJournal(destination);
-    await destination.appendAll(['{"not":"an entry"}', '{"schemaVersion":2}']);
+    // Lines that no destination writes: put there behind the destination's back.
+    inject(root, kind, ['{"not":"an entry"}', '{"schemaVersion":2}']);
     await append(destination, 1);
     const read = await readJournal(destination);
     assert.equal(read.invalid, 2);
@@ -89,6 +98,51 @@ for (const kind of ['file', 'git-ref'] as const) {
     );
     assert.equal(read.outOfChain, 0);
   });
+
+  test(`${kind}: an append of lines that are not entries of the stream, or do not continue each other, writes nothing`, async (t) => {
+    const root = world(t);
+    const destination = destinationOf(root, kind);
+    await append(destination, 1);
+    const read = await readJournal(destination);
+    const good = journalLines(read.tip, events(2), at, false).lines;
+    const evaluation = journalLines(
+      read.tip,
+      [parseObserverEvent(JSON.stringify(intervention({ stream: 'evaluation' })))],
+      at,
+      false,
+    ).lines;
+    for (const lines of [
+      ['{"not":"an entry"}'],
+      [good[0]!.replace('"schemaVersion":1,', '"schemaVersion":2,')],
+      evaluation,
+      [good[1]!, good[0]!],
+      [good[0]!, good[0]!],
+      [`line one${String.fromCharCode(10)}line two`],
+    ])
+      await assert.rejects(destination.appendAll(lines), JournalLineRefused);
+    await destination.appendAll(good);
+    assert.deepEqual(
+      (await readJournal(destination)).entries.map((entry) => entry.sequence),
+      [0, 1, 2],
+    );
+  });
+}
+
+// Writes lines past the destination, as a foreign writer would.
+function inject(root: string, kind: 'file' | 'git-ref', lines: readonly string[]): void {
+  const text = `${lines.join('\n')}\n`;
+  if (kind === 'file') {
+    appendFileSync(join(root, '.temrax', 'observation', 'operational', 'journal.jsonl'), text);
+    return;
+  }
+  const ref = 'refs/temrax/observation/operational/journal';
+  const run = (args: string[], input?: string) =>
+    execFileSync('git', args, { cwd: root, input, encoding: 'utf8' }).trim();
+  const blob = run(['hash-object', '-w', '--stdin'], text);
+  const tree = run(['mktree'], `100644 blob ${blob}\tentries.jsonl\n`);
+  const parent = run(['rev-parse', ref]);
+  const commit = git(root, 'commit-tree', tree, '-p', parent, '-m', 'toy foreign').trim();
+  run(['update-ref', ref, commit, parent]);
 }
 
 test('file: a rewritten or reordered entry breaks the chain and nothing after it is accepted', async (t) => {
@@ -186,6 +240,41 @@ test('git-ref: only the journal ref moves; HEAD, branches, index and working tre
     git(root, 'ls-tree', '--name-only', 'refs/temrax/observation/operational/journal').trim(),
     'entries.jsonl',
   );
+});
+
+test('git-ref: the repository hooks never run on an append', async (t) => {
+  const root = world(t);
+  const marker = join(root, 'hook-ran');
+  const hooks = join(root, '.git', 'hooks');
+  mkdirSync(hooks, { recursive: true });
+  const hook = join(hooks, 'reference-transaction');
+  writeFileSync(hook, `#!/bin/sh\necho ran >> "${marker.replaceAll('\\', '/')}"\n`, {
+    mode: 0o755,
+  });
+  // The hook works: an ordinary ref update runs it.
+  git(root, 'update-ref', 'refs/toy/probe', git(root, 'rev-parse', 'HEAD').trim());
+  assert.ok(existsSync(marker), 'the probe hook must run for an ordinary update');
+  rmSync(marker);
+  const destination = destinationOf(root, 'git-ref');
+  await append(destination, 2);
+  await append(destination, 1);
+  assert.equal(existsSync(marker), false);
+  assert.equal((await readJournal(destination)).entries.length, 3);
+});
+
+test('git-ref: a symbolic journal ref is refused and its target never moves', async (t) => {
+  const root = world(t);
+  const ref = 'refs/temrax/observation/operational/journal';
+  git(root, 'symbolic-ref', ref, 'refs/heads/toy-main');
+  const branch = git(root, 'rev-parse', 'refs/heads/toy-main');
+  const destination = destinationOf(root, 'git-ref');
+  await assert.rejects(readJournal(destination), /destination_broken: ref_symbolic/u);
+  await assert.rejects(
+    destination.appendAll(journalLines(null, events(1), at, false).lines),
+    DestinationConflict,
+  );
+  assert.equal(git(root, 'rev-parse', 'refs/heads/toy-main'), branch);
+  assert.equal(git(root, 'symbolic-ref', 'HEAD').trim(), 'refs/heads/toy-main');
 });
 
 test('git-ref: a history that is not linear is refused as broken', async (t) => {

@@ -4,10 +4,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   copyFileSync,
+  existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   renameSync,
+  rmSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -230,7 +233,9 @@ test('a live collector makes another one busy at once; a dead owner is retired',
   const observer = observation(root);
   observer.emit(intervention());
   await observer.collect();
-  const held = acquireLock(observer.streamFolder());
+  const held = acquireLock(observer.streamFolder(), {
+    retired: join(observer.streamFolder(), 'retired-locks'),
+  });
   assert.equal(held.status, 'acquired');
   const started = performance.now();
   assert.equal((await observer.collect()).status, 'busy');
@@ -250,6 +255,35 @@ test('a live collector makes another one busy at once; a dead owner is retired',
     ['collected', true, 1],
   );
   assert.deepEqual(readdirSync(join(observer.streamFolder(), 'retired-locks')), ['f'.repeat(32)]);
+});
+
+test('a link at the retired-locks folder fails the run; no lock leaves the namespace', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  observer.emit(intervention());
+  await observer.collect();
+  const outside = join(root, 'outside');
+  mkdirSync(outside);
+  rmSync(join(observer.streamFolder(), 'retired-locks'), { recursive: true, force: true });
+  try {
+    symlinkSync(
+      outside,
+      join(observer.streamFolder(), 'retired-locks'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+  } catch {
+    t.skip('links cannot be created here');
+    return;
+  }
+  const lock = join(observer.streamFolder(), 'collector.lock');
+  mkdirSync(lock);
+  const owner = { pid: 2147483646, startedAt: new Date().toISOString(), token: 'd'.repeat(32) };
+  writeFileSync(join(lock, 'owner.json'), JSON.stringify(owner));
+  observer.emit(intervention());
+  assert.equal((await observer.collect()).status, 'failed');
+  assert.deepEqual(readdirSync(outside), []);
+  assert.ok(existsSync(join(lock, 'owner.json')));
+  assert.equal(inboxFiles(observer.inbox()).length, 1);
 });
 
 test('an unreadable lock is never taken for stale', async (t) => {

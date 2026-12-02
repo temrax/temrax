@@ -1,5 +1,11 @@
 import type { ObservationDestination } from '@temrax/core/observation';
-import type { ObservationStream } from '@temrax/schema/observer-event';
+import {
+  ObserverEventRefusal,
+  parseJournalEntry,
+  type JournalEntry,
+  type ObservationStream,
+} from '@temrax/schema/observer-event';
+import { sha256 } from './digest.ts';
 
 /** The destination moved since it was last read or written; nothing was written. */
 export class DestinationConflict extends Error {
@@ -36,8 +42,38 @@ export interface JournalDestination extends ObservationDestination {
   appendAll(lines: readonly string[]): Promise<void>;
 }
 
-export function checkLines(lines: readonly string[]): void {
-  for (const line of lines)
+/** A line given to a destination is not a valid journal entry of its stream; nothing was written. */
+export class JournalLineRefused extends Error {
+  readonly code = 'journal_line_refused';
+
+  constructor() {
+    super('journal_line_refused');
+    this.name = 'JournalLineRefused';
+  }
+}
+
+/**
+ * Every line a destination writes is a journal entry `parseJournalEntry` accepts, of the
+ * destination's stream, and the lines of one append continue each other.
+ */
+export function checkLines(lines: readonly string[], stream: ObservationStream): void {
+  let previous: { readonly sequence: number; readonly hash: string } | null = null;
+  for (const line of lines) {
     if (typeof line !== 'string' || line === '' || /[\r\n]/u.test(line))
-      throw new TypeError('A journal line is one non-empty line of text');
+      throw new JournalLineRefused();
+    let entry: JournalEntry;
+    try {
+      entry = parseJournalEntry(line, { freeText: true });
+    } catch (error) {
+      if (error instanceof ObserverEventRefusal) throw new JournalLineRefused();
+      throw error;
+    }
+    if (
+      entry.event.stream !== stream ||
+      (previous !== null &&
+        (entry.sequence !== previous.sequence + 1 || entry.previous !== previous.hash))
+    )
+      throw new JournalLineRefused();
+    previous = { sequence: entry.sequence, hash: sha256(line) };
+  }
 }

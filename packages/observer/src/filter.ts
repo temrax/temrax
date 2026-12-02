@@ -39,7 +39,6 @@ export type FilterOutcome =
     }
   | { readonly status: 'refused'; readonly reason: FilterRefusalReason };
 
-const digestPattern = /^[0-9a-f]{64}$/u;
 // A note longer than this is not shortened; it is dropped.
 const noteInputLimit = 4096;
 const noteOutputLimit = 256;
@@ -70,19 +69,24 @@ const secretShapes: readonly RegExp[] = [
 // key, a hash or an opaque token.
 const longToken =
   /(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_=-]*[0-9])(?=[A-Za-z0-9+/_=-]*[A-Za-z])[A-Za-z0-9+/_=-]{32,}/u;
-// Anything that still starts a host path after the replacement.
-const hostPathLeft = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\/u;
-const uuid = /\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b/gu;
+// Anything left that looks like part of a path after the replacement: a drive start, any
+// backslash, or a rooted or home path with a second segment. The ellipsis of a shortened path
+// counts as part of a word, so a shortened path is never taken for a path again.
+const pathLeft = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\|(?<![\p{L}\p{N}…])[~/][^\s/]*\//u;
+// Every substring of the UUID form, whatever surrounds it (an underscore or a letter included).
+const uuid = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/gu;
 
 // Where a path may begin: a location with a scheme, a drive, a network share, a home folder or a
-// root. The character before it decides whether it is a start or a separator inside a word.
+// root. The character before it decides whether it is a start or a separator inside a word: a
+// rooted or home path starts after anything but a letter or digit of any script or the ellipsis
+// of a shortened path.
 const pathStart = /[A-Za-z][A-Za-z0-9+.-]*:\/\/|[A-Za-z]:[\\/]|\\\\|~[\\/]|\/(?=\S)/gu;
-const openers = new Set([...' \t"\'`([{<=,;:']);
 const trailing = new Set([...'.,;:!?)]}>"\'`']);
 
 function startsPath(text: string, index: number, match: string): boolean {
   const before = index === 0 ? '' : text[index - 1]!;
-  if (match.startsWith('/') || match.startsWith('~')) return before === '' || openers.has(before);
+  if (match.startsWith('/') || match.startsWith('~'))
+    return before === '' || !/[\p{L}\p{N}…]/u.test(before);
   if (match.startsWith('\\')) return before === '' || !/[A-Za-z0-9]/u.test(before);
   return before === '' || !/[A-Za-z0-9+.-]/u.test(before);
 }
@@ -167,7 +171,7 @@ export function filterNote(note: string, treatment: FilterSettings['paths']): No
     return `id-${pseudonym('identifier', value.toLowerCase()).slice(0, 12)}`;
   });
   if (longToken.test(text)) return dropped('dropped_secret');
-  if (hostPathLeft.test(text) || text.length > noteOutputLimit || text.trim() === '')
+  if (pathLeft.test(text) || text.length > noteOutputLimit || text.trim() === '')
     return dropped('dropped_shape');
   return {
     note: text,
@@ -235,9 +239,23 @@ function pseudonymizeIdentifiers(
  * Makes a candidate observer event safe to write, then validates it with `parseObserverEvent`.
  * The candidate is never changed. Order: copy, session pseudonym, identifiers of the UUID form,
  * free-text gate, note filter, validation; a fixed secret shape the reader finds in an admitted
- * note drops the note and the record is validated again without it.
+ * note drops the note and the record is validated again without it. A candidate's
+ * `context.session` is always the client's raw identifier: it is always replaced, whatever its
+ * shape.
  */
 export function filterEvent(candidate: unknown, settings: FilterSettings): FilterOutcome {
+  return filter(candidate, settings, true);
+}
+
+/**
+ * The collector's second pass over a record the emitter already filtered: the same steps, except
+ * that `context.session` already holds the pseudonym and stays as it is.
+ */
+export function filterStored(event: ObserverEvent, settings: FilterSettings): FilterOutcome {
+  return filter(event, settings, false);
+}
+
+function filter(candidate: unknown, settings: FilterSettings, rawSession: boolean): FilterOutcome {
   // Fail closed on the switches: free text only when exactly true, paths shortened only when asked.
   const freeText = settings?.freeText === true;
   const paths = settings?.paths === 'shorten' ? 'shorten' : 'pseudonymize';
@@ -248,7 +266,7 @@ export function filterEvent(candidate: unknown, settings: FilterSettings): Filte
   const context = record.context;
   if (isObject(context) && typeof context.session === 'string') {
     session = 'kept';
-    if (!digestPattern.test(context.session)) {
+    if (rawSession) {
       context.session = pseudonym('session', context.session);
       session = 'pseudonymized';
     }

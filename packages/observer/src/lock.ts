@@ -82,10 +82,20 @@ function removeOwned(folder: string): void {
   }
 }
 
+export interface LockOptions {
+  /**
+   * The folder a stale lock is moved to. The caller creates and checks it like every other
+   * namespace folder, so a retired lock never leaves the namespace.
+   */
+  readonly retired: string;
+  readonly now?: Date;
+  readonly staleAfterMs?: number;
+}
+
 /** Takes the lock below `folder` without waiting; a live owner makes the result `busy`. */
 export function acquireLock(
   folder: string,
-  { now = new Date(), staleAfterMs = 10 * 60 * 1000 }: { now?: Date; staleAfterMs?: number } = {},
+  { retired, now = new Date(), staleAfterMs = 10 * 60 * 1000 }: LockOptions,
 ): LockOutcome {
   const lock = join(folder, 'collector.lock');
   const token = randomBytes(16).toString('hex');
@@ -112,8 +122,6 @@ export function acquireLock(
         if (!owner) return { status: 'unreadable' };
         const age = now.getTime() - Date.parse(owner.startedAt);
         if (alive(owner.pid) && age <= staleAfterMs) return { status: 'busy' };
-        const retired = join(folder, 'retired-locks');
-        mkdirSync(retired, { recursive: true, mode: 0o700 });
         try {
           renameSync(lock, join(retired, owner.token));
         } catch {

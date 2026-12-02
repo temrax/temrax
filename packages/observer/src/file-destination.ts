@@ -68,7 +68,7 @@ export function fileDestination(layout: StreamLayout): JournalDestination {
       return { torn: true };
     },
     async appendAll(lines) {
-      checkLines(lines);
+      checkLines(lines, layout.stream);
       if (lines.length === 0) return;
       if (expected === undefined) throw new DestinationConflict();
       const path = file();

@@ -14,10 +14,15 @@ import {
   type ObservationStream,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
-import { DestinationBroken, DestinationConflict, type JournalDestination } from './destination.ts';
+import {
+  DestinationBroken,
+  DestinationConflict,
+  JournalLineRefused,
+  type JournalDestination,
+} from './destination.ts';
 import { pseudonym, sha256 } from './digest.ts';
 import { fileDestination, lineByteLimit } from './file-destination.ts';
-import { filterEvent } from './filter.ts';
+import { filterEvent, filterStored } from './filter.ts';
 import { GitFailure, gitRefDestination } from './git-ref-destination.ts';
 import { inboxFilePattern, type InboxSettings } from './inbox.ts';
 import { readJournal, journalLines, type JournalRead } from './journal.ts';
@@ -166,7 +171,7 @@ function readInbox(
       }
       continue;
     }
-    const filtered = filterEvent(event, settings);
+    const filtered = filterStored(event, settings);
     read.consumed.push(path);
     if (filtered.status !== 'kept' || filtered.event.stream !== stream) {
       disclose(name, bytes, 'invalid_record');
@@ -206,10 +211,20 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
   const layout = streamLayout(options.root, settings, stream);
   if (destination.stream !== stream || destination.namespace.name !== layout.namespace.name)
     throw new TypeError('The destination belongs to another stream or namespace');
-  ignoreAll(namespaceFolder(layout, layout.namespaceLevels, true));
-  const streamFolder = namespaceFolder(layout, layout.streamLevels, true);
-  const inboxFolder = namespaceFolder(layout, inboxLevels(layout), true);
+  let streamFolder: string;
+  let inboxFolder: string;
+  let retired: string;
+  try {
+    ignoreAll(namespaceFolder(layout, layout.namespaceLevels, true));
+    streamFolder = namespaceFolder(layout, layout.streamLevels, true);
+    inboxFolder = namespaceFolder(layout, inboxLevels(layout), true);
+    retired = namespaceFolder(layout, [...layout.streamLevels, 'retired-locks'], true);
+  } catch (error) {
+    if (error instanceof ObservationPathError) return { status: 'failed', ...empty };
+    throw error;
+  }
   const locked = acquireLock(streamFolder, {
+    retired,
     now: clock(),
     ...(options.staleLockAfterMs === undefined ? {} : { staleAfterMs: options.staleLockAfterMs }),
   });
@@ -255,7 +270,11 @@ export async function collect(options: CollectOptions): Promise<CollectResult> {
     if (error instanceof LockLost) return { status: 'lock_lost', ...empty, torn, recovered };
     if (error instanceof DestinationBroken)
       return { status: 'journal_broken', ...empty, torn, recovered };
-    if (error instanceof ObservationPathError || error instanceof GitFailure)
+    if (
+      error instanceof ObservationPathError ||
+      error instanceof GitFailure ||
+      error instanceof JournalLineRefused
+    )
       return { status: 'failed', ...empty, torn, recovered };
     throw error;
   } finally {
