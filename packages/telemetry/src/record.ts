@@ -72,7 +72,7 @@ export function exactInteger(token: string | undefined): bigint | null {
   if (shift > largestShift) return null;
   let value: bigint;
   if (shift >= 0) value = BigInt(digits) * 10n ** BigInt(shift);
-  else if (-shift >= digits.length || !/^0+$/u.test(digits.slice(shift))) return null;
+  else if (!/^0+$/u.test(digits.slice(shift))) return null;
   else value = BigInt(digits.slice(0, shift));
   return sign === '-' ? -value : value;
 }

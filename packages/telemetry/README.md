@@ -24,7 +24,14 @@ each one valid under `parseObserverEvent`. It implements the caller contract of 
 
 Nothing is read as zero and nothing blocks. The caller's context must itself form a valid event
 (for example `session` as a 64-digit hex pseudonym); otherwise the reader throws `TypeError` before
-it looks at the record. Event ids are SHA-256 over the adapter, the record's SHA-256, the kind and
+it looks at the record. The adapter gets a frozen copy of that context, and the reader checks the
+attribution against its own copy, so a decoder can change neither.
+
+Every line the two adapters below build is checked against the observer-event schema before it
+leaves `decode`, also when `decode` is called directly: a value the schema refuses (a path in a
+model name, free text in a catalogue name) turns that line into a gap `source`/`invalid_record` at
+its place. Counts and versions are judged by their exact JSON token, as the schema readers judge
+them by exact decimal value: `1.0` is 1, `0.99999999999999999` and `-1e-400` are no integers. Event ids are SHA-256 over the adapter, the record's SHA-256, the kind and
 the event's place in the record, so a record read again keeps its ids. Neither source below has a
 time, so `occurredAt` is `null`; both adapters set `context.client` to their own client.
 
@@ -59,24 +66,28 @@ of this phase). It has no version field and is known by exactly these 17 keys; a
 another key set is an unknown format, and one with `schemaVersion` a later format this adapter
 version does not decode. Bound 1 MiB.
 
-| Key                     | Shape                                            | Read                                                      |
-| ----------------------- | ------------------------------------------------ | --------------------------------------------------------- |
-| `main`                  | boolean                                          | no                                                        |
-| `run`                   | text, 1 to 256 characters, no control character  | as `SHA-256("verify-run\n" + run)` only                   |
-| `scope`                 | text                                             | no                                                        |
-| `verdict`               | `GREEN`, `RED` or `UNKNOWN`                      | status `passed`, `failed`, `blocked`                      |
-| `gate`                  | boolean or `null`                                | `gateValid`                                               |
-| `seconds`, `base_count` | count or `null`                                  | no                                                        |
-| `selection`             | object or `null`                                 | `complete` is whether it is present (verify ran its plan) |
-| `steps`                 | array                                            | no                                                        |
-| `window`, `process`     | object or `null`                                 | no                                                        |
-| `selected_tests`        | array or `null`                                  | no                                                        |
-| `candidate`             | commit (40 or 64 lowercase hex digits) or `null` | `candidate`                                               |
-| `tree`, `base_sha`      | commit or `null`                                 | no                                                        |
-| `branch`, `delivery`    | text or `null`                                   | no                                                        |
+| Key                  | Shape                                            | Read                                                      |
+| -------------------- | ------------------------------------------------ | --------------------------------------------------------- |
+| `main`               | boolean                                          | no                                                        |
+| `run`                | text, 1 to 256 characters, no control character  | as `SHA-256("verify-run\n" + run)` only                   |
+| `scope`              | text                                             | no                                                        |
+| `verdict`            | `GREEN`, `RED` or `UNKNOWN`                      | status `passed`, `failed`, `blocked`                      |
+| `gate`               | boolean or `null`                                | `gateValid`                                               |
+| `seconds`            | count or `null`                                  | no                                                        |
+| `base_count`         | count or `null`                                  | `complete` is whether it is present (verify ran its plan) |
+| `selection`          | object or `null`, opaque                         | no                                                        |
+| `steps`              | array, opaque                                    | no                                                        |
+| `window`, `process`  | object or `null`, opaque                         | no                                                        |
+| `selected_tests`     | array or `null`, opaque                          | no                                                        |
+| `candidate`          | commit (40 or 64 lowercase hex digits) or `null` | `candidate`                                               |
+| `tree`, `base_sha`   | commit or `null`                                 | no                                                        |
+| `branch`, `delivery` | text or `null`                                   | no                                                        |
 
-A record whose `candidate` is `null` gives a gap `attribution`/`missing_source` and no outcome. A
-record with a key of the wrong shape is refused as a whole.
+The five opaque keys hold the producing verifier's own plan, step list and working state. Their
+content belongs to that verifier, so this adapter checks only their JSON type, never reads them and
+never carries them: no output value depends on them. A record whose `candidate` is `null` gives a
+gap `attribution`/`missing_source` and no outcome. A record with a key of the wrong shape is refused
+as a whole.
 
 ## Tests
 
