@@ -168,9 +168,13 @@ test('openai-agents-api: a step is priced at the tier its context reaches', asyn
     outputPerMillion: 0,
     above: { thresholdTokens: FIRST_CONTEXT + 1, inputPerMillion: 1_000_000, outputPerMillion: 0 },
   });
+  // Half a first context: the first step runs (free below the threshold), the second does not.
   const stopped = api();
-  const result = await stopped.adapter.attempt(openaiRequest(tiered(FIRST_CONTEXT)));
+  const result = await stopped.adapter.attempt(openaiRequest(tiered(FIRST_CONTEXT / 2)));
   assert.equal(result.budgetReached, true);
+  assert.ok(
+    stopped.requests.some((item) => item.method === 'POST' && item.url.endsWith('/sessions')),
+  );
   assert.equal(toolResults(stopped.requests), 0);
   const open = api();
   assert.equal(
