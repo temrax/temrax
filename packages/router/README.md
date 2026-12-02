@@ -374,15 +374,23 @@ attempt went above it;
 `limit_exceeded`.
 
 Inside an API attempt the budget holds as well. Each API attempt receives what is left of the job
-budget (`AttemptRequest.spend`) together with the highest input-side and output-side rates the price
-catalog gives for its model; under a budget, a model the catalog cannot price starts no API attempt.
+budget (`AttemptRequest.spend`) together with the rates that apply to its model: for OpenAI the
+highest of the input, cached-input and 30-minute cache-write rates and of the output and reasoning
+rates, and the long-context rates (`above`) for a step whose context reaches the long-context
+threshold (a context of fewer bytes than the threshold has fewer tokens); the 12-hour cache-write
+rate does not apply because the adapter never asks for extended retention. For Anthropic the limit
+keeps the highest rate of every tier. Under a budget, a model the catalog cannot price starts no API
+attempt.
 The Claude CLI receives the lower of its own limit and the remainder as its spending limit. The
 Agents API reports usage only when the turn ends, so its adapter bounds the turn itself: a token is
 at least one UTF-8 byte, every model step reads the whole context again, and each step may write
 what it shows plus `STEP_OUTPUT_ALLOWANCE` tokens it does not show. Before the first step and before
-each function result that would start another step, the adapter checks that bound at those rates
-and, when it would pass the remainder, cancels the turn instead (`limit_exceeded`, reported with
-`budgetReached`); the job then stops with `budget_exceeded`. Every text delta and every finished text the model shows counts in full as output of its step and context of the next (a text sent both ways counts twice). The bound needs every event of the turn, so under a budget a lost event stream ends the attempt (`limit_exceeded`, `budgetReached`) instead of reconnecting. Two things stay outside the bound:
+each function result that would start another step, the adapter checks that bound at the rates of
+the step's tier and, when it would pass the remainder, cancels the turn instead (`limit_exceeded`, reported with
+`budgetReached`); the job then stops with `budget_exceeded`. Every text delta and every finished text the model shows counts in full as output of its step and context of the next (a text sent both ways counts twice). The bound needs every event of the turn, so under a budget a lost event stream ends the attempt (`limit_exceeded`, `budgetReached`) instead of reconnecting. Usage the provider reports while the model waits for a function result
+counts the tokens of the finished steps: priced at the highest rates of the limit, plus one output
+allowance as margin, it replaces the estimate of those steps when it is lower, so the bound stays
+an upper bound. Two things stay outside the bound:
 hidden output of a step beyond the allowance, and the final answer of the last step. The usage the
 provider reports at the end decides `budget_exceeded` as before.
 
