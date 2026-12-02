@@ -34,6 +34,14 @@ Zero is a value, null is invalid, and every document requires `schemaVersion`. L
 
 The effect level only tells consumers whether the recorded control outcome is binding. It never disables configuration validation, data release, credential checks or refusal. A stage record is descriptive and does not authorize or perform a stage change.
 
+## Versions and observation
+
+Each layer is read by its own exact version (1 or 2). The project layer decides the effective version and so the meaning; without a project layer it is 1. A per-run override of either version may change only the router fields above, which mean the same in both, so the CLI's version-1 override works beside a version-2 project. A version-1 result is unchanged: it has no `observation` key. A version-2 result always has a complete `observation` section: `observationDefaults` (destination `file`, namespace `observation`, free text off, paths `pseudonymize`, predicate `default`) merged below the project's fields. Overrides cannot change it.
+
+`@temrax/core/observation` exports `observationSettings(config)`, which returns the version-2 section or, for version 1, the defaults (refusing `invalid_reference` when a configured credential name begins with `TEMRAX_OBS_`), and `observationNamespace(settings)`, the declaration verification excludes: refs below `refs/temrax/<namespace>/`, repository files below `.temrax/<namespace>/`, variables beginning with `TEMRAX_OBS_<NAMESPACE>_`, and one location per stream.
+
+The pinned router reads `temrax.config.json` at the review base with the reader of its pin. A reader from before version 2 refuses a version-2 file, so a repository whose reviews run through such a pin keeps its file at version 1; this repository does, and a test asserts it.
+
 ## Refusals and secret checks
 
 `ConfigRefusal` carries a fixed `code` and, for layer failures, `layer` (`defaults`, `project`, `override` or `effective`). It includes no input value, path, native parser message or underlying error. Codes distinguish invalid JSON, invalid documents, unsupported versions, secret-shaped content, invalid patterns, unresolved references, protected overrides, unsupported sources and unavailable sources.
@@ -44,4 +52,4 @@ Configured patterns use ECMAScript regular expressions with the `u` flag. Each l
 
 ## Contract evidence
 
-The v1 reader and invented fixture stay available when later integer versions are added. At this package's merge, any subsequent widening, narrowing or semantic change requires a new version. The independent `config-oracle.json` expectation table was authored before the implementation. Tests exercise its boundary and precedence decisions through public entries, and a real temporary Git repository demonstrates that candidate content and replacement refs do not affect the selected base. These are P1 evidence for claim 8 and the configuration part of candidate isolation; the later gate supplies the remaining end-to-end evidence.
+The v1 reader, schema and invented fixture stay available beside version 2; a test pins the v1 schema bytes. At this package's merge, any subsequent widening, narrowing or semantic change requires a new version. The independent `config-oracle.json` expectation table was authored before the implementation. Tests exercise its boundary and precedence decisions through public entries, and a real temporary Git repository demonstrates that candidate content and replacement refs do not affect the selected base. These are P1 evidence for claim 8 and the configuration part of candidate isolation; the later gate supplies the remaining end-to-end evidence.

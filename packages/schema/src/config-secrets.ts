@@ -1,20 +1,6 @@
 import { ConfigRefusal } from './config-types.ts';
 
-// Fixed recognizers cannot be removed by a layer or an effect level; the router applies them to
-// every released blob and request too.
-export const fixedSecretPatterns: readonly RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{16,}/u,
-  /\b(?:gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})/u,
-  /\bAKIA[A-Z0-9]{16}\b/u,
-  /-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----/u,
-  /\bBearer\s+[A-Za-z0-9._~+/-]{16,}/iu,
-  /[a-z][a-z0-9+.-]*:\/\/[^\s/@:]*:[^\s/@]+@/iu,
-];
-
-export function checkSecretStrings(strings: readonly string[]): void {
-  if (strings.some((value) => fixedSecretPatterns.some((pattern) => pattern.test(value))))
-    throw new ConfigRefusal('secret_value');
-}
+export { fixedSecretPatterns } from './json-text.ts';
 
 export function compileSecretPatterns(sources: readonly string[]): readonly RegExp[] {
   try {

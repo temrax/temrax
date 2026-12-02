@@ -1,0 +1,776 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Observer event, version 1",
+  "$ref": "#/$defs/event",
+  "$defs": {
+    "identifier": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "commit": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:\\[\\]-]{0,127}$"
+    },
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "positiveCount": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "usd": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "note": {
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]{1,256}$"
+    },
+    "edge": {
+      "enum": ["start", "end"]
+    },
+    "source": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/key"
+        },
+        "adapterVersion": {
+          "$ref": "#/$defs/positiveCount"
+        },
+        "formatVersion": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/version"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["adapter", "adapterVersion", "formatVersion"],
+      "additionalProperties": false
+    },
+    "knownSource": {
+      "type": "object",
+      "properties": {
+        "adapter": {
+          "$ref": "#/$defs/key"
+        },
+        "adapterVersion": {
+          "$ref": "#/$defs/positiveCount"
+        },
+        "formatVersion": {
+          "$ref": "#/$defs/version"
+        }
+      },
+      "required": ["adapter", "adapterVersion", "formatVersion"],
+      "additionalProperties": false
+    },
+    "context": {
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/identifier"
+        },
+        "cut": {
+          "$ref": "#/$defs/identifier"
+        },
+        "run": {
+          "$ref": "#/$defs/identifier"
+        },
+        "role": {
+          "$ref": "#/$defs/key"
+        },
+        "client": {
+          "$ref": "#/$defs/key"
+        },
+        "session": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": [],
+      "additionalProperties": false
+    },
+    "usage": {
+      "type": "object",
+      "properties": {
+        "provider": {
+          "$ref": "#/$defs/key"
+        },
+        "model": {
+          "$ref": "#/$defs/model"
+        },
+        "billing": {
+          "anyOf": [
+            {
+              "enum": ["api", "subscription"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokens": {
+          "type": "object",
+          "properties": {
+            "input": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cachedInput": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "cacheWrite": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "output": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "reasoning": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/count"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            }
+          },
+          "required": ["input", "cachedInput", "cacheWrite", "output", "reasoning"],
+          "additionalProperties": false
+        }
+      },
+      "required": ["provider", "model", "billing", "tokens"],
+      "additionalProperties": false
+    },
+    "cost": {
+      "type": "object",
+      "properties": {
+        "basis": {
+          "enum": ["api_equivalent", "amount_paid"]
+        },
+        "amountUsd": {
+          "$ref": "#/$defs/usd"
+        },
+        "priceCatalog": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["basis", "amountUsd", "priceCatalog"],
+      "additionalProperties": false
+    },
+    "time_span": {
+      "type": "object",
+      "properties": {
+        "span": {
+          "$ref": "#/$defs/identifier"
+        },
+        "edge": {
+          "$ref": "#/$defs/edge"
+        },
+        "phase": {
+          "$ref": "#/$defs/key"
+        },
+        "activity": {
+          "enum": ["work", "wait"]
+        },
+        "waitReason": {
+          "anyOf": [
+            {
+              "enum": ["owner", "review", "ci", "slot", "host", "capacity", "unknown"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["span", "edge", "phase", "activity", "waitReason"],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "activity": {
+              "const": "work"
+            },
+            "waitReason": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "activity": {
+              "const": "wait"
+            },
+            "waitReason": {
+              "type": "string"
+            }
+          }
+        }
+      ]
+    },
+    "intervention": {
+      "type": "object",
+      "properties": {
+        "class": {
+          "enum": [
+            "approval",
+            "clarification",
+            "correction",
+            "scope_change",
+            "unblock",
+            "stop",
+            "unknown"
+          ]
+        },
+        "count": {
+          "$ref": "#/$defs/positiveCount"
+        },
+        "note": {
+          "$ref": "#/$defs/note"
+        }
+      },
+      "required": ["class", "count"],
+      "additionalProperties": false
+    },
+    "findings": {
+      "type": "object",
+      "properties": {
+        "blocker": {
+          "$ref": "#/$defs/count"
+        },
+        "major": {
+          "$ref": "#/$defs/count"
+        },
+        "minor": {
+          "$ref": "#/$defs/count"
+        }
+      },
+      "required": ["blocker", "major", "minor"],
+      "additionalProperties": false
+    },
+    "review_outcome": {
+      "type": "object",
+      "properties": {
+        "operation": {
+          "enum": ["review", "qa", "role"]
+        },
+        "status": {
+          "enum": ["finished", "blocked"]
+        },
+        "verdict": {
+          "anyOf": [
+            {
+              "enum": ["approve", "request_changes"]
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "findings": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/findings"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "result": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": ["operation", "status", "verdict", "findings", "result"],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "operation": {
+              "const": "review"
+            },
+            "status": {
+              "const": "finished"
+            },
+            "verdict": {
+              "type": "string"
+            },
+            "findings": {
+              "type": "object"
+            }
+          }
+        },
+        {
+          "properties": {
+            "operation": {
+              "enum": ["qa", "role"]
+            },
+            "status": {
+              "const": "finished"
+            },
+            "verdict": {
+              "type": "null"
+            },
+            "findings": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "properties": {
+            "status": {
+              "const": "blocked"
+            },
+            "verdict": {
+              "type": "null"
+            },
+            "findings": {
+              "type": "null"
+            }
+          }
+        }
+      ]
+    },
+    "verification_outcome": {
+      "type": "object",
+      "properties": {
+        "run": {
+          "$ref": "#/$defs/identifier"
+        },
+        "status": {
+          "enum": ["passed", "failed", "blocked"]
+        },
+        "complete": {
+          "type": "boolean"
+        },
+        "gateValid": {
+          "anyOf": [
+            {
+              "type": "boolean"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "candidate": {
+          "$ref": "#/$defs/commit"
+        }
+      },
+      "required": ["run", "status", "complete", "gateValid", "candidate"],
+      "additionalProperties": false
+    },
+    "merge": {
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/identifier"
+        },
+        "commit": {
+          "$ref": "#/$defs/commit"
+        }
+      },
+      "required": ["delivery", "commit"],
+      "additionalProperties": false
+    },
+    "spec_run": {
+      "type": "object",
+      "properties": {
+        "cut": {
+          "$ref": "#/$defs/identifier"
+        },
+        "edge": {
+          "$ref": "#/$defs/edge"
+        }
+      },
+      "required": ["cut", "edge"],
+      "additionalProperties": false
+    },
+    "delivery_cut": {
+      "type": "object",
+      "properties": {
+        "delivery": {
+          "$ref": "#/$defs/identifier"
+        },
+        "link": {
+          "enum": ["cut", "no_spec"]
+        },
+        "cut": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/identifier"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": ["delivery", "link", "cut"],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "link": {
+              "const": "cut"
+            },
+            "cut": {
+              "type": "string"
+            }
+          }
+        },
+        {
+          "properties": {
+            "link": {
+              "const": "no_spec"
+            },
+            "cut": {
+              "type": "null"
+            }
+          }
+        }
+      ]
+    },
+    "amendment": {
+      "type": "object",
+      "properties": {
+        "cut": {
+          "$ref": "#/$defs/identifier"
+        },
+        "subject": {
+          "enum": ["amendment", "late_question"]
+        },
+        "class": {
+          "enum": ["avoidable", "unavoidable", "unknown"]
+        },
+        "note": {
+          "$ref": "#/$defs/note"
+        }
+      },
+      "required": ["cut", "subject", "class"],
+      "additionalProperties": false
+    },
+    "gap": {
+      "type": "object",
+      "properties": {
+        "dimension": {
+          "enum": ["usage", "cost", "time", "attribution", "source"]
+        },
+        "reason": {
+          "enum": [
+            "unknown_format_version",
+            "invalid_record",
+            "missing_usage",
+            "missing_cost",
+            "missing_price",
+            "missing_time",
+            "missing_source",
+            "missing_cut"
+          ]
+        },
+        "records": {
+          "$ref": "#/$defs/positiveCount"
+        }
+      },
+      "required": ["dimension", "reason", "records"],
+      "additionalProperties": false
+    },
+    "event": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "kind": {
+          "enum": [
+            "usage",
+            "cost",
+            "time_span",
+            "intervention",
+            "review_outcome",
+            "verification_outcome",
+            "merge",
+            "spec_run",
+            "delivery_cut",
+            "amendment",
+            "gap"
+          ]
+        },
+        "eventId": {
+          "$ref": "#/$defs/digest"
+        },
+        "occurredAt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/timestamp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "observedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "stream": {
+          "enum": ["operational", "evaluation"]
+        },
+        "source": {
+          "$ref": "#/$defs/source"
+        },
+        "context": {
+          "$ref": "#/$defs/context"
+        },
+        "payload": {
+          "type": "object"
+        }
+      },
+      "required": [
+        "schemaVersion",
+        "kind",
+        "eventId",
+        "occurredAt",
+        "observedAt",
+        "stream",
+        "source",
+        "context",
+        "payload"
+      ],
+      "additionalProperties": false,
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "usage"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/usage"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "cost"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/cost"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "time_span"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/time_span"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "intervention"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/intervention"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "review_outcome"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/review_outcome"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "verification_outcome"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/verification_outcome"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "merge"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/merge"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "spec_run"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/spec_run"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "delivery_cut"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/delivery_cut"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "amendment"
+            },
+            "source": {
+              "$ref": "#/$defs/knownSource"
+            },
+            "payload": {
+              "$ref": "#/$defs/amendment"
+            }
+          }
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "gap"
+            },
+            "payload": {
+              "$ref": "#/$defs/gap"
+            }
+          }
+        }
+      ]
+    },
+    "journalEntry": {
+      "type": "object",
+      "properties": {
+        "schemaVersion": {
+          "const": 1
+        },
+        "sequence": {
+          "$ref": "#/$defs/count"
+        },
+        "recordedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "previous": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/digest"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "event": {
+          "$ref": "#/$defs/event"
+        }
+      },
+      "required": ["schemaVersion", "sequence", "recordedAt", "previous", "event"],
+      "additionalProperties": false
+    }
+  }
+}

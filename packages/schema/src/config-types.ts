@@ -40,15 +40,35 @@ export interface StageRecord {
   readonly evidence: string;
   readonly decision: string;
 }
-export interface ConfigLayer {
-  readonly schemaVersion: 1;
+export type ObservationDestinationKind = 'file' | 'git-ref';
+export type PathTreatment = 'shorten' | 'pseudonymize';
+export interface ObservationConfig {
+  readonly destination?: ObservationDestinationKind;
+  readonly namespace?: string;
+  readonly freeText?: boolean;
+  readonly paths?: PathTreatment;
+  readonly predicate?: string;
+}
+export type ObservationSettings = Required<ObservationConfig>;
+interface SharedSections {
   readonly router?: Partial<RouterConfig>;
   readonly models?: readonly ModelConfig[];
   readonly credentials?: { readonly names?: readonly CredentialName[] };
   readonly security?: SecurityConfig;
   readonly delivery?: { readonly stages?: readonly StageRecord[] };
 }
-export interface EffectiveConfig extends ConfigLayer {
+/** Version 1 is frozen; it has no observation section. */
+export interface ConfigLayerV1 extends SharedSections {
+  readonly schemaVersion: 1;
+}
+/** Version 2 equals version 1 plus the observation section. */
+export interface ConfigLayerV2 extends SharedSections {
+  readonly schemaVersion: 2;
+  readonly observation?: ObservationConfig;
+}
+export type ConfigLayer = ConfigLayerV1 | ConfigLayerV2;
+export type ConfigVersion = ConfigLayer['schemaVersion'];
+interface EffectiveSections {
   readonly router: RouterConfig;
   readonly models: readonly ModelConfig[];
   readonly credentials: { readonly names: readonly CredentialName[] };
@@ -61,6 +81,10 @@ export interface EffectiveConfig extends ConfigLayer {
     };
   };
 }
+export type EffectiveConfigV1 = ConfigLayerV1 & EffectiveSections;
+export type EffectiveConfigV2 = ConfigLayerV2 &
+  EffectiveSections & { readonly observation: ObservationSettings };
+export type EffectiveConfig = EffectiveConfigV1 | EffectiveConfigV2;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';
 export type ConfigRefusalCode =
   | 'invalid_json'

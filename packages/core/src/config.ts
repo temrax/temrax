@@ -6,11 +6,18 @@ import {
   type ConfigLayer,
   type ConfigLayerName,
   type EffectiveConfig,
+  type ObservationSettings,
 } from '@temrax/schema/config';
 import { readConfigSource, validateConfigSource, type ConfigSource } from './config-source.ts';
 
 export { ConfigRefusal } from '@temrax/schema/config';
-export type { ConfigLayer, EffectiveConfig } from '@temrax/schema/config';
+export type {
+  ConfigLayer,
+  EffectiveConfig,
+  EffectiveConfigV1,
+  EffectiveConfigV2,
+  ObservationSettings,
+} from '@temrax/schema/config';
 export type { ConfigSource } from './config-source.ts';
 
 const defaultText = JSON.stringify({
@@ -25,6 +32,15 @@ const defaultText = JSON.stringify({
   models: [],
   credentials: { names: [] },
   security: { exclude: [], secretPatterns: [], readProfile: { denyPaths: [], allowedTools: [] } },
+});
+
+/** Layer 1 of the observation section; applies to version 2 and to observers of version 1. */
+export const observationDefaults: ObservationSettings = Object.freeze({
+  destination: 'file',
+  namespace: 'observation',
+  freeText: false,
+  paths: 'pseudonymize',
+  predicate: 'default',
 });
 
 export interface ConfigLayers {
@@ -114,9 +130,14 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
           checkOverride(layer);
           return layer;
         });
+  // The project layer decides the version and so the meaning; an override of either version may
+  // change only router fields, which mean the same in both.
+  const version = project?.schemaVersion ?? 1;
   let merged: Record<string, unknown> = { ...defaults };
+  if (version === 2) merged = mergeObjects(merged, { observation: { ...observationDefaults } });
   if (project) merged = mergeObjects(merged, { ...project });
   if (override) merged = mergeObjects(merged, { ...override });
+  merged.schemaVersion = version;
   const effective = inLayer('effective', () => {
     const checked = parseConfig(JSON.stringify(merged));
     checkReferences(checked);

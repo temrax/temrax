@@ -14,7 +14,8 @@
   },
   "exports": {
     ".": "./src/index.ts",
-    "./config": "./src/config.ts"
+    "./config": "./src/config.ts",
+    "./observation": "./src/observation.ts"
   },
   "files": [
     "dist"
@@ -35,6 +36,10 @@
       "./config": {
         "types": "./dist/src/config.d.ts",
         "default": "./dist/src/config.js"
+      },
+      "./observation": {
+        "types": "./dist/src/observation.d.ts",
+        "default": "./dist/src/observation.js"
       }
     }
   }

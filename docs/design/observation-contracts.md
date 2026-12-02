@@ -53,10 +53,10 @@ unless the caller passes `{ freeText: true }`, which the observer derives from t
 ## Configuration version 2 and what the pinned router reads
 
 `config-v2.schema.json` equals version 1 with `schemaVersion: 2` and one opened section,
-`observation`: `destination` (`file` or `git-ref`), `namespace` (`[a-z][a-z0-9-]{0,31}`), `freeText`
+`observation`: `destination` (`file` or `git-ref`), `namespace` (lowercase words joined by single hyphens, at most 32 characters), `freeText`
 (boolean), `paths` (`shorten` or `pseudonymize`), `predicate` (identifier). Effective defaults for
 version 2: `file`, `observation`, `false`, `pseudonymize`, `default`. No credential name may start
-with the namespace's variable prefix.
+with `TEMRAX_OBS_`, the prefix reserved for observation variables.
 
 `parseConfig` picks the schema by the exact integer version: 1 and 2 are read, 3 and above are
 `unsupported_version`. `config-v1.schema.json`, its fixture and the effective version-1 result stay
@@ -78,7 +78,7 @@ and the observer (row 10) both import it and never each other:
 - `TelemetrySource`: `adapter`, `adapterVersion`, exact `formatVersions`, `observeVersion(record)`,
   `decode(record, context)` returning candidate events that the caller validates with
   `parseObserverEvent`; an unobserved or unlisted version yields a `gap`, never a decode.
-- `ObservationDestination`: `kind`, `append(entry)` and `entries()` raw lines for validation on
+- `ObservationDestination`: `kind`, `append(line)` and `lines()` raw lines for validation on
   read; no update or delete. Owner and resumption path per record 0008 decision 2.
 - `observationNamespace(settings)`: the declaration verification excludes (record 0013 decision 3):
   Git refs below `refs/temrax/<namespace>/`, repository files below `.temrax/<namespace>/`, variables

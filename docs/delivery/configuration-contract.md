@@ -1,5 +1,7 @@
 # Configuration contract (M1.5)
 
+Version 2 (M2.1) adds the `observation` section and reserves the credential name prefix `TEMRAX_OBS_` for observation variables; version 1 and its reader stay unchanged. The [loader](../../packages/core/CONFIGURATION.md) describes how both versions coexist.
+
 The schema lives in `@temrax/schema`; `@temrax/core/config` loads it. Version 1 is frozen: any change to accepted instances or field meaning requires a new integer version and retention of the old reader and fixtures, as for the result contract.
 
 ## Context ownership
@@ -10,7 +12,7 @@ The schema lives in `@temrax/schema`; `@temrax/core/config` loads it. Version 1 
 | Evidence           | `evidence`, reserved and refused until its phase                                                                                                                                 |
 | Review             | `review`, reserved and refused until its phase                                                                                                                                   |
 | Merge governance   | `mergeGovernance`, reserved and refused until its phase                                                                                                                          |
-| Observation        | `observation`, reserved and refused until its phase                                                                                                                              |
+| Observation        | `observation`, refused in version 1; opened in version 2 (destination, namespace, free text, paths, predicate)                                                                   |
 | Delivery procedure | `delivery`, stage records only; procedure rendering waits for its phase                                                                                                          |
 | Execution          | `execution`, reserved and refused until its phase                                                                                                                                |
 | Evaluation         | `evaluation`, reserved and refused until its phase                                                                                                                               |

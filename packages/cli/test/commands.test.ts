@@ -110,7 +110,7 @@ test('an existing result file is never overwritten', async (t) => {
 });
 
 test('a configuration the loader refuses stops before any job, naming only the code', async (t) => {
-  const world = makeWorld(t, { config: { schemaVersion: 2 } });
+  const world = makeWorld(t, { config: { schemaVersion: 3 } });
   const args = [
     'route',
     '--repository',
