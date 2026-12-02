@@ -1,0 +1,1879 @@
+{
+  "about": "Counter-test oracle written from the requirements, architecture records and contract texts only, without the implementation or its tests. The adjustments list every change made after the first comparison and why.",
+  "adjustments": [
+    "adapterVersion: the oracle used the string 1.0.0 because the contract text did not name its type; the text now says positive integer and the rows use 1.",
+    "journal entries: the oracle wrote entries without their own schemaVersion because the text did not name it; the text now says an entry has schemaVersion 1 and the rows carry it.",
+    "version tokens 1.0 and 10e-1 (events, journal entries, configurations): the oracle expected invalid_document; the frozen readers compare the exact decimal value, so they read as 1 (the configuration oracle of the version-1 contract accepts 10e-1); the text now says so and the rows expect accept.",
+    "review_outcome valid (blocked) omitted verdict and findings; the text now says both are null unless the review finished, and the row carries them as null.",
+    "two configuration rows and their layer rows named a second credential with the same provider, which version 1 already refuses as a duplicate; the second credential now has provider toy-other."
+  ],
+  "events": [
+    {
+      "name": "usage: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "usage: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":-1,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "usage: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "cost: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"cost\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"basis\":\"api_equivalent\",\"amountUsd\":0.42,\"priceCatalog\":\"toy-catalog-1\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "cost: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"cost\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"basis\":\"toy_basis\",\"amountUsd\":0.42,\"priceCatalog\":\"toy-catalog-1\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "cost: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"cost\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"basis\":\"api_equivalent\",\"amountUsd\":0.42,\"priceCatalog\":\"toy-catalog-1\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "time_span: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"time_span\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"span\":\"toy-span-1\",\"edge\":\"start\",\"phase\":\"toy-phase\",\"activity\":\"work\",\"waitReason\":null}}",
+      "expect": "accept"
+    },
+    {
+      "name": "time_span: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"time_span\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"span\":\"toy-span-1\",\"edge\":\"start\",\"phase\":\"toy-phase\",\"activity\":\"work\",\"waitReason\":\"ci\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "time_span: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"time_span\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"span\":\"toy-span-1\",\"edge\":\"start\",\"phase\":\"toy-phase\",\"activity\":\"work\",\"waitReason\":null}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "intervention: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1}}",
+      "expect": "accept"
+    },
+    {
+      "name": "intervention: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":0}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "intervention: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "review_outcome: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"review_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"operation\":\"review\",\"status\":\"blocked\",\"verdict\":null,\"findings\":null,\"result\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "review_outcome: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"review_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"operation\":\"review\",\"status\":\"blocked\",\"result\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\",\"verdict\":\"APPROVE\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "review_outcome: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"review_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"operation\":\"review\",\"status\":\"blocked\",\"result\":\"e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1e1\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "verification_outcome: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"verification_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"run\":\"toy-verify-1\",\"status\":\"passed\",\"complete\":true,\"gateValid\":true,\"candidate\":\"abababababababababababababababababababab\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "verification_outcome: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"verification_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"run\":\"toy-verify-1\",\"status\":\"toy_status\",\"complete\":true,\"gateValid\":true,\"candidate\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "verification_outcome: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"verification_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"run\":\"toy-verify-1\",\"status\":\"passed\",\"complete\":true,\"gateValid\":true,\"candidate\":\"abababababababababababababababababababab\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "merge: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "merge: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"toy-commit\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "merge: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "spec_run: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "spec_run: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"toy_edge\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "spec_run: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "delivery_cut: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"delivery_cut\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"link\":\"cut\",\"cut\":\"toy-cut-1\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "delivery_cut: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"delivery_cut\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"link\":\"no_spec\",\"cut\":\"toy-cut-1\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "delivery_cut: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"delivery_cut\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"link\":\"cut\",\"cut\":\"toy-cut-1\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "amendment: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "amendment: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"toy_subject\",\"class\":\"avoidable\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "amendment: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "gap: valid",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":1}}",
+      "expect": "accept"
+    },
+    {
+      "name": "gap: invalid twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":0}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "gap: version 2 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":1}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "usage: version 3 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":3,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "gap: version 3 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":3,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":1}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "amendment: version 3 twin",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":3,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "version token 1.0",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1.0,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "version token 10e-1",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":10e-1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "version token 1.0000000000000000001",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1.0000000000000000001,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version token 0.9999999999999999999",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":0.9999999999999999999,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version token 1.5",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1.5,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version token 0",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":0,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version token -1",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":-1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version token \"1\"",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":\"1\",\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version token null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":null,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version token true",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":true,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version token 9007199254740993",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":9007199254740993,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "version token 18446744073709551617",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":18446744073709551617,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "version missing",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "version 2 with unknown kind is unsupported before structure",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"toy_kind\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}},\"toyExtra\":\"toy\"}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "version 2 with secret is secret_value first",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"\u0073k-inventedinventedinventedinvented\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "version 2 with duplicate key is refused before the version",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":2,\"kind\":\"usage\",\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "time_span wait with reason review",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"time_span\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"span\":\"toy-span-1\",\"edge\":\"end\",\"phase\":\"toy-phase\",\"activity\":\"wait\",\"waitReason\":\"review\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "time_span wait with reason null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"time_span\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"span\":\"toy-span-1\",\"edge\":\"start\",\"phase\":\"toy-phase\",\"activity\":\"wait\",\"waitReason\":null}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "time_span wait with unknown reason",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"time_span\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"span\":\"toy-span-1\",\"edge\":\"start\",\"phase\":\"toy-phase\",\"activity\":\"wait\",\"waitReason\":\"toy_reason\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "delivery_cut no_spec with cut null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"delivery_cut\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"link\":\"no_spec\",\"cut\":null}}",
+      "expect": "accept"
+    },
+    {
+      "name": "delivery_cut link cut with cut null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"delivery_cut\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"link\":\"cut\",\"cut\":null}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "delivery_cut without link is not no_spec",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"delivery_cut\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"cut\":null}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "verification_outcome gateValid null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"verification_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"run\":\"toy-verify-1\",\"status\":\"blocked\",\"complete\":false,\"gateValid\":null,\"candidate\":\"abababababababababababababababababababab\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "verification_outcome 64-hex candidate",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"verification_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"run\":\"toy-verify-1\",\"status\":\"passed\",\"complete\":true,\"gateValid\":true,\"candidate\":\"cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "verification_outcome uppercase candidate",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"verification_outcome\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"run\":\"toy-verify-1\",\"status\":\"passed\",\"complete\":true,\"gateValid\":true,\"candidate\":\"ABABABABABABABABABABABABABABABABABABABAB\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "merge 39-hex commit",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"bababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "stream evaluation",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"evaluation\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"end\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "stream unknown",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"toy_stream\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "unknown kind",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"toy_kind\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "kind with payload of another kind",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"basis\":\"api_equivalent\",\"amountUsd\":0.42,\"priceCatalog\":\"toy-catalog-1\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "empty context",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "full context with hex session pseudonym",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"delivery\":\"toy-delivery-1\",\"cut\":\"toy-cut-1\",\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"client\":\"toy-client\",\"session\":\"5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "eventId uppercase",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "eventId 63 digits",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "identifier of 64 characters",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toyxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "identifier of 65 characters",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toyxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "identifier starting with hyphen",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"-toy-run\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "identifier starting with dot",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\".toy-run\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "usage with all counts null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":null,\"cachedInput\":null,\"cacheWrite\":null,\"output\":null,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "usage with empty tokens object",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "usage without tokens",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "usage with one explicit zero count",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":0,\"cachedInput\":null,\"cacheWrite\":null,\"output\":null,\"reasoning\":null}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "usage with fractional count",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1.5,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "usage with string count",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":\"1200\",\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "usage billing null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":null,\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "usage billing unknown",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"toy_billing\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "non-gap with null formatVersion",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "non-gap without formatVersion",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"cost\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"basis\":\"api_equivalent\",\"amountUsd\":0.42,\"priceCatalog\":\"toy-catalog-1\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "gap with concrete formatVersion",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"invalid_record\",\"records\":3}}",
+      "expect": "accept"
+    },
+    {
+      "name": "gap unknown_format_version reason",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"source\",\"reason\":\"unknown_format_version\",\"records\":1}}",
+      "expect": "accept"
+    },
+    {
+      "name": "gap without records",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "gap records null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":null}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "gap records fractional",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":1.5}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "gap unknown dimension",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"toy_dimension\",\"reason\":\"missing_usage\",\"records\":1}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "occurredAt null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":null,\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "occurredAt missing",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "intervention without count",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "intervention fractional count",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1.5}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "cost without amountUsd",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"cost\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"basis\":\"api_equivalent\",\"priceCatalog\":\"toy-catalog-1\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "cost priceCatalog null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"cost\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"basis\":\"amount_paid\",\"amountUsd\":0.42,\"priceCatalog\":null}}",
+      "expect": "accept"
+    },
+    {
+      "name": "prompt field in payload",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null},\"prompt\":\"toy prompt text\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "answer field in envelope",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}},\"answer\":\"toy answer text\"}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "transcript field in context",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"transcript\":\"toy transcript line\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "prompt text in an identifier field",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"please review the toy diff\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "Windows host path in identifier",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"C:\\\\toy\\\\repo\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "Windows host path with forward slashes",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"C:/toy/repo\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "POSIX host path in identifier",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"delivery\":\"\u002fhome/toy/repo\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "relative path in identifier",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy/provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "colon in identifier",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy:role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "at sign in identifier",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"client\":\"toy@host\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "raw UUID session id",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"session\":\"aaaaaaaa\u002dbbbb-4ccc-8ddd-eeeeeeeeeeee\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "session of 63 hex digits",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"session\":\"e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "intervention note without switch",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy note about the owner approval\"}}",
+      "expect": "free_text_refused"
+    },
+    {
+      "name": "intervention note with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy note about the owner approval\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "amendment note without switch",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"toy note about the owner approval\"}}",
+      "expect": "free_text_refused"
+    },
+    {
+      "name": "amendment note with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"toy note about the owner approval\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "no note with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"late_question\",\"class\":\"unknown\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "multi-line note with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy first line\\ntoy second line\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "carriage-return note with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"toy first line\\rtoy second line\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "note of 256 characters with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "note of 257 characters with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy nnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnnn\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "note on usage with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null},\"note\":\"toy note about the owner approval\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "note on gap with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":1,\"note\":\"toy note about the owner approval\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "secret token in note with switch",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy key \u0073k-inventedinventedinventedinvented\"}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "secret token in note without switch",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy key \u0073k-inventedinventedinventedinvented\"}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "secret token in identifier field",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"\u0073k-inventedinventedinventedinvented\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "secret token as unknown key name",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"\u0073k-inventedinventedinventedinvented\":\"toy\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "private key header in note",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"\u002d----BEGIN PRIVATE KEY-----\"}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "credential-bearing URL in note",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"amendment\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"subject\":\"amendment\",\"class\":\"avoidable\",\"note\":\"see https://toyuser:toypassword@toy.example.invalid/x\"}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "bearer token in note",
+      "reader": "event",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"Bearer inventedinventedinventedinventedinvented\"}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "occurredAt 2026-02-30T10:00:00Z",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-02-30T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "occurredAt 2025-02-29T10:00:00Z",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2025-02-29T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "occurredAt 2028-02-29T10:00:00Z",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2028-02-29T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "occurredAt 2026-13-01T10:00:00Z",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-13-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "occurredAt 2026-04-31T10:00:00Z",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-04-31T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "occurredAt 2026-12-01T24:00:00Z",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T24:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "occurredAt 2026-12-01T10:60:00Z",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:60:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "occurredAt 2026-12-01T10:00:00+02:00",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00+02:00\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "occurredAt 2026-12-01",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "observedAt 2026-02-29T10:00:00Z",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-02-29T10:00:00Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "observedAt null",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"spec_run\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":null,\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"cut\":\"toy-cut-1\",\"edge\":\"start\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "duplicate top-level key with equal value",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "duplicate key in tokens",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "duplicate key in context",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"role\":\"toy-other\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "__proto__ key in context",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"__proto__\":{\"role\":\"toy-role\"},\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "constructor key in payload",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"constructor\":\"toy\",\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "unknown envelope field",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"},\"toyExtra\":\"toy\"}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "unknown source field",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\",\"toyExtra\":\"toy\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "unknown context field",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"toyExtra\":\"toy\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "unknown payload field",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\",\"toyExtra\":\"toy\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "unknown tokens field",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null,\"toyExtra\":1}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "empty text",
+      "reader": "event",
+      "freeText": false,
+      "text": "",
+      "expect": "invalid_json"
+    },
+    {
+      "name": "truncated object",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1",
+      "expect": "invalid_json"
+    },
+    {
+      "name": "trailing comma",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"},}",
+      "expect": "invalid_json"
+    },
+    {
+      "name": "NaN literal",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"schemaVersion\":NaN}",
+      "expect": "invalid_json"
+    },
+    {
+      "name": "single-quoted keys",
+      "reader": "event",
+      "freeText": false,
+      "text": "{'schemaVersion':1}",
+      "expect": "invalid_json"
+    },
+    {
+      "name": "JSON array",
+      "reader": "event",
+      "freeText": false,
+      "text": "[]",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "JSON null",
+      "reader": "event",
+      "freeText": false,
+      "text": "null",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "JSON string",
+      "reader": "event",
+      "freeText": false,
+      "text": "\"toy\"",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: valid at sequence 0",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "journal: valid at sequence 5",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":5,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":\"f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0\",\"event\":{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":1}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "journal: invalid twin, previous set at sequence 0",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":\"f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0\",\"event\":{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: invalid twin, previous null at sequence 1",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":1,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: inner version 2",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":2,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "journal: inner version 3",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":3,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "journal: inner version token 1.0",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1.0,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "journal: inner version token 10e-1",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":10e-1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "journal: inner version missing",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: negative sequence",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":-1,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: fractional sequence",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":1.5,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":\"f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0\",\"event\":{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: uppercase previous digest",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":2,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":\"F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0F0\",\"event\":{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: recordedAt not in calendar",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-02-30T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: unknown entry field",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}},\"toyExtra\":\"toy\"}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: unknown inner field",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"},\"toyExtra\":\"toy\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: invalid inner event",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"gap\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"dimension\":\"usage\",\"reason\":\"missing_usage\",\"records\":0}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: inner non-gap null formatVersion",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":null},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: inner note without switch",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy note about the owner approval\"}}}",
+      "expect": "free_text_refused"
+    },
+    {
+      "name": "journal: inner note with switch",
+      "reader": "journal",
+      "freeText": true,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"intervention\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"class\":\"approval\",\"count\":1,\"note\":\"toy note about the owner approval\"}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "journal: inner secret",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"\u0073k-inventedinventedinventedinvented\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "journal: inner raw UUID session",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"usage\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\",\"session\":\"aaaaaaaa\u002dbbbb-4ccc-8ddd-eeeeeeeeeeee\"},\"payload\":{\"provider\":\"toy-provider\",\"model\":\"toy-model\",\"billing\":\"api\",\"tokens\":{\"input\":1200,\"cachedInput\":null,\"cacheWrite\":null,\"output\":300,\"reasoning\":null}}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: duplicate sequence key",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: bare event",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "event reader given a journal entry",
+      "reader": "event",
+      "freeText": false,
+      "text": "{\"sequence\":0,\"recordedAt\":\"2026-12-01T10:00:06Z\",\"previous\":null,\"event\":{\"schemaVersion\":1,\"kind\":\"merge\",\"eventId\":\"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\",\"occurredAt\":\"2026-12-01T10:00:00Z\",\"observedAt\":\"2026-12-01T10:00:05Z\",\"stream\":\"operational\",\"source\":{\"adapter\":\"toy-adapter\",\"adapterVersion\":1,\"formatVersion\":\"1.0.0\"},\"context\":{\"run\":\"toy-run-1\",\"role\":\"toy-role\",\"cut\":\"toy-cut-1\"},\"payload\":{\"delivery\":\"toy-delivery-1\",\"commit\":\"abababababababababababababababababababab\"}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "journal: invalid JSON",
+      "reader": "journal",
+      "freeText": false,
+      "text": "{\"schemaVersion\":1,\"sequence\":0,",
+      "expect": "invalid_json"
+    }
+  ],
+  "configs": [
+    {
+      "name": "config: v1 example",
+      "text": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v1 router-only",
+      "text": "{\"schemaVersion\":1,\"router\":{\"route\":\"subscription-only\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v1 with empty observation section",
+      "text": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v1 with full observation section",
+      "text": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-team-obs\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 example without observation",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v2 with empty observation",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v2 with full observation",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-team-obs\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v2 router-only with observation",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\"},\"observation\":{\"namespace\":\"toy\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v3 example",
+      "text": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "config: v3 with observation",
+      "text": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-team-obs\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "config: v4 example",
+      "text": "{\"schemaVersion\":4,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "config: version 9007199254740993",
+      "text": "{\"schemaVersion\":9007199254740993,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "unsupported_version"
+    },
+    {
+      "name": "config: version token 0",
+      "text": "{\"schemaVersion\":0,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: version token -1",
+      "text": "{\"schemaVersion\":-1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: version token 1.5",
+      "text": "{\"schemaVersion\":1.5,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: version token 1.0",
+      "text": "{\"schemaVersion\":1.0,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: version token 10e-1",
+      "text": "{\"schemaVersion\":10e-1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: version token 2.0000000000000000001",
+      "text": "{\"schemaVersion\":2.0000000000000000001,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: version token \"2\"",
+      "text": "{\"schemaVersion\":\"2\",\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: version token null",
+      "text": "{\"schemaVersion\":null,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: version missing",
+      "text": "{\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 destination http (after V1)",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"http\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 destination unknown",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"toy-dest\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 destination file",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"file\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v2 namespace with uppercase",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"Toy-obs\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 namespace with double hyphen",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy--obs\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 namespace with leading hyphen",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"-toy\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 namespace with trailing hyphen",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy-\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 namespace with underscore",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy_obs\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 namespace with slash",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy/obs\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 namespace with space",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy obs\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 namespace empty",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 namespace 32 characters",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy-aaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v2 namespace 33 characters",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy-aaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 freeText as string",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"freeText\":\"true\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 freeText null",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"freeText\":null}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 freeText false",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"freeText\":false}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v2 paths unknown",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"paths\":\"keep\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 paths pseudonymize",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"paths\":\"pseudonymize\"}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v2 predicate with space",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"toy predicate\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 predicate with slash",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"toy/predicate\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 observation unknown key",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"toyExtra\":\"toy\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 observation null",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":null}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 observation duplicate key",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy\",\"namespace\":\"toy\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 observation __proto__ key",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"__proto__\":{},\"namespace\":\"toy\"}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 observation secret-shaped predicate",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"\u0073k-inventedinventedinventedinvented\"}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "config: v3 with secret is secret_value first",
+      "text": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"\u0073k-inventedinventedinventedinvented\"}}",
+      "expect": "secret_value"
+    },
+    {
+      "name": "config: v2 unknown section",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"toySection\":{}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 reserved evidence section",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"evidence\":{}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v2 credential with reserved TEMRAX_OBS_ prefix",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"},{\"provider\":\"toy-other\",\"name\":\"TEMRAX_OBS_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "invalid_document"
+    },
+    {
+      "name": "config: v1 credential with TEMRAX_OBS_ prefix stays valid",
+      "text": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"},{\"provider\":\"toy-other\",\"name\":\"TEMRAX_OBS_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: v2 credential TEMRAX_OBSERVER_ is not the reserved prefix",
+      "text": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"},{\"provider\":\"toy-other\",\"name\":\"TEMRAX_OBSERVER_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "expect": "accept"
+    },
+    {
+      "name": "config: invalid JSON",
+      "text": "{\"schemaVersion\":2,\"observation\":{",
+      "expect": "invalid_json"
+    }
+  ],
+  "layers": [
+    {
+      "name": "no layers: version 1, defaults from observationSettings",
+      "project": null,
+      "override": null,
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 1,
+      "hasObservation": false,
+      "observation": {
+        "destination": "file",
+        "namespace": "observation",
+        "freeText": false,
+        "paths": "pseudonymize",
+        "predicate": "default"
+      }
+    },
+    {
+      "name": "v1 project: unchanged, no observation key",
+      "project": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": null,
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 1,
+      "hasObservation": false,
+      "observation": {
+        "destination": "file",
+        "namespace": "observation",
+        "freeText": false,
+        "paths": "pseudonymize",
+        "predicate": "default"
+      }
+    },
+    {
+      "name": "v2 project without observation: defaults filled",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": null,
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 2,
+      "hasObservation": true,
+      "observation": {
+        "destination": "file",
+        "namespace": "observation",
+        "freeText": false,
+        "paths": "pseudonymize",
+        "predicate": "default"
+      }
+    },
+    {
+      "name": "v2 project with partial observation: merged over defaults",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy-obs\",\"freeText\":true}}",
+      "override": null,
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 2,
+      "hasObservation": true,
+      "observation": {
+        "destination": "file",
+        "namespace": "toy-obs",
+        "freeText": true,
+        "paths": "pseudonymize",
+        "predicate": "default"
+      }
+    },
+    {
+      "name": "v2 project with full observation",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-team-obs\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"}}",
+      "override": null,
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 2,
+      "hasObservation": true,
+      "observation": {
+        "destination": "git-ref",
+        "namespace": "toy-team-obs",
+        "freeText": true,
+        "paths": "shorten",
+        "predicate": "toy-predicate"
+      }
+    },
+    {
+      "name": "v2 project with v1 router override",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"toy-obs\"}}",
+      "override": "{\"schemaVersion\":1,\"router\":{\"maxBudgetUsd\":2}}",
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 2,
+      "hasObservation": true,
+      "observation": {
+        "destination": "file",
+        "namespace": "toy-obs",
+        "freeText": false,
+        "paths": "pseudonymize",
+        "predicate": "default"
+      }
+    },
+    {
+      "name": "v1 project with v2 router override stays version 1",
+      "project": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": "{\"schemaVersion\":2,\"router\":{\"timeoutMs\":120000}}",
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 1,
+      "hasObservation": false,
+      "observation": {
+        "destination": "file",
+        "namespace": "observation",
+        "freeText": false,
+        "paths": "pseudonymize",
+        "predicate": "default"
+      }
+    },
+    {
+      "name": "v2 override alone: effective version 1",
+      "project": null,
+      "override": "{\"schemaVersion\":2,\"router\":{\"timeoutMs\":120000}}",
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 1,
+      "hasObservation": false,
+      "observation": {
+        "destination": "file",
+        "namespace": "observation",
+        "freeText": false,
+        "paths": "pseudonymize",
+        "predicate": "default"
+      }
+    },
+    {
+      "name": "v2 project with v2 router override",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": "{\"schemaVersion\":2,\"router\":{\"timeoutMs\":120000}}",
+      "expect": "accept",
+      "expectLayer": null,
+      "effectiveVersion": 2,
+      "hasObservation": true,
+      "observation": {
+        "destination": "file",
+        "namespace": "observation",
+        "freeText": false,
+        "paths": "pseudonymize",
+        "predicate": "default"
+      }
+    },
+    {
+      "name": "v1 override with observation is invalid in version 1",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": "{\"schemaVersion\":1,\"observation\":{\"freeText\":true}}",
+      "expect": "invalid_document",
+      "expectLayer": "override",
+      "effectiveVersion": null,
+      "hasObservation": null,
+      "observation": null
+    },
+    {
+      "name": "v2 override cannot change observation",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": "{\"schemaVersion\":2,\"observation\":{\"freeText\":true}}",
+      "expect": "protected_override",
+      "expectLayer": "override",
+      "effectiveVersion": null,
+      "hasObservation": null,
+      "observation": null
+    },
+    {
+      "name": "v1 project with observation",
+      "project": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{}}",
+      "override": null,
+      "expect": "invalid_document",
+      "expectLayer": "project",
+      "effectiveVersion": null,
+      "hasObservation": null,
+      "observation": null
+    },
+    {
+      "name": "v3 project",
+      "project": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": null,
+      "expect": "unsupported_version",
+      "expectLayer": "project",
+      "effectiveVersion": null,
+      "hasObservation": null,
+      "observation": null
+    },
+    {
+      "name": "v3 override beside v2 project",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": "{\"schemaVersion\":3,\"router\":{\"maxBudgetUsd\":2}}",
+      "expect": "unsupported_version",
+      "expectLayer": "override",
+      "effectiveVersion": null,
+      "hasObservation": null,
+      "observation": null
+    },
+    {
+      "name": "v2 project with invalid namespace",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"namespace\":\"Toy\"}}",
+      "override": "{\"schemaVersion\":1,\"router\":{\"maxBudgetUsd\":2}}",
+      "expect": "invalid_document",
+      "expectLayer": "project",
+      "effectiveVersion": null,
+      "hasObservation": null,
+      "observation": null
+    },
+    {
+      "name": "v2 project with reserved credential prefix",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"},{\"provider\":\"toy-other\",\"name\":\"TEMRAX_OBS_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "override": null,
+      "expect": "invalid_document",
+      "expectLayer": "project",
+      "effectiveVersion": null,
+      "hasObservation": null,
+      "observation": null
+    },
+    {
+      "name": "invalid v2 project cannot hide under a valid override",
+      "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"paths\":\"keep\"}}",
+      "override": "{\"schemaVersion\":2,\"router\":{\"timeoutMs\":120000}}",
+      "expect": "invalid_document",
+      "expectLayer": "project",
+      "effectiveVersion": null,
+      "hasObservation": null,
+      "observation": null
+    }
+  ],
+  "namespaces": [
+    {
+      "name": "default namespace",
+      "namespace": "observation",
+      "expect": "accept",
+      "refPrefix": "refs/temrax/observation/",
+      "fileRoot": ".temrax/observation/",
+      "variablePrefix": "TEMRAX_OBS_OBSERVATION_"
+    },
+    {
+      "name": "single word",
+      "namespace": "toy",
+      "expect": "accept",
+      "refPrefix": "refs/temrax/toy/",
+      "fileRoot": ".temrax/toy/",
+      "variablePrefix": "TEMRAX_OBS_TOY_"
+    },
+    {
+      "name": "single long word",
+      "namespace": "toyobservation",
+      "expect": "accept",
+      "refPrefix": "refs/temrax/toyobservation/",
+      "fileRoot": ".temrax/toyobservation/",
+      "variablePrefix": "TEMRAX_OBS_TOYOBSERVATION_"
+    },
+    {
+      "name": "32 characters",
+      "namespace": "toyaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": "accept",
+      "refPrefix": "refs/temrax/toyaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+      "fileRoot": ".temrax/toyaaaaaaaaaaaaaaaaaaaaaaaaaaaaa/",
+      "variablePrefix": "TEMRAX_OBS_TOYAAAAAAAAAAAAAAAAAAAAAAAAAAAAA_"
+    },
+    {
+      "name": "hyphenated (variable prefix not asserted)",
+      "namespace": "toy-team-obs",
+      "expect": "accept",
+      "refPrefix": "refs/temrax/toy-team-obs/",
+      "fileRoot": ".temrax/toy-team-obs/",
+      "variablePrefix": null
+    },
+    {
+      "name": "33 characters",
+      "namespace": "toyaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    },
+    {
+      "name": "uppercase",
+      "namespace": "Toy",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    },
+    {
+      "name": "double hyphen",
+      "namespace": "toy--obs",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    },
+    {
+      "name": "leading hyphen",
+      "namespace": "-toy",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    },
+    {
+      "name": "trailing hyphen",
+      "namespace": "toy-",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    },
+    {
+      "name": "underscore",
+      "namespace": "toy_obs",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    },
+    {
+      "name": "slash",
+      "namespace": "toy/obs",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    },
+    {
+      "name": "parent traversal",
+      "namespace": "../toy",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    },
+    {
+      "name": "empty",
+      "namespace": "",
+      "expect": "invalid_document",
+      "refPrefix": null,
+      "fileRoot": null,
+      "variablePrefix": null
+    }
+  ]
+}
