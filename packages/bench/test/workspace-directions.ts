@@ -32,7 +32,11 @@ function readDirections(register: string) {
     if (!match) continue;
     const number = Number(match[1]);
     const names =
-      number === 3 ? ['vcs-local'] : number === 15 ? ['temrax', 'mcp'] : quoted(match[2]!);
+      number === 3
+        ? ['vcs-local', 'telemetry']
+        : number === 15
+          ? ['temrax', 'mcp']
+          : quoted(match[2]!);
     const targets = match[3]!.trim();
     const range = /^Rows 1–(\d+)(?:\.|$)/.exec(targets);
     const earlier = range

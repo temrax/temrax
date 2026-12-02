@@ -1,0 +1,39 @@
+{
+  "main": false,
+  "run": "example-verify-run-1",
+  "scope": "example-scope",
+  "verdict": "GREEN",
+  "gate": null,
+  "seconds": 42,
+  "base_count": 3,
+  "selection": {
+    "unit": {
+      "files": ["example-a.test"]
+    }
+  },
+  "steps": [
+    {
+      "stage": "unit",
+      "name": "example-a.test",
+      "outcome": "passed",
+      "seconds": 2,
+      "statuses": null
+    }
+  ],
+  "window": null,
+  "selected_tests": [
+    {
+      "stage": "unit",
+      "name": "example-a.test",
+      "seconds": 2
+    }
+  ],
+  "candidate": "6666666666666666666666666666666666666666",
+  "tree": "7777777777777777777777777777777777777777",
+  "base_sha": "8888888888888888888888888888888888888888",
+  "branch": "example-branch",
+  "delivery": "example-delivery",
+  "process": {
+    "clean": true
+  }
+}

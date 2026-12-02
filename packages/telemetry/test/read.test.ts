@@ -1,0 +1,171 @@
+// The reader's contract for any adapter: only a listed version is decoded, and every failure is a
+// gap event, never zero and never a block.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { TelemetryContext, TelemetrySource } from '@temrax/core/observation';
+import { readTelemetryRecord } from '../src/index.ts';
+import { eventsOf, gapsOf, kindsOf, observedAt, recordOf, session, telemetry } from './support.ts';
+
+const record = recordOf('{"example":true}');
+
+function usageLine(overrides: Record<string, unknown> = {}) {
+  const { context = { ...telemetry.context, client: 'example' }, ...rest } = overrides;
+  return JSON.stringify({
+    schemaVersion: 1,
+    kind: 'usage',
+    eventId: 'a'.repeat(64),
+    occurredAt: null,
+    observedAt,
+    stream: 'operational',
+    source: { adapter: 'example-source', adapterVersion: 3, formatVersion: '7' },
+    context,
+    payload: {
+      provider: 'example',
+      model: 'example-model',
+      billing: null,
+      tokens: { input: 5, cachedInput: null, cacheWrite: null, output: 1, reasoning: null },
+    },
+    ...rest,
+  });
+}
+
+function source(behaviour: Partial<TelemetrySource>): TelemetrySource & { decoded: number } {
+  const stub = {
+    adapter: 'example-source',
+    adapterVersion: 3,
+    formatVersions: ['7'],
+    decoded: 0,
+    observeVersion: () => '7',
+    decode() {
+      stub.decoded++;
+      return [usageLine()];
+    },
+    ...behaviour,
+  };
+  return stub;
+}
+
+const gap = (reason: string, formatVersion: string | null) => ({
+  dimension: 'source',
+  reason,
+  records: 1,
+  formatVersion,
+});
+
+test('a listed version is decoded and its valid lines pass unchanged', () => {
+  const lines = readTelemetryRecord(source({}), record, telemetry);
+  assert.deepEqual(lines, [usageLine()]);
+});
+
+test('an unlisted version is one gap and is never decoded, never a zero usage', () => {
+  for (const version of ['8', '7.0', ' 7', '07']) {
+    const stub = source({ observeVersion: () => version });
+    const lines = readTelemetryRecord(stub, record, telemetry);
+    assert.equal(stub.decoded, 0, version);
+    assert.deepEqual(kindsOf(lines), ['gap'], version);
+    const expected = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/u.test(version) ? version : null;
+    assert.deepEqual(gapsOf(lines), [gap('unknown_format_version', expected)], version);
+  }
+});
+
+test('an unobservable version is a gap without a version', () => {
+  const stub = source({ observeVersion: () => null });
+  assert.deepEqual(gapsOf(readTelemetryRecord(stub, record, telemetry)), [
+    gap('unknown_format_version', null),
+  ]);
+  assert.equal(stub.decoded, 0);
+});
+
+test('a record the adapter refuses or a throwing decoder is an invalid-record gap', () => {
+  const unreadable = source({
+    observeVersion: () => {
+      throw new Error('unreadable');
+    },
+  });
+  assert.deepEqual(gapsOf(readTelemetryRecord(unreadable, record, telemetry)), [
+    gap('invalid_record', null),
+  ]);
+  const throwing = source({
+    decode: () => {
+      throw new Error('decoder failure');
+    },
+  });
+  assert.deepEqual(gapsOf(readTelemetryRecord(throwing, record, telemetry)), [
+    gap('invalid_record', '7'),
+  ]);
+  const notAList = source({ decode: () => 'not a list' as unknown as string[] });
+  assert.deepEqual(gapsOf(readTelemetryRecord(notAList, record, telemetry)), [
+    gap('invalid_record', '7'),
+  ]);
+});
+
+test('each line that is not a valid event of this adapter and read becomes a gap; the others stay', () => {
+  const refused = [
+    '{"not":"an event"}',
+    usageLine({
+      payload: { provider: 'example', model: 'example-model', billing: null, tokens: {} },
+    }),
+    usageLine({ source: { adapter: 'other-source', adapterVersion: 3, formatVersion: '7' } }),
+    usageLine({ source: { adapter: 'example-source', adapterVersion: 4, formatVersion: '7' } }),
+    usageLine({ source: { adapter: 'example-source', adapterVersion: 3, formatVersion: '8' } }),
+    usageLine({ stream: 'evaluation' }),
+    usageLine({ observedAt: '2030-01-02T03:04:06.000Z' }),
+    usageLine({ context: { ...telemetry.context, delivery: 'other-delivery' } }),
+    usageLine({ context: { delivery: 'example-delivery-7', run: 'example-run-7' } }),
+    usageLine({ context: { ...telemetry.context, role: 'example-role' } }),
+    42,
+  ];
+  const stub = source({ decode: () => [usageLine(), ...refused] as string[] });
+  const lines = readTelemetryRecord(stub, record, telemetry);
+  assert.equal(lines.length, 1 + refused.length);
+  assert.equal(lines[0], usageLine());
+  assert.deepEqual(
+    gapsOf(lines.slice(1)),
+    refused.map(() => gap('invalid_record', '7')),
+  );
+  const ids = eventsOf(lines).map((event) => event.eventId);
+  assert.equal(new Set(ids).size, ids.length, 'one id per gap place');
+});
+
+test('gaps keep the caller attribution and are the same on a second read', () => {
+  const stub = source({ observeVersion: () => '9' });
+  const first = readTelemetryRecord(stub, record, telemetry);
+  assert.deepEqual(first, readTelemetryRecord(stub, record, telemetry));
+  const [event] = eventsOf(first);
+  assert.deepEqual(event!.context, telemetry.context);
+  assert.equal(event!.occurredAt, null);
+  assert.equal(event!.observedAt, observedAt);
+  assert.notEqual(
+    event!.eventId,
+    eventsOf(readTelemetryRecord(stub, recordOf('{"example":false}'), telemetry))[0]!.eventId,
+  );
+});
+
+test('an invalid caller context is refused before the record is read', () => {
+  const contexts: TelemetryContext[] = [
+    { ...telemetry, context: { session: 'raw-session-id' } },
+    { ...telemetry, context: { ...telemetry.context, path: 'example' } as never },
+    { ...telemetry, observedAt: 'yesterday' },
+    { ...telemetry, stream: 'example' as never },
+  ];
+  for (const context of contexts) {
+    let observed = 0;
+    const stub = source({
+      observeVersion: () => {
+        observed++;
+        return '7';
+      },
+    });
+    assert.throws(() => readTelemetryRecord(stub, record, context), TypeError);
+    assert.equal(observed, 0);
+  }
+  assert.throws(
+    () => readTelemetryRecord(source({}), { bytes: 'text' } as never, telemetry),
+    TypeError,
+  );
+  assert.throws(
+    () => readTelemetryRecord(source({ adapter: 'Not A Key' }), record, telemetry),
+    TypeError,
+  );
+  assert.equal(session.length, 64);
+});
