@@ -59,6 +59,6 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M2
 
-| ID   | Title                                   | Requirements                                         | Status      | PR  |
-| ---- | --------------------------------------- | ---------------------------------------------------- | ----------- | --- |
-| M2.0 | Align the requirements register with M2 | REQ-CORE-011, REQ-OBS-007, REQ-OBS-013, REQ-SPEC-013 | in_progress | –   |
+| ID   | Title                                   | Requirements                                         | Status    | PR                                              |
+| ---- | --------------------------------------- | ---------------------------------------------------- | --------- | ----------------------------------------------- |
+| M2.0 | Align the requirements register with M2 | REQ-CORE-011, REQ-OBS-007, REQ-OBS-013, REQ-SPEC-013 | delivered | [#42](https://github.com/temrax/temrax/pull/42) |
