@@ -2,6 +2,7 @@ import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax
 import type { VerificationOutcomePayload } from '@temrax/schema/observer-event';
 import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
 import {
+  isCountToken,
   isPlainObject,
   readJsonObject,
   schemaVersionOf,
@@ -22,10 +23,13 @@ const isText = (value: unknown): value is string =>
   value.length > 0 &&
   value.length <= 256 &&
   !/[\u0000-\u001f]/u.test(value);
-const isCount = (value: unknown) =>
-  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-const isNullOr = (check: (value: unknown) => boolean) => (value: unknown) =>
-  value === null || check(value);
+type FieldCheck = (value: unknown, token: string | undefined) => boolean;
+// A count is judged by its source token: JSON.parse would round 0.99999999999999999 to 1.
+const isCount: FieldCheck = (value, token) => typeof value === 'number' && isCountToken(token);
+const isNullOr =
+  (check: FieldCheck): FieldCheck =>
+  (value, token) =>
+    value === null || check(value, token);
 const isCommit = (value: unknown) => typeof value === 'string' && commit.test(value);
 
 const verdicts = {
@@ -34,9 +38,12 @@ const verdicts = {
   UNKNOWN: 'blocked',
 } as const satisfies Record<string, VerificationOutcomePayload['status']>;
 
-// Every key of the recorded format with the shape it must have. Keys the adapter never reads are
-// still checked, so a malformed record is refused as a whole and never read in part.
-const recordedFields: Readonly<Record<string, (value: unknown) => boolean>> = {
+// Every key of the recorded format with the shape it must have; a key of another shape refuses the
+// whole record. The five containers `selection`, `steps`, `window`, `selected_tests` and
+// `process` hold the producing verifier's own plan, step list and working state: they are opaque
+// to this adapter, checked for their JSON type only, never read and never carried, so no output
+// depends on their content.
+const recordedFields: Readonly<Record<string, FieldCheck>> = {
   main: (value) => typeof value === 'boolean',
   run: isText,
   scope: isText,
@@ -65,25 +72,27 @@ const hasRecordedKeys = (document: Record<string, unknown>) => {
 };
 
 function observeVersion(record: TelemetryRecord): string | null {
-  const { document } = readJsonObject(record, maximumRecordBytes);
-  const version = schemaVersionOf(document);
+  const json = readJsonObject(record, maximumRecordBytes);
+  const version = schemaVersionOf(json);
   if (version !== null) return version;
-  return hasRecordedKeys(document) ? recordedFormat : null;
+  return hasRecordedKeys(json.document) ? recordedFormat : null;
 }
 
 interface RecordedVerification {
   readonly run: string;
   readonly verdict: keyof typeof verdicts;
   readonly gate: boolean | null;
-  readonly selection: object | null;
+  readonly base_count: number | null;
   readonly candidate: string | null;
 }
 
 function readRecorded(record: TelemetryRecord): RecordedVerification {
-  const { document } = readJsonObject(record, maximumRecordBytes);
+  const { document, numberToken } = readJsonObject(record, maximumRecordBytes);
   if (
     !hasRecordedKeys(document) ||
-    !Object.entries(recordedFields).every(([key, check]) => check(document[key]))
+    !Object.entries(recordedFields).every(([key, check]) =>
+      check(document[key], numberToken(document, key)),
+    )
   )
     throw new TelemetryRecordRefusal();
   return document as unknown as RecordedVerification;
@@ -117,7 +126,8 @@ function decodeVerification(
     eventLine(frame, 'verification_outcome', 'outcome', {
       run: sha256(`verify-run\n${verification.run}`),
       status: verdicts[verification.verdict],
-      complete: verification.selection !== null,
+      // The exit record of a verify that ended before its plan ran has no base count.
+      complete: verification.base_count !== null,
       gateValid: verification.gate,
       candidate: verification.candidate,
     }),
@@ -127,8 +137,8 @@ function decodeVerification(
 /**
  * A recorded verify result (the record verify wrote before Temrax's own verify exists; live
  * verify is a named gap of this phase) as one `verification_outcome`. Only the verdict, the gate
- * state, whether verify ran its plan and the candidate commit are read; the run id leaves only as
- * a SHA-256 pseudonym. Scope, branch, delivery, selection, steps and window stay in the record.
+ * state, whether verify ran its plan (a base count present) and the candidate commit are read; the
+ * run id leaves only as a SHA-256 pseudonym. Nothing else leaves the record.
  */
 export const verifyResultSource: TelemetrySource = Object.freeze({
   adapter,

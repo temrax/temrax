@@ -169,3 +169,35 @@ test('an invalid caller context is refused before the record is read', () => {
   );
   assert.equal(session.length, 64);
 });
+
+test('a decoder cannot change the attribution it is checked against, nor the caller object', () => {
+  const caller = {
+    stream: 'operational' as const,
+    observedAt,
+    context: { delivery: 'example-delivery-7', run: 'example-run-7', session },
+  };
+  const redirected = { ...caller.context, client: 'example', delivery: 'example-delivery-8' };
+  const mutating = source({
+    decode(_record, _version, given) {
+      (given.context as { delivery?: string }).delivery = 'example-delivery-8';
+      return [usageLine({ context: redirected })];
+    },
+  });
+  assert.deepEqual(gapsOf(readTelemetryRecord(mutating, record, caller)), [
+    gap('invalid_record', '7'),
+  ]);
+  const rebuilding = source({
+    decode(_record, _version, given) {
+      Object.assign(given, { context: redirected });
+      return [usageLine({ context: redirected })];
+    },
+  });
+  assert.deepEqual(gapsOf(readTelemetryRecord(rebuilding, record, caller)), [
+    gap('invalid_record', '7'),
+  ]);
+  const returning = source({ decode: () => [usageLine({ context: redirected })] });
+  assert.deepEqual(gapsOf(readTelemetryRecord(returning, record, caller)), [
+    gap('invalid_record', '7'),
+  ]);
+  assert.equal(caller.context.delivery, 'example-delivery-7');
+});

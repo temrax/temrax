@@ -143,6 +143,6 @@ export const routerResultSource: TelemetrySource = Object.freeze({
   adapterVersion,
   formatVersions: Object.freeze(['1']),
   observeVersion: (record: TelemetryRecord) =>
-    schemaVersionOf(readJsonObject(record, maximumResultBytes).document),
+    schemaVersionOf(readJsonObject(record, maximumResultBytes)),
   decode: decodeResult,
 });

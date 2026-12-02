@@ -53,34 +53,83 @@ export function recordText(record: TelemetryRecord, maximumBytes: number): strin
 export const isPlainObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
-/** One JSON object per record, read closed: no duplicate or reserved key at any depth. */
-export function readJsonObject(
-  record: TelemetryRecord,
-  maximumBytes: number,
-): {
+const largestCount = BigInt(Number.MAX_SAFE_INTEGER);
+// Beyond this exponent no token can name a count; refusing it keeps the arithmetic small.
+const largestShift = 32;
+
+/**
+ * The exact value of a JSON number token when it is an integer, else `null`. JSON.parse rounds
+ * (`0.99999999999999999` becomes 1, `-1e-400` becomes 0), so counts and versions are judged by
+ * their source token, as the schema readers judge them by exact decimal value.
+ */
+export function exactInteger(token: string | undefined): bigint | null {
+  const match = /^(-?)(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/u.exec(token ?? '');
+  if (!match) return null;
+  const [, sign, whole, fraction = '', exponent = '0'] = match;
+  const digits = (whole! + fraction).replace(/^0+/u, '');
+  const shift = Number(exponent) - fraction.length; // value = digits × 10^shift
+  if (digits === '') return 0n;
+  if (shift > largestShift) return null;
+  let value: bigint;
+  if (shift >= 0) value = BigInt(digits) * 10n ** BigInt(shift);
+  else if (-shift >= digits.length || !/^0+$/u.test(digits.slice(shift))) return null;
+  else value = BigInt(digits.slice(0, shift));
+  return sign === '-' ? -value : value;
+}
+
+export const isCountToken = (token: string | undefined): boolean => {
+  const value = exactInteger(token);
+  return value !== null && value >= 0n && value <= largestCount;
+};
+
+export interface JsonRecord {
   readonly text: string;
   readonly document: Record<string, unknown>;
-} {
+  /** The source token of a number member, for exact checks; `undefined` for other members. */
+  numberToken(holder: object, key: string): string | undefined;
+}
+
+type SourceReviver = (
+  this: object,
+  key: string,
+  value: unknown,
+  context?: { source?: string },
+) => unknown;
+
+/** One JSON object per record, read closed: no duplicate or reserved key at any depth. */
+export function readJsonObject(record: TelemetryRecord, maximumBytes: number): JsonRecord {
   const text = recordText(record, maximumBytes);
+  const tokens = new WeakMap<object, Map<string, string>>();
+  const keepToken: SourceReviver = function (key, value, context) {
+    if (typeof value === 'number' && context?.source !== undefined) {
+      const members = tokens.get(this) ?? new Map<string, string>();
+      tokens.set(this, members.set(key, context.source));
+    }
+    return value;
+  };
   let document: unknown;
   try {
-    document = JSON.parse(text);
+    document = JSON.parse(text, keepToken as Parameters<typeof JSON.parse>[1]);
   } catch {
     throw new TelemetryRecordRefusal();
   }
   if (!isPlainObject(document) || hasDuplicateOrReservedKey(text))
     throw new TelemetryRecordRefusal();
-  return { text, document };
+  return {
+    text,
+    document,
+    numberToken: (holder, key) => tokens.get(holder)?.get(key),
+  };
 }
 
 /**
- * The integer `schemaVersion` of a JSON record as an exact version string, `null` when the record
- * has none (another format), and a refusal for a version that is no positive integer.
+ * The `schemaVersion` of a JSON record as an exact version string: `null` when the record has none
+ * (another format), a refusal when its exact value is no positive integer.
  */
-export function schemaVersionOf(document: Record<string, unknown>): string | null {
-  if (!Object.hasOwn(document, 'schemaVersion')) return null;
-  const version = document.schemaVersion;
-  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1)
+export function schemaVersionOf(json: JsonRecord): string | null {
+  if (!Object.hasOwn(json.document, 'schemaVersion')) return null;
+  const version = exactInteger(json.numberToken(json.document, 'schemaVersion'));
+  if (version === null || version < 1n || version > largestCount)
     throw new TelemetryRecordRefusal();
   return String(version);
 }

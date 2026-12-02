@@ -1,5 +1,11 @@
 import type { TelemetryContext } from '@temrax/core/observation';
-import type { EventContext, GapPayload, ObserverEvent } from '@temrax/schema/observer-event';
+import {
+  ObserverEventRefusal,
+  parseObserverEvent,
+  type EventContext,
+  type GapPayload,
+  type ObserverEvent,
+} from '@temrax/schema/observer-event';
 import { sha256 } from './record.ts';
 
 type Kind = ObserverEvent['kind'];
@@ -32,8 +38,8 @@ function contextOf(frame: RecordFrame): EventContext {
     : { ...frame.telemetry.context, client: frame.client };
 }
 
-/** One observer event of schema version 1 as a JSON line. Neither record carries a time. */
-export function eventLine<K extends Kind>(
+/** One event as a JSON line, not yet checked. Neither source record carries a time. */
+export function buildEventLine<K extends Kind>(
   frame: RecordFrame,
   kind: K,
   place: string,
@@ -54,6 +60,39 @@ export function eventLine<K extends Kind>(
     context: contextOf(frame),
     payload,
   });
+}
+
+export function isValidEvent(line: string): boolean {
+  try {
+    parseObserverEvent(line);
+    return true;
+  } catch (error) {
+    if (error instanceof ObserverEventRefusal) return false;
+    throw error;
+  }
+}
+
+/**
+ * One event of schema version 1 as a JSON line that `parseObserverEvent` reads. A value the
+ * schema refuses (a path in a model name, free text in a catalogue name) never leaves an adapter:
+ * the line becomes a gap `source`/`invalid_record` at the same place. Only a context that cannot
+ * form any valid event is a `TypeError`.
+ */
+export function eventLine<K extends Kind>(
+  frame: RecordFrame,
+  kind: K,
+  place: string,
+  payload: PayloadOf<K>,
+): string {
+  const line = buildEventLine(frame, kind, place, payload);
+  if (isValidEvent(line)) return line;
+  const gap = buildEventLine(frame, 'gap', place, {
+    dimension: 'source',
+    reason: 'invalid_record',
+    records: 1,
+  });
+  if (isValidEvent(gap)) return gap;
+  throw new TypeError('invalid telemetry context');
 }
 
 export const gapLine = (frame: RecordFrame, place: string, payload: GapPayload): string =>

@@ -48,13 +48,51 @@ test('verdicts map to statuses; an exit record without a plan is incomplete', ()
   assert.equal(outcome((record) => (record.verdict = 'RED')).status, 'failed');
   const exit = outcome((record) => {
     record.verdict = 'UNKNOWN';
+    record.base_count = null;
     record.selection = null;
     record.steps = [];
     record.selected_tests = null;
   });
   assert.deepEqual([exit.status, exit.complete], ['blocked', false]);
+  assert.equal(outcome((record) => (record.base_count = 0)).complete, true);
   assert.equal(outcome((record) => (record.gate = true)).gateValid, true);
   assert.equal(outcome((record) => (record.candidate = 'a'.repeat(64))).candidate, 'a'.repeat(64));
+});
+
+test('the opaque containers are never read: their content changes no output value', () => {
+  const payload = (record: object) => eventsOf(read(record))[0]!.payload;
+  const expected = payload(fixtureObject(name));
+  const changed = twin((record) => {
+    record.selection = { unexpected: true };
+    record.steps = [null, 'example', { other: 1 }];
+    record.window = {};
+    record.selected_tests = [1];
+    record.process = { unexpected: [] };
+  });
+  assert.deepEqual(payload(changed), expected);
+  const emptied = twin((record) => {
+    record.selection = null;
+    record.window = null;
+    record.selected_tests = null;
+    record.process = null;
+  });
+  assert.deepEqual(payload(emptied), expected);
+});
+
+test('counts are judged by their exact source token, not by the rounded number', () => {
+  const text = fixtureText(name);
+  const withSeconds = (token: string) => text.replace('"seconds": 42', `"seconds": ${token}`);
+  assert.ok(withSeconds('1').includes('"seconds": 1'), 'the fixture names seconds');
+  for (const token of ['-1e-400', '0.99999999999999999', '1.5', '-1', '9007199254740992'])
+    assert.deepEqual(gapsOf(read(withSeconds(token))), [
+      gap('source', 'invalid_record', 'recorded-1'),
+    ]);
+  for (const token of ['42', '42.0', '4.2e1', '0', '-0', '9007199254740991'])
+    assert.equal(eventsOf(read(withSeconds(token)))[0]!.kind, 'verification_outcome', token);
+  const withBase = text.replace('"base_count": 3', '"base_count": 2.9999999999999999');
+  assert.deepEqual(gapsOf(read(withBase)), [gap('source', 'invalid_record', 'recorded-1')]);
+  const withVersion = text.replace('{', '{ "schemaVersion": 0.99999999999999999,');
+  assert.deepEqual(gapsOf(read(withVersion)), [gap('source', 'invalid_record', null)]);
 });
 
 test('a record without a candidate is an attribution gap, not an outcome', () => {
@@ -73,6 +111,10 @@ test('claim 8: the valid twin is read; an invalid twin and an unknown version ar
     twin((record) => (record.gate = 'yes')),
     twin((record) => (record.seconds = -1)),
     twin((record) => (record.steps = null)),
+    twin((record) => (record.steps = {})),
+    twin((record) => (record.selection = [])),
+    twin((record) => (record.window = 'example')),
+    twin((record) => (record.selected_tests = {})),
     twin((record) => (record.main = 'false')),
     twin((record) => (record.process = [])),
   ];

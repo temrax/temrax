@@ -6,7 +6,7 @@ import {
   type GapPayload,
   type ObserverEvent,
 } from '@temrax/schema/observer-event';
-import { gapLine, type RecordFrame } from './event-line.ts';
+import { buildEventLine, type RecordFrame } from './event-line.ts';
 import { sha256 } from './record.ts';
 
 // The attribution the caller gave; an adapter may add its own client but never change these.
@@ -45,9 +45,19 @@ function isAdmitted(
 
 // A gap of the reader itself. A version token the event schema refuses is reported as unknown.
 function readerGap(frame: RecordFrame, place: string, payload: GapPayload): string {
-  const line = gapLine(frame, place, payload);
+  const line = buildEventLine(frame, 'gap', place, payload);
   if (parsed(line) !== null) return line;
-  return gapLine({ ...frame, formatVersion: null }, place, payload);
+  return buildEventLine({ ...frame, formatVersion: null }, 'gap', place, payload);
+}
+
+// An independent, frozen copy of the caller's context: the adapter reads it and cannot change the
+// attribution the reader checks its lines against, nor the caller's own object.
+function snapshotOf(telemetry: TelemetryContext): TelemetryContext {
+  return Object.freeze({
+    stream: telemetry.stream,
+    observedAt: telemetry.observedAt,
+    context: Object.freeze({ ...telemetry.context }),
+  });
 }
 
 function checkedFrame(
@@ -64,7 +74,11 @@ function checkedFrame(
   };
   // The caller's adapter, stream, time and attribution must form a valid event before any read.
   const probe = parsed(
-    gapLine(frame, 'probe', { dimension: 'source', reason: 'invalid_record', records: 1 }),
+    buildEventLine(frame, 'gap', 'probe', {
+      dimension: 'source',
+      reason: 'invalid_record',
+      records: 1,
+    }),
   );
   if (probe === null || !sameAttribution(probe.context, telemetry.context))
     throw new TypeError('invalid telemetry source or context');
@@ -81,9 +95,10 @@ function checkedFrame(
 export function readTelemetryRecord(
   source: TelemetrySource,
   record: TelemetryRecord,
-  telemetry: TelemetryContext,
+  caller: TelemetryContext,
 ): readonly string[] {
   if (!(record?.bytes instanceof Uint8Array)) throw new TypeError('invalid telemetry record');
+  const telemetry = snapshotOf(caller);
   const frame = checkedFrame(source, record, telemetry);
   let version: string | null;
   try {
