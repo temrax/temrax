@@ -103,6 +103,12 @@ the turn ends, and that bound is several times the billed cost (open gap below);
 stops large reviews before their verdict. The ceiling is the owner's decision; the replay of #35
 under the raise to `pin-2` below shows why 8 USD was not enough.
 
+**Named gap (owner decision): a review as large as the replay of #35 does not finish within
+20 USD either.** Once a review's context passes 272 KB, the bound reserves about 1.9 USD per model
+response, about 14 times its cost. Such a round stops with `budget_exceeded` and falls back as
+below, recorded. A later router package that bounds each response by reported usage closes the
+gap.
+
 ## Proof
 
 One review through the router at `1024260` (`main` with the in-attempt budget, the applicable
