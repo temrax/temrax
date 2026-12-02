@@ -53,6 +53,23 @@ export interface AttemptRequest {
   readonly release: AttemptRelease;
   readonly signal?: AbortSignal | undefined;
   readonly deadline?: number | undefined;
+  // Set only for an attempt under API billing in a job with a budget.
+  readonly spend?: SpendLimit | undefined;
+}
+
+// Rates in US dollars per million tokens.
+export interface SpendRates {
+  readonly inputPerMillion: number;
+  readonly outputPerMillion: number;
+}
+
+// What an API attempt may still spend, in US dollars, and the rates that apply to its model: the
+// rates of an ordinary request, and `above` for a request at or above a long-context threshold.
+// An adapter that learns its usage only at the end starts no model step whose conservative bound
+// would pass `remainingUsd`.
+export interface SpendLimit extends SpendRates {
+  readonly remainingUsd: number;
+  readonly above?: (SpendRates & { readonly thresholdTokens: number }) | undefined;
 }
 
 // What a provider reports. `evidencedModel` is the model the provider says answered, never the
@@ -63,6 +80,8 @@ export interface AttemptReport {
   readonly usage: Usage | null;
   readonly text: string | null;
   readonly detail: string | null;
+  // True when the adapter stopped the attempt because its spend limit would be passed.
+  readonly budgetReached?: boolean;
 }
 
 // A provider adapter: one transport for one provider and one kind of billing. `switchReasons`
@@ -106,6 +125,7 @@ export function report(
     usage: fields.usage ?? null,
     text: fields.text ?? null,
     detail: fields.detail ?? null,
+    ...(fields.budgetReached === true ? { budgetReached: true } : {}),
   };
 }
 

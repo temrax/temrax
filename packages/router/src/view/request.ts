@@ -2,7 +2,16 @@ import { RouterRefusal } from '../refusal.ts';
 import { OPERATIONS } from '../types.ts';
 import type { Operation } from '../types.ts';
 import type { WithheldReason } from './release-rules.ts';
-import { deepFreeze, isIntactView, rulesOf, sha256, viewItems, withheldLinesOf } from './view.ts';
+import { changesText } from './read-functions.ts';
+import {
+  deepFreeze,
+  isIntactView,
+  rulesOf,
+  sha256,
+  SIDES,
+  viewItems,
+  withheldLinesOf,
+} from './view.ts';
 import type { ReviewView } from './view.ts';
 
 export interface Attachment {
@@ -87,6 +96,29 @@ function composeText(view: ReviewView, prompt: string, attachments: readonly Att
   ].join('\n\n');
 }
 
+// The text the receiver reads from a view on every route: the path and text of each released file
+// of both sides, and `changes.txt` (commit pair, change list, omission items as listed, released
+// diffs). Built from the bound view only. No fragment holds a "\n", so a fragment found here lies
+// inside one line of one piece.
+function releasedText(view: ReviewView): string {
+  return [
+    ...SIDES.flatMap((side) => view.files[side].flatMap((file) => [file.path, file.text])),
+    changesText(view),
+  ].join('\n');
+}
+
+// Whether the texts hold a fragment of a withheld blob that the view does not also release. A
+// fragment the receiver reads in the view anyway reveals nothing; the released text is built only
+// when a fragment is found.
+function holdsWithheldOnly(view: ReviewView, texts: readonly string[]): boolean {
+  const found = [...withheldLinesOf(view)].filter((fragment) =>
+    texts.some((text) => text.includes(fragment)),
+  );
+  if (found.length === 0) return false;
+  const released = releasedText(view);
+  return found.some((fragment) => !released.includes(fragment));
+}
+
 // Binds a request to a view. Nothing is sent from here; dispatch sends only a request bound here.
 export function bindRequest(view: ReviewView, input: RequestInput): BoundRequest {
   if (!isIntactView(view))
@@ -113,9 +145,7 @@ export function bindRequest(view: ReviewView, input: RequestInput): BoundRequest
   const rules = rulesOf(view);
   if (texts.some((text) => rules.secret(text)))
     throw refuse('the request holds secret-like content');
-  const withheld = withheldLinesOf(view);
-  if (texts.some((text) => [...withheld].some((line) => text.includes(line))))
-    throw refuse('the request holds content of a withheld file');
+  if (holdsWithheldOnly(view, texts)) throw refuse('the request holds content of a withheld file');
 
   const items = viewItems(view);
   const required = new Set(input.required ?? []);

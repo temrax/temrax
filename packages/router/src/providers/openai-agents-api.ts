@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { clearTimeout, setTimeout } from 'node:timers';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Usage } from '@temrax/pricing';
+import { boundUsd, highestRates, stepRates } from '../spend.ts';
+import type { SpendRates } from '../types.ts';
 import { count, MODEL_PATTERN, report } from '../types.ts';
 import type { AttemptReport, AttemptRequest, Outcome, ProviderAdapter } from '../types.ts';
 import { field, text } from './process.ts';
@@ -114,6 +116,15 @@ export function agentsUsage(native: unknown): Usage | null {
   };
 }
 
+// Under a spend limit the turn's cost is bounded without the provider's usage, which arrives only
+// at its end. A token is at least one UTF-8 byte, so the bytes of everything the model reads bound
+// its input tokens; every model step reads the whole context again; a step writes the output it
+// shows plus at most this many tokens it does not show. No step starts whose bound would pass the
+// remaining budget.
+export const STEP_OUTPUT_ALLOWANCE = 4096;
+
+const utf8 = (value: string) => Buffer.byteLength(value, 'utf8');
+
 const TERMINAL = /^agent\.session\.turn\.(completed|failed|cancelled)$/u;
 
 // A structured refusal of the model: a refusal event, a refusal content part or output item, or a
@@ -150,6 +161,71 @@ async function runSession(
   const functions = request.release?.functions;
   if (!functions) return report('invalid_response', { detail: 'no released view' });
   const names = functions.definitions.map((definition) => definition.name).sort();
+
+  const spend = request.spend;
+  let context =
+    utf8(INSTRUCTIONS) + utf8(JSON.stringify(functions.definitions)) + utf8(request.prompt);
+  // The bound in US dollars of every admitted step and everything shown so far, and the rates of the
+  // step that runs now.
+  let bound = 0;
+  let rates: SpendRates | null = null;
+  let budgetReached = false;
+  const shownOutput = (size: number) => {
+    if (rates !== null) bound += boundUsd(rates, 0, size);
+  };
+  // Usage the provider reports with a new function call, while the model waits for its result,
+  // counts every token of the finished steps, in tiers it does not split. Priced at the highest
+  // rates, with one more output allowance as margin, it replaces the estimate of those steps when
+  // it is lower. It counts only once, before the next step is admitted, and only when it grew: a
+  // repeated event or an older report never takes back the reservation of an admitted step.
+  let lastReported = -1;
+  const reported = (native: unknown, actions: unknown) => {
+    if (spend === undefined) return;
+    const fresh =
+      Array.isArray(actions) &&
+      actions.some((action) => {
+        const id = text(field(action, 'call_id'));
+        return field(action, 'type') === 'function_call' && id !== null && !answered.has(id);
+      });
+    if (!fresh) return;
+    const counted = agentsUsage(native);
+    const input = counted?.input_tokens;
+    const output = counted?.output_tokens;
+    if (input === undefined || output === undefined) return;
+    if (!(input + output > lastReported)) return;
+    lastReported = input + output;
+    const top = highestRates(spend);
+    const exact = boundUsd(top, input, output) + boundUsd(top, 0, STEP_OUTPUT_ALLOWANCE);
+    bound = Math.min(bound, exact);
+  };
+  // Text the model shows is output of its step and context of the next one. Every text delta and
+  // every finished text counts in full, so a text sent both ways counts twice: the bound only gets
+  // stricter, and no text depends on matching its pieces.
+  const shownText = (type: string, event: Json) => {
+    let size = 0;
+    if (type.endsWith('.delta') && typeof event.delta === 'string') size = utf8(event.delta);
+    else if (type.endsWith('.done') && typeof event.text === 'string') size = utf8(event.text);
+    shownOutput(size);
+    context += size;
+  };
+  // Admits the next model step, or refuses it when its bound would pass the remaining budget.
+  const admitStep = (): boolean => {
+    if (spend === undefined) return true;
+    const next = stepRates(spend, context);
+    const step = boundUsd(next, context, STEP_OUTPUT_ALLOWANCE);
+    if (!(bound + step <= spend.remainingUsd)) {
+      budgetReached = true;
+      return false;
+    }
+    bound += step;
+    rates = next;
+    return true;
+  };
+  if (!admitStep())
+    return report('limit_exceeded', {
+      detail: 'the budget allows no model step',
+      budgetReached: true,
+    });
 
   // The turn ends at its limit or the request deadline even when the stream or a request hangs:
   // the timer aborts every request of the turn. Cleanup requests have their own bound.
@@ -266,12 +342,19 @@ async function runSession(
       } catch {
         // stays `null`
       }
+      const name = String(field(action, 'name'));
       let output: string;
       try {
-        output = functions.call(String(field(action, 'name')), argumentText);
+        output = functions.call(name, argumentText);
       } catch {
         return halt('invalid_response', 'a read function failed');
       }
+      // The call is output the model showed; call and result are context of the next step,
+      // which starts only when its bound stays within the budget.
+      const shown = utf8(name) + utf8(argumentText);
+      shownOutput(shown);
+      context += shown + utf8(output);
+      if (!admitStep()) return halt('limit_exceeded', 'the budget allows no further model step');
       let sent;
       try {
         sent = await call('POST', `/agents/sessions/${session}/events`, {
@@ -320,6 +403,7 @@ async function runSession(
           verified = true;
         }
         if (type === 'agent.session.requires_action') {
+          reported(field(event.session, 'usage'), field(event.session, 'required_actions'));
           const required = field(event.session, 'required_actions');
           if (Array.isArray(required)) await respond(required);
           else {
@@ -333,6 +417,7 @@ async function runSession(
           }
           if (stop) return 'stop';
         }
+        if (type.endsWith('.delta') || type.endsWith('.done')) shownText(type, event);
         if (type === 'agent.session.turn.output_text.done') answer = text(event.text);
         if (refusalEvent(event)) refused = true;
         if (TERMINAL.test(type)) {
@@ -387,7 +472,13 @@ async function runSession(
       });
     let state = await consume(created.response);
     let reconnects = 0;
-    while (state === 'eof') {
+    // Under a spend limit the bound needs every event of the turn; after a lost stream no event
+    // stream or session state proves what the model showed meanwhile, so the attempt stops.
+    if (state === 'eof' && spend !== undefined) {
+      budgetReached = true;
+      halt('limit_exceeded', 'the event stream was lost; the bound cannot be kept');
+    }
+    while (state === 'eof' && spend === undefined) {
       if (session === null || reconnects >= limits.reconnects) {
         halt('unavailable', 'the event stream ended without a terminal event');
         break;
@@ -457,11 +548,12 @@ async function runSession(
       }
     }
     const known = { evidencedModel, usage };
-    // A refusal outranks every other end, as with the Claude CLI.
-    if (refused) return report('model_refused', { ...known, detail: 'the model refused' });
+    // A refusal outranks every other end, as with the Claude CLI; a budget stop keeps its signal.
+    if (refused)
+      return report('model_refused', { ...known, detail: 'the model refused', budgetReached });
     const ended = terminal as { type: string; error: unknown } | null;
     const halted = stop as AttemptReport | null;
-    if (halted) return { ...halted, ...known };
+    if (halted) return { ...halted, ...known, ...(budgetReached ? { budgetReached: true } : {}) };
     if (ended?.type === 'agent.session.turn.completed')
       return report('completed', { ...known, text: answer });
     if (ended?.type === 'agent.session.turn.failed')
