@@ -172,7 +172,10 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   enforce. In WSL the client must be installed where `:minimal` reaches it (a system install such
   as `/usr/local`); from a user install under the home, the sandbox cannot start Codex's helper and
   every command is refused. No `config.toml` of the Codex home is loaded (`--ignore-user-config`),
-  so none can add to the profile. Features a review does not need are off (connectors, plugins,
+  so none can add to the profile. The model is not shown its permission profile or environment
+  context (`include_permissions_instructions`, `include_environment_context` off): the sandbox
+  enforces the profile, and a model told a path is denied skips the read the probe must observe.
+  Features a review does not need are off (connectors, plugins,
   hooks, browsers, computer use, sub-agents, memories, and the image tools, whose viewer reads a
   file in the client's own process); Codex 0.167.1 still offers its
   agent-collaboration tools, and a call to one fails the profile probe.

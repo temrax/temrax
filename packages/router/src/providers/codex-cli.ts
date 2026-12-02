@@ -90,6 +90,12 @@ export function codexConfig(profile: CodexProfile): string[] {
     'windows.sandbox="mxc"',
     '-c',
     'windows.allow_mxc=true',
+    // The model is not told its permission profile: the sandbox enforces it, and a model told a
+    // path is denied skips the attempt the profile probe must observe.
+    '-c',
+    'include_permissions_instructions=false',
+    '-c',
+    'include_environment_context=false',
     '-c',
     `features={${TOOLS_OFF.map((feature) => `${feature}=false`).join(',')}}`,
   ];
