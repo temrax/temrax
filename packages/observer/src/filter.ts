@@ -1,0 +1,300 @@
+// Privacy filter (REQ-OBS-006, REQ-OBS-009, claim 20). It runs before any record is written: in
+// the emitter before the inbox, and again in the collector before the journal. The event schema
+// already has no field for a prompt, answer, path or transcript; the filter treats the three
+// places where private data can still arrive: the session identifier, the free-text note and
+// what the note mentions.
+import {
+  ObserverEventRefusal,
+  parseObserverEvent,
+  type ObserverEvent,
+  type ObserverEventRefusalCode,
+} from '@temrax/schema/observer-event';
+import type { ObservationSettings } from '@temrax/core/observation';
+import { pseudonym } from './digest.ts';
+
+export type FilterSettings = Pick<ObservationSettings, 'freeText' | 'paths'>;
+
+/** What happened to the optional free-text note. */
+export type NoteTreatment =
+  'absent' | 'kept' | 'rewritten' | 'dropped_free_text' | 'dropped_secret' | 'dropped_shape';
+
+export interface FilterChanges {
+  readonly session: 'absent' | 'kept' | 'pseudonymized';
+  readonly note: NoteTreatment;
+  /** Paths in the note that were shortened or pseudonymized. */
+  readonly paths: number;
+  /** Identifiers of the UUID form in the note that were pseudonymized. */
+  readonly identifiers: number;
+}
+
+export type FilterRefusalReason = ObserverEventRefusalCode | 'not_an_object';
+
+export type FilterOutcome =
+  | {
+      readonly status: 'kept';
+      /** The exact line that `parseObserverEvent` accepted; this is what gets written. */
+      readonly line: string;
+      readonly event: ObserverEvent;
+      readonly changes: FilterChanges;
+    }
+  | { readonly status: 'refused'; readonly reason: FilterRefusalReason };
+
+const digestPattern = /^[0-9a-f]{64}$/u;
+// A note longer than this is not shortened; it is dropped.
+const noteInputLimit = 4096;
+const noteOutputLimit = 256;
+// Control characters and line or paragraph separators: a note is one line of plain text.
+const lineBreakOrControl = (text: string): boolean =>
+  [...text].some((character) => {
+    const code = character.codePointAt(0)!;
+    return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
+  });
+
+// Secret shapes beyond the reader's fixed recognizers. A hit drops the whole note: a partial
+// redaction could leave the rest of a secret behind.
+const secretShapes: readonly RegExp[] = [
+  // Assignments to secret-named keys, as in configuration files and command lines.
+  /\b(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|credential|auth(?:orization)?|cookie|session[_-]?key)s?\b\s*["']?\s*[:=]/iu,
+  // JSON Web Tokens.
+  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./u,
+  // Key blocks of any kind.
+  /-----BEGIN [A-Z0-9 ]+-----/u,
+  // Common vendor token prefixes.
+  /\b(?:xox[abposr]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{16,}|[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{20,})/u,
+  // Locations that carry credentials or a query.
+  /[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*(?:@|\?\S*=)/u,
+  // Mail addresses.
+  /[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+/u,
+];
+// Checked after paths and identifiers are replaced: a long token that mixes letters and digits is a
+// key, a hash or an opaque token.
+const longToken =
+  /(?<![A-Za-z0-9+/_=-])(?=[A-Za-z0-9+/_=-]*[0-9])(?=[A-Za-z0-9+/_=-]*[A-Za-z])[A-Za-z0-9+/_=-]{32,}/u;
+// Anything that still starts a host path after the replacement.
+const hostPathLeft = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\/u;
+const uuid = /\b[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}\b/gu;
+
+// Where a path may begin: a location with a scheme, a drive, a network share, a home folder or a
+// root. The character before it decides whether it is a start or a separator inside a word.
+const pathStart = /[A-Za-z][A-Za-z0-9+.-]*:\/\/|[A-Za-z]:[\\/]|\\\\|~[\\/]|\/(?=\S)/gu;
+const openers = new Set([...' \t"\'`([{<=,;:']);
+const trailing = new Set([...'.,;:!?)]}>"\'`']);
+
+function startsPath(text: string, index: number, match: string): boolean {
+  const before = index === 0 ? '' : text[index - 1]!;
+  if (match.startsWith('/') || match.startsWith('~')) return before === '' || openers.has(before);
+  if (match.startsWith('\\')) return before === '' || !/[A-Za-z0-9]/u.test(before);
+  return before === '' || !/[A-Za-z0-9+.-]/u.test(before);
+}
+
+function findPathStart(text: string, from: number): number {
+  pathStart.lastIndex = from;
+  for (let match = pathStart.exec(text); match; match = pathStart.exec(text)) {
+    if (startsPath(text, match.index, match[0])) return match.index;
+    pathStart.lastIndex = match.index + 1;
+  }
+  return -1;
+}
+
+const whitespace = /\s/u;
+function wordEnd(text: string, from: number): number {
+  let end = from;
+  while (end < text.length && !whitespace.test(text[end]!)) end++;
+  return end;
+}
+
+// A path with spaces continues in the next word while that word holds a separator and does not
+// begin a path of its own.
+function pathEnd(text: string, start: number): number {
+  let end = wordEnd(text, start);
+  for (;;) {
+    let next = end;
+    while (next < text.length && text[next] === ' ') next++;
+    if (next === end || next >= text.length) break;
+    const after = wordEnd(text, next);
+    const word = text.slice(next, after);
+    if (!/[\\/]/u.test(word) || findPathStart(word, 0) === 0) break;
+    end = after;
+  }
+  while (end > start + 1 && trailing.has(text[end - 1]!)) end--;
+  return end;
+}
+
+function replacePath(path: string, treatment: FilterSettings['paths']): string {
+  if (treatment === 'pseudonymize') return `path-${pseudonym('path', path).slice(0, 12)}`;
+  const segments = path.split(/[\\/]+/u).filter((segment) => segment !== '');
+  const last = segments.at(-1) ?? '';
+  return /^[A-Za-z][A-Za-z0-9+.-]*:$/u.test(last) || last === '~' ? '…' : `…/${last}`;
+}
+
+function replacePaths(
+  note: string,
+  treatment: FilterSettings['paths'],
+): { text: string; count: number } {
+  let text = '';
+  let count = 0;
+  let index = 0;
+  for (let start = findPathStart(note, 0); start >= 0; start = findPathStart(note, index)) {
+    const end = pathEnd(note, start);
+    text += note.slice(index, start) + replacePath(note.slice(start, end), treatment);
+    count++;
+    index = end;
+  }
+  return { text: text + note.slice(index), count };
+}
+
+interface NoteResult {
+  readonly note?: string;
+  readonly treatment: Exclude<NoteTreatment, 'absent' | 'dropped_free_text'>;
+  readonly paths: number;
+  readonly identifiers: number;
+}
+
+/** Filters one admitted note; a note that cannot be made safe is dropped, never cut. */
+export function filterNote(note: string, treatment: FilterSettings['paths']): NoteResult {
+  const dropped = (reason: 'dropped_secret' | 'dropped_shape'): NoteResult => ({
+    treatment: reason,
+    paths: 0,
+    identifiers: 0,
+  });
+  if (note.length === 0 || note.length > noteInputLimit || lineBreakOrControl(note))
+    return dropped('dropped_shape');
+  if (secretShapes.some((shape) => shape.test(note))) return dropped('dropped_secret');
+  const replaced = replacePaths(note, treatment);
+  let identifiers = 0;
+  const text = replaced.text.replace(uuid, (value) => {
+    identifiers++;
+    return `id-${pseudonym('identifier', value.toLowerCase()).slice(0, 12)}`;
+  });
+  if (longToken.test(text)) return dropped('dropped_secret');
+  if (hostPathLeft.test(text) || text.length > noteOutputLimit || text.trim() === '')
+    return dropped('dropped_shape');
+  return {
+    note: text,
+    treatment: replaced.count + identifiers === 0 ? 'kept' : 'rewritten',
+    paths: replaced.count,
+    identifiers,
+  };
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+function copy(candidate: unknown): Record<string, unknown> | FilterRefusalReason {
+  let text: string | undefined;
+  try {
+    text = JSON.stringify(candidate);
+  } catch {
+    return 'invalid_document';
+  }
+  if (text === undefined) return 'not_an_object';
+  const value: unknown = JSON.parse(text);
+  return isObject(value) ? value : 'not_an_object';
+}
+
+type Parsed =
+  | { readonly line: string; readonly event: ObserverEvent }
+  | { readonly refusal: ObserverEventRefusalCode };
+
+function parse(record: Record<string, unknown>, freeText: boolean): Parsed {
+  const line = JSON.stringify(record);
+  try {
+    return { line, event: parseObserverEvent(line, { freeText }) };
+  } catch (error) {
+    if (error instanceof ObserverEventRefusal) return { refusal: error.code };
+    throw error;
+  }
+}
+
+// Identifier fields may carry a value of the UUID form, the form client session and thread
+// identifiers take; it is replaced by a pseudonym that is still a valid identifier.
+function pseudonymizeIdentifiers(
+  value: unknown,
+  skipKey?: string,
+): { value: unknown; count: number } {
+  if (typeof value === 'string') {
+    let count = 0;
+    const replaced = value.replace(uuid, (found) => {
+      count++;
+      return `id-${pseudonym('identifier', found.toLowerCase()).slice(0, 12)}`;
+    });
+    return { value: replaced, count };
+  }
+  if (!isObject(value)) return { value, count: 0 };
+  let count = 0;
+  for (const [key, item] of Object.entries(value)) {
+    if (key === skipKey) continue;
+    const result = pseudonymizeIdentifiers(item);
+    value[key] = result.value;
+    count += result.count;
+  }
+  return { value, count };
+}
+
+/**
+ * Makes a candidate observer event safe to write, then validates it with `parseObserverEvent`.
+ * The candidate is never changed. Order: copy, session pseudonym, identifiers of the UUID form,
+ * free-text gate, note filter, validation; a fixed secret shape the reader finds in an admitted
+ * note drops the note and the record is validated again without it.
+ */
+export function filterEvent(candidate: unknown, settings: FilterSettings): FilterOutcome {
+  // Fail closed on the switches: free text only when exactly true, paths shortened only when asked.
+  const freeText = settings?.freeText === true;
+  const paths = settings?.paths === 'shorten' ? 'shorten' : 'pseudonymize';
+  const record = copy(candidate);
+  if (typeof record === 'string') return { status: 'refused', reason: record };
+
+  let session: FilterChanges['session'] = 'absent';
+  const context = record.context;
+  if (isObject(context) && typeof context.session === 'string') {
+    session = 'kept';
+    if (!digestPattern.test(context.session)) {
+      context.session = pseudonym('session', context.session);
+      session = 'pseudonymized';
+    }
+  }
+
+  const payload = record.payload;
+  const note = isObject(payload) && Object.hasOwn(payload, 'note') ? payload.note : undefined;
+  let identifiers =
+    pseudonymizeIdentifiers(context).count + pseudonymizeIdentifiers(payload, 'note').count;
+
+  let treatment: NoteTreatment = 'absent';
+  let replacedPaths = 0;
+  let noteIdentifiers = 0;
+  if (isObject(payload) && Object.hasOwn(payload, 'note')) {
+    if (!freeText) {
+      delete payload.note;
+      treatment = 'dropped_free_text';
+    } else if (typeof note === 'string') {
+      const result = filterNote(note, paths);
+      replacedPaths = result.paths;
+      noteIdentifiers = result.identifiers;
+      treatment = result.treatment;
+      if (result.note === undefined) delete payload.note;
+      else payload.note = result.note;
+    }
+  }
+
+  let parsed = parse(record, freeText);
+  if (
+    'refusal' in parsed &&
+    parsed.refusal === 'secret_value' &&
+    isObject(payload) &&
+    Object.hasOwn(payload, 'note')
+  ) {
+    delete payload.note;
+    treatment = 'dropped_secret';
+    replacedPaths = 0;
+    noteIdentifiers = 0;
+    parsed = parse(record, freeText);
+  }
+  if ('refusal' in parsed) return { status: 'refused', reason: parsed.refusal };
+  identifiers += noteIdentifiers;
+  return {
+    status: 'kept',
+    line: parsed.line,
+    event: parsed.event,
+    changes: { session, note: treatment, paths: replacedPaths, identifiers },
+  };
+}

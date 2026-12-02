@@ -1,0 +1,316 @@
+// The collector as the journal's owner (record 0008 decision 2): import once, resume after every
+// crash point without loss or a second entry, disclose refused records, never wait.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  copyFileSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import { acquireLock, journalLines, readJournal, type JournalDestination } from '../src/index.ts';
+import { inboxFiles, intervention, observation, usage, world } from './support/world.ts';
+
+const kinds = ['file', 'git-ref'] as const;
+
+async function journalOf(destination: JournalDestination) {
+  return readJournal(destination);
+}
+
+for (const destination of kinds) {
+  test(`${destination}: emitted events reach the journal once; a second run changes nothing`, async (t) => {
+    const root = world(t);
+    const observer = observation(root, { destination });
+    for (let index = 0; index < 3; index++) observer.emit(intervention());
+    observer.emit(usage());
+    const result = await observer.collect();
+    assert.deepEqual(
+      {
+        status: result.status,
+        appended: result.appended,
+        refused: result.refused,
+        pending: result.pending,
+      },
+      { status: 'collected', appended: 4, refused: 0, pending: 0 },
+    );
+    assert.deepEqual(inboxFiles(observer.inbox()), []);
+    const again = await observer.collect();
+    assert.equal(again.appended, 0);
+    const journal = await journalOf(observer.destination);
+    assert.deepEqual(
+      journal.entries.map((entry) => entry.event.kind),
+      ['intervention', 'intervention', 'intervention', 'usage'],
+    );
+  });
+
+  test(`${destination}: the same event emitted twice, or observed later again, is written once`, async (t) => {
+    const root = world(t);
+    const observer = observation(root, { destination });
+    const event = intervention();
+    observer.emit(event);
+    observer.emit(event);
+    observer.emit({ ...event, observedAt: '2026-01-03T00:00:00Z' });
+    const result = await observer.collect();
+    assert.equal(result.appended, 1);
+    assert.equal(result.duplicates, 2);
+    observer.emit({ ...event, observedAt: '2026-01-04T00:00:00Z' });
+    assert.equal((await observer.collect()).duplicates, 1);
+    assert.equal((await journalOf(observer.destination)).entries.length, 1);
+  });
+
+  test(`${destination}: a crash between the append and the removal leaves no second entry`, async (t) => {
+    const root = world(t);
+    const observer = observation(root, { destination });
+    observer.emit(intervention());
+    observer.emit(intervention());
+    const saved = join(root, 'saved');
+    mkdirSync(saved);
+    for (const name of inboxFiles(observer.inbox()))
+      copyFileSync(join(observer.inbox(), name), join(saved, name));
+    await observer.collect();
+    // The removal never happened: the files are back.
+    for (const name of readdirSync(saved))
+      copyFileSync(join(saved, name), join(observer.inbox(), name));
+    const resumed = await observer.collect();
+    assert.deepEqual([resumed.appended, resumed.duplicates], [0, 2]);
+    assert.deepEqual(inboxFiles(observer.inbox()), []);
+    assert.equal((await journalOf(observer.destination)).entries.length, 2);
+  });
+
+  test(`${destination}: a conflicting event with a known id is refused and disclosed, the first stands`, async (t) => {
+    const root = world(t);
+    const observer = observation(root, { destination });
+    const event = intervention();
+    observer.emit(event);
+    await observer.collect();
+    observer.emit({ ...event, payload: { class: 'stop', count: 1 } });
+    const result = await observer.collect();
+    assert.deepEqual([result.appended, result.refused], [1, 1]);
+    const journal = await journalOf(observer.destination);
+    assert.deepEqual(journal.entries[0]!.event.payload, { class: 'clarification', count: 2 });
+    assert.deepEqual(journal.entries[1]!.event.payload, {
+      dimension: 'source',
+      reason: 'invalid_record',
+      records: 1,
+    });
+  });
+
+  test(`${destination}: invalid inbox files are disclosed once as gaps and removed; good neighbours pass`, async (t) => {
+    const root = world(t);
+    const observer = observation(root, { destination, freeText: false });
+    observer.emit(intervention());
+    const inbox = observer.inbox();
+    const name = (index: number) =>
+      `${String(Date.now()).padStart(16, '0')}-1-${String(900000 + index)}-${'ab'.repeat(8)}.json`;
+    writeFileSync(join(inbox, name(1)), 'not json\n');
+    writeFileSync(
+      join(inbox, name(2)),
+      `${JSON.stringify({ ...intervention(), prompt: 'canary words' })}\n`,
+    );
+    writeFileSync(
+      join(inbox, name(3)),
+      `${JSON.stringify(intervention())}\n${JSON.stringify(intervention())}\n`,
+    );
+    writeFileSync(
+      join(inbox, name(4)),
+      `${JSON.stringify(intervention({ stream: 'evaluation' }))}\n`,
+    );
+    writeFileSync(join(inbox, name(5)), JSON.stringify(intervention()));
+    writeFileSync(join(inbox, 'foreign.json'), 'left alone\n');
+    const result = await observer.collect();
+    assert.deepEqual([result.appended, result.refused], [6, 5]);
+    assert.deepEqual(inboxFiles(inbox), ['foreign.json']);
+    const journal = await journalOf(observer.destination);
+    const gaps = journal.entries.filter((entry) => entry.event.kind === 'gap');
+    assert.equal(gaps.length, 5);
+    for (const gap of gaps) {
+      assert.deepEqual(gap.event.payload, {
+        dimension: 'source',
+        reason: 'invalid_record',
+        records: 1,
+      });
+      assert.deepEqual(gap.event.source, {
+        adapter: 'observer-inbox',
+        adapterVersion: 1,
+        formatVersion: null,
+      });
+    }
+    assert.ok(!JSON.stringify(journal.entries).includes('canary words'));
+  });
+
+  test(`${destination}: a newer version stays in the inbox and is disclosed once`, async (t) => {
+    const root = world(t);
+    const observer = observation(root, { destination });
+    const inbox = join(observer.inbox());
+    observer.emit(intervention());
+    const newer = `${String(Date.now()).padStart(16, '0')}-1-000001-${'cd'.repeat(8)}.json`;
+    writeFileSync(
+      join(inbox, newer),
+      `${JSON.stringify({ ...intervention(), schemaVersion: 2, future: 1 })}\n`,
+    );
+    const first = await observer.collect();
+    assert.deepEqual([first.appended, first.pending], [2, 1]);
+    const second = await observer.collect();
+    assert.deepEqual([second.appended, second.pending], [0, 1]);
+    assert.deepEqual(inboxFiles(inbox), [newer]);
+    const gaps = (await journalOf(observer.destination)).entries.filter(
+      (entry) => entry.event.kind === 'gap',
+    );
+    assert.deepEqual(
+      gaps.map((gap) => gap.event.payload),
+      [{ dimension: 'source', reason: 'unknown_format_version', records: 1 }],
+    );
+  });
+
+  test(`${destination}: the evaluation stream never enters the operational journal`, async (t) => {
+    const root = world(t);
+    const operational = observation(root, { destination });
+    const evaluation = observation(root, { destination }, 'evaluation');
+    operational.emit(intervention());
+    evaluation.emit(intervention({ stream: 'evaluation' }));
+    await operational.collect();
+    await evaluation.collect();
+    assert.deepEqual(
+      (await journalOf(operational.destination)).entries.map((entry) => entry.event.stream),
+      ['operational'],
+    );
+    assert.deepEqual(
+      (await journalOf(evaluation.destination)).entries.map((entry) => entry.event.stream),
+      ['evaluation'],
+    );
+  });
+}
+
+test('file: a torn tail and its inbox files resume without loss or a second entry', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  observer.emit(intervention());
+  observer.emit(intervention());
+  observer.emit(intervention());
+  const saved = join(root, 'saved');
+  mkdirSync(saved);
+  for (const name of inboxFiles(observer.inbox()))
+    copyFileSync(join(observer.inbox(), name), join(saved, name));
+  await observer.collect();
+  // The append was cut inside its last line, and the inbox files were never removed.
+  const file = join(observer.streamFolder(), 'journal.jsonl');
+  const text = readFileSync(file, 'utf8');
+  writeFileSync(file, text.slice(0, text.length - 30));
+  for (const name of readdirSync(saved))
+    copyFileSync(join(saved, name), join(observer.inbox(), name));
+  const resumed = await observer.collect();
+  assert.equal(resumed.torn, true);
+  assert.deepEqual([resumed.appended, resumed.duplicates, resumed.invalidLines], [1, 2, 1]);
+  const journal = await readJournal(observer.destination);
+  assert.equal(journal.entries.length, 3);
+  assert.equal(new Set(journal.entries.map((entry) => entry.event.eventId)).size, 3);
+});
+
+test('file: a broken journal stops appends and keeps the inbox', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  observer.emit(intervention());
+  observer.emit(intervention());
+  await observer.collect();
+  const file = join(observer.streamFolder(), 'journal.jsonl');
+  const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
+  writeFileSync(file, `${[lines[1], lines[0]].join('\n')}\n`);
+  observer.emit(intervention());
+  const result = await observer.collect();
+  assert.equal(result.status, 'journal_broken');
+  assert.equal(inboxFiles(observer.inbox()).length, 1);
+  assert.equal(readFileSync(file, 'utf8'), `${[lines[1], lines[0]].join('\n')}\n`);
+});
+
+test('a live collector makes another one busy at once; a dead owner is retired', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  observer.emit(intervention());
+  await observer.collect();
+  const held = acquireLock(observer.streamFolder());
+  assert.equal(held.status, 'acquired');
+  const started = performance.now();
+  assert.equal((await observer.collect()).status, 'busy');
+  assert.ok(performance.now() - started < 1000);
+  if (held.status === 'acquired') held.lease.release();
+  // A lock left by a process that is gone.
+  const lock = join(observer.streamFolder(), 'collector.lock');
+  mkdirSync(lock);
+  writeFileSync(
+    join(lock, 'owner.json'),
+    JSON.stringify({ pid: 2147483646, startedAt: new Date().toISOString(), token: 'f'.repeat(32) }),
+  );
+  observer.emit(intervention());
+  const recovered = await observer.collect();
+  assert.deepEqual(
+    [recovered.status, recovered.recovered, recovered.appended],
+    ['collected', true, 1],
+  );
+  assert.deepEqual(readdirSync(join(observer.streamFolder(), 'retired-locks')), ['f'.repeat(32)]);
+});
+
+test('an unreadable lock is never taken for stale', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  observer.emit(intervention());
+  await observer.collect();
+  mkdirSync(join(observer.streamFolder(), 'collector.lock'));
+  assert.equal((await observer.collect()).status, 'lock_unreadable');
+});
+
+test('a lease taken over by another collector writes nothing', async (t) => {
+  const root = world(t, { repository: false });
+  const observer = observation(root);
+  observer.emit(intervention());
+  // A collector whose lock expired while it worked: the guard before the append notices.
+  const resume = observer.destination.resume.bind(observer.destination);
+  observer.destination.resume = async () => {
+    const result = await resume();
+    const lock = join(observer.streamFolder(), 'collector.lock');
+    renameSync(lock, join(observer.streamFolder(), 'taken'));
+    mkdirSync(lock);
+    const owner = { pid: process.pid, startedAt: new Date().toISOString(), token: 'e'.repeat(32) };
+    writeFileSync(join(lock, 'owner.json'), JSON.stringify(owner));
+    return result;
+  };
+  const result = await observer.collect();
+  assert.equal(result.status, 'lock_lost');
+  assert.equal(inboxFiles(observer.inbox()).length, 1);
+  assert.equal((await readJournal(observer.destination)).entries.length, 0);
+});
+
+test('git-ref: two collectors racing on one ref lose no record', async (t) => {
+  const root = world(t);
+  const first = observation(root, { destination: 'git-ref' });
+  const second = observation(root, { destination: 'git-ref' });
+  first.emit(intervention());
+  // The second collector moves the ref between the first one's read and its append.
+  const appendAll = first.destination.appendAll.bind(first.destination);
+  let raced = false;
+  first.destination.appendAll = async (lines) => {
+    if (!raced) {
+      raced = true;
+      await readJournal(second.destination);
+      await second.destination.appendAll(
+        journalLines(
+          null,
+          [JSON.parse(JSON.stringify(intervention()))],
+          '2026-01-02T03:05:00Z',
+          false,
+        ).lines,
+      );
+    }
+    return appendAll(lines);
+  };
+  const result = await first.collect();
+  assert.equal(result.status, 'collected');
+  const journal = await readJournal(first.destination);
+  assert.deepEqual(
+    journal.entries.map((entry) => entry.sequence),
+    [0, 1],
+  );
+  assert.equal(journal.outOfChain, 0);
+});

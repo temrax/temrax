@@ -54,6 +54,15 @@ importers:
         specifier: workspace:0.0.0
         version: link:../schema
 
+  packages/observer:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
   packages/pricing: {}
 
   packages/router:

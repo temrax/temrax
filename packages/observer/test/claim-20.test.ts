@@ -1,0 +1,313 @@
+// Claim 20 (REQ-OBS-006, REQ-OBS-009): canaries in free text, paths and session identifiers stay
+// absent from every written byte while the allowed fields are kept. Each refusal has its twin.
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { join } from 'node:path';
+import { filterEvent, readJournal, type FilterSettings } from '../src/index.ts';
+import { pseudonym } from '../src/digest.ts';
+import { canaries } from './support/canaries.ts';
+import { allBytes, intervention, observation, settings, world } from './support/world.ts';
+
+const on: FilterSettings = { freeText: true, paths: 'pseudonymize' };
+const off: FilterSettings = { freeText: false, paths: 'pseudonymize' };
+const shorten: FilterSettings = { freeText: true, paths: 'shorten' };
+const c: Readonly<Record<string, string>> & typeof canaries = canaries;
+
+function kept(candidate: unknown, chosen: FilterSettings) {
+  const outcome = filterEvent(candidate, chosen);
+  assert.equal(outcome.status, 'kept', JSON.stringify(outcome));
+  if (outcome.status !== 'kept') throw new Error('unreachable');
+  return outcome;
+}
+const noteOf = (line: string): unknown =>
+  (JSON.parse(line) as { payload: { note?: unknown } }).payload.note;
+
+test('free text switched off: the note goes, the record and its allowed fields stay', () => {
+  for (const note of [
+    'owner asked to split',
+    `see ${c.winpath}`,
+    `session ${c.uuid}`,
+    `key ${c.sk}`,
+  ]) {
+    const outcome = kept(intervention({ note, eventId: pseudonym('identifier', 'off') }), off);
+    assert.equal(outcome.changes.note, 'dropped_free_text');
+    assert.equal(noteOf(outcome.line), undefined);
+    for (const canary of [note, c.winpath, c.uuid, c.sk, 'canary-person'])
+      assert.ok(!outcome.line.includes(canary));
+    const twin = kept(intervention({ eventId: pseudonym('identifier', 'off') }), off);
+    assert.equal(outcome.line, twin.line, 'the record equals its twin without the note');
+    assert.equal(outcome.event.kind, 'intervention');
+    assert.deepEqual(outcome.event.payload, { class: 'clarification', count: 2 });
+  }
+});
+
+test('free text counts as switched on only when it is exactly true', () => {
+  for (const freeText of ['true', 1, {}, null] as unknown[]) {
+    const outcome = kept(intervention({ note: 'plain words' }), {
+      freeText,
+      paths: 'pseudonymize',
+    } as FilterSettings);
+    assert.equal(outcome.changes.note, 'dropped_free_text');
+  }
+  const twin = kept(intervention({ note: 'plain words' }), on);
+  assert.equal(noteOf(twin.line), 'plain words');
+  assert.equal(twin.changes.note, 'kept');
+});
+
+const pathForms = ['winpath', 'winpath-fwd', 'posixhome', 'share', 'tilde', 'fileurl', 'weburl'];
+
+test('every path form in a note is pseudonymized and absent; the note and record stay', () => {
+  for (const form of pathForms) {
+    const path = c[form]!;
+    const outcome = kept(intervention({ note: `see ${path} now` }), on);
+    assert.match(String(noteOf(outcome.line)), /^see path-[0-9a-f]{12} now$/u, form);
+    assert.ok(!outcome.line.includes(path), form);
+    assert.ok(
+      !outcome.line.includes('canary-person') && !outcome.line.includes('canary-host'),
+      form,
+    );
+    assert.equal(outcome.changes.paths, 1, form);
+    assert.equal(outcome.changes.note, 'rewritten');
+  }
+});
+
+test('shortening keeps only the last segment of each path form', () => {
+  const expected: Record<string, string> = {
+    winpath: '…/plan.txt',
+    'winpath-fwd': '…/plan.txt',
+    posixhome: '…/plan.txt',
+    share: '…/plan.txt',
+    tilde: '…/canary-plan.txt',
+    fileurl: '…/plan.txt',
+    weburl: '…/plan',
+  };
+  for (const form of pathForms) {
+    const outcome = kept(intervention({ note: `(${c[form]}).` }), shorten);
+    assert.equal(noteOf(outcome.line), `(${expected[form]}).`, form);
+    assert.ok(!outcome.line.includes('canary-person') && !outcome.line.includes('private'), form);
+  }
+});
+
+test('a path with spaces continues over words with separators; key= and parentheses start one', () => {
+  const spaced = kept(intervention({ note: `open ${c['winpath-spaces']} today` }), shorten);
+  assert.equal(noteOf(spaced.line), 'open …/plan.txt today');
+  for (const fragment of ['Canary Person', 'Canary', 'My Notes'])
+    assert.ok(!spaced.line.includes(fragment));
+  const keyed = kept(intervention({ note: `file=${c.posixhome}; done` }), shorten);
+  assert.equal(noteOf(keyed.line), 'file=…/plan.txt; done');
+  const plain = kept(intervention({ note: 'either/or and 3/4 stay words' }), shorten);
+  assert.equal(noteOf(plain.line), 'either/or and 3/4 stay words');
+  assert.equal(plain.changes.note, 'kept');
+});
+
+test('the same path always gets the same pseudonym; another path another one', () => {
+  const first = noteOf(kept(intervention({ note: c.winpath }), on).line);
+  const again = noteOf(kept(intervention({ note: c.winpath }), on).line);
+  const other = noteOf(kept(intervention({ note: c.posixhome }), on).line);
+  assert.equal(first, again);
+  assert.notEqual(first, other);
+  assert.equal(first, `path-${pseudonym('path', c.winpath!).slice(0, 12)}`);
+});
+
+test('identifiers of the UUID form in a note become pseudonyms', () => {
+  for (const value of [c.uuid!, c.UUID!]) {
+    const outcome = kept(intervention({ note: `thread ${value} stalled` }), on);
+    assert.equal(
+      noteOf(outcome.line),
+      `thread id-${pseudonym('identifier', c.uuid!).slice(0, 12)} stalled`,
+    );
+    assert.ok(!outcome.line.toLowerCase().includes(c.uuid!));
+    assert.equal(outcome.changes.identifiers, 1);
+  }
+});
+
+test('a raw session identifier becomes its pseudonym; a pseudonym stays as it is', () => {
+  const raw = kept(intervention({ session: c.uuid }), on);
+  const session = (raw.event.context as { session?: string }).session;
+  assert.equal(session, pseudonym('session', c.uuid!));
+  assert.ok(!raw.line.includes(c.uuid!));
+  assert.equal(raw.changes.session, 'pseudonymized');
+  const other = kept(intervention({ session: 'toy-session-7' }), on);
+  assert.equal(
+    (other.event.context as { session?: string }).session,
+    pseudonym('session', 'toy-session-7'),
+  );
+  const digest = 'e'.repeat(64);
+  const twin = kept(intervention({ session: digest }), on);
+  assert.equal((twin.event.context as { session?: string }).session, digest);
+  assert.equal(twin.changes.session, 'kept');
+  assert.equal(kept(intervention(), on).changes.session, 'absent');
+});
+
+test('secret shapes in a note drop the whole note and keep the record', () => {
+  const secrets = [
+    'sk',
+    'ghp',
+    'aws',
+    'pem',
+    'bearer',
+    'urlcred',
+    'urlquery',
+    'jwt',
+    'email',
+    'longtoken',
+    'assign',
+  ];
+  for (const name of secrets) {
+    const outcome = kept(intervention({ note: `note ${c[name]} end` }), on);
+    assert.equal(outcome.changes.note, 'dropped_secret', name);
+    assert.equal(noteOf(outcome.line), undefined, name);
+    assert.ok(!outcome.line.includes(c[name]!), name);
+    assert.deepEqual(outcome.event.payload, { class: 'clarification', count: 2 }, name);
+  }
+});
+
+test('a note that is empty, too long, multi-line or holds a control character is dropped', () => {
+  const notes = [
+    '',
+    'x'.repeat(4097),
+    'line one\nline two',
+    `bell${String.fromCharCode(7)}`,
+    `sep${String.fromCharCode(0x2028)}x`,
+    `${'word '.repeat(60)}`,
+  ];
+  for (const note of notes) {
+    const outcome = kept(intervention({ note }), on);
+    assert.equal(outcome.changes.note, 'dropped_shape', JSON.stringify(note.slice(0, 20)));
+    assert.equal(noteOf(outcome.line), undefined);
+  }
+  assert.equal(noteOf(kept(intervention({ note: 'x'.repeat(256) }), on).line), 'x'.repeat(256));
+});
+
+test('a secret or path in an identifier field refuses the record; its twin is kept', () => {
+  const candidate = intervention();
+  for (const [field, value, reason] of [
+    ['delivery', c.sk, 'secret_value'],
+    ['run', c.winpath, 'invalid_document'],
+    ['client', c.posixhome, 'invalid_document'],
+    ['cut', c.urlcred, 'secret_value'],
+  ] as const) {
+    const bad = structuredClone(candidate);
+    (bad.context as Record<string, unknown>)[field] = value;
+    assert.deepEqual(filterEvent(bad, on), { status: 'refused', reason }, field);
+  }
+  kept(candidate, on);
+});
+
+test('a session-like identifier in any identifier field becomes a pseudonym, record kept', () => {
+  const candidate = intervention();
+  (candidate.context as Record<string, unknown>).run = c.uuid;
+  (candidate.context as Record<string, unknown>).delivery = `TOY-${c.uuid2}`;
+  const outcome = kept(candidate, off);
+  const short = (value: string) => `id-${pseudonym('identifier', value).slice(0, 12)}`;
+  assert.equal(outcome.event.context.run, short(c.uuid!));
+  assert.equal(outcome.event.context.delivery, `TOY-${short(c.uuid2!)}`);
+  assert.ok(!outcome.line.includes(c.uuid!) && !outcome.line.includes(c.uuid2!));
+  assert.equal(outcome.changes.identifiers, 2);
+  assert.equal(outcome.event.context.cut, 'TOY-CUT');
+});
+
+test('prompt, answer and transcript fields refuse the record wherever they appear', () => {
+  for (const place of ['top', 'context', 'payload'] as const)
+    for (const field of ['prompt', 'answer', 'transcript']) {
+      const candidate = intervention();
+      const target = place === 'top' ? candidate : (candidate[place] as Record<string, unknown>);
+      target[field] = 'canary question text';
+      const outcome = filterEvent(candidate, on);
+      assert.deepEqual(
+        outcome,
+        { status: 'refused', reason: 'invalid_document' },
+        `${place}.${field}`,
+      );
+    }
+  kept(intervention(), on);
+});
+
+test('claim 8 at the write boundary: invalid and unknown-version records refused, valid twin kept', () => {
+  assert.deepEqual(filterEvent({ ...intervention(), schemaVersion: 2 }, on), {
+    status: 'refused',
+    reason: 'unsupported_version',
+  });
+  assert.deepEqual(filterEvent({ ...intervention(), kind: 'toy-kind' }, on), {
+    status: 'refused',
+    reason: 'invalid_document',
+  });
+  for (const value of [null, 7, 'text', [intervention()]])
+    assert.deepEqual(filterEvent(value, on), { status: 'refused', reason: 'not_an_object' });
+  assert.deepEqual(filterEvent({ big: 10n }, on), {
+    status: 'refused',
+    reason: 'invalid_document',
+  });
+  kept(intervention(), on);
+});
+
+test('the caller object is never changed', () => {
+  const candidate = intervention({ note: `see ${c.winpath} ${c.uuid}`, session: c.uuid2 });
+  const before = structuredClone(candidate);
+  kept(candidate, on);
+  kept(candidate, off);
+  assert.deepEqual(candidate, before);
+});
+
+for (const destination of ['file', 'git-ref'] as const)
+  test(`no canary reaches any byte of the namespace or the repository (${destination})`, async (t) => {
+    const root = world(t);
+    const observer = observation(root, { destination, freeText: true, paths: 'shorten' });
+    const quiet = observation(root, { destination, freeText: false }, 'evaluation');
+    const notes = [
+      `see ${c['winpath-spaces']}`,
+      `thread ${c.uuid}`,
+      `key ${c.sk}`,
+      `mail ${c.email}`,
+    ];
+    for (const note of notes)
+      assert.equal(observer.emit(intervention({ note, session: c.uuid2 })).status, 'written');
+    assert.equal(
+      quiet.emit(
+        intervention({ note: 'evaluation canary words', stream: 'evaluation', session: c.uuid2 }),
+      ).status,
+      'written',
+    );
+    assert.equal((await observer.collect()).appended, 4);
+    assert.equal((await quiet.collect()).appended, 1);
+    let written = allBytes(join(root, '.temrax'));
+    if (destination === 'git-ref')
+      written += execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], {
+        cwd: root,
+        encoding: 'utf8',
+      });
+    for (const canary of [
+      c['winpath-spaces'],
+      'Canary Person',
+      'My Notes',
+      c.uuid,
+      c.uuid2,
+      c.sk,
+      c.email,
+      'evaluation canary words',
+    ])
+      assert.ok(!written.includes(canary!), canary);
+    const journal = await readJournal(observer.destination);
+    assert.deepEqual(
+      journal.entries.map((entry) => (entry.event.payload as { note?: string }).note),
+      [
+        'see …/plan.txt',
+        `thread id-${pseudonym('identifier', c.uuid!).slice(0, 12)}`,
+        undefined,
+        undefined,
+      ],
+    );
+    for (const entry of journal.entries) {
+      assert.equal(entry.event.context.session, pseudonym('session', c.uuid2!));
+      assert.deepEqual(entry.event.context.delivery, 'TOY.1');
+    }
+  });
+
+test('settings come from the observation defaults: free text off, paths pseudonymized', () => {
+  const defaults = settings();
+  const outcome = kept(intervention({ note: c.winpath }), defaults);
+  assert.equal(outcome.changes.note, 'dropped_free_text');
+  const allowed = kept(intervention({ note: c.winpath }), { ...defaults, freeText: true });
+  assert.match(String(noteOf(allowed.line)), /^path-[0-9a-f]{12}$/u);
+});
