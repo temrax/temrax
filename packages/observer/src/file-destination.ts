@@ -1,35 +1,52 @@
-// The `file` destination: one append-only file per stream, `journal.jsonl` below the stream's
-// folder. It is opened for appending only and never truncated; an interrupted write is ended with
-// a line feed, so the torn fragment stays as a line that readers exclude.
-import { closeSync, fstatSync, fsyncSync, lstatSync, openSync, readSync, writeSync } from 'node:fs';
+// The `file` destination: the journal is a folder of segment files below the stream's folder,
+// `journal/<16-digit index>.jsonl`, one per append, numbered from 0 without gaps. An append writes
+// its lines to a temporary file, syncs it and publishes it under the next index with a hard link,
+// which the operating system refuses when that index exists. The compare-and-swap and the write
+// are therefore one operation: a writer that read an older state, paused or lost its lock can
+// never publish a second segment at the same place, and a published segment is always complete.
+// Segments are never changed, truncated or removed.
+import { randomBytes } from 'node:crypto';
+import {
+  closeSync,
+  fsyncSync,
+  linkSync,
+  lstatSync,
+  openSync,
+  readdirSync,
+  rmSync,
+  writeSync,
+} from 'node:fs';
 import { join } from 'node:path';
-import { checkLines, DestinationConflict, type JournalDestination } from './destination.ts';
+import {
+  checkLines,
+  DestinationBroken,
+  DestinationConflict,
+  type JournalDestination,
+} from './destination.ts';
 import { namespaceFolder, ObservationPathError, type StreamLayout } from './layout.ts';
 import { readLines } from './lines.ts';
 
 /** The longest line a reader keeps; `parseJournalEntry` itself accepts at most 64 Ki characters. */
 export const lineByteLimit = 4 * 64 * 1024;
 
+const segmentPattern = /^(\d{16})\.jsonl$/u;
+const temporaryPattern = /^\.[0-9a-f]{32}\.tmp$/u;
+const temporaryAge = 60 * 60 * 1000;
+const segmentName = (index: number) => `${String(index).padStart(16, '0')}.jsonl`;
+
 export function fileDestination(layout: StreamLayout): JournalDestination {
-  // Bytes the last complete read or append left; `undefined` until the journal was read.
+  // Segments the last complete read or append left; `undefined` until the journal was read.
   let expected: number | undefined;
-  const file = () => join(namespaceFolder(layout, layout.streamLevels, true), 'journal.jsonl');
-  const existing = (path: string): boolean => {
-    const stat = lstatSync(path, { throwIfNoEntry: false });
-    if (!stat) return false;
-    if (!stat.isFile()) throw new ObservationPathError('link_in_namespace');
-    return true;
-  };
-  const write = (path: string, data: Buffer, check: (size: number) => void) => {
-    const descriptor = openSync(path, 'a', 0o600);
-    try {
-      check(fstatSync(descriptor).size);
-      for (let written = 0; written < data.length;)
-        written += writeSync(descriptor, data, written, data.length - written);
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
+  const folder = () => namespaceFolder(layout, [...layout.streamLevels, 'journal'], true);
+  const segments = (path: string): string[] => {
+    const names = readdirSync(path).filter((name) => segmentPattern.test(name));
+    names.sort();
+    names.forEach((name, index) => {
+      if (name !== segmentName(index)) throw new DestinationBroken('segment_missing');
+      const stat = lstatSync(join(path, name));
+      if (!stat.isFile()) throw new ObservationPathError('link_in_namespace');
+    });
+    return names;
   };
   const destination: JournalDestination = {
     kind: 'file',
@@ -37,48 +54,55 @@ export function fileDestination(layout: StreamLayout): JournalDestination {
     stream: layout.stream,
     async *lines() {
       expected = undefined;
-      const path = file();
-      let end = 0;
-      if (existing(path))
-        for (const line of readLines(path, lineByteLimit)) {
-          if (!line.complete) break;
-          end = line.end;
-          yield line.text ?? '';
-        }
-      expected = end;
+      const path = folder();
+      const names = segments(path);
+      for (const name of names)
+        for (const line of readLines(join(path, name), lineByteLimit))
+          // A segment is published complete; a last line without a line feed was not written
+          // by a destination and counts as one excluded line.
+          yield line.complete ? (line.text ?? '') : '';
+      expected = names.length;
     },
     async resume() {
+      // Nothing can be torn: a segment appears only complete. Temporary files of a writer that
+      // stopped before publishing are removed once they are old.
       expected = undefined;
-      const path = file();
-      if (!existing(path)) return { torn: false };
-      const descriptor = openSync(path, 'r');
-      let last: number | undefined;
-      try {
-        const size = fstatSync(descriptor).size;
-        if (size > 0) {
-          const byte = Buffer.alloc(1);
-          readSync(descriptor, byte, 0, 1, size - 1);
-          last = byte[0];
-        }
-      } finally {
-        closeSync(descriptor);
+      const path = folder();
+      const now = Date.now();
+      for (const name of readdirSync(path)) {
+        if (!temporaryPattern.test(name)) continue;
+        const stat = lstatSync(join(path, name), { throwIfNoEntry: false });
+        if (stat?.isFile() && now - stat.mtimeMs > temporaryAge)
+          rmSync(join(path, name), { force: true });
       }
-      if (last === undefined || last === 0x0a) return { torn: false };
-      write(path, Buffer.from('\n'), () => {});
-      return { torn: true };
+      return { torn: false };
     },
     async appendAll(lines) {
       checkLines(lines, layout.stream);
       if (lines.length === 0) return;
       if (expected === undefined) throw new DestinationConflict();
-      const path = file();
-      existing(path);
+      const path = folder();
       const data = Buffer.from(`${lines.join('\n')}\n`, 'utf8');
-      const base = expected;
-      write(path, data, (size) => {
-        if (size !== base) throw new DestinationConflict();
-      });
-      expected = base + data.length;
+      const temporary = join(path, `.${randomBytes(16).toString('hex')}.tmp`);
+      const descriptor = openSync(temporary, 'wx', 0o600);
+      try {
+        try {
+          for (let written = 0; written < data.length;)
+            written += writeSync(descriptor, data, written, data.length - written);
+          fsyncSync(descriptor);
+        } finally {
+          closeSync(descriptor);
+        }
+        try {
+          linkSync(temporary, join(path, segmentName(expected)));
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new DestinationConflict();
+          throw error;
+        }
+      } finally {
+        rmSync(temporary, { force: true });
+      }
+      expected += 1;
     },
     async append(line) {
       await destination.appendAll([line]);

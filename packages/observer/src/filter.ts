@@ -53,7 +53,7 @@ const lineBreakOrControl = (text: string): boolean =>
 // redaction could leave the rest of a secret behind.
 const secretShapes: readonly RegExp[] = [
   // Assignments to secret-named keys, as in configuration files and command lines.
-  /\b(?:pass(?:word|wd|phrase)?|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|client[_-]?secret|credential|auth(?:orization)?|cookie|session[_-]?key)s?\b\s*["']?\s*[:=]/iu,
+  /\b(?:pass(?:word|wd|phrase)?|secret|token|api[_\s-]?key|access[_\s-]?key|private[_\s-]?key|client[_\s-]?secret|credential|auth(?:orization)?|cookie|session[_\s-]?key)s?\b\s*["']?\s*[:=]/iu,
   // JSON Web Tokens.
   /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./u,
   // Key blocks of any kind.
@@ -72,21 +72,32 @@ const longToken =
 // Anything left that looks like part of a path after the replacement: a drive start, any
 // backslash, or a rooted or home path with a second segment. The ellipsis of a shortened path
 // counts as part of a word, so a shortened path is never taken for a path again.
-const pathLeft = /(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\|(?<![\p{L}\p{N}…])[~/][^\s/]*\//u;
+// This check has no exemption by context: whatever the recognition below missed, a word with two
+// or more slashes, any backslash or a drive start drops the note. Recognition only decides whether
+// a path is replaced and the note kept.
+function pathLeft(text: string): boolean {
+  if (text.includes('\\') || /(?<![A-Za-z0-9])[A-Za-z]:[\\/]/u.test(text)) return true;
+  return text.split(/\s+/u).some((word) => word.split('/').length > 2);
+}
 // Every substring of the UUID form, whatever surrounds it (an underscore or a letter included).
 const uuid = /[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}/gu;
 
 // Where a path may begin: a location with a scheme, a drive, a network share, a home folder or a
 // root. The character before it decides whether it is a start or a separator inside a word: a
-// rooted or home path starts after anything but a letter or digit of any script or the ellipsis
-// of a shortened path.
+// rooted or home path starts after anything but a letter or digit of any script. After the
+// ellipsis it starts only when more than one segment follows, so a shortened path (`…/name`) is
+// never shortened again.
 const pathStart = /[A-Za-z][A-Za-z0-9+.-]*:\/\/|[A-Za-z]:[\\/]|\\\\|~[\\/]|\/(?=\S)/gu;
 const trailing = new Set([...'.,;:!?)]}>"\'`']);
 
 function startsPath(text: string, index: number, match: string): boolean {
   const before = index === 0 ? '' : text[index - 1]!;
-  if (match.startsWith('/') || match.startsWith('~'))
-    return before === '' || !/[\p{L}\p{N}…]/u.test(before);
+  if (match.startsWith('/') || match.startsWith('~')) {
+    if (before === '') return true;
+    if (/[\p{L}\p{N}]/u.test(before)) return false;
+    if (before === '…') return /[\\/]/u.test(text.slice(index + 1, wordEnd(text, index + 1)));
+    return true;
+  }
   if (match.startsWith('\\')) return before === '' || !/[A-Za-z0-9]/u.test(before);
   return before === '' || !/[A-Za-z0-9+.-]/u.test(before);
 }
@@ -171,7 +182,7 @@ export function filterNote(note: string, treatment: FilterSettings['paths']): No
     return `id-${pseudonym('identifier', value.toLowerCase()).slice(0, 12)}`;
   });
   if (longToken.test(text)) return dropped('dropped_secret');
-  if (pathLeft.test(text) || text.length > noteOutputLimit || text.trim() === '')
+  if (pathLeft(text) || text.length > noteOutputLimit || text.trim() === '')
     return dropped('dropped_shape');
   return {
     note: text,
@@ -208,6 +219,14 @@ function parse(record: Record<string, unknown>, freeText: boolean): Parsed {
     if (error instanceof ObserverEventRefusal) return { refusal: error.code };
     throw error;
   }
+}
+
+function collectStrings(value: unknown, into: string[], skipKey?: string): void {
+  if (typeof value === 'string') into.push(value);
+  else if (Array.isArray(value)) for (const item of value) collectStrings(item, into);
+  else if (isObject(value))
+    for (const [key, item] of Object.entries(value))
+      if (key !== skipKey) collectStrings(item, into);
 }
 
 // Identifier fields may carry a value of the UUID form, the form client session and thread
@@ -274,6 +293,12 @@ function filter(candidate: unknown, settings: FilterSettings, rawSession: boolea
 
   const payload = record.payload;
   const note = isObject(payload) && Object.hasOwn(payload, 'note') ? payload.note : undefined;
+  // Outside the note no value can be dropped without changing the record: a secret shape refuses it.
+  const values: string[] = [];
+  collectStrings(context, values);
+  collectStrings(payload, values, 'note');
+  if (values.some((value) => secretShapes.some((shape) => shape.test(value))))
+    return { status: 'refused', reason: 'secret_value' };
   let identifiers =
     pseudonymizeIdentifiers(context).count + pseudonymizeIdentifiers(payload, 'note').count;
 

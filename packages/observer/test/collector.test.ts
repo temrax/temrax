@@ -14,7 +14,13 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { acquireLock, journalLines, readJournal, type JournalDestination } from '../src/index.ts';
+import {
+  acquireLock,
+  DestinationConflict,
+  journalLines,
+  readJournal,
+  type JournalDestination,
+} from '../src/index.ts';
 import { inboxFiles, intervention, observation, usage, world } from './support/world.ts';
 
 const kinds = ['file', 'git-ref'] as const;
@@ -187,30 +193,24 @@ for (const destination of kinds) {
   });
 }
 
-test('file: a torn tail and its inbox files resume without loss or a second entry', async (t) => {
-  const root = world(t, { repository: false });
-  const observer = observation(root);
-  observer.emit(intervention());
-  observer.emit(intervention());
-  observer.emit(intervention());
-  const saved = join(root, 'saved');
-  mkdirSync(saved);
-  for (const name of inboxFiles(observer.inbox()))
-    copyFileSync(join(observer.inbox(), name), join(saved, name));
-  await observer.collect();
-  // The append was cut inside its last line, and the inbox files were never removed.
-  const file = join(observer.streamFolder(), 'journal.jsonl');
-  const text = readFileSync(file, 'utf8');
-  writeFileSync(file, text.slice(0, text.length - 30));
-  for (const name of readdirSync(saved))
-    copyFileSync(join(saved, name), join(observer.inbox(), name));
-  const resumed = await observer.collect();
-  assert.equal(resumed.torn, true);
-  assert.deepEqual([resumed.appended, resumed.duplicates, resumed.invalidLines], [1, 2, 1]);
-  const journal = await readJournal(observer.destination);
-  assert.equal(journal.entries.length, 3);
-  assert.equal(new Set(journal.entries.map((entry) => entry.event.eventId)).size, 3);
-});
+for (const destination of kinds)
+  test(`${destination}: appends that never got published keep the inbox; the next run writes each event once`, async (t) => {
+    const root = world(t);
+    const observer = observation(root, { destination });
+    observer.emit(intervention());
+    observer.emit(intervention());
+    const appendAll = observer.destination.appendAll.bind(observer.destination);
+    observer.destination.appendAll = async () => {
+      throw new DestinationConflict();
+    };
+    const lost = await observer.collect();
+    assert.equal(lost.status, 'conflict');
+    assert.equal(inboxFiles(observer.inbox()).length, 2);
+    observer.destination.appendAll = appendAll;
+    const resumed = await observer.collect();
+    assert.deepEqual([resumed.status, resumed.appended], ['collected', 2]);
+    assert.equal((await readJournal(observer.destination)).entries.length, 2);
+  });
 
 test('file: a broken journal stops appends and keeps the inbox', async (t) => {
   const root = world(t, { repository: false });
@@ -218,7 +218,7 @@ test('file: a broken journal stops appends and keeps the inbox', async (t) => {
   observer.emit(intervention());
   observer.emit(intervention());
   await observer.collect();
-  const file = join(observer.streamFolder(), 'journal.jsonl');
+  const file = join(observer.streamFolder(), 'journal', '0000000000000000.jsonl');
   const lines = readFileSync(file, 'utf8').trimEnd().split('\n');
   writeFileSync(file, `${[lines[1], lines[0]].join('\n')}\n`);
   observer.emit(intervention());
@@ -226,6 +226,9 @@ test('file: a broken journal stops appends and keeps the inbox', async (t) => {
   assert.equal(result.status, 'journal_broken');
   assert.equal(inboxFiles(observer.inbox()).length, 1);
   assert.equal(readFileSync(file, 'utf8'), `${[lines[1], lines[0]].join('\n')}\n`);
+  assert.deepEqual(readdirSync(join(observer.streamFolder(), 'journal')), [
+    '0000000000000000.jsonl',
+  ]);
 });
 
 test('a live collector makes another one busy at once; a dead owner is retired', async (t) => {

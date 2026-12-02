@@ -3,14 +3,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
-import {
-  appendFileSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseObserverEvent } from '@temrax/schema/observer-event';
 import {
@@ -128,11 +121,17 @@ for (const kind of ['file', 'git-ref'] as const) {
   });
 }
 
+const segmentFolder = (root: string) =>
+  join(root, '.temrax', 'observation', 'operational', 'journal');
+const segment = (root: string, index: number) =>
+  join(segmentFolder(root), `${String(index).padStart(16, '0')}.jsonl`);
+
 // Writes lines past the destination, as a foreign writer would.
 function inject(root: string, kind: 'file' | 'git-ref', lines: readonly string[]): void {
   const text = `${lines.join('\n')}\n`;
   if (kind === 'file') {
-    appendFileSync(join(root, '.temrax', 'observation', 'operational', 'journal.jsonl'), text);
+    const count = readdirSync(segmentFolder(root)).filter((name) => name.endsWith('.jsonl')).length;
+    writeFileSync(segment(root, count), text);
     return;
   }
   const ref = 'refs/temrax/observation/operational/journal';
@@ -145,63 +144,82 @@ function inject(root: string, kind: 'file' | 'git-ref', lines: readonly string[]
   run(['update-ref', ref, commit, parent]);
 }
 
-test('file: a rewritten or reordered entry breaks the chain and nothing after it is accepted', async (t) => {
+test('file: one segment per append, published complete; a rewritten or reordered entry breaks the chain', async (t) => {
   const root = world(t, { repository: false });
   const destination = destinationOf(root, 'file');
   const lines = await append(destination, 4);
-  const file = join(root, '.temrax', 'observation', 'operational', 'journal.jsonl');
+  await append(destination, 1);
+  assert.deepEqual(readdirSync(segmentFolder(root)).sort(), [
+    '0000000000000000.jsonl',
+    '0000000000000001.jsonl',
+  ]);
   const rewritten = lines.map((line, index) =>
     index === 1 ? line.replace('"count":2', '"count":3') : line,
   );
-  writeFileSync(file, `${rewritten.join('\n')}\n`);
+  writeFileSync(segment(root, 0), `${rewritten.join('\n')}\n`);
   const read = await readJournal(destination);
   assert.equal(read.entries.length, 2);
-  assert.equal(read.outOfChain, 2);
+  assert.equal(read.outOfChain, 3);
   const swapped = [lines[0], lines[2], lines[1], lines[3]];
-  writeFileSync(file, `${swapped.join('\n')}\n`);
+  writeFileSync(segment(root, 0), `${swapped.join('\n')}\n`);
   const again = await readJournal(destination);
   assert.equal(again.entries.length, 1);
-  assert.equal(again.outOfChain, 3);
+  assert.equal(again.outOfChain, 4);
 });
 
-test('file: a torn last line is ended by resume and read as one excluded line', async (t) => {
+test('file: a writer that read an older state can never publish at a taken place', async (t) => {
   const root = world(t, { repository: false });
-  const destination = destinationOf(root, 'file');
-  const lines = await append(destination, 2);
-  const file = join(root, '.temrax', 'observation', 'operational', 'journal.jsonl');
-  const next = journalLines((await readJournal(destination)).tip, events(1), at, false).lines[0]!;
-  appendFileSync(file, next.slice(0, 40));
-  // Before the resume the fragment is not a line, and an append refuses.
-  const torn = await readJournal(destination);
-  assert.equal(torn.entries.length, 2);
-  await assert.rejects(destination.appendAll([next]), DestinationConflict);
-  assert.deepEqual(await destination.resume(), { torn: true });
-  assert.deepEqual(await destination.resume(), { torn: false });
-  const after = await readJournal(destination);
-  assert.equal(after.invalid, 1);
-  await destination.appendAll(journalLines(after.tip, events(1), at, false).lines);
-  const text = readFileSync(file, 'utf8');
-  assert.ok(text.startsWith(`${lines.join('\n')}\n${next.slice(0, 40)}\n`));
-  assert.deepEqual(
-    (await readJournal(destination)).entries.map((entry) => entry.sequence),
-    [0, 1, 2],
-  );
-});
-
-test('file: a complete entry whose line feed was lost is kept after the resume', async (t) => {
-  const root = world(t, { repository: false });
-  const destination = destinationOf(root, 'file');
-  await append(destination, 1);
-  const file = join(root, '.temrax', 'observation', 'operational', 'journal.jsonl');
-  const next = journalLines((await readJournal(destination)).tip, events(1), at, false).lines[0]!;
-  appendFileSync(file, next);
-  assert.deepEqual(await destination.resume(), { torn: true });
-  const read = await readJournal(destination);
+  const late = destinationOf(root, 'file');
+  const early = destinationOf(root, 'file');
+  await append(late, 1);
+  const stale = await readJournal(late);
+  const staleLines = journalLines(stale.tip, events(1), at, false).lines;
+  // Another writer (after a lock takeover, say) publishes the next segment first.
+  await append(early, 1);
+  await assert.rejects(late.appendAll(staleLines), DestinationConflict);
+  const read = await readJournal(early);
   assert.deepEqual(
     read.entries.map((entry) => entry.sequence),
     [0, 1],
   );
-  assert.equal(read.invalid, 0);
+  assert.equal(read.outOfChain, 0);
+  assert.deepEqual(
+    readdirSync(segmentFolder(root)).filter((name) => name.startsWith('.')),
+    [],
+  );
+});
+
+test('file: a writer stopped before publishing leaves only a temporary file, never read and removed when old', async (t) => {
+  const root = world(t, { repository: false });
+  const destination = destinationOf(root, 'file');
+  await append(destination, 1);
+  const tip = (await readJournal(destination)).tip;
+  const next = journalLines(tip, events(1), at, false).lines[0]!;
+  const temporary = join(segmentFolder(root), `.${'ab'.repeat(16)}.tmp`);
+  writeFileSync(temporary, `${next}\n`);
+  assert.equal((await readJournal(destination)).entries.length, 1);
+  assert.deepEqual(await destination.resume(), { torn: false });
+  assert.ok(existsSync(temporary), 'a fresh temporary file may belong to a running writer');
+  const old = new Date(Date.now() - 2 * 60 * 60 * 1000);
+  utimesSync(temporary, old, old);
+  await destination.resume();
+  assert.equal(existsSync(temporary), false);
+  await readJournal(destination);
+  await destination.appendAll([next]);
+  assert.equal((await readJournal(destination)).entries.length, 2);
+});
+
+test('file: a missing segment breaks the journal; a last line without a line feed is excluded', async (t) => {
+  const root = world(t, { repository: false });
+  const destination = destinationOf(root, 'file');
+  await append(destination, 1);
+  const tip = (await readJournal(destination)).tip;
+  const next = journalLines(tip, events(1), at, false).lines[0]!;
+  writeFileSync(segment(root, 1), next);
+  const read = await readJournal(destination);
+  assert.deepEqual([read.entries.length, read.invalid], [1, 1]);
+  writeFileSync(segment(root, 3), `${next}\n`);
+  await assert.rejects(readJournal(destination), /destination_broken: segment_missing/u);
 });
 
 test('git-ref: only the journal ref moves; HEAD, branches, index and working tree stay', async (t) => {

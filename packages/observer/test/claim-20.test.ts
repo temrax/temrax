@@ -242,6 +242,81 @@ test('a secret or path in an identifier field refuses the record; its twin is ke
   kept(candidate, on);
 });
 
+test('an extended secret shape in any field outside the note refuses the record', () => {
+  const tail = 'Cn4ry7Tk9QCn4ry7Tk9Q';
+  const tokens = [
+    `${'gl'}pat-${tail}`,
+    `${'xo'}xb-${tail}`,
+    `${'np'}m_${tail}`,
+    `${'AI'}za${tail}`,
+    `${'ey'}J${tail.slice(0, 12)}.${'ey'}J${tail.slice(0, 12)}.${tail.slice(0, 10)}`,
+  ];
+  for (const token of tokens)
+    for (const field of ['run', 'delivery', 'cut'] as const) {
+      const candidate = intervention();
+      (candidate.context as Record<string, unknown>)[field] = token;
+      assert.deepEqual(filterEvent(candidate, off), { status: 'refused', reason: 'secret_value' });
+      const twin = intervention();
+      (twin.context as Record<string, unknown>)[field] = 'toy-plain-value';
+      kept(twin, off);
+    }
+  const span = {
+    ...intervention(),
+    kind: 'time_span',
+    payload: {
+      span: tokens[0],
+      edge: 'start',
+      phase: 'toy-phase',
+      activity: 'work',
+      waitReason: null,
+    },
+  };
+  assert.deepEqual(filterEvent(span, off), { status: 'refused', reason: 'secret_value' });
+});
+
+test('secret-named keys written with a space or a colon drop the note', () => {
+  for (const key of [
+    'api key',
+    'access key',
+    'private key',
+    'client secret',
+    'session key',
+    'API_KEY',
+    'Token',
+  ]) {
+    for (const mark of [':', ' =', '=']) {
+      const outcome = kept(intervention({ note: `set ${key}${mark} toy-value now` }), on);
+      assert.equal(outcome.changes.note, 'dropped_secret', `${key}${mark}`);
+      assert.ok(!outcome.line.includes('toy-value'));
+    }
+  }
+  const twin = kept(intervention({ note: 'the api key rotation is planned' }), on);
+  assert.equal(twin.changes.note, 'kept');
+});
+
+test('a path after the ellipsis is still a path; only a shortened single segment is left alone', () => {
+  const rooted = canaries.posixhome;
+  for (const chosen of [on, shorten]) {
+    const outcome = kept(intervention({ note: `Closing …${rooted}` }), chosen);
+    assert.ok(!outcome.line.includes('canary-person') && !outcome.line.includes('private/'));
+    assert.equal(outcome.changes.note, 'rewritten');
+  }
+  const shortened = kept(intervention({ note: 'see …/plan.txt' }), shorten);
+  assert.deepEqual([shortened.changes.note, noteOf(shortened.line)], ['kept', 'see …/plan.txt']);
+});
+
+test('a word with two or more slashes left after the replacement drops the note', () => {
+  for (const note of ['look at src/toy/plan.ts', 'a//b', 'x_y/z/w', `${'…'}/a/b`]) {
+    const outcome = kept(intervention({ note }), on);
+    assert.ok(['dropped_shape', 'rewritten'].includes(outcome.changes.note), note);
+    const written = String(noteOf(outcome.line) ?? '');
+    assert.ok(
+      written.split(/\s+/u).every((word) => word.split('/').length <= 2),
+      note,
+    );
+  }
+});
+
 test('a session-like identifier in any identifier field becomes a pseudonym, record kept', () => {
   const candidate = intervention();
   (candidate.context as Record<string, unknown>).run = c.uuid;
