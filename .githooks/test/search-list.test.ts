@@ -104,6 +104,12 @@ test('Z5 blocks Windows profile paths and lets the local app data variable pass 
     `${name}/Programs`,
     `'${name}\\\\Programs'`,
     `"${name}\\Programs"`,
+    // A quoted name on a line that builds a path, before or after it; mismatched quotes.
+    `process.env["${name}"] + "\\\\Programs"`,
+    `"C:\\\\x\\\\" + env['${name}']`,
+    `join(env['${name}'], 'a/b')`,
+    `'${name}"`,
+    `"${name}'`,
     // Any unquoted mention, in prose or code.
     `the ${name} variable`,
     `process.env.${name}`,
