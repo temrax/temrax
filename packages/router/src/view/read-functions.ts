@@ -1,5 +1,5 @@
 import { Buffer } from 'node:buffer';
-import type { ReadFunctions } from '../providers/openai-agents-api.ts';
+import type { ReadFunctions } from '../providers/openai-responses-api.ts';
 import { MAX_LINE_BYTES } from './release-rules.ts';
 import { SIDES } from './view.ts';
 import type { Change, ReleasedFile, ReviewView, Side } from './view.ts';

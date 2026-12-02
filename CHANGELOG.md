@@ -12,6 +12,8 @@ how to move over. Nothing has been published yet.
 - `@temrax/router`: one operation (`review`, `qa`, `role`) routed to a model through the providers
   `openai-agents-api`, `claude-cli` and `codex-cli`, with a billing rule, a fallback only on
   unavailability, key names from configuration and redacted key values.
+- `@temrax/router`: the OpenAI channel (`openai-agents-api`) runs the Responses API without storage
+  and keeps the job budget with the usage the provider reports for each model response.
 - `@temrax/router`: a review view built from verified Git objects with visible omissions; the data
   release (exclusions, secret patterns, read profiles, profile probe) holds on every route, billing
   switch and fallback.

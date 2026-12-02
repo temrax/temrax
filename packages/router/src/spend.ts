@@ -1,4 +1,6 @@
-import type { PriceEntry } from '@temrax/pricing';
+import { costEstimate } from '@temrax/pricing';
+import type { CostRates, PriceEntry, Usage } from '@temrax/pricing';
+import { count } from './types.ts';
 import type { SpendLimit, SpendRates } from './types.ts';
 
 const highest = (rates: (number | undefined)[]) =>
@@ -12,11 +14,33 @@ const highest = (rates: (number | undefined)[]) =>
 // request at or above the threshold is priced at the long-context rates (`above`); a token is at
 // least one byte, so a context of fewer bytes than the threshold has fewer tokens as well.
 //
+// For reported usage an OpenAI entry with a cache group and no prompt threshold also gives its
+// cache-aware rates (`usage`), with reasoning priced at least at the reasoning rate in both tiers.
+//
 // Anthropic: the Claude CLI bounds its own run; its limit keeps the highest rate of every tier.
 export function spendLimit(entry: PriceEntry, remainingUsd: number): SpendLimit {
   const output = highest([entry.outputPerMillion, entry.reasoningPerMillion]);
   if (entry.provider === 'openai') {
     const long = entry.longContext;
+    const usage: CostRates | undefined =
+      long === undefined ||
+      entry.promptThreshold !== undefined ||
+      entry.cachedInputPerMillion === undefined ||
+      entry.cacheWrite30mPerMillion === undefined ||
+      entry.cacheWrite12hPerMillion === undefined
+        ? undefined
+        : {
+            inputPerMillion: entry.inputPerMillion,
+            outputPerMillion: output,
+            reasoningPerMillion: entry.reasoningPerMillion,
+            cachedInputPerMillion: entry.cachedInputPerMillion,
+            cacheWrite30mPerMillion: entry.cacheWrite30mPerMillion,
+            cacheWrite12hPerMillion: entry.cacheWrite12hPerMillion,
+            longContext: {
+              ...long,
+              outputPerMillion: highest([long.outputPerMillion, entry.reasoningPerMillion]),
+            },
+          };
     const ordinaryInput = highest([
       entry.inputPerMillion,
       entry.cachedInputPerMillion,
@@ -44,6 +68,7 @@ export function spendLimit(entry: PriceEntry, remainingUsd: number): SpendLimit 
               outputPerMillion: highest([ordinaryOutput, long.outputPerMillion]),
             },
           }),
+      ...(usage === undefined ? {} : { usage }),
     };
   }
   return {
@@ -71,12 +96,30 @@ export function boundUsd(rates: SpendRates, inputTokens: number, outputTokens: n
   return (inputTokens * rates.inputPerMillion + outputTokens * rates.outputPerMillion) / 1_000_000;
 }
 
-// The highest rates a limit names, for token counts whose split between tiers is unknown.
-export function highestRates(limit: SpendLimit): SpendRates {
-  return limit.above === undefined
-    ? limit
-    : {
-        inputPerMillion: Math.max(limit.inputPerMillion, limit.above.inputPerMillion),
-        outputPerMillion: Math.max(limit.outputPerMillion, limit.above.outputPerMillion),
-      };
+// The worst case of one model response in US dollars: its counted input at the highest input-side
+// rate of the tier that input reaches, and the most output the request allows at the highest
+// output-side rate of that tier.
+export function responseBoundUsd(
+  limit: SpendLimit,
+  inputTokens: number,
+  maxOutputTokens: number,
+): number {
+  return boundUsd(stepRates(limit, inputTokens), inputTokens, maxOutputTokens);
+}
+
+// The cost of one finished response from the usage it reported, in US dollars, at the tier its
+// input reached: above the long-context threshold the whole request is priced at the long-context
+// rates. Cached input, cache writes and plain input are priced apart where the usage reports them;
+// a detail it does not report is priced at the highest rate it may have. Without input or output
+// counts, or with more reasoning than output, the usage says nothing and the result is null.
+export function responseUsd(limit: SpendLimit, usage: Usage): number | null {
+  const input = count(usage.input_tokens);
+  const output = count(usage.output_tokens);
+  if (input === undefined || output === undefined) return null;
+  const reasoning = usage.output_tokens_details?.reasoning_tokens;
+  if (reasoning !== undefined && !(count(reasoning) !== undefined && reasoning <= output))
+    return null;
+  if (limit.usage === undefined) return responseBoundUsd(limit, input, output);
+  const { estimate } = costEstimate(usage, limit.usage, { upward: true });
+  return estimate === null ? null : estimate.maxUsd;
 }

@@ -1,10 +1,10 @@
 // The four shipped adapters wired to stub transports and stub CLIs, with counters for every call
 // that could bill the API and every subscription launch.
 import {
-  agentsApiProvider,
   claudeCliProvider,
   dispatch,
   ProviderRegistry,
+  responsesApiProvider,
 } from '../../src/index.ts';
 import type {
   CredentialSource,
@@ -15,7 +15,7 @@ import type {
   WorkspaceGuard,
   ProviderAdapter,
 } from '../../src/index.ts';
-import { noSleep, transport } from './agents.ts';
+import { transport } from './openai.ts';
 import { bound, checkoutRoot } from './view.ts';
 import {
   fixtureCodexProvider as codexCliProvider,
@@ -31,7 +31,7 @@ import {
 } from './fixtures.ts';
 
 export interface WorldScript {
-  // Answers to each session request of the Agents API, in order.
+  // Answers to each response request of the Responses API, in order.
   readonly api?: (() => Response)[];
   // Inference outputs of the Codex CLI, in order (the login check always passes).
   readonly codex?: ProcessOutcome[];
@@ -58,7 +58,7 @@ export function world(script: WorldScript) {
   const api = transport(() => {
     script.onInference?.('openai-agents-api');
     const next = creates.shift();
-    if (!next) throw new Error('unexpected API session');
+    if (!next) throw new Error('unexpected API response request');
     return next();
   });
   const interleave = (runs: ProcessOutcome[], status: unknown) =>
@@ -88,11 +88,7 @@ export function world(script: WorldScript) {
     },
   });
   const registry = new ProviderRegistry([
-    agentsApiProvider({
-      transport: api.handler,
-      sleep: noSleep,
-      limits: { usagePolls: 1, usagePollMs: 0 },
-    }),
+    responsesApiProvider({ transport: api.handler }),
     codexCliProvider({
       executable: EXECUTABLE,
       environment: base,
@@ -146,7 +142,7 @@ export function world(script: WorldScript) {
     run,
     evidence,
     reads,
-    // Requests that reach the API (session requests and every later call of a session).
+    // Requests that reach the API (response requests and input counts).
     apiRequests: api.requests,
     // Launches of the Claude CLI under API billing: status checks and inferences.
     claudeApiLaunches: claudeApi.commands,

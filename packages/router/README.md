@@ -15,17 +15,17 @@ Install the package with the Node version of the project (Node 24.12 or later):
 npm install @temrax/router @temrax/core @temrax/pricing
 ```
 
-One review over the OpenAI Agents API, from configuration to `result.json`:
+One review over the OpenAI Responses API, from configuration to `result.json`:
 
 ```ts
 import { loadConfig } from '@temrax/core/config';
 import { bundledCatalog } from '@temrax/pricing';
 import {
-  agentsApiProvider,
   bindRequest,
   buildView,
   environmentCredentials,
   ProviderRegistry,
+  responsesApiProvider,
   routerLimits,
   runJob,
   writeResultFile,
@@ -59,7 +59,7 @@ const { result, text } = await runJob(
     limits: routerLimits(config.router),
   },
   {
-    registry: new ProviderRegistry([agentsApiProvider({ transport: fetch })]),
+    registry: new ProviderRegistry([responsesApiProvider({ transport: fetch })]),
     credentials: environmentCredentials(process.env),
     config,
     catalog: bundledCatalog,
@@ -190,20 +190,25 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
 
 ## Providers
 
-| Adapter             | Provider    | Billing                                    | Operations       | Usage format            |
-| ------------------- | ----------- | ------------------------------------------ | ---------------- | ----------------------- |
-| `openai-agents-api` | `openai`    | `api`                                      | `review`, `role` | `openai-agents-session` |
-| `codex-cli`         | `openai`    | `subscription`                             | `review`         | `codex-exec-json`       |
-| `claude-cli`        | `anthropic` | `api` or `subscription` (one adapter each) | `review`, `qa`   | `claude-stream-json`    |
+| Adapter             | Provider    | Billing                                    | Operations       | Usage format         |
+| ------------------- | ----------- | ------------------------------------------ | ---------------- | -------------------- |
+| `openai-agents-api` | `openai`    | `api`                                      | `review`, `role` | `openai-responses`   |
+| `codex-cli`         | `openai`    | `subscription`                             | `review`         | `codex-exec-json`    |
+| `claude-cli`        | `anthropic` | `api` or `subscription` (one adapter each) | `review`, `qa`   | `claude-stream-json` |
 
 An adapter registers its provider, billing, operations, usage format and, for API billing, the
 outcomes per operation after which the job may switch to the same provider's subscription
 (`ProviderRegistry`). A new provider is a new adapter; the router does not change.
 
-- `openai-agents-api` opens one Agents API session without environment and with exactly the read
-  functions it is given, answers every function call once, cancels a turn that did not end and
-  deletes the session. It checks the session's model, effort and tools before the first function
-  call. The base URL must be https without credentials.
+- `openai-agents-api` (the channel keeps the name result schema version 1 gives it) runs the OpenAI
+  Responses API (`POST /responses`) with exactly the read functions it is given as tools. Every
+  model response is one stateless request (`store: false`, nothing kept by the provider beyond its
+  abuse-monitoring logs): it carries the router's instructions, the bound request, every earlier
+  output item of the model (its reasoning as the encrypted items the provider returns, its messages
+  and calls) and every function result, and nothing else. Each call is answered once with its
+  read function; a call the router already answered stops the attempt. Each response must name the
+  requested model and effort, exactly the read functions and `store: false`, or the attempt stops
+  before any call is answered. The base URL must be https without credentials.
 - `codex-cli` runs the Codex CLI through its native or WSL supervisor launcher on the subscription:
   `login status` under a forced ChatGPT login (`forced_login_method = "chatgpt"`) must end with
   exit code 0 before anything runs; neither output stream is read. The client ends it non-zero for
@@ -404,23 +409,24 @@ rate does not apply because the adapter never asks for extended retention. For A
 keeps the highest rate of every tier. Under a budget, a model the catalog cannot price starts no API
 attempt.
 The Claude CLI receives the lower of its own limit and the remainder as its spending limit. The
-Agents API reports usage only when the turn ends, so its adapter bounds the turn itself: a token is
-at least one UTF-8 byte, every model step reads the whole context again, and each step may write
-what it shows plus `STEP_OUTPUT_ALLOWANCE` tokens it does not show. Before the first step and before
-each function result that would start another step, the adapter checks that bound at the rates of
-the step's tier and, when it would pass the remainder, cancels the turn instead (`limit_exceeded`, reported with
-`budgetReached`); the job then stops with `budget_exceeded`. A model step is one response of the
-model, which may make several function calls; the provider runs the next response only when every
-call has its result and announces each response it starts with `agent.session.in_progress`. When it
-announced the first response before the first function call, one reservation stands for the
-response that follows: a further result before that response starts raises the reservation to the
-grown context (at the tier that context reaches) instead of adding a step. Without that first
-announcement every function result reserves a step of its own. Every text delta and every finished text the model shows counts in full as output of its step and context of the next (a text sent both ways counts twice). The bound needs every event of the turn, so under a budget a lost event stream ends the attempt (`limit_exceeded`, `budgetReached`) instead of reconnecting. Usage the provider reports while the model waits for a function result
-counts the tokens of the finished steps: priced at the highest rates of the limit, plus one output
-allowance as margin, it replaces the estimate of those steps when it is lower; the reservation of a
-response that has not started stays, so the bound stays an upper bound. Two things stay outside the bound:
-hidden output of a step beyond the allowance, and the final answer of the last step. The usage the
-provider reports at the end decides `budget_exceeded` as before.
+OpenAI adapter keeps the budget with the usage the provider reports for each model response.
+Before each response the provider counts its input (`POST /responses/input_tokens`, the same
+request without the output settings); the worst case of the response is that count at the highest
+input-side rate of the tier it reaches plus `MAX_OUTPUT_TOKENS`, the most the request lets it
+generate reasoning included (`max_output_tokens`), at the highest output-side rate of that tier.
+The response starts only when what the attempt has spent plus that worst case stays within the
+remainder; otherwise the attempt stops (`limit_exceeded`, reported with `budgetReached`) and the
+job with `budget_exceeded`. What the attempt has spent is each finished response priced from its
+reported usage (`usage.input_tokens`, `input_tokens_details.cached_tokens`, `cache_write_tokens`
+and its split into the 30-minute and 12-hour tiers, `output_tokens` with the reasoning tokens in
+them) at the tier that applied: above the long-context threshold the whole request at the
+long-context rates. A detail the usage does not report is priced at the highest rate it may have; a
+response without input and output counts, with more reasoning than output, or with an error answer
+counts at its worst case, while every other response keeps its reported cost. A response
+that reports more input than was counted or more output than the limit stops the attempt
+(`invalid_response`), because the worst case no longer held. Real spend therefore stays within the
+budget, and the bound passes it by at most one response's worst case. The attempt reports what it
+spent (`spentUsd`); dispatch counts the higher of that and the priced usage of the attempt.
 
 ## Isolation
 

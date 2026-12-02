@@ -5,12 +5,12 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import {
-  agentsApiProvider,
   claudeCliProvider,
   dispatch,
   ProviderRegistry,
   readFunctions,
   readProfiles,
+  responsesApiProvider,
 } from '../../src/index.ts';
 import type {
   DispatchRequest,
@@ -20,8 +20,7 @@ import type {
   ProfileProbe,
   ReviewView,
 } from '../../src/index.ts';
-import { json, noSleep, sse, usage } from './agents.ts';
-import type { Recorded } from './agents.ts';
+import { functionResults, json, message, reasoning, response, transport } from './openai.ts';
 import {
   fixtureCodexProvider as codexCliProvider,
   supervisedFixture,
@@ -33,7 +32,6 @@ import {
   EXECUTABLE,
   keys,
   ran,
-  SESSION,
 } from './fixtures.ts';
 import { checkoutRoot } from './view.ts';
 
@@ -59,30 +57,6 @@ export interface CliCall {
   readonly cwd: string;
   // Every file below the working directory during the inference, path with "/" -> text.
   readonly files: Readonly<Record<string, string>>;
-}
-
-// The Agents API stub: a session request is answered by `create` with the requested model; every
-// other request as the API would answer a finished session. Every request is recorded.
-function recordingTransport(create: (model: string) => Response) {
-  const requests: Recorded[] = [];
-  const handler = async (url: string, init: RequestInit) => {
-    const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
-    requests.push({
-      method: init.method ?? 'GET',
-      url,
-      headers: { ...(init.headers as Record<string, string>) },
-      body,
-    });
-    const route = url.replace(/^https:\/\/[^/]+\/v1/u, '');
-    if (init.method === 'POST' && route === '/agents/sessions')
-      return create(String((body as { agent?: { model?: string } }).agent?.model));
-    if (init.method === 'DELETE') return new Response(null, { status: 204 });
-    if (init.method === 'GET' && route === `/agents/sessions/${SESSION}`)
-      return json({ status: 'completed', required_actions: [] });
-    if (init.method === 'POST') return json({});
-    return json({ usage });
-  };
-  return { requests, handler };
 }
 
 export function snapshot(root: string): Record<string, string> {
@@ -115,8 +89,9 @@ export function readEverything(view: ReviewView) {
     calls.push({ name: 'read_diff', arguments: JSON.stringify({ path: change.path }) });
   return calls.map((call, index) => ({
     type: 'function_call',
+    id: `fc-${index}`,
     call_id: `call-${index}`,
-    turn_id: 'turn-1',
+    status: 'completed',
     ...call,
   }));
 }
@@ -127,28 +102,24 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
     view,
     readProfiles((script.security ?? config.security).readProfile, []).functions,
   ).definitions;
-  const api = recordingTransport((model) => {
+  // The Responses API stub: the first response of an attempt asks for the whole view in one
+  // response, the next one, which carries the function results, answers.
+  const api = transport((body) => {
+    const model = String(body.model);
+    const input = Array.isArray(body.input) ? body.input : [];
+    const answering = input.some(
+      (item) => (item as { type?: unknown }).type === 'function_call_output',
+    );
+    if (answering)
+      return json(
+        response(model, [reasoning, message('VERDICT: APPROVE')], { tools: definitions }),
+      );
     const step = apiSteps.shift();
-    if (step === undefined) throw new Error('unexpected API session');
+    if (step === undefined) throw new Error('unexpected API attempt');
     if (step === 'unavailable') return json({ error: { code: 'server_error' } }, 503);
     if (step === 'credit')
       return json({ error: { code: 'credit_balance_exhausted', type: 'insufficient_quota' } }, 429);
-    return sse([
-      {
-        type: 'agent.session.created',
-        session: {
-          id: SESSION,
-          agent: { model, reasoning: { effort: 'high' }, tools: definitions },
-          environment: { type: 'none' },
-        },
-      },
-      {
-        type: 'agent.session.requires_action',
-        session: { required_actions: readEverything(view) },
-      },
-      { type: 'agent.session.turn.output_text.done', turn_id: 'turn-1', text: 'VERDICT: APPROVE' },
-      { type: 'agent.session.turn.completed', turn_id: 'turn-1', usage },
-    ]);
+    return json(response(model, [reasoning, ...readEverything(view)], { tools: definitions }));
   });
   const cliCalls: CliCall[] = [];
   const launches: { channel: string; args: readonly string[] }[] = [];
@@ -186,11 +157,7 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
   };
   const environment = { PATH: '/usr/bin', HOME: '/home/example' };
   const registry = new ProviderRegistry([
-    agentsApiProvider({
-      transport: api.handler,
-      sleep: noSleep,
-      limits: { usagePolls: 1, usagePollMs: 0 },
-    }),
+    responsesApiProvider({ transport: api.handler }),
     codexCliProvider({
       executable: EXECUTABLE,
       environment,
@@ -249,13 +216,8 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
     launches,
     cliCalls,
     apiRequests: api.requests,
-    // The tool results the API adapter sent back: one per function call, in call order.
-    toolResults: () =>
-      api.requests.flatMap((request) =>
-        ((request.body as { events?: { output?: string }[] } | undefined)?.events ?? []).flatMap(
-          (event) => (typeof event.output === 'string' ? [event.output] : []),
-        ),
-      ),
+    // The function results the API adapter sent back: one per function call, in call order.
+    toolResults: () => functionResults(api.requests),
     // Every byte that left through any stub, as one text to search.
     everything: () =>
       [

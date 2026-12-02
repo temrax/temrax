@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { RouterRefusal } from '../src/index.ts';
-import { completedTurn, json, sse } from './support/agents.ts';
+import { completed, json, message, reasoning, response } from './support/openai.ts';
 import {
   ANTHROPIC_KEY,
   ANTHROPIC_KEY_NAME,
@@ -40,7 +40,7 @@ const modelMissing = () => json({ error: { code: 'model_not_found' } }, 404);
 const keyRefused = () => json({ error: { code: 'invalid_api_key' } }, 401);
 const rateLimited = () => json({ error: { code: 'rate_limit_exceeded' } }, 429);
 const contentRefused = () => json({ error: { code: 'content_policy_violation' } }, 400);
-const success = (model: string) => () => sse(completedTurn(model));
+const success = (model: string) => () => completed(model);
 const secretFree = (value: unknown) => {
   const text = JSON.stringify(value) + String(value);
   assert.ok(!text.includes(OPENAI_KEY) && !text.includes(ANTHROPIC_KEY), 'a key value leaked');
@@ -145,15 +145,16 @@ test('a reached spending limit (openai) switches; Anthropic has no spending-limi
   assert.equal(openai.status, 'finished');
 });
 
-test('an Agents API refusal stops without switch or fallback; a Claude answer from another model stops', async () => {
+test('a Responses API refusal stops without switch or fallback; a Claude answer from another model stops', async () => {
   const refused = world({
     api: [
       () =>
-        sse([
-          ...completedTurn('example-gpt-large').slice(0, 1),
-          { type: 'agent.session.turn.output_refusal.done', turn_id: 'turn-1' },
-          ...completedTurn('example-gpt-large').slice(1),
-        ]),
+        json(
+          response('example-gpt-large', [
+            reasoning,
+            { ...message(''), content: [{ type: 'refusal', refusal: 'Not this one.' }] },
+          ]),
+        ),
     ],
   });
   const stop = await refused.run(review({ profiles: [openaiPrimary, openaiFallback] }));
