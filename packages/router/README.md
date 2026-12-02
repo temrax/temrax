@@ -160,14 +160,33 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   (`read_file`, `read_diff`; Claude `Read`), `list` (`list_files`; `Glob`) and `search`
   (`search_code`; `Grep`); an empty list allows all three, another name refuses. Claude reads only
   the checkout (`dontAsk` mode, one allow rule) and denies key files, Git metadata and every deny
-  path; Codex denies `:root`, reads the workspace root and denies every deny path, and runs only
-  when all three tools are allowed. Deny paths are absolute host paths from the configuration and
-  from the caller (`cli.hostDeny`, for example the live repository and the key files).
+  path; Codex gets a permission profile that is an allow-list: its commands read the checkout
+  (`:workspace_roots`) and the client's own runtime paths (`:minimal`), nothing else, without
+  network; Git metadata and key-file names at any depth of the checkout and every deny path are
+  denied in addition. Codex runs only when all three tools are allowed. Deny paths are absolute
+  host paths from the configuration and from the caller (`cli.hostDeny`, for example the live
+  repository and the key files).
+- **Codex sandbox:** Codex enforces the profile with its own sandbox: bubblewrap on Linux and in
+  WSL, the process-isolation backend (`windows.sandbox = "mxc"`) on Windows, the only Windows
+  backend that enforces a read allow-list. Codex refuses a command whose profile its backend cannot
+  enforce. In WSL the client must be installed where `:minimal` reaches it (a system install such
+  as `/usr/local`); from a user install under the home, the sandbox cannot start Codex's helper and
+  every command is refused. No `config.toml` of the Codex home is loaded (`--ignore-user-config`),
+  so none can add to the profile. The model is not shown its permission profile or environment
+  context (`include_permissions_instructions`, `include_environment_context` off): the sandbox
+  enforces the profile, and a model told a path is denied skips the read the probe must observe.
+  Features a review does not need are off (connectors, plugins,
+  hooks, browsers, computer use, sub-agents, memories, and the image tools, whose viewer reads a
+  file in the client's own process); Codex 0.167.1 still offers its
+  agent-collaboration tools, and a call to one fails the profile probe.
 - **Profile probe:** before the first start of each CLI adapter in a job, `cli.probe` must return
   true; a missing probe, `false` or an exception stops the job with cause `probe_failed` before any
   start. The probe runs the same client and launcher and passes only if the CLI reads an allowed
   file of a probe checkout and neither a canary in a denied path nor one in a plain folder outside
-  the checkout.
+  the checkout. An adapter that reports its tool calls (`toolTrace`; the Codex CLI) passes only
+  when its own trace shows the read and, for each canary, an attempt that named the file and that
+  the client reported as failed; a skipped canary, a canary's text in any call, or a tool other
+  than a shell command fails the probe.
 
 ## Providers
 
@@ -185,9 +204,12 @@ outcomes per operation after which the job may switch to the same provider's sub
   functions it is given, answers every function call once, cancels a turn that did not end and
   deletes the session. It checks the session's model, effort and tools before the first function
   call. The base URL must be https without credentials.
-- `codex-cli` runs the Codex CLI through its native or WSL supervisor launcher on the subscription: `login status`
-  must show the ChatGPT login before anything runs, and the model that answered comes from the
-  session record the launcher reads (`modelEvidence`).
+- `codex-cli` runs the Codex CLI through its native or WSL supervisor launcher on the subscription:
+  `login status` under a forced ChatGPT login (`forced_login_method = "chatgpt"`) must end with
+  exit code 0 before anything runs; neither output stream is read. The client ends it non-zero for
+  an API-key login, for no login and for a missing home, and refuses an API-key login for the
+  inference call too. The model that answered comes from the session record the launcher reads
+  (`modelEvidence`); the tool calls come from the client's event stream.
 - `claude-cli` runs the Claude CLI in restricted mode with only the given tools and deny rules.
   `auth status` must show exactly the required billing before any inference: the API key from the
   configuration, or the subscription login without any key.

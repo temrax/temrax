@@ -6,11 +6,13 @@ import {
   agentsApiProvider,
   claudeCliProvider,
   codexArgs,
+  codexConfig,
+  GLOB_DEPTH,
   decide,
   ProviderRegistry,
   Secret,
 } from '../src/index.ts';
-import type { AttemptRequest, Transport } from '../src/index.ts';
+import type { AttemptRequest, ModelEvidence, Transport } from '../src/index.ts';
 import { classifyClaude, claudeUsage, modelRefused } from '../src/providers/claude-cli.ts';
 import { classifyCodex } from '../src/providers/codex-cli.ts';
 import { limitOutcome, serverEvents, statusOutcome } from '../src/providers/openai-agents-api.ts';
@@ -278,7 +280,7 @@ test('claude-cli: wrong options and argument forms are refused before any launch
 
 const codex = (
   answers: ReturnType<typeof ran>[],
-  evidence = { model: 'example-gpt-large', effort: 'high' as string | null },
+  evidence: ModelEvidence | null = { model: 'example-gpt-large', effort: 'high' },
 ) => {
   const h = launcher(answers);
   const asked: string[] = [];
@@ -310,10 +312,13 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
     output_tokens: 50,
     input_tokens_details: { cached_tokens: 20 },
   });
-  assert.deepEqual(h.commands[0]!.args, ['login', 'status']);
+  assert.deepEqual(h.commands[0]!.args, ['login', 'status', '-c', 'forced_login_method="chatgpt"']);
   assert.deepEqual(
     h.commands[1]!.args,
-    codexArgs(WORKDIR, 'example-gpt-large', 'high', { ':root': 'deny' }),
+    codexArgs(WORKDIR, 'example-gpt-large', 'high', {
+      deny: [],
+      denyNames: ['.git', '.env*', '*.pem', '*.key', 'id_*'],
+    }),
   );
   assert.equal(h.commands[1]!.executable, EXECUTABLE);
   for (const command of h.commands) assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1' });
@@ -323,12 +328,37 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
   assert.ok(!args.includes('-s') && !args.includes('--sandbox'));
 });
 
-test('codex-cli: an API-key login or a failed status starts nothing; a key on the request is refused', async () => {
+test('codex-cli: the login decides by exit code only, whatever either stream says', async () => {
+  // Passes: exit 0 under the forced ChatGPT login, the status on stdout or (0.167.1) on stderr,
+  // or no text at all.
   for (const status of [
-    ran('Logged in using an API key'),
-    ran('Not logged in', { code: 1 }),
-    ran('Not logged in. Run the login to use ChatGPT.'),
+    ran('Logged in using ChatGPT'),
     ran('', { stderr: 'Logged in using ChatGPT' }),
+    ran(''),
+  ]) {
+    const h = codex([status, ran(codexStream('success'))]);
+    assert.equal(
+      (await h.adapter.attempt(request({ model: 'example-gpt-large' }))).outcome,
+      'completed',
+    );
+    assert.equal(h.commands.length, 2);
+  }
+  // Starts nothing: a non-zero exit, even with a status text that reads like a ChatGPT login (the
+  // real client ends 1 for an API-key login under the forced login, for no login, and for a
+  // missing home).
+  for (const status of [
+    ran('Logged in using ChatGPT', { code: 1 }),
+    ran('', { code: 1, stderr: 'Logged in using ChatGPT' }),
+    ran('', { code: 1, stderr: 'Not logged in' }),
+    ran('', {
+      code: 1,
+      stderr: 'ChatGPT login is required, but an API key is currently being used.',
+    }),
+    ran('', {
+      code: 1,
+      stderr: 'Error loading configuration: CODEX_HOME points to a missing path',
+    }),
+    ran('', { code: null }),
   ]) {
     const h = codex([status]);
     assert.equal(
@@ -337,6 +367,82 @@ test('codex-cli: an API-key login or a failed status starts nothing; a key on th
     );
     assert.equal(h.commands.length, 1);
   }
+  const unstarted = codex([ran('', { started: false, code: null })]);
+  assert.equal(
+    (await unstarted.adapter.attempt(request({ model: 'example-gpt-large' }))).outcome,
+    'invalid_response',
+  );
+  assert.equal(unstarted.commands.length, 1);
+});
+
+test('codex-cli: the profile is an allow-list on every platform, with the subscription forced', () => {
+  const args = codexArgs('/work/checkout', 'example-gpt-large', 'high', {
+    deny: ['/srv/keys', 'C:\\keys\\example'],
+    denyNames: ['.git', '.env*'],
+  });
+  const values = args.filter((_, index) => args[index - 1] === '-c');
+  const profile = values.find((value) => value.startsWith('permissions.temrax_review='));
+  assert.equal(
+    profile,
+    'permissions.temrax_review={network={enabled=false},filesystem={":minimal"="read",' +
+      `"glob_scan_max_depth"=${GLOB_DEPTH},":workspace_roots"={"."="read","**/.git"="deny",` +
+      '"**/.git/**"="deny","**/.env*"="deny","**/.env*/**"="deny"},"/srv/keys"="deny",' +
+      '"C:\\\\keys\\\\example"="deny"}}',
+  );
+  // No `:root` grant and no built-in profile to inherit one from.
+  assert.ok(!args.some((value) => value.includes(':root') || value.includes('extends')));
+  for (const value of [
+    'default_permissions="temrax_review"',
+    'forced_login_method="chatgpt"',
+    'windows.sandbox="mxc"',
+    'windows.allow_mxc=true',
+    'include_permissions_instructions=false',
+    'include_environment_context=false',
+    'features={apps=false,plugins=false,hooks=false,browser_use=false,browser_use_external=false,' +
+      'in_app_browser=false,computer_use=false,multi_agent=false,multi_agent_v2=false,memories=false,view_image=false,image_generation=false}',
+    'approval_policy="never"',
+    'web_search="disabled"',
+  ])
+    assert.ok(values.includes(value), value);
+  assert.deepEqual(codexConfig({ deny: [], denyNames: [] }).slice(0, 2), [
+    '-c',
+    'forced_login_method="chatgpt"',
+  ]);
+  assert.ok(args.includes('--strict-config') && !args.includes('--sandbox'));
+});
+
+test('codex-cli: a completed attempt reports the tool calls of its session record, not of the stream', async () => {
+  const calls = [
+    { tool: 'command', input: 'cat candidate/a.txt', exitCode: 0, output: 'text a\n' },
+    { tool: 'command', input: 'cat /x/b.txt', exitCode: 1, output: 'Permission denied' },
+  ];
+  // The stream reports one command only; the record has both, and only the record counts.
+  const stream = lines([
+    { type: 'thread.started', thread_id: THREAD },
+    {
+      type: 'item.completed',
+      item: { type: 'command_execution', command: 'cat candidate/a.txt', exit_code: 0 },
+    },
+    { type: 'item.completed', item: { type: 'agent_message', text: 'answer' } },
+    { type: 'turn.completed', usage: { input_tokens: 1, output_tokens: 1 } },
+  ]);
+  const h = codex([ran(''), ran(stream)], {
+    model: 'example-gpt-large',
+    effort: 'high',
+    toolCalls: calls,
+  });
+  const result = await h.adapter.attempt(request({ model: 'example-gpt-large' }));
+  assert.equal(result.outcome, 'completed');
+  assert.equal(h.adapter.toolTrace, true);
+  assert.deepEqual(result.toolCalls, calls);
+  // Without a record there is no trace, and the attempt is a model mismatch.
+  const none = codex([ran(''), ran(stream)], null);
+  const missing = await none.adapter.attempt(request({ model: 'example-gpt-large' }));
+  assert.equal(missing.outcome, 'model_mismatch');
+  assert.equal(missing.toolCalls, undefined);
+});
+
+test('codex-cli: a key on the request is refused before any start', async () => {
   const keyed = codex([]);
   assert.equal(
     (

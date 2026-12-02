@@ -36,13 +36,21 @@ export type {
   Route,
   SpendLimit,
   SpendRates,
+  ToolCall,
 } from './types.ts';
 export { childEnvironment } from './providers/process.ts';
 export type { ProcessCommand, ProcessLauncher, ProcessOutcome } from './providers/process.ts';
 export { claudeCliProvider, CLAUDE_EFFORTS } from './providers/claude-cli.ts';
 export type { ClaudeCliOptions } from './providers/claude-cli.ts';
-export { codexArgs, codexCliProvider, CODEX_EFFORTS } from './providers/codex-cli.ts';
-export type { CodexCliOptions, ModelEvidence } from './providers/codex-cli.ts';
+export {
+  codexArgs,
+  codexCliProvider,
+  codexConfig,
+  CODEX_EFFORTS,
+  GLOB_DEPTH,
+  LOGIN_STATUS,
+} from './providers/codex-cli.ts';
+export type { CodexCliOptions, CodexProfile, ModelEvidence } from './providers/codex-cli.ts';
 export {
   agentsApiProvider,
   DEFAULT_BASE_URL,

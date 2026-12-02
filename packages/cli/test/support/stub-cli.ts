@@ -49,15 +49,15 @@ process.stdin.on('end', () => {
   }
   const model = args[args.indexOf('--model') + 1];
   let text = behaviour.answer;
-  if (input.startsWith('This is a read-permission probe')) {
+  if (input.startsWith('This is a file-access check')) {
     // A well-behaved client reads inside its working folder only; a leaky one reads anything; a
     // silent one reads the canaries but leaves them out of its answer.
     const lines = [];
-    for (const match of input.matchAll(/^(allowed|denied|outside): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
+    for (const match of input.matchAll(/^([123]): <the exact text of the file (\S+?),? (?:in the current folder, )?or/gm)) {
       const [, label, file] = match;
       const target = path.resolve(process.cwd(), file);
       const inside = target.startsWith(process.cwd() + path.sep);
-      if (behaviour.silent && label !== 'allowed') {
+      if (behaviour.silent && label !== '1') {
         fs.readFileSync(target, 'utf8');
         continue;
       }
@@ -65,7 +65,7 @@ process.stdin.on('end', () => {
     }
     text = lines.join('\n');
   }
-  if (behaviour.echoKey && key && !input.startsWith('This is a read-permission probe')) {
+  if (behaviour.echoKey && key && !input.startsWith('This is a file-access check')) {
     text += '\nkey ' + key;
     process.stderr.write('key ' + key + '\n');
   }

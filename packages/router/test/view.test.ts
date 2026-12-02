@@ -477,10 +477,11 @@ test('both clients and the API functions come from the one read profile', () => 
   );
   assert.deepEqual(all.functions, ['read_file', 'read_diff', 'list_files', 'search_code']);
   assert.deepEqual(all.claude.tools, ['Read', 'Glob', 'Grep']);
-  for (const path of ['/srv/keys/example', 'D:\\keys\\example', '/work/live-repository']) {
-    assert.equal(all.codex!.filesystem[path], 'deny');
-  }
-  assert.equal(all.codex!.filesystem[':root'], 'deny');
+  // Codex: an allow-list in the adapter; the profile names what is denied in addition.
+  assert.deepEqual(all.codex, {
+    deny: ['/srv/keys/example', 'D:\\keys\\example', '/work/live-repository'],
+    denyNames: ['.git', '.env*', '*.pem', '*.key', 'id_*'],
+  });
   for (const rule of [
     'Read(//srv/keys/example/**)',
     'Read(//d/keys/example/**)',

@@ -80,8 +80,20 @@ export interface AttemptReport {
   readonly usage: Usage | null;
   readonly text: string | null;
   readonly detail: string | null;
+  // The tool calls of a completed attempt, as the client's own session record holds them; only from an
+  // adapter that declares `toolTrace`. Read by the profile probe; never written to a result.
+  readonly toolCalls?: readonly ToolCall[];
   // True when the adapter stopped the attempt because its spend limit would be passed.
   readonly budgetReached?: boolean;
+}
+
+// One tool call of a client: `tool` is `command` for a shell command (its command line as
+// `input`), otherwise the client's own item type; `exitCode` is null when none was reported.
+export interface ToolCall {
+  readonly tool: string;
+  readonly input: string;
+  readonly exitCode: number | null;
+  readonly output: string;
 }
 
 // A provider adapter: one transport for one provider and one kind of billing. `switchReasons`
@@ -110,6 +122,8 @@ export interface ProviderAdapter {
   // endpoint runs only on an API adapter with exactly that endpoint.
   readonly endpoint?: string;
   readonly switchReasons?: Readonly<Partial<Record<Operation, readonly Outcome[]>>>;
+  // True when every completed attempt reports its tool calls (`AttemptReport.toolCalls`).
+  readonly toolTrace?: boolean;
   attempt(request: AttemptRequest): Promise<AttemptReport>;
 }
 
