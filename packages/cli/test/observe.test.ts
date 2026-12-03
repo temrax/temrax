@@ -1,0 +1,422 @@
+// `temrax observe` end to end on an invented project (REQ-CORE-005, REQ-PROD-002): standalone, no
+// router and no network; telemetry, Git records, journal, analysis and report wired in the entry
+// layer; writes only below the observation namespace; version 1 and 2 configurations; claim 8 at
+// the command's input boundary; evaluation runs kept out of the operational report (REQ-OBS-012).
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, sep } from 'node:path';
+import test from 'node:test';
+import type { ObservationReport } from '@temrax/observer';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import {
+  MAIN,
+  observed,
+  PATTERN,
+  PROMPT_CANARY,
+  SESSION_CANARY,
+  git,
+  type Observed,
+} from './support/observed.ts';
+import { makeWorld, type World } from './support/world.ts';
+
+const V2 = { schemaVersion: 2, observation: { predicate: 'merged-router-approval' } };
+
+function args(project: Observed, extra: readonly string[] = []): string[] {
+  return [
+    'observe',
+    '--repository',
+    project.repository,
+    '--main',
+    MAIN,
+    '--delivery-pattern',
+    PATTERN,
+    '--router-results',
+    project.runs,
+    '--expect',
+    'claude-transcript',
+    '--expect',
+    'router-result',
+    ...extra,
+  ];
+}
+
+const last = (world: World) => JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+const reportOf = (root: string, line: Record<string, unknown>): ObservationReport =>
+  JSON.parse(readFileSync(join(root, line.reportJson as string), 'utf8'));
+
+function namespaceFiles(root: string): string[] {
+  const found: string[] = [];
+  const walk = (folder: string) => {
+    for (const name of readdirSync(folder)) {
+      const path = join(folder, name);
+      if (statSync(path).isDirectory()) walk(path);
+      else found.push(path);
+    }
+  };
+  walk(join(root, '.temrax'));
+  return found;
+}
+
+test('observe journals the project and writes its report below the namespace only', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const before = {
+    repository: project.files(project.repository),
+    home: world.listing(world.home),
+    runs: world.listing(project.runs),
+  };
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const line = last(world);
+  assert.deepEqual(
+    [line.command, line.exit, line.stream, line.collect],
+    ['observe', 0, 'operational', 'collected'],
+  );
+  assert.match(
+    line.report as string,
+    /^\.temrax\/observation\/operational\/reports\/\d{8}T\d{9}Z\.md$/u,
+  );
+  const report = reportOf(project.repository, line);
+  assert.equal(report.stream, 'operational');
+  assert.deepEqual(report.run!.sources, [
+    { adapter: 'claude-transcript', read: 1, refused: 0 },
+    { adapter: 'codex-rollout', read: 1, refused: 0 },
+    { adapter: 'router-result', read: 3, refused: 0 },
+  ]);
+  assert.deepEqual(report.run!.sessions, { placed: 2, unplaced: 0 });
+  assert.deepEqual(report.run!.merges, { delivered: 1, unregistered: 0, ambiguous: 0 });
+  assert.equal(report.run!.routerResultsAwaitingBinding, 1);
+  // TOY.1 is checked by the interim predicate the version 2 configuration names: merged, and the
+  // approval of its reviewed head is bound to it through Git.
+  const [toy] = report.deliveries;
+  assert.deepEqual([toy!.delivery, toy!.state, toy!.origin.link], ['TOY.1', 'checked', 'unknown']);
+  assert.deepEqual(toy!.coverage.sources, { 'claude-transcript': true, 'router-result': true });
+  // The two transcript messages and the router attempt are valued; the rollout's model is unlisted.
+  assert.equal(toy!.cost.valued, 3);
+  assert.deepEqual(toy!.cost.gaps, { model_not_in_catalog: 2 });
+  assert.equal(report.figures.costPerCheckedDelivery.deliveries, 1);
+  assert.equal(report.figures.costPerCheckedDelivery.state, 'partial');
+  const gaps = report.gaps.map((gap) => [gap.id, gap.adapter ?? null, gap.key ?? null]);
+  for (const expected of [
+    ['probe_gate_cost', 'router-probe-gate', 'cost/missing_cost'],
+    ['source_gap', 'router-result', 'source/unknown_format_version'],
+    ['model_not_in_catalog', null, 'example-model-b'],
+    ['router_results_awaiting_binding', null, null],
+  ])
+    assert.ok(
+      gaps.some((gap) => JSON.stringify(gap) === JSON.stringify(expected)),
+      JSON.stringify(expected),
+    );
+  // One probe gate (the approval's Codex CLI attempt); the approval's Agents API attempt has no
+  // usage and no cost; the result of another format is one gap of the result source only; the
+  // result awaiting its binding is not journaled.
+  const router = (key: string, records: number) => ({
+    id: 'source_gap',
+    adapter: 'router-result',
+    key,
+    records,
+  });
+  assert.deepEqual(
+    report.gaps.filter((gap) => gap.adapter !== undefined && gap.adapter.startsWith('router-')),
+    [
+      router('usage/missing_usage', 1),
+      router('cost/missing_cost', 1),
+      { id: 'probe_gate_cost', adapter: 'router-probe-gate', key: 'cost/missing_cost', records: 1 },
+      router('source/unknown_format_version', 1),
+    ],
+  );
+  // Nothing outside the namespace changed: the project, the home with its telemetry, the results.
+  assert.deepEqual(project.files(project.repository), before.repository);
+  assert.deepEqual(world.listing(world.home), before.home);
+  assert.deepEqual(world.listing(project.runs), before.runs);
+  // No raw session id, prompt, folder or other path in any written byte.
+  for (const file of namespaceFiles(project.repository)) {
+    const text = readFileSync(file, 'utf8');
+    for (const canary of [
+      SESSION_CANARY,
+      PROMPT_CANARY,
+      'example-thread-1',
+      '/work/example-project',
+      world.root,
+      JSON.stringify(world.root).slice(1, -1),
+      project.worktree,
+    ])
+      assert.ok(!text.includes(canary), `${canary} in ${file}`);
+  }
+});
+
+test('a second run appends nothing new and reports the same figures', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  await run(args(project), world.host);
+  const first = reportOf(project.repository, last(world));
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const line = last(world);
+  assert.equal(line.appended, 0);
+  const second = reportOf(project.repository, line);
+  assert.deepEqual(second.figures, first.figures);
+  assert.deepEqual(second.deliveries, first.deliveries);
+});
+
+test('a version 1 configuration works with the documented defaults and stays unchanged', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, { schemaVersion: 1 });
+  const config = readFileSync(join(project.repository, 'temrax.config.json'));
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  assert.deepEqual(readFileSync(join(project.repository, 'temrax.config.json')), config);
+  const report = reportOf(project.repository, last(world));
+  // The default predicate asks for a verification record the project does not have.
+  assert.deepEqual(
+    [report.deliveries[0]!.state, report.deliveries[0]!.reasons],
+    ['not_checked', ['verification_missing']],
+  );
+  assert.equal(report.figures.costPerCheckedDelivery.state, 'unknown');
+  assert.ok(
+    existsSync(join(project.repository, '.temrax', 'observation', 'operational', 'journal')),
+  );
+});
+
+test('a version 2 configuration names the namespace and the destination', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, {
+    schemaVersion: 2,
+    observation: { namespace: 'toy-watch', destination: 'git-ref', predicate: 'default' },
+  });
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  assert.match(last(world).report as string, /^\.temrax\/toy-watch\/operational\/reports\//u);
+  const refs = execFileSync('git', ['for-each-ref', '--format=%(refname)', 'refs/temrax'], {
+    cwd: project.repository,
+    encoding: 'utf8',
+  });
+  assert.deepEqual(refs.split('\n'), ['refs/temrax/toy-watch/operational/journal', '']);
+  assert.ok(
+    !existsSync(join(project.repository, '.temrax', 'toy-watch', 'operational', 'journal')),
+  );
+});
+
+test('an evaluation run is absent from the operational report', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  assert.equal(await run(args(project, ['--stream', 'evaluation']), world.host), EXIT.passed);
+  const evaluation = reportOf(project.repository, last(world));
+  assert.equal(evaluation.stream, 'evaluation');
+  assert.equal(evaluation.deliveries[0]!.state, 'checked');
+  // The operational run reads no router results: no approval reaches it from the evaluation run.
+  const operational = args(project).filter(
+    (value, index, all) => value !== '--router-results' && all[index - 1] !== '--router-results',
+  );
+  assert.equal(await run(operational, world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.equal(report.stream, 'operational');
+  assert.equal(report.journal.otherStreamEntries, 0);
+  assert.deepEqual(
+    [report.deliveries[0]!.state, report.deliveries[0]!.reasons],
+    ['not_checked', ['pinned_approval_missing']],
+  );
+  assert.ok(!report.gaps.some((gap) => gap.id === 'probe_gate_cost'));
+});
+
+test('claim 8 at the input boundary: each invalid line or configuration is refused, nothing written', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const refusals: [readonly string[], string][] = [
+    [['observe', '--repository', project.repository, 'extra'], 'invalid_option'],
+    [['observe', '--repository', project.repository, '--shell', 'x'], 'invalid_option'],
+    [['observe', `--repository=${project.repository}`], 'invalid_option'],
+    [
+      [
+        'observe',
+        '--repository',
+        project.repository,
+        '--root',
+        project.repository,
+        '--root',
+        project.repository,
+      ],
+      'invalid_option',
+    ],
+    [['observe'], 'missing_option'],
+    [['observe', '--repository', 'relative/folder'], 'invalid_option'],
+    [args(project, ['--stream', 'bench']), 'invalid_option'],
+    [[...args(project).slice(0, 3), '--main', 'HEAD'], 'invalid_option'],
+    [[...args(project), '--registry', '../outside.md'], 'invalid_option'],
+    [[...args(project).slice(0, 5), '--delivery-pattern', '(unclosed'], 'invalid_option'],
+    [[...args(project), '--expect', 'Not_An_Adapter'], 'invalid_option'],
+    [[...args(project), '--expect', 'router-result'], 'invalid_option'],
+    [[...args(project), '--router-results', join(world.root, 'missing')], 'source_missing'],
+    [[...args(project), '--config-dir', join(world.root, 'missing')], 'config_refused'],
+  ];
+  for (const [argv, code] of refusals) {
+    assert.equal(await run(argv, world.host), EXIT.refused, argv.join(' '));
+    assert.equal(last(world).refusal, code, argv.join(' '));
+    assert.ok(!existsSync(join(project.repository, '.temrax')), argv.join(' '));
+  }
+  const configs: [unknown, string][] = [
+    [{ schemaVersion: 2, observation: { freeText: 'yes' } }, 'config_refused'],
+    [{ schemaVersion: 2, observation: { tracking: true } }, 'config_refused'],
+    [{ schemaVersion: 3 }, 'config_refused'],
+    [{ schemaVersion: 2, observation: { predicate: 'invented-predicate' } }, 'predicate_unknown'],
+  ];
+  for (const [index, [config, code]] of configs.entries()) {
+    const directory = join(world.root, `config-${index}`);
+    mkdirSync(directory);
+    writeFileSync(join(directory, 'temrax.config.json'), JSON.stringify(config));
+    assert.equal(
+      await run([...args(project), '--config-dir', directory], world.host),
+      EXIT.refused,
+    );
+    assert.equal(last(world).refusal, code, JSON.stringify(config));
+    assert.ok(!existsSync(join(project.repository, '.temrax')));
+  }
+  // The valid twin of the same command line runs.
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  // A refusal never repeats an input value.
+  await run(
+    ['observe', '--repository', project.repository, 'TEMRAX_EXAMPLE_SECRET_VALUE'],
+    world.host,
+  );
+  assert.ok(!world.lines.at(-1)!.includes('TEMRAX_EXAMPLE_SECRET_VALUE'));
+});
+
+test('a root outside the repository receives the namespace; the repository stays untouched', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const root = join(world.root, 'scratch');
+  mkdirSync(root);
+  assert.equal(await run(args(project, ['--root', root]), world.host), EXIT.passed);
+  assert.ok(existsSync(join(root, last(world).report as string)));
+  assert.ok(!existsSync(join(project.repository, '.temrax')));
+  assert.deepEqual(readdirSync(root), ['.temrax']);
+});
+
+test('a Claude project folder two worktrees could name: the recorded folder of each transcript decides', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  // `wt_toy_one` and `wt-toy-one` give Claude Code's project folder the same name.
+  git(
+    project.repository,
+    '2030-01-03T02:00:00Z',
+    'worktree',
+    'add',
+    '--quiet',
+    '-b',
+    'toy/three',
+    join(world.root, 'wt_toy_one'),
+    'main',
+  );
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 1, refused: 0 });
+  assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 1, refused: 0 });
+  // The transcript records the merged worktree's folder, so its usage stays with TOY.1.
+  assert.equal(report.deliveries[0]!.cost.valued, 3);
+});
+
+test('a journal the collector cannot continue exits 1 and still reports what it can read', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  // A segment numbered 1 without segment 0: the journal is broken, and nothing is appended to it.
+  const journalFolder = join(
+    project.repository,
+    '.temrax',
+    'observation',
+    'operational',
+    'journal',
+  );
+  mkdirSync(journalFolder, { recursive: true });
+  writeFileSync(join(journalFolder, '0000000000000001.jsonl'), '{}\n');
+  assert.equal(await run(args(project), world.host), EXIT.domainBlocked);
+  const line = last(world);
+  assert.deepEqual([line.exit, line.collect, line.appended], [1, 'journal_broken', 0]);
+  const report = reportOf(project.repository, line);
+  assert.equal(report.run!.collect, 'journal_broken');
+  assert.equal(report.journal.lines, 0);
+  assert.deepEqual(readdirSync(journalFolder), ['0000000000000001.jsonl']);
+});
+
+test('a transcript is read only when the folder it records is a worktree; a link is counted, never followed', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const projects = join(world.home, '.claude', 'projects');
+  const [folder] = readdirSync(projects).filter((name) => name.endsWith('wt-toy-one'));
+  const original = readFileSync(join(projects, folder!, `${SESSION_CANARY}.jsonl`), 'utf8');
+  // The same project folder name, but a transcript recorded in a folder that is no worktree.
+  const elsewhere = original.replaceAll(
+    JSON.stringify(project.worktree),
+    JSON.stringify(join(world.root, 'wt', 'toy-one')),
+  );
+  writeFileSync(
+    join(projects, folder!, 'other-session.jsonl'),
+    elsewhere.replaceAll(SESSION_CANARY, 'other-session'),
+  );
+  // A folder link inside the project folder and a link named like a rollout.
+  const target = join(world.root, 'link-target');
+  mkdirSync(target);
+  writeFileSync(join(target, 'hidden.jsonl'), original);
+  symlinkSync(target, join(projects, folder!, 'linked'), 'junction');
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 1, refused: 1 });
+  assert.ok(
+    report.gaps.some(
+      (gap) =>
+        gap.id === 'source_refused' && gap.adapter === 'claude-transcript' && gap.records === 1,
+    ),
+  );
+  assert.equal(report.deliveries[0]!.cost.valued, 3);
+});
+
+test('a default telemetry root that is a link is refused and counted; a given one is refused', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  // Move the real Codex sessions aside and put a link where the default root is.
+  const sessions = join(world.home, '.codex', 'sessions');
+  const moved = join(world.root, 'sessions-elsewhere');
+  renameSync(sessions, moved);
+  symlinkSync(moved, sessions, 'junction');
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 0, refused: 1 });
+  // The same for the Claude projects root.
+  const projects = join(world.home, '.claude', 'projects');
+  renameSync(projects, join(world.root, 'projects-elsewhere'));
+  symlinkSync(join(world.root, 'projects-elsewhere'), projects, 'junction');
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const again = reportOf(project.repository, last(world));
+  assert.deepEqual(again.run!.sources[0], { adapter: 'claude-transcript', read: 0, refused: 1 });
+  assert.ok(
+    report.gaps.some((gap) => gap.id === 'source_refused' && gap.adapter === 'codex-rollout'),
+  );
+  // The same link given by option refuses the command line before anything is written.
+  const linkedRuns = join(world.root, 'runs-link');
+  symlinkSync(project.runs, linkedRuns, 'junction');
+  const refused = args(project).map((value) => (value === project.runs ? linkedRuns : value));
+  rmSync(join(project.repository, '.temrax'), { recursive: true, force: true });
+  assert.equal(await run(refused, world.host), EXIT.refused);
+  assert.equal(last(world).refusal, 'source_refused');
+  assert.ok(!existsSync(join(project.repository, '.temrax')));
+  // Every spelling of a linked folder is refused: a trailing separator, `.`, and as another option.
+  for (const spelling of [`${linkedRuns}/`, `${linkedRuns}/.`, `${linkedRuns}${sep}`]) {
+    const argv = args(project).map((value) => (value === project.runs ? spelling : value));
+    assert.equal(await run(argv, world.host), EXIT.refused, spelling);
+    assert.equal(last(world).refusal, 'source_refused', spelling);
+    assert.equal(
+      await run([...args(project), '--codex-sessions', `${sessions}/`], world.host),
+      EXIT.refused,
+    );
+    assert.equal(last(world).refusal, 'source_refused');
+    assert.ok(!existsSync(join(project.repository, '.temrax')), spelling);
+  }
+});

@@ -35,6 +35,9 @@ importers:
       '@temrax/core':
         specifier: workspace:0.0.0
         version: link:../core
+      '@temrax/observer':
+        specifier: workspace:0.0.0
+        version: link:../observer
       '@temrax/pricing':
         specifier: workspace:0.0.0
         version: link:../pricing
@@ -47,6 +50,9 @@ importers:
       '@temrax/supervisor':
         specifier: workspace:0.0.0
         version: link:../supervisor
+      '@temrax/telemetry':
+        specifier: workspace:0.0.0
+        version: link:../telemetry
 
   packages/core:
     dependencies:

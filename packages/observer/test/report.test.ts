@@ -1,0 +1,925 @@
+// The observation report from a recorded, visibly invented journal (REQ-OBS-003, REQ-OBS-011):
+// every amount with its coverage and gaps, an unknown never zero; the SPEC part from a
+// pre-calculated journal (REQ-SPEC-013); evaluation entries absent from the operational report
+// (REQ-OBS-012); and the report written only below the observation namespace. Every amount below
+// is calculated by hand from the invented rates.
+import assert from 'node:assert/strict';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { checkCatalog } from '@temrax/pricing';
+import { parseJournalEntry } from '@temrax/schema/observer-event';
+import {
+  analyze,
+  buildReport,
+  mergedWithRouterApprovalPredicate,
+  ObservationPathError,
+  renderReport,
+  selectStream,
+  writeReport,
+  type DeliveryFacts,
+  type ObservationReport,
+} from '../src/index.ts';
+import { event, journal, sha256, tokens } from './support/events.ts';
+
+// The same invented rates as the analysis tests, in USD per million tokens.
+const catalog = checkCatalog({
+  schemaVersion: 1,
+  models: {
+    'invented-author': {
+      provider: 'anthropic',
+      inputPerMillion: 3,
+      outputPerMillion: 15,
+      reasoningPerMillion: 15,
+      cachedInputPerMillion: 0.3,
+      cacheWrite5mPerMillion: 3.75,
+      cacheWrite1hPerMillion: 6,
+      source: 'https://example.invalid/prices',
+      retrievedAt: '2026-01-03',
+    },
+    'invented-reviewer': {
+      provider: 'openai',
+      inputPerMillion: 2,
+      outputPerMillion: 10,
+      reasoningPerMillion: 10,
+      containerSmallPerSession: 0,
+      cachedInputPerMillion: 0.2,
+      cacheWrite30mPerMillion: 2.5,
+      cacheWrite12hPerMillion: 5,
+      longContext: {
+        thresholdInputTokens: 1_000_000,
+        inputPerMillion: 4,
+        cachedInputPerMillion: 0.4,
+        cacheWrite30mPerMillion: 5,
+        cacheWrite12hPerMillion: 10,
+        outputPerMillion: 15,
+      },
+      source: 'https://example.invalid/prices',
+      retrievedAt: '2026-01-02',
+    },
+  },
+});
+
+const recorded = readFileSync(new URL('fixtures/recorded-journal.jsonl', import.meta.url), 'utf8')
+  .split('\n')
+  .filter((line) => line !== '');
+const merge = (delivery: string, digit: string, pullRequest: number) => ({
+  delivery,
+  commit: digit.repeat(40),
+  tree: digit.repeat(40),
+  mergedAt: '2026-01-02T10:00:00.000Z',
+  pullRequest,
+});
+const deliveries: DeliveryFacts[] = [
+  { delivery: 'TOY.1', merges: [merge('TOY.1', 'a', 11)] },
+  { delivery: 'TOY.3', merges: [merge('TOY.3', 'c', 13)] },
+];
+
+function reportOf(lines: readonly string[], stream: 'operational' | 'evaluation' = 'operational') {
+  const selected = selectStream(lines, stream);
+  const analysis = analyze({
+    journalLines: selected.lines,
+    attribution: { attributed: [] },
+    deliveries,
+    predicate: mergedWithRouterApprovalPredicate,
+    catalog,
+    expectedSources: ['claude-transcript', 'router-result'],
+  });
+  return buildReport({
+    analysis,
+    journalLines: selected.lines,
+    stream,
+    otherStreamEntries: selected.otherStream,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  });
+}
+
+test('the recorded journal is a valid chain of invented events', () => {
+  assert.equal(recorded.length, 24);
+  for (const [sequence, line] of recorded.entries())
+    assert.equal(parseJournalEntry(line).sequence, sequence);
+  assert.doesNotMatch(recorded.join('\n'), /[A-Za-z]:\\|\/home\/|\/Users\//u);
+});
+
+test('a report from the recorded journal: figures with coverage and gaps, deliveries by fixed id', () => {
+  const report = reportOf(recorded);
+  assert.equal(report.format, 'temrax-observation-report/1');
+  assert.deepEqual(report.journal, {
+    lines: 24,
+    refusedLines: 0,
+    duplicateEvents: 0,
+    conflictingEventIds: 0,
+    otherStreamEntries: 0,
+  });
+  // TOY.1: 1,000,000 input × 3 + 100,000 output × 15 = 4.5 USD exact; the router attempt without a
+  // recorded amount is bounded by its usage: 100,000 input at the highest input rate (a 12-hour
+  // write, 5) = 0.5 and 10,000 output × 10 = 0.1, so 0.6 upper. Together ≤ 5.1 USD.
+  const figures = report.figures;
+  assert.deepEqual(figures.costPerCheckedDelivery.perDelivery, {
+    minUsd: null,
+    maxUsd: '5.100000000',
+  });
+  assert.equal(figures.costPerCheckedDelivery.deliveries, 1);
+  // The checked delivery has two gap events of its own, so the figure is partial, not known.
+  assert.equal(figures.costPerCheckedDelivery.state, 'partial');
+  assert.deepEqual(figures.costPerCheckedDelivery.coverage, {
+    complete: 0,
+    incomplete: 1,
+    costUnknown: 0,
+    gapEvents: { 'usage/missing_usage': 2, 'cost/missing_cost': 1 },
+  });
+  // Full cost: TOY.1 5.1 + TOY.2 (10,000 × 3 + 1,000 × 15 = 0.045) over one checked delivery.
+  assert.deepEqual(figures.fullCostPerSuccessfulDelivery.perDelivery, {
+    minUsd: null,
+    maxUsd: '5.145000000',
+  });
+  assert.equal(figures.fullCostPerSuccessfulDelivery.coverage.incomplete, 3);
+  // Unattributed: 200,000 × 3 = 0.6 and the cut's response 100,000 × 3 + 10,000 × 15 = 0.45,
+  // with the response of the unlisted model as a gap beside it, never as zero.
+  assert.equal(figures.unattributed.minUsd, '1.050000000');
+  assert.equal(figures.unattributed.maxUsd, '1.050000000');
+  assert.equal(figures.unattributed.state, 'partial');
+  assert.deepEqual(figures.unattributed.gaps, { model_not_in_catalog: 1 });
+
+  const [one, three, two] = report.deliveries;
+  assert.deepEqual(
+    [one!.delivery, one!.state, one!.reasons, one!.origin],
+    ['TOY.1', 'checked', [], { link: 'cut', cut: 'CUT-TOY-1' }],
+  );
+  assert.equal(one!.cost.maxUsd, '5.100000000');
+  // Review 0.6 of 5.1 upper: 117,647 parts per million.
+  assert.equal(one!.costShares.review, 117_647);
+  assert.equal(one!.time.secondsByPhase['delivery'], 7200);
+  assert.equal(one!.time.timeShares.review, null);
+  assert.deepEqual(one!.interventions, { state: 'recorded', byClass: { approval: 1 } });
+  assert.deepEqual(one!.coverage.sources, { 'claude-transcript': true, 'router-result': true });
+  assert.equal(one!.coverage.complete, false);
+  // TOY.3 is merged and nothing is recorded: every value unknown, none zero.
+  assert.deepEqual(
+    [three!.delivery, three!.state, three!.reasons, three!.origin.link],
+    ['TOY.3', 'not_checked', ['pinned_approval_missing'], 'unknown'],
+  );
+  assert.deepEqual(
+    [three!.cost.state, three!.cost.minUsd, three!.cost.maxUsd, three!.cost.valued],
+    ['unknown', null, null, 0],
+  );
+  assert.deepEqual(three!.interventions, { state: 'unknown' });
+  assert.deepEqual(
+    [two!.delivery, two!.reasons, two!.origin.link, two!.cost.minUsd, two!.cost.maxUsd],
+    ['TOY.2', ['merge_unknown'], 'no_spec', '0.045000000', '0.045000000'],
+  );
+});
+
+test('named gaps: the probe gate, an unlisted model, unrecorded time, cost and interventions', () => {
+  const ids = reportOf(recorded).gaps.map((gap) =>
+    [gap.id, gap.adapter ?? null, gap.key ?? null, gap.records].join(' '),
+  );
+  for (const expected of [
+    'source_gap claude-transcript usage/missing_usage 2',
+    'probe_gate_cost router-probe-gate cost/missing_cost 1',
+    'valuation_gap  model_not_in_catalog 1',
+    'model_not_in_catalog  invented-unpriced 1',
+    'time_not_recorded  review 3',
+    'time_not_recorded  verification 3',
+    'cost_not_recorded  gate 3',
+    'interventions_not_recorded   2',
+    'origin_unknown   1',
+  ])
+    assert.ok(ids.includes(expected), `${expected} in ${ids.join('; ')}`);
+});
+
+test('the SPEC run of the pre-calculated journal: runs, role time and usage once per cut, origin and classes', () => {
+  const report = reportOf(recorded);
+  assert.deepEqual(report.spec.origins, { cut: 1, no_spec: 1, unknown: 1, conflicting: 0 });
+  assert.equal(report.spec.cuts.length, 1);
+  const [cut] = report.spec.cuts;
+  assert.equal(cut!.cut, 'CUT-TOY-1');
+  // 07:00 to 07:30.
+  assert.deepEqual(cut!.runs, {
+    closed: 1,
+    open: 0,
+    untimedEdges: 0,
+    unpairedEdges: 0,
+    seconds: 1800,
+  });
+  assert.deepEqual(cut!.secondsByRole, { author: 1200, reviewer: 600 });
+  assert.equal(cut!.secondsWithoutRole, 0);
+  // 100,000 × 3 + 10,000 × 15 = 0.45 USD, once.
+  assert.deepEqual(
+    [cut!.usage.minUsd, cut!.usage.maxUsd, cut!.usage.valued],
+    ['0.450000000', '0.450000000', 1],
+  );
+  assert.deepEqual(cut!.amendments, {
+    amendment: { avoidable: 2, unavoidable: 1, unknown: 0 },
+    late_question: { avoidable: 0, unavoidable: 0, unknown: 1 },
+  });
+  assert.deepEqual(cut!.deliveries, ['TOY.1']);
+  assert.deepEqual(cut!.coverage, {
+    gapEvents: {},
+    openSpans: 0,
+    untimedSpanEdges: 0,
+    unpairedSpanEdges: 0,
+    complete: true,
+  });
+});
+
+test('missing SPEC information is unknown, disagreement is conflicting, never no SPEC', () => {
+  const lines = journal([
+    event(
+      'delivery_cut',
+      { delivery: 'TOY.1', link: 'cut', cut: 'CUT-TOY-1' },
+      { adapter: 'toy-spec' },
+    ),
+    event(
+      'delivery_cut',
+      { delivery: 'TOY.1', link: 'no_spec', cut: null },
+      { adapter: 'toy-spec' },
+    ),
+    event(
+      'spec_run',
+      { cut: 'CUT-TOY-2', edge: 'start' },
+      { adapter: 'toy-spec', at: '2026-01-02T07:00:00Z' },
+    ),
+    event('spec_run', { cut: 'CUT-TOY-2', edge: 'end' }, { adapter: 'toy-spec' }),
+  ]);
+  const report = reportOf(lines);
+  assert.deepEqual(
+    report.deliveries.map((item) => [item.delivery, item.origin.link]),
+    [
+      ['TOY.1', 'conflicting'],
+      ['TOY.3', 'unknown'],
+    ],
+  );
+  const cut = report.spec.cuts.find((item) => item.cut === 'CUT-TOY-2')!;
+  assert.deepEqual(cut.runs, { closed: 0, open: 1, untimedEdges: 1, unpairedEdges: 0, seconds: 0 });
+  assert.equal(cut.coverage.complete, false);
+  assert.equal(cut.usage.state, 'unknown');
+});
+
+test('evaluation entries are absent from the operational report and counted, and the reverse', () => {
+  const evaluation = (line: string) => {
+    const entry = JSON.parse(line);
+    entry.event.stream = 'evaluation';
+    entry.event.eventId = sha256(`evaluation-${entry.event.eventId}`);
+    return entry.event;
+  };
+  const extra = [
+    event(
+      'usage',
+      {
+        provider: 'anthropic',
+        model: 'invented-author',
+        billing: null,
+        tokens: tokens(7_000_000, 0),
+      },
+      {
+        adapter: 'claude-transcript',
+        at: '2026-01-05T00:00:00Z',
+        context: { delivery: 'TOY.9' },
+        eventId: sha256('report-test-evaluation-usage'),
+      },
+    ),
+  ].map((item) => evaluation(JSON.stringify({ event: item })));
+  const mixed = journal([...recorded.map((line) => parseJournalEntry(line).event), ...extra]);
+  const operational = reportOf(mixed, 'operational');
+  assert.equal(operational.journal.otherStreamEntries, 1);
+  assert.equal(operational.journal.lines, 24);
+  assert.ok(!operational.deliveries.some((item) => item.delivery === 'TOY.9'));
+  assert.deepEqual(operational.figures, reportOf(recorded).figures);
+  assert.ok(operational.gaps.some((gap) => gap.id === 'other_stream_entries' && gap.records === 1));
+  assert.doesNotMatch(renderReport(operational), /TOY\.9/u);
+  const evaluated = reportOf(mixed, 'evaluation');
+  assert.equal(evaluated.journal.otherStreamEntries, 24);
+  assert.deepEqual(
+    evaluated.deliveries.map((item) => item.delivery),
+    ['TOY.1', 'TOY.3', 'TOY.9'],
+  );
+});
+
+test('a journal without usage shows unknown, never zero, in JSON and in Markdown', () => {
+  const report = reportOf([]);
+  assert.equal(report.figures.costPerCheckedDelivery.state, 'unknown');
+  assert.equal(report.figures.costPerCheckedDelivery.perDelivery, null);
+  assert.deepEqual(
+    [report.figures.unattributed.state, report.figures.unattributed.maxUsd],
+    ['unknown', null],
+  );
+  const text = renderReport(report);
+  assert.match(text, /`cost_per_checked_delivery`: `unknown` per delivery over 0 · `unknown`/u);
+  assert.doesNotMatch(text, /\b0\.00\b|\b0 USD/u);
+});
+
+test('the report names runs by digest and holds no session pseudonym, run id or note', () => {
+  // A run id of the client-identifier form, built at run time.
+  const run = ['0f0e0d0c', '0b0a', '4908', '8706', '050403020100'].join('-');
+  const session = sha256('toy-session\nauthor');
+  const lines = journal([
+    ...recorded.map((line) => parseJournalEntry(line).event),
+    event(
+      'usage',
+      { provider: 'anthropic', model: 'invented-author', billing: null, tokens: tokens(1, 1) },
+      {
+        adapter: 'claude-transcript',
+        at: '2026-01-02T09:10:00Z',
+        context: { delivery: 'TOY.1', run, session },
+        eventId: sha256('report-test-run-canary'),
+      },
+    ),
+  ]);
+  const report = reportOf(lines);
+  const text = `${renderReport(report)}\n${JSON.stringify(report)}`;
+  assert.ok(!text.includes(session));
+  assert.ok(!text.includes(run));
+  const runs = report.deliveries[0]!.coverage.runs;
+  assert.equal(runs.length, 1);
+  assert.match(runs[0]!.run, /^run-[0-9a-f]{12}$/u);
+});
+
+function rootOf(t: { after(fn: () => void): void }) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-report-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+test('the report is written as two new files below the stream, and nowhere else', (t) => {
+  const root = rootOf(t);
+  const report: ObservationReport = reportOf(recorded);
+  const settings = { namespace: 'observation' };
+  const written = writeReport(root, settings, report);
+  assert.deepEqual(written, {
+    markdown: '.temrax/observation/operational/reports/20260201T000002000Z.md',
+    json: '.temrax/observation/operational/reports/20260201T000002000Z.json',
+  });
+  assert.equal(readFileSync(join(root, written.markdown), 'utf8'), renderReport(report));
+  assert.deepEqual(
+    JSON.parse(readFileSync(join(root, written.json), 'utf8')),
+    JSON.parse(JSON.stringify(report)),
+  );
+  assert.deepEqual(readdirSync(root), ['.temrax']);
+  assert.equal(readFileSync(join(root, '.temrax', 'observation', '.gitignore'), 'utf8'), '*\n');
+  // A second report of the same time never replaces the first.
+  assert.throws(() => writeReport(root, settings, report), { code: 'EEXIST' });
+});
+
+test('a link inside the namespace stops the write before any file', (t) => {
+  const root = rootOf(t);
+  const elsewhere = join(root, 'elsewhere');
+  mkdirSync(elsewhere);
+  mkdirSync(join(root, '.temrax', 'observation', 'operational'), { recursive: true });
+  symlinkSync(
+    elsewhere,
+    join(root, '.temrax', 'observation', 'operational', 'reports'),
+    'junction',
+  );
+  assert.throws(
+    () => writeReport(root, { namespace: 'observation' }, reportOf(recorded)),
+    ObservationPathError,
+  );
+  assert.deepEqual(readdirSync(elsewhere), []);
+  assert.equal(existsSync(join(elsewhere, '20260201T000002000Z.md')), false);
+});
+
+test('only a missing cost of the probe-gate adapter is the probe gate gap; its other gaps are source gaps', () => {
+  const lines = journal([
+    event(
+      'gap',
+      { dimension: 'cost', reason: 'missing_cost', records: 2 },
+      { adapter: 'router-probe-gate', eventId: sha256('report-test-probe-cost') },
+    ),
+    event(
+      'gap',
+      { dimension: 'source', reason: 'invalid_record', records: 1 },
+      { adapter: 'router-probe-gate', eventId: sha256('report-test-probe-invalid') },
+    ),
+  ]);
+  assert.deepEqual(
+    reportOf(lines).gaps.filter((gap) => gap.adapter === 'router-probe-gate'),
+    [
+      { id: 'probe_gate_cost', adapter: 'router-probe-gate', key: 'cost/missing_cost', records: 2 },
+      { id: 'source_gap', adapter: 'router-probe-gate', key: 'source/invalid_record', records: 1 },
+    ],
+  );
+});
+
+test('a cut without a closed run is incomplete, whatever else it holds', () => {
+  const lines = journal([
+    event(
+      'amendment',
+      { cut: 'CUT-TOY-3', subject: 'late_question', class: 'avoidable' },
+      { adapter: 'toy-spec', at: '2026-01-02T11:00:00Z', eventId: sha256('report-test-cut-3') },
+    ),
+  ]);
+  const [cut] = reportOf(lines).spec.cuts;
+  assert.deepEqual(
+    [cut!.cut, cut!.runs.closed, cut!.runs.open, cut!.coverage],
+    [
+      'CUT-TOY-3',
+      0,
+      0,
+      {
+        gapEvents: {},
+        openSpans: 0,
+        untimedSpanEdges: 0,
+        unpairedSpanEdges: 0,
+        complete: false,
+      },
+    ],
+  );
+});
+
+test('unattributed usage with gap events that name no delivery is partial, not known', () => {
+  const priced = event(
+    'usage',
+    {
+      provider: 'anthropic',
+      model: 'invented-author',
+      billing: null,
+      tokens: tokens(1_000, 0),
+    },
+    {
+      adapter: 'claude-transcript',
+      at: '2026-01-04T09:00:00Z',
+      eventId: sha256('report-test-unattributed'),
+    },
+  );
+  const alone = reportOf(journal([priced])).figures.unattributed;
+  assert.deepEqual([alone.state, alone.gapEvents], ['known', {}]);
+  const gap = event(
+    'gap',
+    { dimension: 'source', reason: 'unknown_format_version', records: 3 },
+    { adapter: 'toy-adapter', eventId: sha256('report-test-unbound-gap') },
+  );
+  const marked = reportOf(journal([priced, gap])).figures.unattributed;
+  assert.deepEqual(
+    [marked.state, marked.gapEvents, marked.maxUsd],
+    ['partial', { 'source/unknown_format_version': 3 }, '0.003000000'],
+  );
+});
+
+test('a report never replaces an earlier one, and a time that is no UTC time names no file', (t) => {
+  const root = rootOf(t);
+  const settings = { namespace: 'observation' };
+  const first = reportOf(recorded);
+  const written = writeReport(root, settings, first);
+  const second = { ...first, journal: { ...first.journal, lines: 1 } };
+  assert.throws(() => writeReport(root, settings, second), { code: 'EEXIST' });
+  assert.equal(readFileSync(join(root, written.markdown), 'utf8'), renderReport(first));
+  assert.equal(
+    readFileSync(join(root, written.json), 'utf8'),
+    `${JSON.stringify(first, null, 2)}\n`,
+  );
+  for (const observedAt of ['../../escape', '2026-02-01T00:00:02', 'yesterday'])
+    assert.throws(() => writeReport(root, settings, { ...first, observedAt }), TypeError);
+  assert.deepEqual(
+    readdirSync(join(root, '.temrax', 'observation', 'operational', 'reports')).sort(),
+    ['20260201T000002000Z.json', '20260201T000002000Z.md'],
+  );
+});
+
+function analysisOf(lines: readonly string[], expectedSources: readonly string[]) {
+  return analyze({
+    journalLines: lines,
+    attribution: { attributed: [] },
+    deliveries,
+    predicate: mergedWithRouterApprovalPredicate,
+    catalog,
+    expectedSources,
+  });
+}
+const buildOf = (lines: readonly string[], expectedSources: readonly string[]) =>
+  buildReport({
+    analysis: analysisOf(lines, expectedSources),
+    journalLines: lines,
+    stream: 'operational',
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  });
+
+test('without expected sources, a delivery whose cost is unknown makes the full-cost figure partial', () => {
+  // TOY.1 is checked and priced without any gap; TOY.3 is merged and has nothing at all.
+  const lines = journal(
+    recorded
+      .map((line) => parseJournalEntry(line).event)
+      .filter(
+        (item) =>
+          item.context.delivery === 'TOY.1' && item.kind !== 'gap' && item.kind !== 'intervention',
+      ),
+  );
+  const report = buildOf(lines, []);
+  assert.deepEqual(
+    report.deliveries.map((item) => [item.delivery, item.coverage.complete, item.cost.state]),
+    [
+      ['TOY.1', true, 'known'],
+      ['TOY.3', true, 'unknown'],
+    ],
+  );
+  assert.equal(report.figures.costPerCheckedDelivery.state, 'known');
+  assert.equal(report.figures.fullCostPerSuccessfulDelivery.state, 'partial');
+  assert.equal(report.figures.fullCostPerSuccessfulDelivery.coverage.costUnknown, 1);
+});
+
+test('a gap of a session two deliveries share counts once in a figure, and marks both', () => {
+  const session = sha256('toy-session\nshared');
+  const usage = (delivery: string, name: string) =>
+    event(
+      'usage',
+      { provider: 'anthropic', model: 'invented-author', billing: null, tokens: tokens(1_000, 0) },
+      {
+        adapter: 'claude-transcript',
+        at: '2026-01-02T09:00:00Z',
+        context: { delivery, session },
+        eventId: sha256(name),
+      },
+    );
+  const lines = journal([
+    usage('TOY.1', 'report-test-shared-1'),
+    usage('TOY.3', 'report-test-shared-3'),
+    event(
+      'gap',
+      { dimension: 'usage', reason: 'missing_usage', records: 4 },
+      {
+        adapter: 'claude-transcript',
+        context: { session },
+        eventId: sha256('report-test-shared-gap'),
+      },
+    ),
+  ]);
+  const report = buildOf(lines, []);
+  for (const item of report.deliveries)
+    assert.deepEqual(item.coverage.sessionGapEvents, { 'usage/missing_usage': 4 });
+  assert.deepEqual(report.figures.fullCostPerSuccessfulDelivery.coverage.gapEvents, {
+    'usage/missing_usage': 4,
+  });
+});
+
+test('a cut with an open role span or a span edge without time is incomplete', () => {
+  const cut = 'CUT-TOY-4';
+  const span = (name: string, edge: 'start' | 'end', at: string | null) =>
+    event(
+      'time_span',
+      { span: sha256(name), edge, phase: 'spec', activity: 'work', waitReason: null },
+      {
+        adapter: 'toy-clock',
+        at,
+        context: { cut, role: 'author' },
+        eventId: sha256(`${name}-${edge}`),
+      },
+    );
+  const run = (edge: 'start' | 'end', at: string) =>
+    event('spec_run', { cut, edge }, { adapter: 'toy-spec', at, eventId: sha256(`cut-4-${edge}`) });
+  const base = [run('start', '2026-01-02T07:00:00Z'), run('end', '2026-01-02T07:30:00Z')];
+  const complete = reportOf(
+    journal([
+      ...base,
+      span('a', 'start', '2026-01-02T07:00:00Z'),
+      span('a', 'end', '2026-01-02T07:10:00Z'),
+    ]),
+  ).spec.cuts[0]!;
+  assert.deepEqual([complete.coverage.complete, complete.secondsByRole], [true, { author: 600 }]);
+  const open = reportOf(journal([...base, span('b', 'start', '2026-01-02T07:00:00Z')])).spec
+    .cuts[0]!;
+  assert.deepEqual([open.coverage.openSpans, open.coverage.complete], [1, false]);
+  const untimed = reportOf(journal([...base, span('c', 'start', null)])).spec.cuts[0]!;
+  assert.deepEqual([untimed.coverage.untimedSpanEdges, untimed.coverage.complete], [1, false]);
+});
+
+test('report input is read exactly: a wrong count, state or identifier refuses the whole input', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  const run = {
+    collect: 'collected',
+    sources: [{ adapter: 'claude-transcript', read: 1, refused: 0 }],
+    sessions: { placed: 1, unplaced: 0 },
+    merges: { delivered: 2, unregistered: 0, ambiguous: 0 },
+    routerResultsAwaitingBinding: 0,
+  } as const;
+  const input = {
+    analysis,
+    journalLines: recorded,
+    stream: 'operational' as const,
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run,
+  };
+  assert.equal(buildReport(input).run!.sources[0]!.read, 1);
+  const twins: [string, unknown, unknown][] = [
+    ['a count as text', analysis, { ...run, routerResultsAwaitingBinding: '1' }],
+    [
+      'a refused count as text',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], refused: '2' }] },
+    ],
+    [
+      'an adapter with a path',
+      analysis,
+      { ...run, sources: [{ ...run.sources[0], adapter: 'C:/x' }] },
+    ],
+    ['an unknown collector state', analysis, { ...run, collect: 'done' }],
+    ['an extra member', analysis, { ...run, note: 'x' }],
+    ['a sparse source list', analysis, { ...run, sources: [, run.sources[0]] }],
+    ['an analysis count as text', { ...analysis, refusedLines: '0' }, run],
+    ['a negative count', { ...analysis, duplicateEvents: -1 }, run],
+    [
+      'an amount as a number',
+      { ...analysis, unattributed: { ...analysis.unattributed, maxNano: 5 } },
+      run,
+    ],
+    [
+      'a delivery id with a path',
+      { ...analysis, deliveries: [{ ...analysis.deliveries[0]!, delivery: '../TOY.1' }] },
+      run,
+    ],
+    [
+      'an unknown predicate reason',
+      {
+        ...analysis,
+        deliveries: [
+          { ...analysis.deliveries[0]!, judgement: { checked: false, reasons: ['looks_fine'] } },
+        ],
+      },
+      run,
+    ],
+  ];
+  for (const [what, badAnalysis, badRun] of twins)
+    assert.throws(
+      () => buildReport({ ...input, analysis: badAnalysis as never, run: badRun as never }),
+      TypeError,
+      what,
+    );
+});
+
+test('report input records are plain data: no Date, Map, getter, symbol key or array subclass', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  const base = {
+    analysis,
+    journalLines: recorded,
+    stream: 'operational' as const,
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  };
+  const [first, ...rest] = analysis.deliveries;
+  const withCoverage = (coverage: object) => ({
+    ...analysis,
+    deliveries: [{ ...first!, coverage: { ...first!.coverage, ...coverage } }, ...rest],
+  });
+  // A record without a prototype is plain data and is read.
+  assert.equal(
+    buildReport({
+      ...base,
+      analysis: withCoverage({
+        sources: Object.assign(Object.create(null), first!.coverage.sources),
+      }) as never,
+    }).deliveries[0]!.coverage.sources['router-result'],
+    true,
+  );
+  class Reasons extends Array<string> {}
+  const getter = { ...first!.coverage.sources };
+  Object.defineProperty(getter, 'router-result', { enumerable: true, get: () => true });
+  const symbol = { ...first!.coverage.sources, [Symbol('extra')]: true };
+  const twins: [string, unknown][] = [
+    ['a Date as a record', withCoverage({ sources: new Date(0) })],
+    ['a Map as a record', withCoverage({ sources: new Map([['router-result', true]]) })],
+    ['a getter in a record', withCoverage({ sources: getter })],
+    ['a symbol key in a record', withCoverage({ sources: symbol })],
+    ['a Date as gap counts', withCoverage({ gapEvents: new Date(0) })],
+    [
+      'a key that only looks like an index',
+      withCoverage({
+        gapEventIds: Object.assign([...first!.coverage.gapEventIds], { '4294967295': 'unchecked' }),
+      }),
+    ],
+    [
+      'a key with a leading zero',
+      withCoverage({ gapEventIds: Object.assign([...first!.coverage.gapEventIds], { '01': 'x' }) }),
+    ],
+    [
+      'an array subclass as a list',
+      {
+        ...analysis,
+        deliveries: [
+          { ...first!, judgement: { checked: true, reasons: Reasons.from([]) } },
+          ...rest,
+        ],
+      },
+    ],
+  ];
+  for (const [what, bad] of twins)
+    assert.throws(() => buildReport({ ...base, analysis: bad as never }), TypeError, what);
+});
+
+test('an end without its start beside a complete run is counted and leaves the cut incomplete', () => {
+  const cut = 'CUT-TOY-5';
+  const edge = (kind: 'spec_run' | 'time_span', name: string, at: string, end: boolean) =>
+    kind === 'spec_run'
+      ? event(
+          'spec_run',
+          { cut, edge: end ? 'end' : 'start' },
+          { adapter: 'toy-spec', at, eventId: sha256(`cut-5-${name}`) },
+        )
+      : event(
+          'time_span',
+          {
+            span: sha256(`cut-5-span-${name}`),
+            edge: end ? 'end' : 'start',
+            phase: 'spec',
+            activity: 'work',
+            waitReason: null,
+          },
+          {
+            adapter: 'toy-clock',
+            at,
+            context: { cut, role: 'author' },
+            eventId: sha256(`cut-5-${name}-${end}`),
+          },
+        );
+  const complete = [
+    edge('spec_run', 'a-start', '2026-01-02T07:00:00Z', false),
+    edge('spec_run', 'a-end', '2026-01-02T07:30:00Z', true),
+    edge('time_span', 'x', '2026-01-02T07:00:00Z', false),
+    edge('time_span', 'x', '2026-01-02T07:10:00Z', true),
+  ];
+  assert.equal(reportOf(journal(complete)).spec.cuts[0]!.coverage.complete, true);
+  const runEndOnly = reportOf(
+    journal([...complete, edge('spec_run', 'b-end', '2026-01-02T09:00:00Z', true)]),
+  ).spec.cuts[0]!;
+  assert.deepEqual(
+    [runEndOnly.runs.closed, runEndOnly.runs.unpairedEdges, runEndOnly.coverage.complete],
+    [1, 1, false],
+  );
+  const secondStart = reportOf(
+    journal([...complete, edge('spec_run', 'a-again', '2026-01-02T07:10:00Z', false)]),
+  ).spec.cuts[0]!;
+  assert.deepEqual(
+    [secondStart.runs.closed, secondStart.runs.unpairedEdges, secondStart.coverage.complete],
+    [1, 1, false],
+  );
+  const spanEndOnly = reportOf(
+    journal([...complete, edge('time_span', 'y', '2026-01-02T07:20:00Z', true)]),
+  ).spec.cuts[0]!;
+  assert.deepEqual(
+    [
+      spanEndOnly.secondsByRole,
+      spanEndOnly.coverage.unpairedSpanEdges,
+      spanEndOnly.coverage.complete,
+    ],
+    [{ author: 600 }, 1, false],
+  );
+});
+
+test('the outer report input is plain data too: no getter, extra member or list subclass', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  const base = {
+    analysis,
+    journalLines: recorded,
+    stream: 'operational' as const,
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  };
+  assert.equal(buildReport(base).journal.otherStreamEntries, 0);
+  // A getter answers 0 to a check and text to a later read: refused before any read.
+  let reads = 0;
+  const getter = { ...base };
+  Object.defineProperty(getter, 'otherStreamEntries', {
+    enumerable: true,
+    get: () => (reads++ === 0 ? 0 : 'many'),
+  });
+  class Lines extends Array<string> {}
+  const twins: [string, unknown][] = [
+    ['a getter for a count', getter],
+    ['an extra member', { ...base, note: 'x' }],
+    ['a list subclass of lines', { ...base, journalLines: Lines.from(recorded) }],
+    ['a sparse list of lines', { ...base, journalLines: [, ...recorded] }],
+    // The catalog is the analysis's input, never the report's: a catalog member is refused.
+    ['a catalog beside the analysis', { ...base, catalog }],
+    [
+      'an unlisted-model count as text',
+      { ...base, analysis: { ...base.analysis, unlistedModels: { 'invented-unpriced': '1' } } },
+    ],
+    [
+      'an unlisted model id with a path',
+      { ...base, analysis: { ...base.analysis, unlistedModels: { '../x': 1 } } },
+    ],
+    ['an input of another class', Object.assign(new (class Input {})(), base)],
+  ];
+  for (const [what, bad] of twins) assert.throws(() => buildReport(bad as never), TypeError, what);
+  assert.throws(
+    () => selectStream(Lines.from(recorded), 'operational'),
+    TypeError,
+    'selectStream takes a plain list too',
+  );
+});
+
+test('names that are members of Object.prototype are counted like any other name', () => {
+  const at = '2026-01-02T09:00:00Z';
+  const usage = (model: string, name: string, context: object) =>
+    event(
+      'usage',
+      { provider: 'anthropic', model, billing: null, tokens: tokens(1_000, 0) },
+      { adapter: 'claude-transcript', at, context, eventId: sha256(name) },
+    );
+  const span = (
+    name: string,
+    edge: 'start' | 'end',
+    time: string,
+    phase: string,
+    context: object,
+  ) =>
+    event(
+      'time_span',
+      { span: sha256(`proto-${name}`), edge, phase, activity: 'work', waitReason: null },
+      { adapter: 'toy-clock', at: time, context, eventId: sha256(`proto-${name}-${edge}`) },
+    );
+  const cut = 'CUT-TOY-6';
+  const lines = journal([
+    usage('toString', 'proto-usage-1', { delivery: 'TOY.1', run: 'constructor' }),
+    usage('constructor', 'proto-usage-2', {}),
+    span('a', 'start', '2026-01-02T08:00:00Z', 'constructor', { delivery: 'TOY.1' }),
+    span('a', 'end', '2026-01-02T08:10:00Z', 'constructor', { delivery: 'TOY.1' }),
+    span('b', 'start', '2026-01-02T07:00:00Z', 'spec', { cut, role: 'constructor' }),
+    span('b', 'end', '2026-01-02T07:05:00Z', 'spec', { cut, role: 'constructor' }),
+  ]);
+  const report = reportOf(lines);
+  const models = report.gaps.filter((gap) => gap.id === 'model_not_in_catalog');
+  assert.deepEqual(
+    models.map((gap) => [gap.key, gap.records]),
+    [
+      ['constructor', 1],
+      ['toString', 1],
+    ],
+  );
+  const [one] = report.deliveries;
+  assert.equal(one!.time.secondsByPhase['constructor'], 600);
+  assert.equal(one!.coverage.runs.length, 1);
+  assert.deepEqual(report.spec.cuts[0]!.secondsByRole, { constructor: 300 });
+  assert.doesNotMatch(JSON.stringify(report), /function|\[native code\]/u);
+});
+
+test('the report uses its own copy: a proxy that changes a value after the check cannot reach it', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  let reads = 0;
+  const changing = new Proxy(
+    { 'invented-unpriced': 1 },
+    {
+      getOwnPropertyDescriptor(target, key) {
+        const property = Reflect.getOwnPropertyDescriptor(target, key);
+        return property === undefined ? undefined : { ...property, value: reads++ === 0 ? 1 : '2' };
+      },
+      get: () => '2',
+    },
+  );
+  const lines = new Proxy([...recorded], {
+    get: (target, key, receiver) =>
+      key === '0' && reads > 0 ? 'not a journal line' : Reflect.get(target, key, receiver),
+  });
+  const report = buildReport({
+    analysis: { ...analysis, unlistedModels: changing },
+    journalLines: lines,
+    stream: 'operational',
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  });
+  const gap = report.gaps.find((item) => item.id === 'model_not_in_catalog');
+  assert.deepEqual(
+    [gap!.key, gap!.records, typeof gap!.records],
+    ['invented-unpriced', 1, 'number'],
+  );
+  assert.equal(report.journal.lines, recorded.length);
+  assert.equal(report.journal.refusedLines, 0);
+});
+
+test('a list whose own keys hide an index and add another member is refused, whatever its count', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  const base = {
+    analysis,
+    journalLines: recorded,
+    stream: 'operational' as const,
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  };
+  const target = Object.assign([...recorded], { note: 'extra' });
+  // The key list hides index 0 and reports `note`: the count is still length + 1.
+  const hiding = new Proxy(target, {
+    ownKeys: (array) => Reflect.ownKeys(array).filter((key) => key !== '0'),
+  });
+  assert.equal(Reflect.ownKeys(hiding).length, recorded.length + 1);
+  assert.throws(() => buildReport({ ...base, journalLines: hiding }), TypeError);
+  const doubled = new Proxy([...recorded], {
+    ownKeys: (array) => [...Reflect.ownKeys(array).filter((key) => key !== '1'), '0'],
+  });
+  assert.throws(() => buildReport({ ...base, journalLines: doubled }), TypeError);
+});

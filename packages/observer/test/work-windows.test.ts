@@ -6,6 +6,7 @@ import { parseObserverEvent, type ObserverEvent } from '@temrax/schema/observer-
 import {
   readDeliveryMerges,
   readWorkWindows,
+  readWorktrees,
   registryRows,
   stretchesOf,
   type DeliveryMerge,
@@ -257,4 +258,24 @@ test('work window inputs are read by their exact shape before Git runs', async (
     readWorkWindows(repo.repository, { ...base, sessions: [place], stream: 'other' as never }),
     TypeError,
   );
+});
+
+test('worktree folders come as Git wrote them, whatever characters they hold, never quoted', (t) => {
+  const repo: Toy = toy(t);
+  const names = ['toy wörk', 'toy-"quoted"', 'toy-tab\tname'].filter(
+    (name) => process.platform !== 'win32' || !/["\t]/u.test(name),
+  );
+  const folders = names.map((name, index) =>
+    repo.worktree(name, `toy/odd-${index}`, '2026-01-01T01:00:00Z'),
+  );
+  return readWorktrees(repo.repository).then((listed) => {
+    const comparable = (folder: string) =>
+      process.platform === 'win32' ? folder.replaceAll('\\', '/').toLowerCase() : folder;
+    for (const folder of folders)
+      assert.ok(
+        listed.some((entry) => comparable(entry) === comparable(folder)),
+        `${JSON.stringify(folder)} in ${JSON.stringify(listed)}`,
+      );
+    assert.ok(listed.every((entry) => !entry.startsWith('"')));
+  });
 });

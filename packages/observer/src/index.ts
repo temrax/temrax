@@ -51,6 +51,7 @@ export {
 export {
   readCommitDeliveries,
   readWorkWindows,
+  readWorktrees,
   stretchesOf,
   type HeldCommit,
   type SessionPlace,
@@ -76,12 +77,35 @@ export {
 } from './predicates.ts';
 export {
   analyze,
+  type AmendmentCounts,
   type Analysis,
   type AnalysisInput,
   type CostFigure,
   type Coverage,
+  type CutAnalysis,
   type DeliveryAnalysis,
+  type Origin,
   type Share,
   type SharedPart,
   type UsageAttribution,
 } from './analysis.ts';
+export {
+  buildReport,
+  renderReport,
+  REPORT_FORMAT,
+  reportJson,
+  selectStream,
+  writeReport,
+  type AmountState,
+  type AmountView,
+  type CutView,
+  type DeliveryView,
+  type FigureCoverage,
+  type FigureView,
+  type GapId,
+  type GapView,
+  type ObservationReport,
+  type ReportInput,
+  type RunFacts,
+  type UnattributedView,
+} from './report.ts';

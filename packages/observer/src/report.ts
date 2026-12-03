@@ -1,0 +1,659 @@
+// The observation report (REQ-OBS-003, REQ-OBS-011, REQ-OBS-012, REQ-SPEC-013): an English
+// document with fixed identifiers for every section, state and gap (record 0014 decision 11; a
+// display per locale is a later layer), built from one stream's analysis. Every amount carries its
+// method, the count of valued usages and its gaps; an unknown amount is `null`, never zero. The
+// report holds identifiers and counts only: no path, no client session id, no free text.
+import { createHash } from 'node:crypto';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ObservationSettings } from '@temrax/core/observation';
+import {
+  formatUsd,
+  priceEntry,
+  type PriceCatalog,
+  type ValuationGap,
+  type ValuationTotal,
+} from '@temrax/pricing';
+import {
+  ObserverEventRefusal,
+  parseJournalEntry,
+  type ObservationStream,
+  type ObserverEvent,
+} from '@temrax/schema/observer-event';
+import type {
+  Analysis,
+  CostFigure,
+  CutAnalysis,
+  DeliveryAnalysis,
+  SharedPart,
+} from './analysis.ts';
+import type { CollectStatus } from './collector.ts';
+import { namespaceFolder, streamLayout } from './layout.ts';
+import { readJournalLines, readReportInput } from './report-input.ts';
+import { isText, readList } from './read-list.ts';
+
+export const REPORT_FORMAT = 'temrax-observation-report/1';
+
+/** What the entry layer observed in the run that wrote the report: counts only. */
+export interface RunFacts {
+  /** The collector's status, or `not_run` when the report was built without collecting. */
+  readonly collect: CollectStatus | 'not_run';
+  /** Source files by adapter: read through the adapter, or refused before it (link, bound). */
+  readonly sources: readonly {
+    readonly adapter: string;
+    readonly read: number;
+    readonly refused: number;
+  }[];
+  /** Client sessions placed in a worktree of the repository, and those that were not. */
+  readonly sessions: { readonly placed: number; readonly unplaced: number };
+  /** Merges on the main line: registered deliveries, unregistered and ambiguous ones. */
+  readonly merges: {
+    readonly delivered: number;
+    readonly unregistered: number;
+    readonly ambiguous: number;
+  };
+  /** Router results whose reviewed commit binds to no delivery yet: not journaled, not valued. */
+  readonly routerResultsAwaitingBinding: number;
+}
+
+export type AmountState = 'known' | 'partial' | 'unknown';
+
+/** An amount with its coverage: how many usages carry an amount, and every gap beside it. */
+export interface AmountView {
+  /** `known`: valued without gap; `partial`: valued with gaps beside it; `unknown`: nothing valued. */
+  readonly state: AmountState;
+  readonly method: ValuationTotal['method'];
+  /** Decimal USD with nine places; `null` when unknown or only an upper bound exists. */
+  readonly minUsd: string | null;
+  /** Decimal USD with nine places; `null` when unknown. */
+  readonly maxUsd: string | null;
+  readonly valued: number;
+  /** Valuation gaps by reason, only those that occurred. */
+  readonly gaps: Readonly<Partial<Record<ValuationGap, number>>>;
+  /** Attempt bounds that may price responses below a threshold at the higher tier. */
+  readonly longContextPossible: number;
+}
+
+/**
+ * The coverage of the deliveries a figure sums: how many are complete, how many have no valued cost
+ * (their cost is unknown, not zero), and their gap events, each gap event counted once.
+ */
+export interface FigureCoverage {
+  readonly complete: number;
+  readonly incomplete: number;
+  readonly costUnknown: number;
+  /** Gap events of those deliveries and of their sessions, by `dimension/reason`. */
+  readonly gapEvents: Readonly<Record<string, number>>;
+}
+
+export interface FigureView {
+  /**
+   * `unknown` when the figure has no delivery to divide by or nothing was valued; `partial` when a
+   * valuation gap or an incomplete delivery stands beside it; `known` otherwise.
+   */
+  readonly state: AmountState;
+  readonly deliveries: number;
+  readonly perDelivery: { readonly minUsd: string | null; readonly maxUsd: string | null } | null;
+  readonly total: AmountView;
+  readonly coverage: FigureCoverage;
+}
+
+/** Usage no delivery holds, with the gap events that name no delivery beside it. */
+export interface UnattributedView extends AmountView {
+  readonly gapEvents: Readonly<Record<string, number>>;
+}
+
+export interface DeliveryView {
+  readonly delivery: string;
+  readonly state: 'checked' | 'not_checked';
+  readonly reasons: readonly string[];
+  readonly origin: DeliveryAnalysis['origin'];
+  readonly cost: AmountView;
+  readonly costByPart: Readonly<Record<SharedPart, AmountView | null>>;
+  /** Shares in parts per million of the upper amount; `null` when unknown. */
+  readonly costShares: DeliveryAnalysis['costShares'];
+  readonly time: {
+    readonly secondsByPhase: DeliveryAnalysis['secondsByPhase'];
+    readonly waitSecondsByReason: DeliveryAnalysis['waitSecondsByReason'];
+    readonly openSpans: number;
+    readonly timeShares: DeliveryAnalysis['timeShares'];
+  };
+  /** `unknown` when no source recorded an intervention for the delivery. */
+  readonly interventions:
+    | { readonly state: 'unknown' }
+    | {
+        readonly state: 'recorded';
+        readonly byClass: NonNullable<DeliveryAnalysis['interventions']>;
+      };
+  readonly coverage: {
+    readonly complete: boolean;
+    readonly sources: DeliveryAnalysis['coverage']['sources'];
+    readonly gapEvents: DeliveryAnalysis['coverage']['gapEvents'];
+    readonly sessionGapEvents: DeliveryAnalysis['coverage']['sessionGapEvents'];
+    /** Coverage per run; a run is named by a digest of its id, never by the id itself. */
+    readonly runs: readonly {
+      readonly run: string;
+      readonly adapters: readonly string[];
+      readonly gapEvents: Readonly<Record<string, number>>;
+    }[];
+  };
+}
+
+export interface CutView {
+  readonly cut: string;
+  readonly runs: CutAnalysis['runs'];
+  readonly secondsByRole: CutAnalysis['secondsByRole'];
+  readonly secondsWithoutRole: number;
+  readonly usage: AmountView;
+  readonly amendments: CutAnalysis['amendments'];
+  readonly deliveries: readonly string[];
+  readonly coverage: CutAnalysis['coverage'];
+}
+
+/** A named gap: a fixed id, the records it covers, and the adapter or reason where one applies. */
+export interface GapView {
+  readonly id: GapId;
+  readonly records: number;
+  readonly adapter?: string;
+  readonly key?: string;
+}
+
+export type GapId =
+  | 'journal_lines_refused'
+  | 'conflicting_event_ids'
+  | 'other_stream_entries'
+  | 'source_gap'
+  | 'probe_gate_cost'
+  | 'valuation_gap'
+  | 'model_not_in_catalog'
+  | 'usage_without_basis'
+  | 'time_not_recorded'
+  | 'cost_not_recorded'
+  | 'interventions_not_recorded'
+  | 'origin_unknown'
+  | 'missing_cut'
+  | 'router_results_awaiting_binding'
+  | 'sessions_unplaced'
+  | 'merges_unregistered'
+  | 'merges_ambiguous'
+  | 'source_refused';
+
+export interface ObservationReport {
+  readonly format: typeof REPORT_FORMAT;
+  readonly stream: ObservationStream;
+  readonly observedAt: string;
+  readonly journal: {
+    /** Lines of the stream's journal that the report read. */
+    readonly lines: number;
+    readonly refusedLines: number;
+    readonly duplicateEvents: number;
+    readonly conflictingEventIds: number;
+    /** Entries of another stream: excluded from this report, counted (REQ-OBS-012). */
+    readonly otherStreamEntries: number;
+  };
+  readonly run: RunFacts | null;
+  readonly figures: {
+    readonly costPerCheckedDelivery: FigureView;
+    readonly fullCostPerSuccessfulDelivery: FigureView;
+    readonly unattributed: UnattributedView;
+    readonly supersededAttempts: number;
+  };
+  readonly deliveries: readonly DeliveryView[];
+  readonly spec: {
+    readonly cuts: readonly CutView[];
+    /** Deliveries by origin: a cut, no SPEC, unknown or conflicting records. */
+    readonly origins: Readonly<Record<DeliveryAnalysis['origin']['link'], number>>;
+  };
+  readonly gaps: readonly GapView[];
+}
+
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+const PARTS: readonly SharedPart[] = ['review', 'qa', 'verification', 'gate'];
+const usd = (nano: bigint | null) => (nano === null ? null : formatUsd(nano));
+
+/**
+ * The lines of one stream: every line the journal reader accepts whose event belongs to another
+ * stream is left out and counted, so an evaluation run never reaches the operational report
+ * (REQ-OBS-012). A refused line is kept for the analysis, which counts it.
+ */
+export function selectStream(
+  journalLines: readonly string[],
+  stream: ObservationStream,
+): { readonly lines: readonly string[]; readonly otherStream: number } {
+  if (stream !== 'operational' && stream !== 'evaluation')
+    throw new TypeError('stream must be operational or evaluation');
+  const lines: string[] = [];
+  let otherStream = 0;
+  for (const line of readJournalLines(journalLines, 'journalLines')) {
+    let event: ObserverEvent;
+    try {
+      event = parseJournalEntry(line).event;
+    } catch (error) {
+      if (!(error instanceof ObserverEventRefusal)) throw error;
+      lines.push(line);
+      continue;
+    }
+    if (event.stream === stream) lines.push(line);
+    else otherStream += 1;
+  }
+  return { lines, otherStream };
+}
+
+function amountOf(total: ValuationTotal): AmountView {
+  const gaps = Object.fromEntries(
+    Object.entries(total.gaps).filter(([, count]) => count > 0),
+  ) as Partial<Record<ValuationGap, number>>;
+  return {
+    state: total.maxNano === null ? 'unknown' : Object.keys(gaps).length > 0 ? 'partial' : 'known',
+    method: total.method,
+    minUsd: usd(total.minNano),
+    maxUsd: usd(total.maxNano),
+    valued: total.valued,
+    gaps,
+    longContextPossible: total.longContextPossible,
+  };
+}
+
+// Sums keyed by values read from events go through a `Map`, never through an object's members.
+const addCount = (into: Map<string, number>, key: string, by: number) =>
+  into.set(key, (into.get(key) ?? 0) + by);
+const gapKeyOf = (gap: Extract<ObserverEvent, { kind: 'gap' }>) =>
+  `${gap.payload.dimension}/${gap.payload.reason}`;
+
+// A figure's coverage over the deliveries it sums. A gap event that several of them hold (a gap of
+// a session they share) is counted once, by its event id.
+function figureOf(
+  figure: CostFigure,
+  summed: readonly DeliveryAnalysis[],
+  gapById: ReadonlyMap<string, Extract<ObserverEvent, { kind: 'gap' }>>,
+): FigureView {
+  const total = amountOf(figure.total);
+  const per = figure.perDelivery;
+  const gapCounts = new Map<string, number>();
+  for (const id of new Set(summed.flatMap((item) => item.coverage.gapEventIds))) {
+    const gap = gapById.get(id);
+    if (gap === undefined)
+      throw new TypeError('a gap event id of the analysis is not in the journal');
+    addCount(gapCounts, gapKeyOf(gap), gap.payload.records);
+  }
+  const complete = summed.filter((item) => item.coverage.complete).length;
+  const costUnknown = summed.filter((item) => item.cost.maxNano === null).length;
+  const coverage = {
+    complete,
+    incomplete: summed.length - complete,
+    costUnknown,
+    gapEvents: Object.fromEntries(gapCounts),
+  };
+  return {
+    state:
+      per === null || per.maxNano === null
+        ? 'unknown'
+        : total.state === 'partial' || coverage.incomplete > 0 || costUnknown > 0
+          ? 'partial'
+          : 'known',
+    deliveries: figure.deliveries,
+    perDelivery: per === null ? null : { minUsd: usd(per.minNano), maxUsd: usd(per.maxNano) },
+    total,
+    coverage,
+  };
+}
+
+const runName = (run: string) => `run-${sha256(`temrax-report-run\n${run}`).slice(0, 12)}`;
+
+function deliveryOf(item: DeliveryAnalysis): DeliveryView {
+  return {
+    delivery: item.delivery,
+    state: item.judgement.checked ? 'checked' : 'not_checked',
+    reasons: [...item.judgement.reasons],
+    origin: item.origin,
+    cost: amountOf(item.cost),
+    costByPart: Object.fromEntries(
+      PARTS.map((part) => {
+        const total = item.costByPart[part];
+        return [part, total === null ? null : amountOf(total)];
+      }),
+    ) as Record<SharedPart, AmountView | null>,
+    costShares: item.costShares,
+    time: {
+      secondsByPhase: item.secondsByPhase,
+      waitSecondsByReason: item.waitSecondsByReason,
+      openSpans: item.openSpans,
+      timeShares: item.timeShares,
+    },
+    interventions:
+      item.interventions === null
+        ? { state: 'unknown' }
+        : { state: 'recorded', byClass: item.interventions },
+    coverage: {
+      complete: item.coverage.complete,
+      sources: item.coverage.sources,
+      gapEvents: item.coverage.gapEvents,
+      sessionGapEvents: item.coverage.sessionGapEvents,
+      runs: Object.entries(item.coverage.runs)
+        .map(([run, entry]) => ({
+          run: runName(run),
+          adapters: entry.adapters,
+          gapEvents: entry.gapEvents,
+        }))
+        .sort((a, b) => (a.run < b.run ? -1 : a.run > b.run ? 1 : 0)),
+    },
+  };
+}
+
+export interface ReportInput {
+  readonly analysis: Analysis;
+  /** The stream's journal lines the analysis read (after `selectStream`). */
+  readonly journalLines: readonly string[];
+  readonly stream: ObservationStream;
+  readonly otherStreamEntries: number;
+  readonly observedAt: string;
+  readonly run: RunFacts | null;
+}
+
+// Gaps the whole journal holds, by adapter and `dimension/reason`; the probe gate has its own id.
+function sourceGaps(events: readonly ObserverEvent[]): GapView[] {
+  const byKey = new Map<string, GapView>();
+  for (const event of events) {
+    if (event.kind !== 'gap') continue;
+    const adapter = event.source.adapter;
+    const key = `${event.payload.dimension}/${event.payload.reason}`;
+    const id: GapId =
+      adapter === 'router-probe-gate' && key === 'cost/missing_cost'
+        ? 'probe_gate_cost'
+        : 'source_gap';
+    const name = JSON.stringify([id, adapter, key]);
+    const known = byKey.get(name);
+    byKey.set(name, {
+      id,
+      adapter,
+      key,
+      records: (known?.records ?? 0) + event.payload.records,
+    });
+  }
+  return [...byKey.values()];
+}
+
+function readEvents(lines: readonly string[]): ObserverEvent[] {
+  const events = new Map<string, ObserverEvent>();
+  for (const line of lines) {
+    try {
+      const event = parseJournalEntry(line).event;
+      if (!events.has(event.eventId)) events.set(event.eventId, event);
+    } catch (error) {
+      if (!(error instanceof ObserverEventRefusal)) throw error;
+    }
+  }
+  return [...events.values()];
+}
+
+/** Builds the report of one stream from its analysis; amounts stay `null` where unknown. */
+export function buildReport(given: ReportInput): ObservationReport {
+  // Every value below comes from the checked snapshot, never from the caller's object again.
+  const input = readReportInput(given);
+  const { analysis, stream, run } = input;
+  const lines = input.journalLines;
+  const events = readEvents(lines);
+  const deliveries = analysis.deliveries.map(deliveryOf);
+  const cuts = analysis.cuts.map((cut): CutView => ({
+    cut: cut.cut,
+    runs: cut.runs,
+    secondsByRole: cut.secondsByRole,
+    secondsWithoutRole: cut.secondsWithoutRole,
+    usage: amountOf(cut.usage),
+    amendments: cut.amendments,
+    deliveries: cut.deliveries,
+    coverage: cut.coverage,
+  }));
+  const origins = { cut: 0, no_spec: 0, unknown: 0, conflicting: 0 };
+  for (const item of analysis.deliveries) origins[item.origin.link] += 1;
+  const gaps: GapView[] = [];
+  const add = (id: GapId, records: number, extra: Omit<GapView, 'id' | 'records'> = {}) => {
+    if (records > 0) gaps.push({ id, records, ...extra });
+  };
+  add('journal_lines_refused', analysis.refusedLines);
+  add('conflicting_event_ids', analysis.conflictingEventIds);
+  add('other_stream_entries', input.otherStreamEntries);
+  gaps.push(...sourceGaps(events));
+  const valuation = new Map<string, number>();
+  for (const total of [...analysis.deliveries.map((item) => item.cost), analysis.unattributed])
+    for (const [reason, count] of Object.entries(total.gaps)) addCount(valuation, reason, count);
+  for (const [reason, count] of valuation) add('valuation_gap', count, { key: reason });
+  for (const [key, records] of Object.entries(analysis.unlistedModels).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  ))
+    add('model_not_in_catalog', records, { key });
+  add('usage_without_basis', analysis.usageWithoutBasis);
+  // A part without any span of its phase in the journal: its time share stays unknown.
+  const phases = new Set(
+    events.flatMap((event) => (event.kind === 'time_span' ? [event.payload.phase] : [])),
+  );
+  for (const part of PARTS)
+    if (!phases.has(part)) add('time_not_recorded', analysis.deliveries.length, { key: part });
+  for (const part of ['verification', 'gate'] as const)
+    add('cost_not_recorded', analysis.deliveries.length, { key: part });
+  add(
+    'interventions_not_recorded',
+    analysis.deliveries.filter((item) => item.interventions === null).length,
+  );
+  add('origin_unknown', origins.unknown);
+  add('missing_cut', analysis.missingCutRecords);
+  if (run !== null) {
+    add('router_results_awaiting_binding', run.routerResultsAwaitingBinding);
+    add('sessions_unplaced', run.sessions.unplaced);
+    add('merges_unregistered', run.merges.unregistered);
+    add('merges_ambiguous', run.merges.ambiguous);
+    for (const source of run.sources)
+      add('source_refused', source.refused, { adapter: source.adapter });
+  }
+  const unattributed = amountOf(analysis.unattributed);
+  const unbound = new Map<string, number>();
+  for (const event of events)
+    if (event.kind === 'gap' && event.context.delivery === undefined)
+      addCount(unbound, gapKeyOf(event), event.payload.records);
+  const unboundGaps = Object.fromEntries(unbound);
+  const checkedWithCost = analysis.deliveries.filter(
+    (item) => item.judgement.checked && item.cost.valued > 0,
+  );
+  const gapById = new Map(
+    events.flatMap((event) => (event.kind === 'gap' ? [[event.eventId, event] as const] : [])),
+  );
+  return {
+    format: REPORT_FORMAT,
+    stream,
+    observedAt: input.observedAt,
+    journal: {
+      lines: lines.length,
+      refusedLines: analysis.refusedLines,
+      duplicateEvents: analysis.duplicateEvents,
+      conflictingEventIds: analysis.conflictingEventIds,
+      otherStreamEntries: input.otherStreamEntries,
+    },
+    run,
+    figures: {
+      costPerCheckedDelivery: figureOf(analysis.costPerCheckedDelivery, checkedWithCost, gapById),
+      fullCostPerSuccessfulDelivery: figureOf(
+        analysis.fullCostPerSuccessfulDelivery,
+        analysis.deliveries,
+        gapById,
+      ),
+      unattributed: {
+        ...unattributed,
+        state:
+          unattributed.state === 'known' && Object.keys(unboundGaps).length > 0
+            ? 'partial'
+            : unattributed.state,
+        gapEvents: unboundGaps,
+      },
+      supersededAttempts: analysis.supersededAttempts,
+    },
+    deliveries,
+    spec: { cuts, origins },
+    gaps,
+  };
+}
+
+// Markdown rendering: English, every state and gap by its fixed id in backticks.
+const cents = (text: string | null, up: boolean) => {
+  if (text === null) return null;
+  const [whole, fraction] = text.split('.') as [string, string];
+  const value = BigInt(whole + fraction.slice(0, 2));
+  const rest = BigInt(fraction.slice(2));
+  const rounded = up && rest > 0n ? value + 1n : value;
+  const digits = rounded.toString().padStart(3, '0');
+  return `${digits.slice(0, -2)}.${digits.slice(-2)}`;
+};
+// An exact amount without trailing zeros (at least two places); a range rounded outward to cents.
+const exact = (text: string) => text.replace(/0{1,7}$/u, '');
+function money(
+  view: { readonly minUsd: string | null; readonly maxUsd: string | null },
+  method: ValuationTotal['method'],
+) {
+  const high = cents(view.maxUsd, true);
+  if (high === null || view.maxUsd === null) return '`unknown`';
+  if (method === 'upper' || view.minUsd === null) return `≤ ${high} USD`;
+  if (view.minUsd === view.maxUsd) return `${exact(view.maxUsd)} USD`;
+  return `${cents(view.minUsd, false)}–${high} USD`;
+}
+const gapList = (gaps: Readonly<Record<string, number>>) => {
+  const entries = Object.entries(gaps).filter(([, count]) => count > 0);
+  return entries.length === 0
+    ? 'none'
+    : entries.map(([key, count]) => `\`${key}\` ${count}`).join(', ');
+};
+const amountText = (view: AmountView) =>
+  `${money(view, view.method)} · \`${view.state}\` · method \`${view.method ?? 'none'}\` · valued ${view.valued} · gaps ${gapList(view.gaps)}${view.longContextPossible > 0 ? ` · \`long_context_possible\` ${view.longContextPossible}` : ''}`;
+const share = (ppm: number | null) =>
+  ppm === null ? '`unknown`' : `${(ppm / 10_000).toFixed(1)} %`;
+const seconds = (value: number | undefined) =>
+  value === undefined ? '`unknown`' : `${Math.round(value)} s`;
+const cell = (text: string) => text.replaceAll('|', '\\|');
+
+/** The report as English Markdown with fixed identifiers. */
+export function renderReport(report: ObservationReport): string {
+  const out: string[] = [];
+  const { figures } = report;
+  out.push(`# Observation report (\`${report.format}\`)`, '');
+  out.push(`- stream: \`${report.stream}\``, `- observed at: ${report.observedAt}`);
+  out.push(
+    `- journal: ${report.journal.lines} lines, \`journal_lines_refused\` ${report.journal.refusedLines}, duplicates ${report.journal.duplicateEvents}, \`conflicting_event_ids\` ${report.journal.conflictingEventIds}, \`other_stream_entries\` ${report.journal.otherStreamEntries}`,
+  );
+  if (report.run !== null) {
+    const run = report.run;
+    out.push(`- collect: \`${run.collect}\``);
+    out.push(
+      `- sources: ${run.sources.map((source) => `\`${source.adapter}\` read ${source.read}, refused ${source.refused}`).join('; ') || 'none'}`,
+    );
+    out.push(
+      `- sessions placed ${run.sessions.placed}, unplaced ${run.sessions.unplaced}; merges delivered ${run.merges.delivered}, unregistered ${run.merges.unregistered}, ambiguous ${run.merges.ambiguous}; \`router_results_awaiting_binding\` ${run.routerResultsAwaitingBinding}`,
+    );
+  }
+  out.push('', '## `figures`', '');
+  for (const [id, figure] of [
+    ['cost_per_checked_delivery', figures.costPerCheckedDelivery],
+    ['full_cost_per_successful_delivery', figures.fullCostPerSuccessfulDelivery],
+  ] as const)
+    out.push(
+      `- \`${id}\`: ${figure.perDelivery === null ? '`unknown`' : money(figure.perDelivery, figure.total.method)} per delivery over ${figure.deliveries} · \`${figure.state}\` · deliveries complete ${figure.coverage.complete}, incomplete ${figure.coverage.incomplete}, cost unknown ${figure.coverage.costUnknown}, gap events ${gapList(figure.coverage.gapEvents)} · total ${amountText(figure.total)}`,
+    );
+  out.push(
+    `- \`unattributed\`: ${amountText(figures.unattributed)} · gap events without delivery ${gapList(figures.unattributed.gapEvents)}`,
+  );
+  out.push(`- \`superseded_attempts\`: ${figures.supersededAttempts}`);
+  out.push('', '## `deliveries`', '');
+  if (report.deliveries.length === 0) out.push('none');
+  else {
+    out.push(
+      '| delivery | state | origin | cost | review share | time (`delivery`) | interventions | coverage |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    );
+    for (const item of report.deliveries) {
+      const missing = Object.entries(item.coverage.sources)
+        .filter(([, present]) => !present)
+        .map(([adapter]) => adapter);
+      const coverage = [
+        item.coverage.complete ? '`complete`' : '`incomplete`',
+        ...(missing.length > 0
+          ? [`missing ${missing.map((name) => `\`${name}\``).join(', ')}`]
+          : []),
+        ...(Object.keys(item.coverage.gapEvents).length > 0
+          ? [`gaps ${gapList(item.coverage.gapEvents)}`]
+          : []),
+        ...(Object.keys(item.coverage.sessionGapEvents).length > 0
+          ? [`session gaps ${gapList(item.coverage.sessionGapEvents)}`]
+          : []),
+        ...(Object.keys(item.cost.gaps).length > 0
+          ? [`valuation gaps ${gapList(item.cost.gaps)}`]
+          : []),
+        `runs ${item.coverage.runs.length}`,
+      ].join('; ');
+      out.push(
+        `| ${cell(item.delivery)} | \`${item.state}\`${item.reasons.length > 0 ? ` (${item.reasons.map((reason) => `\`${reason}\``).join(', ')})` : ''} | \`${item.origin.link}\`${item.origin.cut === null ? '' : ` ${cell(item.origin.cut)}`} | ${money(item.cost, item.cost.method)} (\`${item.cost.state}\`, valued ${item.cost.valued}) | ${share(item.costShares.review)} | ${seconds(item.time.secondsByPhase['delivery'])}${item.time.openSpans > 0 ? `, open ${item.time.openSpans}` : ''} | ${item.interventions.state === 'unknown' ? '`unknown`' : gapList(item.interventions.byClass)} | ${coverage} |`,
+      );
+    }
+  }
+  out.push('', '## `spec`', '');
+  const origins = report.spec.origins;
+  out.push(
+    `- origins: \`cut\` ${origins.cut}, \`no_spec\` ${origins.no_spec}, \`unknown\` ${origins.unknown}, \`conflicting\` ${origins.conflicting}`,
+  );
+  if (report.spec.cuts.length === 0) out.push('- cuts: none');
+  else {
+    out.push(
+      '',
+      '| cut | runs | role time | usage | amendments | late questions | deliveries | coverage |',
+      '| --- | --- | --- | --- | --- | --- | --- | --- |',
+    );
+    for (const cut of report.spec.cuts) {
+      const roles = [
+        ...Object.entries(cut.secondsByRole).map(
+          ([role, value]) => `${cell(role)} ${seconds(value)}`,
+        ),
+        ...(cut.secondsWithoutRole > 0 ? [`\`no_role\` ${seconds(cut.secondsWithoutRole)}`] : []),
+      ];
+      const classes = (counts: Readonly<Record<string, number>>) =>
+        Object.entries(counts)
+          .map(([name, count]) => `\`${name}\` ${count}`)
+          .join(', ');
+      out.push(
+        `| ${cell(cut.cut)} | closed ${cut.runs.closed}, open ${cut.runs.open}, untimed edges ${cut.runs.untimedEdges}, unpaired edges ${cut.runs.unpairedEdges}, ${seconds(cut.runs.seconds)} | ${roles.join(', ') || '`unknown`'} | ${money(cut.usage, cut.usage.method)} (\`${cut.usage.state}\`, valued ${cut.usage.valued}) | ${classes(cut.amendments.amendment)} | ${classes(cut.amendments.late_question)} | ${cut.deliveries.map(cell).join(', ') || 'none'} | ${cut.coverage.complete ? '`complete`' : '`incomplete`'}${cut.coverage.openSpans > 0 ? `; open spans ${cut.coverage.openSpans}` : ''}${cut.coverage.untimedSpanEdges > 0 ? `; untimed span edges ${cut.coverage.untimedSpanEdges}` : ''}${cut.coverage.unpairedSpanEdges > 0 ? `; unpaired span edges ${cut.coverage.unpairedSpanEdges}` : ''}${Object.keys(cut.coverage.gapEvents).length > 0 ? `; gaps ${gapList(cut.coverage.gapEvents)}` : ''} |`,
+      );
+    }
+  }
+  out.push('', '## `gaps`', '');
+  if (report.gaps.length === 0) out.push('none');
+  for (const gap of report.gaps)
+    out.push(
+      `- \`${gap.id}\`${gap.adapter === undefined ? '' : ` \`${gap.adapter}\``}${gap.key === undefined ? '' : ` \`${gap.key}\``}: ${gap.records}`,
+    );
+  return `${out.join('\n')}\n`;
+}
+
+/** The report as JSON text with a final line feed. */
+export const reportJson = (report: ObservationReport): string =>
+  `${JSON.stringify(report, null, 2)}\n`;
+
+const STAMP = (at: string) => at.replace(/[-:.]/gu, '');
+
+/**
+ * Writes the report as `<stream>/reports/<UTC stamp>.md` and `.json` below the namespace, both new
+ * files; every folder level passes the namespace's real-path check, so nothing is written outside
+ * it. Returns the two places relative to the root, with forward slashes.
+ */
+export function writeReport(
+  root: string,
+  settings: Pick<ObservationSettings, 'namespace'>,
+  report: ObservationReport,
+): { readonly markdown: string; readonly json: string } {
+  // The file name comes from the report's own time; anything but a UTC time is refused.
+  if (typeof report.observedAt !== 'string' || !TIMESTAMP.test(report.observedAt))
+    throw new TypeError('the report needs a UTC time');
+  const layout = streamLayout(root, settings, report.stream);
+  const levels = [...layout.streamLevels, 'reports'];
+  const folder = namespaceFolder(layout, levels, true);
+  const name = STAMP(report.observedAt);
+  writeFileSync(join(folder, `${name}.md`), renderReport(report), { flag: 'wx', mode: 0o600 });
+  writeFileSync(join(folder, `${name}.json`), reportJson(report), { flag: 'wx', mode: 0o600 });
+  const relative = [...levels, name].join('/');
+  return { markdown: `${relative}.md`, json: `${relative}.json` };
+}

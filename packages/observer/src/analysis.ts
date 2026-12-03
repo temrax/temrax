@@ -2,9 +2,12 @@
 // owner interventions by class, the share of cost and time spent on review, QA, verification and
 // gate, the predicate's judgement (REQ-OBS-004), and the two cost figures: cost per checked
 // delivery (unchanged) and full cost per successful delivery (failed attempts and open deliveries
-// included, unattributed cost beside it).
+// included, unattributed cost beside it); and the SPEC part (REQ-SPEC-013): runs, role time and
+// usage once per package cut with coverage, each delivery's origin, and amendments and late
+// contract questions by class.
 import { createHash } from 'node:crypto';
 import {
+  priceEntry,
   sumValuations,
   valueAttempt,
   valueResponse,
@@ -15,6 +18,7 @@ import {
 import {
   ObserverEventRefusal,
   parseJournalEntry,
+  type AmendmentPayload,
   type InterventionClass,
   type ObserverEvent,
   type WaitReason,
@@ -31,7 +35,12 @@ import { isText, readList } from './read-list.ts';
 export interface UsageAttribution {
   readonly attributed: readonly {
     readonly eventId: string;
-    readonly unit: { readonly delivery?: string; readonly run?: string };
+    readonly unit: {
+      readonly delivery?: string;
+      readonly cut?: string;
+      readonly role?: string;
+      readonly run?: string;
+    };
   }[];
 }
 
@@ -67,6 +76,61 @@ export interface DeliveryAnalysis {
   /** Interventions by class; `null` when the journal holds none for the delivery (unknown). */
   readonly interventions: Readonly<Partial<Record<InterventionClass, number>>> | null;
   readonly coverage: Coverage;
+  /** The package cut the delivery came from, as its `delivery_cut` events record it. */
+  readonly origin: Origin;
+}
+
+/**
+ * A delivery's origin (REQ-SPEC-013): its cut, an explicit record of no SPEC, `unknown` when no
+ * event records it (missing information never counts as no SPEC), or `conflicting` when the
+ * records disagree.
+ */
+export type Origin =
+  | { readonly link: 'cut'; readonly cut: string }
+  | { readonly link: 'no_spec' | 'unknown' | 'conflicting'; readonly cut: null };
+
+export type AmendmentCounts = Readonly<
+  Record<AmendmentPayload['subject'], Readonly<Record<AmendmentPayload['class'], number>>>
+>;
+
+/** A package cut's SPEC runs, role time, usage and coverage, each counted once per cut. */
+export interface CutAnalysis {
+  readonly cut: string;
+  /**
+   * SPEC runs: closed (a start with its end), open (a start without end), edges without time, and
+   * edges that cannot be paired (an end without an open run, a start while one is open).
+   */
+  readonly runs: {
+    readonly closed: number;
+    readonly open: number;
+    readonly untimedEdges: number;
+    readonly unpairedEdges: number;
+    readonly seconds: number;
+  };
+  /** Seconds of the cut's closed spans by `context.role`; spans without a role beside them. */
+  readonly secondsByRole: Readonly<Record<string, number>>;
+  readonly secondsWithoutRole: number;
+  /** Every valued usage whose cut is this cut (its context or its attribution), once. */
+  readonly usage: ValuationTotal;
+  /** Amendments and late contract questions of the cut by class (`unknown` included). */
+  readonly amendments: AmendmentCounts;
+  /** Deliveries whose origin names this cut. */
+  readonly deliveries: readonly string[];
+  readonly coverage: {
+    /** Gap events of the cut, by `dimension/reason`. */
+    readonly gapEvents: Readonly<Record<string, number>>;
+    /** The cut's role spans that started and did not end: their time is unknown. */
+    readonly openSpans: number;
+    /** The cut's span edges without time: they cannot be placed, their time is unknown. */
+    readonly untimedSpanEdges: number;
+    /** The cut's span edges that cannot be paired (an end without its start, a second start). */
+    readonly unpairedSpanEdges: number;
+    /**
+     * At least one closed run; no open run, open span, edge without time or unpaired edge; no gap
+     * event; no valuation gap.
+     */
+    readonly complete: boolean;
+  };
 }
 
 export interface Coverage {
@@ -86,6 +150,11 @@ export interface Coverage {
       { readonly adapters: readonly string[]; readonly gapEvents: Readonly<Record<string, number>> }
     >
   >;
+  /**
+   * The event ids of the gap events counted in `gapEvents` and `sessionGapEvents`, so a sum over
+   * several deliveries counts a gap their sessions share once.
+   */
+  readonly gapEventIds: readonly string[];
   /** Every expected source present, no gap event of the delivery or its sessions, no valuation gap. */
   readonly complete: boolean;
 }
@@ -115,6 +184,15 @@ export interface Analysis {
   readonly duplicateEvents: number;
   /** Event ids that name different content; every event of such an id is left out. */
   readonly conflictingEventIds: number;
+  /**
+   * Usage events of a model the price catalog does not list, by model: a named gap, never a guessed
+   * price (the analysis is the one reader of the catalog).
+   */
+  readonly unlistedModels: Readonly<Record<string, number>>;
+  /** The SPEC part, one entry per package cut any event names, in id order. */
+  readonly cuts: readonly CutAnalysis[];
+  /** Gap events that report a missing cut (`attribution/missing_cut`), by record count. */
+  readonly missingCutRecords: number;
 }
 
 type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
@@ -164,6 +242,8 @@ function readEvents(given: readonly string[]) {
 
 interface AttributedUnit {
   readonly delivery?: string;
+  readonly cut?: string;
+  readonly role?: string;
   readonly run?: string;
 }
 
@@ -189,11 +269,13 @@ function attributedUnits(attribution: UsageAttribution): ReadonlyMap<string, Att
       item.unit === null
     )
       throw new TypeError('an attributed item needs an event id and a unit');
-    const { delivery, run } = item.unit;
-    if (!identifier(delivery) || !identifier(run))
-      throw new TypeError('an attributed delivery and run must be identifiers');
+    const { delivery, cut, role, run } = item.unit;
+    if (!identifier(delivery) || !identifier(cut) || !identifier(role) || !identifier(run))
+      throw new TypeError('an attributed delivery, cut, role and run must be identifiers');
     map.set(item.eventId, {
       ...(delivery === undefined ? {} : { delivery }),
+      ...(cut === undefined ? {} : { cut }),
+      ...(role === undefined ? {} : { role }),
       ...(run === undefined ? {} : { run }),
     });
   }
@@ -259,31 +341,111 @@ function figure(totals: readonly Valuation[][], deliveries: number): CostFigure 
 const shareOf = (part: bigint | null, whole: bigint | null): Share =>
   part === null || whole === null || whole === 0n ? null : Number((part * PPM) / whole);
 
-function spansOf(events: readonly Of<'time_span'>[]) {
+// Closed spans in time order: edges pair by session and span; an end without its start is ignored.
+function closedSpans(events: readonly Of<'time_span'>[]) {
   const starts = new Map<string, Of<'time_span'>>();
-  const secondsByPhase: Record<string, number> = {};
-  const waitSecondsByReason: Partial<Record<WaitReason, number>> = {};
-  let open = 0;
+  const closed: { readonly start: Of<'time_span'>; readonly seconds: number }[] = [];
+  // A start while its span is open and an end without an open start cannot be paired: counted.
+  let unpaired = 0;
   const ordered = events
     .filter((event) => event.occurredAt !== null)
     .toSorted((a, b) => Date.parse(a.occurredAt!) - Date.parse(b.occurredAt!));
   for (const event of ordered) {
     const key = JSON.stringify([event.context.session ?? null, event.payload.span]);
     if (event.payload.edge === 'start') {
-      if (!starts.has(key)) starts.set(key, event);
+      if (starts.has(key)) unpaired += 1;
+      else starts.set(key, event);
       continue;
     }
     const start = starts.get(key);
-    if (start === undefined) continue;
+    if (start === undefined) {
+      unpaired += 1;
+      continue;
+    }
     starts.delete(key);
-    const seconds = (Date.parse(event.occurredAt!) - Date.parse(start.occurredAt!)) / 1000;
-    const phase = start.payload.phase;
-    secondsByPhase[phase] = (secondsByPhase[phase] ?? 0) + seconds;
-    if (start.payload.activity === 'wait')
-      waitSecondsByReason[start.payload.waitReason] =
-        (waitSecondsByReason[start.payload.waitReason] ?? 0) + seconds;
+    closed.push({
+      start,
+      seconds: (Date.parse(event.occurredAt!) - Date.parse(start.occurredAt!)) / 1000,
+    });
   }
-  open = starts.size;
+  return { closed, open: starts.size, unpaired };
+}
+
+// SPEC runs of one cut: by `context.run` (or none), in time order, each start opens a run and the
+// next end of the same run closes it; an edge without time cannot be placed, and a start while a run
+// is open or an end without an open run cannot be paired: both are counted.
+function specRuns(events: readonly Of<'spec_run'>[]) {
+  const untimedEdges = events.filter((event) => event.occurredAt === null).length;
+  const byRun = new Map<string, Of<'spec_run'>[]>();
+  for (const event of events) {
+    if (event.occurredAt === null) continue;
+    const key = event.context.run ?? '';
+    byRun.set(key, [...(byRun.get(key) ?? []), event]);
+  }
+  let closed = 0;
+  let open = 0;
+  let unpairedEdges = 0;
+  let seconds = 0;
+  for (const edges of byRun.values()) {
+    let started: string | null = null;
+    for (const edge of edges.toSorted(
+      (a, b) => Date.parse(a.occurredAt!) - Date.parse(b.occurredAt!),
+    )) {
+      if (edge.payload.edge === 'start') {
+        if (started === null) started = edge.occurredAt;
+        else unpairedEdges += 1;
+        continue;
+      }
+      if (started === null) {
+        unpairedEdges += 1;
+        continue;
+      }
+      closed += 1;
+      seconds += (Date.parse(edge.occurredAt!) - Date.parse(started)) / 1000;
+      started = null;
+    }
+    if (started !== null) open += 1;
+  }
+  return { closed, open, untimedEdges, unpairedEdges, seconds };
+}
+
+const SUBJECTS: readonly AmendmentPayload['subject'][] = ['amendment', 'late_question'];
+const CLASSES: readonly AmendmentPayload['class'][] = ['avoidable', 'unavoidable', 'unknown'];
+
+// The origin a delivery's `delivery_cut` events record; none is unknown, disagreement conflicting.
+function originOf(delivery: string, events: readonly ObserverEvent[]): Origin {
+  const links = new Set(
+    events.flatMap((event) =>
+      event.kind === 'delivery_cut' && event.payload.delivery === delivery
+        ? [event.payload.link === 'cut' ? `cut:${event.payload.cut}` : 'no_spec']
+        : [],
+    ),
+  );
+  if (links.size === 0) return { link: 'unknown', cut: null };
+  if (links.size > 1) return { link: 'conflicting', cut: null };
+  const [link] = [...links];
+  return link === 'no_spec'
+    ? { link: 'no_spec', cut: null }
+    : { link: 'cut', cut: link!.slice('cut:'.length) };
+}
+
+// Every sum keyed by a value read from an event goes through a `Map` and becomes a record only at the
+// end (own data properties): a key such as `constructor` or `toString` is a key like any other and
+// never meets a member of `Object.prototype`.
+function add(map: Map<string, number>, key: string, by: number): void {
+  map.set(key, (map.get(key) ?? 0) + by);
+}
+const recordOf = <V>(map: ReadonlyMap<string, V>): Record<string, V> => Object.fromEntries(map);
+
+function spansOf(events: readonly Of<'time_span'>[]) {
+  const { closed, open } = closedSpans(events);
+  const secondsByPhase = new Map<string, number>();
+  const waitSecondsByReason = new Map<string, number>();
+  for (const { start, seconds } of closed) {
+    add(secondsByPhase, start.payload.phase, seconds);
+    if (start.payload.activity === 'wait')
+      add(waitSecondsByReason, start.payload.waitReason, seconds);
+  }
   return { secondsByPhase, waitSecondsByReason, open };
 }
 
@@ -343,6 +505,8 @@ export function analyze(input: AnalysisInput): Analysis {
     }),
   );
   const valuedBy = new Map<string, { valuation: Valuation; part: SharedPart | null }[]>();
+  const valuedByCut = new Map<string, Valuation[]>();
+  const cutOf = (event: ObserverEvent) => event.context.cut ?? units.get(event.eventId)?.cut;
   const sessionsBy = new Map<string, Set<string>>();
   const unattributed: Valuation[] = [];
   let superseded = 0;
@@ -371,6 +535,8 @@ export function analyze(input: AnalysisInput): Analysis {
       withoutBasis += 1;
       continue;
     }
+    const cut = cutOf(event);
+    if (cut !== undefined) valuedByCut.set(cut, [...(valuedByCut.get(cut) ?? []), valuation]);
     const delivery = deliveryOf(event);
     if (delivery === undefined) {
       unattributed.push(valuation);
@@ -395,9 +561,6 @@ export function analyze(input: AnalysisInput): Analysis {
       .map((delivery) => ({ delivery, merges: [] })),
   ];
   const gapKey = (event: Of<'gap'>) => `${event.payload.dimension}/${event.payload.reason}`;
-  const count = (record: Record<string, number>, key: string, by: number) => {
-    record[key] = (record[key] ?? 0) + by;
-  };
   const analyses = allFacts.map((delivery): DeliveryAnalysis => {
     const id = delivery.delivery;
     const own = events.filter((event) => event.context.delivery === id);
@@ -417,36 +580,41 @@ export function analyze(input: AnalysisInput): Analysis {
     const spans = spansOf(
       own.filter((event): event is Of<'time_span'> => event.kind === 'time_span'),
     );
-    const total = spans.secondsByPhase['delivery'];
+    const total = spans.secondsByPhase.get('delivery');
     const interventions = own.filter(
       (event): event is Of<'intervention'> => event.kind === 'intervention',
     );
-    const counts: Partial<Record<InterventionClass, number>> = {};
-    for (const event of interventions)
-      counts[event.payload.class] = (counts[event.payload.class] ?? 0) + event.payload.count;
-    const gapEvents: Record<string, number> = {};
+    const counts = new Map<string, number>();
+    for (const event of interventions) add(counts, event.payload.class, event.payload.count);
+    const gapEvents = new Map<string, number>();
+    const gapEventIds: string[] = [];
     for (const event of own)
-      if (event.kind === 'gap') count(gapEvents, gapKey(event), event.payload.records);
+      if (event.kind === 'gap') {
+        add(gapEvents, gapKey(event), event.payload.records);
+        gapEventIds.push(event.eventId);
+      }
     // Gaps of the delivery's sessions that name no delivery: not given to it, but they mark it.
     const sessions = sessionsBy.get(id) ?? new Set<string>();
-    const sessionGapEvents: Record<string, number> = {};
+    const sessionGapEvents = new Map<string, number>();
     for (const event of events)
       if (
         event.kind === 'gap' &&
         event.context.delivery === undefined &&
         event.context.session !== undefined &&
         sessions.has(event.context.session)
-      )
-        count(sessionGapEvents, gapKey(event), event.payload.records);
-    const runs: Record<string, { adapters: string[]; gapEvents: Record<string, number> }> = {};
+      ) {
+        add(sessionGapEvents, gapKey(event), event.payload.records);
+        gapEventIds.push(event.eventId);
+      }
+    const runs = new Map<string, { adapters: string[]; gapEvents: Map<string, number> }>();
     for (const event of held) {
       const run = runOf(event);
       if (run === undefined) continue;
-      const entry = (runs[run] ??= { adapters: [], gapEvents: {} });
+      let entry = runs.get(run);
+      if (entry === undefined) runs.set(run, (entry = { adapters: [], gapEvents: new Map() }));
       if (!entry.adapters.includes(event.source.adapter)) entry.adapters.push(event.source.adapter);
-      if (event.kind === 'gap') count(entry.gapEvents, gapKey(event), event.payload.records);
+      if (event.kind === 'gap') add(entry.gapEvents, gapKey(event), event.payload.records);
     }
-    for (const entry of Object.values(runs)) entry.adapters.sort();
     const adapters = new Set(held.map((event) => event.source.adapter));
     const present = Object.fromEntries(sources.map((name) => [name, adapters.has(name)]));
     const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
@@ -458,11 +626,13 @@ export function analyze(input: AnalysisInput): Analysis {
       costShares: Object.fromEntries(
         PARTS.map((part) => [part, shareOf(costByPart[part]?.maxNano ?? null, cost.maxNano)]),
       ) as Record<SharedPart, Share>,
-      secondsByPhase: spans.secondsByPhase,
-      waitSecondsByReason: spans.waitSecondsByReason,
+      secondsByPhase: recordOf(spans.secondsByPhase),
+      waitSecondsByReason: recordOf(spans.waitSecondsByReason) as Partial<
+        Record<WaitReason, number>
+      >,
       timeShares: Object.fromEntries(
         PARTS.map((part) => {
-          const seconds = spans.secondsByPhase[part];
+          const seconds = spans.secondsByPhase.get(part);
           return [
             part,
             seconds === undefined || total === undefined || total === 0
@@ -472,20 +642,42 @@ export function analyze(input: AnalysisInput): Analysis {
         }),
       ) as Record<SharedPart, Share>,
       openSpans: spans.open,
-      interventions: interventions.length === 0 ? null : counts,
+      interventions:
+        interventions.length === 0
+          ? null
+          : (recordOf(counts) as Partial<Record<InterventionClass, number>>),
+      origin: originOf(id, events),
       coverage: {
         sources: present,
-        gapEvents,
-        sessionGapEvents,
-        runs,
+        gapEvents: recordOf(gapEvents),
+        sessionGapEvents: recordOf(sessionGapEvents),
+        runs: Object.fromEntries(
+          [...runs].map(([run, entry]) => [
+            run,
+            { adapters: entry.adapters.toSorted(), gapEvents: recordOf(entry.gapEvents) },
+          ]),
+        ),
+        gapEventIds: gapEventIds.sort(),
         complete:
           Object.values(present).every(Boolean) &&
-          Object.keys(gapEvents).length === 0 &&
-          Object.keys(sessionGapEvents).length === 0 &&
+          gapEvents.size === 0 &&
+          sessionGapEvents.size === 0 &&
           valuationGaps === 0,
       },
     };
   });
+  const cuts = analyzeCuts(events, valuedByCut, analyses, gapKey);
+  const unlistedModels = new Map<string, number>();
+  for (const event of events)
+    if (event.kind === 'usage' && priceEntry(input.catalog, event.payload.model) === null)
+      add(unlistedModels, event.payload.model, 1);
+  const missingCutRecords = events.reduce(
+    (sum, event) =>
+      event.kind === 'gap' && event.payload.reason === 'missing_cut'
+        ? sum + event.payload.records
+        : sum,
+    0,
+  );
   const checked = analyses.filter((item) => item.judgement.checked);
   const checkedWithCost = checked.filter((item) => item.cost.valued > 0);
   const valuationsOf = (items: readonly DeliveryAnalysis[]) =>
@@ -500,5 +692,82 @@ export function analyze(input: AnalysisInput): Analysis {
     refusedLines: refused,
     duplicateEvents: duplicates,
     conflictingEventIds: conflicting,
+    cuts,
+    missingCutRecords,
+    unlistedModels: recordOf(unlistedModels),
   };
+}
+
+// The SPEC part: every cut any event names (its own context, a SPEC run, a delivery's origin, an
+// amendment, a valued usage), with its runs, role time, usage, amendments and coverage.
+function analyzeCuts(
+  events: readonly ObserverEvent[],
+  valuedByCut: ReadonlyMap<string, readonly Valuation[]>,
+  deliveries: readonly DeliveryAnalysis[],
+  gapKey: (event: Of<'gap'>) => string,
+): CutAnalysis[] {
+  const named = new Set<string>(valuedByCut.keys());
+  for (const event of events) {
+    if (event.context.cut !== undefined) named.add(event.context.cut);
+    if (event.kind === 'spec_run' || event.kind === 'amendment') named.add(event.payload.cut);
+    if (event.kind === 'delivery_cut' && event.payload.link === 'cut') named.add(event.payload.cut);
+  }
+  return [...named].sort().map((cut): CutAnalysis => {
+    const runs = specRuns(
+      events.filter(
+        (event): event is Of<'spec_run'> => event.kind === 'spec_run' && event.payload.cut === cut,
+      ),
+    );
+    const cutSpans = events.filter(
+      (event): event is Of<'time_span'> => event.kind === 'time_span' && event.context.cut === cut,
+    );
+    const spans = closedSpans(cutSpans);
+    const untimedSpanEdges = cutSpans.filter((event) => event.occurredAt === null).length;
+    const secondsByRole = new Map<string, number>();
+    let secondsWithoutRole = 0;
+    for (const span of spans.closed) {
+      const role = span.start.context.role;
+      if (role === undefined) secondsWithoutRole += span.seconds;
+      else add(secondsByRole, role, span.seconds);
+    }
+    const amendments = Object.fromEntries(
+      SUBJECTS.map((subject) => [subject, Object.fromEntries(CLASSES.map((name) => [name, 0]))]),
+    ) as Record<AmendmentPayload['subject'], Record<AmendmentPayload['class'], number>>;
+    for (const event of events)
+      if (event.kind === 'amendment' && event.payload.cut === cut)
+        amendments[event.payload.subject][event.payload.class] += 1;
+    const gapEvents = new Map<string, number>();
+    for (const event of events)
+      if (event.kind === 'gap' && event.context.cut === cut)
+        add(gapEvents, gapKey(event), event.payload.records);
+    const usage = sumValuations([...(valuedByCut.get(cut) ?? [])]);
+    const valuationGaps = Object.values(usage.gaps).reduce((sum, value) => sum + value, 0);
+    return {
+      cut,
+      runs,
+      secondsByRole: recordOf(secondsByRole),
+      secondsWithoutRole,
+      usage,
+      amendments,
+      deliveries: deliveries
+        .filter((item) => item.origin.link === 'cut' && item.origin.cut === cut)
+        .map((item) => item.delivery),
+      coverage: {
+        gapEvents: recordOf(gapEvents),
+        openSpans: spans.open,
+        untimedSpanEdges,
+        unpairedSpanEdges: spans.unpaired,
+        complete:
+          runs.closed > 0 &&
+          runs.unpairedEdges === 0 &&
+          spans.unpaired === 0 &&
+          spans.open === 0 &&
+          untimedSpanEdges === 0 &&
+          runs.open === 0 &&
+          runs.untimedEdges === 0 &&
+          gapEvents.size === 0 &&
+          valuationGaps === 0,
+      },
+    };
+  });
 }
