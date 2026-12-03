@@ -132,15 +132,27 @@ function countersOf(json: JsonRecord, holder: unknown): Tokens | null {
     ![...counterKeys].every((key) => isExactCount(json, holder, key))
   )
     return null;
-  return Object.fromEntries(
+  const tokens = Object.fromEntries(
     Object.entries(tokenKeys).map(([name, key]) => [name, holder[key]]),
   ) as unknown as Tokens;
+  return fitsTotals(tokens) ? tokens : null;
 }
+
+// The parts lie within their totals: cached input and cache writes within the input, reasoning
+// within the output. A counter set, last response or difference that breaks this is not read.
+const fitsTotals = (tokens: Tokens): boolean => {
+  const { input, cachedInput, cacheWrite, output, reasoning } = tokens as Record<
+    keyof Tokens,
+    number
+  >;
+  return cachedInput + cacheWrite <= input && reasoning <= output;
+};
 
 const sameCounters = (a: Tokens, b: Tokens) =>
   Object.keys(tokenKeys).every((name) => a[name as keyof Tokens] === b[name as keyof Tokens]);
 
-// What a cumulative total added since the previous one; `null` for a decrease.
+// What a cumulative total added since the previous one; `null` for a decrease or a difference
+// whose parts do not fit its totals.
 function difference(total: Tokens, previous: Tokens): Tokens | null {
   const delta: Record<string, number | null> = {};
   for (const name of Object.keys(tokenKeys) as (keyof Tokens)[]) {
@@ -149,7 +161,7 @@ function difference(total: Tokens, previous: Tokens): Tokens | null {
     if (now < before) return null;
     delta[name] = now - before;
   }
-  return delta as Tokens;
+  return fitsTotals(delta as Tokens) ? (delta as Tokens) : null;
 }
 
 const isZero = (tokens: Tokens) => Object.values(tokens).every((count) => count === 0);
@@ -178,9 +190,10 @@ function breakChain(reading: Reading, place: string) {
 // The accepted total and last response of a token count, `null` before the first response, or
 // `'refused'` when the count is not readable as this version writes it.
 function totalsOf(json: JsonRecord, payload: Record<string, unknown>, closed: boolean) {
-  if (!closed || !hasOnlyKeys(payload, tokenCountKeys)) return 'refused';
+  if (!closed || !hasOnlyKeys(payload, tokenCountKeys) || !Object.hasOwn(payload, 'info'))
+    return 'refused';
   const info = payload.info;
-  if (info === null || info === undefined) return null; // reported before the first response
+  if (info === null) return null; // reported before the first response
   if (!isPlainObject(info) || !hasOnlyKeys(info, infoKeys)) return 'refused';
   const total = countersOf(json, info.total_token_usage);
   const last = countersOf(json, info.last_token_usage);
@@ -280,10 +293,14 @@ function readTurnEdge(
 function readTurnContext(
   reading: Reading,
   line: JsonLine,
-  payload: Record<string, unknown>,
+  payload: Record<string, unknown> | null,
   closed: boolean,
 ) {
-  reading.model = closed && hasOnlyKeys(payload, turnContextKeys) ? textOf(payload, 'model') : null;
+  // A turn context that cannot be read leaves no model: later usage is a gap, never a stale model.
+  reading.model =
+    closed && payload !== null && hasOnlyKeys(payload, turnContextKeys)
+      ? textOf(payload, 'model')
+      : null;
   if (reading.model === null)
     reading.out.push(
       gapLine(reading.frame, `model\n${line.index}`, {
@@ -335,16 +352,24 @@ function decodeRollout(
   let uncoveredRecords = 0;
   for (const line of lines.slice(1)) {
     const document = line.json?.document;
-    if (!document || !isPlainObject(document.payload)) continue;
-    const payload = document.payload;
+    if (!document) continue;
+    const payload = isPlainObject(document.payload) ? document.payload : null;
     // Only the lines read here are judged by their members; messages and tool calls are not read.
     const closed = hasOnlyKeys(document, lineKeys);
     if (document.type === 'turn_context') readTurnContext(reading, line, payload, closed);
     else if (document.type === 'token_usage_record') uncoveredRecords++;
-    else if (document.type === 'event_msg' && payload.type === 'token_count') {
+    else if (document.type !== 'event_msg') continue;
+    // An event whose payload cannot be read may have been a token count: the chain breaks.
+    else if (payload === null)
+      breakChain(
+        reading,
+        `usage
+${line.index}`,
+      );
+    else if (payload.type === 'token_count') {
       if (payload.info !== null && payload.info !== undefined) uncoveredRecords = 0;
       readTokenCount(reading, line, payload, closed);
-    } else if (document.type === 'event_msg' && Object.hasOwn(turnEdges, String(payload.type)))
+    } else if (Object.hasOwn(turnEdges, String(payload.type)))
       readTurnEdge(reading, line, payload, closed);
   }
   if (uncoveredRecords > 0)

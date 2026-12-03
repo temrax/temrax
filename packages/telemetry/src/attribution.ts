@@ -47,6 +47,9 @@ const sameUnit = (a: WorkUnit, b: WorkUnit) => unitKeys.every((key) => a[key] ==
 const instant = (at: string) =>
   at.replace(/(?:\.(\d+))?Z$/u, (_, fraction = '') => `.${fraction.padEnd(9, '0')}Z`);
 
+// Edges pair by session and span first, whatever their context: an end closes the open window of
+// its span even when it names no or another work unit, so a window never outlives its span. Only
+// a window whose start names a work unit attributes; it keeps the start's unit.
 function windowsOf(events: readonly ObserverEvent[]): Window[] {
   const open = new Map<string, Window>();
   const windows: Window[] = [];
@@ -55,30 +58,27 @@ function windowsOf(events: readonly ObserverEvent[]): Window[] {
       (event) =>
         event.kind === 'time_span' &&
         event.occurredAt !== null &&
-        event.context.session !== undefined &&
-        namesUnit(event.context),
+        event.context.session !== undefined,
     )
     .toSorted((a, b) => instant(a.occurredAt!).localeCompare(instant(b.occurredAt!)));
   for (const event of edges) {
     if (event.kind !== 'time_span') continue;
-    const key = JSON.stringify([event.context.session, event.payload.span, unitOf(event.context)]);
+    const key = JSON.stringify([event.context.session, event.payload.span]);
+    const started = open.get(key);
     if (event.payload.edge === 'start') {
-      if (!open.has(key))
+      if (!started)
         open.set(key, {
           session: event.context.session!,
           start: event.occurredAt!,
           end: null,
           unit: unitOf(event.context),
         });
-    } else {
-      const started = open.get(key);
-      if (started) {
-        windows.push({ ...started, end: event.occurredAt });
-        open.delete(key);
-      }
+    } else if (started) {
+      windows.push({ ...started, end: event.occurredAt });
+      open.delete(key);
     }
   }
-  return [...windows, ...open.values()];
+  return [...windows, ...open.values()].filter((window) => Object.keys(window.unit).length > 0);
 }
 
 /**

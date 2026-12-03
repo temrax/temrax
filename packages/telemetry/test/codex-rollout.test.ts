@@ -107,6 +107,7 @@ test('claim 13: a total that starts above its last response is an unproven basel
   resumed[5].payload.info.last_token_usage = {
     ...resumed[5].payload.info.last_token_usage,
     input_tokens: 400,
+    cached_input_tokens: 300,
   };
   const lines = read(textOf(resumed));
   assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage')]);
@@ -296,4 +297,43 @@ test('a refused count in the middle breaks the chain: its tokens never move to a
       ['2030-01-02T04:02:04.000Z', 50],
     ],
   );
+});
+
+test('a token count without info, parts beyond their totals, or an unreadable turn context are gaps', () => {
+  const missing = rows();
+  delete missing[9].payload.info;
+  assert.deepEqual(gapsOf(read(textOf(missing))), [gap('usage', 'invalid_record')]);
+  for (const change of [
+    (info: any) => (info.total_token_usage.reasoning_output_tokens = 100),
+    (info: any) => (info.last_token_usage.cached_input_tokens = 1600),
+    (info: any) => (info.total_token_usage.cached_input_tokens = 2600),
+  ]) {
+    const beyond = rows();
+    change(beyond[9].payload.info);
+    const lines = read(textOf(beyond));
+    assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')]);
+    assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 1);
+  }
+  // A difference whose parts do not fit: reasoning grows more than output.
+  const uneven = rows();
+  uneven[9].payload.info.total_token_usage.reasoning_output_tokens = 65;
+  uneven[9].payload.info.last_token_usage.reasoning_output_tokens = 40;
+  assert.deepEqual(gapsOf(read(textOf(uneven))), [gap('usage', 'invalid_record')]);
+  // A turn context that cannot be read after a readable one leaves no model to use.
+  const stale = rows();
+  stale.splice(6, 0, {
+    timestamp: '2030-01-02T04:00:05.500Z',
+    type: 'turn_context',
+    payload: 'example',
+  });
+  const lines = read(textOf(stale));
+  assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 1);
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record'), gap('usage', 'invalid_record')]);
+  // An event whose payload cannot be read may have been a count: the chain breaks.
+  const opaque = rows();
+  opaque.splice(8, 0, { timestamp: '2030-01-02T04:00:07.500Z', type: 'event_msg', payload: [1] });
+  assert.deepEqual(gapsOf(read(textOf(opaque))), [
+    gap('usage', 'invalid_record'),
+    gap('usage', 'missing_usage'),
+  ]);
 });

@@ -126,13 +126,13 @@ token totals and the turn start and end. The lines read (session start, turn con
   the format must state). A total equal to the previous one adds nothing. The first total counts
   only when it equals its last response; otherwise (a resumed or forked thread) it is a gap
   `usage`/`missing_usage`. A decreasing or unreadable total, or a response before any model, is a
-  gap `usage`/`invalid_record`; usage is only ever the difference between two accepted totals in a row: any token count that is not accepted (unreadable, an unknown member, a decrease) breaks the chain, and the next accepted total only starts a new one, as a gap `usage`/`missing_usage`, so no response is counted twice or at a later time. Per-response records are covered by the next total and not counted beside it; those after the last total are covered by none (a gap `usage`/`missing_usage`); a rollout
+  gap `usage`/`invalid_record`; usage is only ever the difference between two accepted totals in a row: any token count that is not accepted (unreadable, without `info`, an unknown member, parts beyond their totals, a decrease, a difference whose parts do not fit, or an event whose payload cannot be read) breaks the chain, and the next accepted total only starts a new one, as a gap `usage`/`missing_usage`, so no response is counted twice or at a later time. Per-response records are covered by the next total and not counted beside it; those after the last total are covered by none (a gap `usage`/`missing_usage`); a rollout
   with only those is a gap `usage`/`missing_usage`.
 - `time_span` per turn: `start` at the turn's start, `end` at its completion or abort, span
   `SHA-256("codex-turn\n" + thread + "\n" + turn)`, phase `turn`; a turn without id is a gap
   `time`/`missing_time`.
 
-Messages, reasoning, tool calls and results, and paths are not read. The work unit comes from the
+In every counter set and difference the parts lie within their totals: cached input and cache writes within the input, reasoning within the output (`total_tokens` is not relied on). A turn context that cannot be read leaves no model, so later usage is a gap and never takes a stale model. Messages, reasoning, tool calls and results, and paths are not read. The work unit comes from the
 caller's context, never from the rollout.
 
 ## `projectClaudeHookInput` and `claudeHookSource`
@@ -166,6 +166,6 @@ reports as a gap.
 `attributeUsage(journalLines)` reads journal lines through `parseJournalEntry` only and attributes
 each `usage` event that names a session but no part of a work unit (no `delivery`, `cut`, `role` or `run`) to the work unit (`delivery`, `cut`, `role`,
 `run`) of the one window of that session that holds its time (REQ-SPEC-013). Windows are the time
-spans of the session whose context names a work unit; a window without its end stays open. A usage
+spans of the session: edges pair by session and span first, an end closes its span's window even when it names no or another work unit, and only a window whose start names a work unit attributes, with that unit; a window without its end stays open. A usage
 without time or without a holding window is `unattributed`, one held by windows of different work
 units `ambiguous`; refused lines are counted. Nothing is guessed.

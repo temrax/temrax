@@ -116,3 +116,19 @@ test('a usage that names a run keeps it and is never attributed to another run',
   ]);
   assert.deepEqual(result.unattributed, []);
 });
+
+test('an end closes the window of its span even without or with another work unit', () => {
+  for (const endContext of [{ session }, { session, delivery: 'example-delivery-2' }]) {
+    sequence = 0;
+    const result = attributeUsage([
+      edge(1, '2030-01-02T01:00:00Z', 'start', { session, delivery: 'example-delivery-1' }),
+      usage(2, '2030-01-02T01:05:00Z'),
+      edge(3, '2030-01-02T01:10:00Z', 'end', endContext),
+      usage(4, '2030-01-02T01:20:00Z'),
+    ]);
+    assert.deepEqual(result.attributed, [
+      { eventId: id(2), unit: { delivery: 'example-delivery-1' } },
+    ]);
+    assert.deepEqual(result.unattributed, [id(4)]);
+  }
+});
