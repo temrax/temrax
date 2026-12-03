@@ -12,6 +12,8 @@ export {
 export type * from './catalog.ts';
 export { attemptCost, costEstimate, estimateRates, turnCost } from './cost.ts';
 export type * from './cost.ts';
+export { formatUsd, sumValuations, toNano, valueAttempt, valueResponse } from './valuation.ts';
+export type * from './valuation.ts';
 
 // The catalog shipped with this package, checked when the module loads.
 export const bundledCatalog: PriceCatalog = checkCatalog(document);
