@@ -81,7 +81,7 @@ test('a job environment puts its own values over the caller environment, once pe
   const name = 'TEMRAX_HOST_TEST_VALUE';
   process.env[name] = 'inherited';
   try {
-    const own = windows ? name.toLowerCase() : name;
+    const own = name.toLowerCase();
     const environment = runEnvironment({ [own]: 'own' });
     assert.equal(environment[own], 'own');
     // Windows compares names without case: the inherited entry gives way; Linux keeps both.
