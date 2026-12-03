@@ -6,12 +6,12 @@ observation seams in `core`, the valuation in `pricing`, the telemetry adapters 
 report in `@temrax/observer`, and the CLI command `observe`. This record collects the P2 evidence at
 one evidence commit, for the acceptance of milestone M2.
 
-- **Evidence commit:** `1a0a47e`, a commit of [M2.6](https://github.com/temrax/temrax/pull/52)
+- **Evidence commit:** `a499442`, a commit of [M2.6](https://github.com/temrax/temrax/pull/52)
   that contains `main` at `a6c926c` (M2.5). Its product code equals `a6c926c`; on top it adds the
   claim 7 tests, the router isolation test that judges imports and the corrected harness of the
   claim 20 tests. Commits after it change only this record and the package row. The suite recorded
   here is the test set of the evidence commit.
-- **CI at the evidence commit:** [run 47146764978](https://github.com/temrax/temrax/actions/runs/47146764978),
+- **CI at the evidence commit:** [run 47149995896](https://github.com/temrax/temrax/actions/runs/47149995896),
   all seven jobs passed.
 - **Stage:** the observer is not in Temrax's own use yet; it enters as `observing` after this
   acceptance, with the next pin.
@@ -25,13 +25,13 @@ one evidence commit, for the acceptance of milestone M2.
 
 ## Environment
 
-| Part                                    | Version                                                                                                                                                                                   |
-| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Host                                    | Windows 11, build 10.0.26300, x64                                                                                                                                                         |
-| Node on the host                        | 24.14.0                                                                                                                                                                                   |
-| Git on the host                         | 2.50.1.windows.1                                                                                                                                                                          |
-| Invented Claude CLI of the claim 7 test | a Node script; on Windows started through a small starter the test compiles with the system's .NET Framework C# compiler                                                                  |
-| CI runners                              | GitHub-hosted `ubuntu-latest` (Ubuntu 26.04 images 20261122.9 and 20261129.15) with Node 24.12.0 and 26.13.1; `windows-latest` (Windows Server 2025 image 20261123.321) with Node 26.13.1 |
+| Part                                    | Version                                                                                                                                                                   |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Host                                    | Windows 11, build 10.0.26300, x64                                                                                                                                         |
+| Node on the host                        | 24.14.0                                                                                                                                                                   |
+| Git on the host                         | 2.50.1.windows.1                                                                                                                                                          |
+| Invented Claude CLI of the claim 7 test | a Node script; on Windows started through a small starter the test compiles with the system's .NET Framework C# compiler                                                  |
+| CI runners                              | GitHub-hosted `ubuntu-latest` (Ubuntu 26.04 image 20261129.15) with Node 24.12.0 and 26.13.1; `windows-latest` (Windows Server 2025 image 20261129.326) with Node 26.13.1 |
 
 The observer reads telemetry formats by exact version. Listed at the evidence commit: Claude Code
 transcripts of client versions 2.1.322, 2.1.330, 2.1.332 and 2.1.334; Codex rollouts of
@@ -44,10 +44,10 @@ claim 7).
 
 | Run                                 | Where             | Tests | Passed | Skipped | Failed | Duration |
 | ----------------------------------- | ----------------- | ----: | -----: | ------: | -----: | -------: |
-| `pnpm test`, Node 26.13.1           | CI `test (26)`    | 1,185 |  1,159 |      26 |      0 |    101 s |
-| `pnpm test`, Node 24.12.0           | CI `test (24.12)` | 1,185 |  1,159 |      26 |      0 |    147 s |
-| Package tests, Node 26.13.1         | CI `windows-test` | 1,057 |  1,027 |      30 |      0 |    167 s |
-| `pnpm check` (format, types, tests) | host              | 1,185 |  1,151 |      34 |      0 |     81 s |
+| `pnpm test`, Node 26.13.1           | CI `test (26)`    | 1,185 |  1,159 |      26 |      0 |    156 s |
+| `pnpm test`, Node 24.12.0           | CI `test (24.12)` | 1,185 |  1,159 |      26 |      0 |    102 s |
+| Package tests, Node 26.13.1         | CI `windows-test` | 1,057 |  1,027 |      30 |      0 |    149 s |
+| `pnpm check` (format, types, tests) | host              | 1,185 |  1,151 |      34 |      0 |     90 s |
 
 Skips are platform cases of the router and the supervisor: Linux-only supervision cases on Windows,
 Windows-only cases on Linux, the cases that need a named WSL distribution, and the Codex read-profile
@@ -85,9 +85,11 @@ state.
 (exit 1), a job blocked by a failed profile probe (exit 2) and a job refused before any model call
 (a prompt that embeds a raw diff, exit 2; its result is written from the job's head alone). The
 refused job makes no model call, so only the namespace prepared before it applies, and the test
-asserts that every path, file byte and ref of the namespace is unchanged after it; a twin shows
-that this snapshot sees a removed inbox file, a rewritten ref without an object id and a moved
-journal ref.
+asserts that every path, node kind, file byte and ref of the namespace is unchanged after it, read
+without following a link and compared as raw bytes; a twin shows that this snapshot sees a removed
+inbox file, a rewritten ref without an object id, a moved journal ref, the namespace folder replaced
+by a link to a copy of it, and a packed ref renamed between two names that differ only in a byte
+that is not UTF-8.
 
 **Compared.** The exit code, `result.json` as raw bytes, the answer file, the command's summary line
 and the review request the invented CLI received. **Normalised:** only the job id (`job` in
@@ -126,14 +128,14 @@ names `@temrax/observer` or `@temrax/telemetry`, and every loaded file lies belo
 the router or of one of its four declared packages. Unit cases accept a folder named `observer` and
 refuse a file of the observer or telemetry package and a specifier naming either.
 
-**Mutation probes.** Thirteen changes, each made on the evidence commit and restored afterwards, and
+**Mutation probes.** Fifteen changes, each made on the evidence commit and restored afterwards, and
 each failed the tests above: the router refusing a job when the namespace folder exists; the
 router's configured route depending on the namespace refs; the route written into a result refused
 before any model call depending on them (only the refused job sees it); the Git read listing every
 ref (the corrupt state's ref that holds no object id stops it); the invented CLI never running the
 observer step; the step emitting nothing; the normaliser also hiding the view hash; the collector
 not disclosing a refused inbox record; the telemetry reader leaving a file beside the recorded
-verification result; the claim 20 object reader dropping tree entry names; the namespace snapshot ignoring file bytes; the isolation judgement
+verification result; the claim 20 object reader dropping tree entry names; the namespace snapshot ignoring file bytes, following links, or decoding refs as text; the isolation judgement
 adding the folder-name check back; the isolation judgement ignoring specifiers.
 
 ## Counter-tests (Gegenprobe)
@@ -147,13 +149,13 @@ implementation; **hand-calculated** values were worked out by hand by the packag
 | Function or claim                                | Counter-test                                                                                                                                                                              | Kind and expected values                                                                                                                                     | Result                                                                                                | Seconds |
 | ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------- | ------- |
 | Observation contracts (schema check, protective) | `core/test/observation-oracle.test.ts`                                                                                                                                                    | Independent oracle: 264 rows (180 events and journal entries, 53 configurations, 17 layer cases, 14 namespaces), compared as literals                        | 4 of 4 tests, 264 of 264 rows                                                                         | 0.1     |
-| Claim 20, privacy filter (protective)            | `observer/test/claim-20-oracle.test.ts`                                                                                                                                                   | Independent oracle: 120 cases, canaries built at run time; the expected session pseudonym is computed from the contract's formula, not by the implementation | 122 of 122 (120 cases, the oracle's format, one run through inbox and collector on both destinations) | 15.1    |
-| Claim 20, case pairs                             | `observer/test/claim-20.test.ts`                                                                                                                                                          | Case tests: refusal cases and permitted twins                                                                                                                | 29 of 29                                                                                              | 1.0     |
+| Claim 20, privacy filter (protective)            | `observer/test/claim-20-oracle.test.ts`                                                                                                                                                   | Independent oracle: 120 cases, canaries built at run time; the expected session pseudonym is computed from the contract's formula, not by the implementation | 122 of 122 (120 cases, the oracle's format, one run through inbox and collector on both destinations) | 19.2    |
+| Claim 20, case pairs                             | `observer/test/claim-20.test.ts`                                                                                                                                                          | Case tests: refusal cases and permitted twins                                                                                                                | 29 of 29                                                                                              | 1.2     |
 | Claim 13, valuation                              | `pricing/test/valuation.test.ts`, `pricing/test/requirements.test.ts`                                                                                                                     | Hand-calculated token and rate examples                                                                                                                      | 38 of 38                                                                                              | 0.1     |
 | Claim 13, delivery                               | `observer/test/analysis.test.ts`                                                                                                                                                          | Hand-calculated delivery with a failed round, coverage, interventions and shares                                                                             | 8 of 8                                                                                                | 0.2     |
 | Telemetry privacy                                | `telemetry/test/privacy.test.ts`                                                                                                                                                          | Case tests over the recorded examples (invented values): no prompt, path or raw identifier passes                                                            | 5 of 5                                                                                                | 0.1     |
 | Telemetry gaps and claim 8                       | `telemetry/test/read.test.ts`, `router-result.test.ts`, `verify-result.test.ts`, `claude-transcript.test.ts`, `codex-rollout.test.ts`, `claude-hook.test.ts`, `router-probe-gate.test.ts` | Case tests: invalid and unknown-version twins derived at run time from the recorded examples                                                                 | 59 of 59                                                                                              | 0.2     |
-| Data release (router, unchanged)                 | `router/test/claim-5-gegenprobe.test.ts`                                                                                                                                                  | Independent oracle of the router record                                                                                                                      | 19 of 19                                                                                              | 2.9     |
+| Data release (router, unchanged)                 | `router/test/claim-5-gegenprobe.test.ts`                                                                                                                                                  | Independent oracle of the router record                                                                                                                      | 19 of 19                                                                                              | 3.2     |
 | Billing and fallback (router, unchanged)         | `router/test/claim-19-oracle.test.ts`                                                                                                                                                     | Independent oracle: 123 rows                                                                                                                                 | 123 of 123                                                                                            | 0.2     |
 
 **Two defects of the claim 20 counter-test, found here.** Neither changes an expected value of the
@@ -177,7 +179,7 @@ oracle; both change how its harness judges them.
    the raw value), and checks that the raw session appears in no written string.
 
 The router's claim tests passed unchanged at the same commit: claim 5 66 of 66, claim 19 29 of 29,
-as at `pin-3`. The new tests of this record: claim 7 4 of 4 (61.1 s), the isolation test 2 of 2.
+as at `pin-3`. The new tests of this record: claim 7 4 of 4 (71.9 s), the isolation test 2 of 2.
 
 ## Phase evidence
 
