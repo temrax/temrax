@@ -1,0 +1,52 @@
+{
+  "schemaVersion": 1,
+  "job": "example-job-1",
+  "operation": "review",
+  "route": "api-first",
+  "status": "finished",
+  "binding": {
+    "format": "evidence-bytes-v1",
+    "base": "1111111111111111111111111111111111111111",
+    "candidate": "2222222222222222222222222222222222222222",
+    "diffSha256": "3333333333333333333333333333333333333333333333333333333333333333",
+    "viewSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+    "requestSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+    "attachments": [],
+    "omissions": []
+  },
+  "attempts": [
+    {
+      "sentViewSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "requestSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "model": "example-model-a",
+      "effort": "high",
+      "channel": "openai-agents-api",
+      "outcome": "credit_exhausted",
+      "usage": null,
+      "priceCatalog": "example-catalog-1",
+      "apiEquivalentCostUsd": null,
+      "amountPaidUsd": null
+    },
+    {
+      "sentViewSha256": "4444444444444444444444444444444444444444444444444444444444444444",
+      "requestSha256": "5555555555555555555555555555555555555555555555555555555555555555",
+      "model": "example-model-a",
+      "effort": "high",
+      "channel": "codex-cli",
+      "outcome": "completed",
+      "usage": {
+        "inputTokens": 4000,
+        "outputTokens": 300
+      },
+      "priceCatalog": "example-catalog-1",
+      "apiEquivalentCostUsd": 0.0123,
+      "amountPaidUsd": null
+    }
+  ],
+  "verdictLine": "VERDICT: REQUEST_CHANGES",
+  "findings": {
+    "blocker": 0,
+    "major": 2,
+    "minor": 1
+  }
+}

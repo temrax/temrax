@@ -90,6 +90,15 @@ importers:
         specifier: workspace:0.0.0
         version: link:../core
 
+  packages/telemetry:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
   packages/vcs-local: {}
 
 packages:

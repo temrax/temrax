@@ -1,7 +1,7 @@
-import type { Usage } from '@temrax/pricing';
+import type { CostRates, Usage } from '@temrax/pricing';
 import type { Operation } from '@temrax/schema';
 import type { ConfigRoute, ModelConfig } from '@temrax/schema/config';
-import type { ReadFunctions } from './providers/openai-agents-api.ts';
+import type { ReadFunctions } from './providers/openai-responses-api.ts';
 import type { Secret } from './secret.ts';
 import type { ReadProfiles } from './view/read-profile.ts';
 
@@ -64,12 +64,14 @@ export interface SpendRates {
 }
 
 // What an API attempt may still spend, in US dollars, and the rates that apply to its model: the
-// rates of an ordinary request, and `above` for a request at or above a long-context threshold.
-// An adapter that learns its usage only at the end starts no model step whose conservative bound
-// would pass `remainingUsd`.
+// highest rates of an ordinary request, `above` for a request at or above a long-context
+// threshold, and `usage`, the cache-aware rates that price a reported usage at the tier it reached.
+// An adapter starts no model response whose worst case, added to what it has spent, would pass
+// `remainingUsd`.
 export interface SpendLimit extends SpendRates {
   readonly remainingUsd: number;
   readonly above?: (SpendRates & { readonly thresholdTokens: number }) | undefined;
+  readonly usage?: CostRates | undefined;
 }
 
 // What a provider reports. `evidencedModel` is the model the provider says answered, never the
@@ -85,6 +87,9 @@ export interface AttemptReport {
   readonly toolCalls?: readonly ToolCall[];
   // True when the adapter stopped the attempt because its spend limit would be passed.
   readonly budgetReached?: boolean;
+  // Under a spend limit, what the attempt spent by the adapter's own account in US dollars: each
+  // response priced from its reported usage, a response without usage at its worst case.
+  readonly spentUsd?: number;
 }
 
 // One tool call of a client: `tool` is `command` for a shell command (its command line as
@@ -106,7 +111,7 @@ export interface ExecutionCapabilities {
     readonly kind: 'native' | 'wsl' | 'remote';
     readonly path: string | null;
   };
-  readonly providerSession: 'codex-thread' | 'claude-session' | 'agents-session' | 'custom';
+  readonly providerSession: 'codex-thread' | 'claude-session' | 'custom';
   readonly confirmedEnd: boolean;
 }
 export interface ProviderAdapter {
@@ -140,6 +145,7 @@ export function report(
     text: fields.text ?? null,
     detail: fields.detail ?? null,
     ...(fields.budgetReached === true ? { budgetReached: true } : {}),
+    ...(typeof fields.spentUsd === 'number' ? { spentUsd: fields.spentUsd } : {}),
   };
 }
 

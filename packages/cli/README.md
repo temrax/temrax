@@ -86,7 +86,7 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
 4. **View and binding**: the router builds the review view and binds the prompt to it. A prompt
    that embeds a raw diff or withheld content is refused before any call (`request_refused`); so is
    an operation whose required items are withheld (`view_incomplete`).
-5. **Adapters**: the Agents API for OpenAI models, the Codex CLI (`--codex`) on the chosen launcher,
+5. **Adapters**: the Responses API for OpenAI models, the Codex CLI (`--codex`) on the chosen launcher,
    the Claude CLI (`--claude`) under API and subscription billing on the native launcher. A CLI
    whose path is not given is not registered; a job that needs it is refused (`route_unsupported`).
    A native CLI child inherits only a fixed list of the CLI's variables (home, profile, system and

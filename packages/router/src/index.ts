@@ -52,18 +52,19 @@ export {
 } from './providers/codex-cli.ts';
 export type { CodexCliOptions, CodexProfile, ModelEvidence } from './providers/codex-cli.ts';
 export {
-  agentsApiProvider,
   DEFAULT_BASE_URL,
   DEFAULT_LIMITS,
   INSTRUCTIONS,
+  MAX_OUTPUT_TOKENS,
   OPENAI_EFFORTS,
-} from './providers/openai-agents-api.ts';
+  responsesApiProvider,
+} from './providers/openai-responses-api.ts';
 export type {
-  AgentsApiLimits,
-  AgentsApiOptions,
   ReadFunctions,
+  ResponsesApiLimits,
+  ResponsesApiOptions,
   Transport,
-} from './providers/openai-agents-api.ts';
+} from './providers/openai-responses-api.ts';
 
 export { nativeLauncher, wslLauncher, wslPath } from './launchers/index.ts';
 export type { Launcher } from './launchers/index.ts';
