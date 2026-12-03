@@ -58,7 +58,9 @@ test('configuration works from packed JavaScript and schemas across the installe
         'result-v1.schema.json',
         'config-v1.schema.json',
         'config-v2.schema.json',
+        'config-v3.schema.json',
         'observer-event-v1.schema.json',
+        'slot-state-v1.schema.json',
       ])
         cpSync(join(original, file), join(copy, file));
     }
@@ -108,6 +110,16 @@ test('configuration works from packed JavaScript and schemas across the installe
     assert.throws(() => parseObserverEvent('{"schemaVersion":2}'), { code: 'unsupported_version' });
     const effective = resolveConfig({ project: '{"schemaVersion":2}' });
     assert.equal(observationNamespace(observationSettings(effective)).name, 'observation');
+    import schemaV3 from '@temrax/schema/config-v3.schema.json' with { type: 'json' };
+    import slotState from '@temrax/schema/slot-state-v1.schema.json' with { type: 'json' };
+    import { parseSlotState } from '@temrax/schema/slot-state';
+    import { executionSettings, slotStateLocation } from '@temrax/core/execution';
+    assert.equal(schemaV3.properties.schemaVersion.const, 3);
+    assert.equal(slotState.properties.schemaVersion.const, 1);
+    assert.throws(() => parseSlotState('{"schemaVersion":2}'), { code: 'unsupported_version' });
+    const slots = executionSettings(resolveConfig({ project: '{"schemaVersion":3}' })).slots;
+    assert.equal(slots.load, 2);
+    assert.ok(slotStateLocation('/state', slots.stateDir).endsWith('default'));
   `,
   );
   execFileSync(process.execPath, [join(consumer, 'probe.mjs')], {

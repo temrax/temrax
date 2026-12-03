@@ -18,8 +18,11 @@
     "./config": "./src/config.ts",
     "./config-v1.schema.json": "./config-v1.schema.json",
     "./config-v2.schema.json": "./config-v2.schema.json",
+    "./config-v3.schema.json": "./config-v3.schema.json",
     "./observer-event": "./src/observer-event.ts",
-    "./observer-event-v1.schema.json": "./observer-event-v1.schema.json"
+    "./observer-event-v1.schema.json": "./observer-event-v1.schema.json",
+    "./slot-state": "./src/slot-state.ts",
+    "./slot-state-v1.schema.json": "./slot-state-v1.schema.json"
   },
   "files": [
     "dist"
@@ -41,11 +44,17 @@
       },
       "./config-v1.schema.json": "./dist/config-v1.schema.json",
       "./config-v2.schema.json": "./dist/config-v2.schema.json",
+      "./config-v3.schema.json": "./dist/config-v3.schema.json",
       "./observer-event": {
         "types": "./dist/src/observer-event.d.ts",
         "default": "./dist/src/observer-event.js"
       },
-      "./observer-event-v1.schema.json": "./dist/observer-event-v1.schema.json"
+      "./observer-event-v1.schema.json": "./dist/observer-event-v1.schema.json",
+      "./slot-state": {
+        "types": "./dist/src/slot-state.d.ts",
+        "default": "./dist/src/slot-state.js"
+      },
+      "./slot-state-v1.schema.json": "./dist/slot-state-v1.schema.json"
     }
   }
 }

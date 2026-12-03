@@ -59,7 +59,9 @@ test('packed core and schema expose compiled entries to an offline consumer', (t
     'result-v1.schema.json',
     'config-v1.schema.json',
     'config-v2.schema.json',
+    'config-v3.schema.json',
     'observer-event-v1.schema.json',
+    'slot-state-v1.schema.json',
   ])
     cpSync(join(root, 'packages/schema', schema), join(stage, 'packages/schema', schema));
   const scope = join(stage, 'packages/core/node_modules/@temrax');

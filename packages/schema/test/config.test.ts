@@ -18,7 +18,7 @@ function refused(text: string, code: string): void {
 
 test('claim 8: the frozen router-only example remains readable and future versions refuse', () => {
   assert.deepEqual(parseConfig(example), JSON.parse(example));
-  refused(example.replace('"schemaVersion": 1', '"schemaVersion": 3'), 'unsupported_version');
+  refused(example.replace('"schemaVersion": 1', '"schemaVersion": 4'), 'unsupported_version');
 });
 
 test('claim 8: a unique key is accepted and every decoded duplicate is refused', () => {

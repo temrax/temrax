@@ -50,6 +50,39 @@ export interface ObservationConfig {
   readonly predicate?: string;
 }
 export type ObservationSettings = Required<ObservationConfig>;
+/** The separate slot parameters of version 3 (REQ-SUP-005); times in milliseconds. */
+export interface SlotsConfig {
+  readonly load?: number;
+  readonly lanes?: number;
+  readonly exclusive?: boolean;
+  readonly acquisitionDeadlineMs?: number;
+  readonly runtimeLimitMs?: number;
+  readonly reportIntervalMs?: number;
+  readonly cancelWaitMs?: number;
+  readonly stateDir?: string;
+}
+export type SlotSettings = Required<SlotsConfig>;
+export type ResourceProvider = 'none' | 'postgres-docker';
+export interface NoneResource {
+  readonly name: string;
+  readonly provider: 'none';
+}
+export interface PostgresDockerResource {
+  readonly name: string;
+  readonly provider: 'postgres-docker';
+  readonly container: string;
+  readonly port: number;
+  readonly image: string;
+}
+export type ResourceConfig = NoneResource | PostgresDockerResource;
+export interface ExecutionConfig {
+  readonly slots?: SlotsConfig;
+  readonly resources?: readonly ResourceConfig[];
+}
+export interface ExecutionSettings {
+  readonly slots: SlotSettings;
+  readonly resources: readonly ResourceConfig[];
+}
 interface SharedSections {
   readonly router?: Partial<RouterConfig>;
   readonly models?: readonly ModelConfig[];
@@ -66,7 +99,13 @@ export interface ConfigLayerV2 extends SharedSections {
   readonly schemaVersion: 2;
   readonly observation?: ObservationConfig;
 }
-export type ConfigLayer = ConfigLayerV1 | ConfigLayerV2;
+/** Version 3 equals version 2 plus the execution section. */
+export interface ConfigLayerV3 extends SharedSections {
+  readonly schemaVersion: 3;
+  readonly observation?: ObservationConfig;
+  readonly execution?: ExecutionConfig;
+}
+export type ConfigLayer = ConfigLayerV1 | ConfigLayerV2 | ConfigLayerV3;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -84,7 +123,12 @@ interface EffectiveSections {
 export type EffectiveConfigV1 = ConfigLayerV1 & EffectiveSections;
 export type EffectiveConfigV2 = ConfigLayerV2 &
   EffectiveSections & { readonly observation: ObservationSettings };
-export type EffectiveConfig = EffectiveConfigV1 | EffectiveConfigV2;
+export type EffectiveConfigV3 = ConfigLayerV3 &
+  EffectiveSections & {
+    readonly observation: ObservationSettings;
+    readonly execution: ExecutionSettings;
+  };
+export type EffectiveConfig = EffectiveConfigV1 | EffectiveConfigV2 | EffectiveConfigV3;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';
 export type ConfigRefusalCode =
   | 'invalid_json'

@@ -6,7 +6,8 @@
     "version tokens 1.0 and 10e-1 (events, journal entries, configurations): the oracle expected invalid_document; the frozen readers compare the exact decimal value, so they read as 1 (the configuration oracle of the version-1 contract accepts 10e-1); the text now says so and the rows expect accept.",
     "review_outcome valid (blocked) omitted verdict and findings; the text now says both are null unless the review finished, and the row carries them as null.",
     "two configuration rows and their layer rows named a second credential with the same provider, which version 1 already refuses as a duplicate; the second credential now has provider toy-other.",
-    "secret-shaped canaries are stored as placeholders (<toy-secret:token>, <toy-secret:key-header>, <toy-secret:credential-url>, <toy-secret:bearer>) and built at run time by the test, so the fixture itself holds no secret shape and stays visible to reviews; the filled rows equal the oracle as written."
+    "secret-shaped canaries are stored as placeholders (<toy-secret:token>, <toy-secret:key-header>, <toy-secret:credential-url>, <toy-secret:bearer>) and built at run time by the test, so the fixture itself holds no secret shape and stays visible to reviews; the filled rows equal the oracle as written.",
+    "configuration version 3 exists since the slot and resource contracts (M3.1): configuration and layer rows that used version 3 as the unknown version now use 4, with names changed from v3 to v4; event and journal rows keep version 3, which is still unknown there."
   ],
   "events": [
     {
@@ -1312,13 +1313,13 @@
       "expect": "accept"
     },
     {
-      "name": "config: v3 example",
-      "text": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "name": "config: v4 example (was v3)",
+      "text": "{\"schemaVersion\":4,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
       "expect": "unsupported_version"
     },
     {
-      "name": "config: v3 with observation",
-      "text": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-team-obs\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"}}",
+      "name": "config: v4 with observation",
+      "text": "{\"schemaVersion\":4,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-team-obs\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"}}",
       "expect": "unsupported_version"
     },
     {
@@ -1502,8 +1503,8 @@
       "expect": "secret_value"
     },
     {
-      "name": "config: v3 with secret is secret_value first",
-      "text": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"<toy-secret:token>\"}}",
+      "name": "config: v4 with secret is secret_value first",
+      "text": "{\"schemaVersion\":4,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"predicate\":\"<toy-secret:token>\"}}",
       "expect": "secret_value"
     },
     {
@@ -1713,8 +1714,8 @@
       "observation": null
     },
     {
-      "name": "v3 project",
-      "project": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
+      "name": "v4 project",
+      "project": "{\"schemaVersion\":4,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
       "override": null,
       "expect": "unsupported_version",
       "expectLayer": "project",
@@ -1723,9 +1724,9 @@
       "observation": null
     },
     {
-      "name": "v3 override beside v2 project",
+      "name": "v4 override beside v2 project",
       "project": "{\"schemaVersion\":2,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"/srv/toy-keys\"],\"allowedTools\":[\"read\",\"search\"]}}}",
-      "override": "{\"schemaVersion\":3,\"router\":{\"maxBudgetUsd\":2}}",
+      "override": "{\"schemaVersion\":4,\"router\":{\"maxBudgetUsd\":2}}",
       "expect": "unsupported_version",
       "expectLayer": "override",
       "effectiveVersion": null,
