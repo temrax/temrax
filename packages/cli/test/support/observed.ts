@@ -26,7 +26,7 @@ export const PROMPT_CANARY = 'Invented prompt canary text';
 const fixture = (name: string) =>
   readFileSync(new URL(`../../../telemetry/test/fixtures/${name}`, import.meta.url), 'utf8');
 
-function git(folder: string, at: string | null, ...args: string[]): string {
+export function git(folder: string, at: string | null, ...args: string[]): string {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
@@ -152,6 +152,14 @@ export function observed(world: World, config: unknown): Observed {
       '"/work/example-project"',
       JSON.stringify(String.raw`\\example.invalid\share\wt-toy-one`),
     ),
+  );
+  // A rollout whose first line is no session start names no folder, even when a later line does.
+  put(
+    sessions,
+    'rollout-2030-01-02T07-00-00-headless.jsonl',
+    rollout
+      .replace('"type":"session_meta"', '"type":"turn_context"')
+      .replaceAll('"/work/example-project"', JSON.stringify(real)),
   );
 
   // Router results: an approval of the merged head, a review of the open line, another format.

@@ -399,3 +399,67 @@ test('only a missing cost of the probe-gate adapter is the probe gate gap; its o
     ],
   );
 });
+
+test('a cut without a closed run is incomplete, whatever else it holds', () => {
+  const lines = journal([
+    event(
+      'amendment',
+      { cut: 'CUT-TOY-3', subject: 'late_question', class: 'avoidable' },
+      { adapter: 'toy-spec', at: '2026-01-02T11:00:00Z', eventId: sha256('report-test-cut-3') },
+    ),
+  ]);
+  const [cut] = reportOf(lines).spec.cuts;
+  assert.deepEqual(
+    [cut!.cut, cut!.runs.closed, cut!.runs.open, cut!.coverage],
+    ['CUT-TOY-3', 0, 0, { gapEvents: {}, complete: false }],
+  );
+});
+
+test('unattributed usage with gap events that name no delivery is partial, not known', () => {
+  const priced = event(
+    'usage',
+    {
+      provider: 'anthropic',
+      model: 'invented-author',
+      billing: null,
+      tokens: tokens(1_000, 0),
+    },
+    {
+      adapter: 'claude-transcript',
+      at: '2026-01-04T09:00:00Z',
+      eventId: sha256('report-test-unattributed'),
+    },
+  );
+  const alone = reportOf(journal([priced])).figures.unattributed;
+  assert.deepEqual([alone.state, alone.gapEvents], ['known', {}]);
+  const gap = event(
+    'gap',
+    { dimension: 'source', reason: 'unknown_format_version', records: 3 },
+    { adapter: 'toy-adapter', eventId: sha256('report-test-unbound-gap') },
+  );
+  const marked = reportOf(journal([priced, gap])).figures.unattributed;
+  assert.deepEqual(
+    [marked.state, marked.gapEvents, marked.maxUsd],
+    ['partial', { 'source/unknown_format_version': 3 }, '0.003000000'],
+  );
+});
+
+test('a report never replaces an earlier one, and a time that is no UTC time names no file', (t) => {
+  const root = rootOf(t);
+  const settings = { namespace: 'observation' };
+  const first = reportOf(recorded);
+  const written = writeReport(root, settings, first);
+  const second = { ...first, journal: { ...first.journal, lines: 1 } };
+  assert.throws(() => writeReport(root, settings, second), { code: 'EEXIST' });
+  assert.equal(readFileSync(join(root, written.markdown), 'utf8'), renderReport(first));
+  assert.equal(
+    readFileSync(join(root, written.json), 'utf8'),
+    `${JSON.stringify(first, null, 2)}\n`,
+  );
+  for (const observedAt of ['../../escape', '2026-02-01T00:00:02', 'yesterday'])
+    assert.throws(() => writeReport(root, settings, { ...first, observedAt }), TypeError);
+  assert.deepEqual(
+    readdirSync(join(root, '.temrax', 'observation', 'operational', 'reports')).sort(),
+    ['20260201T000002000Z.json', '20260201T000002000Z.md'],
+  );
+});

@@ -16,6 +16,7 @@ import {
   PATTERN,
   PROMPT_CANARY,
   SESSION_CANARY,
+  git,
   type Observed,
 } from './support/observed.ts';
 import { makeWorld, type World } from './support/world.ts';
@@ -288,4 +289,47 @@ test('a root outside the repository receives the namespace; the repository stays
   assert.ok(existsSync(join(root, last(world).report as string)));
   assert.ok(!existsSync(join(project.repository, '.temrax')));
   assert.deepEqual(readdirSync(root), ['.temrax']);
+});
+
+test('a Claude project folder that two worktrees could name is not read; no session is guessed', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  // `wt_toy_one` and `wt-toy-one` give Claude Code's project folder the same name.
+  git(
+    project.repository,
+    '2030-01-03T02:00:00Z',
+    'worktree',
+    'add',
+    '--quiet',
+    '-b',
+    'toy/three',
+    join(world.root, 'wt_toy_one'),
+    'main',
+  );
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 0, refused: 0 });
+  assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 1, refused: 0 });
+});
+
+test('a journal the collector cannot continue exits 1 and still reports what it can read', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  // A segment numbered 1 without segment 0: the journal is broken, and nothing is appended to it.
+  const journalFolder = join(
+    project.repository,
+    '.temrax',
+    'observation',
+    'operational',
+    'journal',
+  );
+  mkdirSync(journalFolder, { recursive: true });
+  writeFileSync(join(journalFolder, '0000000000000001.jsonl'), '{}\n');
+  assert.equal(await run(args(project), world.host), EXIT.domainBlocked);
+  const line = last(world);
+  assert.deepEqual([line.exit, line.collect, line.appended], [1, 'journal_broken', 0]);
+  const report = reportOf(project.repository, line);
+  assert.equal(report.run!.collect, 'journal_broken');
+  assert.equal(report.journal.lines, 0);
+  assert.deepEqual(readdirSync(journalFolder), ['0000000000000001.jsonl']);
 });

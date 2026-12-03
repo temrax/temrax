@@ -208,10 +208,10 @@ function* filesBelow(folder: string, test: (name: string) => boolean): Generator
 }
 
 // A folder as text, compared without case on Windows and macOS. Nothing here touches the file
-// system: a folder a rollout records is only text, and a network share (`\\host\…`) is never
-// resolved, so reading a record can never reach the network.
+// system: a folder a rollout records is only text and is never resolved, so a recorded network
+// share (`\\host\…`) can never make the reading reach the network.
 function comparable(host: Host, folder: string): string | null {
-  if (folder.includes('\0') || /^[\\/]{2}/u.test(folder)) return null;
+  if (folder.includes('\0')) return null;
   const path = host.platform === 'win32' ? win32 : posix;
   if (!path.isAbsolute(folder)) return null;
   const normal = path.normalize(folder).replace(/[\\/]+$/u, '');
