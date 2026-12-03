@@ -1,0 +1,358 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Slot-state record, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "revision": {
+      "$ref": "#/$defs/count"
+    },
+    "load": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/loadHold"
+      },
+      "minItems": 0,
+      "maxItems": 256
+    },
+    "window": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/windowHold"
+        }
+      ]
+    },
+    "waiting": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/contender"
+      },
+      "minItems": 0,
+      "maxItems": 4096
+    },
+    "reaped": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/reaped"
+      },
+      "minItems": 0,
+      "maxItems": 256
+    }
+  },
+  "required": ["schemaVersion", "revision", "load", "window", "waiting", "reaped"],
+  "additionalProperties": false,
+  "$defs": {
+    "count": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "acquisition": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$"
+    },
+    "key": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "holder": {
+      "type": "object",
+      "properties": {
+        "pid": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4294967295
+        },
+        "created": {
+          "type": "string",
+          "pattern": "^(?:[1-9][0-9]{16,17}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[0-9]{1,20})$"
+        }
+      },
+      "required": ["pid", "created"],
+      "additionalProperties": false
+    },
+    "slotNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 256
+    },
+    "job": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "generation": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 2147483647
+            },
+            "token": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$"
+            }
+          },
+          "required": ["generation", "token"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "lease": {
+      "type": "object",
+      "properties": {
+        "resource": {
+          "$ref": "#/$defs/key"
+        },
+        "provider": {
+          "enum": ["none", "postgres-docker"]
+        },
+        "adapterVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647
+        },
+        "lease": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+            }
+          ]
+        }
+      },
+      "required": ["resource", "provider", "adapterVersion", "lease"],
+      "additionalProperties": false
+    },
+    "leases": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/lease"
+      },
+      "minItems": 0,
+      "maxItems": 256
+    },
+    "cancel": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "requestedAt": {
+              "$ref": "#/$defs/timestamp"
+            },
+            "reason": {
+              "enum": ["requested", "runtime_limit"]
+            }
+          },
+          "required": ["requestedAt", "reason"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "loadHold": {
+      "type": "object",
+      "properties": {
+        "acquisition": {
+          "$ref": "#/$defs/acquisition"
+        },
+        "holder": {
+          "$ref": "#/$defs/holder"
+        },
+        "label": {
+          "$ref": "#/$defs/key"
+        },
+        "slots": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/slotNumber"
+          },
+          "minItems": 1,
+          "maxItems": 256
+        },
+        "acquiredAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "deadline": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "job": {
+          "$ref": "#/$defs/job"
+        },
+        "leases": {
+          "$ref": "#/$defs/leases"
+        },
+        "cancel": {
+          "$ref": "#/$defs/cancel"
+        }
+      },
+      "required": [
+        "acquisition",
+        "holder",
+        "label",
+        "slots",
+        "acquiredAt",
+        "deadline",
+        "job",
+        "leases",
+        "cancel"
+      ],
+      "additionalProperties": false
+    },
+    "windowHold": {
+      "type": "object",
+      "properties": {
+        "acquisition": {
+          "$ref": "#/$defs/acquisition"
+        },
+        "holder": {
+          "$ref": "#/$defs/holder"
+        },
+        "label": {
+          "$ref": "#/$defs/key"
+        },
+        "acquiredAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "deadline": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "job": {
+          "$ref": "#/$defs/job"
+        },
+        "leases": {
+          "$ref": "#/$defs/leases"
+        },
+        "cancel": {
+          "$ref": "#/$defs/cancel"
+        }
+      },
+      "required": [
+        "acquisition",
+        "holder",
+        "label",
+        "acquiredAt",
+        "deadline",
+        "job",
+        "leases",
+        "cancel"
+      ],
+      "additionalProperties": false
+    },
+    "loadContender": {
+      "type": "object",
+      "properties": {
+        "acquisition": {
+          "$ref": "#/$defs/acquisition"
+        },
+        "holder": {
+          "$ref": "#/$defs/holder"
+        },
+        "label": {
+          "$ref": "#/$defs/key"
+        },
+        "request": {
+          "const": "load"
+        },
+        "lanes": {
+          "$ref": "#/$defs/slotNumber"
+        },
+        "arrival": {
+          "$ref": "#/$defs/count"
+        },
+        "arrivedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "deadline": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "required": [
+        "acquisition",
+        "holder",
+        "label",
+        "request",
+        "lanes",
+        "arrival",
+        "arrivedAt",
+        "deadline"
+      ],
+      "additionalProperties": false
+    },
+    "exclusiveContender": {
+      "type": "object",
+      "properties": {
+        "acquisition": {
+          "$ref": "#/$defs/acquisition"
+        },
+        "holder": {
+          "$ref": "#/$defs/holder"
+        },
+        "label": {
+          "$ref": "#/$defs/key"
+        },
+        "request": {
+          "const": "exclusive"
+        },
+        "arrival": {
+          "$ref": "#/$defs/count"
+        },
+        "arrivedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "deadline": {
+          "$ref": "#/$defs/timestamp"
+        }
+      },
+      "required": ["acquisition", "holder", "label", "request", "arrival", "arrivedAt", "deadline"],
+      "additionalProperties": false
+    },
+    "contender": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/loadContender"
+        },
+        {
+          "$ref": "#/$defs/exclusiveContender"
+        }
+      ]
+    },
+    "reaped": {
+      "type": "object",
+      "properties": {
+        "acquisition": {
+          "$ref": "#/$defs/acquisition"
+        },
+        "entry": {
+          "enum": ["load", "window", "waiting"]
+        },
+        "holder": {
+          "$ref": "#/$defs/holder"
+        },
+        "reapedAt": {
+          "$ref": "#/$defs/timestamp"
+        },
+        "reason": {
+          "enum": ["holder_ended"]
+        }
+      },
+      "required": ["acquisition", "entry", "holder", "reapedAt", "reason"],
+      "additionalProperties": false
+    }
+  }
+}

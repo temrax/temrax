@@ -73,10 +73,10 @@ const namespacePattern = /^(?=.{1,32}$)[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 /**
  * The observation settings of an effective configuration. Version 1 has no observation section and
  * keeps its meaning; its observer uses the defaults unless a credential name lies in the
- * observation variable prefix, which version 2 already refuses.
+ * observation variable prefix, which versions 2 and 3 already refuse.
  */
 export function observationSettings(config: EffectiveConfig): ObservationSettings {
-  if (config.schemaVersion === 2) return config.observation;
+  if (config.schemaVersion !== 1) return config.observation;
   const names = [
     ...config.credentials.names.map((credential) => credential.name),
     ...config.models.flatMap((model) => model.credentialName ?? []),

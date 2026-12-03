@@ -266,7 +266,7 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
   const configs: [unknown, string][] = [
     [{ schemaVersion: 2, observation: { freeText: 'yes' } }, 'config_refused'],
     [{ schemaVersion: 2, observation: { tracking: true } }, 'config_refused'],
-    [{ schemaVersion: 3 }, 'config_refused'],
+    [{ schemaVersion: 4 }, 'config_refused'],
     [{ schemaVersion: 2, observation: { predicate: 'invented-predicate' } }, 'predicate_unknown'],
   ];
   for (const [index, [config, code]] of configs.entries()) {
