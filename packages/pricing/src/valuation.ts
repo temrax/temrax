@@ -375,10 +375,14 @@ export function valueResponse(catalog: PriceCatalog, usage: unknown): Valuation 
  * upper bound is asserted. The usage must be readable and priced like a response's: an unknown
  * model, missing usage and a rate the catalog does not state are gaps, and so is a sum that passed
  * two tiers, since one response may have reached both. The bound is the highest amount the summed
- * tokens can cost at the standard rates and at the tier the sum passed. A recorded amount is
- * rounded to whole micro-USD (to the nearest when the router knew it exactly, up when it knew a
- * range), so the real amount lies at most half a micro-USD above it: where one is recorded, the
- * bound is that amount plus half a micro-USD, never above the usage's own bound, and a recorded
+ * tokens can cost at the standard rates and at the tier the sum passed.
+ *
+ * A recorded amount narrows that bound only where the router's own calculation covers every rate
+ * the attempt's tokens may take (`routerCovers`). It prices the summed tokens like `costEstimate`:
+ * every output token at the output rate, so an entry whose reasoning rate is above its output rate
+ * keeps the usage's bound; and it rounds to whole micro-USD (to the nearest when exact, up for a
+ * range), so the real amount lies at most half a micro-USD above the recorded one. The narrowed
+ * bound is the recorded amount plus half a micro-USD, never above the usage's bound; a recorded
  * amount more than one micro-USD above the usage's bound contradicts the usage it priced.
  */
 export function valueAttempt(
@@ -409,14 +413,32 @@ export function valueAttempt(
   const recorded = toNano(recordedUsd);
   if (recorded === null || recorded > bound + RECORDED_STEP) return gap('invalid_amount');
   const recordedBound = recorded + RECORDED_STEP / 2n;
+  if (!routerCovers(entry) || recordedBound >= bound)
+    return {
+      status: 'valued',
+      basis: 'attempt',
+      method: 'upper',
+      maxNano: bound,
+      source: 'usage',
+      longContext,
+    };
   return {
     status: 'valued',
     basis: 'attempt',
     method: 'upper',
-    maxNano: recordedBound < bound ? recordedBound : bound,
+    maxNano: recordedBound,
     source: 'recorded',
     longContext,
   };
+}
+
+// The router prices every output token, reasoning included, at the output rate of the group it
+// uses; that covers the reasoning tokens only when their rate is not above it. A higher tier prices
+// reasoning at its output rate (`higherTiers`), so the standard rates decide.
+function routerCovers(entry: PriceEntry): boolean {
+  const output = toNano(entry.outputPerMillion);
+  const reasoning = toNano(entry.reasoningPerMillion);
+  return output !== null && reasoning !== null && reasoning <= output;
 }
 
 // The shape of each valuation a sum reads, by exact type and value.

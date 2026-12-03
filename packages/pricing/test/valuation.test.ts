@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  attemptCost,
   checkCatalog,
   formatUsd,
+  priceEntry,
   sumValuations,
   toNano,
   valueAttempt,
@@ -614,6 +616,107 @@ test('an attempt takes the recorded amount as an upper bound and names a possibl
   assert.equal(attempt(valueAttempt(catalog, { usage, recordedUsd: 0 })).maxNano, 500n);
   // Never above the usage's own bound.
   assert.equal(attempt(valueAttempt(catalog, { usage, recordedUsd: 0.0135 })).maxNano, 13_500_000n);
+});
+
+test('a recorded amount narrows nothing where the router prices reasoning below its rate', () => {
+  // The router prices output, reasoning included, at the output rate (4) of invented-thinker-long,
+  // whose reasoning rate is 8: 100 plain × 1 + 100 output × 4 = 500 micro-USD recorded, while the
+  // response really costs 100 × 1 + 100 reasoning × 8 = 900 micro-USD.
+  const entry = priceEntry(catalog, 'invented-thinker-long')!;
+  const recorded = attemptCost(
+    {
+      input_tokens: 100,
+      output_tokens: 100,
+      input_tokens_details: { cached_tokens: 0, cache_write_tokens: 0 },
+      output_tokens_details: { reasoning_tokens: 100 },
+    },
+    entry,
+    'api',
+  ).apiEquivalentUsd;
+  assert.equal(recorded, 0.0005);
+  const real = response(
+    valueResponse(
+      catalog,
+      of('invented-thinker-long', 'openai', {
+        input: 100,
+        cachedInput: 0,
+        cacheWrite: 0,
+        output: 100,
+        reasoning: 100,
+      }),
+    ),
+  );
+  assert.equal(real.maxNano, 900_000n);
+  // The result keeps only the totals; the usage's bound stands: 100 × 2.5 (the highest input rate,
+  // a 12-hour write) + 100 × 8 = 1,050 micro-USD.
+  const summed = of('invented-thinker-long', 'openai', { input: 100, output: 100 });
+  assert.deepEqual(valueAttempt(catalog, { usage: summed, recordedUsd: recorded }), {
+    status: 'valued',
+    basis: 'attempt',
+    method: 'upper',
+    maxNano: 1_050_000n,
+    source: 'usage',
+    longContext: 'excluded',
+  });
+});
+
+test('an attempt bound never falls below the per-response valuation of its responses', () => {
+  // Drawn responses of one attempt, summed as the router records them, with the amount the
+  // router's own `attemptCost` records for the sum: the attempt's bound must hold the sum of the
+  // responses' upper bounds, whichever entry, tier and kinds they had.
+  let seed = 20_260_101;
+  const draw = (below: number) => {
+    seed = (seed * 1_103_515_245 + 12_345) % 2_147_483_648;
+    return seed % below;
+  };
+  const models: readonly [string, string][] = [
+    ['invented-open', 'openai'],
+    ['invented-claude', 'anthropic'],
+    ['invented-thinker-long', 'openai'],
+    ['invented-small', 'anthropic'],
+  ];
+  let compared = 0;
+  for (let round = 0; round < 600; round++) {
+    const [model, provider] = models[draw(models.length)]!;
+    const responses = Array.from({ length: 1 + draw(4) }, () => {
+      const input = draw(1400);
+      const cachedInput = draw(input + 1);
+      const cacheWrite = draw(input - cachedInput + 1);
+      const output = draw(300);
+      return { input, cachedInput, cacheWrite, output, reasoning: draw(output + 1) };
+    });
+    const valuations = responses.map((counts) =>
+      valueResponse(catalog, of(model, provider, counts)),
+    );
+    if (valuations.some((valuation) => valuation.status === 'gap')) continue;
+    const real = valuations.reduce(
+      (sum, valuation) => sum + (valuation as Extract<Valuation, { basis: 'response' }>).maxNano,
+      0n,
+    );
+    const total = (name: keyof TokenCounts) =>
+      responses.reduce((sum, counts) => sum + counts[name]!, 0);
+    const recordedUsd = attemptCost(
+      {
+        input_tokens: total('input'),
+        output_tokens: total('output'),
+        input_tokens_details: {
+          cached_tokens: total('cachedInput'),
+          cache_write_tokens: total('cacheWrite'),
+        },
+        output_tokens_details: { reasoning_tokens: total('reasoning') },
+      },
+      priceEntry(catalog, model)!,
+      'api',
+    ).apiEquivalentUsd;
+    const bound = valueAttempt(catalog, {
+      usage: of(model, provider, { input: total('input'), output: total('output') }),
+      recordedUsd,
+    });
+    if (bound.status === 'gap') continue;
+    compared += 1;
+    assert.ok(bound.maxNano >= real, `${model}: ${bound.maxNano} < ${real}`);
+  }
+  assert.ok(compared > 300, `only ${compared} comparisons`);
 });
 
 test('a recorded amount rounded down to zero still bounds the real amount', () => {

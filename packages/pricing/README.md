@@ -75,11 +75,14 @@ and no other member. The provider must be the catalog entry's. Parts must lie wi
   (method `upper`). The usage is read and checked as a response's is (unknown model, missing usage
   and missing rates are gaps), and a sum above two tier thresholds is a gap, since one response may
   have reached both. The bound is the highest amount the summed tokens can cost at the standard
-  rates and at the tier the sum passed (`source: 'usage'`). Where the result recorded an amount
-  (`source: 'recorded'`), the bound is that amount plus half a micro-USD, never above the usage's
-  own bound: the router records whole micro-USD, rounded to the nearest when it knew the amount
-  exactly and up when it knew a range. A recorded amount more than one micro-USD above the usage's
-  bound contradicts its usage (`invalid_amount`). `longContext` is `possible` when the summed input passed a tier
+  rates and at the tier the sum passed (`source: 'usage'`). A recorded amount narrows that bound
+  (`source: 'recorded'`) only where the router's own calculation covers every rate the tokens may
+  take: the router prices the sum like `costEstimate`, every output token at the output rate, so an
+  entry whose reasoning rate is above its output rate keeps the usage's bound; and it records whole
+  micro-USD, rounded to the nearest when exact and up for a range, so the narrowed bound is the
+  recorded amount plus half a micro-USD, never above the usage's bound. A recorded amount more than
+  one micro-USD above the usage's bound contradicts its usage (`invalid_amount`). The recorded
+  amount carries the rates of the catalog the router priced with. `longContext` is `possible` when the summed input passed a tier
   threshold: the bound then prices every token at the higher tier, although single responses may
   have stayed below it, an overstatement the report names; otherwise `excluded`.
 - `sumValuations(valuations)` sums the valued parts and counts every gap beside the amount by its
