@@ -117,9 +117,9 @@ the Codex CLI only after the API attempt ended with exhausted credit, a reached 
 an unavailable API, and only after the client's read-profile probe passed in that job. The client
 runs under a forced subscription login and gets no API key, so it cannot bill the API account. A
 Codex author never gets it: its reviewer is Anthropic's, and the Codex CLI would review its own
-provider's work. Without `--codex` such an outcome stops the job, and the round falls back as
-below. `starter.json` in `--out` records the pin, the commits, the role, the argument
-list and the exit code.
+provider's work. Without `--codex` such an outcome stops the job as blocked; under `required` the merge then waits and the owner chooses one of the three ways of the
+[stage plan](#stage-plan); nothing falls back to the external review tool. `starter.json` in
+`--out` records the pin, the commits, the role, the argument list and the exit code.
 
 The job budget `router.maxBudgetUsd` holds inside each API attempt (see the router's
 [limits and budgets](../../packages/router/README.md#limits-and-budgets)); the job time limit is
@@ -252,7 +252,8 @@ differences, explained:
   record of each reservation showed the bound at 18.09 USD, 14 times the cost, before a further
   response of 1.96 USD. Past 272 KB of context every response is reserved at the long-context
   rate for its whole context, about 1.9 USD per response here. A review of this size does not
-  finish within either ceiling; its round falls back as below.
+  finish within either ceiling; while the router was `observing`, its round fell back to the
+  external review tool (see the fallback while the router was observing).
 
 The records of each replay, from its `result.json` (one attempt each, channel
 `openai-agents-api`; costs are the router's API equivalent from the bundled price catalogue):
