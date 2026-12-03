@@ -1,6 +1,6 @@
 # Observer: inbox, journal, storage and privacy filter
 
-`@temrax/observer` records observation events locally (REQ-OBS-002, REQ-OBS-006, REQ-OBS-007, REQ-OBS-009, claim 20) and analyses them (REQ-OBS-003, REQ-OBS-004, REQ-OBS-011, and the share of cost and time the requirements register asks for per delivery). It depends on `@temrax/schema`, `@temrax/core` and `@temrax/pricing` only (dependency table row 10) and on Node's file system, crypto and child-process modules; it opens no network connection. Every record passes `parseObserverEvent` or `parseJournalEntry` of `@temrax/schema/observer-event` before it is written. Telemetry adapters, valuation, the report and `temrax observe` are other packages.
+`@temrax/observer` records observation events locally (REQ-OBS-002, REQ-OBS-006, REQ-OBS-007, REQ-OBS-009, claim 20), analyses them (REQ-OBS-003, REQ-OBS-004, REQ-OBS-011, REQ-SPEC-013, and the share of cost and time the requirements register asks for per delivery) and reports them per stream (REQ-OBS-012). It depends on `@temrax/schema`, `@temrax/core` and `@temrax/pricing` only (dependency table row 10) and on Node's file system, crypto and child-process modules; it opens no network connection. Every record passes `parseObserverEvent` or `parseJournalEntry` of `@temrax/schema/observer-event` before it is written. It also builds and writes the observation report; telemetry adapters, valuation and `temrax observe` are other packages.
 
 ## Namespace layout
 
@@ -90,7 +90,8 @@ name can be deleted and reused; the commits a reflog records cannot):
 
 - **Sessions in worktrees.** The caller names each client session (as its telemetry events name it
   in `context.session`), the folder it was started in and the time of its first record. A folder
-  that is no worktree of the repository (`git worktree list`) gives no window (`unplaced`).
+  that is no worktree of the repository (`git worktree list`) gives no window (`unplaced`). `readWorktrees(repository)` lists the worktree folders, so a caller can place its
+  sessions by them.
 - **Stretches.** A worktree's history is its `HEAD` reflog: every entry records the commit `HEAD`
   moved to; only the entries known to keep the line (a commit of any kind, a merge into it, a
   branch rename, a cherry-pick) extend a stretch, and every other entry (a checkout, a reset, a
@@ -187,3 +188,71 @@ Two figures (REQ-OBS-011): **cost per checked delivery** divides the cost of the
 that have a valued cost by their number (unchanged); **full cost per successful delivery** divides
 the cost of every delivery by the number of checked ones. Without a checked delivery a figure has no
 value, never zero.
+
+### SPEC part (REQ-SPEC-013)
+
+`analyze` also reads the SPEC events. A usage's cut is its `context.cut` or the cut its attribution
+gives (`attribution` units may name `delivery`, `cut`, `role` and `run`).
+
+- **Origin per delivery** from its `delivery_cut` events: `cut` with the cut id, `no_spec` when a
+  record says so explicitly, `unknown` when no record exists (missing information never counts as
+  no SPEC), `conflicting` when the records disagree.
+- **Per cut** (`cuts`, one entry per cut any event names, in id order): SPEC runs from `spec_run`
+  edges, paired in time order per `context.run` (closed runs and their seconds, open runs, edges
+  without time); seconds of the cut's closed spans by `context.role` and without a role; every
+  valued usage of the cut, once; amendments and late contract questions by class (`avoidable`,
+  `unavoidable`, `unknown`); the deliveries whose origin names the cut; and coverage: the cut's gap
+  events, and `complete` only with a closed run, no open run or untimed edge, no gap event and no
+  valuation gap.
+- `missingCutRecords` counts the gap events that report a missing cut.
+
+## Report: `buildReport`, `renderReport`, `writeReport`, `selectStream`
+
+The report (format `temrax-observation-report/1`) is built from one stream's analysis. It is
+English and uses fixed identifiers for every section, state and gap (record 0014 decision 11); a
+display per locale is a later phase. It holds identifiers and counts only: delivery, cut, role,
+adapter and model identifiers as the journal's schema admits them; a run is named
+`run-<12 hex digits>` of a digest of its id; no path, no session pseudonym, no free text.
+
+`selectStream(journalLines, stream)` keeps the lines of one stream and counts the others: an
+evaluation run never reaches the operational report, nor the reverse (REQ-OBS-012). A refused line
+is kept for the analysis, which counts it.
+
+Every amount is an `AmountView`: `state` (`known` valued without gap, `partial` valued with gaps
+beside it, `unknown` nothing valued), `method` (`exact`, `interval`, `upper` or `null`), `minUsd`
+and `maxUsd` as decimal USD with nine places (`null` when unknown; `minUsd` also `null` for an
+upper bound), `valued`, the valuation `gaps` by reason and `longContextPossible`. An unknown amount
+is `null`, never zero.
+
+| Section      | Content                                                                                                                                                                                                                                                                                                                                                                       |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `journal`    | lines read, `refusedLines`, `duplicateEvents`, `conflictingEventIds`, `otherStreamEntries`                                                                                                                                                                                                                                                                                    |
+| `run`        | what the run that wrote the report observed (or `null`): the collector's status, source files read and refused by adapter, sessions placed and unplaced, merges delivered, unregistered and ambiguous, `routerResultsAwaitingBinding`                                                                                                                                         |
+| `figures`    | `costPerCheckedDelivery` and `fullCostPerSuccessfulDelivery` (`state`, deliveries divided by, `perDelivery`, `total`, and `coverage`: the summed deliveries complete and incomplete with their gap events; `partial` when a valuation gap or an incomplete delivery stands beside the figure); `unattributed` with the gap events that name no delivery; `supersededAttempts` |
+| `deliveries` | per delivery: `state` (`checked`, `not_checked`) with the predicate's reasons, `origin`, `cost`, cost by part and shares, seconds by phase, waiting by reason, open spans, time shares, `interventions` (`unknown` when none is recorded, else by class), coverage (expected sources, gap events, session gap events, per run)                                                |
+| `spec`       | `cuts` (runs, role time, usage, amendments, deliveries, coverage) and `origins` (deliveries by `cut`, `no_spec`, `unknown`, `conflicting`)                                                                                                                                                                                                                                    |
+| `gaps`       | named gaps (below)                                                                                                                                                                                                                                                                                                                                                            |
+
+Named gaps, each with its records and, where it applies, its adapter or key:
+
+| Gap id                                                      | Meaning                                                                                                            |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `journal_lines_refused`, `conflicting_event_ids`            | journal lines the reader refused; event ids that name different content (left out whole)                           |
+| `other_stream_entries`                                      | entries of the other stream, excluded                                                                              |
+| `source_gap`                                                | a gap event of an adapter, by `dimension/reason`                                                                   |
+| `probe_gate_cost`                                           | the router's probe gates, whose cost result version 1 does not record                                              |
+| `valuation_gap`, `model_not_in_catalog`                     | usage without amount by reason; usage of a model the price catalog does not list, by model (never a guessed price) |
+| `usage_without_basis`                                       | usage of an adapter whose granularity the analysis does not know                                                   |
+| `time_not_recorded`                                         | a part (`review`, `qa`, `verification`, `gate`) without any span of its phase: its time share is unknown           |
+| `cost_not_recorded`                                         | `verification` and `gate`, which have no cost source                                                               |
+| `interventions_not_recorded`                                | deliveries without any intervention record                                                                         |
+| `origin_unknown`, `missing_cut`                             | deliveries without an origin record; gap events of a missing cut                                                   |
+| `router_results_awaiting_binding`, `sessions_unplaced`      | from the run: router results not journaled yet; client sessions not in a worktree of the repository                |
+| `merges_unregistered`, `merges_ambiguous`, `source_refused` | from the run: merges no registry row or several rows link; source files refused before their adapter (link, bound) |
+
+`renderReport(report)` gives English Markdown with every identifier in backticks: an exact amount
+in full, a range rounded outward to cents, an upper bound as `≤`, an unknown as `` `unknown` ``.
+`reportJson(report)` gives the JSON. `writeReport(root, settings, report)` writes both as new
+files, `<stream>/reports/<UTC time>.md` and `.json`, below the namespace; every folder level passes
+the namespace's real-path check, so a link stops the write before any file, and an existing report
+is never replaced. It returns the two places relative to the root.

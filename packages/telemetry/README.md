@@ -63,6 +63,17 @@ of a `subscription-only` request `subscription`; a `claude-cli` attempt of an `a
 the binding, omissions, the cause and the effort are not carried. A result without `schemaVersion`
 (another router's format) is an unknown-version gap.
 
+## `routerProbeGateSource`
+
+Adapter `router-probe-gate`, version 1, format version `1`: the same `result.json` as
+`routerResultSource`, read with `parseResult`, bound 1 MiB. The router runs its read-profile probe
+before the first start of each command-line client in a job; result version 1 has no field for
+the probe's cost. The adapter counts the probe gates a result shows (one per command-line channel,
+`claude-cli` or `codex-cli`, among its attempts, plus one when the job is blocked with the cause
+`probe_failed`, whose client never started) and gives one gap `cost`/`missing_cost` with that
+count as `records` (place `probe-gate`); a result without a probe gate gives no event. The cost is
+never read as zero, and nothing else of the result is carried.
+
 ## `verifyResultSource`
 
 Adapter `verify-result`, version 1, format version `recorded-1`: the recorded verify-result format,
@@ -89,7 +100,8 @@ record with a key of the wrong shape is refused as a whole.
 
 ## Tests
 
-`test/fixtures` holds one hand-built recorded example per source; the tests derive every invalid
+`test/fixtures` holds one hand-built recorded example per source (the probe-gate source reads the
+router result's); the tests derive every invalid
 and unknown-version twin from them at run time (claim 8), check that an unknown version and a model
 without usage are gaps and never zero (claim 13), that no content, path or raw id leaves an
 adapter, and that loading the package reaches only `schema` and `core`.

@@ -9,7 +9,7 @@ import { EXIT } from '../src/outcome.ts';
 import { resultExit } from '../src/route.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
-const LATER = ['verify', 'gate', 'review', 'slot', 'observe', 'render'];
+const LATER = ['verify', 'gate', 'review', 'slot', 'render'];
 
 function lastLine(lines: string[]): Record<string, unknown> {
   return JSON.parse(lines.at(-1)!) as Record<string, unknown>;
@@ -29,7 +29,7 @@ for (const name of LATER)
       command: name,
       exit: EXIT.refused,
       refusal: 'command_not_in_phase',
-      message: `${name} is not available in phase P1`,
+      message: `${name} is not available in phase P2`,
     });
   });
 

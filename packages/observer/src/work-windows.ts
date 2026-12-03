@@ -181,6 +181,17 @@ function edgeLine(
 }
 
 /**
+ * The folders of every worktree of the repository as Git lists them (`git worktree list`), the main
+ * working tree first. A caller places client sessions by these folders; no folder is guessed.
+ */
+export async function readWorktrees(repository: string): Promise<readonly string[]> {
+  return (await worktrees(repository))
+    .split('\n')
+    .filter((line) => line.startsWith('worktree '))
+    .map((line) => line.slice('worktree '.length));
+}
+
+/**
  * Reads work windows: for every session placed in a worktree of the repository, the stretches of
  * that worktree's history during which `HEAD` held the merged head of exactly one delivery of
  * `merges`, from the later of the stretch's start and the session's first record to the stretch's
@@ -199,9 +210,7 @@ export async function readWorkWindows(
     throw new TypeError('observedAt must be a UTC time and stream a known stream');
   const byTree = treeIndex(checkMerges(input.merges));
   const known = new Map<string, string>();
-  for (const line of (await worktrees(repository)).split('\n')) {
-    if (!line.startsWith('worktree ')) continue;
-    const folder = line.slice('worktree '.length);
+  for (const folder of await readWorktrees(repository)) {
     try {
       known.set(comparable(folder), folder);
     } catch {

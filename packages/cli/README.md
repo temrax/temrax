@@ -1,19 +1,21 @@
 # The `temrax` command
 
-`temrax <command> [options]` is the primary contract of Temrax. This phase delivers two commands:
+`temrax <command> [options]` is the primary contract of Temrax. This phase delivers three commands:
 
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
+- `observe` journals the telemetry of a repository on this host and writes its observation report.
 
-`verify`, `gate`, `review`, `slot`, `observe` and `render` belong to later phases. They answer with
+`verify`, `gate`, `review`, `slot` and `render` belong to later phases. They answer with
 the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
 from an unknown command (`unknown_command`) and from a failed run. `temrax` without a command
 prints the usage and exits 0.
 
 Every command writes one JSON line to standard output. Options are an allow-list: `--name value`
-or `--name` for a flag; positional arguments, `--name=value`, repeated and unknown options are
-refused (`invalid_option`). A refusal names its code and never repeats an input value.
+or `--name` for a flag; positional arguments, `--name=value`, unknown options and repeated options
+other than a list option (named below) are refused (`invalid_option`). A refusal names its code and
+never repeats an input value.
 
 ## Exit codes
 
@@ -180,3 +182,64 @@ recovers a lost client by itself.
 The report's `operatorSteps` name what the operator must do, for example disabling Windows interop
 in the distribution (`[interop] enabled=false` in `/etc/wsl.conf`, then `wsl --terminate`),
 installing `cc` and the C library headers, or resolving an unconfirmed job.
+
+## `temrax observe`
+
+```text
+temrax observe --repository <dir> [--root <dir>] [--config-dir <dir>]
+               [--stream operational|evaluation] [--main <ref>] [--registry <path>]
+               [--delivery-pattern <pattern>] [--claude-projects <dir>] [--codex-sessions <dir>]
+               [--router-results <dir>]... [--expect <adapter>]...
+```
+
+`observe` stands alone (REQ-PROD-002): it needs no router, no key, no network and no procedure
+package. It reads this host's telemetry of one repository and the repository's own Git records,
+appends them to the journal of one stream and writes that stream's report. `--router-results` and
+`--expect` are list options and may be given more than once; every other option once.
+
+1. **Configuration** from `temrax.config.json` in `--config-dir`, by default in the repository
+   folder; the file is read, never changed. Version 2: its `observation` section (destination,
+   namespace, free text, path treatment, predicate). Version 1 has no such section: the documented
+   defaults apply (`file`, namespace `observation`, free text off, paths pseudonymized, predicate
+   `default`). A refused configuration exits 3 (`config_refused`); a predicate the observer does
+   not know exits 3 (`predicate_unknown`).
+2. **Deliveries** from Git: merges on `--main` (default `refs/remotes/origin/main`) whose subject
+   names a pull request, joined to the row of `--registry` (default `docs/delivery/packages.md`)
+   whose id matches `--delivery-pattern` (default: any event identifier) and links that pull
+   request. Worktrees from `git worktree list`; work windows from each worktree's `HEAD` reflog.
+3. **Telemetry**, read only below the declared folders, through the versioned adapters of
+   `@temrax/telemetry`:
+   - Claude Code transcripts below `--claude-projects` (default `<home>/.claude/projects`), only in
+     a project folder whose name is the encoded folder of exactly one worktree of the repository;
+   - Codex rollouts below `--codex-sessions` (default `<home>/.codex/sessions`), only those whose
+     first line records the folder of a worktree of the repository (the folder is compared and
+     never written);
+   - router results (`result.json`) below each `--router-results` folder: a result is journaled
+     with the delivery its reviewed commit binds to by ancestry, or without a delivery when it
+     names no commit (another format); a result whose commit binds to no delivery yet is not
+     journaled and counted (`router_results_awaiting_binding`), so its journal entry never has to
+     change when the delivery merges. The probe gates a result shows are a cost gap
+     (`router-probe-gate`), since result version 1 records no probe cost.
+     A file that is a link or exceeds its bound is refused and counted, never read. A default folder
+     that does not exist is read as nothing; a folder given by option must exist (`source_missing`).
+4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the
+   journal's owner, into the stream's journal (`file` or `git-ref`). An event the journal already
+   holds is not appended again.
+5. **Analysis and report** of the stream's journal only: attribution by work windows, valuation
+   with the bundled price catalog, the configured predicate, `--expect` as the adapters every
+   delivery is expected to have events of. The report is written as two new files,
+   `<root>/.temrax/<namespace>/<stream>/reports/<UTC time>.md` and `.json`; `--root` (default the
+   repository folder) is the folder that holds the namespace.
+
+`observe` writes nothing outside the namespace: no file of the repository, no branch, no
+configuration, no telemetry file. The output line: `command`, `exit`, `stream`, `collect` (the
+collector's status), `emitted` (inbox outcomes), `appended`, `journalLines`, `deliveries`, `gaps`,
+`report` and `reportJson` (the two places relative to the root). Exit 0 when the collector
+collected and the report was written; 1 when the collector did not collect (busy, broken journal),
+the report then shows what the journal held; 3 for a refused command line or configuration.
+
+The report's sections, states and gaps are fixed English identifiers; the observer package's
+README lists them. A display per locale is a later phase.
+
+Git runs only the observer's read-only forms (no transport, no user or system configuration); unlike
+`route`, `observe` takes the `git` the search path names, as the observer package does.
