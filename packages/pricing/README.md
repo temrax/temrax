@@ -1,8 +1,8 @@
 # Price catalog and cost estimate
 
-`@temrax/pricing` holds the dated price catalog shared by routing and observation, and the cost
-arithmetic over it. It reads no files and makes no network calls. Valuation of results is not part
-of it.
+`@temrax/pricing` holds the dated price catalog shared by routing and observation, the cost
+arithmetic over it, and the valuation of observed usage. It reads no files, makes no network calls
+and imports no other Temrax package.
 
 ## Catalog
 
@@ -47,3 +47,48 @@ micro-USD; amounts are rounded to whole micro-USD.
   paid is 0; under `api` billing it is the exact amount or `null` when only a range is known. A
   missing entry, a missing or inconsistent usage and a prompt above `promptThreshold` leave the
   API equivalent `null`; a missing entry leaves both amounts `null`.
+
+## Valuation
+
+Valuation prices observed usage in nano-USD (10⁻⁹ USD) as `bigint`, with integer arithmetic only: a
+rate or recorded amount is taken at its exact value with nine decimal places (`toNano`; a value that
+needs more places is no rate), tokens × rate per million is summed exactly, and each valuation is
+rounded once to whole nano-USD (half up when exact; down for the lower and up for the upper bound of
+an interval). `formatUsd(nano)` writes an amount as USD text with nine decimal places.
+
+The usage is `{ provider, model, tokens }` with the five neutral counts `input`, `cachedInput`,
+`cacheWrite`, `output` and `reasoning`, each a safe integer of at least 0 or `null` (not reported),
+and no other member. The provider must be the catalog entry's. Parts must lie within their totals.
+
+- `valueResponse(catalog, usage)` values one model response. The response's prompt decides its tier
+  for the whole response: above `longContext.thresholdInputTokens` the long-context rates, above
+  `promptThreshold.inputTokens` the prompt-threshold rates, otherwise the standard rates; both at
+  once is a gap, since the catalog does not say how they combine. Each token is priced at the rate
+  of its kind in that tier: plain input, cache reads, cache writes, output, reasoning (a higher tier
+  prices reasoning at its output rate only where the entry prices reasoning like output). A token
+  whose kind the usage leaves open (cache writes, whose tier no source reports; an unreported part)
+  may take any rate its kind allows, so the result is an `interval` from its lowest to its highest
+  rate; otherwise it is `exact`. The result names the tier and the entry's `retrievedAt`.
+- `valueAttempt(catalog, { usage, recordedUsd })` values a router attempt from its summed usage, for
+  use only where no per-response usage of that attempt exists. It asserts an upper bound only
+  (method `upper`): the amount the result recorded (`source: 'recorded'`), or else the highest
+  amount the summed tokens can cost at the standard rates and at every tier the summed input passed
+  (`source: 'usage'`). `longContext` is `possible` when the summed input passed a tier threshold:
+  the bound then prices every token at the higher tier, although single responses may have stayed
+  below it, an overstatement the report names; `excluded` when it did not; `not-assessed` without a
+  readable usage or catalog entry.
+- `sumValuations(valuations)` sums the valued parts and counts every gap beside the amount by its
+  reason. Its `method` is `upper` when any part asserts only an upper bound (then `minNano` is
+  `null`), `interval` when any part is an interval, `exact` otherwise, `null` when nothing was
+  valued.
+
+A gap is `{ status: 'gap', reason }`, never an amount of 0: `model_not_in_catalog`,
+`provider_mismatch`, `missing_usage` (no input or output count), `invalid_usage` (a usage or count of
+the wrong shape, or parts beyond their totals), `missing_rate` (tokens that hold a count but whose
+rate the catalog does not state, or is not exact at nano precision) and `invalid_amount` (a recorded
+amount that is not a non-negative number exact at nano precision). A part with a count of 0 needs no
+rate.
+
+Limits: catalog version 1 records the date each entry's rates were read, not the period they
+applied, so every response is valued at the entry's current rates and the result names that date.
+Only token prices are valued; per-session charges such as containers are not.
