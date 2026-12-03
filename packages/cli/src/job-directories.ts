@@ -3,19 +3,19 @@ import { join } from 'node:path';
 import * as posixSupervisor from '@temrax/supervisor/posix';
 import type { State } from '@temrax/supervisor/posix';
 
-// What `doctor` learns about the last job of one persistent slot. It never releases, cancels or
-// replaces a job, and it never writes into the slot: the supervisor inspects a disposable copy of
-// the slot's records.
-export interface SlotReport {
-  readonly slot: string;
+// What `doctor` learns about the last job of one persistent job directory of the supervisor (no
+// slot of the slots package). It never releases, cancels or replaces a job, and it never writes
+// into the job directory: the supervisor inspects a disposable copy of its records.
+export interface JobDirectoryReport {
+  readonly jobDirectory: string;
   readonly generation: number | null;
-  // `unused` when the slot holds no job yet; `not_inspected` for a Windows slot.
+  // `unused` when the job directory holds no job yet; `not_inspected` on Windows.
   readonly state: State['state'] | 'unused' | 'not_inspected';
   readonly reason: string | null;
   readonly root: { readonly pid: number; readonly created: string } | null;
 }
 
-export type SlotVerdict =
+export type JobDirectoryVerdict =
   | { readonly status: 'passed'; readonly reason: null }
   | { readonly status: 'not_run'; readonly reason: 'windows_recovers_on_start' }
   | {
@@ -23,12 +23,13 @@ export type SlotVerdict =
       readonly reason: 'job_active' | 'unconfirmed_after_keeper_loss' | 'end_unconfirmed';
     };
 
-// A slot passes when its last job has a confirmed end (or none ran). A live job and an unknown
-// end both block: a new job in that slot would be refused, and only the operator may resolve an
-// unconfirmed end after ending its processes through the operating system. A Windows slot is not
-// inspected: there inspection itself ends a job whose helper was lost, which is the next start's
-// recovery, not a report.
-export function slotVerdict(report: SlotReport): SlotVerdict {
+// A job directory passes when its last job has a confirmed end (or none ran). A live job and an
+// unknown end both block: a new job there would be refused, and only the operator may resolve an
+// unconfirmed end after ending its processes through the operating system. A Windows job directory
+// is not inspected: there inspection itself ends a job whose helper was lost (the helper's cleanup
+// ends the job object the records name, so inspecting a copy of the records would end it too),
+// which is the next start's recovery, not a report.
+export function jobDirectoryVerdict(report: JobDirectoryReport): JobDirectoryVerdict {
   switch (report.state) {
     case 'unused':
     case 'confirmed-end':
@@ -50,31 +51,31 @@ export function slotVerdict(report: SlotReport): SlotVerdict {
   }
 }
 
-function rootOf(state: State): SlotReport['root'] {
+function rootOf(state: State): JobDirectoryReport['root'] {
   return 'root' in state && state.root
     ? { pid: state.root.pid, created: state.root.created }
     : null;
 }
 
-// Copies the job records of a slot (its `generation-*` folders) into an empty folder; the
+// Copies the job records of a job directory (its `generation-*` folders) into an empty folder; the
 // compiled keeper and compiler folders stay behind.
-export function copySlotRecords(slot: string, snapshot: string): void {
-  for (const name of readdirSync(slot))
+export function copyJobRecords(jobDirectory: string, snapshot: string): void {
+  for (const name of readdirSync(jobDirectory))
     if (/^generation-[0-9]+$/u.test(name))
-      cpSync(join(slot, name), join(snapshot, name), { recursive: true });
+      cpSync(join(jobDirectory, name), join(snapshot, name), { recursive: true });
 }
 
-// Inspects the native slot of this host. On Linux the POSIX supervisor reads a copy of the slot's
+// Inspects a native job directory of this host. On Linux the POSIX supervisor reads a copy of its
 // records in `snapshot` (an empty disposable folder), so a transition it records lands in the copy.
-export function inspectNativeSlot(
-  slot: string,
+export function inspectJobDirectory(
+  jobDirectory: string,
   platform: NodeJS.Platform,
   snapshot: string,
-): SlotReport {
-  const empty = { slot, generation: null, root: null, reason: null } as const;
-  if (!existsSync(slot)) return { ...empty, state: 'unused' };
+): JobDirectoryReport {
+  const empty = { jobDirectory, generation: null, root: null, reason: null } as const;
+  if (!existsSync(jobDirectory)) return { ...empty, state: 'unused' };
   if (platform === 'win32') return { ...empty, state: 'not_inspected' };
-  copySlotRecords(slot, snapshot);
+  copyJobRecords(jobDirectory, snapshot);
   const ticket = posixSupervisor.recover(snapshot);
   if (!ticket) return { ...empty, state: 'unused' };
   const keeperCopied = existsSync(join(snapshot, `generation-${ticket.generation}`, 'keeper'));
@@ -82,7 +83,7 @@ export function inspectNativeSlot(
   if (state.state === 'launch-failed' && !keeperCopied)
     return { ...empty, generation: ticket.generation, state: 'unconfirmed', reason: UNDECIDED };
   return {
-    slot,
+    jobDirectory,
     generation: ticket.generation,
     state: state.state,
     reason: state.state === 'unconfirmed' ? state.reason : null,
@@ -93,23 +94,23 @@ export function inspectNativeSlot(
 // A launch failure the inspection of the copy would only have recorded itself (it seals a
 // generation whose parent died before its keeper record appeared) is no evidence: the real keeper
 // may have published after the copy was made. Only the records already copied count; the next
-// start in the real slot decides such a generation.
+// start in the real job directory decides such a generation.
 export const UNDECIDED = 'launch-undecided';
 
-// The program that inspects a Linux slot inside a WSL distribution. It runs on the distribution's
-// Node, beside the installed bridge, with the same POSIX supervisor the bridge uses, on a copy of
-// the slot's records in a disposable folder.
-export const WSL_SLOT_INSPECTOR = [
+// The program that inspects a Linux job directory inside a WSL distribution. It runs on the
+// distribution's Node, beside the installed bridge, with the same POSIX supervisor the bridge uses,
+// on a copy of the job directory's records in a disposable folder.
+export const WSL_JOB_INSPECTOR = [
   "'use strict';",
   "const { cpSync, existsSync, mkdirSync, readdirSync } = require('node:fs');",
   "const { dirname, extname, join } = require('node:path');",
   "const { pathToFileURL } = require('node:url');",
-  'const [bridge, slot, snapshot] = process.argv.slice(1);',
-  "const print = (value) => process.stdout.write(JSON.stringify({ ...value, slot }) + '\\n');",
-  "if (!existsSync(slot)) print({ generation: null, state: 'unused', reason: null, root: null });",
+  'const [bridge, jobDirectory, snapshot] = process.argv.slice(1);',
+  "const print = (value) => process.stdout.write(JSON.stringify({ ...value, jobDirectory }) + '\\n');",
+  "if (!existsSync(jobDirectory)) print({ generation: null, state: 'unused', reason: null, root: null });",
   "else import(pathToFileURL(join(dirname(bridge), 'posix', 'index' + extname(bridge))).href).then((supervisor) => {",
   '  mkdirSync(snapshot, { recursive: true });',
-  '  for (const name of readdirSync(slot)) if (/^generation-[0-9]+$/.test(name)) cpSync(join(slot, name), join(snapshot, name), { recursive: true });',
+  '  for (const name of readdirSync(jobDirectory)) if (/^generation-[0-9]+$/.test(name)) cpSync(join(jobDirectory, name), join(snapshot, name), { recursive: true });',
   '  const ticket = supervisor.recover(snapshot);',
   "  if (!ticket) return print({ generation: null, state: 'unused', reason: null, root: null });",
   "  const keeperCopied = existsSync(join(snapshot, 'generation-' + ticket.generation, 'keeper'));",
@@ -132,11 +133,11 @@ const STATES = new Set([
 ]);
 
 // Reads the inspector's answer; null when it is not one.
-export function parseSlotReport(text: string): SlotReport | null {
+export function parseJobDirectoryReport(text: string): JobDirectoryReport | null {
   try {
-    const value = JSON.parse(text.trim()) as Partial<SlotReport>;
+    const value = JSON.parse(text.trim()) as Partial<JobDirectoryReport>;
     if (
-      typeof value.slot !== 'string' ||
+      typeof value.jobDirectory !== 'string' ||
       !STATES.has(String(value.state)) ||
       !(value.generation === null || Number.isSafeInteger(value.generation)) ||
       !(value.reason === null || typeof value.reason === 'string')
@@ -150,7 +151,7 @@ export function parseSlotReport(text: string): SlotReport | null {
         typeof root?.created !== 'string')
     )
       return null;
-    return value as SlotReport;
+    return value as JobDirectoryReport;
   } catch {
     return null;
   }

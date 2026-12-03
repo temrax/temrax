@@ -23,8 +23,8 @@ import {
   probeTracePasses,
   traceProbe,
 } from '../src/probe.ts';
-import { parseSlotReport, slotVerdict } from '../src/slots.ts';
-import type { SlotReport } from '../src/slots.ts';
+import { parseJobDirectoryReport, jobDirectoryVerdict } from '../src/job-directories.ts';
+import type { JobDirectoryReport } from '../src/job-directories.ts';
 import { cliBaseEnvironment } from '../src/providers.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import { gitPath, makeWorld, MODEL } from './support/world.ts';
@@ -182,8 +182,8 @@ test('an unreachable distribution is reported, not qualified', async (t) => {
   assert.equal(checks[0]?.reason, 'distribution_unreachable');
 });
 
-const slot = (fields: Partial<SlotReport>): SlotReport => ({
-  slot: '/invented/slot',
+const jobs = (fields: Partial<JobDirectoryReport>): JobDirectoryReport => ({
+  jobDirectory: '/invented/job-directory',
   generation: 3,
   state: 'confirmed-end',
   reason: null,
@@ -191,32 +191,35 @@ const slot = (fields: Partial<SlotReport>): SlotReport => ({
   ...fields,
 });
 
-test('slot verdicts: an unconfirmed job after keeper loss blocks; a confirmed end passes', () => {
-  assert.deepEqual(slotVerdict(slot({ state: 'unconfirmed', reason: 'keeper-lost' })), {
+test('job directory verdicts: an unconfirmed job after keeper loss blocks; a confirmed end passes', () => {
+  assert.deepEqual(jobDirectoryVerdict(jobs({ state: 'unconfirmed', reason: 'keeper-lost' })), {
     status: 'blocked',
     reason: 'unconfirmed_after_keeper_loss',
   });
-  assert.deepEqual(slotVerdict(slot({ state: 'unconfirmed', reason: 'record-unreadable' })), {
-    status: 'blocked',
-    reason: 'end_unconfirmed',
-  });
-  assert.deepEqual(slotVerdict(slot({ state: 'running' })), {
+  assert.deepEqual(
+    jobDirectoryVerdict(jobs({ state: 'unconfirmed', reason: 'record-unreadable' })),
+    {
+      status: 'blocked',
+      reason: 'end_unconfirmed',
+    },
+  );
+  assert.deepEqual(jobDirectoryVerdict(jobs({ state: 'running' })), {
     status: 'blocked',
     reason: 'job_active',
   });
   for (const state of ['confirmed-end', 'launch-failed', 'crash-cleanup', 'unused'] as const)
-    assert.deepEqual(slotVerdict(slot({ state })), { status: 'passed', reason: null });
+    assert.deepEqual(jobDirectoryVerdict(jobs({ state })), { status: 'passed', reason: null });
 });
 
-test('the WSL slot inspector answer is read strictly', () => {
-  const good = JSON.stringify(slot({ state: 'unconfirmed', reason: 'keeper-lost' }));
-  assert.equal(parseSlotReport(good)?.reason, 'keeper-lost');
+test('the WSL job directory inspector answer is read strictly', () => {
+  const good = JSON.stringify(jobs({ state: 'unconfirmed', reason: 'keeper-lost' }));
+  assert.equal(parseJobDirectoryReport(good)?.reason, 'keeper-lost');
   for (const bad of [
     'not json',
-    JSON.stringify({ ...slot({}), state: 'released' }),
-    JSON.stringify({ ...slot({}), root: { pid: 'one', created: 'x' } }),
+    JSON.stringify({ ...jobs({}), state: 'released' }),
+    JSON.stringify({ ...jobs({}), root: { pid: 'one', created: 'x' } }),
   ])
-    assert.equal(parseSlotReport(bad), null);
+    assert.equal(parseJobDirectoryReport(bad), null);
 });
 
 test(
@@ -226,7 +229,7 @@ test(
     const world = makeWorld(t);
     const places = placesOf(world.home);
     createPrivateFolder(places.state, process.platform, process.env);
-    const ticket = await startPosix(places.nativeSlot, {
+    const ticket = await startPosix(places.nativeJobDirectory, {
       executable: process.execPath,
       cwd: world.root,
       args: ['-e', 'setTimeout(() => {}, 120000)'],
@@ -256,7 +259,7 @@ test(
       assert.ok(Date.now() < end);
       await new Promise((resolve) => setTimeout(resolve, 20));
     }
-    const before = world.listing(places.nativeSlot);
+    const before = world.listing(places.nativeJobDirectory);
     const exit = await run(['doctor'], world.host);
     assert.equal(exit, EXIT.domainBlocked);
     const result = report(world);
@@ -266,7 +269,7 @@ test(
     assert.equal(jobs?.detail.generation, 1);
     assert.ok(result.operatorSteps.some((step) => step.includes('never releases or replaces it')));
     // Nothing was released or replaced: the slot is as it was, and still unconfirmed.
-    assert.deepEqual(world.listing(places.nativeSlot), before);
+    assert.deepEqual(world.listing(places.nativeJobDirectory), before);
     assert.deepEqual(inspectPosix(ticket), { state: 'unconfirmed', reason: 'keeper-lost' });
     // A route job needs that slot: it is blocked, and no replacement generation appears.
     const stub = claudeStub(join(world.root, 'claude'), {
@@ -299,7 +302,7 @@ test(
     );
     assert.equal(exit2, EXIT.jobBlocked);
     assert.deepEqual(stub.calls(), []);
-    assert.deepEqual(world.listing(places.nativeSlot), before);
+    assert.deepEqual(world.listing(places.nativeJobDirectory), before);
     assert.deepEqual(inspectPosix(ticket), { state: 'unconfirmed', reason: 'keeper-lost' });
   },
 );
@@ -308,7 +311,7 @@ test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t)
   const world = makeWorld(t);
   const places = placesOf(world.home);
   createPrivateFolder(places.state, process.platform, process.env);
-  const ended = await nativeExecution(places.nativeSlot)({
+  const ended = await nativeExecution(places.nativeJobDirectory)({
     executable: process.execPath,
     cwd: world.root,
     args: ['-e', 'process.stdout.write("done")'],
@@ -317,7 +320,7 @@ test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t)
     deadline: Date.now() + 60000,
   });
   assert.equal(ended.confirmedEnd, true);
-  const before = world.listing(places.nativeSlot);
+  const before = world.listing(places.nativeJobDirectory);
   await run(['doctor'], world.host);
   const jobs = find(report(world), 'jobs.native');
   if (process.platform === 'win32') {
@@ -328,7 +331,7 @@ test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t)
     assert.equal(jobs?.status, 'passed');
     assert.equal(jobs?.detail.state, 'confirmed-end');
   }
-  assert.deepEqual(world.listing(places.nativeSlot), before);
+  assert.deepEqual(world.listing(places.nativeJobDirectory), before);
 });
 
 test(
@@ -340,7 +343,7 @@ test(
     createPrivateFolder(places.state, process.platform, process.env);
     // A request record whose parent is gone and no keeper record: the supervisor seals such a
     // generation as `launch-failed` when it inspects it.
-    const generation = join(places.nativeSlot, 'generation-1');
+    const generation = join(places.nativeJobDirectory, 'generation-1');
     mkdirSync(generation, { recursive: true });
     const boot = readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();
     const token = randomUUID();
@@ -353,7 +356,7 @@ test(
         parent: { pid: 2147483646, created: `${boot}:1` },
       }),
     );
-    const before = world.listing(places.nativeSlot);
+    const before = world.listing(places.nativeJobDirectory);
     await run(['doctor'], world.host);
     // The seal would exist only in the copy; the real keeper may publish after the copy, so the
     // generation is undecided and blocks, and the real slot stays as it was.
@@ -361,7 +364,7 @@ test(
     assert.equal(jobs?.status, 'blocked');
     assert.equal(jobs?.reason, 'end_unconfirmed');
     assert.equal(jobs?.detail.reason, 'launch-undecided');
-    assert.deepEqual(world.listing(places.nativeSlot), before);
+    assert.deepEqual(world.listing(places.nativeJobDirectory), before);
     assert.equal(existsSync(join(generation, 'keeper')), false);
     // Twin: a launch failure the slot already records is terminal evidence and passes.
     writeFileSync(join(generation, 'keeper'), `${token}\nretired`);
@@ -674,4 +677,80 @@ test('a native Windows child inherits the local application data folder, no acco
   });
   assert.deepEqual(base, { ['LOCALAPPDATA']: 'folder-value' });
   assert.deepEqual(cliBaseEnvironment('linux', { ['LOCALAPPDATA']: 'folder-value' }), {});
+});
+
+test('doctor inspects the slot state on every platform: a hold of an ended process needs a reap', async (t) => {
+  const world = makeWorld(t);
+  const state = placesOf(world.home).state;
+  // No slot state yet: one passed check, and nothing is written.
+  await run(['doctor'], world.host);
+  assert.deepEqual(find(report(world), 'slots'), {
+    id: 'slots',
+    status: 'passed',
+    reason: null,
+    detail: { locations: 0 },
+  });
+  assert.equal(existsSync(join(state, 'execution')), false);
+  // A hold whose process ended (an invented identity of this platform's form that no process has).
+  const linux = process.platform !== 'win32';
+  const holder = {
+    pid: 4194301,
+    created: linux
+      ? ['0123abcd', '0000', '4000', '8000', '00000000beef'].join('-') + ':12345'
+      : '133000000000000000',
+  };
+  const location = join(state, 'execution', 'toy-pool');
+  mkdirSync(location, { recursive: true });
+  const hold = {
+    acquisition: 'c'.repeat(32),
+    holder,
+    label: 'toy',
+    slots: [1],
+    acquiredAt: '2026-01-01T00:00:00.000Z',
+    deadline: '2026-01-01T01:00:00.000Z',
+    job: null,
+    leases: [],
+    cancel: null,
+  };
+  const record = {
+    schemaVersion: 1,
+    revision: 1,
+    load: [hold],
+    window: null,
+    waiting: [],
+    reaped: [],
+  };
+  writeFileSync(join(location, 'state.json'), JSON.stringify(record));
+  const before = readFileSync(join(location, 'state.json'));
+  assert.equal(await run(['doctor'], world.host), EXIT.domainBlocked);
+  const blocked = find(report(world), 'slots.toy-pool');
+  assert.equal(blocked?.status, 'blocked');
+  assert.equal(blocked?.reason, 'reap_needed');
+  assert.deepEqual(
+    (blocked?.detail.holds as { holderState: string }[]).map((entry) => entry.holderState),
+    ['ended'],
+  );
+  assert.ok(report(world).operatorSteps.some((step) => step.includes('temrax slot reap')));
+  // The doctor only reads: the record is unchanged and no lock file stays.
+  assert.deepEqual(readFileSync(join(location, 'state.json')), before);
+  assert.deepEqual(readdirSync(location), ['state.json']);
+  // An unreadable record blocks and is never replaced.
+  writeFileSync(join(location, 'state.json'), 'not a record');
+  await run(['doctor'], world.host);
+  assert.equal(find(report(world), 'slots.toy-pool')?.reason, 'state_unreadable');
+  assert.equal(readFileSync(join(location, 'state.json'), 'utf8'), 'not a record');
+  // After a reap the state passes.
+  writeFileSync(join(location, 'state.json'), JSON.stringify(record));
+  const config = join(world.root, 'toy-project');
+  mkdirSync(config);
+  writeFileSync(
+    join(config, 'temrax.config.json'),
+    JSON.stringify({
+      schemaVersion: 3,
+      execution: { slots: { stateDir: 'toy-pool' }, resources: [] },
+    }),
+  );
+  assert.equal(await run(['slot', 'reap', '--config-dir', config], world.host), EXIT.passed);
+  await run(['doctor'], world.host);
+  assert.equal(find(report(world), 'slots.toy-pool')?.status, 'passed');
 });

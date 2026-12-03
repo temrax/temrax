@@ -31,6 +31,8 @@ export interface Host {
   readonly transport: Transport;
   // Writes one line of standard output.
   readonly write: (line: string) => void;
+  // Passes on the output of a command `slot run` started; standard output stays the one line.
+  readonly output: (channel: 'stdout' | 'stderr', bytes: Uint8Array) => void;
   // The supervised execution of a native slot.
   readonly execution: (slot: string) => Execution;
   // The supervised execution of a Linux slot in a WSL distribution.
@@ -74,6 +76,7 @@ export function processHost(): Host {
     node: process.execPath,
     transport: (url, init) => fetch(url, init),
     write: (line) => process.stdout.write(`${line}\n`),
+    output: (_channel, bytes) => process.stderr.write(bytes),
     execution: (slot) => nativeExecution(slot),
     wslExecution: (options) => wslExecution(options),
     wslShell: runWslShell,

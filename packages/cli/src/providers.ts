@@ -29,7 +29,7 @@ export interface ClientSettings {
 export interface AdapterInput {
   readonly profiles: readonly ModelProfile[];
   readonly settings: ClientSettings;
-  readonly nativeSlot: string;
+  readonly nativeJobDirectory: string;
   // The base environment of every CLI child; the adapters remove account and key variables.
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly transport: Transport;
@@ -120,7 +120,7 @@ export function jobAdapters(input: AdapterInput): Adapters {
   let native: Launcher | undefined;
   const nativeBinding = () =>
     (native ??= nativeLauncher({
-      slot: input.nativeSlot,
+      slot: input.nativeJobDirectory,
       codexHome: input.settings.codexHome,
     }));
   if (providers.has('openai')) {

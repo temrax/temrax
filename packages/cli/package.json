@@ -31,8 +31,10 @@
     "@temrax/core": "workspace:0.0.0",
     "@temrax/observer": "workspace:0.0.0",
     "@temrax/pricing": "workspace:0.0.0",
+    "@temrax/resources": "workspace:0.0.0",
     "@temrax/router": "workspace:0.0.0",
     "@temrax/schema": "workspace:0.0.0",
+    "@temrax/slots": "workspace:0.0.0",
     "@temrax/supervisor": "workspace:0.0.0",
     "@temrax/telemetry": "workspace:0.0.0"
   }

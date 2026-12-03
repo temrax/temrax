@@ -1,8 +1,9 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
+import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
   codexCliProvider,
@@ -11,6 +12,10 @@ import {
   wslLauncher,
 } from '@temrax/router';
 import type { ProviderAdapter } from '@temrax/router';
+import { parseSlotState } from '@temrax/schema/slot-state';
+import type { SlotState } from '@temrax/schema/slot-state';
+import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
+import { identityProbe } from '@temrax/supervisor/host';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import type { Host } from './host.ts';
@@ -24,8 +29,13 @@ import type { ProbeResult } from './probe.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
-import { inspectNativeSlot, parseSlotReport, slotVerdict, WSL_SLOT_INSPECTOR } from './slots.ts';
-import type { SlotReport } from './slots.ts';
+import {
+  inspectJobDirectory,
+  parseJobDirectoryReport,
+  jobDirectoryVerdict,
+  WSL_JOB_INSPECTOR,
+} from './job-directories.ts';
+import type { JobDirectoryReport } from './job-directories.ts';
 
 export const DOCTOR_OPTIONS = {
   ...CLIENT_OPTIONS,
@@ -189,14 +199,15 @@ export function parseWslEnvironment(text: string): WslEnvironment {
 interface Work {
   readonly folder: string;
   readonly checkouts: string;
-  // A fresh disposable slot for each check, so a check whose end stays unconfirmed blocks no other.
+  // A fresh disposable job directory for each check, so a check whose end stays unconfirmed
+  // blocks no other.
   slot(name: string): string;
-  // An empty disposable folder for a copy of a persistent slot's records.
+  // An empty disposable folder for a copy of a persistent job directory's records.
   snapshot(name: string): string;
   retained: boolean;
 }
 
-// The inspector of a persistent slot ended without a confirmed end of its own.
+// The inspector of a persistent job directory ended without a confirmed end of its own.
 const INSPECTION_UNCONFIRMED = 'inspection_unconfirmed';
 
 // One disposable folder per run, private to the user, removed at the end unless a workload's end
@@ -336,18 +347,18 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       );
     }
 
-    // Jobs left unconfirmed in the CLI's persistent slots.
-    for (const [id, slot] of [
-      ['jobs.git', places.gitSlot],
-      ['jobs.native', places.nativeSlot],
+    // Jobs left unconfirmed in the CLI's persistent job directories of the supervisor.
+    for (const [id, jobDirectory] of [
+      ['jobs.git', places.gitJobDirectory],
+      ['jobs.native', places.nativeJobDirectory],
     ] as const)
       checks.push(
-        slotCheck(id, nativeSlotReport(slot, host, work.snapshot(id)), steps, host.platform),
+        jobsCheck(id, nativeJobReport(jobDirectory, host, work.snapshot(id)), steps, host.platform),
       );
     if (settings.wsl !== undefined) {
       if (!wslPassed) checks.push(check('jobs.wsl', 'not_run', 'launcher_unqualified'));
       else {
-        const inspected = await wslSlotReport(
+        const inspected = await wslJobReport(
           linux('jobs'),
           settings.wsl,
           posix.join(linuxWork!, 'snapshot'),
@@ -355,10 +366,13 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         checks.push(
           inspected === 'unconfirmed'
             ? check('jobs.wsl', 'blocked', INSPECTION_UNCONFIRMED)
-            : slotCheck('jobs.wsl', inspected, steps, 'linux'),
+            : jobsCheck('jobs.wsl', inspected, steps, 'linux'),
         );
       }
     }
+
+    // The slot state of `temrax slot`, on every platform.
+    checks.push(...(await slotStateChecks(places.state, work.slot('identity'), steps)));
 
     // The read-profile probe of each client, under its launcher, in disposable folders.
     const clients: string[] = [];
@@ -450,12 +464,12 @@ async function versionCheck(
     : check(id, 'passed', null, { executable, version });
 }
 
-function nativeSlotReport(slot: string, host: Host, snapshot: string): SlotReport {
+function nativeJobReport(jobDirectory: string, host: Host, snapshot: string): JobDirectoryReport {
   try {
-    return inspectNativeSlot(slot, host.platform, snapshot);
+    return inspectJobDirectory(jobDirectory, host.platform, snapshot);
   } catch {
     return {
-      slot,
+      jobDirectory,
       generation: null,
       state: 'unconfirmed',
       reason: 'record-unreadable',
@@ -464,14 +478,15 @@ function nativeSlotReport(slot: string, host: Host, snapshot: string): SlotRepor
   }
 }
 
-// The report of the WSL slot, or `unconfirmed` when the inspector's own end was not confirmed.
-async function wslSlotReport(
+// The report of the WSL job directory, or `unconfirmed` when the inspector's own end was not
+// confirmed.
+async function wslJobReport(
   execution: Execution,
   wsl: NonNullable<ClientSettings['wsl']>,
   snapshot: string,
-): Promise<SlotReport | 'unconfirmed'> {
-  const unreadable: SlotReport = {
-    slot: wsl.slot,
+): Promise<JobDirectoryReport | 'unconfirmed'> {
+  const unreadable: JobDirectoryReport = {
+    jobDirectory: wsl.slot,
     generation: null,
     state: 'unconfirmed',
     reason: 'record-unreadable',
@@ -481,36 +496,148 @@ async function wslSlotReport(
     const result = await execution({
       executable: wsl.node,
       cwd: '/',
-      args: ['-e', WSL_SLOT_INSPECTOR, wsl.bridge, wsl.slot, snapshot],
+      args: ['-e', WSL_JOB_INSPECTOR, wsl.bridge, wsl.slot, snapshot],
       env: { PATH: LINUX_PATH },
       input: '',
       deadline: Date.now() + PROBE_MS,
     });
     if (!result.confirmedEnd || result.code !== 0) return unreadable;
-    return parseSlotReport(result.stdout) ?? unreadable;
+    return parseJobDirectoryReport(result.stdout) ?? unreadable;
   } catch (error) {
     if (error instanceof UnconfirmedEnd) return 'unconfirmed';
     return unreadable;
   }
 }
 
-function slotCheck(
+function jobsCheck(
   id: string,
-  report: SlotReport,
+  report: JobDirectoryReport,
   steps: string[],
   platform: NodeJS.Platform,
 ): Check {
-  const verdict = slotVerdict(report);
+  const verdict = jobDirectoryVerdict(report);
   const detail = { ...report };
   if (verdict.reason === 'unconfirmed_after_keeper_loss')
     steps.push(
-      `The job of generation ${report.generation} in slot ${report.slot} has no confirmed end: its keeper was lost. Temrax never releases or replaces it. End every process it may have left through the operating system (${platform === 'win32' ? 'restart the host' : 'restart the host, or for a WSL slot run wsl --shutdown'}), then move the slot folder aside.`,
+      `The job of generation ${report.generation} in the job directory ${report.jobDirectory} has no confirmed end: its keeper was lost. Temrax never releases or replaces it. End every process it may have left through the operating system (${platform === 'win32' ? 'restart the host' : 'restart the host, or for a WSL job directory run wsl --shutdown'}), then move the job directory aside.`,
     );
   if (verdict.reason === 'end_unconfirmed')
     steps.push(
-      `The job of generation ${report.generation} in slot ${report.slot} has no confirmed end (${report.reason}). Find out why before moving the slot folder aside.`,
+      `The job of generation ${report.generation} in the job directory ${report.jobDirectory} has no confirmed end (${report.reason}). Find out why before moving the job directory aside.`,
     );
   return check(id, verdict.status, verdict.reason, detail);
+}
+
+// How long `doctor` waits for the state lock of a slot state location before it reports it busy.
+const SLOT_LOCK_WAIT_MS = 5000;
+
+type HolderState = 'living' | 'ended' | 'unknown';
+
+// One check per slot state location below `<state>/execution` (a folder whose name is a state
+// folder name), or one `slots` check when none exists. The record is read through the slots file
+// backend (which takes the state lock for the read, as every reader does) and the schema's reader;
+// whether a holder or a waiting contender lives is asked of the supervisor's identity probe, whose
+// Windows helper is built in a disposable folder. Jobs are not inspected: on Windows inspection
+// would end a job whose helper was lost; `temrax slot reap` decides them.
+export async function slotStateChecks(
+  stateRoot: string,
+  helperFolder: string,
+  steps: string[],
+): Promise<Check[]> {
+  const folder = join(stateRoot, 'execution');
+  // A state folder name is one lowercase name without a dot; the job directories beside it are not.
+  const stateFolder = (name: string) => {
+    try {
+      slotStateLocation(stateRoot, name);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const names = existsSync(folder)
+    ? readdirSync(folder, { withFileTypes: true })
+        .filter((entry) => entry.isDirectory() && stateFolder(entry.name))
+        .map((entry) => entry.name)
+        .sort()
+    : [];
+  if (names.length === 0) return [check('slots', 'passed', null, { locations: 0 })];
+  const identity = identityProbe(helperFolder);
+  const checks: Check[] = [];
+  for (const name of names) {
+    const id = `slots.${name}`;
+    const location = slotStateLocation(stateRoot, name);
+    let text: string | null;
+    try {
+      text = await fileSlotBackend(location, identity, { lockWaitMs: SLOT_LOCK_WAIT_MS }).read();
+    } catch (error) {
+      const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
+      if (code === 'state_busy')
+        steps.push(
+          `The state lock of the slot state ${location} stayed taken. A lock file of a living process or one that names no process keeps it; find its owner before removing a lock file.`,
+        );
+      checks.push(check(id, 'blocked', code, { location }));
+      continue;
+    }
+    if (text === null) {
+      checks.push(check(id, 'passed', null, { location, revision: 0, holds: [], waiting: [] }));
+      continue;
+    }
+    let state: SlotState;
+    try {
+      state = parseSlotState(text);
+    } catch {
+      steps.push(
+        `The slot state ${location} cannot be read; Temrax never replaces it. Move the folder aside once no process uses it.`,
+      );
+      checks.push(check(id, 'blocked', 'state_unreadable', { location }));
+      continue;
+    }
+    const ask = (holder: { readonly pid: number; readonly created: string }): HolderState =>
+      identity.state(holder);
+    const holds = [
+      ...state.load.map((hold) => ({ hold, entry: 'load' as const })),
+      ...(state.window === null ? [] : [{ hold: state.window, entry: 'window' as const }]),
+    ].map(({ hold, entry }) => ({
+      acquisition: hold.acquisition,
+      entry,
+      label: hold.label,
+      slots: entry === 'load' ? (hold as { slots: readonly number[] }).slots : [],
+      holderState: ask(hold.holder),
+      cancelRequested: hold.cancel !== null,
+    }));
+    const now = Date.now();
+    const waiting = state.waiting.map((contender) => ({
+      acquisition: contender.acquisition,
+      label: contender.label,
+      request: contender.request,
+      holderState: ask(contender.holder),
+      deadlinePassed: Date.parse(contender.deadline) <= now,
+    }));
+    const states = [...holds, ...waiting].map((entry) => entry.holderState);
+    const reason = states.includes('ended')
+      ? 'reap_needed'
+      : states.includes('unknown')
+        ? 'holder_unknown'
+        : null;
+    if (reason === 'reap_needed')
+      steps.push(
+        `A hold or waiting contender of the slot state ${location} belongs to an ended process. Run temrax slot reap; a hold it keeps with run_unconfirmed or lease_unconfirmed needs temrax slot release --operator after its processes or its resource were ended through the operating system.`,
+      );
+    if (reason === 'holder_unknown')
+      steps.push(
+        `The process of a hold or waiting contender of the slot state ${location} could not be identified; Temrax keeps it until the host answers.`,
+      );
+    checks.push(
+      check(id, reason === null ? 'passed' : 'blocked', reason, {
+        location,
+        revision: state.revision,
+        holds,
+        waiting,
+        reaped: state.reaped.length,
+      }),
+    );
+  }
+  return checks;
 }
 
 // The read-profile probe of one client: the same adapter `route` uses, on the subscription, in a
@@ -592,7 +719,8 @@ export interface WslQualification {
 }
 
 // Qualifies the `wsl` launcher: the distribution's environment first (interop disabled, keeper
-// compiler), then a process tree through the bridge in a disposable Linux slot. Reports only.
+// compiler), then a process tree through the bridge in a disposable Linux job directory. Reports
+// only.
 export async function qualifyWsl(
   host: Pick<Host, 'wslShell' | 'wslExecution'>,
   wsl: NonNullable<ClientSettings['wsl']>,

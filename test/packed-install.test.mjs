@@ -28,6 +28,8 @@ const folders = [
   'telemetry',
   'observer',
   'supervisor',
+  'resources',
+  'slots',
   'router',
   'cli',
 ];

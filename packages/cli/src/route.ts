@@ -207,7 +207,7 @@ async function bindJob(
   let read;
   try {
     read = await readGitObjects({
-      execution: host.execution(places.gitSlot),
+      execution: host.execution(places.gitJobDirectory),
       node: host.node,
       git: request.git,
       repository: request.repository,
@@ -278,7 +278,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     const { adapters, launchers } = jobAdapters({
       profiles,
       settings,
-      nativeSlot: places.nativeSlot,
+      nativeJobDirectory: places.nativeJobDirectory,
       environment: cliBaseEnvironment(host.platform, host.environment),
       transport: host.transport,
       maxBudgetUsd: config.router.maxBudgetUsd,
