@@ -81,8 +81,26 @@ test('a growing transcript keeps its event ids; a caller session is kept', () =>
   const later = eventsOf(read(textOf(lines))).map((event) => event.eventId);
   assert.equal(early.length, 1);
   assert.equal(later[0], early[0]);
-  const [event] = eventsOf(read(fixtureText(name), telemetry));
-  assert.equal(event!.context.session, telemetry.context.session);
+  const named = eventsOf(read(fixtureText(name), telemetry));
+  assert.deepEqual(
+    named.map((event) => [event.kind, event.context.session]),
+    [
+      ['usage', telemetry.context.session],
+      ['usage', telemetry.context.session],
+    ],
+  );
+});
+
+test('a line above the line bound is a counted gap; the record is read on', () => {
+  const long = JSON.stringify({
+    type: 'user',
+    sessionId: 'example-session-1',
+    version: '2.1.334',
+    message: { content: 'x'.repeat(8 * 1024 * 1024) },
+  });
+  const lines = read(`${long}\n${fixtureText(name)}`);
+  assert.deepEqual(kindsOf(lines), ['gap', 'usage', 'usage']);
+  assert.deepEqual(gapsOf(lines), [gap('source', 'invalid_record')]);
 });
 
 test('claim 8: unreadable lines and an unfinished last line are counted gaps; the rest is read', () => {
