@@ -64,7 +64,7 @@ try {
   process.exit(2);
 }
 if (!takeTokens()) say('violation');
-say(`held ${hold.acquisition} ${hold.slots.join(',')}`);
+say(`held ${hold.acquisition} ${hold.slots.join(',')} ${taken.join(',')}`);
 
 async function release() {
   returnTokens();

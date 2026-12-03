@@ -1,9 +1,9 @@
 # @temrax/slots
 
 N load slots and one exclusive window per state location, in platform-neutral Node
-(REQ-SLOTS-001, REQ-SLOTS-003, REQ-SLOTS-004, REQ-SUP-005, REQ-NFR-004; claim 10). Protected runs
-go through the supervisor; whether a process lives and whether a run ended is asked of the
-supervisor, never inferred from time. Records
+(REQ-SLOTS-001, REQ-SLOTS-003, REQ-SLOTS-004, REQ-SUP-005 and the requirement that the core needs
+neither PowerShell nor WSL; claim 10). Protected runs go through the supervisor; whether a process
+lives and whether a run ended is asked of the supervisor, never inferred from time. Records
 [0007](../../docs/architecture/adr/0007-job-lifecycle-and-supervision.md) decisions 6, 8 and 9 and
 [0008](../../docs/architecture/adr/0008-persistence-and-state.md) decision 2.
 
@@ -97,7 +97,9 @@ The state location is `slotStateLocation(stateRoot, stateDir)` =
 
 The job directories of protected runs are `<stateRoot>/execution/<stateDir>.jobs/<acquisition>`
 (a state folder name never holds a dot), apart from the state location and from the CLI's job
-directories; `<…>.jobs/identity` holds the supervisor's Windows helper for identity questions.
+directories; `<…>.jobs/identity` holds the supervisor's Windows helper for identity questions. On
+Windows the supervisor builds its helper only in folders that no one but the user may write, so the
+state root must be such a folder (as the CLI's state folder below the user's home is).
 
 ## Refusals
 

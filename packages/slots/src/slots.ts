@@ -188,11 +188,16 @@ export function slotJobRoot(stateRoot: string, stateDir: string): string {
   return slotStateLocation(stateRoot, stateDir) + '.jobs';
 }
 
-function inheritedEnvironment(): Record<string, string> {
-  const environment: Record<string, string> = {};
-  const seen = new Set<string>();
+const nameKey = (name: string) => (process.platform === 'win32' ? name.toUpperCase() : name);
+/**
+ * The run's own values over the caller's environment, one entry per name as the platform compares
+ * names; inherited entries the supervisor cannot pass on are left out.
+ */
+function runEnvironment(extra: Readonly<Record<string, string>>): Record<string, string> {
+  const environment: Record<string, string> = { ...extra };
+  const seen = new Set(Object.keys(extra).map(nameKey));
   for (const [name, value] of Object.entries(process.env)) {
-    const key = process.platform === 'win32' ? name.toUpperCase() : name;
+    const key = nameKey(name);
     if (
       value === undefined ||
       !environmentName.test(name) ||
@@ -519,9 +524,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           executable: command.executable,
           cwd: command.cwd,
           args: command.args,
-          ...(Object.keys(extra).length > 0
-            ? { env: { ...inheritedEnvironment(), ...extra } }
-            : {}),
+          ...(Object.keys(extra).length > 0 ? { env: runEnvironment(extra) } : {}),
           timeoutMs: Math.min(2147483647, remaining),
           capture: {
             output(channel, bytes) {
