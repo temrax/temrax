@@ -6,6 +6,11 @@ move from an external review tool to the Temrax router at a pinned revision. Thi
 the first pin has no predecessor, so stage-0 CI and one review through the external tool check it,
 and that combination is also its fallback.
 
+Status: this note records the design of the first pin. Later rule pull requests replaced decision 3
+(the router is `required` since `pin-3`), decision 7 (the Codex CLI is the OpenAI reviewer's
+subscription fallback since `pin-2`) and decision 9 (no fallback to the external tool while the
+router is `required`); [self-hosting](../delivery/self-hosting.md) holds the current rules.
+
 ## Decisions
 
 1. **Tag.** `pin-1`, an annotated tag on a commit of `main` whose required checks are green: the

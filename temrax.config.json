@@ -6,8 +6,9 @@
       { "role": "review-of-claude", "profiles": ["openai-review"] },
       { "role": "review-of-codex", "profiles": ["anthropic-review"] }
     ],
-    "maxBudgetUsd": 20,
-    "timeoutMs": 1800000
+    "maxBudgetUsd": 5,
+    "timeoutMs": 1800000,
+    "effectLevel": "required"
   },
   "models": [
     {
@@ -51,10 +52,10 @@
       },
       {
         "component": "router",
-        "stage": "observing",
-        "date": "2026-12-02",
-        "evidence": "docs/delivery/router-evidence.md",
-        "decision": "first pin pin-1, pull request #33"
+        "stage": "required",
+        "date": "2026-12-03",
+        "evidence": "docs/delivery/self-hosting.md",
+        "decision": "owner decision after the trial, pin pin-3, pull request #48"
       }
     ]
   }

@@ -58,6 +58,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M1.19  | Cost bound per model response                                  | REQ-ROUTER-016                                                                                                               | delivered | [#40](https://github.com/temrax/temrax/pull/40) |
 | M1.20  | Raise the pin to pin-2                                         | REQ-DIST-006                                                                                                                 | delivered | [#41](https://github.com/temrax/temrax/pull/41) |
 | M1.21  | Cost bound from usage reported per response                    | REQ-ROUTER-016, REQ-ROUTER-019                                                                                               | delivered | [#44](https://github.com/temrax/temrax/pull/44) |
+| M1.22  | Raise the pin to pin-3 and the router stage to required        | REQ-DIST-006                                                                                                                 | delivered | [#48](https://github.com/temrax/temrax/pull/48) |
 
 ## M2
 
