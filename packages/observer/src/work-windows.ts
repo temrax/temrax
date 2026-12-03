@@ -247,10 +247,7 @@ export async function readWorkWindows(
         stretchesWithoutDelivery += 1;
         continue;
       }
-      const start =
-        instant(stretch.from) < instant(place.since)
-          ? place.since
-          : stretch.from;
+      const start = instant(stretch.from) < instant(place.since) ? place.since : stretch.from;
       if (stretch.to !== null && instant(stretch.to) <= instant(start)) continue;
       const span = sha256([ADAPTER, place.session, worktreeKey, String(index)].join('\n'));
       lines.push(edgeLine(input, span, delivery, place.session, 'start', start));
