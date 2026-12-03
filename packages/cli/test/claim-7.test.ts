@@ -56,8 +56,10 @@ type State =
 const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
 function git(repository: string, ...args: string[]): string {
+  // Git's warnings (a ref that holds no object id) stay out of the test output.
   return execFileSync(gitPath(), ['-C', repository, ...args], {
     encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'pipe'],
     env: {
       ...process.env,
       GIT_CONFIG_NOSYSTEM: '1',
@@ -103,6 +105,40 @@ function stepsOf(outcomes: string): Step[][] {
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line) as Step[]);
+}
+
+// Everything observation holds in a repository, as comparable lines: every path below the
+// namespace folder with its kind and, for a file, the SHA-256 of its bytes; every loose ref file
+// below `refs/temrax/` with the SHA-256 of its raw content (a ref that holds no object id
+// included); the packed refs below that prefix; and the refs Git lists there with their objects.
+function namespaceSnapshot(root: string): string[] {
+  const lines: string[] = [];
+  const walk = (folder: string, label: string) => {
+    if (!existsSync(folder)) return;
+    const children = readdirSync(folder, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+    for (const entry of children) {
+      const path = join(folder, entry.name);
+      const name = `${label}/${entry.name}`;
+      if (entry.isDirectory()) {
+        lines.push(`${name}/`);
+        walk(path, name);
+      } else if (entry.isFile()) lines.push(`${name} ${sha256(readFileSync(path))}`);
+      else lines.push(`${name} other`);
+    }
+  };
+  walk(join(root, '.temrax'), '.temrax');
+  walk(join(root, '.git', 'refs', 'temrax'), 'refs/temrax');
+  const packed = join(root, '.git', 'packed-refs');
+  if (existsSync(packed))
+    lines.push(
+      ...readFileSync(packed, 'utf8')
+        .split('\n')
+        .filter((line) => line.includes('refs/temrax/')),
+    );
+  lines.push(git(root, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/temrax/'));
+  return lines;
 }
 
 // Removes every trace of observation from the repository: the namespace folder and its refs.
@@ -363,6 +399,7 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
       const extra = prepare(repository, state, outcomes);
       const before = stepsOf(outcomes).length;
       const tips = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
+      const prepared = namespaceSnapshot(repository);
       if (state === 'healthy') {
         // The namespace holds both journals, the journal ref and its commits before the job.
         assert.deepEqual(tips, [4, 4]);
@@ -395,11 +432,9 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
         assert.deepEqual(await inboxGaps(repository, 'git-ref'), ['unknown_format_version']);
       }
       if (!job.modelCalls)
-        // No model call, so no observer step ran: the namespace is as it was prepared.
-        assert.deepEqual(
-          tips,
-          await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind))),
-        );
+        // No model call, so no observer step ran, and the router wrote nothing: every path, byte
+        // and ref of the namespace is as it was prepared.
+        assert.deepEqual(namespaceSnapshot(repository), prepared, `${job.name}, ${state}`);
       // Equal: exit, result bytes but the job id, answer, summary and the review request.
       assert.deepEqual(comparable(observedRun), baseline, `${job.name}, ${state}`);
       assert.deepEqual(
@@ -431,6 +466,25 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
     (JSON.parse(runResult.result) as { binding: { viewSha256: string } }).binding.viewSha256;
   assert.equal(twin.exit, EXIT.passed);
   assert.notEqual(binding(twin), binding(reference));
+});
+
+test('the namespace snapshot sees every change: an inbox file, a ref without an object id, the journal ref', (t) => {
+  const world = makeWorld(t);
+  const repository = world.repository;
+  const outcomes = join(world.root, 'observer-outcomes.jsonl');
+  prepare(repository, 'invalid-record', outcomes);
+  const records = namespaceSnapshot(repository);
+  assert.deepEqual(namespaceSnapshot(repository), records);
+  rmSync(join(repository, ...STREAM, 'inbox', INBOX_NAME(1)));
+  assert.notDeepEqual(namespaceSnapshot(repository), records);
+  prepare(repository, 'journal-corrupt', outcomes);
+  const corrupt = namespaceSnapshot(repository);
+  const garbage = join(repository, '.git', 'refs', 'temrax', 'observation', 'garbage');
+  writeFileSync(garbage, 'another text that is no object id\n');
+  const changedRef = namespaceSnapshot(repository);
+  assert.notDeepEqual(changedRef, corrupt);
+  git(repository, 'update-ref', 'refs/temrax/observation/operational/journal', world.base);
+  assert.notDeepEqual(namespaceSnapshot(repository), changedRef);
 });
 
 test('claim 7: recorded verification results replayed through the observer stay unchanged in every state', async (t) => {
