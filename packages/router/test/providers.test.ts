@@ -628,9 +628,16 @@ test('openai-agents-api: deeply nested arguments refuse their call only; the att
   assert.equal(sent.length, 2);
   assert.match(sent[0]!, /refused: invalid arguments/u);
   assert.match(sent[1]!, /1: export const example = 2;/u);
-  // The replayed call carries the arguments as the text the router read.
+  // The replayed call carries the arguments as the text the router read: the value written as
+  // JSON text where this Node can write it, `null` where it is too deep.
+  let read = 'null';
+  try {
+    read = JSON.stringify(JSON.parse(`{"path":${deep}}`));
+  } catch {
+    // stays `null`
+  }
   const replayed = (h.requests[1]!.body as { input: Record<string, unknown>[] }).input;
-  assert.equal(replayed.find((item) => item.call_id === 'call-1')?.arguments, 'null');
+  assert.equal(replayed.find((item) => item.call_id === 'call-1')?.arguments, read);
 });
 
 test('openai-agents-api: another model, effort, tool set or a stored response stops before any function call', async () => {
