@@ -1,0 +1,331 @@
+// Evidence for `postgres-docker` against a real Docker with a Linux daemon, every adapter call
+// through the supervisor's streaming execution, as the entry layer will wire it. It runs only with
+// TEMRAX_DOCKER_EVIDENCE=1 (the CI job `resources-docker` on ubuntu-latest, or a host with a Linux
+// container runtime): it pulls an image and publishes one loopback port, so the default suite
+// skips it and names the gap. With the variable set, a missing Docker fails the run.
+// TEMRAX_EVIDENCE_ROOT names the folder for the supervisor's job directories when the temporary
+// folder does not pass the supervisor's storage check (on Windows: owner and write access).
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { test } from 'node:test';
+import type { LeaseHolder, LeaseOutcome } from '@temrax/core/execution';
+import { postgresDockerAdapter, type ToolExecution } from '@temrax/resources/postgres-docker';
+import { nativeExecution } from '@temrax/supervisor/execution';
+
+const wanted = process.env.TEMRAX_DOCKER_EVIDENCE === '1';
+const gap =
+  'gap: postgres-docker against a real Docker is not shown in this run ' +
+  '(set TEMRAX_DOCKER_EVIDENCE=1 where a Docker with a Linux daemon runs)';
+// PostgreSQL 18.4, pinned by digest (PostgreSQL licence); a run may name another image.
+const image =
+  process.env.TEMRAX_EVIDENCE_IMAGE ??
+  'postgres:18.4@sha256:3a82e1f56c8f0f5616a11103ac3d47e632c3938698946a7ad26da0df1334744a';
+
+function dockerPath(): string | null {
+  const names = process.platform === 'win32' ? ['docker.exe'] : ['docker'];
+  for (const folder of (process.env.PATH ?? '').split(delimiter))
+    for (const name of names)
+      if (folder && existsSync(join(folder, name))) return join(folder, name);
+  return null;
+}
+// The Docker client's own environment for the test's direct calls (never the test runner's).
+const clientNames =
+  /^(?:PATH|HOME|USERPROFILE|PROGRAMDATA|PROGRAMFILES|SYSTEMROOT|WINDIR|TEMP|TMP|XDG_RUNTIME_DIR|DOCKER_[A-Z_]+)$/iu;
+const clientEnv: Record<string, string> = Object.fromEntries(
+  Object.entries(process.env).filter(
+    (entry): entry is [string, string] =>
+      typeof entry[1] === 'string' && clientNames.test(entry[0]),
+  ),
+);
+const hex = (bytes: number) => randomBytes(bytes).toString('hex');
+const holder = (): LeaseHolder => ({ acquisition: hex(16), entry: 'load' });
+const leased = (outcome: LeaseOutcome) => {
+  assert.equal(outcome.outcome, 'leased', JSON.stringify(outcome));
+  return outcome as Extract<LeaseOutcome, { outcome: 'leased' }>;
+};
+function filesBelow(folder: string): string[] {
+  return readdirSync(folder, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+}
+
+test(
+  'postgres-docker against a real Docker: lease, use, status, cancel, release and reap',
+  {
+    skip: wanted ? false : gap,
+    timeout: 600_000,
+  },
+  async (t) => {
+    const docker = dockerPath();
+    assert.ok(docker, 'TEMRAX_DOCKER_EVIDENCE=1 but no Docker client on the PATH');
+    const root = realpathSync.native(
+      mkdtempSync(join(process.env.TEMRAX_EVIDENCE_ROOT ?? tmpdir(), 'temrax-docker-evidence-')),
+    );
+    const container = 'temrax-evidence-' + hex(3);
+    const foreign = 'temrax-foreign-' + hex(3);
+    const port = 20000 + Math.floor(Math.random() * 9000);
+    const plain = (args: string[], input?: string) =>
+      execFileSync(docker, args, { encoding: 'utf8', input, stdio: ['pipe', 'pipe', 'ignore'] });
+    const sql = (statement: string) =>
+      plain([
+        'container',
+        'exec',
+        container,
+        'psql',
+        '--no-psqlrc',
+        '--quiet',
+        '--no-align',
+        '--tuples-only',
+        '--username',
+        'postgres',
+        '--dbname',
+        'postgres',
+        '--command',
+        statement,
+      ]).trim();
+    t.after(() => {
+      for (const name of [container, foreign])
+        try {
+          plain(['container', 'rm', '--force', '--volumes', name]);
+        } catch {
+          // absent
+        }
+      rmSync(root, { recursive: true, force: true });
+    });
+    const executions = new Map<string, ToolExecution>();
+    const execution = (lane: string): ToolExecution => {
+      let found = executions.get(lane);
+      if (!found) executions.set(lane, (found = nativeExecution(join(root, 'jobs', lane))));
+      return found;
+    };
+    const adapter = postgresDockerAdapter({
+      docker,
+      cwd: root,
+      environment: process.env,
+      execution,
+    });
+    const resource = {
+      name: 'toy-db',
+      provider: 'postgres-docker',
+      container,
+      port,
+      image,
+    } as const;
+    const timed = async <T>(label: string, work: () => Promise<T>): Promise<T> => {
+      const start = Date.now();
+      const result = await work();
+      t.diagnostic(`${label}: ${Date.now() - start} ms`);
+      return result;
+    };
+    const deadline = () => Date.now() + 240_000;
+
+    assert.deepEqual(await adapter.status(resource), {
+      available: false,
+      leases: [],
+      reason: 'unavailable',
+    });
+
+    // Two holders in parallel: one shared container, one template, two cloned databases.
+    const [a, b] = [holder(), holder()];
+    const [leaseA, leaseB] = (
+      await timed('two parallel leases (container, template, clones)', () =>
+        Promise.all([
+          adapter.lease({ resource, holder: a, deadline: deadline() }),
+          adapter.lease({ resource, holder: b, deadline: deadline() }),
+        ]),
+      )
+    ).map(leased) as [ReturnType<typeof leased>, ReturnType<typeof leased>];
+    assert.notEqual(leaseA.lease, leaseB.lease);
+    const containerId = plain(['container', 'inspect', '--format', '{{.Id}}', container]).trim();
+    assert.equal(
+      sql(
+        "SELECT count(*) FROM pg_database WHERE datname = 'temrax_template_1' AND datistemplate AND NOT datallowconn",
+      ),
+      '1',
+    );
+    assert.equal(sql("SELECT count(*) FROM pg_database WHERE datname LIKE 'temrax_b_%'"), '0');
+    assert.equal(
+      plain(['container', 'ls', '--all', '--quiet', '--filter', 'name=' + container])
+        .trim()
+        .split('\n').length,
+      1,
+    );
+
+    // Use: each holder writes into its own database with the environment it was given.
+    const use = (lease: ReturnType<typeof leased>, lane: string, statement: string) =>
+      execution(lane)({
+        executable: docker,
+        cwd: root,
+        args: [
+          'container',
+          'exec',
+          '--env',
+          'PGPASSWORD',
+          container,
+          'psql',
+          '--no-psqlrc',
+          '--quiet',
+          '--tuples-only',
+          '--no-align',
+          '--host',
+          '127.0.0.1',
+          '--username',
+          lease.environment.PGUSER!,
+          '--dbname',
+          lease.environment.PGDATABASE!,
+          '--command',
+          statement,
+        ],
+        env: { ...clientEnv, PGPASSWORD: lease.environment.PGPASSWORD! },
+        input: '',
+        sensitiveValues: [lease.environment.PGPASSWORD!],
+        deadline: Date.now() + 120_000,
+      });
+    const write =
+      'CREATE TABLE toy_item (id integer); INSERT INTO toy_item VALUES (1); SELECT count(*) FROM toy_item';
+    const used = await timed('use in both databases (parallel)', () =>
+      Promise.all([use(leaseA, 'use-a', write), use(leaseB, 'use-b', write)]),
+    );
+    for (const result of used) {
+      assert.equal(result.code, 0, result.stderr);
+      assert.equal(result.stdout.trim(), '1');
+    }
+    const hostPsql =
+      process.platform === 'win32'
+        ? null
+        : (() => {
+            for (const folder of (process.env.PATH ?? '').split(delimiter))
+              if (folder && existsSync(join(folder, 'psql'))) return join(folder, 'psql');
+            return null;
+          })();
+    if (hostPsql) {
+      // From the host through the published port, with exactly the lease environment.
+      const answer = execFileSync(
+        hostPsql,
+        ['--no-psqlrc', '--tuples-only', '--no-align', '--command', 'SELECT current_database()'],
+        {
+          encoding: 'utf8',
+          env: { PATH: process.env.PATH ?? '', ...leaseA.environment },
+        },
+      );
+      assert.equal(answer.trim(), leaseA.lease);
+      t.diagnostic('host psql reached the lease through the published port');
+    } else t.diagnostic('no host psql: the port is shown by the container binding only');
+
+    assert.deepEqual(await adapter.status(resource), {
+      available: true,
+      leases: [leaseA.lease, leaseB.lease].sort(),
+      reason: null,
+    });
+    // A resource leased twice is refused and the first lease stays.
+    assert.deepEqual(await adapter.lease({ resource, holder: a, deadline: deadline() }), {
+      outcome: 'refused',
+      reason: 'conflict',
+    });
+
+    // Cancel ends B's work in progress; its database stays until release or reap.
+    const sleeping = use(leaseB, 'use-b', 'SELECT pg_sleep(60)');
+    for (
+      let i = 0;
+      i < 100 &&
+      sql(`SELECT count(*) FROM pg_stat_activity WHERE datname = '${leaseB.lease}'`) === '0';
+      i++
+    )
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.deepEqual(
+      await timed('cancel with a running session', () => adapter.cancel(resource, b)),
+      {
+        outcome: 'ended',
+      },
+    );
+    const stopped = await sleeping;
+    assert.notEqual(stopped.code, 0);
+    assert.equal(
+      sql(`SELECT count(*) FROM pg_stat_activity WHERE datname = '${leaseB.lease}'`),
+      '0',
+    );
+    assert.equal(sql(`SELECT count(*) FROM pg_database WHERE datname = '${leaseB.lease}'`), '1');
+
+    assert.deepEqual(await timed('release', () => adapter.release(resource, a, leaseA.lease)), {
+      outcome: 'ended',
+    });
+    assert.deepEqual((await adapter.status(resource)).leases, [leaseB.lease]);
+    assert.deepEqual(
+      await timed('reap without a recorded lease', () => adapter.reap(resource, b, null)),
+      {
+        outcome: 'ended',
+      },
+    );
+    assert.deepEqual((await adapter.status(resource)).leases, []);
+
+    // A holder that crashed while building: reap removes its build database.
+    const c = holder();
+    sql(`CREATE DATABASE temrax_b_${c.acquisition}`);
+    assert.deepEqual(await adapter.reap(resource, c, null), { outcome: 'ended' });
+    assert.equal(
+      sql(`SELECT count(*) FROM pg_database WHERE datname = 'temrax_b_${c.acquisition}'`),
+      '0',
+    );
+
+    // A stopped shared container is started again, never recreated.
+    plain(['container', 'stop', container]);
+    const d = holder();
+    const leaseD = leased(
+      await timed('lease after a stop', () =>
+        adapter.lease({ resource, holder: d, deadline: deadline() }),
+      ),
+    );
+    assert.equal(
+      plain(['container', 'inspect', '--format', '{{.Id}}', container]).trim(),
+      containerId,
+    );
+    assert.deepEqual(await adapter.release(resource, d, leaseD.lease), { outcome: 'ended' });
+
+    // A container of the same name that is not the adapter's own is never started or changed.
+    const port2 = port + 1;
+    const foreignId = plain([
+      'container',
+      'create',
+      '--name',
+      foreign,
+      '--publish',
+      `127.0.0.1:${port2}:5432`,
+      image,
+    ]).trim();
+    const other = { ...resource, name: 'toy-other', container: foreign, port: port2 };
+    assert.deepEqual(
+      await adapter.lease({ resource: other, holder: holder(), deadline: deadline() }),
+      {
+        outcome: 'refused',
+        reason: 'conflict',
+      },
+    );
+    assert.deepEqual(await adapter.status(other), {
+      available: false,
+      leases: null,
+      reason: 'conflict',
+    });
+    assert.equal(
+      plain(['container', 'inspect', '--format', '{{.Id}} {{.State.Status}}', foreign]).trim(),
+      foreignId + ' created',
+    );
+
+    // The shared container remains, and no credential reached a supervisor record.
+    assert.equal(
+      plain(['container', 'inspect', '--format', '{{.Id}} {{.State.Status}}', container]).trim(),
+      containerId + ' running',
+    );
+    const secrets = [leaseA.environment.PGPASSWORD!, leaseD.environment.PGPASSWORD!];
+    const records = filesBelow(join(root, 'jobs'));
+    assert.ok(records.length > 0);
+    for (const file of records) {
+      const text = readFileSync(file, 'latin1');
+      for (const secret of secrets) assert.ok(!text.includes(secret), file);
+    }
+    t.diagnostic(`supervisor records checked: ${records.length}; lanes: ${executions.size}`);
+  },
+);
