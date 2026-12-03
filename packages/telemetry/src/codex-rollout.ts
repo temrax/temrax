@@ -88,6 +88,8 @@ const turnEdgeKeys = {
   turn_aborted: keys('type', 'root_turn_id', 'turn_id', 'reason'),
 } as const;
 const turnEdges = { task_started: 'start', task_complete: 'end', turn_aborted: 'end' } as const;
+// Line types this client version writes that never carry a token count.
+const countFree = keys('response_item', 'world_state', 'compacted');
 const tokenCountKeys = keys('type', 'info', 'rate_limits');
 const infoKeys = keys(
   'total_token_usage',
@@ -351,20 +353,21 @@ function decodeRollout(
   let uncoveredRecords = 0;
   for (const line of lines.slice(1)) {
     const document = line.json?.document;
-    if (!document) continue;
-    const payload = isPlainObject(document.payload) ? document.payload : null;
+    const payload = document && isPlainObject(document.payload) ? document.payload : null;
     // Only the lines read here are judged by their members; messages and tool calls are not read.
-    const closed = hasOnlyKeys(document, lineKeys);
-    if (document.type === 'turn_context') readTurnContext(reading, line, payload, closed);
-    else if (document.type === 'token_usage_record') uncoveredRecords++;
-    else if (document.type !== 'event_msg') continue;
-    // An event whose payload cannot be read may have been a token count: the chain breaks.
-    else if (payload === null) breakChain(reading, `usage\n${line.index}`);
-    else if (payload.type === 'token_count') {
-      if (payload.info !== null && payload.info !== undefined) uncoveredRecords = 0;
-      readTokenCount(reading, line, payload, closed);
-    } else if (Object.hasOwn(turnEdges, String(payload.type)))
-      readTurnEdge(reading, line, payload, closed);
+    const closed = document !== undefined && hasOnlyKeys(document, lineKeys);
+    if (document?.type === 'turn_context') readTurnContext(reading, line, payload, closed);
+    else if (document?.type === 'token_usage_record') uncoveredRecords++;
+    else if (document?.type === 'event_msg' && typeof payload?.type === 'string') {
+      if (payload.type === 'token_count') {
+        if (payload.info !== null && payload.info !== undefined) uncoveredRecords = 0;
+        readTokenCount(reading, line, payload, closed);
+      } else if (Object.hasOwn(turnEdges, payload.type))
+        readTurnEdge(reading, line, payload, closed);
+    }
+    // The chain of totals survives only lines known to carry no count; any other line (unreadable,
+    // of an unknown type, an event whose payload or type cannot be read) may have been a count.
+    else if (!countFree.has(String(document?.type))) breakChain(reading, `usage\n${line.index}`);
   }
   if (uncoveredRecords > 0)
     reading.out.push(

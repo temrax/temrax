@@ -267,3 +267,18 @@ test('a refused copy refuses its whole message, even beside a readable copy', ()
   mixed[2].version = '2.1.999';
   assert.deepEqual(gapsOf(read(textOf(mixed))), [gap('usage', 'invalid_record')]);
 });
+
+test('a copy with an invalid time refuses its message, in either order', () => {
+  for (const index of [1, 2]) {
+    const broken = rows();
+    broken[index].timestamp = '2030-02-30T03:00:05.000Z';
+    const lines = read(textOf(broken));
+    assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')], String(index));
+    assert.deepEqual(
+      eventsOf(lines)
+        .filter((event) => event.kind === 'usage')
+        .map((event) => (event.payload as { tokens: { output: number } }).tokens.output),
+      [60],
+    );
+  }
+});

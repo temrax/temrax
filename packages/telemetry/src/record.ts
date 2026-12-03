@@ -175,3 +175,13 @@ export function readJsonLines(
 /** A string member of an object, or `null` when it is absent or no string. */
 export const textOf = (holder: unknown, key: string): string | null =>
   isPlainObject(holder) && typeof holder[key] === 'string' ? holder[key] : null;
+
+const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+
+/** A UTC timestamp in the observer-event form that names a real calendar second. */
+export function isUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || !utcTimestamp.test(value)) return false;
+  const second = value.slice(0, 19);
+  const date = new Date(`${second}Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === second;
+}

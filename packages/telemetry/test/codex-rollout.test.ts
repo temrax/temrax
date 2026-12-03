@@ -154,7 +154,10 @@ test('usage before any model and per-response records without totals are gaps', 
 
 test('unreadable lines are counted and a growing rollout keeps its event ids', () => {
   const lines = read(`${fixtureText(name)}not json\n{"type":"event_msg"`);
-  assert.deepEqual(gapsOf(lines), [gap('source', 'invalid_record', 2)]);
+  assert.deepEqual(gapsOf(lines), [
+    gap('source', 'invalid_record', 2),
+    gap('usage', 'invalid_record'),
+  ]);
   const early = eventsOf(read(textOf(rows().slice(0, 6)))).map((event) => event.eventId);
   const later = eventsOf(read(fixtureText(name))).map((event) => event.eventId);
   assert.deepEqual(later.slice(0, 2), early);
@@ -367,4 +370,61 @@ test('a total whose input and cached input both fall is a decrease: the chain br
   );
   assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record'), gap('usage', 'missing_usage')]);
   assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 1);
+});
+
+test('a line that is unreadable or of an unknown type between totals breaks the chain', () => {
+  const total = (input: number) => ({
+    input_tokens: input,
+    cached_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    output_tokens: 1,
+    reasoning_output_tokens: 0,
+    total_tokens: input + 1,
+  });
+  const count = (second: number, now: object, last: object) =>
+    JSON.stringify({
+      timestamp: `2030-01-02T04:04:${String(second).padStart(2, '0')}.000Z`,
+      type: 'event_msg',
+      payload: {
+        type: 'token_count',
+        info: {
+          total_token_usage: now,
+          last_token_usage: last,
+          last_usage_includes_reasoning: true,
+        },
+      },
+    });
+  const [meta, context] = rows().map((line) => JSON.stringify(line));
+  const refusedCount = count(2, total(150), total(50)).replace(
+    '"type":"event_msg"',
+    '"type":"event_msg","type":"event_msg"',
+  );
+  for (const between of [
+    refusedCount,
+    '{"timestamp":"2030-01-02T04:04:02.000Z","type":"example","payload":{}}',
+  ]) {
+    const lines = read(
+      [
+        meta,
+        context,
+        count(1, total(100), total(100)),
+        between,
+        count(3, total(200), total(50)),
+        count(4, total(250), total(50)),
+      ].join('\n') + '\n',
+    );
+    const usage = eventsOf(lines).filter((event) => event.kind === 'usage');
+    assert.deepEqual(
+      usage.map((event) => [event.occurredAt, (tokens(event) as { input: number }).input]),
+      [
+        ['2030-01-02T04:04:01.000Z', 100],
+        ['2030-01-02T04:04:04.000Z', 50],
+      ],
+    );
+    assert.ok(
+      gapsOf(lines).some(
+        (entry) => entry.dimension === 'usage' && entry.reason === 'missing_usage',
+      ),
+    );
+  }
 });

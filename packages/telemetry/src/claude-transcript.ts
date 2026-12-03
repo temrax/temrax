@@ -4,6 +4,7 @@ import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts
 import {
   isCountToken,
   isPlainObject,
+  isUtcTimestamp,
   readJsonLines,
   textOf,
   TelemetryRecordRefusal,
@@ -205,14 +206,15 @@ function exactText(json: JsonRecord, value: unknown): string {
 }
 
 // An assistant line keeps the message id it names even when it is refused, so that a refused copy
-// still refuses its message: copies of one message are judged together, never one chosen.
+// still refuses its message: copies of one message are judged together, never one chosen. A copy
+// is readable only when every member read from it is valid, its time included.
 type Reading =
   | { readonly kind: 'skip' }
   | { readonly kind: 'invalid' | 'unknown_version'; readonly id: string | null }
   | {
       readonly kind: 'message';
       readonly id: string;
-      readonly occurredAt: string | null;
+      readonly occurredAt: string;
       readonly identity: string;
       readonly tokens: UsagePayload['tokens'] | 'invalid_record' | 'missing_usage';
       readonly model: string;
@@ -233,14 +235,15 @@ function readLine(line: JsonLine): Reading {
     !hasOnlyKeys(message, messageKeys) ||
     id === null ||
     model === null ||
-    textOf(document, 'sessionId') === null
+    textOf(document, 'sessionId') === null ||
+    !isUtcTimestamp(document.timestamp)
   )
     return { kind: 'invalid', id };
   const usage = message.usage;
   return {
     kind: 'message',
     id,
-    occurredAt: textOf(document, 'timestamp'),
+    occurredAt: document.timestamp as string,
     identity: exactText(line.json, [model, usage ?? null]),
     tokens: !Object.hasOwn(message, 'usage')
       ? 'missing_usage'
