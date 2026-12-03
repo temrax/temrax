@@ -1,6 +1,6 @@
 // Analysis of a journal: the full cost of every delivery (REQ-OBS-011), its measurement coverage,
-// owner interventions by class, the cost and time spent on review, QA, verification and gate
-// (REQ-NFR-007), the predicate's judgement (REQ-OBS-004), and the two cost figures: cost per checked
+// owner interventions by class, the share of cost and time spent on review, QA, verification and
+// gate, the predicate's judgement (REQ-OBS-004), and the two cost figures: cost per checked
 // delivery (unchanged) and full cost per successful delivery (failed attempts and open deliveries
 // included, unattributed cost beside it).
 import { createHash } from 'node:crypto';

@@ -1,6 +1,6 @@
 # Observer: inbox, journal, storage and privacy filter
 
-`@temrax/observer` records observation events locally (REQ-OBS-002, REQ-OBS-006, REQ-OBS-007, REQ-OBS-009, claim 20) and analyses them (REQ-OBS-003, REQ-OBS-004, REQ-OBS-011, REQ-NFR-007). It depends on `@temrax/schema`, `@temrax/core` and `@temrax/pricing` only (dependency table row 10) and on Node's file system, crypto and child-process modules; it opens no network connection. Every record passes `parseObserverEvent` or `parseJournalEntry` of `@temrax/schema/observer-event` before it is written. Telemetry adapters, valuation, the report and `temrax observe` are other packages.
+`@temrax/observer` records observation events locally (REQ-OBS-002, REQ-OBS-006, REQ-OBS-007, REQ-OBS-009, claim 20) and analyses them (REQ-OBS-003, REQ-OBS-004, REQ-OBS-011, and the share of cost and time the requirements register asks for per delivery). It depends on `@temrax/schema`, `@temrax/core` and `@temrax/pricing` only (dependency table row 10) and on Node's file system, crypto and child-process modules; it opens no network connection. Every record passes `parseObserverEvent` or `parseJournalEntry` of `@temrax/schema/observer-event` before it is written. Telemetry adapters, valuation, the report and `temrax observe` are other packages.
 
 ## Namespace layout
 
