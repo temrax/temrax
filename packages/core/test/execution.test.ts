@@ -31,14 +31,22 @@ function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
     (layer === undefined || error.layer === layer);
 }
 
-test("T3: this repository's own configuration stays version 2 and resolves without execution", () => {
+test("T3: this repository's own configuration is version 3 since pin-5, with the review slots", () => {
   const text = read('../../../temrax.config.json');
-  assert.equal(parseConfig(text).schemaVersion, 2);
+  assert.equal(parseConfig(text).schemaVersion, 3);
   const effective = resolveConfig({ project: text });
-  assert.equal(effective.schemaVersion, 2);
-  assert.equal(Object.hasOwn(effective, 'execution'), false);
+  assert.equal(effective.schemaVersion, 3);
   assert.deepEqual(effective.router, JSON.parse(text).router);
-  assert.deepEqual(executionSettings(effective), executionDefaults);
+  // One load slot for pinned reviews in a state folder of their own; everything else the defaults.
+  assert.deepEqual(executionSettings(effective), {
+    slots: {
+      ...executionDefaults.slots,
+      load: 1,
+      acquisitionDeadlineMs: 3600000,
+      stateDir: 'pinned-review',
+    },
+    resources: [],
+  });
 });
 
 test('T2: version-1 and version-2 projects resolve exactly as before, without execution', () => {

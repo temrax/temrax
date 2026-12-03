@@ -12,8 +12,9 @@ the acceptance of milestone M3.
   The suite recorded here is the test set of the evidence commit.
 - **CI at the evidence commit:** [run 47212193168](https://github.com/temrax/temrax/actions/runs/47212193168),
   all eight jobs passed.
-- **Stage:** slots are not in Temrax's own use yet; they enter as `observing` after this acceptance,
-  with the next pin, when the pinned review starter takes a load slot.
+- **Stage:** slots were not in Temrax's own use at the evidence commit; they entered as `observing`
+  after this acceptance with `pin-5`, when the pinned review starter took a load slot (see
+  [slots in own use](self-hosting.md#slots-in-own-use)).
 - **Acceptance rule:** every claim P3 owns has its evidence at the stated level and each protective
   claim at least one green case pair; the suite is green; this file names the state, the cases with
   results, durations and open gaps; the environment is named; no model verdict replaces a point.
@@ -189,4 +190,5 @@ reap`.
   operator release can show that the job's helper no longer works, and the slot API does not
   release without that evidence. Such a hold blocks its slot until its job directory is repaired
   outside Temrax; none occurred in any run.
-- **Own use:** the pinned review starter does not take a load slot yet; that is the next pin.
+- **Own use:** the pinned review starter took no load slot at the evidence commit; it does since
+  `pin-5` (see [slots in own use](self-hosting.md#slots-in-own-use)).

@@ -82,3 +82,4 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M3.2 | `@temrax/slots`                        | REQ-SLOTS-001, REQ-SLOTS-003, REQ-SLOTS-004, REQ-SUP-005, REQ-NFR-004                                               | delivered | [#57](https://github.com/temrax/temrax/pull/57) |
 | M3.3 | Resources `none` and `postgres-docker` | REQ-SLOTS-002, REQ-CORE-007, REQ-CORE-012                                                                           | delivered | [#56](https://github.com/temrax/temrax/pull/56) |
 | M3.4 | `temrax slot`, doctor and P3 evidence  | REQ-SLOTS-001, REQ-SLOTS-002, REQ-SLOTS-003, REQ-SLOTS-004, REQ-SUP-005, REQ-CORE-005, REQ-NFR-004                  | delivered | [#58](https://github.com/temrax/temrax/pull/58) |
+| M3.5 | Slots into own use and pin-5           | REQ-DIST-006, REQ-CONFIG-008, REQ-SLOTS-001, REQ-SUP-005                                                            | delivered | [#59](https://github.com/temrax/temrax/pull/59) |
