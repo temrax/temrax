@@ -84,12 +84,14 @@ state.
 **Jobs.** Four jobs run in every state: an approving review (exit 0), a review that requests changes
 (exit 1), a job blocked by a failed profile probe (exit 2) and a job refused before any model call
 (a prompt that embeds a raw diff, exit 2; its result is written from the job's head alone). The
-refused job makes no model call, so only the namespace prepared before it applies, and the test
-asserts that every path, node kind, file byte and ref of the namespace is unchanged after it, read
-without following a link and compared as raw bytes; a twin shows that this snapshot sees a removed
-inbox file, a rewritten ref without an object id, a moved journal ref, the namespace folder replaced
-by a link to a copy of it, and a packed ref renamed between two names that differ only in a byte
-that is not UTF-8.
+refused job makes no model call, so only the namespace prepared before it applies. The test then
+asserts that the job wrote nothing into it: a snapshot taken before and after compares the paths,
+node kinds and file bytes below the namespace folder (read without following a link), the loose and
+packed refs below `refs/temrax/` and the refs Git lists there, all as raw bytes; it does not read
+the objects behind those refs or reflogs. A twin shows that this snapshot sees a removed inbox file,
+a rewritten ref without an object id, a moved journal ref, the namespace folder replaced by a link
+to a copy of it, and a packed ref renamed between two names that differ only in a byte that is not
+UTF-8.
 
 **Compared.** The exit code, `result.json` as raw bytes, the answer file, the command's summary line
 and the review request the invented CLI received. **Normalised:** only the job id (`job` in
