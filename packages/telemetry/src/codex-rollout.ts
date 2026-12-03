@@ -190,8 +190,7 @@ function breakChain(reading: Reading, place: string) {
 // The accepted total and last response of a token count, `null` before the first response, or
 // `'refused'` when the count is not readable as this version writes it.
 function totalsOf(json: JsonRecord, payload: Record<string, unknown>, closed: boolean) {
-  if (!closed || !hasOnlyKeys(payload, tokenCountKeys) || !Object.hasOwn(payload, 'info'))
-    return 'refused';
+  if (!closed || !hasOnlyKeys(payload, tokenCountKeys)) return 'refused';
   const info = payload.info;
   if (info === null) return null; // reported before the first response
   if (!isPlainObject(info) || !hasOnlyKeys(info, infoKeys)) return 'refused';

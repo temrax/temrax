@@ -337,3 +337,34 @@ test('a token count without info, parts beyond their totals, or an unreadable tu
     gap('usage', 'missing_usage'),
   ]);
 });
+
+test('a total whose input and cached input both fall is a decrease: the chain breaks', () => {
+  const total = (input: number, cached: number) => ({
+    input_tokens: input,
+    cached_input_tokens: cached,
+    cache_write_input_tokens: 0,
+    output_tokens: 10,
+    reasoning_output_tokens: 0,
+    total_tokens: input + 10,
+  });
+  const count = (second: number, now: object, last: object) => ({
+    timestamp: `2030-01-02T04:03:${String(second).padStart(2, '0')}.000Z`,
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: { total_token_usage: now, last_token_usage: last, last_usage_includes_reasoning: true },
+    },
+  });
+  const [meta, context] = rows();
+  const lines = read(
+    textOf([
+      meta,
+      context,
+      count(1, total(1000, 500), total(1000, 500)),
+      count(2, total(900, 400), total(100, 0)),
+      count(3, total(1200, 400), total(300, 0)),
+    ]),
+  );
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record'), gap('usage', 'missing_usage')]);
+  assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 1);
+});

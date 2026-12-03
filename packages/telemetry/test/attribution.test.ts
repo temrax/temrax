@@ -132,3 +132,13 @@ test('an end closes the window of its span even without or with another work uni
     assert.deepEqual(result.unattributed, [id(4)]);
   }
 });
+
+test('a window whose start names no work unit attributes nothing', () => {
+  sequence = 0;
+  const result = attributeUsage([
+    edge(1, '2030-01-02T02:00:00Z', 'start', { session }, 'plain-span'),
+    usage(2, '2030-01-02T02:10:00Z'),
+  ]);
+  assert.deepEqual(result.attributed, []);
+  assert.deepEqual(result.unattributed, [id(2)]);
+});
