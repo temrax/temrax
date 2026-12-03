@@ -125,14 +125,14 @@ test('no contender overtakes an earlier one, whatever it requests', async (t) =>
   await holds[0]!.release();
   await settle();
   // One slot is free: enough for the later narrow request, not for the earlier wide one.
-  assert.deepEqual(order, []);
+  assert.deepEqual([...order], []);
   await holds[1]!.release();
   const admitted = await wide;
   await settle();
-  assert.deepEqual(order, ['wide']);
+  assert.deepEqual([...order], ['wide']);
   await admitted.release();
   await (await narrow).release();
-  assert.deepEqual(order, ['wide', 'narrow']);
+  assert.deepEqual([...order], ['wide', 'narrow']);
   // An earlier exclusive request is not overtaken by a later load request either.
   const held = await api.acquire(load, label);
   const windowed = api.acquire(exclusive, { label: 'window' });
