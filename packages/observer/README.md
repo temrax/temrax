@@ -85,37 +85,46 @@ several merges (a package delivered in parts).
 ### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
 
 `attributeUsage` of `@temrax/telemetry` gives a session's usage to the work unit of the one window
-that holds its time. The windows come from Git:
+that holds its time. The windows come from Git's own records of commits, never from branch names (a
+name can be deleted and reused; the commits a reflog records cannot):
 
 - **Sessions in worktrees.** The caller names each client session (as its telemetry events name it
   in `context.session`), the folder it was started in and the time of its first record. A folder
   that is no worktree of the repository (`git worktree list`) gives no window (`unplaced`).
-- **Branch lines.** A worktree's history is its `HEAD` reflog: a checkout ends one stretch and starts
-  another, a rename keeps the line and adds its old name. The oldest stretch starts at the oldest
-  entry the reflog still holds; before it there is no record of what was checked out, so no stretch
-  covers that time, and a worktree whose reflog holds nothing has no stretch.
-- **Line to delivery.** A branch line delivered a merge when a commit reachable from its local or
-  remote-tracking branches, and not from the main line, has the merge commit's tree: a squash merge
-  of a head that contains the main line has exactly that head's tree. A line that delivered exactly
-  one delivery maps to it; none (not merged yet, or the main line itself) or several give no window.
-- **Window.** For each stretch of the session's worktree whose line maps to a delivery: from the
-  later of the stretch's start and the session's first record to the stretch's end, open while the
-  line is still checked out. The window is a pair of `time_span` edges (adapter `git-work-window`,
-  phase `delivery`, activity `work`) with `context.delivery` and `context.session`; the span id is a
-  SHA-256 over the session, a SHA-256 of the worktree folder and the stretch, so no folder or branch
-  name leaves.
+- **Stretches.** A worktree's history is its `HEAD` reflog: every entry records the commit `HEAD`
+  moved to, and a checkout or reset ends one stretch and starts another (a commit, merge, rename or
+  pull keeps it). The oldest stretch starts at the oldest entry the reflog still holds; before it
+  there is no record, so no stretch covers that time, and a worktree whose reflog holds nothing has
+  no stretch.
+- **Stretch to delivery.** A stretch delivered a merge when `HEAD` held, during it, a commit with the
+  merge commit's tree that the main line does not hold: a squash merge of a head that contains the
+  main line has exactly that head's tree. A stretch that held the merged heads of exactly one
+  delivery maps to it; none (not merged yet, or the main line) or several give no window.
+- **Window.** For each stretch of the session's worktree that maps to a delivery: from the later of
+  the stretch's start and the session's first record to the stretch's end, open for the worktree's
+  present stretch. The window is a pair of `time_span` edges (adapter `git-work-window`, phase
+  `delivery`, activity `work`) with `context.delivery` and `context.session`; the span id is a
+  SHA-256 over the session, a SHA-256 of the worktree folder and the stretch, so no folder, commit
+  or branch name leaves.
 
 Limits: usage of a delivery not merged yet stays unattributed until its merge (a pull request's head
 branch is GitHub's record, not a local one); a squash merge of a head that did not contain the main
-line has another tree and gives no window; a worktree removed before the analysis gives none, and
-time before the oldest reflog entry (for example a session's reading before its first branch
-rename, when the worktree's creation was not logged) is in no window. Each limit leaves usage
-unattributed and counted, never attributed by guess.
+line has another tree, and a merged head the worktree never held (committed elsewhere and never
+pulled into it) gives no window; a worktree removed before the analysis gives none, and time before
+the oldest reflog entry (for example a session's reading before its first branch rename, when the
+worktree's creation was not logged) is in no window. Each limit leaves usage unattributed and
+counted, never attributed by guess.
 
-`readCommitDeliveries(repository, { commits, merges, main })` binds commits by the same line rule, so
-a caller can set `context.delivery` on a review result through the commit it reviewed. A commit the
-main line already holds is in every later branch and binds to none; so does an unknown commit, one
-no branch contains, and one whose line delivered none or several deliveries.
+`readCommitDeliveries(repository, { commits, merges, main })` binds commits by ancestry, never by
+branch name, so a caller can set `context.delivery` on a review result through the commit it
+reviewed: a commit binds to a delivery when it is that delivery's merged head or an ancestor of it (a
+commit with the merge's tree, reachable from a branch that contains the commit, not held by the main
+line). A commit the main line already holds is in every later branch and binds to none; so does an
+unknown commit, one no branch contains, and one that leads to none or several deliveries.
+
+Every list these readers and the analysis take (sessions, merges, commits, deliveries, journal
+lines, attributed items, expected sources, process paths) is read by one reader (`readList`): a real
+array without holes whose every position passes its check.
 
 ### Process state: `readProcessState(repository, commit, groups)`, `changedGroups(before, after)`
 
@@ -167,8 +176,8 @@ the delivery's closed spans (`delivery` is the work windows) and waiting seconds
 time shares of the phases `review`, `qa`, `verification` and `gate` over `delivery`; interventions by
 class (`null` when none is recorded: unknown, not zero); coverage: whether each expected source (an
 adapter id, lowercase words joined by hyphens) has an event of the delivery, the delivery's gap
-events, the gap events that name only one of the delivery's sessions (not given to it, but they
-mark it), the adapters and gap events per run, and `complete` only without any missing source, gap
+events, the gap events that name only one of the delivery's sessions (every session an event the
+delivery holds names, work windows included; such gaps are not given to it, but they mark it), the adapters and gap events per run, and `complete` only without any missing source, gap
 event, session gap event or valuation gap.
 
 Two figures (REQ-OBS-011): **cost per checked delivery** divides the cost of the checked deliveries
