@@ -75,6 +75,6 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M3
 
-| ID   | Title                     | Requirements  | Status      | PR                                              |
-| ---- | ------------------------- | ------------- | ----------- | ----------------------------------------------- |
-| M3.0 | Register and terms for M3 | REQ-SLOTS-005 | in_progress | [#54](https://github.com/temrax/temrax/pull/54) |
+| ID   | Title                     | Requirements  | Status    | PR                                              |
+| ---- | ------------------------- | ------------- | --------- | ----------------------------------------------- |
+| M3.0 | Register and terms for M3 | REQ-SLOTS-005 | delivered | [#54](https://github.com/temrax/temrax/pull/54) |
