@@ -352,10 +352,25 @@ test('a tier threshold that is no count leaves the tier unknown', () => {
   const usage = open({ input: 10, cachedInput: 0, cacheWrite: 0, output: 1, reasoning: 0 });
   assert.equal(gapOf(valueResponse(broken, usage)), 'missing_rate');
   assert.equal(gapOf(valueAttempt(broken, { usage, recordedUsd: null })), 'missing_rate');
-  assert.equal(
-    attempt(valueAttempt(broken, { usage, recordedUsd: 0.5 })).longContext,
-    'not-assessed',
-  );
+  assert.equal(gapOf(valueAttempt(broken, { usage, recordedUsd: 0.000001 })), 'missing_rate');
+});
+
+test('rates are compared only after they are read as valid numbers', () => {
+  // Built by hand past the catalog reader: equal output and reasoning rates of the wrong type must
+  // not let a higher tier price reasoning at its output rate.
+  const entry = catalog.models['invented-open']!;
+  const broken = {
+    schemaVersion: 1 as const,
+    models: {
+      'invented-open': { ...entry, outputPerMillion: '10', reasoningPerMillion: '10' },
+    },
+  } as unknown as typeof catalog;
+  const long = open({ input: 1500, cachedInput: 0, cacheWrite: 0, output: 100, reasoning: 10 });
+  assert.equal(gapOf(valueResponse(broken, long)), 'missing_rate');
+  // The same usage with the valid catalog: 1,500 × 4 + 90 × 15 + 10 × 15 = 7,500 micro-USD.
+  assert.equal(response(valueResponse(catalog, long)).minNano, 7_500_000n);
+  const standard = open({ input: 100, cachedInput: 0, cacheWrite: 0, output: 10, reasoning: 0 });
+  assert.equal(gapOf(valueResponse(broken, standard)), 'missing_rate');
 });
 
 test('unreported parts widen the interval to every rate their tokens may take', () => {
@@ -533,6 +548,8 @@ test('a rate that is not exact at nano precision is no rate', () => {
   assert.equal(toNano(0.1), 100_000_000n);
   assert.equal(toNano(0.000000001), 1n);
   assert.equal(toNano(0), 0n);
+  // The largest value below the bound keeps all fifteen digits.
+  assert.equal(toNano(999_999.999999999), 999_999_999_999_999n);
   for (const value of [
     0.0000000001,
     0.1234567891,
@@ -541,7 +558,10 @@ test('a rate that is not exact at nano precision is no rate', () => {
     Number.POSITIVE_INFINITY,
     '2.5',
     null,
-    1e15,
+    // At and above one million a double no longer holds nine decimals: 100,000,000.1 would read
+    // back as 100,000,000.099999994.
+    1_000_000,
+    100_000_000.1,
   ])
     assert.equal(toNano(value), null, String(value));
   const fine = checkCatalog({
@@ -574,38 +594,78 @@ test('a rate that is not exact at nano precision is no rate', () => {
 });
 
 test('an attempt takes the recorded amount as an upper bound and names a possible long-context overstatement', () => {
-  const summed = (input: number) => ({ usage: open({ input, output: 100 }), recordedUsd: 0.83473 });
+  // The bounds of these usages, by hand: 13,500 micro-USD above the threshold, 6,000 at it (see
+  // the next case); 0.005 USD is 5,000 micro-USD.
+  const summed = (input: number) => ({
+    usage: open({ input, output: 100 }),
+    recordedUsd: 0.005,
+  });
   assert.deepEqual(valueAttempt(catalog, summed(1200)), {
     status: 'valued',
     basis: 'attempt',
     method: 'upper',
-    maxNano: 834_730_000n,
+    maxNano: 5_000_000n,
     source: 'recorded',
     longContext: 'possible',
   });
   assert.equal(attempt(valueAttempt(catalog, summed(1000))).longContext, 'excluded');
+  const usage = open({ input: 1200, output: 100 });
+  assert.equal(attempt(valueAttempt(catalog, { usage, recordedUsd: 0 })).maxNano, 0n);
+  assert.equal(attempt(valueAttempt(catalog, { usage, recordedUsd: 0.0135 })).maxNano, 13_500_000n);
+});
+
+test('a recorded amount needs a readable usage and stays within its bound', () => {
+  const usage = open({ input: 1200, output: 100 });
+  // A recorded amount never replaces the checks a usage needs: no usage, an unknown model, a
+  // foreign provider and missing counts stay gaps whatever the result recorded.
+  assert.equal(gapOf(valueAttempt(catalog, { usage: null, recordedUsd: 0 })), 'missing_usage');
+  assert.equal(gapOf(valueAttempt(catalog, { usage: null, recordedUsd: 0.5 })), 'missing_usage');
   assert.equal(
-    attempt(valueAttempt(catalog, { usage: null, recordedUsd: 0.5 })).longContext,
-    'not-assessed',
+    gapOf(
+      valueAttempt(catalog, { usage: { ...usage, model: 'invented-none' }, recordedUsd: 0.001 }),
+    ),
+    'model_not_in_catalog',
   );
-  const foreign = {
-    usage: { ...open({ input: 1200, output: 1 }), model: 'invented-none' },
-    recordedUsd: 0.5,
-  };
-  assert.deepEqual(
-    [
-      attempt(valueAttempt(catalog, foreign)).maxNano,
-      attempt(valueAttempt(catalog, foreign)).longContext,
-    ],
-    [500_000_000n, 'not-assessed'],
+  assert.equal(
+    gapOf(
+      valueAttempt(catalog, { usage: { ...usage, provider: 'anthropic' }, recordedUsd: 0.001 }),
+    ),
+    'provider_mismatch',
   );
-  assert.equal(attempt(valueAttempt(catalog, { usage: null, recordedUsd: 0 })).maxNano, 0n);
-  for (const recordedUsd of [-0.1, Number.NaN, '0.5', 0.1234567891, true, {}])
+  assert.equal(
+    gapOf(valueAttempt(catalog, { usage: open({ output: 1 }), recordedUsd: 0.001 })),
+    'missing_usage',
+  );
+  // Above the bound of 13,500 micro-USD the record contradicts its usage.
+  assert.equal(gapOf(valueAttempt(catalog, { usage, recordedUsd: 0.013501 })), 'invalid_amount');
+  for (const recordedUsd of [-0.1, Number.NaN, '0.005', 0.1234567891, true, {}, undefined])
     assert.equal(
-      gapOf(valueAttempt(catalog, { usage: null, recordedUsd })),
+      gapOf(valueAttempt(catalog, { usage, recordedUsd })),
       'invalid_amount',
       String(recordedUsd),
     );
+});
+
+test('an attempt whose sum passed two tiers is a gap, recorded or not', () => {
+  const usage = of('invented-both', 'openai', {
+    input: 2500,
+    cachedInput: 0,
+    cacheWrite: 0,
+    output: 10,
+    reasoning: 0,
+  });
+  assert.equal(gapOf(valueAttempt(catalog, { usage, recordedUsd: null })), 'missing_rate');
+  assert.equal(gapOf(valueAttempt(catalog, { usage, recordedUsd: 0.001 })), 'missing_rate');
+  // One tier passed: 1,500 × 4 + 10 × 15 = 6,150 micro-USD.
+  assert.equal(
+    attempt(
+      valueAttempt(catalog, {
+        usage: { ...usage, tokens: { ...usage.tokens, input: 1500 } },
+        recordedUsd: null,
+      }),
+    ).maxNano,
+    6_150_000n,
+  );
 });
 
 test('an attempt without a recorded amount is bounded by every rate and tier its tokens may take', () => {
@@ -694,11 +754,11 @@ test('a sum keeps gaps beside the amount and never counts them as zero', () => {
   });
   const withAttempt = sumValuations([
     exact,
-    valueAttempt(catalog, { usage: open({ input: 1200, output: 100 }), recordedUsd: 0.83473 }),
+    valueAttempt(catalog, { usage: open({ input: 1200, output: 100 }), recordedUsd: 0.005 }),
   ]);
   assert.deepEqual(
     [withAttempt.method, withAttempt.minNano, withAttempt.maxNano, withAttempt.longContextPossible],
-    ['upper', null, 837_990_000n, 1],
+    ['upper', null, 8_260_000n, 1],
   );
   assert.deepEqual(
     [sumValuations([exact, exact]).method, sumValuations([exact, exact]).minNano],

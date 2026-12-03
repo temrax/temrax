@@ -52,7 +52,8 @@ micro-USD; amounts are rounded to whole micro-USD.
 
 Valuation prices observed usage in nano-USD (10⁻⁹ USD) as `bigint`, with integer arithmetic only: a
 rate or recorded amount is taken at its exact value with nine decimal places (`toNano`; a value that
-needs more places is no rate), tokens × rate per million is summed exactly, and each valuation is
+needs more places, or is not below one million, where a double can no longer hold nine decimals, is
+no rate), tokens × rate per million is summed exactly, and each valuation is
 rounded once to whole nano-USD (half up when exact; down for the lower and up for the upper bound of
 an interval). `formatUsd(nano)` writes an amount as USD text with nine decimal places.
 
@@ -71,12 +72,14 @@ and no other member. The provider must be the catalog entry's. Parts must lie wi
   rate; otherwise it is `exact`. The result names the tier and the entry's `retrievedAt`.
 - `valueAttempt(catalog, { usage, recordedUsd })` values a router attempt from its summed usage, for
   use only where no per-response usage of that attempt exists. It asserts an upper bound only
-  (method `upper`): the amount the result recorded (`source: 'recorded'`), or else the highest
-  amount the summed tokens can cost at the standard rates and at every tier the summed input passed
-  (`source: 'usage'`). `longContext` is `possible` when the summed input passed a tier threshold:
-  the bound then prices every token at the higher tier, although single responses may have stayed
-  below it, an overstatement the report names; `excluded` when it did not; `not-assessed` without a
-  readable usage or catalog entry.
+  (method `upper`). The usage is read and checked as a response's is (unknown model, missing usage
+  and missing rates are gaps), and a sum above two tier thresholds is a gap, since one response may
+  have reached both. The bound is the highest amount the summed tokens can cost at the standard
+  rates and at the tier the sum passed (`source: 'usage'`); the amount the result recorded replaces
+  it when there is one (`source: 'recorded'`), and a recorded amount above that bound contradicts
+  its usage (`invalid_amount`). `longContext` is `possible` when the summed input passed a tier
+  threshold: the bound then prices every token at the higher tier, although single responses may
+  have stayed below it, an overstatement the report names; otherwise `excluded`.
 - `sumValuations(valuations)` sums the valued parts and counts every gap beside the amount by its
   reason. Its `method` is `upper` when any part asserts only an upper bound (then `minNano` is
   `null`), `interval` when any part is an interval, `exact` otherwise, `null` when nothing was
@@ -85,9 +88,9 @@ and no other member. The provider must be the catalog entry's. Parts must lie wi
 A gap is `{ status: 'gap', reason }`, never an amount of 0: `model_not_in_catalog`,
 `provider_mismatch`, `missing_usage` (no input or output count), `invalid_usage` (a usage or count of
 the wrong shape, or parts beyond their totals), `missing_rate` (tokens that hold a count but whose
-rate the catalog does not state, or is not exact at nano precision) and `invalid_amount` (a recorded
-amount that is not a non-negative number exact at nano precision). A part with a count of 0 needs no
-rate.
+rate the catalog does not state, or is not exact at nano precision; a sum above two tier
+thresholds) and `invalid_amount` (a recorded amount that is not a number exact at nano precision, or
+lies above the bound of its usage). A part with a count of 0 needs no rate.
 
 Limits: catalog version 1 records the date each entry's rates were read, not the period they
 applied, so every response is valued at the entry's current rates and the result names that date.

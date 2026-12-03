@@ -1,5 +1,4 @@
 import { priceEntry, type PriceCatalog, type PriceEntry } from './catalog.ts';
-import type { LongContextState } from './cost.ts';
 
 /**
  * Token counts of one usage in the provider-neutral form: `input` counts every prompt token, cache
@@ -57,7 +56,7 @@ export interface AttemptValuation {
   readonly maxNano: bigint;
   /** `recorded`: the API-equivalent amount the result recorded; `usage`: priced here. */
   readonly source: 'recorded' | 'usage';
-  readonly longContext: LongContextState;
+  readonly longContext: 'excluded' | 'possible';
 }
 
 export interface ValuationGapResult {
@@ -104,8 +103,10 @@ const TOKEN_NAMES: readonly TokenName[] = [
 // Rates are per million tokens, so tokens × rate in nano-USD is a millionth of a nano-USD.
 const TOKENS_PER_RATE = 1_000_000n;
 const NANO_DIGITS = 9;
-// `toFixed` writes plain digits only below 1e21; any real rate or amount is far below this bound.
-const LARGEST_DECIMAL = 1e15;
+// Below one million a double lies within 2^-34 (about 5.8e-11) of the decimal it was read from,
+// less than half of 1e-9, so `toFixed(9)` gives back exactly that decimal when it has at most nine
+// decimal places. Above the bound a double cannot hold fifteen digits and nine decimals at once.
+const LARGEST_DECIMAL = 1_000_000;
 
 const gap = (reason: ValuationGap): ValuationGapResult => ({ status: 'gap', reason });
 const isObject = (value: unknown): value is Readonly<Record<string, unknown>> =>
@@ -115,8 +116,8 @@ const isCount = (value: unknown): value is number =>
 
 /**
  * The exact value of a non-negative decimal in nano units (a USD amount in nano-USD, a rate per
- * million tokens in nano-USD per million tokens), or `null` when it is not a finite non-negative
- * number or needs more than nine decimal places.
+ * million tokens in nano-USD per million tokens), or `null` when it is not a finite number of at
+ * least 0 and below one million, or needs more than nine decimal places.
  */
 export function toNano(decimal: unknown): bigint | null {
   if (
@@ -200,10 +201,12 @@ function standardGroup(entry: PriceEntry): RateGroup {
 }
 
 // The tiers above the standard rates. Reasoning tokens are output tokens: a higher tier prices them
-// at its output rate only where the entry prices reasoning like output; otherwise their rate in that
-// tier is unknown.
+// at its output rate only where the entry prices reasoning like output, judged on the two rates read
+// as valid nano values; otherwise their rate in that tier is unknown.
 function higherTiers(entry: PriceEntry): readonly HigherTier[] {
-  const reasoningIsOutput = entry.reasoningPerMillion === entry.outputPerMillion;
+  const standardOutput = toNano(entry.outputPerMillion);
+  const reasoningIsOutput =
+    standardOutput !== null && toNano(entry.reasoningPerMillion) === standardOutput;
   const tiers: HigherTier[] = [];
   if (entry.provider === 'openai' && entry.longContext !== undefined) {
     const long = entry.longContext;
@@ -341,54 +344,49 @@ export function valueResponse(catalog: PriceCatalog, usage: unknown): Valuation 
   };
 }
 
-// Whether the summed input of an attempt passed a tier threshold of its model.
-function longContextOf(catalog: PriceCatalog, usage: unknown): LongContextState {
-  if (usage === null) return 'not-assessed';
-  const read = readUsage(catalog, usage);
-  if ('status' in read) return 'not-assessed';
-  const above = tiersAbove(read.entry, read.counts.input);
-  if (above === null) return 'not-assessed';
-  return above.length === 0 ? 'excluded' : 'possible';
-}
-
 /**
- * Values one router attempt from its summed usage, where no per-response usage exists: the amount
- * the result recorded when there is one, else the highest amount the summed tokens can cost at the
- * standard rates and at every tier the summed input passed. Only the upper bound is asserted.
+ * Values one router attempt from its summed usage, where no per-response usage exists. Only an
+ * upper bound is asserted. The usage must be readable and priced like a response's: an unknown
+ * model, missing usage and a rate the catalog does not state are gaps, and so is a sum that passed
+ * two tiers, since one response may have reached both. The bound is the highest amount the summed
+ * tokens can cost at the standard rates and at the tier the sum passed; the amount the result
+ * recorded replaces it when there is one, and a recorded amount above that bound contradicts the
+ * usage it priced.
  */
 export function valueAttempt(
   catalog: PriceCatalog,
   attempt: { readonly usage: unknown; readonly recordedUsd: unknown },
 ): Valuation {
   const { usage, recordedUsd } = attempt;
-  if (recordedUsd !== null) {
-    const recorded = toNano(recordedUsd);
-    if (recorded === null) return gap('invalid_amount');
-    return {
-      status: 'valued',
-      basis: 'attempt',
-      method: 'upper',
-      maxNano: recorded,
-      source: 'recorded',
-      longContext: longContextOf(catalog, usage),
-    };
-  }
   if (usage === null) return gap('missing_usage');
   const read = readUsage(catalog, usage);
   if ('status' in read) return read;
   const { entry, counts } = read;
   const above = tiersAbove(entry, counts.input);
-  if (above === null) return gap('missing_rate');
+  if (above === null || above.length > 1) return gap('missing_rate');
   const groups = [standardGroup(entry), ...above.map((tier) => tier.group)];
   const range = rangeOf(mergedBuckets(counts, groups));
   if (range === null) return gap('missing_rate');
+  const bound = roundUp(range.high);
+  const longContext = above.length === 0 ? 'excluded' : 'possible';
+  if (recordedUsd === null)
+    return {
+      status: 'valued',
+      basis: 'attempt',
+      method: 'upper',
+      maxNano: bound,
+      source: 'usage',
+      longContext,
+    };
+  const recorded = toNano(recordedUsd);
+  if (recorded === null || recorded > bound) return gap('invalid_amount');
   return {
     status: 'valued',
     basis: 'attempt',
     method: 'upper',
-    maxNano: roundUp(range.high),
-    source: 'usage',
-    longContext: above.length === 0 ? 'excluded' : 'possible',
+    maxNano: recorded,
+    source: 'recorded',
+    longContext,
   };
 }
 
