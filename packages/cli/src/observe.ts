@@ -1,5 +1,5 @@
-import { lstatSync, readdirSync } from 'node:fs';
-import { join, posix, win32 } from 'node:path';
+import { lstatSync, readdirSync, realpathSync } from 'node:fs';
+import { join, posix, resolve, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { observationSettings } from '@temrax/core/observation';
@@ -73,6 +73,7 @@ const RESULT_FILE = 'result.json';
 const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
+  readonly platform: NodeJS.Platform;
   readonly repository: string;
   readonly root: string;
   readonly configDir: string;
@@ -92,22 +93,38 @@ function folderOption(host: Host, options: ParsedOptions, name: string, fallback
   const given = options.value(name);
   return given === undefined
     ? { path: fallback, given: false }
-    : { path: hostPath(host, given, name), given: true };
+    : { path: resolve(hostPath(host, given, name)), given: true };
 }
 
 /**
  * How a folder the command reads from stands, asked of the file system without following a link:
  * `absent`, a real `folder`, or `refused` (a link, a junction, a file or anything else).
  */
-export function rootState(path: string): 'absent' | 'folder' | 'refused' {
-  const stat = lstatSync(path, { throwIfNoEntry: false });
+export function rootState(
+  platform: NodeJS.Platform,
+  path: string,
+): 'absent' | 'folder' | 'refused' {
+  // The spelling is resolved first (a trailing separator or `.` would make the system follow a
+  // link of the last name), then the folder must be what the operating system resolves it to: no
+  // link, at its own name or among its parents.
+  const resolved = resolve(path);
+  const stat = lstatSync(resolved, { throwIfNoEntry: false });
   if (stat === undefined) return 'absent';
-  return stat.isDirectory() ? 'folder' : 'refused';
+  if (!stat.isDirectory()) return 'refused';
+  let real: string;
+  try {
+    real = realpathSync.native(resolved);
+  } catch {
+    return 'refused';
+  }
+  return folderKey(platform, real) === folderKey(platform, resolved) ? 'folder' : 'refused';
 }
 
 // Reads the request from the command line; every refusal happens before anything is read or written.
 function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
-  const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
+  const repository = resolve(
+    hostPath(host, requiredValue(options, '--repository'), '--repository'),
+  );
   const root = options.value('--root');
   const configDir = options.value('--config-dir');
   const main = options.value('--main') ?? DEFAULT_MAIN;
@@ -146,11 +163,13 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
   );
   const routerResults = options
     .values('--router-results')
-    .map((value) => hostPath(host, value, '--router-results'));
+    .map((value) => resolve(hostPath(host, value, '--router-results')));
   const request: ObserveRequest = {
+    platform: host.platform,
     repository,
-    root: root === undefined ? repository : hostPath(host, root, '--root'),
-    configDir: configDir === undefined ? repository : hostPath(host, configDir, '--config-dir'),
+    root: root === undefined ? repository : resolve(hostPath(host, root, '--root')),
+    configDir:
+      configDir === undefined ? repository : resolve(hostPath(host, configDir, '--config-dir')),
     stream: choice(options, '--stream', STREAMS, 'operational'),
     main,
     registry,
@@ -169,7 +188,7 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
     ...(codex.given ? [[codex.path, '--codex-sessions']] : []),
     ...routerResults.map((path) => [path, '--router-results']),
   ] as const) {
-    const state = rootState(path);
+    const state = rootState(host.platform, path);
     if (state === 'absent')
       throw new CliRefusal('source_missing', `the folder of option ${name} does not exist`);
     if (state === 'refused')
@@ -371,7 +390,7 @@ function readClients(
   };
   const claude = claudeTranscriptSource.adapter;
   // A default root that does not exist holds nothing; one that is a link or no folder is refused.
-  const claudeRoot = rootState(request.claudeProjects);
+  const claudeRoot = rootState(host.platform, request.claudeProjects);
   if (claudeRoot === 'refused') tally(collected, claude).refused += 1;
   if (claudeRoot === 'folder') {
     let projects;
@@ -402,7 +421,7 @@ function readClients(
     }
   }
   const codex = codexRolloutSource.adapter;
-  const codexRoot = rootState(request.codexSessions);
+  const codexRoot = rootState(host.platform, request.codexSessions);
   if (codexRoot === 'refused') tally(collected, codex).refused += 1;
   if (codexRoot === 'folder')
     for (const found of entriesBelow(request.codexSessions, (name) => ROLLOUT_FILE.test(name))) {
@@ -435,7 +454,7 @@ async function readRouterResults(
   }[] = [];
   const counts = tally(collected, routerResultSource.adapter);
   for (const root of request.routerResults) {
-    if (rootState(root) !== 'folder') {
+    if (rootState(request.platform, root) !== 'folder') {
       counts.refused += 1;
       continue;
     }

@@ -681,6 +681,16 @@ test('report input records are plain data: no Date, Map, getter, symbol key or a
     ['a symbol key in a record', withCoverage({ sources: symbol })],
     ['a Date as gap counts', withCoverage({ gapEvents: new Date(0) })],
     [
+      'a key that only looks like an index',
+      withCoverage({
+        gapEventIds: Object.assign([...first!.coverage.gapEventIds], { '4294967295': 'unchecked' }),
+      }),
+    ],
+    [
+      'a key with a leading zero',
+      withCoverage({ gapEventIds: Object.assign([...first!.coverage.gapEventIds], { '01': 'x' }) }),
+    ],
+    [
       'an array subclass as a list',
       {
         ...analysis,

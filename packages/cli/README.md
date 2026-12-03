@@ -231,9 +231,11 @@ appends them to the journal of one stream and writes that stream's report. `--ro
      worktrees exist, the append-only journal keeps their sessions after a worktree is removed.
      A link (to a file or a folder), a folder that cannot be listed, and a file outside its root or
      above its bound are refused and counted (`source_refused`), never followed or read. A default folder
-     that does not exist is read as nothing; a default folder that is a link or no folder is refused
-     and counted. A folder given by option must exist (`source_missing`) and be a real folder, not a
-     link (`source_refused`); both refuse the command line before anything is read or written.
+     that does not exist is read as nothing; a default folder that is no real folder is refused and
+     counted. A folder given by option must exist (`source_missing`) and be a real folder
+     (`source_refused`); both refuse the command line before anything is read or written. A real
+     folder is a folder that the operating system resolves to itself: whatever its spelling (a
+     trailing separator, `.`), no link at its own name or among its parents.
 4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the
    journal's owner, into the stream's journal (`file` or `git-ref`). An event the journal already
    holds is not appended again.

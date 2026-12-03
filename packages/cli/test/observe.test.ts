@@ -15,7 +15,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import test from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
 import { run } from '../src/cli.ts';
@@ -407,4 +407,16 @@ test('a default telemetry root that is a link is refused and counted; a given on
   assert.equal(await run(refused, world.host), EXIT.refused);
   assert.equal(last(world).refusal, 'source_refused');
   assert.ok(!existsSync(join(project.repository, '.temrax')));
+  // Every spelling of a linked folder is refused: a trailing separator, `.`, and as another option.
+  for (const spelling of [`${linkedRuns}/`, `${linkedRuns}/.`, `${linkedRuns}${sep}`]) {
+    const argv = args(project).map((value) => (value === project.runs ? spelling : value));
+    assert.equal(await run(argv, world.host), EXIT.refused, spelling);
+    assert.equal(last(world).refusal, 'source_refused', spelling);
+    assert.equal(
+      await run([...args(project), '--codex-sessions', `${sessions}/`], world.host),
+      EXIT.refused,
+    );
+    assert.equal(last(world).refusal, 'source_refused');
+    assert.ok(!existsSync(join(project.repository, '.temrax')), spelling);
+  }
 });

@@ -80,11 +80,13 @@ function plain(value: unknown, where: string): Plain {
 // enumerable data property, each item passing the check (through the one list reader).
 function list<T>(value: unknown, check: (item: unknown) => item is T, where: string): readonly T[] {
   if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) fail(where);
-  for (const key of Reflect.ownKeys(value)) {
-    if (key === 'length') continue;
-    if (typeof key !== 'string' || !/^(?:0|[1-9][0-9]*)$/u.test(key)) fail(where);
-    const property = Object.getOwnPropertyDescriptor(value, key)!;
-    if (!Object.hasOwn(property, 'value') || property.enumerable !== true) fail(where);
+  // Exactly the indices below `length` and `length` itself: a key that only looks like an index
+  // (such as 4294967295) or any other own key makes the count differ.
+  if (Reflect.ownKeys(value).length !== value.length + 1) fail(where);
+  for (let index = 0; index < value.length; index++) {
+    const property = Object.getOwnPropertyDescriptor(value, index);
+    if (property === undefined || !Object.hasOwn(property, 'value') || property.enumerable !== true)
+      fail(where);
   }
   return readList(value, check, where);
 }
