@@ -163,8 +163,10 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **confirmed end** — Evidence that the supervised job and its descendants have ended.
 - **reap** — The operation that resolves or cleans up a previously supervised job after checking its identity and end state.
 - **supervisor** — Starts and tracks jobs and establishes their end state.
-- **slot** — A unit of scheduling capacity acquired for a job.
-- **exclusive window** — An interval reserved for work that must have a resource to itself.
+- **job directory** — The folder in which the supervisor keeps the records of the jobs it starts there. It admits one active job at a time, and an unconfirmed end blocks the next. Its path on disk can contain `slots`, as in `state/slots/git`; it is no slot.
+- **slot** — A unit of scheduling capacity acquired for a job: a load slot or the exclusive window. Only the slots context uses the word.
+- **load slot** — One of the N slots that jobs can hold at the same time. A held load slot excludes the exclusive window.
+- **exclusive window** — An interval reserved for work that must have a resource to itself. It excludes every load slot.
 - **resource** — A named facility whose use the scheduler coordinates.
 
 ## Evaluation

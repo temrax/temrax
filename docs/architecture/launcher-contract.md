@@ -4,10 +4,11 @@ M1.14 implements REQ-ROUTER-014, REQ-ROUTER-017 and REQ-CLIENT-008. It extends
 existing Windows jobs and Linux subreapers; it does not replace their end proof.
 
 - `native` binds a `ProcessLauncher` to the platform supervisor and one persistent
-  slot. Start, cancellation and observation belong to the supervisor. The router
+  job directory of the supervisor (option `slot`; no slot of the slots package).
+  Start, cancellation and observation belong to the supervisor. The router
   contains no process-creation API. A deadline or abort requests cancellation and
   waits for the supervisor's terminal evidence. Unknown end has a distinct dispatch cause, forbids restore and further attempts,
-  and keeps replacement blocked. All native writers for a workplace share its slot;
+  and keeps replacement blocked. All native writers for a workplace share its job directory;
   WSL is read-only in this package. Launcher capability is derived from an opaque
   supervisor-issued handle; an arbitrary function carries no confirmed-end capability. A root exit or pipe EOF alone is insufficient.
 - `Command` accepts an explicit environment and UTF-8 standard input. Values travel
@@ -25,11 +26,11 @@ existing Windows jobs and Linux subreapers; it does not replace their end proof.
   bridge. The Windows supervisor owns `wsl.exe --distribution ... --exec ...`; the
   bridge accepts structured requests on stdin and starts the workload through the
   Linux supervisor. Cancellation is a protocol message, not killing `wsl.exe`.
-  Transport loss is unconfirmed and leaves the persistent Linux slot occupied until
+  Transport loss is unconfirmed and leaves the persistent Linux job directory occupied until
   its ordinary supervisor evidence permits replacement. A bounded bridge deadline
   also requests cancellation. The channel uses bounded length-prefixed JSON frames bound to one request UUID.
   Workload stdout/stderr are separate base64 fields, never protocol text. A terminal
-  frame includes the Linux ticket (slot, generation, token) and terminal state;
+  frame includes the Linux ticket (`slot`, the job directory; generation; token) and terminal state;
   unframed bytes, mismatched identity, duplicate terminal frames or transport failure
   are unconfirmed. Only that validated Linux terminal response permits success.
   Windows interop must already be disabled in the distribution; the existing check

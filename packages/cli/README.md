@@ -37,12 +37,14 @@ variable or repository file moves them.
 | Place                               | Content                                                                     |
 | ----------------------------------- | --------------------------------------------------------------------------- |
 | `<home>/.temrax/keys.env`           | The only key file the CLI reads                                             |
-| `<home>/.temrax/state/slots/git`    | Supervisor slot of the Git reader                                           |
-| `<home>/.temrax/state/slots/native` | The one supervisor slot every native CLI reviewer shares                    |
+| `<home>/.temrax/state/slots/git`    | Supervisor job directory of the Git reader                                  |
+| `<home>/.temrax/state/slots/native` | The one supervisor job directory every native CLI reviewer shares           |
 | `<home>/.temrax/state/checkouts`    | Fresh read-only checkouts of each CLI attempt and the profile probe's files |
 
 On Windows the CLI creates `state` with an access list of its own that only the current user can
-write; the supervisor refuses a slot that others can write.
+write; the supervisor refuses a job directory that others can write. A job directory is the folder
+in which the supervisor keeps the records of the jobs it starts there; the `slots` in its path is
+no slot of the slots package.
 
 ### Keys
 
@@ -80,9 +82,9 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    (`config_refused`, with the loader's code and layer).
 2. **Profiles** are the configuration's assignment for `--role`; the first is the primary, a second
    the fallback of the same provider.
-3. **Git objects** of both commits are read through the supervisor (slot `git`): a small Node
-   program asks Git (`rev-list --objects --no-walk`, `cat-file --batch`) with global and system
-   configuration, replacement refs and lazy fetching off, and returns the bytes compressed in
+3. **Git objects** of both commits are read through the supervisor (job directory `git`): a small
+   Node program asks Git (`rev-list --objects --no-walk`, `cat-file --batch`) with global and
+   system configuration, replacement refs and lazy fetching off, and returns the bytes compressed in
    base64. The router checks every object against its id. The SHA-256 of Git's original diff of the
    pair is the `diffSha256` of the binding; the diff itself is not kept.
 4. **View and binding**: the router builds the review view and binds the prompt to it. A prompt
@@ -121,13 +123,13 @@ this phase, so a writing job cannot run end to end through a CLI. The router lib
 `native` runs the CLI on this host through the platform supervisor (Windows job objects, Linux
 subreaper). `wsl` runs the Codex CLI inside a WSL2 distribution through the supervisor's bridge; it
 needs the distribution's name, the Linux paths of its Node executable, of the installed bridge
-(`dist/src/wsl-bridge.js` of `@temrax/supervisor`) and of a persistent Linux slot, and Windows
-interop already disabled in that distribution. The Claude CLI and every writing job run native.
-Paths are fully qualified; `--codex` is a Linux path under `wsl`, of a system install of the
-client (such as `/usr/local/bin/codex`): Codex's sandbox cannot start its helper from a user
-install under the home, and the read-profile probe then fails. Git is never looked up on the
-search path: `--git`, else the platform's usual place (`C:\Program Files\Git\cmd\git.exe`,
-`/usr/bin/git`).
+(`dist/src/wsl-bridge.js` of `@temrax/supervisor`) and of a persistent Linux job directory of the
+supervisor (`--wsl-slot`), and Windows interop already disabled in that distribution. The Claude CLI
+and every writing job run native. Paths are fully qualified; `--codex` is a Linux path under `wsl`,
+of a system install of the client (such as `/usr/local/bin/codex`): Codex's sandbox cannot start its
+helper from a user install under the home, and the read-profile probe then fails. Git is never
+looked up on the search path: `--git`, else the platform's usual place
+(`C:\Program Files\Git\cmd\git.exe`, `/usr/bin/git`).
 
 ## `temrax doctor`
 
@@ -140,12 +142,13 @@ temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <d
 
 `doctor` works with disposable files only: one folder of its own below the system's temporary
 folder (private to the user) and, for WSL, one below `/var/tmp` in the distribution; both are
-removed at the end. Each check runs in a slot of its own there, so one unconfirmed end blocks no
-other check. Only when a check's process end stays unconfirmed are the run's disposable folders
-kept and named in the operator steps, since removing them could race the workload. `doctor` never
-writes into the CLI's persistent slots: on Linux and in WSL the supervisor inspects a disposable
-copy of a slot's job records; a Windows slot is not inspected, because there inspection itself
-ends a job whose helper was lost, which is the recovery of the next start. `doctor` never changes a
+removed at the end. Each check runs in a job directory of its own there, so one unconfirmed end
+blocks no other check. Only when a check's process end stays unconfirmed are the run's disposable
+folders kept and named in the operator steps, since removing them could race the workload.
+`doctor` never writes into the CLI's persistent job directories: on Linux and in WSL the
+supervisor inspects a disposable copy of a job directory's records; a Windows job directory is not
+inspected, because there inspection itself ends a job whose helper was lost, which is the recovery
+of the next start. `doctor` never changes a
 host or distribution setting.
 
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
@@ -159,8 +162,8 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `git`                                 | `--git --version` answers through the native launcher                                                                                               |
 | `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                             |
 | `wsl.environment`                     | The distribution runs WSL2, Windows interop is disabled (no enabled Windows binary format, no interop variable), and `cc` compiles with the headers |
-| `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux slot with a confirmed end                                                              |
-| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the slot has a confirmed end, or the slot is unused (Windows: `not_run`, `windows_recovers_on_start`)                               |
+| `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                     |
+| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)             |
 | `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; for the Codex CLI the detail holds the summary of its trace  |
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
@@ -171,11 +174,11 @@ client; without `--probe-profiles` no model is called.
 ### Unconfirmed jobs
 
 A job whose keeper was lost (`unconfirmed_after_keeper_loss`) or whose end is otherwise unknown
-(`end_unconfirmed`) blocks its slot: a new job there is refused, and Temrax never releases or
-replaces it. Resolving it is an operator step: end every process the job may have left through the
-operating system (restart the host; for a WSL slot `wsl --shutdown` also ends every Linux process),
-then move the slot folder aside. A live job reports `job_active`. On Windows the supervisor's helper
-recovers a lost client by itself.
+(`end_unconfirmed`) blocks its job directory: a new job there is refused, and Temrax never releases
+or replaces it. Resolving it is an operator step: end every process the job may have left through
+the operating system (restart the host; for a WSL job directory `wsl --shutdown` also ends every
+Linux process), then move the job directory aside. A live job reports `job_active`. On Windows the
+supervisor's helper recovers a lost client by itself.
 
 ### Operator steps
 
