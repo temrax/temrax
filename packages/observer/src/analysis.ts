@@ -1,0 +1,504 @@
+// Analysis of a journal: the full cost of every delivery (REQ-OBS-011), its measurement coverage,
+// owner interventions by class, the share of cost and time spent on review, QA, verification and
+// gate, the predicate's judgement (REQ-OBS-004), and the two cost figures: cost per checked
+// delivery (unchanged) and full cost per successful delivery (failed attempts and open deliveries
+// included, unattributed cost beside it).
+import { createHash } from 'node:crypto';
+import {
+  sumValuations,
+  valueAttempt,
+  valueResponse,
+  type PriceCatalog,
+  type Valuation,
+  type ValuationTotal,
+} from '@temrax/pricing';
+import {
+  ObserverEventRefusal,
+  parseJournalEntry,
+  type InterventionClass,
+  type ObserverEvent,
+  type WaitReason,
+} from '@temrax/schema/observer-event';
+import {
+  checkFacts,
+  type DeliveryFacts,
+  type DeliveryPredicate,
+  type Judgement,
+} from './predicates.ts';
+import { isText, readList } from './read-list.ts';
+
+/** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
+export interface UsageAttribution {
+  readonly attributed: readonly {
+    readonly eventId: string;
+    readonly unit: { readonly delivery?: string; readonly run?: string };
+  }[];
+}
+
+export interface AnalysisInput {
+  /** The journal's lines; each is read with `parseJournalEntry`, a refused one is counted. */
+  readonly journalLines: readonly string[];
+  readonly attribution: UsageAttribution;
+  readonly deliveries: readonly DeliveryFacts[];
+  readonly predicate: DeliveryPredicate;
+  readonly catalog: PriceCatalog;
+  /** Adapter ids every delivery is expected to have events of; a missing one is a coverage gap. */
+  readonly expectedSources: readonly string[];
+}
+
+/** A share in parts per million of the upper amounts or of the measured time. */
+export type Share = number | null;
+export type SharedPart = 'review' | 'qa' | 'verification' | 'gate';
+
+export interface DeliveryAnalysis {
+  readonly delivery: string;
+  readonly judgement: Judgement;
+  /** Every valued usage of the delivery, each once: responses and attempts, failed ones too. */
+  readonly cost: ValuationTotal;
+  /** Router attempts by operation; verification and gate have no cost source yet. */
+  readonly costByPart: Readonly<Record<SharedPart, ValuationTotal | null>>;
+  readonly costShares: Readonly<Record<SharedPart, Share>>;
+  /** Seconds of closed spans by phase; `delivery` is the work windows. */
+  readonly secondsByPhase: Readonly<Record<string, number>>;
+  readonly waitSecondsByReason: Readonly<Partial<Record<WaitReason, number>>>;
+  readonly timeShares: Readonly<Record<SharedPart, Share>>;
+  /** Spans that started and did not end. */
+  readonly openSpans: number;
+  /** Interventions by class; `null` when the journal holds none for the delivery (unknown). */
+  readonly interventions: Readonly<Partial<Record<InterventionClass, number>>> | null;
+  readonly coverage: Coverage;
+}
+
+export interface Coverage {
+  /** Expected sources by adapter: whether the delivery has an event of it. */
+  readonly sources: Readonly<Record<string, boolean>>;
+  /** Gap events bound to the delivery, by `dimension/reason`. */
+  readonly gapEvents: Readonly<Record<string, number>>;
+  /**
+   * Gap events that name only a session whose usage this delivery holds, by `dimension/reason`.
+   * Their delivery is not guessed: they mark the delivery's coverage incomplete and stay unbound.
+   */
+  readonly sessionGapEvents: Readonly<Record<string, number>>;
+  /** Per run (`context.run`, or the run the attribution gives): adapters seen and gap events. */
+  readonly runs: Readonly<
+    Record<
+      string,
+      { readonly adapters: readonly string[]; readonly gapEvents: Readonly<Record<string, number>> }
+    >
+  >;
+  /** Every expected source present, no gap event of the delivery or its sessions, no valuation gap. */
+  readonly complete: boolean;
+}
+
+export interface CostFigure {
+  /** The deliveries the figure divides by. */
+  readonly deliveries: number;
+  readonly total: ValuationTotal;
+  /** The total divided by the deliveries, rounded outward; `null` without a delivery. */
+  readonly perDelivery: { readonly minNano: bigint | null; readonly maxNano: bigint | null } | null;
+}
+
+export interface Analysis {
+  readonly deliveries: readonly DeliveryAnalysis[];
+  /** Cost per checked delivery: checked deliveries with at least one valued cost. */
+  readonly costPerCheckedDelivery: CostFigure;
+  /** Full cost per successful delivery: every delivery's cost over the checked ones. */
+  readonly fullCostPerSuccessfulDelivery: CostFigure;
+  /** Usage that no delivery holds; never part of either figure. */
+  readonly unattributed: ValuationTotal;
+  /** Router attempts left out because per-response usage of the same run was valued. */
+  readonly supersededAttempts: number;
+  /** Usage events of an adapter whose granularity the analysis does not know. */
+  readonly usageWithoutBasis: number;
+  readonly refusedLines: number;
+  /** Journal entries whose event repeats an earlier one (same id and content); read once. */
+  readonly duplicateEvents: number;
+  /** Event ids that name different content; every event of such an id is left out. */
+  readonly conflictingEventIds: number;
+}
+
+type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
+
+const ROUTER = 'router-result';
+/** Adapters whose usage events each hold one model response. */
+const PER_RESPONSE: ReadonlySet<string> = new Set(['claude-transcript', 'codex-rollout']);
+const PARTS: readonly SharedPart[] = ['review', 'qa', 'verification', 'gate'];
+const PPM = 1_000_000n;
+const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+// The event ids of the router-result adapter: SHA-256 of adapter, record digest, kind and place.
+const routerEventId = (digest: string, kind: string, place: string) =>
+  sha256([ROUTER, digest, kind, place].join('\n'));
+const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+const EVENT_ID = /^[0-9a-f]{64}$/u;
+// An adapter id: lowercase words joined by hyphens, as the adapters name themselves.
+const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
+
+// Every entry is read with the journal reader; an event repeated with the same content (an emitter
+// that sent it twice) is read once, and an id that names different content is left out whole.
+function readEvents(given: readonly string[]) {
+  const lines = readList(given, isText, 'journalLines');
+  const first = new Map<string, { readonly event: ObserverEvent; readonly content: string }>();
+  const conflicting = new Set<string>();
+  let refused = 0;
+  let duplicates = 0;
+  for (const line of lines) {
+    let event: ObserverEvent;
+    try {
+      event = parseJournalEntry(line).event;
+    } catch (error) {
+      if (!(error instanceof ObserverEventRefusal)) throw error;
+      refused += 1;
+      continue;
+    }
+    const content = JSON.stringify({ ...event, observedAt: null });
+    const earlier = first.get(event.eventId);
+    if (earlier === undefined) first.set(event.eventId, { event, content });
+    else if (earlier.content === content) duplicates += 1;
+    else conflicting.add(event.eventId);
+  }
+  const events = [...first.values()]
+    .filter((item) => !conflicting.has(item.event.eventId))
+    .map((item) => item.event);
+  return { events, refused, duplicates, conflicting: conflicting.size };
+}
+
+interface AttributedUnit {
+  readonly delivery?: string;
+  readonly run?: string;
+}
+
+function attributedUnits(attribution: UsageAttribution): ReadonlyMap<string, AttributedUnit> {
+  if (typeof attribution !== 'object' || attribution === null)
+    throw new TypeError('attribution must hold an attributed list');
+  const items = readList(
+    attribution.attributed,
+    (item: unknown): item is UsageAttribution['attributed'][number] =>
+      typeof item === 'object' && item !== null,
+    'attribution.attributed',
+  );
+  const map = new Map<string, AttributedUnit>();
+  const identifier = (value: unknown) =>
+    value === undefined || (typeof value === 'string' && IDENTIFIER.test(value));
+  for (const item of items) {
+    if (
+      typeof item !== 'object' ||
+      item === null ||
+      typeof item.eventId !== 'string' ||
+      !EVENT_ID.test(item.eventId) ||
+      typeof item.unit !== 'object' ||
+      item.unit === null
+    )
+      throw new TypeError('an attributed item needs an event id and a unit');
+    const { delivery, run } = item.unit;
+    if (!identifier(delivery) || !identifier(run))
+      throw new TypeError('an attributed delivery and run must be identifiers');
+    map.set(item.eventId, {
+      ...(delivery === undefined ? {} : { delivery }),
+      ...(run === undefined ? {} : { run }),
+    });
+  }
+  return map;
+}
+
+interface RouterAttempt {
+  readonly usage: Of<'usage'> | null;
+  readonly recordedUsd: number | null;
+  readonly operation: 'review' | 'qa' | 'role';
+}
+
+// Router attempts by their usage event id, paired with the recorded API-equivalent amount through
+// the adapter's event ids: one review outcome per result names the result's digest.
+function routerAttempts(events: readonly ObserverEvent[]): ReadonlyMap<string, RouterAttempt> {
+  const byId = new Map(events.map((event) => [event.eventId, event]));
+  const attempts = new Map<string, RouterAttempt>();
+  for (const outcome of events) {
+    if (outcome.kind !== 'review_outcome' || outcome.source.adapter !== ROUTER) continue;
+    const digest = outcome.payload.result;
+    for (let index = 0; ; index++) {
+      const place = `attempt-${index}`;
+      const usage = byId.get(routerEventId(digest, 'usage', place));
+      const cost = byId.get(routerEventId(digest, 'cost', `${place}-api-equivalent`));
+      const known = [
+        routerEventId(digest, 'gap', `${place}-usage`),
+        routerEventId(digest, 'cost', `${place}-amount-paid`),
+        routerEventId(digest, 'gap', `${place}-cost`),
+      ].some((id) => byId.has(id));
+      if (usage === undefined && cost === undefined && !known) break;
+      if (usage?.kind !== 'usage') continue;
+      attempts.set(usage.eventId, {
+        usage,
+        recordedUsd:
+          cost?.kind === 'cost' && cost.payload.basis === 'api_equivalent'
+            ? cost.payload.amountUsd
+            : null,
+        operation: outcome.payload.operation,
+      });
+    }
+  }
+  return attempts;
+}
+
+const divide = (amount: bigint | null, by: number, up: boolean) =>
+  amount === null ? null : up ? (amount + BigInt(by) - 1n) / BigInt(by) : amount / BigInt(by);
+
+function figure(totals: readonly Valuation[][], deliveries: number): CostFigure {
+  const total = sumValuations(totals.flat());
+  return {
+    deliveries,
+    total,
+    perDelivery:
+      deliveries === 0
+        ? null
+        : {
+            minNano: divide(total.minNano, deliveries, false),
+            maxNano: divide(total.maxNano, deliveries, true),
+          },
+  };
+}
+
+const shareOf = (part: bigint | null, whole: bigint | null): Share =>
+  part === null || whole === null || whole === 0n ? null : Number((part * PPM) / whole);
+
+function spansOf(events: readonly Of<'time_span'>[]) {
+  const starts = new Map<string, Of<'time_span'>>();
+  const secondsByPhase: Record<string, number> = {};
+  const waitSecondsByReason: Partial<Record<WaitReason, number>> = {};
+  let open = 0;
+  const ordered = events
+    .filter((event) => event.occurredAt !== null)
+    .toSorted((a, b) => Date.parse(a.occurredAt!) - Date.parse(b.occurredAt!));
+  for (const event of ordered) {
+    const key = JSON.stringify([event.context.session ?? null, event.payload.span]);
+    if (event.payload.edge === 'start') {
+      if (!starts.has(key)) starts.set(key, event);
+      continue;
+    }
+    const start = starts.get(key);
+    if (start === undefined) continue;
+    starts.delete(key);
+    const seconds = (Date.parse(event.occurredAt!) - Date.parse(start.occurredAt!)) / 1000;
+    const phase = start.payload.phase;
+    secondsByPhase[phase] = (secondsByPhase[phase] ?? 0) + seconds;
+    if (start.payload.activity === 'wait')
+      waitSecondsByReason[start.payload.waitReason] =
+        (waitSecondsByReason[start.payload.waitReason] ?? 0) + seconds;
+  }
+  open = starts.size;
+  return { secondsByPhase, waitSecondsByReason, open };
+}
+
+/**
+ * Analyses a journal. Each usage event is valued once: per response for the client adapters, per
+ * attempt for router results (from the recorded amount, see `valueAttempt`), unless per-response
+ * usage of the same run (`context.run`, or the run its attribution gives) supersedes the attempt;
+ * such a response takes the attempt's operation as its part. A usage belongs to the delivery its
+ * own context names or, for session usage, the delivery its attribution names; every other usage is
+ * unattributed and stays beside both cost figures.
+ */
+export function analyze(input: AnalysisInput): Analysis {
+  const { events, refused, duplicates, conflicting } = readEvents(input.journalLines);
+  const units = attributedUnits(input.attribution);
+  const facts = readList(
+    input.deliveries,
+    (item: unknown): item is DeliveryFacts => checkFacts(item) === item,
+    'deliveries',
+  );
+  if (new Set(facts.map((item) => item.delivery)).size !== facts.length)
+    throw new TypeError('each delivery may appear once');
+  const { predicate, expectedSources } = input;
+  if (
+    typeof predicate !== 'object' ||
+    predicate === null ||
+    typeof predicate.id !== 'string' ||
+    typeof predicate.judge !== 'function'
+  )
+    throw new TypeError('predicate must be a predicate plug-in');
+  const sources = readList(
+    expectedSources,
+    (name: unknown): name is string => typeof name === 'string' && ADAPTER_ID.test(name),
+    'expectedSources',
+  );
+  if (new Set(sources).size !== sources.length)
+    throw new TypeError('expectedSources must list distinct adapter ids');
+  const runOf = (event: ObserverEvent) => event.context.run ?? units.get(event.eventId)?.run;
+  const deliveryOf = (event: ObserverEvent) =>
+    event.context.delivery ?? units.get(event.eventId)?.delivery;
+  const attempts = routerAttempts(events);
+  // The operation of each run's router attempts, so a response that supersedes them keeps its part.
+  const operations = new Map<string, Set<RouterAttempt['operation']>>();
+  for (const event of events) {
+    const attempt = attempts.get(event.eventId);
+    const run = runOf(event);
+    if (attempt === undefined || run === undefined) continue;
+    operations.set(run, new Set([...(operations.get(run) ?? []), attempt.operation]));
+  }
+  const partOf = (operation: RouterAttempt['operation'] | undefined): SharedPart | null =>
+    operation === 'review' ? 'review' : operation === 'qa' ? 'qa' : null;
+  const runsWithResponses = new Set(
+    events.flatMap((event) => {
+      const run = runOf(event);
+      return event.kind === 'usage' && PER_RESPONSE.has(event.source.adapter) && run !== undefined
+        ? [run]
+        : [];
+    }),
+  );
+  const valuedBy = new Map<string, { valuation: Valuation; part: SharedPart | null }[]>();
+  const sessionsBy = new Map<string, Set<string>>();
+  const unattributed: Valuation[] = [];
+  let superseded = 0;
+  let withoutBasis = 0;
+  for (const event of events) {
+    if (event.kind !== 'usage') continue;
+    const run = runOf(event);
+    let valuation: Valuation;
+    let part: SharedPart | null = null;
+    if (PER_RESPONSE.has(event.source.adapter)) {
+      valuation = valueResponse(input.catalog, event.payload);
+      const known = run === undefined ? undefined : operations.get(run);
+      if (known !== undefined && known.size === 1) part = partOf([...known][0]);
+    } else if (event.source.adapter === ROUTER) {
+      if (run !== undefined && runsWithResponses.has(run)) {
+        superseded += 1;
+        continue;
+      }
+      const attempt = attempts.get(event.eventId);
+      valuation = valueAttempt(input.catalog, {
+        usage: event.payload,
+        recordedUsd: attempt?.recordedUsd ?? null,
+      });
+      part = partOf(attempt?.operation);
+    } else {
+      withoutBasis += 1;
+      continue;
+    }
+    const delivery = deliveryOf(event);
+    if (delivery === undefined) {
+      unattributed.push(valuation);
+      continue;
+    }
+    valuedBy.set(delivery, [...(valuedBy.get(delivery) ?? []), { valuation, part }]);
+  }
+  // The sessions of a delivery: every session that an event the delivery holds names, whether or
+  // not that event was valued (usage, work windows, gaps, outcomes).
+  for (const event of events) {
+    const delivery = deliveryOf(event);
+    if (delivery === undefined || event.context.session === undefined) continue;
+    sessionsBy.set(delivery, new Set([...(sessionsBy.get(delivery) ?? []), event.context.session]));
+  }
+  // A delivery its usage names but Git does not know as merged is open, and still a delivery.
+  const known = new Set(facts.map((item) => item.delivery));
+  const allFacts: DeliveryFacts[] = [
+    ...facts,
+    ...[...valuedBy.keys()]
+      .filter((delivery) => !known.has(delivery))
+      .sort()
+      .map((delivery) => ({ delivery, merges: [] })),
+  ];
+  const gapKey = (event: Of<'gap'>) => `${event.payload.dimension}/${event.payload.reason}`;
+  const count = (record: Record<string, number>, key: string, by: number) => {
+    record[key] = (record[key] ?? 0) + by;
+  };
+  const analyses = allFacts.map((delivery): DeliveryAnalysis => {
+    const id = delivery.delivery;
+    const own = events.filter((event) => event.context.delivery === id);
+    const held = events.filter((event) => deliveryOf(event) === id);
+    const valued = valuedBy.get(id) ?? [];
+    const cost = sumValuations(valued.map((item) => item.valuation));
+    const costByPart = Object.fromEntries(
+      PARTS.map((part) => [
+        part,
+        part === 'verification' || part === 'gate'
+          ? null
+          : sumValuations(
+              valued.filter((item) => item.part === part).map((item) => item.valuation),
+            ),
+      ]),
+    ) as Record<SharedPart, ValuationTotal | null>;
+    const spans = spansOf(
+      own.filter((event): event is Of<'time_span'> => event.kind === 'time_span'),
+    );
+    const total = spans.secondsByPhase['delivery'];
+    const interventions = own.filter(
+      (event): event is Of<'intervention'> => event.kind === 'intervention',
+    );
+    const counts: Partial<Record<InterventionClass, number>> = {};
+    for (const event of interventions)
+      counts[event.payload.class] = (counts[event.payload.class] ?? 0) + event.payload.count;
+    const gapEvents: Record<string, number> = {};
+    for (const event of own)
+      if (event.kind === 'gap') count(gapEvents, gapKey(event), event.payload.records);
+    // Gaps of the delivery's sessions that name no delivery: not given to it, but they mark it.
+    const sessions = sessionsBy.get(id) ?? new Set<string>();
+    const sessionGapEvents: Record<string, number> = {};
+    for (const event of events)
+      if (
+        event.kind === 'gap' &&
+        event.context.delivery === undefined &&
+        event.context.session !== undefined &&
+        sessions.has(event.context.session)
+      )
+        count(sessionGapEvents, gapKey(event), event.payload.records);
+    const runs: Record<string, { adapters: string[]; gapEvents: Record<string, number> }> = {};
+    for (const event of held) {
+      const run = runOf(event);
+      if (run === undefined) continue;
+      const entry = (runs[run] ??= { adapters: [], gapEvents: {} });
+      if (!entry.adapters.includes(event.source.adapter)) entry.adapters.push(event.source.adapter);
+      if (event.kind === 'gap') count(entry.gapEvents, gapKey(event), event.payload.records);
+    }
+    for (const entry of Object.values(runs)) entry.adapters.sort();
+    const adapters = new Set(held.map((event) => event.source.adapter));
+    const present = Object.fromEntries(sources.map((name) => [name, adapters.has(name)]));
+    const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
+    return {
+      delivery: id,
+      judgement: predicate.judge(delivery, events),
+      cost,
+      costByPart,
+      costShares: Object.fromEntries(
+        PARTS.map((part) => [part, shareOf(costByPart[part]?.maxNano ?? null, cost.maxNano)]),
+      ) as Record<SharedPart, Share>,
+      secondsByPhase: spans.secondsByPhase,
+      waitSecondsByReason: spans.waitSecondsByReason,
+      timeShares: Object.fromEntries(
+        PARTS.map((part) => {
+          const seconds = spans.secondsByPhase[part];
+          return [
+            part,
+            seconds === undefined || total === undefined || total === 0
+              ? null
+              : Math.round((seconds * 1_000_000) / total),
+          ];
+        }),
+      ) as Record<SharedPart, Share>,
+      openSpans: spans.open,
+      interventions: interventions.length === 0 ? null : counts,
+      coverage: {
+        sources: present,
+        gapEvents,
+        sessionGapEvents,
+        runs,
+        complete:
+          Object.values(present).every(Boolean) &&
+          Object.keys(gapEvents).length === 0 &&
+          Object.keys(sessionGapEvents).length === 0 &&
+          valuationGaps === 0,
+      },
+    };
+  });
+  const checked = analyses.filter((item) => item.judgement.checked);
+  const checkedWithCost = checked.filter((item) => item.cost.valued > 0);
+  const valuationsOf = (items: readonly DeliveryAnalysis[]) =>
+    items.map((item) => (valuedBy.get(item.delivery) ?? []).map((entry) => entry.valuation));
+  return {
+    deliveries: analyses,
+    costPerCheckedDelivery: figure(valuationsOf(checkedWithCost), checkedWithCost.length),
+    fullCostPerSuccessfulDelivery: figure(valuationsOf(analyses), checked.length),
+    unattributed: sumValuations(unattributed),
+    supersededAttempts: superseded,
+    usageWithoutBasis: withoutBasis,
+    refusedLines: refused,
+    duplicateEvents: duplicates,
+    conflictingEventIds: conflicting,
+  };
+}

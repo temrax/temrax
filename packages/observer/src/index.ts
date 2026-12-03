@@ -39,3 +39,49 @@ export { fileDestination } from './file-destination.ts';
 export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destination.ts';
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
+export { GitReadFailure, gitReadForms } from './local-git.ts';
+export { readList } from './read-list.ts';
+export {
+  readDeliveryMerges,
+  registryRows,
+  type DeliveryMerge,
+  type DeliveryMerges,
+  type DeliverySettings,
+} from './deliveries.ts';
+export {
+  readCommitDeliveries,
+  readWorkWindows,
+  stretchesOf,
+  type HeldCommit,
+  type SessionPlace,
+  type Stretch,
+  type WorkWindowInput,
+  type WorkWindows,
+} from './work-windows.ts';
+export {
+  changedGroups,
+  checkProcessGroups,
+  readProcessState,
+  type ProcessGroups,
+  type ProcessState,
+} from './process-state.ts';
+export {
+  defaultPredicate,
+  mergedWithRouterApprovalPredicate,
+  predicateById,
+  type DeliveryFacts,
+  type DeliveryPredicate,
+  type Judgement,
+  type PredicateReason,
+} from './predicates.ts';
+export {
+  analyze,
+  type Analysis,
+  type AnalysisInput,
+  type CostFigure,
+  type Coverage,
+  type DeliveryAnalysis,
+  type Share,
+  type SharedPart,
+  type UsageAttribution,
+} from './analysis.ts';

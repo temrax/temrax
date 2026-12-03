@@ -1,0 +1,133 @@
+// Invented observer events and journal lines for analysis and predicate tests, each read back with
+// the schema's own reader so a test never builds an event the journal would refuse.
+import { createHash } from 'node:crypto';
+import {
+  parseObserverEvent,
+  type EventContext,
+  type ObserverEvent,
+} from '@temrax/schema/observer-event';
+
+export const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
+let serial = 0;
+
+interface Options {
+  readonly adapter?: string;
+  readonly at?: string | null;
+  readonly context?: EventContext;
+  readonly eventId?: string;
+}
+
+/** One event of the given kind and payload, valid under `parseObserverEvent`. */
+export function event<K extends ObserverEvent['kind']>(
+  kind: K,
+  payload: Extract<ObserverEvent, { kind: K }>['payload'],
+  options: Options = {},
+): Extract<ObserverEvent, { kind: K }> {
+  const line = JSON.stringify({
+    schemaVersion: 1,
+    kind,
+    eventId: options.eventId ?? sha256(`toy-event-${++serial}`),
+    occurredAt: options.at === undefined ? null : options.at,
+    observedAt: '2026-02-01T00:00:00Z',
+    stream: 'operational',
+    source: { adapter: options.adapter ?? 'toy-adapter', adapterVersion: 1, formatVersion: '1' },
+    context: options.context ?? {},
+    payload,
+  });
+  return parseObserverEvent(line) as Extract<ObserverEvent, { kind: K }>;
+}
+
+/** Journal lines for events, chained as the journal chains them. */
+export function journal(events: readonly ObserverEvent[]): string[] {
+  const lines: string[] = [];
+  let previous: string | null = null;
+  for (const [sequence, item] of events.entries()) {
+    const line: string = JSON.stringify({
+      schemaVersion: 1,
+      sequence,
+      recordedAt: '2026-02-01T00:00:01Z',
+      previous,
+      event: item,
+    });
+    lines.push(line);
+    previous = sha256(line);
+  }
+  return lines;
+}
+
+export const tokens = (input: number, output: number) => ({
+  input,
+  cachedInput: 0,
+  cacheWrite: 0,
+  output,
+  reasoning: null,
+});
+
+/**
+ * The events the router-result adapter gives for one result: the outcome and, per attempt, its
+ * usage and recorded API-equivalent amount, with the adapter's event ids (SHA-256 of adapter,
+ * record digest, kind and place).
+ */
+export function routerResult(
+  name: string,
+  outcome: Extract<ObserverEvent, { kind: 'review_outcome' }>['payload'] extends infer P
+    ? Omit<P, 'result'>
+    : never,
+  attempts: readonly {
+    readonly model: string;
+    readonly input: number;
+    readonly output: number;
+    readonly recordedUsd: number | null;
+  }[],
+  context: EventContext,
+): ObserverEvent[] {
+  const digest = sha256(`toy-result-${name}`);
+  const id = (kind: string, place: string) =>
+    sha256(['router-result', digest, kind, place].join('\n'));
+  const options = (kind: string, place: string) => ({
+    adapter: 'router-result',
+    context: { ...context, client: 'router' },
+    eventId: id(kind, place),
+  });
+  return [
+    event(
+      'review_outcome',
+      { ...outcome, result: digest } as Extract<
+        ObserverEvent,
+        { kind: 'review_outcome' }
+      >['payload'],
+      options('review_outcome', 'outcome'),
+    ),
+    ...attempts.flatMap((attempt, index) => [
+      event(
+        'usage',
+        {
+          provider: 'openai',
+          model: attempt.model,
+          billing: 'api',
+          tokens: {
+            input: attempt.input,
+            cachedInput: null,
+            cacheWrite: null,
+            output: attempt.output,
+            reasoning: null,
+          },
+        },
+        options('usage', `attempt-${index}`),
+      ),
+      ...(attempt.recordedUsd === null
+        ? []
+        : [
+            event(
+              'cost',
+              {
+                basis: 'api_equivalent',
+                amountUsd: attempt.recordedUsd,
+                priceCatalog: 'toy-catalog',
+              },
+              options('cost', `attempt-${index}-api-equivalent`),
+            ),
+          ]),
+    ]),
+  ];
+}
