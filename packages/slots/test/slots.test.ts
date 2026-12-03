@@ -499,4 +499,108 @@ test('an earlier contender blocks while it lives and waits, not after its own de
   const hold = await expired.api.acquire(load, label);
   await hold.release();
 });
+
+test('a contender past its deadline is refused even when room appeared while it slept', async (t) => {
+  const { api, root, effective } = open(t, { load: 1, acquisitionDeadlineMs: 400 });
+  const sleepy = openSlotsWith(
+    { stateRoot: root, settings: effective },
+    { identity: realProbe(), pollMs: 5000, lockWaitMs: 300 },
+  );
+  const holder = await api.acquire(load, label);
+  const waiter = pending(sleepy.acquire(load, label));
+  await settle();
+  await holder.release();
+  await until(() => waiter.settled);
+  assert.ok(waiter.error instanceof SlotRefusal && waiter.error.code === 'deadline_passed');
+  assert.equal((await api.status()).holds.length, 0);
+});
+
+test('a hold runs or releases one step at a time in its process', async (t) => {
+  const calls: string[] = [];
+  const resources = stubAdapter(calls);
+  const slow = resources.get('toy')!;
+  const adapter = {
+    ...slow.adapter,
+    async release(...args: Parameters<ResourceAdapter['release']>) {
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      return slow.adapter.release(...args);
+    },
+  };
+  const { api, root } = open(
+    t,
+    { load: 1 },
+    {
+      resources: new Map([['toy', { resource: slow.resource, adapter }]]),
+    },
+  );
+  // A release that started refuses a run; it completes.
+  const first = await api.acquire(load, { label: 'toy', resources: ['toy'] });
+  const releasing = first.release();
+  await refused(
+    first.run({ executable: process.execPath, cwd: root, args: ['-e', ''] }),
+    'not_held',
+  );
+  await releasing;
+  await refused(first.release(), 'not_held');
+  // A run that started refuses a release, even before its job is recorded.
+  const second = await api.acquire(load, label);
+  const running = second.run({
+    executable: process.execPath,
+    cwd: root,
+    args: ['-e', 'setTimeout(() => {}, 600000)'],
+  });
+  await refused(second.release(), 'run_active');
+  for (;;) {
+    const status = await api.status();
+    if (status.holds[0]?.running) break;
+    await settle();
+  }
+  assert.deepEqual(await api.cancel(second.acquisition), { outcome: 'ended' });
+  assert.equal((await running).outcome, 'ended');
+  await second.release();
+});
+
+test('the latest job is never older than the job the record names', async (t) => {
+  const tokens = [randomUUID(), randomUUID(), randomUUID()];
+  let newest = { generation: 1, token: tokens[0]! };
+  const supervisor = {
+    async start(): Promise<never> {
+      throw new Error('not used');
+    },
+    inspect: () => ({
+      state: 'confirmed-end' as const,
+      root: invented(4194003, linux),
+      exitCode: 0,
+      output: 'complete' as const,
+      lostBytes: 0,
+    }),
+    cancel: () => {
+      throw new Error('not used');
+    },
+    recover: (slot: string) => ({ slot, ...newest }),
+  };
+  const root = stateRoot(t);
+  const effective = settings({ load: 2 });
+  const api = openSlotsWith(
+    { stateRoot: root, settings: effective },
+    { identity: realProbe(), supervisor, pollMs: 20, lockWaitMs: 300 },
+  );
+  const location = slotStateLocation(root, effective.slots.stateDir);
+  const crashed = { ...holdOf(1, deadHolder()), job: { generation: 2, token: tokens[1]! } };
+  writeRecord(location, JSON.stringify(record({ revision: 1, load: [crashed] })));
+  mkdirSync(join(location + '.jobs', acquisition(1)), { recursive: true });
+  const kept = async () => (await api.reap()).kept.map((entry) => entry.reason);
+  // The newest generation is lost: an older ended one proves nothing about the recorded job.
+  assert.deepEqual(await kept(), ['run_unconfirmed']);
+  // The recorded generation under another token is another job.
+  newest = { generation: 2, token: tokens[2]! };
+  assert.deepEqual(await kept(), ['run_unconfirmed']);
+  // The recorded job itself, or a newer one a crash left unrecorded, decides.
+  newest = { generation: 3, token: tokens[2]! };
+  const report = await api.reap();
+  assert.deepEqual(
+    report.released.map((entry) => entry.acquisition),
+    [acquisition(1)],
+  );
+});
 export type { Slots };

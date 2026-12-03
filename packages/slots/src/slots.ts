@@ -274,15 +274,27 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
     }
   }
 
-  /** The latest job of a hold: its directory's newest ticket, `unreadable` when unprovable. */
+  /**
+   * The latest job of a hold: its directory's newest ticket, never older than the job the record
+   * names (a newer generation a crash left unrecorded is taken); `unreadable` when unprovable.
+   */
   function latestJob(hold: LoadHold | WindowHold): Ticket | 'unreadable' | undefined {
     const directory = jobDirectory(hold.acquisition);
     if (!existsSync(directory)) return hold.job === null ? undefined : 'unreadable';
+    let newest: Ticket | undefined;
     try {
-      return supervisor.recover(directory) ?? (hold.job === null ? undefined : 'unreadable');
+      newest = supervisor.recover(directory);
     } catch {
       return 'unreadable';
     }
+    if (hold.job === null) return newest;
+    if (
+      newest === undefined ||
+      newest.generation < hold.job.generation ||
+      (newest.generation === hold.job.generation && newest.token !== hold.job.token)
+    )
+      return 'unreadable';
+    return newest;
   }
   function jobEnded(hold: LoadHold | WindowHold): boolean {
     const job = latestJob(hold);
@@ -389,6 +401,11 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       const now = Date.now();
       if (waiting && !state.waiting.some((contender) => contender.acquisition === acquisition))
         throw new SlotRefusal('state_conflict');
+      // Past its deadline a contender is refused, even when room appeared while it slept.
+      if (now >= deadline) {
+        await leave();
+        throw new SlotRefusal('deadline_passed');
+      }
       const take = capacityFor(state, wanted, slots.load);
       if (take !== null && !blocked(state, now)) {
         const hold = {
@@ -411,10 +428,6 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         if (await commit(text, admit(state, hold, entry))) admitted = hold;
         continue;
       }
-      if (now >= deadline) {
-        await leave();
-        throw new SlotRefusal('deadline_passed');
-      }
       if (!waiting) {
         if (state.waiting.length >= waitingLimit) throw new SlotRefusal('state_busy');
         const contender = {
@@ -431,7 +444,11 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         continue;
       }
       try {
-        await delay(pollMs, undefined, options.signal ? { signal: options.signal } : {});
+        await delay(
+          Math.max(1, Math.min(pollMs, deadline - Date.now())),
+          undefined,
+          options.signal ? { signal: options.signal } : {},
+        );
       } catch {
         // An abort ends the pause; the loop leaves the queue.
       }
@@ -508,7 +525,24 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         };
       });
 
-    async function run(command: RunCommand, options: RunOptions = {}): Promise<RunOutcome> {
+    // One lifecycle step at a time per hold in its holding process: a release cannot overlap a run
+    // starting, and a run cannot start while the hold is being released.
+    let phase: 'idle' | 'running' | 'releasing' | 'released' = 'idle';
+    async function fenced<T>(step: 'running' | 'releasing', work: () => Promise<T>): Promise<T> {
+      if (phase === 'running') throw new SlotRefusal('run_active');
+      if (phase !== 'idle') throw new SlotRefusal('not_held');
+      phase = step;
+      let released = false;
+      try {
+        const result = await work();
+        released = step === 'releasing';
+        return result;
+      } finally {
+        phase = released ? 'released' : 'idle';
+      }
+    }
+
+    async function runOnce(command: RunCommand, options: RunOptions): Promise<RunOutcome> {
       const found = await own();
       if (found.hold.cancel !== null) throw new SlotRefusal('cancel_requested');
       if (!jobEnded(found.hold)) throw new SlotRefusal('run_active');
@@ -616,7 +650,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       };
     }
 
-    async function release(): Promise<void> {
+    async function releaseOnce(): Promise<void> {
       const found = await own();
       if (!jobEnded(found.hold)) throw new SlotRefusal('run_active');
       if (!(await endLeases(found, 'release'))) throw new SlotRefusal('end_unconfirmed');
@@ -635,9 +669,9 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       slots: entry === 'load' ? (admitted as LoadHold).slots : [],
       deadline,
       environment,
-      run,
+      run: (command, options = {}) => fenced('running', () => runOnce(command, options)),
       cancelRequested: async () => (await own()).hold.cancel !== null,
-      release,
+      release: () => fenced('releasing', releaseOnce),
     };
   }
 
