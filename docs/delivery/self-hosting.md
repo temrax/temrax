@@ -629,6 +629,105 @@ observation section as set. The starter's pin and role checks accept it for both
 of `pin-2` refuses it (`unsupported_version`), as described in
 [the observer in own use](#the-observer-in-own-use).
 
+## Raising the pin to `pin-5`
+
+`pin-5` names `2e76ef9`, the commit of `main` at which the slots phase was accepted (#54 to #58 on
+top of `pin-4`). `pin-4` (`8a91793`) stays the last good revision. With the raise, slots enter the
+stage plan at `observing`, the configuration moves to version 3, and the starter takes the review
+slot; the router stays `required` with the same values. The evidence below was taken at exactly
+`2e76ef9`, in a tool clone of its own; the review of this change ran from `pin-4`.
+
+**What the router runs.** Between the two pins,
+
+```text
+git diff --stat 8a9179382aac08251454003b3f89e1f817b9410a 2e76ef9aab6e3842b30cdc98883d9612b372672a -- packages/router/src packages/supervisor/src packages/core/src packages/schema scripts/pinned-review.ts
+```
+
+lists the router and the starter as unchanged and, beside them, only:
+
+- in `packages/core/src`: the version-3 branch of the configuration loader (`config.ts`), the new
+  module `execution.ts`, and in `observation.ts` one condition (the observation section applies to
+  every version but 1) with its comment;
+- in `packages/schema`: the version-3 schema with its reader (`src/config.ts`,
+  `src/config-types.ts`), the new slot-state record (`slot-state-v1.schema.json`,
+  `src/slot-state.ts`, `src/slot-state-types.ts`), the package exports, the README and tests;
+- in `packages/supervisor/src`: the new module `host.ts`; no existing file changed.
+
+| Path                        | Object at `8a91793` | Object at `2e76ef9`                       |
+| --------------------------- | ------------------- | ----------------------------------------- |
+| `packages/router/src`       | `190c8a2f…`         | equal                                     |
+| `scripts/pinned-review.ts`  | `3ea19332…`         | equal                                     |
+| `packages/pricing/src`      | `41e2317f…`         | equal                                     |
+| `packages/supervisor/src`   | `814f3682…`         | `7464948f…`, `host.ts` added              |
+| `packages/core/src`         | `570986db…`         | `6a262aa8…`                               |
+| `packages/schema`           | `ba6ce304…`         | `b358221e…`                               |
+| `packages/cli/src/route.ts` | `a5bebed8…`         | `e415f4ed…`, two fields renamed, as below |
+
+The router's code imports none of the new modules. Outside the listed paths, `temrax route`
+changed only in names and text: `route.ts` and `providers.ts` name the supervisor's job directories
+`gitJobDirectory` and `nativeJobDirectory`, with the same paths as before (`places.ts`); the option
+parser no longer repeats the name of an unknown option; the command table gains `slot` (phase P3).
+No protective function of the router changed, and versions 1 and 2 of the configuration resolve as
+before, so the evidence is proportional: the suite, the configuration counter-tests, the
+counter-tests of claims 5, 19 and 9, and two replayed pairs instead of five.
+
+**Suite.** `pnpm check` at `2e76ef9` on the Windows host: 1,357 tests, 1,322 passed, 0 failed, 35
+skipped (host proofs that need a named distribution or client), in 96 s. The clone stayed clean.
+CI on `main` at the same commit passed all eight jobs
+([run 47214466539](https://github.com/temrax/temrax/actions/runs/47214466539)), the POSIX
+counter-test of claim 9 (`supervisor/test/streaming-oracle.test.ts`) among them.
+
+**Counter-tests at `2e76ef9`.**
+
+| Counter-test                                                                                 | Result                  |
+| -------------------------------------------------------------------------------------------- | ----------------------- |
+| `core/test/slot-contracts-oracle.test.ts` (configuration versions 1 to 3 against its oracle) | 5 of 5                  |
+| `core/test/config.test.ts` (precedence and boundary oracle)                                  | 25 of 25                |
+| `core/test/observation-oracle.test.ts`                                                       | 4 of 4                  |
+| `schema/test/config.test.ts`, `config-v2.test.ts`, `config-v3.test.ts`                       | 11, 7 and 9 of the same |
+| `router/test/claim-5-gegenprobe.test.ts` (view and channels against the oracle)              | 19 of 19                |
+| `router/test/claim-5.test.ts`                                                                | 66 of 66                |
+| `router/test/claim-19-oracle.test.ts` (independently written rows)                           | 123 of 123              |
+| `router/test/claim-19.test.ts`                                                               | 29 of 29                |
+| claim 9 on Windows: `scripts/windows-proof/adapter.ts` (nine OS-observed cases)              | 9 of 9                  |
+
+**Replays.** Two recorded rounds ran again through the router at `2e76ef9`, each with its recorded
+contract unchanged (request hash equal to the recorded one), the argument list the starter builds
+for a Claude author with the Codex fallback, and this change's configuration (version 3) as
+configuration folder: the final round of #58, the newest pinned round (recorded through `pin-4`),
+and the round of #35 that stopped at `pin-2` (the largest pair, recorded through `pin-3`). No
+other router job ran on the host. One attempt each on the OpenAI channel, `gpt-6.1-sol`, `xhigh`,
+`completed`, no switch to the Codex CLI. The clone stayed clean.
+
+| Item         | #58, final round (`ca52d67..c7a3d94`) | #35 (`7957e2a..3d4c75e`)                                                      |
+| ------------ | ------------------------------------- | ----------------------------------------------------------------------------- |
+| Recorded     | `APPROVE` 0/0/0, 0.190 USD (`pin-4`)  | `REQUEST_CHANGES` 0/1/0 and 0/2/0 in two runs at `pin-3`, 0.798 and 0.981 USD |
+| Replay       | `APPROVE` 0/0/0, 0.170 USD            | `REQUEST_CHANGES` 0/1/0, 0.932 USD (upper)                                    |
+| Tokens       | 114,445 input, 3,015 output           | 856,646 input, 10,000 output                                                  |
+| View hash    | `62105368…`, equal                    | `6ff95f47…`, equal                                                            |
+| Request hash | `8c3fe3a0…`, equal                    | `bc085548…`, equal                                                            |
+| Omissions    | none, as recorded                     | none, as recorded                                                             |
+
+The #35 finding is one of the two recorded majors: a canary script that names both canary paths but
+reads one is counted as two refused reads. The verdict and the class of the blocking finding are
+the recorded ones; as at `pin-3`, the reviewer reads different amounts in different runs.
+
+**The configuration in version 3.** The configuration loader of the `pin-5` clone, called as
+`temrax route` calls it (the file at a commit of this change, with the starter's route override),
+reads this change's file: version 3, a router part, models and observation section equal to the
+file's, and the execution settings as set. The starter's pin, role and slot-stage checks accept it
+for both authors. The loaders of `pin-4` and `pin-3` refuse it (`unsupported_version`), as
+described in [slots in own use](#slots-in-own-use).
+
+**The starter's slot.** `scripts/test/pinned-review.test.ts` runs the real starter in processes of
+its own against invented repositories, with the slot code of this workspace in an invented tool
+clone: a second starter waits in the queue until the first review ended, then runs, and both free
+the slot; an unreadable slot state, a hold no path can end and a passed acquisition deadline each
+let the review run without a slot, with the reason in `starter.json`; a tool clone without slot code
+and a stage plan without slots leave the review as it was; a stage plan with slots `required` is
+refused. The settings come from the base: a candidate that names another state folder and two
+slots changes nothing.
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job
