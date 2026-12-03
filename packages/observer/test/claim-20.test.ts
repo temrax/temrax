@@ -274,6 +274,46 @@ test('an extended secret shape in any field outside the note refuses the record'
   assert.deepEqual(filterEvent(span, off), { status: 'refused', reason: 'secret_value' });
 });
 
+test('a secret next to an underscore or hyphen, or in the source, is still found', () => {
+  const tail = 'Cn4ry7Tk9QCn4ry7Tk9Q';
+  const wrapped = [
+    `run_${'gl'}pat-${tail}`,
+    `run_${'s'}k-${tail}`,
+    `x-${'gh'}p_${tail}`,
+    `id_${'ey'}J${tail.slice(0, 12)}.${'ey'}J${tail.slice(0, 12)}.${tail.slice(0, 10)}`,
+    `key_${'AK'}IA${'CANARY7QCANARY7Q'}`,
+  ];
+  for (const token of wrapped) {
+    const inContext = intervention();
+    (inContext.context as Record<string, unknown>).run = token;
+    assert.deepEqual(
+      filterEvent(inContext, off),
+      { status: 'refused', reason: 'secret_value' },
+      token,
+    );
+    const inSource = intervention();
+    (inSource.source as Record<string, unknown>).formatVersion = token;
+    assert.deepEqual(
+      filterEvent(inSource, off),
+      { status: 'refused', reason: 'secret_value' },
+      token,
+    );
+    const inNote = kept(intervention({ note: `see ${token} here` }), on);
+    assert.equal(inNote.changes.note, 'dropped_secret', token);
+    assert.ok(!inNote.line.includes(tail.slice(0, 12)));
+  }
+  // Words that only contain such letters stay: a shape must not continue a letter or digit.
+  for (const value of [
+    'task-review-2026-12-03-toy',
+    'risk-assessment-for-toy-delivery',
+    'toy-npm_build',
+  ]) {
+    const twin = intervention();
+    (twin.context as Record<string, unknown>).run = value;
+    assert.equal(kept(twin, off).event.context.run, value);
+  }
+});
+
 test('secret-named keys written with a space or a colon drop the note', () => {
   for (const key of [
     'api key',
@@ -292,6 +332,30 @@ test('secret-named keys written with a space or a colon drop the note', () => {
   }
   const twin = kept(intervention({ note: 'the api key rotation is planned' }), on);
   assert.equal(twin.changes.note, 'kept');
+});
+
+test('a path holding spaces of any kind and words without a separator is replaced whole', () => {
+  const nbsp = String.fromCharCode(0xa0);
+  const narrow = String.fromCharCode(0x202f);
+  const paths = [
+    ['', 'Users', 'canary-person', 'Clients', 'Acme Corp Inc', 'Q3 plan', 'budget.xlsx'].join('/'),
+    ['', 'Users', 'canary-person', `Acme${nbsp}Corp`, 'budget.xlsx'].join('/'),
+    ['', 'Users', 'canary-person', `Acme${narrow}Corp Inc`, 'budget.xlsx'].join('/'),
+  ];
+  for (const path of paths) {
+    const pseudonymized = kept(intervention({ note: `see ${path} today` }), on);
+    assert.match(String(noteOf(pseudonymized.line)), /^see path-[0-9a-f]{12} today$/u, path);
+    const short = kept(intervention({ note: `see ${path} today` }), shorten);
+    assert.equal(noteOf(short.line), 'see …/budget.xlsx today', path);
+    for (const fragment of ['canary-person', 'Corp', 'Inc', 'Q3', 'Clients'])
+      assert.ok(!pseudonymized.line.includes(fragment) && !short.line.includes(fragment), fragment);
+  }
+  // A later path is a path of its own; plain words after the last segment stay.
+  const two = kept(
+    intervention({ note: `from ${paths[0]} to ${canaries.posixhome} done` }),
+    shorten,
+  );
+  assert.equal(noteOf(two.line), 'from …/budget.xlsx to …/plan.txt done');
 });
 
 test('a path after the ellipsis is still a path; only a shortened single segment is left alone', () => {

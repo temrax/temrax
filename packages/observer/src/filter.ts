@@ -49,17 +49,28 @@ const lineBreakOrControl = (text: string): boolean =>
     return code <= 0x1f || (code >= 0x7f && code <= 0x9f) || code === 0x2028 || code === 0x2029;
   });
 
-// Secret shapes beyond the reader's fixed recognizers. A hit drops the whole note: a partial
-// redaction could leave the rest of a secret behind.
+// Secret shapes: the reader's fixed recognizers and more. None is anchored at a word boundary,
+// because an underscore or a hyphen in front of a token (`run_<token>`) is no boundary; a shape
+// only must not continue a letter or digit. In a note a hit drops the whole note (a partial
+// redaction could leave the rest behind); anywhere else in the record it refuses the record.
+const notAfterAlphanumeric = '(?<![A-Za-z0-9])';
 const secretShapes: readonly RegExp[] = [
   // Assignments to secret-named keys, as in configuration files and command lines.
-  /\b(?:pass(?:word|wd|phrase)?|secret|token|api[_\s-]?key|access[_\s-]?key|private[_\s-]?key|client[_\s-]?secret|credential|auth(?:orization)?|cookie|session[_\s-]?key)s?\b\s*["']?\s*[:=]/iu,
+  new RegExp(
+    `${notAfterAlphanumeric}(?:pass(?:word|wd|phrase)?|secret|token|api[_\\s-]?key|access[_\\s-]?key|private[_\\s-]?key|client[_\\s-]?secret|credential|auth(?:orization)?|cookie|session[_\\s-]?key)s?\\s*["']?\\s*[:=]`,
+    'iu',
+  ),
   // JSON Web Tokens.
-  /\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\./u,
+  new RegExp(`${notAfterAlphanumeric}eyJ[A-Za-z0-9_-]{8,}\\.[A-Za-z0-9_-]{8,}\\.`, 'u'),
   // Key blocks of any kind.
   /-----BEGIN [A-Z0-9 ]+-----/u,
-  // Common vendor token prefixes.
-  /\b(?:xox[abposr]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{16,}|[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{20,})/u,
+  // Vendor token prefixes, the reader's fixed ones included.
+  new RegExp(
+    `${notAfterAlphanumeric}(?:sk-[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|AKIA[A-Z0-9]{16}|xox[abposr]-[A-Za-z0-9-]{8,}|AIza[A-Za-z0-9_-]{20,}|glpat-[A-Za-z0-9_-]{16,}|[rsp]k_(?:live|test)_[A-Za-z0-9]{16,}|npm_[A-Za-z0-9]{20,})`,
+    'u',
+  ),
+  // Bearer tokens.
+  /Bearer\s+[A-Za-z0-9._~+/-]{16,}/iu,
   // Locations that carry credentials or a query.
   /[A-Za-z][A-Za-z0-9+.-]*:\/\/\S*(?:@|\?\S*=)/u,
   // Mail addresses.
@@ -118,18 +129,21 @@ function wordEnd(text: string, from: number): number {
   return end;
 }
 
-// A path with spaces continues in the next word while that word holds a separator and does not
-// begin a path of its own.
+// A path may hold spaces of any kind, and words without a separator may stand between its
+// segments (`Acme Corp Inc/plan`). So a path reaches up to the last word that holds a separator
+// before the next word that begins a path of its own, or before the end of the note. Taking too
+// much only replaces more text; taking too little would leave segments of the path behind.
 function pathEnd(text: string, start: number): number {
   let end = wordEnd(text, start);
-  for (;;) {
-    let next = end;
-    while (next < text.length && text[next] === ' ') next++;
-    if (next === end || next >= text.length) break;
+  for (let scan = end; ;) {
+    let next = scan;
+    while (next < text.length && whitespace.test(text[next]!)) next++;
+    if (next >= text.length) break;
     const after = wordEnd(text, next);
     const word = text.slice(next, after);
-    if (!/[\\/]/u.test(word) || findPathStart(word, 0) === 0) break;
-    end = after;
+    if (findPathStart(word, 0) === 0) break;
+    if (/[\\/]/u.test(word)) end = after;
+    scan = after;
   }
   while (end > start + 1 && trailing.has(text[end - 1]!)) end--;
   return end;
@@ -293,10 +307,12 @@ function filter(candidate: unknown, settings: FilterSettings, rawSession: boolea
 
   const payload = record.payload;
   const note = isObject(payload) && Object.hasOwn(payload, 'note') ? payload.note : undefined;
-  // Outside the note no value can be dropped without changing the record: a secret shape refuses it.
+  // Outside the note no value can be dropped without changing the record: a secret shape in any
+  // string of it (envelope, source, context, payload) refuses it.
   const values: string[] = [];
-  collectStrings(context, values);
-  collectStrings(payload, values, 'note');
+  for (const [key, value] of Object.entries(record))
+    if (key === 'payload') collectStrings(value, values, 'note');
+    else collectStrings(value, values);
   if (values.some((value) => secretShapes.some((shape) => shape.test(value))))
     return { status: 'refused', reason: 'secret_value' };
   let identifiers =
