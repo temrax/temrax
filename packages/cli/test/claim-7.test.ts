@@ -1,0 +1,508 @@
+// Claim 7 (REQ-OBS-001, REQ-ROUTER-001) on the real seam between router and observer. The router
+// has no observer code path; the two meet only in the repository (files below the observation
+// namespace, refs below its prefix, the Git objects behind them) and in the environment. So one
+// repository and one commit pair are reviewed by `temrax route` (the real supervisor, an invented
+// Claude CLI, no network) in each observer state, while the real observer writes into the
+// namespace before the job and during each model call. Exit, `result.json` bytes, answer, summary
+// line and the review request must be equal; the only field allowed to differ is derived from two
+// runs without an observer. Recorded verification results are replayed through the observer in
+// each state, and an invalid record is excluded and disclosed while `observe` and the router go on.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { observationDefaults } from '@temrax/core/observation';
+import type { ObservationDestinationKind } from '@temrax/core/observation';
+import {
+  collect,
+  createInbox,
+  openDestination,
+  readJournal,
+  streamLayout,
+  type ObservationReport,
+} from '@temrax/observer';
+import { parseResult } from '@temrax/schema';
+import { readRecordFile, readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
+import { run } from '../src/cli.ts';
+import { EXIT } from '../src/outcome.ts';
+import { MAIN, observed, PATTERN } from './support/observed.ts';
+import { claudeStub } from './support/stub-cli.ts';
+import type { Stub, StubBehaviour } from './support/stub-cli.ts';
+import { gitPath, makeWorld } from './support/world.ts';
+import type { World } from './support/world.ts';
+
+const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
+const STEP = fileURLToPath(new URL('./support/observer-step.ts', import.meta.url));
+const DESTINATIONS: readonly ObservationDestinationKind[] = ['file', 'git-ref'];
+const NAMESPACE = ['.temrax', 'observation'];
+const STREAM = [...NAMESPACE, 'operational'];
+// An observation variable of the default namespace (prefix `TEMRAX_OBS_OBSERVATION_`).
+const VARIABLE = 'TEMRAX_OBS_OBSERVATION_EXAMPLE';
+// Inbox names the collector reads (`inboxFilePattern`).
+const INBOX_NAME = (serial: number) =>
+  `${String(1893456000000 + serial).padStart(16, '0')}-1-${String(serial).padStart(6, '0')}-0123456789abcdef.json`;
+
+type State =
+  | 'absent'
+  | 'healthy'
+  | 'destination-unwritable'
+  | 'journal-corrupt'
+  | 'inbox-failing'
+  | 'invalid-record';
+
+const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+function git(repository: string, ...args: string[]): string {
+  return execFileSync(gitPath(), ['-C', repository, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_AUTHOR_NAME: 'Example Author',
+      GIT_AUTHOR_EMAIL: 'author@example.invalid',
+      GIT_COMMITTER_NAME: 'Example Author',
+      GIT_COMMITTER_EMAIL: 'author@example.invalid',
+    },
+  }).trim();
+}
+
+const settingsOf = (destination: ObservationDestinationKind) => ({
+  ...observationDefaults,
+  destination,
+});
+const destinationOf = (root: string, destination: ObservationDestinationKind) =>
+  openDestination(streamLayout(root, settingsOf(destination), 'operational'), destination);
+
+// The number of journal entries of a destination; `null` when the journal cannot be read.
+async function entries(root: string, destination: ObservationDestinationKind) {
+  try {
+    return (await readJournal(destinationOf(root, destination))).entries.length;
+  } catch {
+    return null;
+  }
+}
+
+interface Step {
+  readonly destination: ObservationDestinationKind;
+  readonly emitted: readonly string[];
+  readonly collected: string;
+}
+
+// Runs one observer step as its own program, as the invented CLI does during a model call.
+function observerStep(root: string, outcomes: string): void {
+  execFileSync(process.execPath, [STEP, root, outcomes], { stdio: 'ignore', windowsHide: true });
+}
+
+function stepsOf(outcomes: string): Step[][] {
+  if (!existsSync(outcomes)) return [];
+  return readFileSync(outcomes, 'utf8')
+    .split('\n')
+    .filter(Boolean)
+    .map((line) => JSON.parse(line) as Step[]);
+}
+
+// Removes every trace of observation from the repository: the namespace folder and its refs.
+function clearNamespace(root: string): void {
+  rmSync(join(root, '.temrax'), { recursive: true, force: true });
+  rmSync(join(root, '.git', 'refs', 'temrax'), { recursive: true, force: true });
+  assert.equal(git(root, 'for-each-ref', 'refs/temrax/'), '');
+}
+
+// Puts the namespace of `root` into a state; returns the host environment's extra variables.
+function prepare(root: string, state: State, outcomes: string): Record<string, string> {
+  clearNamespace(root);
+  rmSync(outcomes, { force: true });
+  const stream = join(root, ...STREAM);
+  switch (state) {
+    case 'absent':
+      return {};
+    case 'healthy':
+      observerStep(root, outcomes);
+      observerStep(root, outcomes);
+      return { [VARIABLE]: 'invented' };
+    case 'destination-unwritable':
+      mkdirSync(join(root, ...NAMESPACE), { recursive: true });
+      writeFileSync(stream, 'not a folder\n');
+      return {};
+    case 'journal-corrupt': {
+      observerStep(root, outcomes);
+      // The file journal misses a segment; the Git journal's history is not linear; one ref below
+      // the namespace holds no object id and one names an object that does not exist.
+      const journal = join(stream, 'journal');
+      writeFileSync(join(journal, '0000000000000007.jsonl'), '{}\n');
+      const ref = 'refs/temrax/observation/operational/journal';
+      const merge = git(
+        root,
+        'commit-tree',
+        git(root, 'rev-parse', `${ref}^{tree}`),
+        '-p',
+        git(root, 'rev-parse', ref),
+        '-p',
+        git(root, 'rev-parse', 'HEAD'),
+        '-m',
+        'invented merge',
+      );
+      git(root, 'update-ref', ref, merge);
+      const refs = join(root, '.git', 'refs', 'temrax', 'observation');
+      writeFileSync(join(refs, 'garbage'), 'not an object id\n');
+      writeFileSync(join(refs, 'missing'), `${'5'.repeat(40)}\n`);
+      return {};
+    }
+    case 'inbox-failing':
+      mkdirSync(stream, { recursive: true });
+      writeFileSync(join(stream, 'inbox'), 'not a folder\n');
+      return {};
+    case 'invalid-record': {
+      const inbox = join(stream, 'inbox');
+      mkdirSync(inbox, { recursive: true });
+      writeFileSync(join(inbox, INBOX_NAME(1)), '{"schemaVersion":1,\n');
+      writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":2,"kind":"usage"}\n');
+      return {};
+    }
+  }
+}
+
+interface RouteRun {
+  readonly exit: number;
+  readonly result: string;
+  readonly answer: string | null;
+  readonly summary: Record<string, unknown>;
+  readonly requests: readonly string[];
+  readonly modelCalls: number;
+}
+
+function routeArgs(world: World, executable: string, candidate = world.candidate): string[] {
+  return [
+    'route',
+    '--repository',
+    world.repository,
+    '--base',
+    world.base,
+    '--candidate',
+    candidate,
+    '--role',
+    'reviewer',
+    '--prompt-file',
+    join(world.root, 'prompt.txt'),
+    '--result',
+    join(world.root, 'result.json'),
+    '--answer',
+    join(world.root, 'answer.txt'),
+    '--git',
+    gitPath(),
+    '--claude',
+    executable,
+    '--route',
+    'subscription-only',
+  ];
+}
+
+// One router job; result and answer always at the same paths, removed after they were read.
+async function route(
+  world: World,
+  stub: Stub,
+  environment: Record<string, string>,
+  candidate = world.candidate,
+): Promise<RouteRun> {
+  const before = stub.calls().length;
+  const host = { ...world.host, environment: { ...world.host.environment, ...environment } };
+  const exit = await run(routeArgs(world, stub.executable, candidate), host);
+  const resultFile = join(world.root, 'result.json');
+  const answerFile = join(world.root, 'answer.txt');
+  const result = readFileSync(resultFile, 'utf8');
+  parseResult(result);
+  const answer = existsSync(answerFile) ? readFileSync(answerFile, 'utf8') : null;
+  rmSync(resultFile);
+  rmSync(answerFile, { force: true });
+  const calls = stub.calls().slice(before);
+  // Model calls carry `--model`; `--version` and `auth status` do not.
+  const model = calls.filter((call) => call.args.includes('--model'));
+  return {
+    exit,
+    result,
+    answer,
+    summary: JSON.parse(world.lines.at(-1)!) as Record<string, unknown>,
+    requests: model.filter((call) => call.input.includes(PROMPT)).map((call) => call.input),
+    modelCalls: model.length,
+  };
+}
+
+// The members of two JSON objects whose values differ.
+const differing = (a: Record<string, unknown>, b: Record<string, unknown>) =>
+  [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(
+    (key) => JSON.stringify(a[key]) !== JSON.stringify(b[key]),
+  );
+
+// Replaces the job id, and only it, in the raw result text: the id must occur exactly once.
+function normalised(text: string): string {
+  const job = (JSON.parse(text) as { job: string }).job;
+  const quoted = JSON.stringify(job);
+  assert.equal(text.split(quoted).length, 2, 'the job id occurs once');
+  return text.replace(quoted, '"<job>"');
+}
+
+const comparable = (runResult: RouteRun) => ({
+  exit: runResult.exit,
+  result: normalised(runResult.result),
+  answer: runResult.answer,
+  summary: { ...runResult.summary, job: '<job>' },
+  requests: runResult.requests,
+});
+
+const ALL_STATES: readonly State[] = [
+  'healthy',
+  'destination-unwritable',
+  'journal-corrupt',
+  'inbox-failing',
+  'invalid-record',
+];
+
+// What the observer step reported in each state, per destination: emit outcomes, then collect.
+const EXPECTED_STEP: Record<
+  Exclude<State, 'absent'>,
+  Record<ObservationDestinationKind, string>
+> = {
+  healthy: { file: 'written,written:collected', 'git-ref': 'written,written:collected' },
+  'destination-unwritable': { file: 'failed,failed:failed', 'git-ref': 'failed,failed:failed' },
+  'journal-corrupt': {
+    file: 'written,written:journal_broken',
+    'git-ref': 'written,written:journal_broken',
+  },
+  'inbox-failing': { file: 'failed,failed:failed', 'git-ref': 'failed,failed:failed' },
+  'invalid-record': { file: 'written,written:collected', 'git-ref': 'written,written:collected' },
+};
+
+const stepLine = (step: Step) => `${step.emitted.join(',')}:${step.collected}`;
+
+const JOBS: readonly {
+  readonly name: string;
+  readonly behaviour: StubBehaviour;
+  readonly exit: number;
+  readonly states: readonly State[];
+}[] = [
+  {
+    name: 'an approving review',
+    behaviour: { billing: 'subscription', answer: 'VERDICT: APPROVE' },
+    exit: EXIT.passed,
+    states: ALL_STATES,
+  },
+  {
+    name: 'a review that requests changes',
+    behaviour: { billing: 'subscription', answer: 'VERDICT: REQUEST_CHANGES' },
+    exit: EXIT.domainBlocked,
+    states: ['healthy', 'journal-corrupt'],
+  },
+  {
+    name: 'a job blocked by a failed profile probe',
+    behaviour: { billing: 'subscription', answer: 'VERDICT: APPROVE', leaky: true },
+    exit: EXIT.jobBlocked,
+    states: ['healthy', 'journal-corrupt'],
+  },
+];
+
+test('claim 7: router results are equal with an absent, a healthy and a broken observer', async (t) => {
+  const world = makeWorld(t);
+  const repository = world.repository;
+  writeFileSync(join(world.root, 'prompt.txt'), PROMPT);
+  const outcomes = join(world.root, 'observer-outcomes.jsonl');
+  const stub = claudeStub(join(world.root, 'claude'), JOBS[0]!.behaviour);
+
+  for (const job of JOBS) {
+    // Two runs without any observer: whatever differs between them is all that may be normalised.
+    stub.behave(job.behaviour);
+    prepare(repository, 'absent', outcomes);
+    const first = await route(world, stub, {});
+    const second = await route(world, stub, {});
+    assert.equal(first.exit, job.exit, job.name);
+    assert.deepEqual(differing(JSON.parse(first.result), JSON.parse(second.result)), ['job']);
+    assert.deepEqual(differing(first.summary, second.summary), ['job']);
+    assert.deepEqual([first.answer, first.requests], [second.answer, second.requests]);
+    assert.deepEqual(comparable(second), comparable(first));
+    // The router itself never writes into the namespace.
+    assert.ok(!existsSync(join(repository, '.temrax')));
+    assert.equal(git(repository, 'for-each-ref', 'refs/temrax/'), '');
+    const baseline = comparable(first);
+    const view = (JSON.parse(first.result) as { binding: { viewSha256: string } | null }).binding;
+
+    for (const state of job.states) {
+      const extra = prepare(repository, state, outcomes);
+      const before = stepsOf(outcomes).length;
+      const tips = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
+      if (state === 'healthy') {
+        // The namespace holds both journals, the journal ref and its commits before the job.
+        assert.deepEqual(tips, [4, 4]);
+        assert.notEqual(git(repository, 'for-each-ref', 'refs/temrax/'), '');
+      }
+      stub.behave({ ...job.behaviour, during: { script: STEP, args: [repository, outcomes] } });
+      const observedRun = await route(world, stub, extra);
+      // The observer ran during every model call of the job, and did what its state allows.
+      const during = stepsOf(outcomes).slice(before);
+      assert.ok(observedRun.modelCalls > 0);
+      assert.equal(during.length, observedRun.modelCalls, `${job.name}, ${state}`);
+      for (const steps of during)
+        assert.deepEqual(
+          Object.fromEntries(steps.map((step) => [step.destination, stepLine(step)])),
+          EXPECTED_STEP[state as Exclude<State, 'absent'>],
+          `${job.name}, ${state}`,
+        );
+      if (state === 'healthy') {
+        // Both journal tips advanced while the job held its bound view.
+        const after = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
+        assert.deepEqual(after, [4 + 2 * during.length, 4 + 2 * during.length]);
+      }
+      // Equal: exit, result bytes but the job id, answer, summary and the review request.
+      assert.deepEqual(comparable(observedRun), baseline, `${job.name}, ${state}`);
+      assert.deepEqual(
+        (JSON.parse(observedRun.result) as { binding: unknown }).binding,
+        view,
+        `${job.name}, ${state}`,
+      );
+    }
+  }
+
+  // The comparison is not blind: a byte changed outside the job id is a difference.
+  stub.behave(JOBS[0]!.behaviour);
+  prepare(repository, 'absent', outcomes);
+  const reference = await route(world, stub, {});
+  const text = reference.result;
+  const at = text.indexOf('"viewSha256"') + '"viewSha256": "'.length;
+  const changed = `${text.slice(0, at)}${text[at] === '0' ? '1' : '0'}${text.slice(at + 1)}`;
+  assert.notEqual(normalised(changed), normalised(text));
+  // A candidate that commits a namespace file is another candidate: its view hash differs. The
+  // router reads committed objects only; it does not consult the namespace declaration.
+  git(repository, 'checkout', '--quiet', '--detach', world.candidate);
+  mkdirSync(join(repository, ...STREAM), { recursive: true });
+  writeFileSync(join(repository, ...STREAM, 'committed.txt'), 'invented\n');
+  git(repository, 'add', '--force', '--', '.temrax');
+  git(repository, 'commit', '--quiet', '--no-gpg-sign', '-m', 'invented namespace file');
+  const twin = await route(world, stub, {}, git(repository, 'rev-parse', 'HEAD'));
+  const binding = (runResult: RouteRun) =>
+    (JSON.parse(runResult.result) as { binding: { viewSha256: string } }).binding.viewSha256;
+  assert.equal(twin.exit, EXIT.passed);
+  assert.notEqual(binding(twin), binding(reference));
+});
+
+test('claim 7: recorded verification results replayed through the observer stay unchanged in every state', async (t) => {
+  const world = makeWorld(t);
+  const repository = world.repository;
+  const outcomes = join(world.root, 'observer-outcomes.jsonl');
+  const results = join(world.root, 'verify-results');
+  mkdirSync(results);
+  const recorded = readFileSync(
+    new URL('../../telemetry/test/fixtures/verify-result-recorded.json', import.meta.url),
+  );
+  writeFileSync(join(results, 'recorded.json'), recorded);
+  const snapshot = () =>
+    readdirSync(results)
+      .sort()
+      .map((name) => [name, sha256(readFileSync(join(results, name)))]);
+  const original = snapshot();
+  const context = {
+    stream: 'operational' as const,
+    observedAt: '2030-01-01T00:00:00.000Z',
+    context: {},
+  };
+  const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
+    healthy: ['written', 'collected'],
+    'destination-unwritable': ['failed', 'failed'],
+    'journal-corrupt': ['written', 'journal_broken'],
+    'inbox-failing': ['failed', 'failed'],
+    'invalid-record': ['written', 'collected'],
+  };
+  for (const state of ['absent', ...ALL_STATES] as const) {
+    prepare(repository, state, outcomes);
+    if (state !== 'absent') {
+      // The observer reads the recorded result as the verify-result source and journals it.
+      const record = readRecordFile(results, join(results, 'recorded.json'), 1024 * 1024);
+      const lines = readTelemetryRecord(verifyResultSource, record, context);
+      for (const destination of DESTINATIONS) {
+        const settings = settingsOf(destination);
+        const inbox = createInbox({ root: repository, settings });
+        const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
+        const collected = await collect({
+          root: repository,
+          settings,
+          stream: 'operational',
+          destination: destinationOf(repository, destination),
+        });
+        assert.deepEqual(
+          [[...new Set(emitted)].join(','), collected.status],
+          expected[state],
+          `${state}, ${destination}`,
+        );
+        if (state === 'healthy') {
+          const journal = await readJournal(destinationOf(repository, destination));
+          const outcome = journal.entries.find(
+            (entry) => entry.event.kind === 'verification_outcome',
+          );
+          assert.equal(
+            outcome?.event.kind === 'verification_outcome' && outcome.event.payload.candidate,
+            '6'.repeat(40),
+          );
+        }
+      }
+    }
+    // The recorded results are byte-identical and their folder holds the same files.
+    assert.deepEqual(snapshot(), original, state);
+  }
+});
+
+test('an invalid record is excluded and disclosed in the report while the delivery is judged as before', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, {
+    schemaVersion: 2,
+    observation: { predicate: 'merged-router-approval' },
+  });
+  const args = [
+    'observe',
+    '--repository',
+    project.repository,
+    '--main',
+    MAIN,
+    '--delivery-pattern',
+    PATTERN,
+    '--router-results',
+    project.runs,
+  ];
+  const report = (): ObservationReport => {
+    const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+    return JSON.parse(readFileSync(join(project.repository, line.reportJson as string), 'utf8'));
+  };
+  const results = () =>
+    readdirSync(project.runs, { recursive: true, withFileTypes: true })
+      .filter((entry) => entry.isFile())
+      .map((entry) => {
+        const path = join(entry.parentPath, entry.name);
+        return [path, sha256(readFileSync(path))];
+      })
+      .sort();
+  assert.equal(await run(args, world.host), EXIT.passed);
+  const clean = report();
+
+  // An inbox record that is not JSON, one of an unknown version, and a router result that is not
+  // JSON.
+  const inbox = join(project.repository, ...STREAM, 'inbox');
+  writeFileSync(join(inbox, INBOX_NAME(1)), '{"schemaVersion":1,\n');
+  writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":2,"kind":"usage"}\n');
+  mkdirSync(join(project.runs, 'broken'));
+  writeFileSync(join(project.runs, 'broken', 'result.json'), '{"schemaVersion":1,\n');
+  const before = results();
+  assert.equal(await run(args, world.host), EXIT.passed);
+  const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+  assert.equal(line.collect, 'collected');
+  const disclosed = report();
+  const gap = (adapter: string, key: string) =>
+    disclosed.gaps.find((entry) => entry.adapter === adapter && entry.key === key)?.records;
+  assert.equal(gap('observer-inbox', 'source/invalid_record'), 1);
+  assert.equal(gap('observer-inbox', 'source/unknown_format_version'), 1);
+  assert.equal(gap('router-result', 'source/invalid_record'), 1);
+  // The delivery is judged exactly as without the invalid records.
+  assert.deepEqual(disclosed.deliveries, clean.deliveries);
+  assert.deepEqual(disclosed.figures.costPerCheckedDelivery, clean.figures.costPerCheckedDelivery);
+  // The observer only read the router results.
+  assert.deepEqual(results(), before);
+});
