@@ -4,7 +4,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gitSubcommands } from '../src/index.ts';
+import {
+  gitReadForms,
+  gitSubcommands,
+  readCommitDeliveries,
+  readDeliveryMerges,
+  readProcessState,
+} from '../src/index.ts';
 import { runGit } from '../src/git-ref-destination.ts';
 import { world } from './support/world.ts';
 
@@ -15,6 +21,7 @@ const allowed = new Set([
   'node:fs',
   'node:path',
   '@temrax/core/observation',
+  '@temrax/pricing',
   '@temrax/schema/observer-event',
 ]);
 
@@ -34,7 +41,56 @@ test('the sources import only local Node modules, the shared kernel and each oth
   const manifest = JSON.parse(readFileSync(join(source, '..', 'package.json'), 'utf8')) as {
     dependencies: Record<string, string>;
   };
-  assert.deepEqual(Object.keys(manifest.dependencies).sort(), ['@temrax/core', '@temrax/schema']);
+  assert.deepEqual(Object.keys(manifest.dependencies).sort(), [
+    '@temrax/core',
+    '@temrax/pricing',
+    '@temrax/schema',
+  ]);
+});
+
+test('the delivery and process readers run only read-only Git forms, with checked arguments', async (t) => {
+  assert.deepEqual([...gitReadForms].sort(), [
+    'branch-refs',
+    'current-branch',
+    'file-at',
+    'first-parent-log',
+    'reflog',
+    'refs-containing',
+    'tree-files',
+    'trees-off-main',
+    'worktrees',
+  ]);
+  const root = world(t);
+  // An argument that could become an option or leave the repository is refused before Git runs.
+  await assert.rejects(readProcessState(root, '--output=x', { rules: ['RULES.md'] }), TypeError);
+  await assert.rejects(
+    readDeliveryMerges(root, { main: '--all', registry: 'docs/packages.md', idPattern: '^T$' }),
+    TypeError,
+  );
+  await assert.rejects(
+    readDeliveryMerges(root, {
+      main: 'refs/heads/toy-main',
+      registry: '../outside.md',
+      idPattern: '^T$',
+    }),
+    TypeError,
+  );
+  await assert.rejects(
+    readCommitDeliveries(root, { commits: ['HEAD'], merges: [], main: 'refs/heads/toy-main' }),
+    TypeError,
+  );
+  const source = readFileSync(join(import.meta.dirname, '..', 'src', 'local-git.ts'), 'utf8');
+  for (const word of [
+    'push',
+    'fetch',
+    'commit',
+    'checkout',
+    'update-ref',
+    'reset',
+    'worktree add',
+    'remove',
+  ])
+    assert.doesNotMatch(source, new RegExp(`'${word}'`, 'u'), word);
 });
 
 test('Git runs only plumbing subcommands; push, fetch and porcelain are refused before a process', async (t) => {

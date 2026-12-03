@@ -1,6 +1,6 @@
 # Observer: inbox, journal, storage and privacy filter
 
-`@temrax/observer` records observation events locally (REQ-OBS-002, REQ-OBS-006, REQ-OBS-007, REQ-OBS-009, claim 20). It depends on `@temrax/schema` and `@temrax/core` only (dependency table row 10) and on Node's file system, crypto and child-process modules; it opens no network connection. Every record passes `parseObserverEvent` or `parseJournalEntry` of `@temrax/schema/observer-event` before it is written. Telemetry adapters, valuation, analysis, the report and `temrax observe` are other packages; they call this one.
+`@temrax/observer` records observation events locally (REQ-OBS-002, REQ-OBS-006, REQ-OBS-007, REQ-OBS-009, claim 20) and analyses them (REQ-OBS-003, REQ-OBS-004, REQ-OBS-011, REQ-NFR-007). It depends on `@temrax/schema`, `@temrax/core` and `@temrax/pricing` only (dependency table row 10) and on Node's file system, crypto and child-process modules; it opens no network connection. Every record passes `parseObserverEvent` or `parseJournalEntry` of `@temrax/schema/observer-event` before it is written. Telemetry adapters, valuation, the report and `temrax observe` are other packages.
 
 ## Namespace layout
 
@@ -65,3 +65,97 @@ In scope: a prompt, an answer, free text that is switched off, a full path or a 
 | REQ-OBS-002                   | Inbox without waiting (a broken inbox and a held lock do not stop the emitter); append-only journal with chain checks; resumption after each crash point                        |
 | REQ-OBS-007 (file, git-ref)   | The same collector cases on both destinations; compare-and-swap; no branch, `HEAD`, index or working-tree change; Git subcommand allow-list                                     |
 | Claim 8 at the write boundary | An invalid record and an unknown version are refused at the emitter and disclosed at the collector; the valid twin is written                                                   |
+
+## Deliveries, work windows, process state, predicates and analysis
+
+These parts read local sources only: Git, the journal and the price catalog of `@temrax/pricing`.
+Git runs only the read-only forms of `gitReadForms` (`log`, `for-each-ref`, `worktree list`,
+`symbolic-ref --quiet HEAD`, `cat-file blob`, `ls-tree`), each with an argv built from checked parts,
+without user or system configuration, replace objects, lazy fetch or any transport.
+
+### Deliveries: `readDeliveryMerges(repository, { main, registry, idPattern })`
+
+A delivery is a merge on the main line (`main`, a full ref name) whose subject ends in
+` (#<number>)`, joined to the one row of the package registry (`registry`, a repository path) at
+that merge whose first cell matches `idPattern` whole and that links the same pull request
+(`[#<number>](`). Every first-parent commit is read; a merge that no row links is counted as
+`unregistered`, one that several rows link as `ambiguous`; nothing is guessed. A delivery may have
+several merges (a package delivered in parts).
+
+### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
+
+`attributeUsage` of `@temrax/telemetry` gives a session's usage to the work unit of the one window
+that holds its time. The windows come from Git:
+
+- **Sessions in worktrees.** The caller names each client session (as its telemetry events name it
+  in `context.session`), the folder it was started in and the time of its first record. A folder
+  that is no worktree of the repository (`git worktree list`) gives no window (`unplaced`).
+- **Branch lines.** A worktree's history is its `HEAD` reflog: a checkout ends one stretch and starts
+  another, a rename keeps the line and adds its old name. The oldest stretch holds from the
+  worktree's first recorded state, since Git records every later move of `HEAD`.
+- **Line to delivery.** A branch line delivered a merge when a commit reachable from its local or
+  remote-tracking branches, and not from the main line, has the merge commit's tree: a squash merge
+  of a head that contains the main line has exactly that head's tree. A line that delivered exactly
+  one delivery maps to it; none (not merged yet, or the main line itself) or several give no window.
+- **Window.** For each stretch of the session's worktree whose line maps to a delivery: from the
+  later of the stretch's start and the session's first record to the stretch's end, open while the
+  line is still checked out. The window is a pair of `time_span` edges (adapter `git-work-window`,
+  phase `delivery`, activity `work`) with `context.delivery` and `context.session`; the span id is a
+  SHA-256 over the session, a SHA-256 of the worktree folder and the stretch, so no folder or branch
+  name leaves.
+
+Limits: usage of a delivery not merged yet stays unattributed until its merge (a pull request's head
+branch is GitHub's record, not a local one); a squash merge of a head that did not contain the main
+line has another tree and gives no window; a worktree removed before the analysis, or whose reflog
+expired, gives none. Each limit leaves usage unattributed and counted, never attributed by guess.
+
+### Process state: `readProcessState(repository, commit, groups)`, `changedGroups(before, after)`
+
+Groups name the files that make the process (for example rules, roles, model choice, prices) as
+repository paths (a file, or a folder with everything below). A group's fingerprint at a commit is
+the SHA-256 over its files' `path NUL object id LF`, sorted by path; Git's object ids name the
+content, so no file is read. A group without a file has no fingerprint (`null`). `changedGroups`
+names the groups whose fingerprint differs.
+
+### Predicates: `defaultPredicate`, `mergedWithRouterApprovalPredicate`, `predicateById(id)`
+
+A predicate plug-in judges a delivery from its merges (Git) and the journal's events
+(REQ-OBS-004); the configuration names it (`observation.predicate`).
+
+- `default`: a known merge; the last verification outcome of the delivery before its last merge
+  (by time; an outcome without time cannot be placed before the merge) is passed, complete and with
+  a valid gate; at least one review assignment (`context.role`, operation `review`; QA and role
+  calls excluded), each with a last outcome that is a finished approval. Outcomes without time are
+  ordered only when they all agree; otherwise `review_order_unknown`.
+- `merged-router-approval` (interim, for a project without its own verification and gate records):
+  merged on the main line; required checks passed, because the main line's ruleset refuses a merge
+  without them (the records cannot show a bypass or a ruleset change, a named limit); and at least
+  one valid approval of the project's router bound to the delivery (`router-result`, operation
+  `review`, finished, `approve`, no blocker or major). It judges per delivery: a delivery of several
+  pull requests needs per-part bindings to be judged per part.
+
+### Analysis: `analyze({ journalLines, attribution, deliveries, predicate, catalog, expectedSources })`
+
+Every journal line is read with `parseJournalEntry`; a refused line is counted. Each `usage` event is
+valued once with `@temrax/pricing`: per response for `claude-transcript` and `codex-rollout`, per
+attempt for `router-result` (`valueAttempt`, with the attempt's recorded API-equivalent amount found
+through the adapter's event ids: SHA-256 of the adapter, the result's digest that its review outcome
+names, the kind and the place `attempt-<n>` or `attempt-<n>-api-equivalent`). Per-response usage
+with a `context.run` supersedes a router attempt of the same run, so the same work is never valued
+twice; usage of another adapter is counted as `usageWithoutBasis`. A usage belongs to the delivery
+its own context names or, for session usage, the delivery `attribution` gives; any other usage is
+`unattributed` and stays beside both cost figures.
+
+Per delivery: the judgement; the full cost (every valued usage, failed rounds and open deliveries
+included) and its parts by router operation (`review`, `qa`; `verification` and `gate` have no cost
+source and are `null`), with shares in parts per million of the upper amount; seconds by phase from
+the delivery's closed spans (`delivery` is the work windows) and waiting seconds by reason, with
+time shares of the phases `review`, `qa`, `verification` and `gate` over `delivery`; interventions by
+class (`null` when none is recorded: unknown, not zero); coverage: whether each expected source
+(adapter) has an event of the delivery, the delivery's gap events, and `complete` only without any
+missing source, gap event or valuation gap.
+
+Two figures (REQ-OBS-011): **cost per checked delivery** divides the cost of the checked deliveries
+that have a valued cost by their number (unchanged); **full cost per successful delivery** divides
+the cost of every delivery by the number of checked ones. Without a checked delivery a figure has no
+value, never zero.

@@ -1,0 +1,188 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { join } from 'node:path';
+import test from 'node:test';
+import { parseObserverEvent, type ObserverEvent } from '@temrax/schema/observer-event';
+import {
+  readDeliveryMerges,
+  readWorkWindows,
+  registryRows,
+  stretchesOf,
+  type DeliveryMerge,
+} from '../src/index.ts';
+import { git, ID_PATTERN, MAIN, REGISTRY, registry, toy, type Toy } from './support/deliveries.ts';
+
+const settings = { main: MAIN, registry: REGISTRY, idPattern: ID_PATTERN };
+const session = (name: string) => createHash('sha256').update(`toy-session\n${name}`).digest('hex');
+const windowsOf = (lines: readonly string[]) =>
+  lines
+    .map((line) => parseObserverEvent(line))
+    .filter(
+      (event): event is Extract<ObserverEvent, { kind: 'time_span' }> => event.kind === 'time_span',
+    )
+    .map((event) => [
+      event.context.session,
+      event.context.delivery,
+      event.payload.edge,
+      event.occurredAt,
+    ]);
+
+// Two deliveries in their own worktrees, a renamed branch, a branch switched inside one worktree,
+// a branch never merged, and a merge no registry row links.
+function deliveries(t: Parameters<typeof toy>[0]) {
+  const repo: Toy = toy(t);
+  const one = repo.worktree('toy-one-x', 'toy/one-x', '2026-01-01T01:00:00Z');
+  git(one, '2026-01-01T01:10:00Z', 'branch', '-m', 'toy/one-x', 'toy/one');
+  repo.commitIn(one, '2026-01-01T01:20:00Z', REGISTRY, registry([['TOY.1', [11]]]), 'TOY.1 Claim');
+  repo.commitIn(one, '2026-01-01T01:30:00Z', 'one.txt', 'one\n', 'TOY.1 Work');
+  const first = repo.squash('toy/one', '2026-01-01T02:00:00Z', 'TOY.1 One thing (#11)');
+  const two = repo.worktree('toy-two', 'toy/two-a', '2026-01-01T03:00:00Z');
+  repo.commitIn(
+    two,
+    '2026-01-01T03:10:00Z',
+    REGISTRY,
+    registry([
+      ['TOY.1', [11]],
+      ['TOY.2', [12, 13]],
+    ]),
+    'TOY.2a Claim',
+  );
+  const second = repo.squash('toy/two-a', '2026-01-01T03:30:00Z', 'TOY.2a Part a (#12)');
+  git(two, '2026-01-01T03:40:00Z', 'checkout', '--quiet', '-b', 'toy/two-b', 'main');
+  repo.commitIn(two, '2026-01-01T03:50:00Z', 'two.txt', 'two b\n', 'TOY.2b Work');
+  const third = repo.squash('toy/two-b', '2026-01-01T04:00:00Z', 'TOY.2b Part b (#13)');
+  git(two, '2026-01-01T04:10:00Z', 'checkout', '--quiet', '-b', 'toy/three', 'main');
+  repo.commitIn(two, '2026-01-01T04:20:00Z', 'three.txt', 'three\n', 'TOY.3 Work, never merged');
+  repo.write('2026-01-01T05:00:00Z', 'four.txt', 'four\n', 'A change outside the registry (#99)');
+  return { repo, one, two, first, second, third };
+}
+
+test('registry rows link pull requests to delivery ids that match the pattern whole', () => {
+  const rows = registryRows(
+    [
+      registry([
+        ['TOY.1', [11]],
+        ['TOY.2', [12, 13]],
+      ]),
+      '| TOY.10x | not a whole match | | | [#14](https://example.invalid/pull/14) |',
+      '| TOY.4 | no link | | | #15 |',
+      '| TOY 5 | a space | | | [#16](https://example.invalid/pull/16) |',
+    ].join('\n'),
+    ID_PATTERN,
+  );
+  assert.deepEqual(
+    rows.map((row) => [row.id, [...row.pullRequests]]),
+    [
+      ['TOY.1', [11]],
+      ['TOY.2', [12, 13]],
+    ],
+  );
+  assert.throws(() => registryRows('', ''), TypeError);
+});
+
+test('merges on the main line are deliveries through the registry row that links their pull request', async (t) => {
+  const { repo, first, second, third } = deliveries(t);
+  const read = await readDeliveryMerges(repo.repository, settings);
+  assert.deepEqual(
+    read.merges.map((merge) => [merge.delivery, merge.commit, merge.pullRequest, merge.mergedAt]),
+    [
+      ['TOY.1', first, 11, '2026-01-01T02:00:00.000Z'],
+      ['TOY.2', second, 12, '2026-01-01T03:30:00.000Z'],
+      ['TOY.2', third, 13, '2026-01-01T04:00:00.000Z'],
+    ],
+  );
+  // The last commit names pull request 99, which no row links.
+  assert.deepEqual([read.unregistered, read.ambiguous], [1, 0]);
+});
+
+test('a session in a worktree gets the window of the delivery its branch line delivered', async (t) => {
+  const { repo, one, two } = deliveries(t);
+  const { merges } = await readDeliveryMerges(repo.repository, settings);
+  const windows = await readWorkWindows(repo.repository, {
+    sessions: [
+      // Started before the branch was renamed: the renamed line is the same line.
+      { session: session('a'), worktree: one, since: '2026-01-01T01:05:00Z' },
+      { session: session('b'), worktree: two, since: '2026-01-01T03:05:00Z' },
+      {
+        session: session('gone'),
+        worktree: join(repo.folder, 'no-such-worktree'),
+        since: '2026-01-01T01:00:00Z',
+      },
+      { session: session('main'), worktree: repo.repository, since: '2026-01-01T01:00:00Z' },
+    ],
+    merges,
+    main: MAIN,
+    observedAt: '2026-01-02T00:00:00Z',
+    stream: 'operational',
+  });
+  assert.deepEqual(windowsOf(windows.lines), [
+    // One line from the session's start on, still checked out: open.
+    [session('a'), 'TOY.1', 'start', '2026-01-01T01:05:00Z'],
+    // Part a, then part b of the same delivery, each until the next checkout.
+    [session('b'), 'TOY.2', 'start', '2026-01-01T03:05:00Z'],
+    [session('b'), 'TOY.2', 'end', '2026-01-01T03:40:00.000Z'],
+    [session('b'), 'TOY.2', 'start', '2026-01-01T03:40:00.000Z'],
+    [session('b'), 'TOY.2', 'end', '2026-01-01T04:10:00.000Z'],
+  ]);
+  // The never-merged line and the main worktree's `main` deliver nothing; the removed folder is no
+  // worktree.
+  assert.deepEqual([windows.placed, windows.unplaced], [2, 1]);
+  // No folder or branch name leaves.
+  for (const line of windows.lines) {
+    assert.doesNotMatch(line, /toy-one|toy-two|toy\/|repository/u);
+    assert.equal(line.includes(repo.folder), false);
+  }
+});
+
+test('a session that began after its stretch ended gets no window of that stretch', async (t) => {
+  const { repo, two } = deliveries(t);
+  const { merges } = await readDeliveryMerges(repo.repository, settings);
+  const windows = await readWorkWindows(repo.repository, {
+    sessions: [{ session: session('late'), worktree: two, since: '2026-01-01T03:45:00Z' }],
+    merges,
+    main: MAIN,
+    observedAt: '2026-01-02T00:00:00Z',
+    stream: 'operational',
+  });
+  assert.deepEqual(windowsOf(windows.lines), [
+    [session('late'), 'TOY.2', 'start', '2026-01-01T03:45:00Z'],
+    [session('late'), 'TOY.2', 'end', '2026-01-01T04:10:00.000Z'],
+  ]);
+});
+
+test('a branch line that delivered two deliveries gives no window', async (t) => {
+  const { repo, one } = deliveries(t);
+  const { merges } = await readDeliveryMerges(repo.repository, settings);
+  // The same tree claimed by another delivery: the line is ambiguous, nothing is guessed.
+  const twice: DeliveryMerge[] = [...merges, { ...merges[0]!, delivery: 'TOY.9', pullRequest: 19 }];
+  const windows = await readWorkWindows(repo.repository, {
+    sessions: [{ session: session('a'), worktree: one, since: '2026-01-01T01:05:00Z' }],
+    merges: twice,
+    main: MAIN,
+    observedAt: '2026-01-02T00:00:00Z',
+    stream: 'operational',
+  });
+  assert.deepEqual([windows.lines.length, windows.placed], [0, 0]);
+});
+
+test('the reflog walk keeps a renamed line and splits at checkouts', () => {
+  const text = [
+    'HEAD@{1767240600}\0checkout: moving from toy/a to toy/b',
+    'HEAD@{1767240300}\0commit: toy',
+    'HEAD@{1767240000}\0Branch: renamed refs/heads/toy/a-x to refs/heads/toy/a',
+    'not a reflog line',
+    '',
+  ].join('\n');
+  assert.deepEqual(
+    stretchesOf('toy/b', text).map((stretch) => [
+      [...stretch.names].sort(),
+      stretch.from,
+      stretch.to,
+    ]),
+    [
+      [['toy/a', 'toy/a-x'], null, '2026-01-01T04:10:00.000Z'],
+      [['toy/b'], '2026-01-01T04:10:00.000Z', null],
+    ],
+  );
+  assert.deepEqual(stretchesOf(null, ''), [{ names: new Set(), from: null, to: null }]);
+});

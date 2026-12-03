@@ -23,6 +23,7 @@
   },
   "dependencies": {
     "@temrax/core": "workspace:0.0.0",
+    "@temrax/pricing": "workspace:0.0.0",
     "@temrax/schema": "workspace:0.0.0"
   },
   "publishConfig": {
