@@ -392,3 +392,41 @@ test("a session with only a window and a gap still marks its delivery's coverage
     [{ 'claude-transcript': true }, { 'usage/missing_usage': 2 }, false],
   );
 });
+
+test('a commit binds only to merged heads that descend from it, and to exactly one delivery', async (t) => {
+  const repo = toy(t);
+  const worktree = repo.worktree('toy-parts', 'toy/parts', '2026-01-01T01:00:00Z');
+  repo.commitIn(
+    worktree,
+    '2026-01-01T01:10:00Z',
+    REGISTRY,
+    registry([
+      ['TOY.1', [61]],
+      ['TOY.2', [62]],
+    ]),
+    'Claim both',
+  );
+  const early = git(worktree, null, 'rev-parse', 'HEAD').trim();
+  repo.squash('toy/parts', '2026-01-01T02:00:00Z', 'TOY.1 First part (#61)');
+  // The same branch continues after the first merge into a second delivery.
+  git(worktree, '2026-01-01T02:10:00Z', 'merge', '--quiet', '--no-edit', 'main');
+  repo.commitIn(worktree, '2026-01-01T02:20:00Z', 'second.txt', 'second\n', 'Second part');
+  const second = git(worktree, null, 'rev-parse', 'HEAD').trim();
+  repo.squash('toy/parts', '2026-01-01T03:00:00Z', 'TOY.2 Second part (#62)');
+  // A commit after the last merge descends from no merged head.
+  repo.commitIn(worktree, '2026-01-01T03:10:00Z', 'after.txt', 'after\n', 'After the merges');
+  const after = git(worktree, null, 'rev-parse', 'HEAD').trim();
+  const { merges } = await readDeliveryMerges(repo.repository, {
+    main: MAIN,
+    registry: REGISTRY,
+    idPattern: ID_PATTERN,
+  });
+  const bound = await readCommitDeliveries(repo.repository, {
+    commits: [early, second, after],
+    merges,
+    main: MAIN,
+  });
+  // The early commit leads to both deliveries: ambiguous. The second part's head binds to TOY.2.
+  // The commit after the merges is contained by the branch, but no merged head descends from it.
+  assert.deepEqual([bound.get(early), bound.get(second), bound.get(after)], [null, 'TOY.2', null]);
+});
