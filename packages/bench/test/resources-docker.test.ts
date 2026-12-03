@@ -109,7 +109,7 @@ test(
           const head = lane + ' ' + command.args.slice(0, 3).join(' ');
           try {
             const result = await inner(command);
-            const error = result.stderr.trim().replace(/\s+/gu, ' ').slice(0, 200);
+            const error = result.stderr.trim().replace(/\s+/gu, ' ').slice(-240);
             trace.push(`${head} -> ${result.code} ${Date.now() - start} ms ${error}`);
             return result;
           } catch (error) {

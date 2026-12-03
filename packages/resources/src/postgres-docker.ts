@@ -168,30 +168,33 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
       const found = await find(call, readers, resource);
       if (found === null) {
         if (!create) return null;
-        if (created) throw new Stop('unavailable');
-        created = true;
-        const password = randomBytes(32).toString('hex');
-        const answer = await docker(
-          call,
-          dockerArgs.create(resource),
-          '',
-          { POSTGRES_PASSWORD: password },
-          [password],
-        );
-        if (answer.kind !== 'exited') throw interrupted(answer);
-        continue;
+        if (!created) {
+          created = true;
+          const password = randomBytes(32).toString('hex');
+          const answer = await docker(
+            call,
+            dockerArgs.create(resource),
+            '',
+            { POSTGRES_PASSWORD: password },
+            [password],
+          );
+          if (answer.kind !== 'exited') throw interrupted(answer);
+          continue;
+        }
+      } else {
+        if (found.fit.fit !== 'own') throw new Stop('conflict');
+        if (found.fit.running) return ready(call, found.id);
+        const stopped = found.fit.state === 'exited' || found.fit.state === 'created';
+        if (!stopped && found.fit.state !== 'restarting') throw new Stop('unavailable');
+        if (stopped && !started) {
+          started = true;
+          const answer = await docker(call, dockerArgs.start(found.id));
+          if (answer.kind !== 'exited') throw interrupted(answer);
+          continue;
+        }
       }
-      if (found.fit.fit !== 'own') throw new Stop('conflict');
-      if (found.fit.running) return ready(call, found.id);
-      const stopped = found.fit.state === 'exited' || found.fit.state === 'created';
-      if (!stopped && found.fit.state !== 'restarting') throw new Stop('unavailable');
-      if (stopped && !started) {
-        started = true;
-        const answer = await docker(call, dockerArgs.start(found.id));
-        if (answer.kind !== 'exited') throw interrupted(answer);
-        continue;
-      }
-      // Starting elsewhere, or not started by this caller's start: wait a bounded while.
+      // Another caller may be creating or starting the container right now (a creation refused
+      // for a name in use can precede the container's listing): wait a bounded while.
       waits += 1;
       if (waits > startWaits || clock() + pollMs >= call.deadline) throw new Stop('unavailable');
       await new Promise((resolve) => setTimeout(resolve, pollMs));

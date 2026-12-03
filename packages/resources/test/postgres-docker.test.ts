@@ -247,7 +247,22 @@ test('a container another caller creates or starts at the same moment is judged 
   second.inspections = [created];
   assert.equal((await lease(adapter(second))).outcome, 'leased');
   assert.deepEqual([second.created, second.started], [1, 1]);
-  // A creation that leaves no container refuses; nothing is created twice.
+  // A creation refused while another caller's container is not yet listed: it is waited for.
+  const late = new FakeDocker();
+  late.listed = null;
+  const lateExecution = late.execution;
+  late.execution = (lane) => async (command) => {
+    const result = await lateExecution(lane)(command);
+    if (command.args[1] === 'run') {
+      late.listed = null;
+      setTimeout(() => (late.listed = recorded.list), 5);
+      return { ...result, code: 125 };
+    }
+    return result;
+  };
+  assert.equal((await lease(adapter(late))).outcome, 'leased');
+  assert.equal(late.created, 1);
+  // A creation that leaves no container refuses after a bounded wait; nothing is created twice.
   const failed = new FakeDocker();
   failed.listed = null;
   const execution = failed.execution;
