@@ -456,7 +456,7 @@ test('only entries known to keep the line extend a stretch: a reset to a spaced 
   // An entry this list does not know ends the stretch too.
   const unknown = [
     `HEAD@{1767241200}\0toy-tool: moved somewhere\0${later}\0${laterTree}`,
-    `HEAD@{1767240600}\0pull --ff-only: Fast-forward\0${held}\0${heldTree}`,
+    `HEAD@{1767240600}\0commit (merge): toy\0${held}\0${heldTree}`,
     '',
   ].join('\n');
   assert.deepEqual(
@@ -502,4 +502,25 @@ test('a reset away from a delivered head gives the stretch after it no window', 
       ['end', '2026-01-01T03:00:00.000Z'],
     ],
   );
+});
+
+test('a pull ends a stretch, also one whose subject names a rebase checkout', () => {
+  const [before, after] = ['a', 'b'].map((x) => x.repeat(40));
+  const [beforeTree, afterTree] = ['1', '2'].map((x) => x.repeat(40));
+  for (const subject of [
+    `pull --rebase (start): checkout ${after}`,
+    'pull: Fast-forward',
+    'pull --ff-only: Fast-forward',
+  ])
+    assert.deepEqual(
+      stretchesOf(
+        [
+          `HEAD@{1767241200}\0${subject}\0${after}\0${afterTree}`,
+          `HEAD@{1767240600}\0commit: toy\0${before}\0${beforeTree}`,
+          '',
+        ].join('\n'),
+      ).map((stretch) => stretch.held.map((item) => item.commit)),
+      [[before], [after]],
+      subject,
+    );
 });

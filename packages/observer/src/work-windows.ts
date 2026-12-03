@@ -59,11 +59,12 @@ export interface Stretch {
 
 const ADAPTER = 'git-work-window';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-// The reflog entries known to keep `HEAD` on its line: a commit of any kind, a merge into it, a pull,
-// a branch rename, a cherry-pick. Every other entry (checkout, reset, rebase, or one this list does
-// not know) ends the stretch, so no stretch ever reaches across a move to another line.
+// The reflog entries known to keep `HEAD` on its line: a commit of any kind, a merge into it, a
+// branch rename, a cherry-pick. Every other entry (checkout, reset, rebase, a pull, whose subject
+// can also name a rebase's checkout, or one this list does not know) ends the stretch, so no stretch
+// ever reaches across a move to another line.
 const KEEPS_LINE =
-  /^(?:commit(?: \((?:initial|amend|merge)\))?: |merge [^:]+: |pull(?: [^:]*)?: |Branch: renamed refs\/heads\/\S+ to refs\/heads\/\S+$|cherry-pick: )/u;
+  /^(?:commit(?: \((?:initial|amend|merge)\))?: |merge [^:]+: |Branch: renamed refs\/heads\/\S+ to refs\/heads\/\S+$|cherry-pick: )/u;
 const SELECTOR = /^HEAD@\{([1-9][0-9]{0,11})\}$/u;
 const SESSION = /^[0-9a-f]{64}$/u;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;

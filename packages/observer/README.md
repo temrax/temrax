@@ -92,9 +92,10 @@ name can be deleted and reused; the commits a reflog records cannot):
   in `context.session`), the folder it was started in and the time of its first record. A folder
   that is no worktree of the repository (`git worktree list`) gives no window (`unplaced`).
 - **Stretches.** A worktree's history is its `HEAD` reflog: every entry records the commit `HEAD`
-  moved to; only the entries known to keep the line (a commit of any kind, a merge into it, a pull,
-  a branch rename, a cherry-pick) extend a stretch, and every other entry (a checkout, a reset, a
-  rebase, or one this list does not know) ends it and starts another. The oldest stretch starts at the oldest entry the reflog still holds; before it
+  moved to; only the entries known to keep the line (a commit of any kind, a merge into it, a
+  branch rename, a cherry-pick) extend a stretch, and every other entry (a checkout, a reset, a
+  rebase, a pull, whose subject can also name a rebase's checkout, or one this list does not know)
+  ends it and starts another. The oldest stretch starts at the oldest entry the reflog still holds; before it
   there is no record, so no stretch covers that time, and a worktree whose reflog holds nothing has
   no stretch.
 - **Stretch to delivery.** A stretch delivered a merge when `HEAD` held, during it, a commit with the
