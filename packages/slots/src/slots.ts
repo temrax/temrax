@@ -568,13 +568,18 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       let terminal: State;
       for (;;) {
         const now = Date.now();
+        // The job's end is what this loop waits for; a record that cannot be read or written this
+        // round only delays noticing a cancellation (the job's time limit still applies).
         if (!stop && now >= deadline) {
-          await requestCancel('runtime_limit');
           stop = true;
+          await requestCancel('runtime_limit').catch(() => undefined);
         }
         if (!stop && now >= nextStateRead) {
           nextStateRead = now + reportStateEveryMs;
-          stop = (await own()).hold.cancel !== null;
+          stop = await own().then(
+            (found) => found.hold.cancel !== null,
+            () => false,
+          );
         }
         const state = stop ? supervisor.cancel(ticket) : supervisor.inspect(ticket);
         if (isTerminal(state)) {
