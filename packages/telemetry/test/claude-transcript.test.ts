@@ -226,3 +226,21 @@ test('every copy of a message is judged by its exact tokens; a differing copy is
   assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')]);
   assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 1);
 });
+
+test('an iteration of another model is a gap even when the sums still agree', () => {
+  const advised = rows();
+  const usage = advised[4].message.usage;
+  usage.iterations.push({
+    type: 'message',
+    model: 'example-advisor',
+    input_tokens: 0,
+    output_tokens: 0,
+    cache_read_input_tokens: 0,
+    cache_creation_input_tokens: 0,
+    cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+  });
+  assert.deepEqual(gapsOf(read(textOf(advised))), [gap('usage', 'invalid_record')]);
+  const same = rows();
+  same[4].message.usage.iterations[0].model = 'example-model-a';
+  assert.deepEqual(gapsOf(read(textOf(same))), []);
+});
