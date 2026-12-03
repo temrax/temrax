@@ -46,6 +46,18 @@ See the [design](../../docs/delivery/posix-job-containment.md) and the OS accept
 `test/posix.test.ts`. Checkout-wide slot scheduling is a consumer responsibility; this adapter
 retains the existing per-job ownership model.
 
+## The host's supervisor and process identity
+
+The `./host` entry exports `hostSupervisor` (`start`, `inspect`, `cancel`, `recover` of this
+platform: Windows, or Linux including WSL 2), `terminalStates` (`confirmed-end`, `launch-failed`,
+`crash-cleanup`) and `identityProbe(helperDirectory)`. The probe gives the calling process's
+identity as the supervisor records it (Windows: creation time; Linux: `<boot id>:<start ticks>`)
+and answers for a recorded identity `living`, `ended` (the operating system proves the process
+gone, its PID free or held by another start) or `unknown` (anything not proven, an identity of the
+other platform's form included). On Windows the supervisor's native helper is built once into
+`helperDirectory`, an absolute folder the user owns, apart from every job directory. The slots
+package uses this entry and never branches on the platform.
+
 ## Streaming execution
 
 The `./execution` entry exports `nativeExecution`, `wslExecution`, `isSupervised`
