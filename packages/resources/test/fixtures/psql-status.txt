@@ -1,0 +1,1 @@
+{"format" : "temrax-postgres-1", "operation" : "status", "leases" : ["temrax_l_0123456789abcdef0123456789abcdef"]}

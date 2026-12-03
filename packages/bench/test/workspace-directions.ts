@@ -33,7 +33,7 @@ function readDirections(register: string) {
     const number = Number(match[1]);
     const names =
       number === 3
-        ? ['vcs-local', 'telemetry']
+        ? ['vcs-local', 'telemetry', 'resources']
         : number === 15
           ? ['temrax', 'mcp']
           : quoted(match[2]!);
