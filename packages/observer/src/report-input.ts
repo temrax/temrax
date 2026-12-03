@@ -1,11 +1,14 @@
-// Exact reading of what the report consumes: an analysis and the facts of the run. Every count is a
+// Exact reading of what the report consumes: the analysis, the facts of the run and the outer input.
+// Every value is read exactly once, from an own enumerable data property, checked by its exact type
+// and allowed value, and copied into a fresh record or list that only this module builds; the
+// report reads nothing but those copies. So no getter, proxy, subclass or later change of the
+// caller's objects can answer one value to the check and another to the report. Every count is a
 // safe integer of at least 0, every identifier matches its pattern, every state one of its values,
-// every list a real array without holes, every record exactly the members it may have. Nothing is
+// every list a plain array without holes, every record exactly the members it may have. Nothing is
 // coerced; anything else is a `TypeError` before the report reads a value.
 import type { ValuationTotal } from '@temrax/pricing';
-import type { Analysis } from './analysis.ts';
+import type { Analysis, CutAnalysis, DeliveryAnalysis } from './analysis.ts';
 import type { RunFacts } from './report.ts';
-import { readList } from './read-list.ts';
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
@@ -15,6 +18,7 @@ const GAP_KEY =
 const PHASE = /^[a-z][a-z0-9_-]{0,63}$/u;
 // A model id as the observer-event schema admits it.
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,127}$/u;
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
 const VALUATION_GAPS = [
   'model_not_in_catalog',
   'provider_mismatch',
@@ -62,38 +66,58 @@ function fail(where: string): never {
   throw new TypeError(`report input: ${where} has the wrong type or value`);
 }
 
-type Plain = Record<string, unknown>;
+type Plain = Readonly<Record<string, unknown>>;
 
-// A plain record: an object whose prototype is `Object.prototype` or `null` (so no `Date`, `Map`,
-// class instance or array), whose own keys are all strings, and whose own properties are all
-// enumerable data properties (no getter can answer one value to the check and another later).
+// The value of an own enumerable data property, read once through its descriptor.
+function dataValue(holder: object, key: string | number, where: string): unknown {
+  const property = Object.getOwnPropertyDescriptor(holder, key);
+  if (property === undefined || !Object.hasOwn(property, 'value') || property.enumerable !== true)
+    fail(where);
+  return property.value;
+}
+
+/**
+ * A plain record, copied: an object whose prototype is `Object.prototype` or `null` (so no `Date`,
+ * `Map`, class instance or array), whose own keys are all strings and whose own properties are all
+ * enumerable data properties. Each value is read once into a fresh object; keys become own data
+ * properties of the copy, so a key such as `constructor` stays a key like any other.
+ */
 function plain(value: unknown, where: string): Plain {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(where);
   const prototype = Object.getPrototypeOf(value);
   if (prototype !== Object.prototype && prototype !== null) fail(where);
+  const entries: [string, unknown][] = [];
   for (const key of Reflect.ownKeys(value)) {
     if (typeof key !== 'string') fail(where);
-    const property = Object.getOwnPropertyDescriptor(value, key)!;
-    if (!Object.hasOwn(property, 'value') || property.enumerable !== true) fail(where);
+    entries.push([key, dataValue(value, key, where)]);
   }
-  return value as Plain;
+  return Object.fromEntries(entries);
 }
 
-// A plain list: a real `Array` whose own keys are its indices and `length`, each index an
-// enumerable data property, each item passing the check (through the one list reader).
-function list<T>(value: unknown, check: (item: unknown) => item is T, where: string): readonly T[] {
+/**
+ * A plain list, copied: an `Array` (prototype `Array.prototype`) whose own keys are exactly its
+ * indices below `length` and `length` itself, each index an enumerable data property; each item is
+ * read once, passed through `copy` (which checks it and returns its own copy) into a fresh array.
+ */
+function list<T>(value: unknown, copy: (item: unknown, where: string) => T, where: string): T[] {
   if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) fail(where);
-  // Exactly the indices below `length` and `length` itself: a key that only looks like an index
-  // (such as 4294967295) or any other own key makes the count differ.
-  if (Reflect.ownKeys(value).length !== value.length + 1) fail(where);
-  for (let index = 0; index < value.length; index++) {
-    const property = Object.getOwnPropertyDescriptor(value, index);
-    if (property === undefined || !Object.hasOwn(property, 'value') || property.enumerable !== true)
-      fail(where);
-  }
-  return readList(value, check, where);
+  const length = dataValueOrLength(value, where);
+  if (Reflect.ownKeys(value).length !== length + 1) fail(where);
+  const items: T[] = [];
+  for (let index = 0; index < length; index++)
+    items.push(copy(dataValue(value, index, where), `${where}[${index}]`));
+  return items;
+}
+// An array's `length` is a non-enumerable own data property.
+function dataValueOrLength(value: object, where: string): number {
+  const property = Object.getOwnPropertyDescriptor(value, 'length');
+  if (property === undefined || !Object.hasOwn(property, 'value')) fail(where);
+  const length = property.value;
+  if (!isCount(length)) fail(where);
+  return length;
 }
 
+// A record of exactly these members, copied.
 function object(value: unknown, keys: readonly string[], where: string): Plain {
   const record = plain(value, where);
   const own = Object.keys(record);
@@ -103,68 +127,99 @@ function object(value: unknown, keys: readonly string[], where: string): Plain {
 
 const isCount = (value: unknown): value is number =>
   typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-function count(value: unknown, where: string): void {
+function count(value: unknown, where: string): number {
   if (!isCount(value)) fail(where);
+  return value;
 }
-function seconds(value: unknown, where: string): void {
+function seconds(value: unknown, where: string): number {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) fail(where);
+  return value;
 }
-function oneOf(value: unknown, allowed: readonly unknown[], where: string): void {
-  if (!allowed.includes(value)) fail(where);
+function oneOf<T>(value: unknown, allowed: readonly T[], where: string): T {
+  if (!(allowed as readonly unknown[]).includes(value)) fail(where);
+  return value as T;
 }
-function text(value: unknown, pattern: RegExp, where: string): void {
+function text(value: unknown, pattern: RegExp, where: string): string {
   if (typeof value !== 'string' || !pattern.test(value)) fail(where);
+  return value;
 }
-const nano = (value: unknown, where: string) => {
+function bool(value: unknown, where: string): boolean {
+  if (value !== true && value !== false) fail(where);
+  return value;
+}
+function nano(value: unknown, where: string): bigint | null {
   if (value !== null && (typeof value !== 'bigint' || value < 0n)) fail(where);
-};
-const share = (value: unknown, where: string) => {
+  return value;
+}
+function share(value: unknown, where: string): number | null {
   if (value !== null && (!isCount(value) || value > 1_000_000)) fail(where);
-};
+  return value;
+}
 
-// A record whose keys match a pattern or list and whose values pass a check.
-function record(
+// A record whose keys pass a test and whose values a copier checks, copied.
+function record<T>(
   value: unknown,
   key: (name: string) => boolean,
-  check: (item: unknown, where: string) => void,
+  copy: (item: unknown, where: string) => T,
   where: string,
-): void {
+): Record<string, T> {
+  const entries: [string, T][] = [];
   for (const [name, item] of Object.entries(plain(value, where))) {
     if (!key(name)) fail(where);
-    check(item, `${where}.${name}`);
+    entries.push([name, copy(item, `${where}.${name}`)]);
   }
+  return Object.fromEntries(entries);
 }
 const gapCounts = (value: unknown, where: string) =>
   record(value, (name) => GAP_KEY.test(name), count, where);
+const identifiers = (value: unknown, pattern: RegExp, where: string) =>
+  list(value, (item, at) => text(item, pattern, at), where);
 
-/** A valuation total exactly as `sumValuations` returns it. */
-export function checkTotal(value: unknown, where: string): asserts value is ValuationTotal {
+/** A valuation total exactly as `sumValuations` returns it, copied. */
+export function copyTotal(value: unknown, where: string): ValuationTotal {
   const total = object(
     value,
     ['valued', 'gaps', 'method', 'minNano', 'maxNano', 'longContextPossible'],
     where,
   );
-  count(total.valued, `${where}.valued`);
   const gaps = object(total.gaps, VALUATION_GAPS, `${where}.gaps`);
-  for (const reason of VALUATION_GAPS) count(gaps[reason], `${where}.gaps.${reason}`);
-  oneOf(total.method, ['exact', 'interval', 'upper', null], `${where}.method`);
-  nano(total.minNano, `${where}.minNano`);
-  nano(total.maxNano, `${where}.maxNano`);
-  count(total.longContextPossible, `${where}.longContextPossible`);
+  return {
+    valued: count(total.valued, `${where}.valued`),
+    gaps: Object.fromEntries(
+      VALUATION_GAPS.map((reason) => [reason, count(gaps[reason], `${where}.gaps.${reason}`)]),
+    ) as ValuationTotal['gaps'],
+    method: oneOf(total.method, ['exact', 'interval', 'upper', null] as const, `${where}.method`),
+    minNano: nano(total.minNano, `${where}.minNano`),
+    maxNano: nano(total.maxNano, `${where}.maxNano`),
+    longContextPossible: count(total.longContextPossible, `${where}.longContextPossible`),
+  };
 }
 
-function checkFigure(value: unknown, where: string): void {
+function copyFigure(value: unknown, where: string): Analysis['costPerCheckedDelivery'] {
   const figure = object(value, ['deliveries', 'total', 'perDelivery'], where);
-  count(figure.deliveries, `${where}.deliveries`);
-  checkTotal(figure.total, `${where}.total`);
+  let perDelivery: { minNano: bigint | null; maxNano: bigint | null } | null = null;
   if (figure.perDelivery !== null) {
     const per = object(figure.perDelivery, ['minNano', 'maxNano'], `${where}.perDelivery`);
-    nano(per.minNano, `${where}.perDelivery.minNano`);
-    nano(per.maxNano, `${where}.perDelivery.maxNano`);
+    perDelivery = {
+      minNano: nano(per.minNano, `${where}.perDelivery.minNano`),
+      maxNano: nano(per.maxNano, `${where}.perDelivery.maxNano`),
+    };
   }
+  return {
+    deliveries: count(figure.deliveries, `${where}.deliveries`),
+    total: copyTotal(figure.total, `${where}.total`),
+    perDelivery,
+  };
 }
 
-function checkDelivery(value: unknown, where: string): void {
+const PART_SHARES = (value: unknown, where: string) => {
+  const shares = object(value, PARTS, where);
+  return Object.fromEntries(
+    PARTS.map((part) => [part, share(shares[part], `${where}.${part}`)]),
+  ) as DeliveryAnalysis['costShares'];
+};
+
+function copyDelivery(value: unknown, where: string): DeliveryAnalysis {
   const item = object(
     value,
     [
@@ -183,79 +238,90 @@ function checkDelivery(value: unknown, where: string): void {
     ],
     where,
   );
-  text(item.delivery, IDENTIFIER, `${where}.delivery`);
   const judgement = object(item.judgement, ['checked', 'reasons'], `${where}.judgement`);
-  oneOf(judgement.checked, [true, false], `${where}.judgement.checked`);
-  list(
-    judgement.reasons,
-    (reason: unknown): reason is string => (REASONS as readonly unknown[]).includes(reason),
-    `${where}.judgement.reasons`,
-  );
-  checkTotal(item.cost, `${where}.cost`);
   const parts = object(item.costByPart, PARTS, `${where}.costByPart`);
-  for (const part of PARTS)
-    if (parts[part] !== null) checkTotal(parts[part], `${where}.costByPart.${part}`);
-  const costShares = object(item.costShares, PARTS, `${where}.costShares`);
-  const timeShares = object(item.timeShares, PARTS, `${where}.timeShares`);
-  for (const part of PARTS) {
-    share(costShares[part], `${where}.costShares.${part}`);
-    share(timeShares[part], `${where}.timeShares.${part}`);
-  }
-  record(item.secondsByPhase, (name) => PHASE.test(name), seconds, `${where}.secondsByPhase`);
-  record(
-    item.waitSecondsByReason,
-    (name) => (WAIT as readonly string[]).includes(name),
-    seconds,
-    `${where}.waitSecondsByReason`,
-  );
-  count(item.openSpans, `${where}.openSpans`);
-  if (item.interventions !== null)
-    record(
-      item.interventions,
-      (name) => (INTERVENTIONS as readonly string[]).includes(name),
-      count,
-      `${where}.interventions`,
-    );
   const origin = object(item.origin, ['link', 'cut'], `${where}.origin`);
-  oneOf(origin.link, LINKS, `${where}.origin.link`);
-  if (origin.link === 'cut') text(origin.cut, IDENTIFIER, `${where}.origin.cut`);
-  else if (origin.cut !== null) fail(`${where}.origin.cut`);
+  const link = oneOf(origin.link, LINKS, `${where}.origin.link`);
   const coverage = object(
     item.coverage,
     ['sources', 'gapEvents', 'sessionGapEvents', 'runs', 'gapEventIds', 'complete'],
     `${where}.coverage`,
   );
-  record(
-    coverage.sources,
-    (name) => ADAPTER_ID.test(name),
-    (present, at) => oneOf(present, [true, false], at),
-    `${where}.coverage.sources`,
-  );
-  gapCounts(coverage.gapEvents, `${where}.coverage.gapEvents`);
-  gapCounts(coverage.sessionGapEvents, `${where}.coverage.sessionGapEvents`);
-  record(
-    coverage.runs,
-    (name) => IDENTIFIER.test(name),
-    (run, at) => {
-      const entry = object(run, ['adapters', 'gapEvents'], at);
-      list(
-        entry.adapters,
-        (name: unknown): name is string => typeof name === 'string' && ADAPTER_ID.test(name),
-        `${at}.adapters`,
-      );
-      gapCounts(entry.gapEvents, `${at}.gapEvents`);
+  return {
+    delivery: text(item.delivery, IDENTIFIER, `${where}.delivery`),
+    judgement: {
+      checked: bool(judgement.checked, `${where}.judgement.checked`),
+      reasons: list(
+        judgement.reasons,
+        (reason, at) => oneOf(reason, REASONS, at),
+        `${where}.judgement.reasons`,
+      ),
     },
-    `${where}.coverage.runs`,
-  );
-  list(
-    coverage.gapEventIds,
-    (id: unknown): id is string => typeof id === 'string' && EVENT_ID.test(id),
-    `${where}.coverage.gapEventIds`,
-  );
-  oneOf(coverage.complete, [true, false], `${where}.coverage.complete`);
+    cost: copyTotal(item.cost, `${where}.cost`),
+    costByPart: Object.fromEntries(
+      PARTS.map((part) => [
+        part,
+        parts[part] === null ? null : copyTotal(parts[part], `${where}.costByPart.${part}`),
+      ]),
+    ) as DeliveryAnalysis['costByPart'],
+    costShares: PART_SHARES(item.costShares, `${where}.costShares`),
+    secondsByPhase: record(
+      item.secondsByPhase,
+      (name) => PHASE.test(name),
+      seconds,
+      `${where}.secondsByPhase`,
+    ),
+    waitSecondsByReason: record(
+      item.waitSecondsByReason,
+      (name) => (WAIT as readonly string[]).includes(name),
+      seconds,
+      `${where}.waitSecondsByReason`,
+    ),
+    timeShares: PART_SHARES(item.timeShares, `${where}.timeShares`),
+    openSpans: count(item.openSpans, `${where}.openSpans`),
+    interventions:
+      item.interventions === null
+        ? null
+        : record(
+            item.interventions,
+            (name) => (INTERVENTIONS as readonly string[]).includes(name),
+            count,
+            `${where}.interventions`,
+          ),
+    origin:
+      link === 'cut'
+        ? { link, cut: text(origin.cut, IDENTIFIER, `${where}.origin.cut`) }
+        : origin.cut === null
+          ? { link, cut: null }
+          : fail(`${where}.origin.cut`),
+    coverage: {
+      sources: record(
+        coverage.sources,
+        (name) => ADAPTER_ID.test(name),
+        bool,
+        `${where}.coverage.sources`,
+      ),
+      gapEvents: gapCounts(coverage.gapEvents, `${where}.coverage.gapEvents`),
+      sessionGapEvents: gapCounts(coverage.sessionGapEvents, `${where}.coverage.sessionGapEvents`),
+      runs: record(
+        coverage.runs,
+        (name) => IDENTIFIER.test(name),
+        (run, at) => {
+          const entry = object(run, ['adapters', 'gapEvents'], at);
+          return {
+            adapters: identifiers(entry.adapters, ADAPTER_ID, `${at}.adapters`),
+            gapEvents: gapCounts(entry.gapEvents, `${at}.gapEvents`),
+          };
+        },
+        `${where}.coverage.runs`,
+      ),
+      gapEventIds: identifiers(coverage.gapEventIds, EVENT_ID, `${where}.coverage.gapEventIds`),
+      complete: bool(coverage.complete, `${where}.coverage.complete`),
+    },
+  };
 }
 
-function checkCut(value: unknown, where: string): void {
+function copyCut(value: unknown, where: string): CutAnalysis {
   const cut = object(
     value,
     [
@@ -270,44 +336,61 @@ function checkCut(value: unknown, where: string): void {
     ],
     where,
   );
-  text(cut.cut, IDENTIFIER, `${where}.cut`);
   const runs = object(
     cut.runs,
     ['closed', 'open', 'untimedEdges', 'unpairedEdges', 'seconds'],
     `${where}.runs`,
   );
-  count(runs.closed, `${where}.runs.closed`);
-  count(runs.open, `${where}.runs.open`);
-  count(runs.untimedEdges, `${where}.runs.untimedEdges`);
-  count(runs.unpairedEdges, `${where}.runs.unpairedEdges`);
-  seconds(runs.seconds, `${where}.runs.seconds`);
-  record(cut.secondsByRole, (name) => IDENTIFIER.test(name), seconds, `${where}.secondsByRole`);
-  seconds(cut.secondsWithoutRole, `${where}.secondsWithoutRole`);
-  checkTotal(cut.usage, `${where}.usage`);
   const amendments = object(cut.amendments, SUBJECTS, `${where}.amendments`);
-  for (const subject of SUBJECTS) {
-    const classes = object(amendments[subject], CLASSES, `${where}.amendments.${subject}`);
-    for (const name of CLASSES) count(classes[name], `${where}.amendments.${subject}.${name}`);
-  }
-  list(
-    cut.deliveries,
-    (id: unknown): id is string => typeof id === 'string' && IDENTIFIER.test(id),
-    `${where}.deliveries`,
-  );
   const coverage = object(
     cut.coverage,
     ['gapEvents', 'openSpans', 'untimedSpanEdges', 'unpairedSpanEdges', 'complete'],
     `${where}.coverage`,
   );
-  gapCounts(coverage.gapEvents, `${where}.coverage.gapEvents`);
-  count(coverage.openSpans, `${where}.coverage.openSpans`);
-  count(coverage.untimedSpanEdges, `${where}.coverage.untimedSpanEdges`);
-  count(coverage.unpairedSpanEdges, `${where}.coverage.unpairedSpanEdges`);
-  oneOf(coverage.complete, [true, false], `${where}.coverage.complete`);
+  return {
+    cut: text(cut.cut, IDENTIFIER, `${where}.cut`),
+    runs: {
+      closed: count(runs.closed, `${where}.runs.closed`),
+      open: count(runs.open, `${where}.runs.open`),
+      untimedEdges: count(runs.untimedEdges, `${where}.runs.untimedEdges`),
+      unpairedEdges: count(runs.unpairedEdges, `${where}.runs.unpairedEdges`),
+      seconds: seconds(runs.seconds, `${where}.runs.seconds`),
+    },
+    secondsByRole: record(
+      cut.secondsByRole,
+      (name) => IDENTIFIER.test(name),
+      seconds,
+      `${where}.secondsByRole`,
+    ),
+    secondsWithoutRole: seconds(cut.secondsWithoutRole, `${where}.secondsWithoutRole`),
+    usage: copyTotal(cut.usage, `${where}.usage`),
+    amendments: Object.fromEntries(
+      SUBJECTS.map((subject) => {
+        const classes = object(amendments[subject], CLASSES, `${where}.amendments.${subject}`);
+        return [
+          subject,
+          Object.fromEntries(
+            CLASSES.map((name) => [
+              name,
+              count(classes[name], `${where}.amendments.${subject}.${name}`),
+            ]),
+          ),
+        ];
+      }),
+    ) as CutAnalysis['amendments'],
+    deliveries: identifiers(cut.deliveries, IDENTIFIER, `${where}.deliveries`),
+    coverage: {
+      gapEvents: gapCounts(coverage.gapEvents, `${where}.coverage.gapEvents`),
+      openSpans: count(coverage.openSpans, `${where}.coverage.openSpans`),
+      untimedSpanEdges: count(coverage.untimedSpanEdges, `${where}.coverage.untimedSpanEdges`),
+      unpairedSpanEdges: count(coverage.unpairedSpanEdges, `${where}.coverage.unpairedSpanEdges`),
+      complete: bool(coverage.complete, `${where}.coverage.complete`),
+    },
+  };
 }
 
-/** Checks an analysis exactly as `analyze` returns it. */
-export function checkAnalysis(value: unknown): asserts value is Analysis {
+/** An analysis exactly as `analyze` returns it, copied. */
+export function copyAnalysis(value: unknown): Analysis {
   const analysis = object(
     value,
     [
@@ -326,76 +409,93 @@ export function checkAnalysis(value: unknown): asserts value is Analysis {
     ],
     'analysis',
   );
-  const deliveries = list(
-    analysis.deliveries,
-    (item: unknown): item is unknown => (checkDelivery(item, 'analysis.deliveries'), true),
-    'analysis.deliveries',
-  );
-  const ids = deliveries.map((item) => (item as Plain).delivery);
-  if (new Set(ids).size !== ids.length) fail('analysis.deliveries');
-  checkFigure(analysis.costPerCheckedDelivery, 'analysis.costPerCheckedDelivery');
-  checkFigure(analysis.fullCostPerSuccessfulDelivery, 'analysis.fullCostPerSuccessfulDelivery');
-  checkTotal(analysis.unattributed, 'analysis.unattributed');
-  for (const name of [
-    'supersededAttempts',
-    'usageWithoutBasis',
-    'refusedLines',
-    'duplicateEvents',
-    'conflictingEventIds',
-    'missingCutRecords',
-  ])
-    count(analysis[name], `analysis.${name}`);
-  record(analysis.unlistedModels, (name) => MODEL.test(name), count, 'analysis.unlistedModels');
-  list(
-    analysis.cuts,
-    (item: unknown): item is unknown => (checkCut(item, 'analysis.cuts'), true),
-    'analysis.cuts',
-  );
+  const deliveries = list(analysis.deliveries, copyDelivery, 'analysis.deliveries');
+  if (new Set(deliveries.map((item) => item.delivery)).size !== deliveries.length)
+    fail('analysis.deliveries');
+  return {
+    deliveries,
+    costPerCheckedDelivery: copyFigure(
+      analysis.costPerCheckedDelivery,
+      'analysis.costPerCheckedDelivery',
+    ),
+    fullCostPerSuccessfulDelivery: copyFigure(
+      analysis.fullCostPerSuccessfulDelivery,
+      'analysis.fullCostPerSuccessfulDelivery',
+    ),
+    unattributed: copyTotal(analysis.unattributed, 'analysis.unattributed'),
+    supersededAttempts: count(analysis.supersededAttempts, 'analysis.supersededAttempts'),
+    usageWithoutBasis: count(analysis.usageWithoutBasis, 'analysis.usageWithoutBasis'),
+    refusedLines: count(analysis.refusedLines, 'analysis.refusedLines'),
+    duplicateEvents: count(analysis.duplicateEvents, 'analysis.duplicateEvents'),
+    conflictingEventIds: count(analysis.conflictingEventIds, 'analysis.conflictingEventIds'),
+    cuts: list(analysis.cuts, copyCut, 'analysis.cuts'),
+    missingCutRecords: count(analysis.missingCutRecords, 'analysis.missingCutRecords'),
+    unlistedModels: record(
+      analysis.unlistedModels,
+      (name) => MODEL.test(name),
+      count,
+      'analysis.unlistedModels',
+    ),
+  };
 }
 
-/** The facts of a run exactly: counts, a collector status and adapter ids, nothing else. */
-export function checkRun(value: unknown): asserts value is RunFacts | null {
-  if (value === null) return;
+/** The facts of a run exactly (counts, a collector status and adapter ids), copied. */
+export function copyRun(value: unknown): RunFacts | null {
+  if (value === null) return null;
   const run = object(
     value,
     ['collect', 'sources', 'sessions', 'merges', 'routerResultsAwaitingBinding'],
     'run',
   );
-  oneOf(run.collect, COLLECT, 'run.collect');
   const sources = list(
     run.sources,
-    (item: unknown): item is unknown => {
-      const source = object(item, ['adapter', 'read', 'refused'], 'run.sources');
-      text(source.adapter, ADAPTER_ID, 'run.sources.adapter');
-      count(source.read, 'run.sources.read');
-      count(source.refused, 'run.sources.refused');
-      return true;
+    (item, at) => {
+      const source = object(item, ['adapter', 'read', 'refused'], at);
+      return {
+        adapter: text(source.adapter, ADAPTER_ID, `${at}.adapter`),
+        read: count(source.read, `${at}.read`),
+        refused: count(source.refused, `${at}.refused`),
+      };
     },
     'run.sources',
   );
-  const adapters = sources.map((item) => (item as Plain).adapter);
-  if (new Set(adapters).size !== adapters.length) fail('run.sources');
+  if (new Set(sources.map((item) => item.adapter)).size !== sources.length) fail('run.sources');
   const sessions = object(run.sessions, ['placed', 'unplaced'], 'run.sessions');
-  count(sessions.placed, 'run.sessions.placed');
-  count(sessions.unplaced, 'run.sessions.unplaced');
   const merges = object(run.merges, ['delivered', 'unregistered', 'ambiguous'], 'run.merges');
-  for (const name of ['delivered', 'unregistered', 'ambiguous'])
-    count(merges[name], `run.merges.${name}`);
-  count(run.routerResultsAwaitingBinding, 'run.routerResultsAwaitingBinding');
+  return {
+    collect: oneOf(run.collect, COLLECT, 'run.collect'),
+    sources,
+    sessions: {
+      placed: count(sessions.placed, 'run.sessions.placed'),
+      unplaced: count(sessions.unplaced, 'run.sessions.unplaced'),
+    },
+    merges: {
+      delivered: count(merges.delivered, 'run.merges.delivered'),
+      unregistered: count(merges.unregistered, 'run.merges.unregistered'),
+      ambiguous: count(merges.ambiguous, 'run.merges.ambiguous'),
+    },
+    routerResultsAwaitingBinding: count(
+      run.routerResultsAwaitingBinding,
+      'run.routerResultsAwaitingBinding',
+    ),
+  };
 }
 
-const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
-const isText = (item: unknown): item is string => typeof item === 'string';
-
-/** A list of journal lines: a plain list of strings (no subclass, getter or extra key). */
+/** A list of journal lines, copied: a plain list of strings (no subclass, getter or extra key). */
 export const readJournalLines = (value: unknown, where: string): readonly string[] =>
-  list(value, isText, where);
+  list(
+    value,
+    (line, at) => {
+      if (typeof line !== 'string') fail(at);
+      return line;
+    },
+    where,
+  );
 
 /**
- * The whole report input, read once into a snapshot: the outer record is plain data with exactly
- * its members, each read by its exact type (the stream, a count, a UTC time, a plain list of lines,
- * a price catalog as the catalog reader accepts it, the analysis and the run as above). The report
- * reads only the snapshot, so no value can change between the check and its use.
+ * The whole report input, copied once: the outer record plain data with exactly its members, each
+ * read once and checked by its exact type (the stream, a count, a UTC time, a plain list of lines,
+ * the analysis and the run as above). The report reads only this snapshot, which no caller holds.
  */
 export function readReportInput(value: unknown): Readonly<{
   analysis: Analysis;
@@ -410,19 +510,12 @@ export function readReportInput(value: unknown): Readonly<{
     ['analysis', 'journalLines', 'stream', 'otherStreamEntries', 'observedAt', 'run'],
     'input',
   );
-  const { analysis, journalLines, stream, otherStreamEntries, observedAt, run } = input;
-  oneOf(stream, ['operational', 'evaluation'], 'input.stream');
-  count(otherStreamEntries, 'input.otherStreamEntries');
-  text(observedAt, TIMESTAMP, 'input.observedAt');
-  const lines = readJournalLines(journalLines, 'input.journalLines');
-  checkAnalysis(analysis);
-  checkRun(run);
   return Object.freeze({
-    analysis,
-    journalLines: lines,
-    stream: stream as 'operational' | 'evaluation',
-    otherStreamEntries: otherStreamEntries as number,
-    observedAt: observedAt as string,
-    run: run as RunFacts | null,
+    analysis: copyAnalysis(input.analysis),
+    journalLines: readJournalLines(input.journalLines, 'input.journalLines'),
+    stream: oneOf(input.stream, ['operational', 'evaluation'] as const, 'input.stream'),
+    otherStreamEntries: count(input.otherStreamEntries, 'input.otherStreamEntries'),
+    observedAt: text(input.observedAt, TIMESTAMP, 'input.observedAt'),
+    run: copyRun(input.run),
   });
 }

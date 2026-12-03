@@ -255,9 +255,11 @@ function amountOf(total: ValuationTotal): AmountView {
   };
 }
 
-const addCounts = (into: Record<string, number>, from: Readonly<Record<string, number>>) => {
-  for (const [key, count] of Object.entries(from)) into[key] = (into[key] ?? 0) + count;
-};
+// Sums keyed by values read from events go through a `Map`, never through an object's members.
+const addCount = (into: Map<string, number>, key: string, by: number) =>
+  into.set(key, (into.get(key) ?? 0) + by);
+const gapKeyOf = (gap: Extract<ObserverEvent, { kind: 'gap' }>) =>
+  `${gap.payload.dimension}/${gap.payload.reason}`;
 
 // A figure's coverage over the deliveries it sums. A gap event that several of them hold (a gap of
 // a session they share) is counted once, by its event id.
@@ -268,18 +270,21 @@ function figureOf(
 ): FigureView {
   const total = amountOf(figure.total);
   const per = figure.perDelivery;
-  const gapEvents: Record<string, number> = {};
+  const gapCounts = new Map<string, number>();
   for (const id of new Set(summed.flatMap((item) => item.coverage.gapEventIds))) {
     const gap = gapById.get(id);
     if (gap === undefined)
       throw new TypeError('a gap event id of the analysis is not in the journal');
-    addCounts(gapEvents, {
-      [`${gap.payload.dimension}/${gap.payload.reason}`]: gap.payload.records,
-    });
+    addCount(gapCounts, gapKeyOf(gap), gap.payload.records);
   }
   const complete = summed.filter((item) => item.coverage.complete).length;
   const costUnknown = summed.filter((item) => item.cost.maxNano === null).length;
-  const coverage = { complete, incomplete: summed.length - complete, costUnknown, gapEvents };
+  const coverage = {
+    complete,
+    incomplete: summed.length - complete,
+    costUnknown,
+    gapEvents: Object.fromEntries(gapCounts),
+  };
   return {
     state:
       per === null || per.maxNano === null
@@ -410,12 +415,10 @@ export function buildReport(given: ReportInput): ObservationReport {
   add('conflicting_event_ids', analysis.conflictingEventIds);
   add('other_stream_entries', input.otherStreamEntries);
   gaps.push(...sourceGaps(events));
-  const valuation: Partial<Record<ValuationGap, number>> = {};
+  const valuation = new Map<string, number>();
   for (const total of [...analysis.deliveries.map((item) => item.cost), analysis.unattributed])
-    for (const [reason, count] of Object.entries(total.gaps) as [ValuationGap, number][])
-      valuation[reason] = (valuation[reason] ?? 0) + count;
-  for (const [reason, count] of Object.entries(valuation) as [ValuationGap, number][])
-    add('valuation_gap', count, { key: reason });
+    for (const [reason, count] of Object.entries(total.gaps)) addCount(valuation, reason, count);
+  for (const [reason, count] of valuation) add('valuation_gap', count, { key: reason });
   for (const [key, records] of Object.entries(analysis.unlistedModels).sort(([a], [b]) =>
     a < b ? -1 : a > b ? 1 : 0,
   ))
@@ -444,12 +447,11 @@ export function buildReport(given: ReportInput): ObservationReport {
       add('source_refused', source.refused, { adapter: source.adapter });
   }
   const unattributed = amountOf(analysis.unattributed);
-  const unboundGaps: Record<string, number> = {};
+  const unbound = new Map<string, number>();
   for (const event of events)
     if (event.kind === 'gap' && event.context.delivery === undefined)
-      addCounts(unboundGaps, {
-        [`${event.payload.dimension}/${event.payload.reason}`]: event.payload.records,
-      });
+      addCount(unbound, gapKeyOf(event), event.payload.records);
+  const unboundGaps = Object.fromEntries(unbound);
   const checkedWithCost = analysis.deliveries.filter(
     (item) => item.judgement.checked && item.cost.valued > 0,
   );

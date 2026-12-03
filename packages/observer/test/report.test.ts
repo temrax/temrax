@@ -821,3 +821,82 @@ test('the outer report input is plain data too: no getter, extra member or list 
     'selectStream takes a plain list too',
   );
 });
+
+test('names that are members of Object.prototype are counted like any other name', () => {
+  const at = '2026-01-02T09:00:00Z';
+  const usage = (model: string, name: string, context: object) =>
+    event(
+      'usage',
+      { provider: 'anthropic', model, billing: null, tokens: tokens(1_000, 0) },
+      { adapter: 'claude-transcript', at, context, eventId: sha256(name) },
+    );
+  const span = (
+    name: string,
+    edge: 'start' | 'end',
+    time: string,
+    phase: string,
+    context: object,
+  ) =>
+    event(
+      'time_span',
+      { span: sha256(`proto-${name}`), edge, phase, activity: 'work', waitReason: null },
+      { adapter: 'toy-clock', at: time, context, eventId: sha256(`proto-${name}-${edge}`) },
+    );
+  const cut = 'CUT-TOY-6';
+  const lines = journal([
+    usage('toString', 'proto-usage-1', { delivery: 'TOY.1', run: 'constructor' }),
+    usage('constructor', 'proto-usage-2', {}),
+    span('a', 'start', '2026-01-02T08:00:00Z', 'constructor', { delivery: 'TOY.1' }),
+    span('a', 'end', '2026-01-02T08:10:00Z', 'constructor', { delivery: 'TOY.1' }),
+    span('b', 'start', '2026-01-02T07:00:00Z', 'spec', { cut, role: 'constructor' }),
+    span('b', 'end', '2026-01-02T07:05:00Z', 'spec', { cut, role: 'constructor' }),
+  ]);
+  const report = reportOf(lines);
+  const models = report.gaps.filter((gap) => gap.id === 'model_not_in_catalog');
+  assert.deepEqual(
+    models.map((gap) => [gap.key, gap.records]),
+    [
+      ['constructor', 1],
+      ['toString', 1],
+    ],
+  );
+  const [one] = report.deliveries;
+  assert.equal(one!.time.secondsByPhase['constructor'], 600);
+  assert.equal(one!.coverage.runs.length, 1);
+  assert.deepEqual(report.spec.cuts[0]!.secondsByRole, { constructor: 300 });
+  assert.doesNotMatch(JSON.stringify(report), /function|\[native code\]/u);
+});
+
+test('the report uses its own copy: a proxy that changes a value after the check cannot reach it', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  let reads = 0;
+  const changing = new Proxy(
+    { 'invented-unpriced': 1 },
+    {
+      getOwnPropertyDescriptor(target, key) {
+        const property = Reflect.getOwnPropertyDescriptor(target, key);
+        return property === undefined ? undefined : { ...property, value: reads++ === 0 ? 1 : '2' };
+      },
+      get: () => '2',
+    },
+  );
+  const lines = new Proxy([...recorded], {
+    get: (target, key, receiver) =>
+      key === '0' && reads > 0 ? 'not a journal line' : Reflect.get(target, key, receiver),
+  });
+  const report = buildReport({
+    analysis: { ...analysis, unlistedModels: changing },
+    journalLines: lines,
+    stream: 'operational',
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  });
+  const gap = report.gaps.find((item) => item.id === 'model_not_in_catalog');
+  assert.deepEqual(
+    [gap!.key, gap!.records, typeof gap!.records],
+    ['invented-unpriced', 1, 'number'],
+  );
+  assert.equal(report.journal.lines, recorded.length);
+  assert.equal(report.journal.refusedLines, 0);
+});
