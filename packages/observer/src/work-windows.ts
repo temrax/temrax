@@ -59,9 +59,11 @@ export interface Stretch {
 
 const ADAPTER = 'git-work-window';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-// The two reflog subjects with which `HEAD` moves to another line; every other entry (commit, merge,
-// rename, pull) keeps it.
-const MOVED = /^(?:checkout: moving from \S+ to \S+|reset: moving to \S+)$/u;
+// The reflog entries known to keep `HEAD` on its line: a commit of any kind, a merge into it, a pull,
+// a branch rename, a cherry-pick. Every other entry (checkout, reset, rebase, or one this list does
+// not know) ends the stretch, so no stretch ever reaches across a move to another line.
+const KEEPS_LINE =
+  /^(?:commit(?: \((?:initial|amend|merge)\))?: |merge [^:]+: |pull(?: [^:]*)?: |Branch: renamed refs\/heads\/\S+ to refs\/heads\/\S+$|cherry-pick: )/u;
 const SELECTOR = /^HEAD@\{([1-9][0-9]{0,11})\}$/u;
 const SESSION = /^[0-9a-f]{64}$/u;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
@@ -85,8 +87,8 @@ const isCommitId = (value: unknown): value is string =>
 
 /**
  * The stretches of a worktree, oldest first, from its `HEAD` reflog (newest first): every entry adds
- * the commit `HEAD` moved to, to the stretch it belongs to; a checkout or reset ends that stretch at
- * its time. The oldest stretch starts at the oldest entry the reflog still holds: before it there is
+ * the commit `HEAD` moved to, to the stretch it belongs to; an entry not known to keep the line
+ * (`KEEPS_LINE`) ends that stretch at its time. The oldest stretch starts at the oldest entry the reflog still holds: before it there is
  * no record, so no stretch covers that time, and an empty reflog gives none.
  */
 export function stretchesOf(reflogText: string): readonly Stretch[] {
@@ -102,7 +104,7 @@ export function stretchesOf(reflogText: string): readonly Stretch[] {
     const at = isoOf(unix);
     oldest = at;
     held.push({ commit, tree });
-    if (!MOVED.test(subject)) continue;
+    if (KEEPS_LINE.test(subject)) continue;
     stretches.push({ from: at, to, held });
     held = [];
     to = at;

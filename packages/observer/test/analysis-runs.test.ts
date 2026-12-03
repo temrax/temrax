@@ -8,6 +8,7 @@ import {
   readCommitDeliveries,
   readDeliveryMerges,
   readWorkWindows,
+  stretchesOf,
   type DeliveryFacts,
 } from '../src/index.ts';
 import { git, ID_PATTERN, MAIN, REGISTRY, registry, toy } from './support/deliveries.ts';
@@ -429,4 +430,76 @@ test('a commit binds only to merged heads that descend from it, and to exactly o
   // The early commit leads to both deliveries: ambiguous. The second part's head binds to TOY.2.
   // The commit after the merges is contained by the branch, but no merged head descends from it.
   assert.deepEqual([bound.get(early), bound.get(second), bound.get(after)], [null, 'TOY.2', null]);
+});
+
+test('only entries known to keep the line extend a stretch: a reset to a spaced revision ends it', () => {
+  const [held, later] = ['e', 'f'].map((x) => x.repeat(40));
+  const [heldTree, laterTree] = ['5', '6'].map((x) => x.repeat(40));
+  const text = [
+    `HEAD@{1767241200}\0reset: moving to HEAD@{1 hour ago}\0${later}\0${laterTree}`,
+    `HEAD@{1767240600}\0commit (amend): toy\0${held}\0${heldTree}`,
+    '',
+  ].join('\n');
+  // The reset ends the stretch that held the amended commit; the commit after it is a stretch of
+  // its own.
+  assert.deepEqual(
+    stretchesOf(text).map((stretch) => [
+      stretch.from,
+      stretch.to,
+      stretch.held.map((item) => item.commit),
+    ]),
+    [
+      ['2026-01-01T04:10:00.000Z', '2026-01-01T04:20:00.000Z', [held]],
+      ['2026-01-01T04:20:00.000Z', null, [later]],
+    ],
+  );
+  // An entry this list does not know ends the stretch too.
+  const unknown = [
+    `HEAD@{1767241200}\0toy-tool: moved somewhere\0${later}\0${laterTree}`,
+    `HEAD@{1767240600}\0pull --ff-only: Fast-forward\0${held}\0${heldTree}`,
+    '',
+  ].join('\n');
+  assert.deepEqual(
+    stretchesOf(unknown).map((stretch) => stretch.held.map((item) => item.commit)),
+    [[held], [later]],
+  );
+});
+
+test('a reset away from a delivered head gives the stretch after it no window', async (t) => {
+  const repo = toy(t);
+  const worktree = repo.worktree('toy-reset', 'toy/reset', '2026-01-01T01:00:00Z');
+  repo.commitIn(
+    worktree,
+    '2026-01-01T01:10:00Z',
+    REGISTRY,
+    registry([['TOY.1', [71]]]),
+    'TOY.1 Claim',
+  );
+  repo.squash('toy/reset', '2026-01-01T02:00:00Z', 'TOY.1 Reset (#71)');
+  // Back to the start of the main line, then new work that no merge holds.
+  git(worktree, '2026-01-01T03:00:00Z', 'reset', '--hard', '--quiet', 'HEAD~1');
+  repo.commitIn(worktree, '2026-01-01T03:10:00Z', 'unrelated.txt', 'unrelated\n', 'Unrelated work');
+  const { merges } = await readDeliveryMerges(repo.repository, {
+    main: MAIN,
+    registry: REGISTRY,
+    idPattern: ID_PATTERN,
+  });
+  const windows = await readWorkWindows(repo.repository, {
+    sessions: [{ session, worktree, since: '2026-01-01T01:00:00Z' }],
+    merges,
+    main: MAIN,
+    observedAt: '2026-01-02T00:00:00Z',
+    stream: 'operational',
+  });
+  const edges = windows.lines.map(
+    (line) => JSON.parse(line) as Extract<ObserverEvent, { kind: 'time_span' }>,
+  );
+  // The window ends at the reset; nothing after it is TOY.1's.
+  assert.deepEqual(
+    edges.map((edge) => [edge.payload.edge, edge.occurredAt]),
+    [
+      ['start', '2026-01-01T01:00:00.000Z'],
+      ['end', '2026-01-01T03:00:00.000Z'],
+    ],
+  );
 });
