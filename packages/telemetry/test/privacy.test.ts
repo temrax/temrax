@@ -3,13 +3,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  claudeHookSource,
+  claudeTranscriptSource,
+  codexRolloutSource,
+  projectClaudeHookInput,
   readTelemetryRecord,
   routerResultSource,
   TelemetryRecordRefusal,
   verifyResultSource,
 } from '../src/index.ts';
 import { parseObserverEvent } from '@temrax/schema/observer-event';
-import { fixtureObject, recordOf, telemetry } from './support.ts';
+import { fixtureObject, fixtureText, recordOf, telemetry } from './support.ts';
 
 const canary = (label: string) => ['canary', label, 'f00d'].join('-');
 const pathCanary = ['', 'work', 'project', canary('path'), 'file.ts'].join('/');
@@ -102,4 +106,92 @@ test('a verify record carries no run id; one with scope, branch, steps or paths 
     () => verifyResultSource.decode(recordOf(carrying), 'recorded-1', telemetry),
     TelemetryRecordRefusal,
   );
+});
+
+test('a Claude transcript carries no prompt, answer, tool content, path, branch or raw id', () => {
+  const session = canary('session');
+  const text = fixtureText('claude-transcript-2.1.334.jsonl')
+    .replaceAll('example-session-1', session)
+    .replaceAll('Example prompt text.', sentence)
+    .replaceAll('Example answer text.', canary('answer'))
+    .replaceAll('Example reasoning text.', canary('reasoning'))
+    .replaceAll('Example tool output.', JSON.stringify(drivePathCanary).slice(1, -1))
+    .replaceAll('/work/example-project', pathCanary)
+    .replaceAll('example-branch', canary('branch'))
+    .replaceAll('example-request-1', canary('request'))
+    .replaceAll('"command":"example"', `"command":${JSON.stringify(canary('command'))}`);
+  const record = recordOf(text);
+  for (const lines of [
+    readTelemetryRecord(claudeTranscriptSource, record, telemetry),
+    claudeTranscriptSource.decode(record, '2.1.334', telemetry),
+  ])
+    assertNoContent(lines, [
+      session,
+      canary('prompt'),
+      canary('answer'),
+      canary('reasoning'),
+      canary('drive'),
+      canary('path'),
+      canary('branch'),
+      canary('request'),
+      canary('command'),
+    ]);
+});
+
+test('a Codex rollout carries no message, path or raw thread id', () => {
+  const thread = canary('thread');
+  const text = fixtureText('codex-rollout-0.171.0.jsonl')
+    .replaceAll('example-thread-1', thread)
+    .replaceAll('Example prompt.', sentence)
+    .replaceAll('Example answer.', canary('answer'))
+    .replaceAll('/work/example-project', pathCanary)
+    .replaceAll('example-response-1', canary('response'));
+  const record = recordOf(text);
+  for (const lines of [
+    readTelemetryRecord(codexRolloutSource, record, telemetry),
+    codexRolloutSource.decode(record, '0.171.0-alpha.13.2', telemetry),
+  ])
+    assertNoContent(lines, [
+      thread,
+      canary('prompt'),
+      canary('answer'),
+      canary('path'),
+      canary('response'),
+    ]);
+});
+
+test('a hook projection keeps no prompt, message, tool content, path or raw id', () => {
+  const session = canary('session');
+  const agent = canary('agent');
+  const at = '2030-01-02T03:01:00.000Z';
+  for (const event of ['UserPromptSubmit', 'Stop', 'SubagentStop', 'PreToolUse']) {
+    const projected = projectClaudeHookInput(
+      {
+        hook_event_name: event,
+        session_id: session,
+        agent_id: agent,
+        transcript_path: pathCanary,
+        cwd: drivePathCanary,
+        prompt: sentence,
+        last_assistant_message: canary('answer'),
+        tool_input: { command: canary('command') },
+      },
+      at,
+    );
+    if (projected === null) continue;
+    for (const text of [
+      session,
+      agent,
+      canary('path'),
+      canary('drive'),
+      canary('prompt'),
+      canary('answer'),
+      canary('command'),
+    ])
+      assert.ok(!projected.includes(text), `projected: ${text}`);
+    assertNoContent(readTelemetryRecord(claudeHookSource, recordOf(projected), telemetry), [
+      session,
+      agent,
+    ]);
+  }
 });
