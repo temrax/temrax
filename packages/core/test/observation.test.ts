@@ -20,15 +20,28 @@ function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
     (layer === undefined || error.layer === layer);
 }
 
-test("T4: this repository's own configuration stays version 1 for the pinned router", () => {
+test("T4: this repository's own configuration is version 2 and keeps its router part under the route override", () => {
   const text = read('../../../temrax.config.json');
-  assert.equal(parseConfig(text).schemaVersion, 1);
+  assert.equal(parseConfig(text).schemaVersion, 2);
   const effective = resolveConfig({ project: text });
-  assert.equal(effective.schemaVersion, 1);
-  assert.equal(Object.hasOwn(effective, 'observation'), false);
-  // The pinned router's reader refuses every version but 1; this is the document it reads.
-  assert.equal(JSON.parse(text).schemaVersion, 1);
-  assert.deepEqual(observationSettings(effective), observationDefaults);
+  assert.equal(effective.schemaVersion, 2);
+  // The pinned router reads the base's file with the CLI's version-1 route override; the router
+  // part it gets is the file's own.
+  const routed = resolveConfig({
+    project: text,
+    override: json({ schemaVersion: 1, router: { route: 'api-first' } }),
+  });
+  assert.equal(routed.schemaVersion, 2);
+  assert.deepEqual(routed.router, JSON.parse(text).router);
+  assert.deepEqual(routed.models, JSON.parse(text).models);
+  // Own use: free text off, the interim predicate.
+  assert.deepEqual(observationSettings(effective), {
+    destination: 'file',
+    namespace: 'observation',
+    freeText: false,
+    paths: 'shorten',
+    predicate: 'merged-router-approval',
+  });
 });
 
 test('T3: a version-1 project resolves exactly as before, without an observation section', () => {
