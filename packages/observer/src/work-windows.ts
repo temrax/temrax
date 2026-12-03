@@ -67,8 +67,13 @@ const SESSION = /^[0-9a-f]{64}$/u;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
 const FULL_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 
-const isTime = (value: unknown): value is string =>
-  typeof value === 'string' && TIMESTAMP.test(value) && Number.isFinite(Date.parse(value));
+// A UTC time on a real calendar day: `Date.parse` rolls 30 February over into March, so the day is
+// compared after the round trip.
+const isTime = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !TIMESTAMP.test(value)) return false;
+  const time = Date.parse(value);
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value.slice(0, 10);
+};
 const instant = (at: string) => Date.parse(at);
 const comparable = (folder: string) => {
   const resolved = realpathSync.native(folder);

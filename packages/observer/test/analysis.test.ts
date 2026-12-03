@@ -363,3 +363,47 @@ test('the analysis reads its inputs by their exact shape', () => {
     );
   assert.throws(() => analyze({ ...base, expectedSources: [7] as never }), TypeError);
 });
+
+test('a delivery its usage names without a known merge is open and still counts in the full cost', () => {
+  const usage = author(100, 10, '2026-01-03T09:00:00Z', { delivery: 'TOY.7' });
+  const approvedOnly = routerResult(
+    'only-approval',
+    {
+      operation: 'review',
+      status: 'finished',
+      verdict: 'approve',
+      findings: { blocker: 0, major: 0, minor: 0 },
+    },
+    [],
+    one,
+  );
+  const analysis = analyze({
+    journalLines: journal([usage, ...approvedOnly]),
+    attribution: { attributed: [] },
+    // TOY.1 is merged and approved but has no cost; TOY.7 is not known to Git.
+    deliveries: [merged],
+    predicate: mergedWithRouterApprovalPredicate,
+    catalog,
+    expectedSources: [],
+  });
+  assert.deepEqual(
+    analysis.deliveries.map((item) => [item.delivery, item.judgement.checked, item.cost.maxNano]),
+    [
+      ['TOY.1', true, null],
+      ['TOY.7', false, 450_000n],
+    ],
+  );
+  // Cost per checked delivery leaves out a checked delivery without any valued cost; the full cost
+  // per successful delivery divides every delivery's cost (450 micro-USD) by the checked one.
+  assert.deepEqual(
+    [analysis.costPerCheckedDelivery.deliveries, analysis.costPerCheckedDelivery.perDelivery],
+    [0, null],
+  );
+  assert.deepEqual(
+    [
+      analysis.fullCostPerSuccessfulDelivery.deliveries,
+      analysis.fullCostPerSuccessfulDelivery.perDelivery,
+    ],
+    [1, { minNano: 450_000n, maxNano: 450_000n }],
+  );
+});

@@ -78,6 +78,32 @@ test('registry rows link pull requests to delivery ids that match the pattern wh
     ],
   );
   assert.throws(() => registryRows('', ''), TypeError);
+  // A pattern without anchors still has to match the whole id.
+  assert.deepEqual(
+    registryRows(
+      '| TOY.10x | partial | | | [#14](https://example.invalid/pull/14) |',
+      'TOY\\.[0-9]+',
+    ).map((row) => row.id),
+    [],
+  );
+});
+
+test('a merge that two registry rows link is ambiguous, never given to either', async (t) => {
+  const repo = toy(t);
+  const one = repo.worktree('toy-twice', 'toy/twice', '2026-01-01T01:00:00Z');
+  repo.commitIn(
+    one,
+    '2026-01-01T01:10:00Z',
+    REGISTRY,
+    registry([
+      ['TOY.1', [21]],
+      ['TOY.2', [21]],
+    ]),
+    'Two rows, one pull request',
+  );
+  repo.squash('toy/twice', '2026-01-01T02:00:00Z', 'TOY.1 Twice (#21)');
+  const read = await readDeliveryMerges(repo.repository, settings);
+  assert.deepEqual([read.merges.length, read.unregistered, read.ambiguous], [0, 0, 1]);
 });
 
 test('merges on the main line are deliveries through the registry row that links their pull request', async (t) => {
@@ -109,6 +135,8 @@ test('a session in a worktree gets the window of the delivery its branch line de
         since: '2026-01-01T01:00:00Z',
       },
       { session: session('main'), worktree: repo.repository, since: '2026-01-01T01:00:00Z' },
+      // A folder that exists but is no worktree of the repository.
+      { session: session('beside'), worktree: repo.folder, since: '2026-01-01T01:00:00Z' },
     ],
     merges,
     main: MAIN,
@@ -125,8 +153,8 @@ test('a session in a worktree gets the window of the delivery its branch line de
     [session('b'), 'TOY.2', 'end', '2026-01-01T04:10:00.000Z'],
   ]);
   // The never-merged line and the main worktree's `main` deliver nothing; the removed folder is no
-  // worktree.
-  assert.deepEqual([windows.placed, windows.unplaced], [2, 1]);
+  // worktree, and neither is the folder beside it.
+  assert.deepEqual([windows.placed, windows.unplaced], [2, 2]);
   // No folder or branch name leaves.
   for (const line of windows.lines) {
     assert.doesNotMatch(line, /toy-one|toy-two|toy\/|repository/u);
@@ -185,4 +213,32 @@ test('the reflog walk keeps a renamed line and splits at checkouts', () => {
     ],
   );
   assert.deepEqual(stretchesOf(null, ''), [{ names: new Set(), from: null, to: null }]);
+});
+
+test('work window inputs are read by their exact shape before Git runs', async (t) => {
+  const repo = toy(t);
+  const base = {
+    merges: [],
+    main: MAIN,
+    observedAt: '2026-01-02T00:00:00Z',
+    stream: 'operational' as const,
+  };
+  const place = { session: session('a'), worktree: repo.repository, since: '2026-01-01T01:00:00Z' };
+  for (const sessions of [
+    [{ ...place, session: 'raw-session-id' }],
+    [{ ...place, session: session('a').toUpperCase() }],
+    [{ ...place, worktree: '' }],
+    [{ ...place, since: '2026-01-01 01:00:00' }],
+    [{ ...place, since: '2026-02-30T01:00:00Z' }],
+    [null],
+  ])
+    await assert.rejects(
+      readWorkWindows(repo.repository, { ...base, sessions: sessions as never }),
+      TypeError,
+      JSON.stringify(sessions),
+    );
+  await assert.rejects(
+    readWorkWindows(repo.repository, { ...base, sessions: [place], stream: 'other' as never }),
+    TypeError,
+  );
 });
