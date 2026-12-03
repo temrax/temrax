@@ -45,33 +45,49 @@ gives version 1 and 2 projects the defaults.
 
 ## Slot-state record, version 1
 
-`@temrax/schema/slot-state` with `slot-state-v1.schema.json`; `parseSlotState(text)` with the
-refusal codes of the configuration reader. One document: `revision` (write counter, also the
-arrival clock), `load` (holds), `window` (the exclusive hold or `null`), `waiting` (contenders in
-arrival order) and `reaped` (the last releases after a crash). A hold has `acquisition` (32 lowercase
-hex digits, unique), `holder` (process `pid` and OS start identity `created`, as the supervisor
-records them), `label` (identifier), `slots` (its load slot numbers; none for the window),
-`acquiredAt`, `deadline`, `job` (`null` or the supervisor `generation` and `token` of the protected
-run), `leases` (`resource`, `provider`, `adapterVersion`, adapter `lease` id or `null` while the
-lease is pending) and `cancel` (`null` or `requestedAt` with reason `requested` or
-`runtime_limit`). A contender has `contender`, `holder`, `label`, `request` (`load` with `lanes`,
-or `exclusive`), `arrival`, `arrivedAt` and `deadline`. A reaped entry has `acquisition`, `entry`
-(`load`, `window`, `waiting`), `holder`, `reapedAt` and reason `holder_ended`. Semantic rules: ids
-unique, load slot numbers unique, a held window means no load hold, arrivals strictly increasing
-and not above `revision`, timestamps in the calendar. The record stores no path, command or free
-text. An unreadable or unknown-version record blocks; it is never read as empty.
+`@temrax/schema/slot-state` with `slot-state-v1.schema.json`; `parseSlotState(text)` refuses with
+the codes of the configuration reader. One document with a required `schemaVersion` read from its
+exact decimal token: absent, fractional or below 1 is `invalid_document`, any other integer than
+1 is `unsupported_version`. Then `revision` (write counter, also the arrival clock), `load`
+(holds), `window` (the exclusive hold or `null`), `waiting` (contenders in arrival order) and
+`reaped` (the last releases after a crash). A hold has `acquisition` (32 lowercase hex digits),
+`holder` (process `pid` and OS start identity `created`, as the supervisor records them),
+`label` (identifier), `slots` (its load slot numbers; none for the window), `acquiredAt`,
+`deadline`, `job` (`null` or the supervisor `generation` and `token` of the protected run),
+`leases` (`resource`, `provider`, `adapterVersion`, adapter `lease` id or `null` while
+pending) and `cancel` (`null` or `requestedAt` with reason `requested` or `runtime_limit`). A
+contender has the `acquisition` it will hold under, `holder`, `label`, `request` (`load` with
+`lanes`, or `exclusive`), `arrival`, `arrivedAt` and `deadline`. A reaped entry has
+`acquisition`, `entry` (`load`, `window`, `waiting`), `holder`, `reapedAt` and reason
+`holder_ended`. Semantic rules: acquisitions unique, load slot numbers unique, a held window means
+no load hold, arrivals strictly increasing and not above `revision`, timestamps in the calendar.
+No path, command or free text. An unreadable or unknown-version record blocks; it is never empty.
 
 ## Interfaces in `core`
 
 `@temrax/core/execution` imports only `@temrax/schema` (dependency row 2), so resource adapters
 (row 3) and `slots` (row 5) both depend on it and never on each other; the entry layer supplies
-adapters. `ResourceAdapter`: `provider`, `adapterVersion`, `lease`, `release`, `status`, `cancel`,
-`reap`; every refusal or cancellation carries a structured `reason`, unknown is `null`, never zero.
-An adapter reads the output of the tools it runs exactly; what slots persist of its answer is read
-back through the slot-state schema. `SlotBackend`, the replaceable destination of slot state:
-`kind`, `read()` (record text or `null`) and `compareAndSet(expected, next)`. `bindResources`
-pairs each configured resource with the supplied adapter of its provider (`invalid_reference` if
-missing), so a stub adapter replaces a provider without a change to `slots`.
+adapters. `ResourceAdapter`: `provider`, `adapterVersion`, `lease`, `release`, `status`,
+`cancel`, `reap`, with closed answers: `lease` gives `leased` (lease id, run environment) or
+`refused`; `release`, `cancel` and `reap` give `ended`, `refused` or `unconfirmed`; `status`
+gives `available` and `leases`, each `null` when unknown. Every non-success carries a reason
+from one list (`unavailable`, `deadline_passed`, `cancelled`, `conflict`, `invalid_settings`,
+`tool_failed`, `end_unconfirmed`). `SlotBackend`, the replaceable destination of slot state:
+`kind`, `read()` (record text, `null` only when none was ever written) and
+`compareAndSet(expected, next)`. `bindResources` pairs each configured resource with the supplied
+adapter of its provider (`invalid_reference` if missing), so a stub replaces a provider without a
+change to `slots`.
+
+**Adapter answers from text.** An adapter that learns a resource's state from a tool's output
+decodes it with `decodeExternalFormat` from `@temrax/core`: the format version observed in the
+output or the tool's version answer must equal a registered version exactly, and that version's
+decoder validates its schema, contract-tested against recorded samples (REQ-CORE-011). Decoded
+values map to the answers above by allow-list. Malformed text, an unknown version, a failing
+decoder or a value off the list is never success: `lease` is `refused` with `tool_failed`, the
+ending operations are `unconfirmed` with `end_unconfirmed`, `status` fields are `null`. Slots
+release a lease or a hold only on `ended`; anything else stays held until `reap` proves the end.
+In-process answer objects are trusted; what slots persist of them is read back through the
+slot-state schema, and the run environment is never persisted.
 
 ## State location
 
