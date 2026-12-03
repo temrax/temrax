@@ -25,6 +25,7 @@ const folders = [
   'schema',
   'core',
   'pricing',
+  'telemetry',
   'supervisor',
   'router',
   'cli',
