@@ -14,9 +14,87 @@ import {
 const adapter = 'codex-rollout';
 const adapterVersion = 1;
 // A rollout names the client version that wrote it in its first line; these are the versions this
-// adapter version decodes.
+// adapter version decodes, and the member names below are those their lines carry.
 const cliVersions = Object.freeze(['0.171.0-alpha.13.2']);
 const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
+
+const keys = (...names: string[]): ReadonlySet<string> => new Set(names);
+// The lines this adapter reads carry these members; other lines (messages, tool calls, which may
+// also carry `metadata`) are not read.
+const lineKeys = keys('timestamp', 'type', 'payload', 'ordinal');
+const sessionMetaKeys = keys(
+  'account_scoped',
+  'creator_user_id',
+  'creator_account_id',
+  'session_id',
+  'id',
+  'parent_thread_id',
+  'timestamp',
+  'cwd',
+  'runtime_workspace_roots',
+  'originator',
+  'cli_version',
+  'source',
+  'thread_source',
+  'model_provider',
+  'base_instructions',
+  'memory_mode',
+  'history_mode',
+  'multi_agent_version',
+  'context_window',
+  'git',
+  'subagent_history_start_ordinal',
+);
+const turnContextKeys = keys(
+  'turn_id',
+  'root_turn_id',
+  'disabled_plugin_ids',
+  'cwd',
+  'approval_policy',
+  'approvals_reviewer',
+  'permission_profile',
+  'model',
+  'comp_hash',
+  'collaboration_mode',
+  'multi_agent_version',
+  'realtime_active',
+  'cyber_access_program',
+  'effort',
+  'summary',
+  'sandbox_policy',
+  'file_system_sandbox_policy',
+);
+const turnEdgeKeys = {
+  task_started: keys(
+    'type',
+    'turn_attribution',
+    'turn_id',
+    'root_turn_id',
+    'started_at',
+    'model_context_window',
+    'collaboration_mode_kind',
+  ),
+  task_complete: keys(
+    'type',
+    'root_turn_id',
+    'turn_id',
+    'last_agent_message',
+    'started_at',
+    'completed_at',
+    'duration_ms',
+    'time_to_first_token_ms',
+    'error',
+  ),
+  turn_aborted: keys('type', 'root_turn_id', 'turn_id', 'reason'),
+} as const;
+const turnEdges = { task_started: 'start', task_complete: 'end', turn_aborted: 'end' } as const;
+const tokenCountKeys = keys('type', 'info', 'rate_limits');
+const infoKeys = keys(
+  'total_token_usage',
+  'last_token_usage',
+  'last_usage_includes_reasoning',
+  'model_context_window',
+);
 
 type Tokens = UsagePayload['tokens'];
 const tokenKeys = {
@@ -26,9 +104,12 @@ const tokenKeys = {
   output: 'output_tokens',
   reasoning: 'reasoning_output_tokens',
 } as const;
-// Input includes cached input and output includes reasoning in this format, which is the neutral
-// form of @temrax/pricing as it stands; these two must be reported.
-const requiredKeys = ['input', 'output'] as const;
+const counterKeys = keys(...Object.values(tokenKeys), 'total_tokens');
+
+const hasOnlyKeys = (holder: Record<string, unknown>, allowed: ReadonlySet<string>) =>
+  Object.keys(holder).every((key) => allowed.has(key));
+const isExactCount = (json: JsonRecord, holder: Record<string, unknown>, key: string) =>
+  typeof holder[key] === 'number' && isCountToken(json.numberToken(holder, key));
 
 function metaOf(lines: readonly JsonLine[]): Record<string, unknown> | null {
   const first = lines[0]?.json?.document;
@@ -42,18 +123,18 @@ function observeVersion(record: TelemetryRecord): string | null {
   return meta ? textOf(meta, 'cli_version') : null;
 }
 
-// One cumulative counter set, each count judged by its exact JSON token; `null` when the two
-// required totals are not both counts or an optional one is present but no count.
+// One cumulative counter set, closed and complete, each count judged by its exact JSON token.
+// Input includes cached input and output includes reasoning: the neutral form of @temrax/pricing.
 function countersOf(json: JsonRecord, holder: unknown): Tokens | null {
-  if (!isPlainObject(holder)) return null;
-  const tokens: Record<string, number | null> = {};
-  for (const [name, key] of Object.entries(tokenKeys)) {
-    if (!Object.hasOwn(holder, key)) tokens[name] = null;
-    else if (typeof holder[key] === 'number' && isCountToken(json.numberToken(holder, key)))
-      tokens[name] = holder[key];
-    else return null;
-  }
-  return requiredKeys.every((name) => tokens[name] !== null) ? (tokens as Tokens) : null;
+  if (
+    !isPlainObject(holder) ||
+    !hasOnlyKeys(holder, counterKeys) ||
+    ![...counterKeys].every((key) => isExactCount(json, holder, key))
+  )
+    return null;
+  return Object.fromEntries(
+    Object.entries(tokenKeys).map(([name, key]) => [name, holder[key]]),
+  ) as unknown as Tokens;
 }
 
 const sameCounters = (a: Tokens, b: Tokens) =>
@@ -63,75 +144,109 @@ const sameCounters = (a: Tokens, b: Tokens) =>
 function difference(total: Tokens, previous: Tokens): Tokens | null {
   const delta: Record<string, number | null> = {};
   for (const name of Object.keys(tokenKeys) as (keyof Tokens)[]) {
-    const now = total[name];
-    const before = previous[name];
-    if (now === null || before === null) delta[name] = null;
-    else if (now < before) return null;
-    else delta[name] = now - before;
+    const now = total[name]!;
+    const before = previous[name]!;
+    if (now < before) return null;
+    delta[name] = now - before;
   }
   return delta as Tokens;
 }
 
-const isZero = (tokens: Tokens) => Object.values(tokens).every((count) => !count);
+const isZero = (tokens: Tokens) => Object.values(tokens).every((count) => count === 0);
 
 interface Reading {
   readonly frame: RecordFrame;
   readonly thread: string;
   readonly out: string[];
   model: string | null;
+  // The last total usage was counted from; `null` before the first total and after a total that
+  // could not be a baseline (a decrease), until the next total sets one again.
   previous: Tokens | null;
+  started: boolean;
 }
 
-function readTokenCount(reading: Reading, line: JsonLine, payload: Record<string, unknown>) {
-  const info = payload.info;
-  if (info === null || info === undefined) return; // reported before the first response
+function readTokenCount(
+  reading: Reading,
+  line: JsonLine,
+  payload: Record<string, unknown>,
+  closed: boolean,
+) {
   const json = line.json!;
   const place = `usage\n${line.index}`;
-  const usageGap = (reason: 'invalid_record' | 'missing_usage') =>
+  const usageGap = (reason: 'invalid_record' | 'missing_usage') => {
     reading.out.push(gapLine(reading.frame, place, { dimension: 'usage', reason, records: 1 }));
+  };
+  if (!closed || !hasOnlyKeys(payload, tokenCountKeys)) return usageGap('invalid_record');
+  const info = payload.info;
+  if (info === null || info === undefined) return; // reported before the first response
   const total = isPlainObject(info) ? countersOf(json, info.total_token_usage) : null;
   const last = isPlainObject(info) ? countersOf(json, info.last_token_usage) : null;
-  if (!isPlainObject(info) || total === null || info.last_usage_includes_reasoning !== true)
+  if (
+    !isPlainObject(info) ||
+    !hasOnlyKeys(info, infoKeys) ||
+    total === null ||
+    last === null ||
+    info.last_usage_includes_reasoning !== true
+  )
     return usageGap('invalid_record');
   const previous = reading.previous;
+  if (previous === null) {
+    reading.previous = total;
+    // A first total starts from zero only when it equals its last response; otherwise (a resumed or
+    // forked thread, or the first total after a decrease) it holds counts this file does not prove.
+    if (reading.started || !sameCounters(total, last)) return usageGap('missing_usage');
+    reading.started = true;
+    return emitUsage(reading, place, total, json);
+  }
+  const delta = difference(total, previous);
+  if (delta === null) {
+    // A decreasing total is no baseline: the next total sets one again, as a gap.
+    reading.previous = null;
+    reading.started = true;
+    return usageGap('invalid_record');
+  }
   reading.previous = total;
-  // The first total starts from zero only when it equals the last response; a resumed or forked
-  // thread starts from counts this file does not hold.
-  const delta =
-    previous === null
-      ? last !== null && sameCounters(total, last)
-        ? total
-        : null
-      : difference(total, previous);
-  if (delta === null) return usageGap(previous === null ? 'missing_usage' : 'invalid_record');
   if (isZero(delta)) return;
-  if (reading.model === null) return usageGap('invalid_record');
+  emitUsage(reading, place, delta, json);
+}
+
+function emitUsage(reading: Reading, place: string, tokens: Tokens, json: JsonRecord) {
+  if (reading.model === null) {
+    reading.out.push(
+      gapLine(reading.frame, place, { dimension: 'usage', reason: 'invalid_record', records: 1 }),
+    );
+    return;
+  }
   reading.out.push(
     eventLine(
       reading.frame,
       'usage',
       place,
-      { provider: 'openai', model: reading.model, billing: null, tokens: delta },
+      { provider: 'openai', model: reading.model, billing: null, tokens },
       textOf(json.document, 'timestamp'),
     ),
   );
 }
 
-const turnEdges = { task_started: 'start', task_complete: 'end', turn_aborted: 'end' } as const;
-
-function readTurnEdge(reading: Reading, line: JsonLine, payload: Record<string, unknown>) {
-  const edge = turnEdges[payload.type as keyof typeof turnEdges];
+function readTurnEdge(
+  reading: Reading,
+  line: JsonLine,
+  payload: Record<string, unknown>,
+  closed: boolean,
+) {
+  const type = payload.type as keyof typeof turnEdges;
   const turn = textOf(payload, 'turn_id');
-  if (turn === null) {
+  if (turn === null || !closed || !hasOnlyKeys(payload, turnEdgeKeys[type])) {
     reading.out.push(
       gapLine(reading.frame, `turn\n${line.index}`, {
         dimension: 'time',
-        reason: 'missing_time',
+        reason: turn === null ? 'missing_time' : 'invalid_record',
         records: 1,
       }),
     );
     return;
   }
+  const edge = turnEdges[type];
   reading.out.push(
     eventLine(
       reading.frame,
@@ -149,6 +264,23 @@ function readTurnEdge(reading: Reading, line: JsonLine, payload: Record<string, 
   );
 }
 
+function readTurnContext(
+  reading: Reading,
+  line: JsonLine,
+  payload: Record<string, unknown>,
+  closed: boolean,
+) {
+  reading.model = closed && hasOnlyKeys(payload, turnContextKeys) ? textOf(payload, 'model') : null;
+  if (reading.model === null)
+    reading.out.push(
+      gapLine(reading.frame, `model\n${line.index}`, {
+        dimension: 'usage',
+        reason: 'invalid_record',
+        records: 1,
+      }),
+    );
+}
+
 function decodeRollout(
   record: TelemetryRecord,
   formatVersion: string,
@@ -156,8 +288,15 @@ function decodeRollout(
 ): string[] {
   if (!cliVersions.includes(formatVersion)) throw new TelemetryRecordRefusal();
   const { lines, incompleteTail } = readJsonLines(record, bounds);
-  const thread = textOf(metaOf(lines), 'id');
-  if (thread === null) throw new TelemetryRecordRefusal();
+  const meta = metaOf(lines);
+  const thread = textOf(meta, 'id');
+  if (
+    meta === null ||
+    thread === null ||
+    !hasOnlyKeys(meta, sessionMetaKeys) ||
+    !hasOnlyKeys(lines[0]!.json!.document, lineKeys)
+  )
+    throw new TelemetryRecordRefusal();
   const identity = pseudonym('codex-thread', thread);
   const frame: RecordFrame = {
     adapter,
@@ -168,7 +307,7 @@ function decodeRollout(
     client: 'codex',
     session: identity,
   };
-  const reading: Reading = { frame, thread, out: [], model: null, previous: null };
+  const reading: Reading = { frame, thread, out: [], model: null, previous: null, started: false };
   const invalid = lines.filter((line) => line.json === null).length + (incompleteTail ? 1 : 0);
   if (invalid > 0)
     reading.out.push(
@@ -178,35 +317,38 @@ function decodeRollout(
         records: invalid,
       }),
     );
-  let usageRecords = 0;
-  let counted = false;
-  for (const line of lines) {
+  // Per-response records are covered by the next cumulative total; those after the last total are
+  // covered by none.
+  let uncoveredRecords = 0;
+  for (const line of lines.slice(1)) {
     const document = line.json?.document;
     if (!document || !isPlainObject(document.payload)) continue;
     const payload = document.payload;
-    if (document.type === 'turn_context') reading.model = textOf(payload, 'model');
-    else if (document.type === 'token_usage_record') usageRecords++;
+    // Only the lines read here are judged by their members; messages and tool calls are not read.
+    const closed = hasOnlyKeys(document, lineKeys);
+    if (document.type === 'turn_context') readTurnContext(reading, line, payload, closed);
+    else if (document.type === 'token_usage_record') uncoveredRecords++;
     else if (document.type === 'event_msg' && payload.type === 'token_count') {
-      if (payload.info !== null && payload.info !== undefined) counted = true;
-      readTokenCount(reading, line, payload);
+      if (payload.info !== null && payload.info !== undefined) uncoveredRecords = 0;
+      readTokenCount(reading, line, payload, closed);
     } else if (document.type === 'event_msg' && Object.hasOwn(turnEdges, String(payload.type)))
-      readTurnEdge(reading, line, payload);
+      readTurnEdge(reading, line, payload, closed);
   }
-  // Per-response records are not counted beside the totals; without totals their usage is a gap.
-  if (!counted && usageRecords > 0)
+  if (uncoveredRecords > 0)
     reading.out.push(
       gapLine(frame, 'usage-records', {
         dimension: 'usage',
         reason: 'missing_usage',
-        records: usageRecords,
+        records: uncoveredRecords,
       }),
     );
   return reading.out;
 }
 
 /**
- * A Codex rollout (one JSON line per entry) as usage per response and turn time spans. Only the
- * client version, the thread id (as a SHA-256 pseudonym), the turn model, the cumulative token
+ * A Codex rollout (one JSON line per entry) as usage per response and turn time spans. Read
+ * closed: each line the adapter reads may carry only the members this client version writes. Only
+ * the client version, the thread id (as a SHA-256 pseudonym), the turn model, the cumulative token
  * totals and the turn start and end are read; messages, reasoning, tool calls and paths are not.
  */
 export const codexRolloutSource: TelemetrySource = Object.freeze({

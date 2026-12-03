@@ -161,3 +161,91 @@ test('unreadable lines are counted and a growing rollout keeps its event ids', (
   delete turnWithoutId[2].payload.turn_id;
   assert.deepEqual(gapsOf(read(textOf(turnWithoutId))), [gap('time', 'missing_time')]);
 });
+
+test('claim 8: an unknown member in a counter, a token count or a turn context is a gap', () => {
+  const variants: [string, (lines: any[]) => void][] = [
+    ['counter', (lines) => (lines[9].payload.info.total_token_usage.example_tokens = 1)],
+    ['info', (lines) => (lines[9].payload.info.example = 1)],
+    ['token count', (lines) => (lines[9].payload.example = 1)],
+  ];
+  for (const [label, change] of variants) {
+    const changed = rows();
+    change(changed);
+    const lines = read(textOf(changed));
+    assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')], label);
+    assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 1, label);
+  }
+  const context = rows();
+  context[1].payload.example = 1;
+  const lines = read(textOf(context));
+  assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 0);
+  assert.deepEqual(gapsOf(lines), [
+    gap('usage', 'invalid_record'),
+    gap('usage', 'invalid_record'),
+    gap('usage', 'invalid_record'),
+  ]);
+  const edge = rows();
+  edge[10].payload.example = 1;
+  assert.deepEqual(gapsOf(read(textOf(edge))), [gap('time', 'invalid_record')]);
+  const line = rows();
+  line[5].example = 1;
+  assert.deepEqual(gapsOf(read(textOf(line))), [gap('usage', 'invalid_record')]);
+  // Lines the adapter does not read (messages) are not judged by their members.
+  const message = rows();
+  message[4].metadata = { example: true };
+  assert.deepEqual(gapsOf(read(textOf(message))), []);
+  const start = rows();
+  start[0].example = 1;
+  assert.deepEqual(gapsOf(read(textOf(start))), [gap('source', 'invalid_record')]);
+});
+
+test('after a decreasing total the next total only sets a new baseline; nothing is counted twice', () => {
+  const total = (input: number, output: number) => ({
+    input_tokens: input,
+    cached_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    output_tokens: output,
+    reasoning_output_tokens: 0,
+    total_tokens: input + output,
+  });
+  const count = (second: number, now: object, last: object) => ({
+    timestamp: `2030-01-02T04:01:${String(second).padStart(2, '0')}.000Z`,
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: { total_token_usage: now, last_token_usage: last, last_usage_includes_reasoning: true },
+    },
+  });
+  const [meta, context] = rows();
+  const lines = read(
+    textOf([
+      meta,
+      context,
+      count(1, total(1000, 50), total(1000, 50)),
+      count(2, total(500, 25), total(500, 25)),
+      count(3, total(2500, 90), total(2000, 65)),
+      count(4, total(3000, 100), total(500, 10)),
+    ]),
+  );
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record'), gap('usage', 'missing_usage')]);
+  assert.deepEqual(
+    eventsOf(lines)
+      .filter((event) => event.kind === 'usage')
+      .map((event) => [
+        (tokens(event) as { input: number }).input,
+        (tokens(event) as { output: number }).output,
+      ]),
+    [
+      [1000, 50],
+      [500, 10],
+    ],
+  );
+});
+
+test('a per-response record after the last total is covered by no total: a gap', () => {
+  const late = rows();
+  late.splice(10, 0, { ...late[6], timestamp: '2030-01-02T04:00:09.500Z' });
+  const lines = read(textOf(late));
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage')]);
+  assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 2);
+});

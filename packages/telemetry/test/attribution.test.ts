@@ -99,3 +99,20 @@ test('windows of different work units at once make a usage ambiguous; an open wi
   ]);
   assert.deepEqual(closed.unattributed, [id(4)]);
 });
+
+test('a usage that names a run keeps it and is never attributed to another run', () => {
+  sequence = 0;
+  const result = attributeUsage([
+    edge(1, '2030-01-02T01:00:00Z', 'start', {
+      session,
+      run: 'example-run-b',
+      delivery: 'example-delivery-1',
+    }),
+    usage(2, '2030-01-02T01:30:00Z', { session, run: 'example-run-a' }),
+    usage(3, '2030-01-02T01:40:00Z'),
+  ]);
+  assert.deepEqual(result.attributed, [
+    { eventId: id(3), unit: { delivery: 'example-delivery-1', run: 'example-run-b' } },
+  ]);
+  assert.deepEqual(result.unattributed, []);
+});

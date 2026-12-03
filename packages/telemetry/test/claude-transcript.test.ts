@@ -173,3 +173,56 @@ test('a thinking count above the output is not taken as reasoning', () => {
   const [usage] = eventsOf(read(textOf(lines)));
   assert.equal((usage!.payload as { tokens: { reasoning: unknown } }).tokens.reasoning, null);
 });
+
+test('claim 8: unknown members, a malformed assistant line or a missing line version are gaps', () => {
+  const variants: [string, (lines: any[]) => void, object][] = [
+    [
+      'usage member',
+      (lines) => (lines[4].message.usage.example_tokens = 1),
+      gap('usage', 'invalid_record'),
+    ],
+    [
+      'nested member',
+      (lines) => (lines[4].message.usage.cache_creation.example = 1),
+      gap('usage', 'invalid_record'),
+    ],
+    [
+      'iteration member',
+      (lines) => (lines[4].message.usage.iterations[0].example = 1),
+      gap('usage', 'invalid_record'),
+    ],
+    [
+      'iteration sum',
+      (lines) => (lines[4].message.usage.iterations[0].output_tokens = 59),
+      gap('usage', 'invalid_record'),
+    ],
+    ['message member', (lines) => (lines[4].message.example = 1), gap('source', 'invalid_record')],
+    ['line member', (lines) => (lines[4].example = 1), gap('source', 'invalid_record')],
+    ['message id', (lines) => delete lines[4].message.id, gap('source', 'invalid_record')],
+    ['line version', (lines) => delete lines[4].version, gap('source', 'unknown_format_version')],
+    [
+      'service tier',
+      (lines) => (lines[4].message.usage.service_tier = 1),
+      gap('usage', 'invalid_record'),
+    ],
+  ];
+  for (const [label, change, expected] of variants) {
+    const changed = rows();
+    change(changed);
+    const lines = read(textOf(changed));
+    assert.deepEqual(gapsOf(lines), [expected], label);
+    assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 1, label);
+  }
+});
+
+test('every copy of a message is judged by its exact tokens; a differing copy is a gap', () => {
+  const text = fixtureText(name);
+  const at = text.indexOf(
+    '"output_tokens":40',
+    text.indexOf('example-message-1', text.indexOf('example-message-1') + 1),
+  );
+  const second = `${text.slice(0, at)}"output_tokens":40.00000000000000001${text.slice(at + '"output_tokens":40'.length)}`;
+  const lines = read(second);
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')]);
+  assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 1);
+});

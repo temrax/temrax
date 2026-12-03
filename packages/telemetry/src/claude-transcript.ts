@@ -1,4 +1,5 @@
 import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type { UsagePayload } from '@temrax/schema/observer-event';
 import { eventLine, gapLine, pseudonym, type RecordFrame } from './event-line.ts';
 import {
   isCountToken,
@@ -13,9 +14,82 @@ import {
 const adapter = 'claude-transcript';
 const adapterVersion = 1;
 // The client writes no format version into a transcript; each line carries the version of the
-// client that wrote it. These are the versions whose transcripts this adapter version decodes.
+// client that wrote it. These are the versions whose transcripts this adapter version decodes, and
+// the member names below are those their assistant lines carry.
 const clientVersions = Object.freeze(['2.1.322', '2.1.330', '2.1.332', '2.1.334']);
 const bounds = { maximumBytes: 64 * 1024 * 1024, maximumLineBytes: 8 * 1024 * 1024 };
+
+const lineKeys = new Set([
+  'parentUuid',
+  'isSidechain',
+  'message',
+  'thinkingDurationMs',
+  'thinkingDisplay',
+  'apiBlockIndex',
+  'requestId',
+  'requestRef',
+  'requestedModel',
+  'promptCacheRequested',
+  'type',
+  'uuid',
+  'timestamp',
+  'advisorModel',
+  'effort',
+  'perTurnEffort',
+  'userType',
+  'entrypoint',
+  'cwd',
+  'sessionId',
+  'version',
+  'gitBranch',
+  'toolInputStreamMs',
+  'wireToolInputs',
+  'serverClassifierRequest',
+  'attributionSkill',
+  'madeBy',
+  'dataFlowOn',
+  'wireIngestContext',
+  'attributionMcpServer',
+  'attributionMcpTool',
+  'agentId',
+  'attributionAgent',
+  'staysIfReplyIsCut',
+  'slug',
+]);
+const messageKeys = new Set([
+  'model',
+  'id',
+  'type',
+  'role',
+  'content',
+  'container',
+  'stop_reason',
+  'stop_sequence',
+  'stop_details',
+  'usage',
+  'input_transformations',
+  'diagnostics',
+  'context_management',
+]);
+const counterKeys = [
+  'input_tokens',
+  'cache_creation_input_tokens',
+  'cache_read_input_tokens',
+  'output_tokens',
+] as const;
+const usageKeys = new Set([
+  ...counterKeys,
+  'output_tokens_details',
+  'server_tool_use',
+  'service_tier',
+  'cache_creation',
+  'inference_geo',
+  'iterations',
+  'speed',
+  'fallback_credit',
+]);
+const cacheCreationKeys = ['ephemeral_1h_input_tokens', 'ephemeral_5m_input_tokens'];
+const iterationKeys = new Set([...counterKeys, 'cache_creation', 'type', 'model']);
 
 // Pseudonym namespace shared with the hook projection, so both name a session alike.
 export const claudeSessionPseudonym = (sessionId: string) => pseudonym('claude-session', sessionId);
@@ -27,90 +101,154 @@ function observeVersion(record: TelemetryRecord): string | null {
   return lines.map(versionOf).findLast((version) => version !== null) ?? null;
 }
 
-interface MessageUsage {
-  readonly occurredAt: string | null;
-  readonly model: string | null;
-  readonly usage: Record<string, unknown> | null;
-  readonly json: JsonRecord;
-  readonly identity: string;
-}
+const hasOnlyKeys = (holder: Record<string, unknown>, allowed: ReadonlySet<string>) =>
+  Object.keys(holder).every((key) => allowed.has(key));
 
-function messageOf(line: JsonLine): (MessageUsage & { readonly id: string }) | null {
-  const document = line.json?.document;
-  if (!line.json || !document || document.type !== 'assistant' || !isPlainObject(document.message))
-    return null;
-  const message = document.message;
-  const id = textOf(message, 'id');
-  if (id === null) return null;
-  const usage = isPlainObject(message.usage) ? message.usage : null;
-  return {
-    id,
-    occurredAt: textOf(document, 'timestamp'),
-    model: textOf(message, 'model'),
-    usage,
-    json: line.json,
-    identity: JSON.stringify([textOf(message, 'model'), usage]),
-  };
-}
-
-// The four counters every usage reports, judged by their exact JSON token.
-const counterKeys = [
-  'input_tokens',
-  'cache_creation_input_tokens',
-  'cache_read_input_tokens',
-  'output_tokens',
-] as const;
-
+// A count judged by its exact JSON token, or `null`.
 function countOf(json: JsonRecord, holder: unknown, key: string): number | null {
   if (!isPlainObject(holder) || typeof holder[key] !== 'number') return null;
   return isCountToken(json.numberToken(holder, key)) ? holder[key] : null;
 }
 
-// An iteration that names a model other than the message's is advisor usage, which a message's
-// own counters do not prove; such a message is a gap rather than a guess.
-const hasOtherModel = (usage: Record<string, unknown>, model: string) =>
-  Array.isArray(usage.iterations) &&
-  usage.iterations.some(
-    (iteration) =>
-      isPlainObject(iteration) && typeof iteration.model === 'string' && iteration.model !== model,
-  );
+// A closed object of counts only, every one exact.
+const isCountObject = (json: JsonRecord, holder: unknown, keys: readonly string[]) =>
+  isPlainObject(holder) &&
+  hasOnlyKeys(holder, new Set(keys)) &&
+  keys.every((key) => countOf(json, holder, key) !== null);
 
-function usageLine(frame: RecordFrame, message: MessageUsage & { readonly id: string }) {
-  const place = `message\n${message.id}`;
-  if (message.usage === null)
-    return gapLine(frame, place, { dimension: 'usage', reason: 'missing_usage', records: 1 });
-  const [input, cacheWrite, cachedInput, output] = counterKeys.map((key) =>
-    countOf(message.json, message.usage, key),
-  );
+type Counters = Readonly<Record<(typeof counterKeys)[number], number>>;
+const countersOf = (json: JsonRecord, holder: unknown): Counters | null => {
+  const values = counterKeys.map((key) => countOf(json, holder, key));
+  return values.every((value) => value !== null)
+    ? (Object.fromEntries(counterKeys.map((key, index) => [key, values[index]])) as Counters)
+    : null;
+};
+
+// Iterations without a model of their own must add up to the message's counters; an iteration
+// naming another model is advisor usage those counters do not prove.
+function hasProvenIterations(
+  json: JsonRecord,
+  usage: Record<string, unknown>,
+  model: string,
+  counters: Counters,
+) {
+  if (!Object.hasOwn(usage, 'iterations')) return true;
+  const iterations = usage.iterations;
+  if (!Array.isArray(iterations)) return false;
+  const sums: Record<string, number> = Object.fromEntries(counterKeys.map((key) => [key, 0]));
+  for (const iteration of iterations) {
+    if (!isPlainObject(iteration) || !hasOnlyKeys(iteration, iterationKeys)) return false;
+    if (Object.hasOwn(iteration, 'model') && iteration.model !== model) return false;
+    if (typeof iteration.type !== 'string') return false;
+    if (!isCountObject(json, iteration.cache_creation, cacheCreationKeys)) return false;
+    const own = countersOf(json, iteration);
+    if (own === null) return false;
+    for (const key of counterKeys) sums[key] = (sums[key] ?? 0) + own[key];
+  }
+  return counterKeys.every((key) => sums[key] === counters[key]);
+}
+
+const isScalarText = (value: unknown) => typeof value === 'string';
+
+// The usage of one assistant message in the neutral token form, or why it is a gap.
+function tokensOf(
+  json: JsonRecord,
+  usage: Record<string, unknown>,
+  model: string,
+): UsagePayload['tokens'] | 'invalid_record' {
+  const counters = countersOf(json, usage);
   if (
-    input == null ||
-    cacheWrite == null ||
-    cachedInput == null ||
-    output == null ||
-    message.model === null ||
-    hasOtherModel(message.usage, message.model)
+    counters === null ||
+    !hasOnlyKeys(usage, usageKeys) ||
+    !isCountObject(json, usage.cache_creation, cacheCreationKeys) ||
+    !['service_tier', 'inference_geo', 'speed'].every((key) => isScalarText(usage[key])) ||
+    (Object.hasOwn(usage, 'fallback_credit') && usage.fallback_credit !== null) ||
+    (Object.hasOwn(usage, 'output_tokens_details') &&
+      !isCountObject(json, usage.output_tokens_details, ['thinking_tokens'])) ||
+    (Object.hasOwn(usage, 'server_tool_use') &&
+      !isCountObject(json, usage.server_tool_use, ['web_search_requests', 'web_fetch_requests'])) ||
+    !hasProvenIterations(json, usage, model, counters)
   )
-    return gapLine(frame, place, { dimension: 'usage', reason: 'invalid_record', records: 1 });
-  const thinking = countOf(message.json, message.usage.output_tokens_details, 'thinking_tokens');
-  return eventLine(
-    frame,
-    'usage',
-    place,
-    {
-      provider: 'anthropic',
-      model: message.model,
-      billing: null,
-      tokens: {
-        // The neutral form of @temrax/pricing: every prompt token, cache reads and writes included.
-        input: input + cacheWrite + cachedInput,
-        cachedInput,
-        cacheWrite,
-        output,
-        reasoning: thinking !== null && thinking <= output ? thinking : null,
-      },
-    },
-    message.occurredAt,
-  );
+    return 'invalid_record';
+  const output = counters.output_tokens;
+  const thinking = countOf(json, usage.output_tokens_details, 'thinking_tokens');
+  return {
+    // The neutral form of @temrax/pricing: every prompt token, cache reads and writes included.
+    input:
+      counters.input_tokens +
+      counters.cache_creation_input_tokens +
+      counters.cache_read_input_tokens,
+    cachedInput: counters.cache_read_input_tokens,
+    cacheWrite: counters.cache_creation_input_tokens,
+    output,
+    reasoning: thinking !== null && thinking <= output ? thinking : null,
+  };
+}
+
+// The exact text of a value with every number in its source token, so that two copies of a
+// message compare as written, not as rounded.
+function exactText(json: JsonRecord, value: unknown): string {
+  if (Array.isArray(value))
+    return `[${value.map((item, index) => (typeof item === 'number' ? (json.numberToken(value, String(index)) ?? String(item)) : exactText(json, item))).join(',')}]`;
+  if (isPlainObject(value))
+    return `{${Object.keys(value)
+      .map((key) => {
+        const item = value[key];
+        const text =
+          typeof item === 'number'
+            ? (json.numberToken(value, key) ?? String(item))
+            : exactText(json, item);
+        return `${JSON.stringify(key)}:${text}`;
+      })
+      .join(',')}}`;
+  return JSON.stringify(value) ?? 'null';
+}
+
+type Reading =
+  | { readonly kind: 'skip' }
+  | { readonly kind: 'invalid' }
+  | { readonly kind: 'unknown_version' }
+  | {
+      readonly kind: 'message';
+      readonly id: string;
+      readonly session: string;
+      readonly occurredAt: string | null;
+      readonly identity: string;
+      readonly tokens: UsagePayload['tokens'] | 'invalid_record' | 'missing_usage';
+      readonly model: string;
+    };
+
+function readLine(line: JsonLine): Reading {
+  if (line.json === null) return { kind: 'invalid' };
+  const { document } = line.json;
+  if (document.type !== 'assistant') return { kind: 'skip' };
+  const version = textOf(document, 'version');
+  if (version === null || !clientVersions.includes(version)) return { kind: 'unknown_version' };
+  const message = document.message;
+  const session = textOf(document, 'sessionId');
+  if (
+    !hasOnlyKeys(document, lineKeys) ||
+    !isPlainObject(message) ||
+    !hasOnlyKeys(message, messageKeys)
+  )
+    return { kind: 'invalid' };
+  const id = textOf(message, 'id');
+  const model = textOf(message, 'model');
+  if (id === null || model === null || session === null) return { kind: 'invalid' };
+  const usage = message.usage;
+  return {
+    kind: 'message',
+    id,
+    session,
+    occurredAt: textOf(document, 'timestamp'),
+    identity: exactText(line.json, [model, usage ?? null]),
+    tokens: !Object.hasOwn(message, 'usage')
+      ? 'missing_usage'
+      : isPlainObject(usage)
+        ? tokensOf(line.json, usage, model)
+        : 'invalid_record',
+    model,
+  };
 }
 
 function sessionOf(lines: readonly JsonLine[]): string | null {
@@ -132,10 +270,8 @@ function decodeTranscript(
   if (!clientVersions.includes(formatVersion)) throw new TelemetryRecordRefusal();
   const { lines, incompleteTail } = readJsonLines(record, bounds);
   const session = sessionOf(lines);
-  const messages = lines.flatMap((line) => {
-    const message = messageOf(line);
-    return message ? [{ line, message }] : [];
-  });
+  const readings = lines.map(readLine);
+  const messages = readings.filter((reading) => reading.kind === 'message');
   if (session === null && messages.length > 0) throw new TelemetryRecordRefusal();
   const identity = claudeSessionPseudonym(session ?? '');
   const frame: RecordFrame = {
@@ -155,39 +291,58 @@ function decodeTranscript(
   ) => {
     if (n > 0) out.push(gapLine(frame, place, { dimension: 'source', reason, records: n }));
   };
-  counted('lines-invalid', 'invalid_record', lines.filter((line) => line.json === null).length);
+  counted(
+    'lines-invalid',
+    'invalid_record',
+    readings.filter((reading) => reading.kind === 'invalid').length,
+  );
   counted('tail', 'invalid_record', incompleteTail ? 1 : 0);
-  const unlisted = (line: JsonLine) => {
-    const version = versionOf(line);
-    return version !== null && !clientVersions.includes(version);
-  };
-  counted('lines-unknown-version', 'unknown_format_version', lines.filter(unlisted).length);
-  // Each message is written once per content block with the same usage: one usage per message id.
-  const first = new Map<string, MessageUsage>();
-  const conflicting = new Set<string>();
-  for (const { line, message } of messages) {
-    if (unlisted(line)) continue;
-    const seen = first.get(message.id);
-    if (!seen) first.set(message.id, message);
-    else if (seen.identity !== message.identity) conflicting.add(message.id);
+  counted(
+    'lines-unknown-version',
+    'unknown_format_version',
+    readings.filter((reading) => reading.kind === 'unknown_version').length,
+  );
+  // Each message is written once per content block with the same usage: one usage per message id;
+  // copies that differ in any token are a gap, never one of them.
+  const byId = Map.groupBy(messages, (message) => message.id);
+  let conflicting = 0;
+  for (const [id, copies] of byId) {
+    const [first] = copies;
+    if (copies.some((copy) => copy.identity !== first!.identity)) {
+      conflicting++;
+      continue;
+    }
+    const place = `message\n${id}`;
+    const tokens = first!.tokens;
+    out.push(
+      typeof tokens === 'string'
+        ? gapLine(frame, place, { dimension: 'usage', reason: tokens, records: 1 })
+        : eventLine(
+            frame,
+            'usage',
+            place,
+            { provider: 'anthropic', model: first!.model, billing: null, tokens },
+            first!.occurredAt,
+          ),
+    );
   }
-  for (const [id, message] of first)
-    if (!conflicting.has(id)) out.push(usageLine(frame, { ...message, id }));
-  if (conflicting.size > 0)
+  if (conflicting > 0)
     out.push(
       gapLine(frame, 'messages-conflicting', {
         dimension: 'usage',
         reason: 'invalid_record',
-        records: conflicting.size,
+        records: conflicting,
       }),
     );
   return out;
 }
 
 /**
- * A Claude Code session transcript (one JSON line per entry) as usage per model call. Only the
- * client version, the session id (as a SHA-256 pseudonym), and per assistant message its id,
- * time, model and usage counters are read; prompts, answers, tool calls and paths are not.
+ * A Claude Code session transcript (one JSON line per entry) as usage per model call. Read closed:
+ * an assistant line, its message and its usage may carry only the members these client versions
+ * write. Only the client version, the session id (as a SHA-256 pseudonym), and per assistant
+ * message its id, time, model and usage counters are read; prompts, answers, tool calls and paths
+ * are not.
  */
 export const claudeTranscriptSource: TelemetrySource = Object.freeze({
   adapter,

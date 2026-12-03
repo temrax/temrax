@@ -105,8 +105,8 @@ otherwise listed record are a counted gap `source`/`unknown_format_version`. Bou
 `source`/`invalid_record`; two session ids in one file refuse the record.
 
 Read are the session id (as `SHA-256("claude-session\n" + id)`) and, per assistant message, its id,
-time, model and usage. A message is written once per content block with the same usage, so there
-is one `usage` per message id; repeats with different usage are a gap, never one of them. Tokens in
+time, model and usage. The reading is closed: an assistant line, its message and its usage may carry only the members these client versions write (an unknown member in the line or message is a counted `source`/`invalid_record`, in the usage a `usage`/`invalid_record`); an assistant line without a listed version is a counted `source`/`unknown_format_version`; iterations must add up to the message. A message is written once per content block with the same usage, so there
+is one `usage` per message id; every copy is judged by its exact tokens, and copies that differ in any token are a gap, never one of them. Tokens in
 the neutral form: `input` = input + cache creation + cache read, `cachedInput` = cache read,
 `cacheWrite` = cache creation, `output`, `reasoning` = the thinking count when it lies within the
 output. A message without usage is a gap `usage`/`missing_usage`; an unreadable counter or an
@@ -119,14 +119,14 @@ stable end. Prompts, answers, thinking, tool calls and results, paths and branch
 Adapter `codex-rollout`, version 1: a Codex rollout, one JSON object per line; the first line is the
 session start and names the client version (`0.171.0-alpha.13.2`). Bound 64 MiB, a line 8 MiB.
 Read are the thread id (as `SHA-256("codex-thread\n" + id)`), the model of each turn, the cumulative
-token totals and the turn start and end.
+token totals and the turn start and end. The lines read (session start, turn context, token counts, turn start and end) are read closed: only the members this client version writes; lines not read (messages, tool calls) are not judged.
 
 - `usage` per response: the difference of consecutive totals (`total_token_usage` of `token_count`
   events), in the neutral form (`input` includes cached input, `output` includes reasoning, which
   the format must state). A total equal to the previous one adds nothing. The first total counts
   only when it equals its last response; otherwise (a resumed or forked thread) it is a gap
   `usage`/`missing_usage`. A decreasing or unreadable total, or a response before any model, is a
-  gap `usage`/`invalid_record`. Per-response records are not counted beside the totals; a rollout
+  gap `usage`/`invalid_record`; a decreasing total is no baseline, so the next total only sets a new one, as a gap `usage`/`missing_usage`, and nothing is counted twice. Per-response records are covered by the next total and not counted beside it; those after the last total are covered by none (a gap `usage`/`missing_usage`); a rollout
   with only those is a gap `usage`/`missing_usage`.
 - `time_span` per turn: `start` at the turn's start, `end` at its completion or abort, span
   `SHA-256("codex-turn\n" + thread + "\n" + turn)`, phase `turn`; a turn without id is a gap
@@ -164,7 +164,7 @@ reports as a gap.
 ## `attributeUsage`
 
 `attributeUsage(journalLines)` reads journal lines through `parseJournalEntry` only and attributes
-each `usage` event that names a session but no work unit to the work unit (`delivery`, `cut`, `role`,
+each `usage` event that names a session but no part of a work unit (no `delivery`, `cut`, `role` or `run`) to the work unit (`delivery`, `cut`, `role`,
 `run`) of the one window of that session that holds its time (REQ-SPEC-013). Windows are the time
 spans of the session whose context names a work unit; a window without its end stays open. A usage
 without time or without a holding window is `unattributed`, one held by windows of different work
