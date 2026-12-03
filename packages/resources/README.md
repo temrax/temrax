@@ -106,6 +106,6 @@ PostgreSQL 14 or later is required (`pg_terminate_backend` with a timeout, `DROP
 `test/` holds the cases for every platform: `none`, the stub provider through `bindResources`, and
 `postgres-docker` against an invented Docker that answers from recorded samples (Docker 29 with the
 client at API 1.44, PostgreSQL 18; ids, names, port and password replaced by visibly invented
-values). The cases against a real Docker are `packages/bench/test/resources-docker.test.ts`: they
+values). The cases against a real Docker are the bench case `resources-docker.test.ts` of `@temrax/bench`: they
 run with `TEMRAX_DOCKER_EVIDENCE=1` (the CI job `resources-docker` on `ubuntu-latest`), and are
 skipped elsewhere with the named gap.
