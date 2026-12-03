@@ -6,7 +6,8 @@ In scope: accidental descendants, group/session changes, pipe-holding orphans, s
 crash/restart, lost start replies and premature end reports. Deliberate workload interference,
 privilege separation, containers and multi-user hosts are outside scope (minor findings at most).
 
-**Start once.** Keep the existing per-slot interface: one independent keeper owns each active
+**Start once.** Keep the existing interface per job directory (the supervisor's folder of a job's
+records, named `slot` in the code): one independent keeper owns each active
 generation. Publish the request UUID, command fingerprint and caller identity in an exclusive
 generation directory before spawning. Retry returns the original ticket; conflicts refuse.
 Keeper and reap compete for one exclusive binding file: only its winner may fork, or seal a

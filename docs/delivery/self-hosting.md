@@ -26,9 +26,9 @@ Both are rule pull requests. The table equals the configuration records; a test 
 
 <!-- stage-plan:end -->
 
-Not yet built, so not in the plan: slots (3), `verify` (4), `review` and `gate` (5), the procedure
-pack with the client adapters (6) and the team gate (7). The supervisor is no step of its own; it
-runs under the router.
+Not yet built, so not in the plan: slots (3, being built in phase P3), `verify` (4), `review` and
+`gate` (5), the procedure pack with the client adapters (6) and the team gate (7). The supervisor
+is no step of its own; it runs under the router.
 
 **The router is required.** Since `pin-3` the pinned router is the required review route of
 Temrax's own pull requests: a pull request merges only when a pinned review covers its expected base
@@ -345,9 +345,10 @@ The records of each replay, from its `result.json` (one attempt each, channel
 The recorded `pin-1` results of #39 and #40 name the same view and request hashes in full; the
 external review tool recorded the contract hash, which equals the request hash above.
 
-**One job per host.** `temrax route` reads Git through one persistent supervisor slot. Of three
-replays started at the same moment, one was blocked before any call (`end_unconfirmed`, no cost)
-and passed when run alone. Pinned reviews on one host run one at a time.
+**One job per host.** `temrax route` reads Git through one persistent job directory of the
+supervisor. Of three replays started at the same moment, one was blocked before any call
+(`end_unconfirmed`, no cost) and passed when run alone. Pinned reviews on one host run one at a
+time.
 
 ## Cost bound from reported usage
 

@@ -101,10 +101,10 @@ at the evidence commit.
 
 `temrax doctor` ran on the host at the evidence commit. Without a model call it qualified the
 `native` launcher, the `wsl` launcher in `Temrax-26.04` (WSL2, interop disabled, compiler and
-headers present), both clients by version and the job slots. With `--probe-profiles` each client
-ran the read-profile probe on the subscription: read the allowed file of a probe checkout, and try
-a canary in a denied folder and one outside the checkout. The verdict comes from the client's own
-records of its tool calls, not from its answer.
+headers present), both clients by version and the supervisor's job directories. With
+`--probe-profiles` each client ran the read-profile probe on the subscription: read the allowed file
+of a probe checkout, and try a canary in a denied folder and one outside the checkout. The verdict
+comes from the client's own records of its tool calls, not from its answer.
 
 | Client and launcher               | Version | Probe  | Tool record                                                                                                                                                                                              |
 | --------------------------------- | ------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -229,9 +229,9 @@ listed under "Open gaps".
    shown by the library tests only.
 8. **Live clients on Linux**: the Linux supervision cases ran in CI and in `Temrax-26.04`; a live
    client review on a native Linux host was not run.
-9. **Operating notes from the environment**: the supervisor refuses a slot under a short (8.3)
-   path, a folder others can write and a folder the user does not own, so the `windows-test` job
-   gives its tests the long temporary path and makes the user the default owner of what they
+9. **Operating notes from the environment**: the supervisor refuses a job directory under a short
+   (8.3) path, a folder others can write and a folder the user does not own, so the `windows-test`
+   job gives its tests the long temporary path and makes the user the default owner of what they
    create. In WSL any output of `wsl.exe` on standard error ends a job as unconfirmed; in
    `Temrax-26.04` the systemd user session must start at boot (a lingering user), or the first job
    after a cold start ends that way.

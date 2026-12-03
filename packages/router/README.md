@@ -274,15 +274,18 @@ together to `codexCliProvider`. The native launcher runs on Windows and Linux.
 A plain callback is refused by CLI providers: only a supervisor-issued execution
 handle can start a CLI. Tests use an internal fixture issuer that is not exported.
 
-The slot is persistent state, not a fresh directory per attempt. All native writing
-adapters for one workplace must use the same slot, including subscription and API
-billing. On Windows its directory must have the private owner ACL required by the
-supervisor. A rejected replacement leaves the original job running. A failed end
-proof produces `end_unconfirmed`; there is no restore, billing switch or fallback.
+The `slot` option names a job directory of the supervisor, the folder of its job
+records; it is no slot of the slots package. The job directory is persistent state,
+not a fresh directory per attempt. All native writing adapters for one workplace must
+use the same job directory, including subscription and API billing. On Windows it
+must have the private owner ACL required by the supervisor. A rejected replacement
+leaves the original job running. A failed end proof produces `end_unconfirmed`; there
+is no restore, billing switch or fallback.
 
 `wslLauncher({ executable, distribution, node, bridge, slot, codexHome })` uses the
 Windows WSL executable and an explicit Linux Node executable and installed supervisor
-bridge (`dist/src/wsl-bridge.js`). Its slot and Codex home are Linux absolute paths.
+bridge (`dist/src/wsl-bridge.js`). Its `slot` (a job directory of the supervisor) and
+Codex home are Linux absolute paths.
 The distribution must already have Windows interop disabled. The launcher never
 changes its settings. `wslPath(options, windowsPath)` uses the supervised system
 converter and verifies the reverse conversion before returning a Linux path. Resolve
@@ -299,11 +302,12 @@ confirmed end. QA admission requires both write and confirmed end before invokin
 an adapter; billing switches and fallbacks recheck the next adapter before restore.
 Unknown declarations cannot authorize a writing job.
 
-Native tests run in the regular suite, including Linux CI. The optional WSL host proof
-uses `TEMRAX_TEST_WSL`, a JSON object matching `WslOptions`; its `slot` is a disposable
-parent for test-owned subdirectories. It exercises grandchild/orphan cancellation,
-blocked replacement and its allowed twin, lossless paths, session home and actual
-Windows-executable refusal in a dedicated interop-disabled WSL2 distribution.
+Native tests run in the regular suite, including Linux CI. The optional WSL host
+proof uses `TEMRAX_TEST_WSL`, a JSON object matching `WslOptions`; its `slot` is a
+disposable parent folder, and each test uses a job directory of its own below it. It
+exercises grandchild/orphan cancellation, blocked replacement and its allowed twin,
+lossless paths, session home and actual Windows-executable refusal in a dedicated
+interop-disabled WSL2 distribution.
 
 ## Jobs and `result.json`
 

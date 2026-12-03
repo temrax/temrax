@@ -40,7 +40,7 @@ Each layer is read by its own exact version (1 or 2). The project layer decides 
 
 `@temrax/core/observation` exports `observationSettings(config)`, which returns the version-2 section or, for version 1, the defaults (refusing `invalid_reference` when a configured credential name begins with `TEMRAX_OBS_`), and `observationNamespace(settings)`, the declaration verification excludes: refs below `refs/temrax/<namespace>/`, repository files below `.temrax/<namespace>/`, variables beginning with `TEMRAX_OBS_<NAMESPACE>_` (the namespace in upper case, hyphens as underscores), and one location per stream (`operational/` and `evaluation/` below each root).
 
-The pinned router reads `temrax.config.json` at the review base with the reader of its pin. A reader from before version 2 refuses a version-2 file, so a repository whose reviews run through such a pin keeps its file at version 1; this repository does, and a test asserts it.
+The pinned router reads `temrax.config.json` at the review base with the reader of its pin. A reader from before version 2 refuses a version-2 file, so a repository whose reviews run through such a pin keeps its file at version 1. This repository's file is at version 2, since its pin reads that version (see [the observer in own use](../../docs/delivery/self-hosting.md#the-observer-in-own-use)), and a test asserts its observation settings.
 
 ## Refusals and secret checks
 
