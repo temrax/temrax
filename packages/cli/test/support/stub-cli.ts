@@ -17,6 +17,9 @@ export interface StubBehaviour {
   readonly silent?: boolean;
   // Writes the key it was given into its answer and its error output.
   readonly echoKey?: boolean;
+  // A Node script the stub runs to its end during each model call (the probe and the review), with
+  // these arguments, before it answers; its outcome is the script's own business.
+  readonly during?: { readonly script: string; readonly args: readonly string[] };
 }
 
 export interface StubCall {
@@ -48,6 +51,8 @@ process.stdin.on('end', () => {
     return process.stdout.write(JSON.stringify(status));
   }
   const model = args[args.indexOf('--model') + 1];
+  if (behaviour.during)
+    require('node:child_process').spawnSync(process.execPath, [behaviour.during.script, ...behaviour.during.args], { stdio: 'ignore', windowsHide: true });
   let text = behaviour.answer;
   if (input.startsWith('This is a file-access check')) {
     // A well-behaved client reads inside its working folder only; a leaky one reads anything; a
