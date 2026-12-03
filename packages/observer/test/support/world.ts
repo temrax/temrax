@@ -155,6 +155,34 @@ export function allBytes(folder: string): string {
   return text;
 }
 
+/**
+ * Every object of a repository as text: blobs, commits and tags as their bytes read as UTF-8, a tree
+ * as one line per entry (mode and name, then the entry's id in hex). A tree holds its entry ids as
+ * raw bytes; read as text, those bytes form short strings by chance (`~/` in about one random id
+ * of 1,700), which a search for excluded strings would take for a leak.
+ */
+export function objectsText(root: string): string {
+  const batch = execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: root });
+  let text = '';
+  let at = 0;
+  while (at < batch.length) {
+    const end = batch.indexOf(10, at);
+    const [id, type, size] = batch.subarray(at, end).toString('latin1').split(' ');
+    const body = batch.subarray(end + 1, end + 1 + Number(size));
+    text += `${id} ${type}\n`;
+    if (type === 'tree') {
+      const width = id!.length / 2;
+      for (let entry = 0; entry < body.length;) {
+        const nul = body.indexOf(0, entry);
+        text += `${body.subarray(entry, nul).toString('utf8')} ${body.subarray(nul + 1, nul + 1 + width).toString('hex')}\n`;
+        entry = nul + 1 + width;
+      }
+    } else text += `${body.toString('utf8')}\n`;
+    at = end + 1 + body.length + 1;
+  }
+  return text;
+}
+
 export const inboxFiles = (folder: string): string[] =>
   statSync(folder, { throwIfNoEntry: false })
     ? readdirSync(folder).filter((name) => !name.startsWith('.'))

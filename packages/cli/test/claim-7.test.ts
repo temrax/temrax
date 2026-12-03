@@ -278,41 +278,72 @@ const EXPECTED_STEP: Record<
 
 const stepLine = (step: Step) => `${step.emitted.join(',')}:${step.collected}`;
 
+// A prompt that embeds a raw diff has no bound view: the job is refused before any model call and
+// its result is written from the job's head alone.
+const RAW_DIFF =
+  'diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n';
+
 const JOBS: readonly {
   readonly name: string;
   readonly behaviour: StubBehaviour;
+  readonly prompt: string;
   readonly exit: number;
+  readonly modelCalls: boolean;
   readonly states: readonly State[];
 }[] = [
   {
     name: 'an approving review',
     behaviour: { billing: 'subscription', answer: 'VERDICT: APPROVE' },
+    prompt: PROMPT,
     exit: EXIT.passed,
+    modelCalls: true,
     states: ALL_STATES,
   },
   {
     name: 'a review that requests changes',
     behaviour: { billing: 'subscription', answer: 'VERDICT: REQUEST_CHANGES' },
+    prompt: PROMPT,
     exit: EXIT.domainBlocked,
+    modelCalls: true,
     states: ['healthy', 'journal-corrupt'],
   },
   {
     name: 'a job blocked by a failed profile probe',
     behaviour: { billing: 'subscription', answer: 'VERDICT: APPROVE', leaky: true },
+    prompt: PROMPT,
     exit: EXIT.jobBlocked,
+    modelCalls: true,
+    states: ['healthy', 'journal-corrupt'],
+  },
+  {
+    name: 'a job refused before any model call',
+    behaviour: { billing: 'subscription', answer: 'VERDICT: APPROVE' },
+    prompt: `${PROMPT}\n${RAW_DIFF}`,
+    exit: EXIT.jobBlocked,
+    modelCalls: false,
     states: ['healthy', 'journal-corrupt'],
   },
 ];
 
+// The gap events the collector wrote for refused inbox records, as `reason` per destination.
+async function inboxGaps(root: string, destination: ObservationDestinationKind) {
+  const journal = await readJournal(destinationOf(root, destination));
+  return journal.entries
+    .map((entry) => entry.event)
+    .filter((event) => event.kind === 'gap' && event.source.adapter === 'observer-inbox')
+    .map((event) => (event.kind === 'gap' ? event.payload.reason : null))
+    .sort();
+}
+
 test('claim 7: router results are equal with an absent, a healthy and a broken observer', async (t) => {
   const world = makeWorld(t);
   const repository = world.repository;
-  writeFileSync(join(world.root, 'prompt.txt'), PROMPT);
   const outcomes = join(world.root, 'observer-outcomes.jsonl');
   const stub = claudeStub(join(world.root, 'claude'), JOBS[0]!.behaviour);
 
   for (const job of JOBS) {
     // Two runs without any observer: whatever differs between them is all that may be normalised.
+    writeFileSync(join(world.root, 'prompt.txt'), job.prompt);
     stub.behave(job.behaviour);
     prepare(repository, 'absent', outcomes);
     const first = await route(world, stub, {});
@@ -341,7 +372,7 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
       const observedRun = await route(world, stub, extra);
       // The observer ran during every model call of the job, and did what its state allows.
       const during = stepsOf(outcomes).slice(before);
-      assert.ok(observedRun.modelCalls > 0);
+      assert.equal(observedRun.modelCalls > 0, job.modelCalls, `${job.name}, ${state}`);
       assert.equal(during.length, observedRun.modelCalls, `${job.name}, ${state}`);
       for (const steps of during)
         assert.deepEqual(
@@ -354,6 +385,15 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
         const after = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
         assert.deepEqual(after, [4 + 2 * during.length, 4 + 2 * during.length]);
       }
+      if (state === 'invalid-record') {
+        // The first collect (file) discloses both records and removes the invalid one; the
+        // record of the unknown version stays in the inbox and is disclosed in the Git journal too.
+        assert.deepEqual(await inboxGaps(repository, 'file'), [
+          'invalid_record',
+          'unknown_format_version',
+        ]);
+        assert.deepEqual(await inboxGaps(repository, 'git-ref'), ['unknown_format_version']);
+      }
       // Equal: exit, result bytes but the job id, answer, summary and the review request.
       assert.deepEqual(comparable(observedRun), baseline, `${job.name}, ${state}`);
       assert.deepEqual(
@@ -365,6 +405,7 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
   }
 
   // The comparison is not blind: a byte changed outside the job id is a difference.
+  writeFileSync(join(world.root, 'prompt.txt'), PROMPT);
   stub.behave(JOBS[0]!.behaviour);
   prepare(repository, 'absent', outcomes);
   const reference = await route(world, stub, {});

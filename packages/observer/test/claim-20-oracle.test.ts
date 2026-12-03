@@ -9,7 +9,7 @@ import { join } from 'node:path';
 import { filterEvent, type FilterSettings } from '../src/index.ts';
 import { pseudonym } from '../src/digest.ts';
 import { expand } from './support/canaries.ts';
-import { allBytes, observation, world } from './support/world.ts';
+import { allBytes, objectsText, observation, world } from './support/world.ts';
 
 interface OracleCase {
   readonly id: string;
@@ -126,13 +126,7 @@ test('oracle: no excluded string reaches any written byte through inbox and coll
       await collector.collect();
     }
     written += allBytes(join(root, '.temrax'));
-    if (destination === 'git-ref') {
-      const { execFileSync } = await import('node:child_process');
-      written += execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], {
-        cwd: root,
-        encoding: 'utf8',
-      });
-    }
+    if (destination === 'git-ref') written += objectsText(root);
     for (const value of absent)
       assert.ok(!written.includes(value), 'an excluded string was written');
   }

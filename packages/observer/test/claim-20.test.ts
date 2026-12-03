@@ -2,12 +2,20 @@
 // absent from every written byte while the allowed fields are kept. Each refusal has its twin.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { filterEvent, filterStored, readJournal, type FilterSettings } from '../src/index.ts';
 import { pseudonym } from '../src/digest.ts';
 import { canaries } from './support/canaries.ts';
-import { allBytes, intervention, observation, settings, world } from './support/world.ts';
+import {
+  allBytes,
+  git,
+  intervention,
+  objectsText,
+  observation,
+  settings,
+  world,
+} from './support/world.ts';
 
 const on: FilterSettings = { freeText: true, paths: 'pseudonymize' };
 const off: FilterSettings = { freeText: false, paths: 'pseudonymize' };
@@ -489,11 +497,7 @@ for (const destination of ['file', 'git-ref'] as const)
     assert.equal((await observer.collect()).appended, 4);
     assert.equal((await quiet.collect()).appended, 1);
     let written = allBytes(join(root, '.temrax'));
-    if (destination === 'git-ref')
-      written += execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], {
-        cwd: root,
-        encoding: 'utf8',
-      });
+    if (destination === 'git-ref') written += objectsText(root);
     for (const canary of [
       c['winpath-spaces'],
       'Canary Person',
@@ -520,6 +524,24 @@ for (const destination of ['file', 'git-ref'] as const)
       assert.deepEqual(entry.event.context.delivery, 'TOY.1');
     }
   });
+
+test('the object reader the byte checks use misses no text: entry names, blob and commit bytes, ids in hex', (t) => {
+  const root = world(t);
+  const folder = join(root, 'Canary Person');
+  mkdirSync(folder);
+  writeFileSync(join(folder, 'plan.txt'), 'My Notes\n');
+  git(root, 'add', '--', 'Canary Person');
+  git(root, 'commit', '--quiet', '--no-gpg-sign', '-m', 'evaluation canary words');
+  const text = objectsText(root);
+  for (const value of ['Canary Person', 'plan.txt', 'My Notes', 'evaluation canary words'])
+    assert.ok(text.includes(value), value);
+  // Each tree entry's id appears as the hex id Git names it by.
+  const blob = git(root, 'rev-parse', 'HEAD:Canary Person/plan.txt').trim();
+  const tree = git(root, 'rev-parse', 'HEAD:Canary Person').trim();
+  assert.ok(text.includes(`100644 plan.txt ${blob}`));
+  assert.ok(text.includes(`40000 Canary Person ${tree}`));
+  assert.ok(text.includes(`${tree} tree\n`));
+});
 
 test('settings come from the observation defaults: free text off, paths pseudonymized', () => {
   const defaults = settings();
