@@ -762,6 +762,13 @@ test('an end without its start beside a complete run is counted and leaves the c
     [runEndOnly.runs.closed, runEndOnly.runs.unpairedEdges, runEndOnly.coverage.complete],
     [1, 1, false],
   );
+  const secondStart = reportOf(
+    journal([...complete, edge('spec_run', 'a-again', '2026-01-02T07:10:00Z', false)]),
+  ).spec.cuts[0]!;
+  assert.deepEqual(
+    [secondStart.runs.closed, secondStart.runs.unpairedEdges, secondStart.coverage.complete],
+    [1, 1, false],
+  );
   const spanEndOnly = reportOf(
     journal([...complete, edge('time_span', 'y', '2026-01-02T07:20:00Z', true)]),
   ).spec.cuts[0]!;
@@ -803,6 +810,10 @@ test('the outer report input is plain data too: no getter, extra member or list 
     [
       'a catalog that is not the checked one',
       { ...base, catalog: { schemaVersion: 1, models: {} } },
+    ],
+    [
+      'a frozen catalog whose models can still change',
+      { ...base, catalog: Object.freeze({ schemaVersion: 1, models: { ...catalog.models } }) },
     ],
     ['an input of another class', Object.assign(new (class Input {})(), base)],
   ];
