@@ -108,9 +108,11 @@ export function leaseScript(acquisition: string, milliseconds: number, verifier:
 export type EndOperation = 'cancel' | 'release' | 'reap';
 /**
  * Ends a holder's work: terminates its sessions (its application name, its role, or a connection
- * to one of its databases), clears the template mark of a build database a crash left between
- * marking and publishing, drops the build database and, unless cancelling, the lease database and
- * the role; then counts what remains.
+ * to one of its databases), then drops the build database and, unless cancelling, the lease
+ * database and the role; then counts what remains. PostgreSQL refuses to drop a database marked
+ * as a template, and a mark can come from a crash between marking and publishing a build, or from
+ * the lease role on the database it owns: so the mark of every database about to be dropped is
+ * cleared first.
  */
 export function endScript(
   operation: EndOperation,
@@ -134,12 +136,24 @@ export function endScript(
     `'sessions', (SELECT count(*) ${sessions})`;
   return (
     timeouts(milliseconds) +
+    // A role that is going away logs in no more, so nothing reconnects between the steps below.
+    (operation === 'cancel'
+      ? ''
+      : `SELECT EXISTS (SELECT FROM pg_roles WHERE rolname = '${role}') AS present \\gset\n` +
+        `\\if :present\n` +
+        `ALTER ROLE ${role} NOLOGIN;\n` +
+        `\\endif\n`) +
     `SELECT count(pg_terminate_backend(pid, 5000)) AS terminated ${sessions} \\gset\n` +
-    `SELECT EXISTS (SELECT FROM pg_database WHERE datname = '${build}' AND datistemplate) AS marked \\gset\n` +
-    `\\if :marked\n` +
-    `ALTER DATABASE ${build} WITH IS_TEMPLATE false;\n` +
-    `\\endif\n` +
-    databases.map((name) => `DROP DATABASE IF EXISTS ${name} WITH (FORCE);\n`).join('') +
+    databases
+      .map(
+        (name, index) =>
+          `SELECT EXISTS (SELECT FROM pg_database WHERE datname = '${name}' AND datistemplate) AS marked${index} \\gset\n` +
+          `\\if :marked${index}\n` +
+          `ALTER DATABASE ${name} WITH IS_TEMPLATE false;\n` +
+          `\\endif\n` +
+          `DROP DATABASE IF EXISTS ${name} WITH (FORCE);\n`,
+      )
+      .join('') +
     (operation === 'cancel' ? '' : `DROP ROLE IF EXISTS ${role};\n`) +
     answer(`'operation', '${operation}', ${counts}`)
   );

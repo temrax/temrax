@@ -852,11 +852,23 @@ test('scripts name only what derives from the acquisition and read one recorded 
   assert.ok(cancel.includes('DROP DATABASE IF EXISTS temrax_b_' + acquisition));
   assert.ok(!cancel.includes('DROP DATABASE IF EXISTS temrax_l_'));
   assert.ok(!cancel.includes('DROP ROLE'));
+  assert.ok(!cancel.includes('NOLOGIN'));
   for (const operation of ['release', 'reap'] as const) {
     const script = endScript(operation, acquisition, 1000);
     assert.ok(script.includes('DROP DATABASE IF EXISTS temrax_l_' + acquisition));
     assert.ok(script.includes('DROP ROLE IF EXISTS temrax_r_' + acquisition));
     assert.ok(script.includes(`usename = 'temrax_r_${acquisition}'`));
+    // The role logs in no more before its sessions end; every dropped database is unmarked first.
+    assert.ok(
+      script.indexOf(`ALTER ROLE temrax_r_${acquisition} NOLOGIN;`) <
+        script.indexOf('pg_terminate_backend'),
+    );
+    for (const kind of ['b', 'l'])
+      assert.ok(
+        script.indexOf(`ALTER DATABASE temrax_${kind}_${acquisition} WITH IS_TEMPLATE false;`) <
+          script.indexOf(`DROP DATABASE IF EXISTS temrax_${kind}_${acquisition}`) &&
+          script.includes(`ALTER DATABASE temrax_${kind}_${acquisition} WITH IS_TEMPLATE false;`),
+      );
     // The template mark of a build database is cleared before it is dropped.
     assert.ok(
       script.indexOf('IS_TEMPLATE false') < script.indexOf('DROP DATABASE IF EXISTS temrax_b_'),

@@ -73,8 +73,10 @@ generation. The adapter never starts a process itself.
    attributes. A clone that differs is refused `conflict` and reaped.
 6. **Answer.** `leased` with the lease id `temrax_l_<acquisition>` and the run environment
    `PGHOST=127.0.0.1`, `PGPORT`, `PGDATABASE`, `PGUSER=temrax_r_<acquisition>`, `PGPASSWORD` and
-   `DATABASE_URL`. The superuser's password stays in the container's configuration and is never
-   read; the run environment is never persisted, logged or part of an error.
+   `DATABASE_URL`. The superuser's password stays in the container's configuration: it is never
+   handed to a holder, stored or used to log in (administration runs over the local socket); the full
+   `container inspect` answer carries it in the supervised output, where the adapter checks only its
+   form. The run environment is never persisted, logged or part of an error.
 
 A holder's role reaches only its own database: not another holder's, not `postgres` or
 `template1`, not the template (which allows no connections and which it cannot alter). The template
@@ -86,14 +88,16 @@ changes its name.
 Every script sets the application name `temrax-<acquisition>` for the holder's sessions. A holder's
 sessions are those with that application name, its role, or a connection to one of its databases.
 
-| Operation | Lane                   | What it does                                                                                       | `ended` when                                            |
-| --------- | ---------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| `release` | `holder-<acquisition>` | terminates the holder's sessions, drops its build and lease databases and its role                 | no database or role of the holder and no session remain |
-| `cancel`  | `cancel-<acquisition>` | terminates the holder's sessions (its run's and a running build), drops its build database         | no build database and no session remain                 |
-| `reap`    | `reap-<acquisition>`   | as `release`, with or without a recorded lease (a lease recorded as pending is found by its names) | no database or role of the holder and no session remain |
+| Operation | Lane                   | What it does                                                                                                | `ended` when                                            |
+| --------- | ---------------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
+| `release` | `holder-<acquisition>` | stops the role's logins, terminates the holder's sessions, drops its build and lease databases and its role | no database or role of the holder and no session remain |
+| `cancel`  | `cancel-<acquisition>` | terminates the holder's sessions (its run's and a running build), drops its build database                  | no build database and no session remain                 |
+| `reap`    | `reap-<acquisition>`   | as `release`, with or without a recorded lease (a lease recorded as pending is found by its names)          | no database or role of the holder and no session remain |
 
-A build database that a crash left between marking and publishing is a template, which PostgreSQL
-refuses to drop; every ending script clears that mark first. A lease id other than the holder's own
+PostgreSQL refuses to drop a database marked as a template, and a mark can come from a crash between
+marking and publishing a build, or from the lease role on the database it owns: every ending script
+clears the mark of each database it drops first, and `release` and `reap` first stop the role's
+logins (`NOLOGIN`), so nothing reconnects in between. A lease id other than the holder's own
 refuses `conflict` before any call. Without a container of the configured name nothing of a lease
 can remain, so the end is `ended`; a foreign container refuses `conflict`; anything else that is not
 proven is `unconfirmed` with `end_unconfirmed`. `status` creates and starts nothing: no container is

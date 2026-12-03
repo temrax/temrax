@@ -332,7 +332,21 @@ test(
       plain(['container', 'inspect', '--format', '{{.Id}}', container]).trim(),
       containerId,
     );
+    // The lease role may mark the database it owns as a template, which PostgreSQL refuses to
+    // drop; release clears the mark and still removes the database and the role.
+    const marked = await use(
+      leaseD,
+      'use-d',
+      `ALTER DATABASE ${leaseD.lease} WITH IS_TEMPLATE true`,
+    );
+    t.diagnostic(`the lease role marking its own database as a template: exit ${marked.code}`);
+    if (marked.code === 0)
+      assert.equal(
+        sql(`SELECT datistemplate FROM pg_database WHERE datname = '${leaseD.lease}'`),
+        't',
+      );
     assert.deepEqual(await adapter.release(resource, d, leaseD.lease), { outcome: 'ended' });
+    assert.equal(sql(`SELECT count(*) FROM pg_database WHERE datname = '${leaseD.lease}'`), '0');
 
     // A container of the same name that is not the adapter's own is never started or changed.
     const port2 = port + 1;
