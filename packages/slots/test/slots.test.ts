@@ -12,6 +12,7 @@ import {
 import { parseSlotState } from '@temrax/schema/slot-state';
 import { openSlotsWith, type Slots } from '../src/slots.ts';
 import { SlotRefusal } from '../src/refusal.ts';
+import { fileSlotBackend } from '../src/file-backend.ts';
 import { realProbe } from './support/probe.ts';
 import { acquisition, invented, record, settings, stateRoot } from './support/world.ts';
 
@@ -807,6 +808,54 @@ test('a run whose end the supervisor cannot confirm keeps the hold and every way
   });
   assert.ok(Date.now() - before >= 300);
   assert.equal((await api.reap()).kept[0]!.reason, 'holder_living');
+});
+
+test('a cancellation that lands between the run check and its reservation stops the start', async (t) => {
+  const root = stateRoot(t);
+  const effective = settings({ load: 1 });
+  const location = slotStateLocation(root, effective.slots.stateDir);
+  const inner = fileSlotBackend(location, realProbe(), { lockWaitMs: 300 });
+  const zero = ['00000000', '0000', '0000', '0000', '000000000000'].join('-');
+  let injected = false;
+  // The record changes under the reservation: a cancellation is written just before it.
+  const backend = {
+    kind: 'file',
+    read: () => inner.read(),
+    async compareAndSet(expected: string | null, next: string) {
+      if (!injected && expected !== null && next.includes(zero)) {
+        injected = true;
+        const state = JSON.parse(expected);
+        state.load[0].cancel = { requestedAt: '2026-01-01T00:00:00.000Z', reason: 'requested' };
+        state.revision += 1;
+        assert.equal(await inner.compareAndSet(expected, JSON.stringify(state) + '\n'), true);
+      }
+      return inner.compareAndSet(expected, next);
+    },
+  };
+  const starts: string[] = [];
+  const supervisor = {
+    async start(): Promise<never> {
+      starts.push('start');
+      throw new Error('invalid-command');
+    },
+    inspect: () => ({ state: 'running' as const }),
+    cancel: () => ({ state: 'running' as const }),
+    recover: () => undefined,
+  };
+  const api = openSlotsWith(
+    { stateRoot: root, settings: effective, backend },
+    { identity: realProbe(), supervisor, pollMs: 20, lockWaitMs: 300 },
+  );
+  const hold = await api.acquire(load, label);
+  await refused(
+    hold.run({ executable: process.execPath, cwd: root, args: [] }),
+    'cancel_requested',
+  );
+  assert.equal(injected, true);
+  assert.deepEqual(starts, []);
+  const held = (await api.status()).holds[0]!;
+  assert.equal(held.running, false);
+  assert.equal(held.cancel?.reason, 'requested');
 });
 
 export type { Slots };
