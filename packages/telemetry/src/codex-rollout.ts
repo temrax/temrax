@@ -360,12 +360,7 @@ function decodeRollout(
     else if (document.type === 'token_usage_record') uncoveredRecords++;
     else if (document.type !== 'event_msg') continue;
     // An event whose payload cannot be read may have been a token count: the chain breaks.
-    else if (payload === null)
-      breakChain(
-        reading,
-        `usage
-${line.index}`,
-      );
+    else if (payload === null) breakChain(reading, `usage\n${line.index}`);
     else if (payload.type === 'token_count') {
       if (payload.info !== null && payload.info !== undefined) uncoveredRecords = 0;
       readTokenCount(reading, line, payload, closed);
