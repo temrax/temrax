@@ -595,7 +595,8 @@ test('a rate that is not exact at nano precision is no rate', () => {
 
 test('an attempt takes the recorded amount as an upper bound and names a possible long-context overstatement', () => {
   // The bounds of these usages, by hand: 13,500 micro-USD above the threshold, 6,000 at it (see
-  // the next case); 0.005 USD is 5,000 micro-USD.
+  // the next case). A recorded 0.005 USD is rounded to whole micro-USD, so the real amount is at
+  // most 5,000.5 micro-USD.
   const summed = (input: number) => ({
     usage: open({ input, output: 100 }),
     recordedUsd: 0.005,
@@ -604,14 +605,29 @@ test('an attempt takes the recorded amount as an upper bound and names a possibl
     status: 'valued',
     basis: 'attempt',
     method: 'upper',
-    maxNano: 5_000_000n,
+    maxNano: 5_000_500n,
     source: 'recorded',
     longContext: 'possible',
   });
   assert.equal(attempt(valueAttempt(catalog, summed(1000))).longContext, 'excluded');
   const usage = open({ input: 1200, output: 100 });
-  assert.equal(attempt(valueAttempt(catalog, { usage, recordedUsd: 0 })).maxNano, 0n);
+  assert.equal(attempt(valueAttempt(catalog, { usage, recordedUsd: 0 })).maxNano, 500n);
+  // Never above the usage's own bound.
   assert.equal(attempt(valueAttempt(catalog, { usage, recordedUsd: 0.0135 })).maxNano, 13_500_000n);
+});
+
+test('a recorded amount rounded down to zero still bounds the real amount', () => {
+  // One cached input token costs 0.2 micro-USD; a router rounding to whole micro-USD records 0.
+  const cached = open({ input: 1, cachedInput: 1, cacheWrite: 0, output: 0, reasoning: 0 });
+  assert.equal(response(valueResponse(catalog, cached)).maxNano, 200n);
+  // The bound is the recorded 0 plus half a micro-USD, capped by the usage's own bound of 200.
+  assert.equal(attempt(valueAttempt(catalog, { usage: cached, recordedUsd: 0 })).maxNano, 200n);
+  const plain = open({ input: 1, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 });
+  // One plain input token costs 2 micro-USD; recorded 0.000002 USD.
+  assert.equal(
+    attempt(valueAttempt(catalog, { usage: plain, recordedUsd: 0.000002 })).maxNano,
+    2_000n,
+  );
 });
 
 test('a recorded amount needs a readable usage and stays within its bound', () => {
@@ -636,8 +652,13 @@ test('a recorded amount needs a readable usage and stays within its bound', () =
     gapOf(valueAttempt(catalog, { usage: open({ output: 1 }), recordedUsd: 0.001 })),
     'missing_usage',
   );
-  // Above the bound of 13,500 micro-USD the record contradicts its usage.
-  assert.equal(gapOf(valueAttempt(catalog, { usage, recordedUsd: 0.013501 })), 'invalid_amount');
+  // The router may round its own bound up by less than one micro-USD; more than that above the
+  // usage's bound of 13,500 micro-USD the record contradicts its usage.
+  assert.equal(
+    attempt(valueAttempt(catalog, { usage, recordedUsd: 0.013501 })).maxNano,
+    13_500_000n,
+  );
+  assert.equal(gapOf(valueAttempt(catalog, { usage, recordedUsd: 0.013502 })), 'invalid_amount');
   for (const recordedUsd of [-0.1, Number.NaN, '0.005', 0.1234567891, true, {}, undefined])
     assert.equal(
       gapOf(valueAttempt(catalog, { usage, recordedUsd })),
@@ -758,7 +779,7 @@ test('a sum keeps gaps beside the amount and never counts them as zero', () => {
   ]);
   assert.deepEqual(
     [withAttempt.method, withAttempt.minNano, withAttempt.maxNano, withAttempt.longContextPossible],
-    ['upper', null, 8_260_000n, 1],
+    ['upper', null, 8_260_500n, 1],
   );
   assert.deepEqual(
     [sumValuations([exact, exact]).method, sumValuations([exact, exact]).minNano],
@@ -770,6 +791,81 @@ test('a sum keeps gaps beside the amount and never counts them as zero', () => {
     [0, null, null, null],
   );
   assert.deepEqual([sumValuations([]).maxNano, sumValuations([]).method], [null, null]);
+});
+
+test('a sum reads each valuation by its exact shape and refuses any other', () => {
+  const exact = valueResponse(
+    catalog,
+    open({ input: 900, cachedInput: 300, cacheWrite: 0, output: 200, reasoning: 50 }),
+  ) as Extract<Valuation, { basis: 'response' }>;
+  const upper = valueAttempt(catalog, {
+    usage: open({ input: 1200, output: 100 }),
+    recordedUsd: 0.005,
+  }) as Extract<Valuation, { basis: 'attempt' }>;
+  for (const broken of [
+    { ...exact, maxNano: '5' },
+    { ...exact, minNano: -1n, maxNano: -1n },
+    { ...exact, minNano: 2n, maxNano: 1n, method: 'interval' },
+    { ...exact, maxNano: exact.maxNano + 1n },
+    { ...exact, method: 'upper' },
+    { ...exact, basis: 'turn' },
+    { ...exact, status: 'priced' },
+    { ...upper, maxNano: 5 },
+    { ...upper, longContext: 'not-assessed' },
+    { ...upper, source: 'guess' },
+    { status: 'gap', reason: 'unknown_reason' },
+    { status: 'gap', reason: 'toString' },
+    { status: 'gap' },
+    null,
+    'gap',
+  ])
+    assert.throws(
+      () => sumValuations([exact, broken as unknown as Valuation]),
+      TypeError,
+      JSON.stringify(broken, (_, value) => (typeof value === 'bigint' ? `${value}n` : value)),
+    );
+  assert.throws(() => sumValuations('[]' as unknown as Valuation[]), TypeError);
+});
+
+test('a catalog entry of another shape states no rate', () => {
+  // Built by hand past the catalog reader, which would refuse each of them.
+  const entry = catalog.models['invented-open']!;
+  const usage = open({ input: 10, cachedInput: 0, cacheWrite: 0, output: 1, reasoning: 0 });
+  for (const changed of [
+    { longContext: null },
+    { longContext: 'long' },
+    { promptThreshold: null },
+    { retrievedAt: 20260102 },
+    { provider: 'other' },
+  ]) {
+    const broken = {
+      schemaVersion: 1 as const,
+      models: { 'invented-open': { ...entry, ...changed } },
+    } as unknown as typeof catalog;
+    assert.equal(gapOf(valueResponse(broken, usage)), 'missing_rate', JSON.stringify(changed));
+    assert.equal(
+      gapOf(valueAttempt(broken, { usage, recordedUsd: null })),
+      'missing_rate',
+      JSON.stringify(changed),
+    );
+  }
+  // An Anthropic entry never carries long-context rates.
+  const claude = catalog.models['invented-claude']!;
+  const anthropic = {
+    schemaVersion: 1 as const,
+    models: {
+      'invented-claude': { ...claude, longContext: (entry as { longContext: object }).longContext },
+    },
+  } as unknown as typeof catalog;
+  assert.equal(
+    gapOf(
+      valueResponse(
+        anthropic,
+        of('invented-claude', 'anthropic', { input: 1, cachedInput: 0, cacheWrite: 0, output: 1 }),
+      ),
+    ),
+    'missing_rate',
+  );
 });
 
 test('amounts are written as USD with nine decimal places', () => {

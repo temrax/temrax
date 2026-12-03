@@ -102,6 +102,16 @@ const TOKEN_NAMES: readonly TokenName[] = [
 ];
 // Rates are per million tokens, so tokens × rate in nano-USD is a millionth of a nano-USD.
 const TOKENS_PER_RATE = 1_000_000n;
+// The router records amounts in whole micro-USD.
+const RECORDED_STEP = 1_000n;
+const EMPTY_GAPS: Readonly<Record<ValuationGap, number>> = Object.freeze({
+  model_not_in_catalog: 0,
+  provider_mismatch: 0,
+  missing_usage: 0,
+  invalid_usage: 0,
+  missing_rate: 0,
+  invalid_amount: 0,
+});
 const NANO_DIGITS = 9;
 // Below one million a double lies within 2^-34 (about 5.8e-11) of the decimal it was read from,
 // less than half of 1e-9, so `toFixed(9)` gives back exactly that decimal when it has at most nine
@@ -171,6 +181,21 @@ function partsFit(counts: KnownCounts): boolean {
 
 type ReadUsage = { readonly entry: PriceEntry; readonly counts: KnownCounts } | ValuationGapResult;
 
+// The members the valuation reads to choose a rate group, by exact type; the rates themselves are
+// read through `toNano`. An entry of another shape states no usable rate.
+function entryFits(entry: PriceEntry): boolean {
+  const { provider, retrievedAt, promptThreshold } = entry as unknown as Readonly<
+    Record<string, unknown>
+  >;
+  const longContext = (entry as unknown as Readonly<Record<string, unknown>>).longContext;
+  return (
+    (provider === 'openai' || (provider === 'anthropic' && longContext === undefined)) &&
+    typeof retrievedAt === 'string' &&
+    (longContext === undefined || isObject(longContext)) &&
+    (promptThreshold === undefined || isObject(promptThreshold))
+  );
+}
+
 function readUsage(catalog: PriceCatalog, usage: unknown): ReadUsage {
   if (!isObject(usage)) return gap('invalid_usage');
   const { provider, model, tokens } = usage;
@@ -179,6 +204,7 @@ function readUsage(catalog: PriceCatalog, usage: unknown): ReadUsage {
   if (counts === null) return gap('invalid_usage');
   const entry = priceEntry(catalog, model);
   if (entry === null) return gap('model_not_in_catalog');
+  if (!entryFits(entry)) return gap('missing_rate');
   if (entry.provider !== provider) return gap('provider_mismatch');
   if (counts.input === null || counts.output === null) return gap('missing_usage');
   const known = counts as KnownCounts;
@@ -349,9 +375,11 @@ export function valueResponse(catalog: PriceCatalog, usage: unknown): Valuation 
  * upper bound is asserted. The usage must be readable and priced like a response's: an unknown
  * model, missing usage and a rate the catalog does not state are gaps, and so is a sum that passed
  * two tiers, since one response may have reached both. The bound is the highest amount the summed
- * tokens can cost at the standard rates and at the tier the sum passed; the amount the result
- * recorded replaces it when there is one, and a recorded amount above that bound contradicts the
- * usage it priced.
+ * tokens can cost at the standard rates and at the tier the sum passed. A recorded amount is
+ * rounded to whole micro-USD (to the nearest when the router knew it exactly, up when it knew a
+ * range), so the real amount lies at most half a micro-USD above it: where one is recorded, the
+ * bound is that amount plus half a micro-USD, never above the usage's own bound, and a recorded
+ * amount more than one micro-USD above the usage's bound contradicts the usage it priced.
  */
 export function valueAttempt(
   catalog: PriceCatalog,
@@ -379,15 +407,40 @@ export function valueAttempt(
       longContext,
     };
   const recorded = toNano(recordedUsd);
-  if (recorded === null || recorded > bound) return gap('invalid_amount');
+  if (recorded === null || recorded > bound + RECORDED_STEP) return gap('invalid_amount');
+  const recordedBound = recorded + RECORDED_STEP / 2n;
   return {
     status: 'valued',
     basis: 'attempt',
     method: 'upper',
-    maxNano: recorded,
+    maxNano: recordedBound < bound ? recordedBound : bound,
     source: 'recorded',
     longContext,
   };
+}
+
+// The shape of each valuation a sum reads, by exact type and value.
+function isValuation(value: unknown): value is Valuation {
+  if (!isObject(value)) return false;
+  const amount = (nano: unknown): nano is bigint => typeof nano === 'bigint' && nano >= 0n;
+  if (value.status === 'gap')
+    return typeof value.reason === 'string' && Object.hasOwn(EMPTY_GAPS, value.reason);
+  if (value.status !== 'valued') return false;
+  if (value.basis === 'attempt')
+    return (
+      value.method === 'upper' &&
+      amount(value.maxNano) &&
+      (value.source === 'recorded' || value.source === 'usage') &&
+      (value.longContext === 'excluded' || value.longContext === 'possible')
+    );
+  return (
+    value.basis === 'response' &&
+    amount(value.minNano) &&
+    amount(value.maxNano) &&
+    (value.method === 'exact'
+      ? value.minNano === value.maxNano
+      : value.method === 'interval' && value.minNano <= value.maxNano)
+  );
 }
 
 export interface ValuationTotal {
@@ -410,14 +463,9 @@ export interface ValuationTotal {
  * reason, so a total with gaps is never presented as complete and nothing unknown counts as zero.
  */
 export function sumValuations(valuations: readonly Valuation[]): ValuationTotal {
-  const gaps: Record<ValuationGap, number> = {
-    model_not_in_catalog: 0,
-    provider_mismatch: 0,
-    missing_usage: 0,
-    invalid_usage: 0,
-    missing_rate: 0,
-    invalid_amount: 0,
-  };
+  if (!Array.isArray(valuations) || !valuations.every(isValuation))
+    throw new TypeError('sumValuations takes an array of valuations');
+  const gaps: Record<ValuationGap, number> = { ...EMPTY_GAPS };
   let valued = 0;
   let upperParts = 0;
   let intervalParts = 0;

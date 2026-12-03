@@ -75,13 +75,16 @@ and no other member. The provider must be the catalog entry's. Parts must lie wi
   (method `upper`). The usage is read and checked as a response's is (unknown model, missing usage
   and missing rates are gaps), and a sum above two tier thresholds is a gap, since one response may
   have reached both. The bound is the highest amount the summed tokens can cost at the standard
-  rates and at the tier the sum passed (`source: 'usage'`); the amount the result recorded replaces
-  it when there is one (`source: 'recorded'`), and a recorded amount above that bound contradicts
-  its usage (`invalid_amount`). `longContext` is `possible` when the summed input passed a tier
+  rates and at the tier the sum passed (`source: 'usage'`). Where the result recorded an amount
+  (`source: 'recorded'`), the bound is that amount plus half a micro-USD, never above the usage's
+  own bound: the router records whole micro-USD, rounded to the nearest when it knew the amount
+  exactly and up when it knew a range. A recorded amount more than one micro-USD above the usage's
+  bound contradicts its usage (`invalid_amount`). `longContext` is `possible` when the summed input passed a tier
   threshold: the bound then prices every token at the higher tier, although single responses may
   have stayed below it, an overstatement the report names; otherwise `excluded`.
 - `sumValuations(valuations)` sums the valued parts and counts every gap beside the amount by its
-  reason. Its `method` is `upper` when any part asserts only an upper bound (then `minNano` is
+  reason. It reads each valuation by its exact shape (amounts are `bigint` of at least 0, an exact
+  valuation has equal bounds, a gap names a known reason) and throws a `TypeError` for any other. Its `method` is `upper` when any part asserts only an upper bound (then `minNano` is
   `null`), `interval` when any part is an interval, `exact` otherwise, `null` when nothing was
   valued.
 
@@ -89,8 +92,9 @@ A gap is `{ status: 'gap', reason }`, never an amount of 0: `model_not_in_catalo
 `provider_mismatch`, `missing_usage` (no input or output count), `invalid_usage` (a usage or count of
 the wrong shape, or parts beyond their totals), `missing_rate` (tokens that hold a count but whose
 rate the catalog does not state, or is not exact at nano precision; a sum above two tier
-thresholds) and `invalid_amount` (a recorded amount that is not a number exact at nano precision, or
-lies above the bound of its usage). A part with a count of 0 needs no rate.
+thresholds; a catalog entry whose provider, date or tier groups have another shape) and
+`invalid_amount` (a recorded amount that is not a number exact at nano precision, or lies more than
+one micro-USD above the bound of its usage). A part with a count of 0 needs no rate.
 
 Limits: catalog version 1 records the date each entry's rates were read, not the period they
 applied, so every response is valued at the entry's current rates and the result names that date.
