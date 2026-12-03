@@ -1,0 +1,283 @@
+// The collector owns the journal of one stream (record 0008 decision 2). It takes the lock without
+// waiting, ends an interrupted write, reads and validates the journal, reads the inbox, validates
+// and filters every record again, leaves out what the journal already holds, writes the rest in
+// one compare-and-swap append and only then removes the inbox files it consumed. A crash at any
+// point leaves either the inbox files or the journal entries, never neither; the next run takes
+// up where this one stopped without a second entry.
+import { lstatSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import type { ObservationDestinationKind } from '@temrax/core/observation';
+import {
+  ObserverEventRefusal,
+  parseObserverEvent,
+  type GapReason,
+  type ObservationStream,
+  type ObserverEvent,
+} from '@temrax/schema/observer-event';
+import {
+  DestinationBroken,
+  DestinationConflict,
+  JournalLineRefused,
+  type JournalDestination,
+} from './destination.ts';
+import { pseudonym, sha256 } from './digest.ts';
+import { fileDestination, lineByteLimit } from './file-destination.ts';
+import { filterEvent, filterStored } from './filter.ts';
+import { GitFailure, gitRefDestination } from './git-ref-destination.ts';
+import { inboxFilePattern, type InboxSettings } from './inbox.ts';
+import { readJournal, journalLines, type JournalRead } from './journal.ts';
+import {
+  ignoreAll,
+  inboxLevels,
+  namespaceFolder,
+  ObservationPathError,
+  streamLayout,
+  type StreamLayout,
+} from './layout.ts';
+import { acquireLock, LockLost } from './lock.ts';
+
+export type CollectStatus =
+  'collected' | 'busy' | 'lock_unreadable' | 'lock_lost' | 'journal_broken' | 'conflict' | 'failed';
+
+export interface CollectResult {
+  readonly status: CollectStatus;
+  /** Entries written: accepted events and the gaps that disclose refused records. */
+  readonly appended: number;
+  /** Inbox records the journal already held. */
+  readonly duplicates: number;
+  /** Inbox records refused by the reader or the filter; each is disclosed as a `gap`. */
+  readonly refused: number;
+  /** Inbox files left for a collector that knows their newer version. */
+  readonly pending: number;
+  /** Journal lines excluded on read. */
+  readonly invalidLines: number;
+  /** An interrupted write was ended before this run. */
+  readonly torn: boolean;
+  /** A stale lock was retired. */
+  readonly recovered: boolean;
+}
+
+export interface CollectOptions {
+  /** Absolute path of the repository root that holds the namespace. */
+  readonly root: string;
+  readonly settings: InboxSettings;
+  readonly stream: ObservationStream;
+  readonly destination: JournalDestination;
+  readonly clock?: () => Date;
+  readonly staleLockAfterMs?: number;
+}
+
+/** The destination the settings name, for one stream's layout. */
+export function openDestination(
+  layout: StreamLayout,
+  kind: ObservationDestinationKind,
+): JournalDestination {
+  if (kind === 'file') return fileDestination(layout);
+  if (kind === 'git-ref') return gitRefDestination(layout);
+  throw new TypeError('Unknown observation destination');
+}
+
+const temporaryPattern = /^\.\d{16}-\d{1,10}-\d{6,}-[0-9a-f]{16}\.json\.tmp$/u;
+const temporaryAge = 60 * 60 * 1000;
+const decoder = new TextDecoder('utf-8', { fatal: true });
+// The same source record observed twice differs only in the time it was observed.
+const comparable = (event: ObserverEvent) => JSON.stringify({ ...event, observedAt: null });
+
+interface InboxRead {
+  readonly events: ObserverEvent[];
+  readonly consumed: string[];
+  duplicates: number;
+  refused: number;
+  pending: number;
+}
+
+// One inbox file holds exactly one line of valid UTF-8 ending in a line feed.
+function recordText(bytes: Uint8Array): string | null {
+  try {
+    const text = decoder.decode(bytes);
+    return text.indexOf('\n') === text.length - 1 ? text.slice(0, -1) : null;
+  } catch {
+    return null;
+  }
+}
+
+function readInbox(
+  folder: string,
+  options: CollectOptions,
+  journal: JournalRead,
+  observedAt: string,
+): InboxRead {
+  const { settings, stream } = options;
+  const known = new Map(
+    journal.entries.map((entry) => [entry.event.eventId, comparable(entry.event)]),
+  );
+  const read: InboxRead = { events: [], consumed: [], duplicates: 0, refused: 0, pending: 0 };
+  // False when the journal or this batch holds the same event identity with other content.
+  const add = (event: ObserverEvent): boolean => {
+    const prior = known.get(event.eventId);
+    if (prior === undefined) {
+      read.events.push(event);
+      known.set(event.eventId, comparable(event));
+    } else if (prior === comparable(event)) read.duplicates++;
+    else return false;
+    return true;
+  };
+  // Each refused record is disclosed once as a gap whose identity comes from its file.
+  const disclose = (name: string, bytes: Uint8Array, reason: GapReason): void => {
+    read.refused++;
+    const gap = filterEvent(
+      {
+        schemaVersion: 1,
+        kind: 'gap',
+        eventId: pseudonym('inbox-gap', `${name}\n${sha256(bytes)}`),
+        occurredAt: null,
+        observedAt,
+        stream,
+        source: { adapter: 'observer-inbox', adapterVersion: 1, formatVersion: null },
+        context: {},
+        payload: { dimension: 'source', reason, records: 1 },
+      },
+      settings,
+    );
+    if (gap.status === 'kept' && !known.has(gap.event.eventId)) add(gap.event);
+  };
+  const names = readdirSync(folder)
+    .filter((name) => inboxFilePattern.test(name))
+    .sort();
+  for (const name of names) {
+    const path = join(folder, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat || stat.isDirectory()) continue;
+    // A link or an oversized file is never read; it is removed and disclosed.
+    const bytes = stat.isFile() && stat.size <= lineByteLimit + 1 ? readFileSync(path) : null;
+    const text = bytes === null ? null : recordText(bytes);
+    if (bytes === null || text === null) {
+      disclose(name, bytes ?? new Uint8Array(), 'invalid_record');
+      read.consumed.push(path);
+      continue;
+    }
+    let event: ObserverEvent;
+    try {
+      event = parseObserverEvent(text, { freeText: true });
+    } catch (error) {
+      if (!(error instanceof ObserverEventRefusal)) throw error;
+      if (error.code === 'unsupported_version') {
+        // A newer emitter's record stays for a collector that knows its version.
+        disclose(name, bytes, 'unknown_format_version');
+        read.pending++;
+      } else {
+        disclose(name, bytes, 'invalid_record');
+        read.consumed.push(path);
+      }
+      continue;
+    }
+    const filtered = filterStored(event, settings);
+    read.consumed.push(path);
+    if (filtered.status !== 'kept' || filtered.event.stream !== stream) {
+      disclose(name, bytes, 'invalid_record');
+      continue;
+    }
+    // The same event identity with other content: the first record stands.
+    if (!add(filtered.event)) disclose(name, bytes, 'invalid_record');
+  }
+  return read;
+}
+
+function removeStaleTemporaries(folder: string, now: Date): void {
+  for (const name of readdirSync(folder)) {
+    if (!temporaryPattern.test(name)) continue;
+    const path = join(folder, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (stat?.isFile() && now.getTime() - stat.mtimeMs > temporaryAge)
+      rmSync(path, { force: true });
+  }
+}
+
+const empty = {
+  appended: 0,
+  duplicates: 0,
+  refused: 0,
+  pending: 0,
+  invalidLines: 0,
+  torn: false,
+  recovered: false,
+};
+
+/** Moves the stream's inbox into its journal; never waits for another collector. */
+export async function collect(options: CollectOptions): Promise<CollectResult> {
+  const { settings, stream, destination } = options;
+  const clock = options.clock ?? (() => new Date());
+  const freeText = settings.freeText === true;
+  const layout = streamLayout(options.root, settings, stream);
+  if (destination.stream !== stream || destination.namespace.name !== layout.namespace.name)
+    throw new TypeError('The destination belongs to another stream or namespace');
+  let streamFolder: string;
+  let inboxFolder: string;
+  let retired: string;
+  try {
+    ignoreAll(namespaceFolder(layout, layout.namespaceLevels, true));
+    streamFolder = namespaceFolder(layout, layout.streamLevels, true);
+    inboxFolder = namespaceFolder(layout, inboxLevels(layout), true);
+    retired = namespaceFolder(layout, [...layout.streamLevels, 'retired-locks'], true);
+  } catch (error) {
+    if (error instanceof ObservationPathError) return { status: 'failed', ...empty };
+    throw error;
+  }
+  const locked = acquireLock(streamFolder, {
+    retired,
+    now: clock(),
+    ...(options.staleLockAfterMs === undefined ? {} : { staleAfterMs: options.staleLockAfterMs }),
+  });
+  if (locked.status !== 'acquired')
+    return { status: locked.status === 'busy' ? 'busy' : 'lock_unreadable', ...empty };
+  const { lease } = locked;
+  const recovered = lease.recovered !== null;
+  let torn = false;
+  let invalidLines = 0;
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      torn = (await destination.resume()).torn || torn;
+      const journal = await readJournal(destination);
+      invalidLines = journal.invalid;
+      if (journal.outOfChain > 0)
+        return { status: 'journal_broken', ...empty, invalidLines, torn, recovered };
+      const now = clock();
+      const inbox = readInbox(inboxFolder, options, journal, now.toISOString());
+      const { lines } = journalLines(journal.tip, inbox.events, now.toISOString(), freeText);
+      lease.guard();
+      try {
+        await destination.appendAll(lines);
+      } catch (error) {
+        if (error instanceof DestinationConflict) continue;
+        throw error;
+      }
+      lease.guard();
+      for (const path of inbox.consumed) rmSync(path, { force: true });
+      removeStaleTemporaries(inboxFolder, now);
+      return {
+        status: 'collected',
+        appended: lines.length,
+        duplicates: inbox.duplicates,
+        refused: inbox.refused,
+        pending: inbox.pending,
+        invalidLines,
+        torn,
+        recovered,
+      };
+    }
+    return { status: 'conflict', ...empty, invalidLines, torn, recovered };
+  } catch (error) {
+    if (error instanceof LockLost) return { status: 'lock_lost', ...empty, torn, recovered };
+    if (error instanceof DestinationBroken)
+      return { status: 'journal_broken', ...empty, torn, recovered };
+    if (
+      error instanceof ObservationPathError ||
+      error instanceof GitFailure ||
+      error instanceof JournalLineRefused
+    )
+      return { status: 'failed', ...empty, torn, recovered };
+    throw error;
+  } finally {
+    lease.release();
+  }
+}
