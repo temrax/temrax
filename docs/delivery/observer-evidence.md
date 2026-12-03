@@ -91,7 +91,9 @@ packed refs below `refs/temrax/` and the refs Git lists there, all as raw bytes;
 the objects behind those refs or reflogs. A twin shows that this snapshot sees a removed inbox file,
 a rewritten ref without an object id, a moved journal ref, the namespace folder replaced by a link
 to a copy of it, and a packed ref renamed between two names that differ only in a byte that is not
-UTF-8.
+UTF-8. Review status: the snapshot's reading without following links and as raw bytes, with the last
+two twins, was fixed after the third review round of this package and is not reviewed; the
+snapshot itself and its first twins are.
 
 **Compared.** The exit code, `result.json` as raw bytes, the answer file, the command's summary line
 and the review request the invented CLI received. **Normalised:** only the job id (`job` in
