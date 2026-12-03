@@ -97,17 +97,19 @@ A contract never quotes content of a file the view withholds; the router refuses
 before any call (`request_refused`). No tracked file of this repository is withheld by the fixed
 secret recognizers, and a test keeps it so.
 
-The job budget of Temrax's own reviews is a ceiling for the worst case, 20 USD per job. Inside an
-Agents API attempt the router bounds the cost without the provider's usage, which arrives only when
-the turn ends, and that bound is several times the billed cost (open gap below); a lower ceiling
+The job budget of Temrax's own reviews is a ceiling for the worst case, 20 USD per job. At
+`pin-2` the router bounds an Agents API attempt without the provider's usage, which arrives only
+when the turn ends, and that bound is several times the billed cost (gap below); a lower ceiling
 stops large reviews before their verdict. The ceiling is the owner's decision; the replay of #35
 under the raise to `pin-2` below shows why 8 USD was not enough.
 
-**Named gap (owner decision): a review as large as the replay of #35 does not finish within
-20 USD either.** Once a review's context passes 272 KB, the bound reserves about 1.9 USD per model
-response, about 14 times its cost. Such a round stops with `budget_exceeded` and falls back as
-below, recorded. A later router package that bounds each response by reported usage closes the
-gap.
+**Named gap at `pin-2` (owner decision), closed on `main` by #44: a review as large as the replay
+of #35 does not finish within 20 USD.** Once a review's context passes 272 KB, the `pin-2` bound
+reserves about 1.9 USD per model response, about 14 times its cost. Such a round stops with
+`budget_exceeded` and falls back as below, recorded. Since #44 the OpenAI channel runs the
+Responses API and keeps the budget with the usage the provider reports for each response; the same
+replay now reaches its verdict at a bound of 1.24 USD (see the cost bound from reported usage
+below). Temrax's own reviews get it with the next pin.
 
 ## Proof
 
@@ -152,11 +154,11 @@ equivalent; the bound at the end was 1.135 USD, 5.9 times that cost. The provide
 per response; its spend reading at the start of responses 2 to 6 (0, 1, 4, 7 and 11 US cents) trails
 the cost by about one response.
 
-**Open gap: the in-attempt budget bound stays about 5 to 10 times the billed cost** on the Agents
-API route; the factor grows with the context a review reads (see the raise to `pin-2` below). The API reports usage only when the turn ends, so the bound still counts one token per byte
+**Gap at `pin-2`: the in-attempt budget bound stays about 5 to 10 times the billed cost** on the
+Agents API route; the factor grows with the context a review reads (see the raise to `pin-2`
+below). The API reports usage only when the turn ends, so the bound still counts one token per byte
 and every context token at the uncached rate. The bound stays an upper bound, so the budget holds.
-A route that reports usage per model response would close the gap; it is a candidate for a later
-package.
+#44 closes the gap on `main` with a route that reports usage per model response (below).
 
 ## Raising the pin to `pin-2`
 
@@ -236,6 +238,43 @@ external review tool recorded the contract hash, which equals the request hash a
 **One job per host.** `temrax route` reads Git through one persistent supervisor slot. Of three
 replays started at the same moment, one was blocked before any call (`end_unconfirmed`, no cost)
 and passed when run alone. Pinned reviews on one host run one at a time.
+
+## Cost bound from reported usage
+
+Since #44 the OpenAI channel (`openai-agents-api`, the name result schema version 1 gives it) runs
+the Responses API: one request per model response, `store: false`, with the read functions as
+tools. Under a job budget the provider counts the input of each request before it runs; the
+response starts only when the spend so far, each finished response priced from the usage it
+reported at the tier that applied, plus the worst case of the next response (its counted input at
+the highest input-side rate of its tier, the 12-hour cache-write rate, and 32,000 output tokens at
+the highest output-side rate)
+stays within the budget. Real spend cannot pass the budget, and the bound passes it by at most one
+response's worst case (see the router's
+[limits and budgets](../../packages/router/README.md#limits-and-budgets)).
+
+**Proof.** Two replays through the router at `c03656d` of #44 (with a temporary record of each
+check, removed afterwards), with the argument list the starter builds for a
+Claude author with the Codex fallback, the job ceiling of 20 USD from `temrax.config.json` and the
+recorded contracts unchanged (request hash equal to the contract hash); reviewer `gpt-6.1-sol`,
+`xhigh`, no switch to the Codex CLI. Spend is the sum of the responses priced from their reported
+usage; the bound is the one checked before the last response under the final rule of #44.
+
+| Pull request | Pair               | Result                                                  | Responses, function calls | Input tokens (cached, written), output tokens (reasoning) | Spend (USD) | Bound (USD) | Bound / spend |
+| ------------ | ------------------ | ------------------------------------------------------- | ------------------------- | --------------------------------------------------------- | ----------- | ----------- | ------------- |
+| #33          | `7957e2a..4fa142e` | `APPROVE` 0/0/0, as recorded                            | 10, 29                    | 212,692 (174,210, 38,452), 4,699 (3,704)                  | 0.161       | 0.648       | 4.0           |
+| #35          | `7957e2a..3d4c75e` | `REQUEST_CHANGES` 0/1/0, one of the two recorded majors | 12, 48                    | 655,082 (539,774, 115,272), 9,826 (8,008)                 | 0.440       | 1.237       | 2.8           |
+
+The runs ran at `c03656d`, whose worst case took the 30-minute cache-write rate as the input side
+(bounds 0.552 and 0.949 USD); the final rule adds the 12-hour write rate, and the bounds above are
+recomputed from the recorded counts with it. The spend is the same under both. For every response
+the provider's input count equalled the input tokens it reported. View hashes
+`cdd6125e…` (#33) and `6ff95f47…` (#35) equal those of the `pin-2` replays; no omissions. At
+`pin-2` the same #35 replay stopped with `budget_exceeded` at a bound of 18.09 USD after 1.296 USD
+of cost, without a verdict. Its `result.json` records 0.832 USD API equivalent (method `upper`):
+the result prices the attempt's summed usage, whose 655,082 input tokens pass the long-context
+threshold, at the long-context rates, although each request stayed below it (the largest had
+115,275 input tokens). The #35 finding is the escaped identifier in a code-mode script that
+reaches another tool unseen, one of the two majors of the recorded round.
 
 ## Fallback
 

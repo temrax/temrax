@@ -1,16 +1,23 @@
-// The job budget inside an API attempt: the adapter that learns its usage only at the end starts
-// no model step whose conservative bound passes what the job may still spend, and dispatch hands
-// every API attempt what is left of the budget. Expected values are worked out by hand from the
-// invented rates below, not from the implementation.
+// The job budget inside an API attempt: the OpenAI adapter starts a model response only when what
+// it has spent, each finished response priced from the usage it reported, plus the worst case of
+// the next response stays within what the job may still spend; dispatch hands every API attempt
+// what is left of the budget. Expected values are worked out by hand from the invented rates
+// below, not from the implementation.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseCatalog } from '@temrax/pricing';
-import { agentsApiProvider, claudeCliProvider, runJob, Secret } from '../src/index.ts';
-import type { AttemptRequest, SpendLimit, Transport } from '../src/index.ts';
-import { INSTRUCTIONS, STEP_OUTPUT_ALLOWANCE } from '../src/providers/openai-agents-api.ts';
-import { spendLimit } from '../src/spend.ts';
+import type { PriceEntry } from '@temrax/pricing';
+import {
+  claudeCliProvider,
+  MAX_OUTPUT_TOKENS,
+  responsesApiProvider,
+  runJob,
+  Secret,
+} from '../src/index.ts';
+import type { AttemptReport, AttemptRequest, SpendLimit } from '../src/index.ts';
+import { responseBoundUsd, responseUsd, spendLimit } from '../src/spend.ts';
 import { report } from '../src/types.ts';
-import { completedTurn, created, json, noSleep, sse, transport } from './support/agents.ts';
+import { call, counted, json, message, reasoning, response, transport } from './support/openai.ts';
 import {
   ANTHROPIC_KEY,
   claudeStatus,
@@ -38,11 +45,58 @@ import {
 import { releaseFor } from './support/view.ts';
 
 const release = releaseFor(WORKDIR);
-const bytes = (value: string) => Buffer.byteLength(value, 'utf8');
-// What the model reads before its first step: instructions, function definitions and the prompt.
 const PROMPT = 'Review the change.';
-const FIRST_CONTEXT =
-  bytes(INSTRUCTIONS) + bytes(JSON.stringify(release.functions.definitions)) + bytes(PROMPT);
+
+// Invented rates in US dollars per million tokens. Up to 200,000 input tokens: input 2, cached
+// input 0.1, 30-minute cache write 2.5, 12-hour cache write 5, output 10, reasoning 10. Above:
+// 4, 0.2, 5, 10 and output 15.
+const catalog = parseCatalog(
+  JSON.stringify({
+    schemaVersion: 1,
+    models: {
+      'example-gpt-large': {
+        provider: 'openai',
+        inputPerMillion: 2,
+        cachedInputPerMillion: 0.1,
+        cacheWrite30mPerMillion: 2.5,
+        cacheWrite12hPerMillion: 5,
+        outputPerMillion: 10,
+        reasoningPerMillion: 10,
+        containerSmallPerSession: 0.03,
+        longContext: {
+          thresholdInputTokens: 200_000,
+          inputPerMillion: 4,
+          cachedInputPerMillion: 0.2,
+          cacheWrite30mPerMillion: 5,
+          cacheWrite12hPerMillion: 10,
+          outputPerMillion: 15,
+        },
+        source: 'https://prices.example.com/models',
+        retrievedAt: '2026-12-03',
+      },
+    },
+  }),
+);
+const ENTRY: PriceEntry = catalog.models['example-gpt-large']!;
+const limit = (remainingUsd: number) => spendLimit(ENTRY, remainingUsd);
+// Within one micro-dollar, the unit every reported cost is rounded up to.
+const near = (actual: number | null | undefined, expected: number, message?: string) =>
+  assert.ok(
+    typeof actual === 'number' && Math.abs(actual - expected) <= 1e-6,
+    `${message ?? 'amount'}: ${String(actual)} is not ${expected}`,
+  );
+
+// A usage whose cache writes are all of the 30-minute tier.
+const used = (input: number, cached: number, written: number, output: number, thought = 0) => ({
+  input_tokens: input,
+  output_tokens: output,
+  input_tokens_details: {
+    cached_tokens: cached,
+    cache_write_tokens: written,
+    cache_write_tokens_details: { ttl_30m_tokens: written, ttl_12h_tokens: 0 },
+  },
+  output_tokens_details: { reasoning_tokens: thought },
+});
 
 const openaiRequest = (spend: SpendLimit | undefined): AttemptRequest => ({
   operation: 'review',
@@ -54,57 +108,45 @@ const openaiRequest = (spend: SpendLimit | undefined): AttemptRequest => ({
   spend,
 });
 
-const readCall = {
-  type: 'function_call',
-  call_id: 'call-1',
-  turn_id: 'turn-1',
-  name: 'read_file',
-  arguments: '{"path":"src/example.ts"}',
-};
-
-// Text events the model shows before its function call.
-const shown = (id: string, size: number) => ({
-  type: 'agent.session.turn.output_text.delta',
-  event_id: id,
-  delta: 'w'.repeat(size),
-});
-
-const api = (before: Record<string, unknown>[] = [], usage?: Record<string, unknown>) => {
-  const t = transport(() =>
-    sse([
-      created('example-gpt-large'),
-      ...before,
-      {
-        type: 'agent.session.requires_action',
-        session: { required_actions: [readCall], ...(usage === undefined ? {} : { usage }) },
-      },
-      ...completedTurn('example-gpt-large').slice(1),
-    ]),
+// A response that calls a read function, and the final answer, each with the given usage.
+const asking = (id: string, usage: unknown) => () =>
+  json(
+    response('example-gpt-large', [reasoning, call(id, 'read_file', '{"path":"src/example.ts"}')], {
+      usage,
+    }),
   );
-  const adapter = agentsApiProvider({
-    transport: t.handler,
-    sleep: noSleep,
-    limits: { usagePolls: 1, usagePollMs: 0 },
-  });
-  return { ...t, adapter };
-};
-const toolResults = (requests: { body?: unknown }[]) =>
-  requests.filter((item) => JSON.stringify(item.body ?? '').includes('tool_result')).length;
+const answering = (usage: unknown) => () =>
+  json(response('example-gpt-large', [reasoning, message('VERDICT: APPROVE')], { usage }));
 
-// One US dollar per input token and nothing for output: the bound in dollars is the input bound
-// in tokens, which is the byte count of what the model reads, summed over its steps.
-const perInputToken = (remainingUsd: number): SpendLimit => ({
-  remainingUsd,
-  inputPerMillion: 1_000_000,
-  outputPerMillion: 0,
-});
-const perOutputToken = (remainingUsd: number): SpendLimit => ({
-  remainingUsd,
-  inputPerMillion: 0,
-  outputPerMillion: 1_000_000,
-});
+// One attempt: the provider counts the next input as `counts` say and answers the response
+// requests in order.
+async function attempt(
+  counts: readonly number[],
+  answers: readonly (() => Response)[],
+  spend: SpendLimit | undefined,
+) {
+  const countQueue = [...counts];
+  const answerQueue = [...answers];
+  const t = transport(
+    () => {
+      const next = answerQueue.shift();
+      if (!next) throw new Error('unexpected response request');
+      return next();
+    },
+    () => {
+      const next = countQueue.shift();
+      if (next === undefined) throw new Error('unexpected input count');
+      return counted(next);
+    },
+  );
+  const result: AttemptReport = await responsesApiProvider({ transport: t.handler }).attempt(
+    openaiRequest(spend),
+  );
+  const kinds = t.requests.map((item) => (item.url.endsWith('/input_tokens') ? 'count' : 'create'));
+  return { result, kinds, requests: t.requests };
+}
 
-test('spend limit: the highest input-side and output-side rate of an entry', () => {
+test('spend limit: the highest input-side and output-side rate of an entry, and the rates of a reported usage', () => {
   const entries = parseCatalog(
     JSON.stringify({
       schemaVersion: 1,
@@ -165,16 +207,35 @@ test('spend limit: the highest input-side and output-side rate of an entry', () 
       },
     }),
   );
-  // Below the threshold: input 2, cached 0.1, 30-minute write 2.5 (the 12-hour write 5 is never
-  // requested); output 10, reasoning 12. At or above it: 4, 0.2, 6 (not 7); output 15.
+  // Below the threshold: input 2, cached 0.1, 30-minute write 2.5, 12-hour write 5 (the request
+  // leaves the retention to the provider); output 10, reasoning 12. At or above it: 4, 0.2, 6, 7;
+  // output 15. A reported
+  // usage is priced at the entry's own rates, with every output token at least at the reasoning
+  // rate 12 below the threshold and at 15 above it.
   assert.deepEqual(spendLimit(entries.models['example-gpt-tiered']!, 1.5), {
     remainingUsd: 1.5,
-    inputPerMillion: 2.5,
+    inputPerMillion: 5,
     outputPerMillion: 12,
-    above: { thresholdTokens: 200_000, inputPerMillion: 6, outputPerMillion: 15 },
+    above: { thresholdTokens: 200_000, inputPerMillion: 7, outputPerMillion: 15 },
+    usage: {
+      inputPerMillion: 2,
+      outputPerMillion: 12,
+      reasoningPerMillion: 12,
+      cachedInputPerMillion: 0.1,
+      cacheWrite30mPerMillion: 2.5,
+      cacheWrite12hPerMillion: 5,
+      longContext: {
+        thresholdInputTokens: 200_000,
+        inputPerMillion: 4,
+        cachedInputPerMillion: 0.2,
+        cacheWrite30mPerMillion: 6,
+        cacheWrite12hPerMillion: 7,
+        outputPerMillion: 15,
+      },
+    },
   });
-  // An ordinary or prompt-threshold rate above the long-context rates stays in the upper tier: bytes
-  // at the threshold do not prove the tokens are.
+  // An ordinary or prompt-threshold rate above the long-context rates stays in the upper tier. A
+  // prompt threshold has no cache-aware usage rates: a reported usage is priced at the bound's.
   assert.deepEqual(spendLimit(entries.models['example-gpt-threshold-high']!, 1), {
     remainingUsd: 1,
     inputPerMillion: 9,
@@ -188,385 +249,296 @@ test('spend limit: the highest input-side and output-side rate of an entry', () 
   });
 });
 
-test('openai-agents-api: a step is priced at the tier its context reaches', async () => {
-  // The first step reads less than the threshold and costs nothing at the lower tier; the second
-  // reads more and costs one dollar per token at the upper tier.
-  const tiered = (remainingUsd: number): SpendLimit => ({
-    remainingUsd,
-    inputPerMillion: 0,
-    outputPerMillion: 0,
-    above: { thresholdTokens: FIRST_CONTEXT + 1, inputPerMillion: 1_000_000, outputPerMillion: 0 },
-  });
-  // Half a first context: the first step runs (free below the threshold), the second does not.
-  const stopped = api();
-  const result = await stopped.adapter.attempt(openaiRequest(tiered(FIRST_CONTEXT / 2)));
-  assert.equal(result.budgetReached, true);
-  assert.ok(
-    stopped.requests.some((item) => item.method === 'POST' && item.url.endsWith('/sessions')),
+test('response cost: cached input, cache writes and plain input priced apart; reasoning is output', () => {
+  const spend = limit(10);
+  // 500 plain x 2 + 8,000 cached x 0.1 + 1,500 written x 2.5 + 2,000 output (1,500 of it
+  // reasoning) x 10 = 1,000 + 800 + 3,750 + 20,000 = 25,550 micro-dollars.
+  near(responseUsd(spend, used(10_000, 8_000, 1_500, 2_000, 1_500)), 0.02555, 'cached');
+  // Twin without cache: 10,000 x 2 + 2,000 x 10 = 40,000.
+  near(responseUsd(spend, used(10_000, 0, 0, 2_000, 1_500)), 0.04, 'uncached');
+  // A write without its tier split may be a 12-hour write (5): 500 x 2 + 800 + 1,500 x 5 +
+  // 20,000 = 29,300.
+  near(
+    responseUsd(spend, {
+      input_tokens: 10_000,
+      output_tokens: 2_000,
+      input_tokens_details: { cached_tokens: 8_000, cache_write_tokens: 1_500 },
+    }),
+    0.0293,
+    'write without split',
   );
-  assert.equal(toolResults(stopped.requests), 0);
-  const open = api();
-  assert.equal(
-    (await open.adapter.attempt(openaiRequest(tiered(FIRST_CONTEXT * 3)))).outcome,
-    'completed',
+  // No write count: the 2,000 tokens beyond the cache reads may be 12-hour writes (5):
+  // 2,000 x 5 + 800 + 20,000 = 30,800.
+  near(
+    responseUsd(spend, {
+      input_tokens: 10_000,
+      output_tokens: 2_000,
+      input_tokens_details: { cached_tokens: 8_000 },
+    }),
+    0.0308,
+    'no write count',
   );
-  // Without the upper tier the same budget of nothing but the first context suffices.
-  const flat = api();
-  const lower = { remainingUsd: FIRST_CONTEXT, inputPerMillion: 0, outputPerMillion: 0 };
-  assert.equal((await flat.adapter.attempt(openaiRequest(lower))).outcome, 'completed');
+  // No cached count: every input token at the highest rate it may have (5): 50,000 + 20,000.
+  near(responseUsd(spend, { input_tokens: 10_000, output_tokens: 2_000 }), 0.07, 'no details');
+  // A missing count or more reasoning than output says nothing: null, never zero.
+  assert.equal(responseUsd(spend, { input_tokens: 10_000 }), null);
+  assert.equal(responseUsd(spend, { output_tokens: 2_000 }), null);
+  assert.equal(responseUsd(spend, used(10_000, 8_000, 1_500, 2_000, 2_001)), null);
 });
 
-test('openai-agents-api: a repeated event never takes back the reservation of an admitted step', async () => {
-  // Step 1 reads the first context; its call is reported at 10 input tokens. Step 2 reads the
-  // first context plus call and result; the same event then arrives again with the old report.
-  // Step 3 would read step 2's context plus a second call and result, with no report.
-  const call = (id: string) => ({ ...readCall, call_id: id });
-  const shownCall = bytes(readCall.name) + bytes(readCall.arguments);
-  const result = bytes(release.functions.call(readCall.name, readCall.arguments));
-  const second = FIRST_CONTEXT + shownCall + result;
-  const third = second + shownCall + result;
-  const run = async (remainingUsd: number) => {
-    const t = transport(() =>
-      sse([
-        created('example-gpt-large'),
-        {
-          type: 'agent.session.requires_action',
-          session: {
-            required_actions: [call('call-1')],
-            usage: { input_tokens: 10, output_tokens: 0 },
-          },
-        },
-        {
-          type: 'agent.session.requires_action',
-          session: {
-            required_actions: [call('call-1')],
-            usage: { input_tokens: 10, output_tokens: 0 },
-          },
-        },
-        { type: 'agent.session.requires_action', session: { required_actions: [call('call-2')] } },
-        ...completedTurn('example-gpt-large').slice(1),
-      ]),
+test('response cost: a request above the long-context threshold is priced whole at the long-context rates', () => {
+  const spend = limit(10);
+  // 250,000 input: 10,000 plain x 4 + 200,000 cached x 0.2 + 40,000 written x 5 + 3,000 output
+  // x 15 = 40,000 + 40,000 + 200,000 + 45,000 = 325,000 micro-dollars.
+  near(responseUsd(spend, used(250_000, 200_000, 40_000, 3_000)), 0.325, 'long');
+  // Twin at exactly the threshold, which is not above it: 10,000 x 2 + 150,000 x 0.1 + 40,000 x
+  // 2.5 + 3,000 x 10 = 20,000 + 15,000 + 100,000 + 30,000 = 165,000.
+  near(responseUsd(spend, used(200_000, 150_000, 40_000, 3_000)), 0.165, 'at the threshold');
+  // The worst case of a response: counted input at the highest input-side rate of its tier (the
+  // 12-hour write: 5, above the threshold 10) and the output limit at the highest output-side
+  // rate. 199,999 x 5 + 32,000 x 10 = 1,319,995; 250,000 x 10 + 32,000 x 15 = 2,980,000.
+  assert.equal(MAX_OUTPUT_TOKENS, 32_000);
+  near(responseBoundUsd(spend, 199_999, MAX_OUTPUT_TOKENS), 1.319995, 'worst below');
+  near(responseBoundUsd(spend, 250_000, MAX_OUTPUT_TOKENS), 2.98, 'worst above');
+  // A response that writes its whole input with 12-hour retention and uses its whole output
+  // costs exactly its worst case in either tier: 10,000 x 5 + 320,000 = 370,000, and
+  // 250,000 x 10 + 32,000 x 15 = 2,980,000. With the 30-minute rate as the input side (2.5 and 5)
+  // the worst cases would be 0.345 and 1.73, below these costs.
+  const twelveHours = (input: number) => ({
+    input_tokens: input,
+    output_tokens: MAX_OUTPUT_TOKENS,
+    input_tokens_details: {
+      cached_tokens: 0,
+      cache_write_tokens: input,
+      cache_write_tokens_details: { ttl_30m_tokens: 0, ttl_12h_tokens: input },
+    },
+  });
+  near(responseUsd(spend, twelveHours(10_000)), 0.37, '12-hour writes below');
+  near(responseBoundUsd(spend, 10_000, MAX_OUTPUT_TOKENS), 0.37, 'worst of 10,000');
+  near(responseUsd(spend, twelveHours(250_000)), 2.98, '12-hour writes above');
+});
+
+// Two responses: the first calls a read function (500 counted, 500 written, 100 output), the second
+// answers (800 counted: 500 cached, 300 written; 200 output). Costs 0.00225 and 0.0028; worst cases
+// 500 x 5 + 32,000 x 10 = 0.3225 and 800 x 5 + 320,000 = 0.324. Before the second response the
+// bound is 0.00225 + 0.324 = 0.32625.
+test('openai-agents-api: a run inside the budget completes; its twin stops before the response that would pass it', async () => {
+  const run = (remainingUsd: number) =>
+    attempt(
+      [500, 800],
+      [asking('call-1', used(500, 0, 500, 100, 60)), answering(used(800, 500, 300, 200, 50))],
+      limit(remainingUsd),
     );
-    const adapter = agentsApiProvider({
-      transport: t.handler,
-      sleep: noSleep,
-      limits: { usagePolls: 1, usagePollMs: 0 },
-    });
-    const report = await adapter.attempt(openaiRequest(perInputToken(remainingUsd)));
-    return { report, results: toolResults(t.requests) };
-  };
-  // The report replaces step 1 (10), steps 2 and 3 are still reserved: one dollar short stops
-  // before step 3.
-  const short = await run(10 + second + third - 1);
-  assert.equal(short.report.budgetReached, true);
-  assert.equal(short.results, 1);
-  const enough = await run(10 + second + third);
-  assert.equal(enough.report.outcome, 'completed');
-  assert.equal(enough.results, 2);
+  const inside = await run(0.3263);
+  assert.equal(inside.result.outcome, 'completed');
+  assert.deepEqual(inside.kinds, ['count', 'create', 'count', 'create']);
+  near(inside.result.spentUsd, 0.00505, 'spent');
+  assert.deepEqual(inside.result.usage, used(1_300, 500, 800, 300, 110));
+  const stopped = await run(0.3262);
+  assert.equal(stopped.result.outcome, 'limit_exceeded');
+  assert.equal(stopped.result.budgetReached, true);
+  assert.equal(stopped.result.detail, 'the budget allows no further model response');
+  assert.deepEqual(stopped.kinds, ['count', 'create', 'count']);
+  near(stopped.result.spentUsd, 0.00225, 'spent before the stop');
+  // A budget below the first worst case (0.3225) sends no response request at all.
+  const none = await run(0.3224);
+  assert.equal(none.result.outcome, 'limit_exceeded');
+  assert.equal(none.result.budgetReached, true);
+  assert.equal(none.result.detail, 'the budget allows no model response');
+  assert.deepEqual(none.kinds, ['count']);
+  // The count asks for the input of exactly the request that follows.
+  const [count, create] = inside.requests;
+  const { max_output_tokens, store, include, stream, ...shared } = create!.body as Record<
+    string,
+    unknown
+  >;
+  assert.deepEqual(
+    [max_output_tokens, store, include, stream],
+    [MAX_OUTPUT_TOKENS, false, ['reasoning.encrypted_content'], false],
+  );
+  assert.deepEqual(count!.body, shared);
 });
 
-test('openai-agents-api: usage reported before a function result replaces a higher estimate', async () => {
-  // 1.5 first contexts stop the second step on the estimate alone (an earlier case); reported usage
-  // of 10 input tokens for the first step leaves room for it.
-  const reported = api([], { input_tokens: 10, output_tokens: 0 });
-  const done = await reported.adapter.attempt(openaiRequest(perInputToken(FIRST_CONTEXT * 1.5)));
-  assert.equal(done.outcome, 'completed');
-  assert.equal(toolResults(reported.requests), 1);
-  // A report above the estimate never raises it, and a report without counts changes nothing.
-  for (const usage of [{ input_tokens: 10_000_000, output_tokens: 0 }, { status: 'pending' }]) {
-    const other = api([], usage);
-    const result = await other.adapter.attempt(openaiRequest(perInputToken(FIRST_CONTEXT * 1.5)));
-    assert.equal(result.budgetReached, true);
+// Three responses: the first reports no usage and counts at its worst case 0.3225; the second
+// reports 800 input (500 cached, 300 written) and 100 output: 50 + 750 + 1,000 = 0.0018; the
+// third answers (900 counted: 800 cached, 100 written, 300 output: 80 + 250 + 3,000 = 0.00333).
+// Before the third the bound is 0.3225 + 0.0018 + (900 x 5 + 320,000 = 0.3245) = 0.6488. Had the
+// second response counted at its worst case too, the bound would be 0.971.
+test('openai-agents-api: a response without usage counts at its worst case, for that response only', async () => {
+  const run = (remainingUsd: number) =>
+    attempt(
+      [500, 800, 900],
+      [
+        asking('call-1', null),
+        asking('call-2', used(800, 500, 300, 100)),
+        answering(used(900, 800, 100, 300, 100)),
+      ],
+      limit(remainingUsd),
+    );
+  const inside = await run(0.6489);
+  assert.equal(inside.result.outcome, 'completed');
+  near(inside.result.spentUsd, 0.32763, 'spent');
+  // The attempt's usage is unknown once one response reported none.
+  assert.equal(inside.result.usage, null);
+  const stopped = await run(0.6487);
+  assert.equal(stopped.result.outcome, 'limit_exceeded');
+  assert.equal(stopped.result.budgetReached, true);
+  assert.deepEqual(stopped.kinds, ['count', 'create', 'count', 'create', 'count']);
+  // Twin with the first usage reported: the same budget leaves room to spare.
+  const reported = await attempt(
+    [500, 800, 900],
+    [
+      asking('call-1', used(500, 0, 500, 100)),
+      asking('call-2', used(800, 500, 300, 100)),
+      answering(used(900, 800, 100, 300, 100)),
+    ],
+    limit(0.6487),
+  );
+  assert.equal(reported.result.outcome, 'completed');
+  near(reported.result.spentUsd, 0.00738, 'spent with every usage');
+  // An error answer reports no usage either: it counts at its worst case.
+  const refused = await attempt(
+    [500],
+    [() => json({ error: { code: 'rate_limit_exceeded' } }, 429)],
+    limit(1),
+  );
+  assert.equal(refused.result.outcome, 'rate_limited');
+  near(refused.result.spentUsd, 0.3225, 'spent by an error answer');
+});
+
+test('openai-agents-api: cached and uncached input are priced apart in what the attempt spent', async () => {
+  const cached = await attempt(
+    [10_000],
+    [answering(used(10_000, 8_000, 1_500, 2_000, 1_500))],
+    limit(1),
+  );
+  assert.equal(cached.result.outcome, 'completed');
+  near(cached.result.spentUsd, 0.02555, 'cached');
+  const uncached = await attempt([10_000], [answering(used(10_000, 0, 0, 2_000, 1_500))], limit(1));
+  near(uncached.result.spentUsd, 0.04, 'uncached');
+});
+
+test('openai-agents-api: a long-context response is reserved and priced at its tier', async () => {
+  // Worst case 199,999 x 5 + 32,000 x 10 = 1.319995 fits a budget of 1.5; 250,000 counted tokens
+  // reach the upper tier: 250,000 x 10 + 32,000 x 15 = 2.98 does not, and nothing is sent.
+  const below = await attempt(
+    [199_999],
+    [answering(used(199_999, 150_000, 40_000, 3_000))],
+    limit(1.5),
+  );
+  assert.equal(below.result.outcome, 'completed');
+  // 9,999 x 2 + 150,000 x 0.1 + 40,000 x 2.5 + 3,000 x 10 = 164,998 micro-dollars.
+  near(below.result.spentUsd, 0.164998, 'below');
+  const above = await attempt([250_000], [], limit(1.5));
+  assert.equal(above.result.outcome, 'limit_exceeded');
+  assert.equal(above.result.budgetReached, true);
+  assert.deepEqual(above.kinds, ['count']);
+  // With room for it, the reported long-context response is priced at the upper tier: 0.325.
+  const long = await attempt(
+    [250_000],
+    [answering(used(250_000, 200_000, 40_000, 3_000))],
+    limit(3),
+  );
+  assert.equal(long.result.outcome, 'completed');
+  near(long.result.spentUsd, 0.325, 'long');
+});
+
+test('openai-agents-api: reasoning tokens count as output; a usage with more reasoning than output counts at the worst case', async () => {
+  // 2,000 output tokens, 1,500 of them reasoning: all 2,000 at 10 (see the cached case, 0.02555).
+  const withReasoning = await attempt(
+    [10_000],
+    [answering(used(10_000, 8_000, 1_500, 2_000, 1_500))],
+    limit(1),
+  );
+  near(withReasoning.result.spentUsd, 0.02555, 'reasoning in the output');
+  // 2,001 reasoning tokens in 2,000 output: the usage says nothing, so the response counts at its
+  // worst case 10,000 x 5 + 32,000 x 10 = 0.37.
+  const inconsistent = await attempt(
+    [10_000],
+    [answering(used(10_000, 8_000, 1_500, 2_000, 2_001))],
+    limit(1),
+  );
+  near(inconsistent.result.spentUsd, 0.37, 'inconsistent usage');
+});
+
+// Each reported count is checked on its own: input above the 1,000 counted tokens or output above
+// the limit stops the attempt even when the other count is missing. A stopped response counts at
+// the bound of what it reported: 1,001 x 5 + 32,000 x 10 = 0.325005; 1,000 x 5 + 32,001 x 10 =
+// 0.32501. A response within both counts but with a missing count costs its worst case 0.325.
+test('openai-agents-api: a response that used more than its worst case allowed stops the attempt, whatever else its usage lacks', async () => {
+  const only = (fields: Record<string, unknown>) => fields;
+  for (const [usage, outcome, spent] of [
+    [used(1_000, 0, 0, 100), 'completed', 0.003],
+    [used(1_001, 0, 0, 100), 'invalid_response', 0.325005],
+    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS), 'completed', 0.322],
+    [used(1_000, 0, 0, MAX_OUTPUT_TOKENS + 1), 'invalid_response', 0.32501],
+    [only({ output_tokens: MAX_OUTPUT_TOKENS + 1 }), 'invalid_response', 0.32501],
+    [only({ output_tokens: MAX_OUTPUT_TOKENS }), 'completed', 0.325],
+    [only({ input_tokens: 1_001 }), 'invalid_response', 0.325005],
+    [only({ input_tokens: 1_000 }), 'completed', 0.325],
+    [only({ input_tokens: 1_000, output_tokens: -1 }), 'invalid_response', 0.325],
+    [only({ input_tokens: '1000', output_tokens: 100 }), 'invalid_response', 0.325],
+  ] as const) {
+    const run = await attempt([1_000], [answering(usage)], limit(5));
+    assert.equal(run.result.outcome, outcome, JSON.stringify(usage));
+    near(run.result.spentUsd, spent, JSON.stringify(usage));
   }
 });
 
-// One reservation per model response. The provider announces each response it starts with
-// `agent.session.in_progress`; a response may make several function calls and the next response
-// runs only when every call has its result. At one dollar per input token the bound is the sum of
-// the contexts of the reserved responses, each the byte count of what that response reads.
-const callNamed = (id: string) => ({ ...readCall, call_id: id });
-const RESUMED = { type: 'agent.session.in_progress', session: { status: 'in_progress' } };
-// What one answered call adds to the context: the call the model showed and its result.
-const PER_CALL =
-  bytes(readCall.name) +
-  bytes(readCall.arguments) +
-  bytes(release.functions.call(readCall.name, readCall.arguments));
-const waitingFor = (ids: string[], usage?: Record<string, unknown>) => ({
-  type: 'agent.session.requires_action',
-  session: {
-    status: 'requires_action',
-    required_actions: ids.map(callNamed),
-    ...(usage === undefined ? {} : { usage }),
-  },
-});
-const streamed = async (events: Record<string, unknown>[], spend: SpendLimit) => {
-  const t = transport(() =>
-    sse([created('example-gpt-large'), ...events, ...completedTurn('example-gpt-large').slice(1)]),
-  );
-  const adapter = agentsApiProvider({
-    transport: t.handler,
-    sleep: noSleep,
-    limits: { usagePolls: 1, usagePollMs: 0 },
-  });
-  const result = await adapter.attempt(openaiRequest(spend));
-  return { result, results: toolResults(t.requests) };
-};
-
-test('openai-agents-api: the calls of one announced response reserve one step', async () => {
-  // Response 1 reads the first context and makes two calls; response 2 reads both calls and
-  // results. Bound: FIRST_CONTEXT + (FIRST_CONTEXT + 2 * PER_CALL).
-  const events = [RESUMED, waitingFor(['call-1', 'call-2']), RESUMED];
-  const need = FIRST_CONTEXT + (FIRST_CONTEXT + 2 * PER_CALL);
-  const enough = await streamed(events, perInputToken(need));
-  assert.equal(enough.result.outcome, 'completed');
-  assert.equal(enough.result.budgetReached, undefined);
-  assert.equal(enough.results, 2);
-  // One dollar less: the first result raises the reservation of response 2 to FIRST_CONTEXT +
-  // PER_CALL, the second would raise it past the budget.
-  const short = await streamed(events, perInputToken(need - 1));
-  assert.equal(short.result.outcome, 'limit_exceeded');
-  assert.equal(short.result.budgetReached, true);
-  assert.equal(short.results, 1);
-  // Without the announcement every result reserves a step of its own, as before: the same budget
-  // that let the announced response finish stops the unannounced one after one result.
-  const unannounced = await streamed([waitingFor(['call-1', 'call-2'])], perInputToken(need));
-  assert.equal(unannounced.result.budgetReached, true);
-  assert.equal(unannounced.results, 1);
-  const perCall = FIRST_CONTEXT + (FIRST_CONTEXT + PER_CALL) + (FIRST_CONTEXT + 2 * PER_CALL);
-  const covered = await streamed([waitingFor(['call-1', 'call-2'])], perInputToken(perCall));
-  assert.equal(covered.result.outcome, 'completed');
-  // An announcement that comes only after the first call does not change that for the attempt.
-  const late = await streamed(
-    [waitingFor(['call-1']), RESUMED, waitingFor(['call-2']), RESUMED],
-    perInputToken(need),
-  );
-  assert.equal(late.result.budgetReached, true);
-  assert.equal(late.results, 1);
-});
-
-test('openai-agents-api: calls a waiting response adds later raise its one reservation', async () => {
-  // The model shows its first call, gets its result, then shows a second call of the same
-  // response: still one reservation for the response that follows.
-  const events = [RESUMED, waitingFor(['call-1']), waitingFor(['call-1', 'call-2']), RESUMED];
-  const need = FIRST_CONTEXT + (FIRST_CONTEXT + 2 * PER_CALL);
-  const enough = await streamed(events, perInputToken(need));
-  assert.equal(enough.result.outcome, 'completed');
-  assert.equal(enough.results, 2);
-  const short = await streamed(events, perInputToken(need - 1));
-  assert.equal(short.result.budgetReached, true);
-  assert.equal(short.results, 1);
-});
-
-test('openai-agents-api: every announced response needs a reservation of its own', async () => {
-  // Response 2 starts after the first result and makes the second call: response 3 reads both.
-  const events = [RESUMED, waitingFor(['call-1']), RESUMED, waitingFor(['call-2']), RESUMED];
-  const need = FIRST_CONTEXT + (FIRST_CONTEXT + PER_CALL) + (FIRST_CONTEXT + 2 * PER_CALL);
-  const enough = await streamed(events, perInputToken(need));
-  assert.equal(enough.result.outcome, 'completed');
-  assert.equal(enough.results, 2);
-  const short = await streamed(events, perInputToken(need - 1));
-  assert.equal(short.result.budgetReached, true);
-  assert.equal(short.results, 1);
-});
-
-test('openai-agents-api: a usage report keeps the reservation of a response not yet started', async () => {
-  // One dollar per output token, nothing for input: a reservation is one output allowance, and a
-  // shown call costs its bytes. After the first result the bound is the first response's allowance,
-  // the first call and response 2's allowance. A report of 10 output tokens then replaces the
-  // finished step (10 plus one allowance as margin), not response 2's allowance; the second call
-  // adds its bytes and raises response 2's reservation by nothing.
-  const shownCall = bytes(readCall.name) + bytes(readCall.arguments);
-  const events = [
-    RESUMED,
-    waitingFor(['call-1']),
-    waitingFor(['call-1', 'call-2'], { input_tokens: 0, output_tokens: 10 }),
-    RESUMED,
-  ];
-  const need = 10 + 2 * STEP_OUTPUT_ALLOWANCE + shownCall;
-  const enough = await streamed(events, perOutputToken(need));
-  assert.equal(enough.result.outcome, 'completed');
-  assert.equal(enough.results, 2);
-  const short = await streamed(events, perOutputToken(need - 1));
-  assert.equal(short.result.budgetReached, true);
-  assert.equal(short.results, 1);
-});
-
-test('openai-agents-api: a raised reservation is priced at the tier its context reaches', async () => {
-  // Free below the threshold, one dollar per token at or above it. The first context and the
-  // reservation after one result stay below it; the raise after the second result reaches it, so
-  // the whole reservation costs its full context at the upper tier.
-  const threshold = FIRST_CONTEXT + 2 * PER_CALL;
-  const tiered = (remainingUsd: number): SpendLimit => ({
-    remainingUsd,
-    inputPerMillion: 0,
-    outputPerMillion: 0,
-    above: { thresholdTokens: threshold, inputPerMillion: 1_000_000, outputPerMillion: 0 },
-  });
-  const events = [RESUMED, waitingFor(['call-1']), waitingFor(['call-1', 'call-2']), RESUMED];
-  const enough = await streamed(events, tiered(threshold));
-  assert.equal(enough.result.outcome, 'completed');
-  const short = await streamed(events, tiered(threshold - 1));
-  assert.equal(short.result.budgetReached, true);
-  assert.equal(short.results, 1);
-});
-
-test('openai-agents-api: a budget that allows no first step makes no request at all', async () => {
-  const h = api();
-  const result = await h.adapter.attempt(openaiRequest(perInputToken(FIRST_CONTEXT - 1)));
-  assert.equal(result.outcome, 'limit_exceeded');
-  assert.equal(result.budgetReached, true);
-  assert.equal(h.requests.length, 0);
-});
-
-test('openai-agents-api: the step after a function call starts only within the budget', async () => {
-  // Room for the first step only: the second step reads the first context again plus the call
-  // and its result, so its bound passes 1.5 times the first context.
-  const stopped = api();
-  const result = await stopped.adapter.attempt(openaiRequest(perInputToken(FIRST_CONTEXT * 1.5)));
-  assert.equal(result.outcome, 'limit_exceeded');
-  assert.equal(result.budgetReached, true);
-  assert.equal(toolResults(stopped.requests), 0);
-  assert.ok(stopped.requests.some((item) => JSON.stringify(item.body ?? '').includes('cancel')));
-  assert.ok(stopped.requests.some((item) => item.method === 'DELETE'));
-
-  // Twin with room for both steps: the result is sent and the turn completes.
-  const open = api();
-  const completed = await open.adapter.attempt(openaiRequest(perInputToken(FIRST_CONTEXT * 3)));
-  assert.equal(completed.outcome, 'completed');
-  assert.equal(completed.budgetReached, undefined);
-  assert.equal(toolResults(open.requests), 1);
-
-  // Without a spend limit nothing is bounded inside the attempt.
-  const free = api();
-  assert.equal((await free.adapter.attempt(openaiRequest(undefined))).outcome, 'completed');
-});
-
-test('openai-agents-api: each step reserves its hidden output allowance', async () => {
-  // One allowance fits the first step; the second needs a second allowance plus the shown call.
-  const stopped = api();
-  const result = await stopped.adapter.attempt(
-    openaiRequest(perOutputToken(STEP_OUTPUT_ALLOWANCE * 2)),
-  );
-  assert.equal(result.budgetReached, true);
-  assert.equal(toolResults(stopped.requests), 0);
-  const open = api();
-  const completed = await open.adapter.attempt(
-    openaiRequest(perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 100)),
-  );
-  assert.equal(completed.outcome, 'completed');
-});
-
-test('openai-agents-api: text shown before a function call counts as output and context', async () => {
-  // Without text the second step fits in two allowances plus 100 (previous case). 500 shown bytes
-  // do not.
-  const stopped = api([shown('evt-1', 500)]);
-  const result = await stopped.adapter.attempt(
-    openaiRequest(perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 100)),
-  );
-  assert.equal(result.budgetReached, true);
-  assert.equal(toolResults(stopped.requests), 0);
-  // The same text read by the next step counts as input as well: room for the first context, the
-  // second context without the text, but not for the text read again.
-  const reread = api([shown('evt-1', 500)]);
-  const before = await reread.adapter.attempt(
-    openaiRequest(perInputToken(FIRST_CONTEXT * 2 + 2000)),
-  );
-  assert.equal(before.budgetReached, undefined);
-  assert.equal(toolResults(reread.requests), 1);
-  const longer = api([shown('evt-1', 5000)]);
-  const after = await longer.adapter.attempt(
-    openaiRequest(perInputToken(FIRST_CONTEXT * 2 + 2000)),
-  );
-  assert.equal(after.budgetReached, true);
-});
-
-test('openai-agents-api: every text delta and every finished text count in full', async () => {
-  const limit = perOutputToken(STEP_OUTPUT_ALLOWANCE * 2 + 700);
-  const done = (id: string, size: number, item?: string) => ({
-    type: 'agent.session.turn.output_text.done',
-    event_id: id,
-    ...(item === undefined ? {} : { item_id: item }),
-    text: 'w'.repeat(size),
-  });
-  // 300 bytes of text count 300: the step fits.
-  const small = api([shown('evt-1', 300)]);
-  assert.equal((await small.adapter.attempt(openaiRequest(limit))).outcome, 'completed');
-  // The same 400 bytes as deltas and as finished text count 800.
-  const both = api([{ ...shown('evt-1', 400), item_id: 'msg-1' }, done('evt-2', 400, 'msg-1')]);
-  assert.equal((await both.adapter.attempt(openaiRequest(limit))).budgetReached, true);
-  // Two finished texts without an item id count each.
-  const bare = api([done('evt-1', 400), done('evt-2', 400)]);
-  assert.equal((await bare.adapter.attempt(openaiRequest(limit))).budgetReached, true);
-  // A repeated event counts again.
-  const repeated = api([shown('evt-1', 400), shown('evt-1', 400)]);
-  assert.equal((await repeated.adapter.attempt(openaiRequest(limit))).budgetReached, true);
-});
-
-test('openai-agents-api: under a spend limit a lost event stream ends the attempt', async () => {
-  // The stream ends after the session check. The session state then holds an open call, or none;
-  // a reopened stream would deliver the call later.
-  const lost = (spend: SpendLimit | undefined, pending: unknown[]) => {
-    const t = transport(() => sse([created('example-gpt-large')]));
-    let reopened = false;
-    const handler: Transport = async (url, init) => {
-      if (init.method === 'GET' && url.endsWith(SESSION))
-        return json({ status: 'in_progress', required_actions: pending });
-      if (init.method === 'GET' && url.includes('/events?stream=true') && !reopened) {
-        reopened = true;
-        return sse([
-          { type: 'agent.session.requires_action', session: { required_actions: [readCall] } },
-          ...completedTurn('example-gpt-large').slice(1),
-        ]);
-      }
-      return t.handler(url, init);
-    };
-    const adapter = agentsApiProvider({
-      transport: handler,
-      sleep: noSleep,
-      limits: { usagePolls: 0 },
-    });
-    return { requests: t.requests, attempt: adapter.attempt(openaiRequest(spend)) };
-  };
-  // A refusal before the loss stays the outcome and keeps the budget signal.
-  const refusedThenLost = transport(() =>
-    sse([
-      created('example-gpt-large'),
-      { type: 'agent.session.turn.output_refusal.done', turn_id: 'turn-1' },
-    ]),
-  );
-  const refusing = agentsApiProvider({
-    transport: refusedThenLost.handler,
-    sleep: noSleep,
-    limits: { usagePolls: 0 },
-  });
-  const refusal = await refusing.attempt(openaiRequest(perInputToken(FIRST_CONTEXT * 100)));
-  assert.equal(refusal.outcome, 'model_refused');
-  assert.equal(refusal.budgetReached, true);
-  const refusalFree = agentsApiProvider({
-    transport: transport(() =>
-      sse([
-        created('example-gpt-large'),
-        { type: 'agent.session.turn.output_refusal.done', turn_id: 'turn-1' },
-      ]),
-    ).handler,
-    sleep: noSleep,
-    limits: { usagePolls: 0 },
-  });
-  assert.equal((await refusalFree.attempt(openaiRequest(undefined))).budgetReached, undefined);
-
-  for (const pending of [[readCall], []]) {
-    const limited = lost(perInputToken(FIRST_CONTEXT * 100), pending);
-    const stopped = await limited.attempt;
-    assert.equal(stopped.outcome, 'limit_exceeded');
-    assert.equal(stopped.budgetReached, true);
-    assert.equal(toolResults(limited.requests), 0);
-    assert.ok(!limited.requests.some((item) => item.url.includes('/events?stream=true')));
-    assert.ok(limited.requests.some((item) => item.method === 'DELETE'));
-    // Twin without a spend limit: the stream is reopened and the call answered as before.
-    const free = lost(undefined, pending);
-    assert.equal((await free.attempt).outcome, 'completed');
-    assert.equal(toolResults(free.requests), 1);
+// A response that did not complete counts at least at its worst case (1,000 x 5 + 320,000 =
+// 0.325) although it reports usage; its completed twin costs what the usage says
+// (1,000 x 2 + 200 x 10 = 0.004).
+test('openai-agents-api: a failed or incomplete response counts at its worst case even with usage', async () => {
+  const ended = (status: string, extra: Record<string, unknown>) => () =>
+    json(
+      response('example-gpt-large', [reasoning], {
+        status,
+        usage: used(1_000, 0, 0, 200),
+        extra,
+      }),
+    );
+  for (const [answer, outcome] of [
+    [ended('failed', { error: { code: 'server_error' } }), 'interrupted'],
+    [ended('failed', { error: { code: 'credit_balance_exhausted' } }), 'credit_exhausted'],
+    [
+      ended('incomplete', { incomplete_details: { reason: 'max_output_tokens' } }),
+      'limit_exceeded',
+    ],
+  ] as const) {
+    const run = await attempt([1_000], [answer], limit(5));
+    assert.equal(run.result.outcome, outcome);
+    near(run.result.spentUsd, 0.325, outcome);
   }
+  const twin = await attempt([1_000], [answering(used(1_000, 0, 0, 200))], limit(5));
+  assert.equal(twin.result.outcome, 'completed');
+  near(twin.result.spentUsd, 0.004, 'completed');
+});
+
+test('openai-agents-api: exhausted credit or a spending limit on the input count switch like on a response', async () => {
+  for (const [code, outcome] of [
+    ['credit_balance_exhausted', 'credit_exhausted'],
+    ['project_spend_limit_exceeded', 'spending_limit'],
+    ['organization_spend_limit_exceeded', 'spending_limit'],
+    ['rate_limit_exceeded', 'rate_limited'],
+  ] as const) {
+    const t = transport(
+      () => {
+        throw new Error('no response request after a refused count');
+      },
+      () => json({ error: { code } }, 429),
+    );
+    const result = await responsesApiProvider({ transport: t.handler }).attempt(
+      openaiRequest(limit(1)),
+    );
+    assert.equal(result.outcome, outcome, code);
+    assert.equal(t.requests.length, 1);
+  }
+  // A count without a token count is no evidence: the attempt stops.
+  const t = transport(answering(null), () => json({ object: 'response.input_tokens' }));
+  const result = await responsesApiProvider({ transport: t.handler }).attempt(
+    openaiRequest(limit(1)),
+  );
+  assert.equal(result.outcome, 'invalid_response');
 });
 
 test('claude-cli: a run ended at the job remainder reports the job budget; at its own limit it does not', async () => {
@@ -689,4 +661,39 @@ test('dispatch: a model the catalog cannot price starts no API attempt under a b
   );
   assert.deepEqual(calls, []);
   assert.equal(result.status === 'blocked' ? result.cause : null, 'budget_exceeded');
+});
+
+test('dispatch: an attempt without usage counts what its adapter spent, not zero', async () => {
+  // The first attempt reports no usage but 0.45 USD spent by its own account (a response at its
+  // worst case): the fallback's API attempt gets 1 - 0.45 = 0.55. Twin: an attempt whose priced
+  // usage (0.30) is higher than its own account keeps the priced amount.
+  const remainders = async (first: AttemptReport) => {
+    const seen: number[] = [];
+    const { registry } = scripted({
+      openaiApi: [
+        (request) => {
+          seen.push(request.spend!.remainingUsd);
+          return first;
+        },
+        (request) => {
+          seen.push(request.spend!.remainingUsd);
+          return report('limit_exceeded', { budgetReached: true });
+        },
+      ],
+      openaiSubscription: [ended('unavailable')],
+    });
+    await runJob(
+      job({
+        operation: 'review',
+        profiles: [openaiPrimary, openaiFallback],
+        limits: { ...LIMITS, budgetUsd: { job: 1 } },
+      }),
+      context(registry),
+    );
+    return seen;
+  };
+  const [, withoutUsage] = await remainders(report('unavailable', { spentUsd: 0.45 }));
+  near(withoutUsage, 0.55, 'without usage');
+  const [, priced] = await remainders(report('unavailable', { usage: USAGE, spentUsd: 0.1 }));
+  near(priced, 0.7, 'priced usage');
 });

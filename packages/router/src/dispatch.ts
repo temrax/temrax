@@ -403,7 +403,15 @@ export async function dispatch(
       outcome = 'model_mismatch';
     const entry = priceEntry(catalog, profile.model);
     const cost = attemptCost(reported.usage, entry, billing);
-    if (billing === 'api') spentUsd += cost.amountPaidUsd ?? cost.apiEquivalentUsd ?? 0;
+    // What the attempt spent: the priced usage, or the adapter's own account when that is higher,
+    // as for a response whose usage is missing and counts at its worst case.
+    if (billing === 'api')
+      spentUsd += Math.max(
+        cost.amountPaidUsd ?? cost.apiEquivalentUsd ?? 0,
+        reported.spentUsd !== undefined && Number.isFinite(reported.spentUsd)
+          ? reported.spentUsd
+          : 0,
+      );
     attempts.push({
       profile: profile.id,
       channel: adapter.id,

@@ -28,7 +28,7 @@ interface Channel {
 // Every route, operation, billing switch and fallback the shipped adapters serve.
 const CHANNELS: readonly Channel[] = [
   {
-    name: 'review, OpenAI api-first (Agents API)',
+    name: 'review, OpenAI api-first (Responses API)',
     operation: 'review',
     route: 'api-first',
     profiles: [openaiPrimary],
@@ -450,10 +450,10 @@ test('a narrowed read profile narrows the API functions and the Claude tools ali
   };
   const api = receiver(view, { api: ['complete'], security: narrowed });
   assert.equal((await api.run(requestFor(CHANNELS[0]!, view))).status, 'finished');
-  const create = api.apiRequests.find((request) => request.url.endsWith('/agents/sessions'))!;
-  const agent = (create.body as { agent: { tools: { name: string }[] } }).agent;
+  const create = api.apiRequests.find((request) => request.url.endsWith('/responses'))!;
+  const sent = create.body as { tools: { name: string }[] };
   assert.deepEqual(
-    agent.tools.map((tool) => tool.name),
+    sent.tools.map((tool) => tool.name),
     ['read_file', 'read_diff'],
   );
   const claude = receiver(view, { claudeApi: ['complete'], security: narrowed });
@@ -466,15 +466,15 @@ test('a narrowed read profile narrows the API functions and the Claude tools ali
   assert.equal(codex.cliCalls.length, 0);
 });
 
-test('the Agents API session gets the router instructions and exactly the bound text, nothing else', async () => {
+test('the first API response request gets the router instructions and exactly the bound text, nothing else', async () => {
   const view = await viewOf(SECRET_PAIR[1].candidate);
   const h = receiver(view, { api: ['complete'] });
   const request = requestFor(CHANNELS[0]!, view);
   await h.run(request);
-  const create = h.apiRequests.find((item) => item.url.endsWith('/agents/sessions'))!;
-  const body = create.body as { agent: { instructions: string }; input: string };
-  assert.equal(body.agent.instructions, INSTRUCTIONS);
-  assert.equal(body.input, request.bound.text);
+  const create = h.apiRequests.find((item) => item.url.endsWith('/responses'))!;
+  const body = create.body as { instructions: string; input: unknown[] };
+  assert.equal(body.instructions, INSTRUCTIONS);
+  assert.deepEqual(body.input, [{ type: 'message', role: 'user', content: request.bound.text }]);
 });
 
 // ---- Protective review round 1 ----

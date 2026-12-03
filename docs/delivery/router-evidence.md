@@ -13,6 +13,13 @@ at one evidence commit.
   [#36](https://github.com/temrax/temrax/pull/36), plus that
   package): the rows and gap that name the Codex CLI are its results; the rest of the record is
   unchanged.
+- **OpenAI channel and cost bound:** [M1.21](https://github.com/temrax/temrax/pull/44) moved the
+  channel `openai-agents-api` from the Agents API to the Responses API (stateless, `store: false`)
+  and keeps the job budget with the usage the provider reports for each model response. At its
+  head the claims 5 and 19, the claim 19 oracle and the claim 5 Gegenprobe ran green again, and a
+  live replay of the largest recorded review reached its verdict (see
+  [self-hosting](self-hosting.md#cost-bound-from-reported-usage)); the live probe P2 below ran on
+  the Agents API.
 - **CI at the evidence commit:** [run 46726535993](https://github.com/temrax/temrax/actions/runs/46726535993),
   all seven jobs passed.
 - **Acceptance rule:** every claim P1 owns has its evidence at the stated level and each protective
@@ -183,7 +190,7 @@ listed under "Open gaps".
 | REQ-ROUTER-012 | `openai-agents-api` (P2), `claude-cli` (P3, P4) and `codex-cli` (P5, P6) reviewed live                                                                                                                                                                                                                                                                          | Passed  |
 | REQ-ROUTER-014 | Both launchers qualified by `doctor` and claim 9 on each (CI, host, `Temrax-26.04`); a live Codex review on each (P5 native, P6 `wsl`)                                                                                                                                                                                                                          | Passed  |
 | REQ-ROUTER-015 | Claim 8; a blocked domain result stays distinguishable (`result.test.ts`, `schema/test/result.test.ts`, `cli/test/commands.test.ts`)                                                                                                                                                                                                                            | Passed  |
-| REQ-ROUTER-016 | Each exceeded limit is a structured cause (`result.test.ts`)                                                                                                                                                                                                                                                                                                    | Passed  |
+| REQ-ROUTER-016 | Each exceeded limit is a structured cause (`result.test.ts`); the budget inside an OpenAI attempt from usage reported per response (M1.21, `spend.test.ts`, live replay in self-hosting)                                                                                                                                                                        | Passed  |
 | REQ-ROUTER-017 | Claim 9 on a router job; no process outside the supervisor (`launchers.test.ts`, `router.test.ts`)                                                                                                                                                                                                                                                              | Passed  |
 | REQ-ROUTER-018 | Each attempt against a hand-calculated example (`router.test.ts`)                                                                                                                                                                                                                                                                                               | Passed  |
 | REQ-ROUTER-019 | Claim 19 with one case per provider                                                                                                                                                                                                                                                                                                                             | Passed  |

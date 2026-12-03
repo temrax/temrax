@@ -1,9 +1,9 @@
 import { posix } from 'node:path';
 import {
-  agentsApiProvider,
   claudeCliProvider,
   codexCliProvider,
   nativeLauncher,
+  responsesApiProvider,
   wslLauncher,
 } from '@temrax/router';
 import type { Launcher, ModelProfile, ProviderAdapter, Transport } from '@temrax/router';
@@ -124,7 +124,7 @@ export function jobAdapters(input: AdapterInput): Adapters {
       codexHome: input.settings.codexHome,
     }));
   if (providers.has('openai')) {
-    adapters.push(agentsApiProvider({ transport: input.transport }));
+    adapters.push(responsesApiProvider({ transport: input.transport }));
     const { codex, launcher, wsl } = input.settings;
     if (codex !== undefined) {
       if (launcher === 'wsl' && wsl === undefined)

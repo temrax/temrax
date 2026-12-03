@@ -3,29 +3,33 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  agentsApiProvider,
   claudeCliProvider,
   codexArgs,
   codexConfig,
   GLOB_DEPTH,
   decide,
+  INSTRUCTIONS,
+  MAX_OUTPUT_TOKENS,
   ProviderRegistry,
+  responsesApiProvider,
   Secret,
 } from '../src/index.ts';
 import type { AttemptRequest, ModelEvidence, Transport } from '../src/index.ts';
 import { classifyClaude, claudeUsage, modelRefused } from '../src/providers/claude-cli.ts';
 import { classifyCodex } from '../src/providers/codex-cli.ts';
-import { limitOutcome, serverEvents, statusOutcome } from '../src/providers/openai-agents-api.ts';
+import { limitOutcome, statusOutcome } from '../src/providers/openai-responses-api.ts';
 import {
-  completedTurn,
-  created,
+  call,
+  completed,
+  functionResults,
   functions,
   json,
-  noSleep,
-  sse,
+  message,
+  reasoning,
+  response,
   transport,
   usage,
-} from './support/agents.ts';
+} from './support/openai.ts';
 import {
   fixtureCodexProvider as codexCliProvider,
   ANTHROPIC_KEY,
@@ -495,79 +499,112 @@ test('codex-cli: model evidence decides; text failures never count as unavailabi
   );
 });
 
-// ---- openai-agents-api ----
+// ---- openai-agents-api (the OpenAI Responses API) ----
 
-const api = (create: () => Response) => {
-  const t = transport(create);
-  const adapter = agentsApiProvider({
-    transport: t.handler,
-    sleep: noSleep,
-    limits: { usagePolls: 1, usagePollMs: 0 },
-  });
+const api = (answer: (body: Record<string, unknown>) => Response) => {
+  const t = transport(answer);
+  const adapter = responsesApiProvider({ transport: t.handler });
   return { ...t, adapter };
+};
+// Answers each response request with the next of the given answers.
+const answers = (...list: (() => Response)[]) => {
+  const queue = [...list];
+  return () => {
+    const next = queue.shift();
+    if (!next) throw new Error('unexpected response request');
+    return next();
+  };
 };
 const openaiRequest = (fields: Partial<AttemptRequest> = {}) =>
   request({ model: 'example-gpt-large', credential: new Secret(OPENAI_KEY), ...fields });
+const readCall = (id: string, args = '{"path":"src/example.ts"}') => call(id, 'read_file', args);
+const asking =
+  (...calls: unknown[]) =>
+  () =>
+    json(response('example-gpt-large', [reasoning, ...calls]));
+const final = () => completed('example-gpt-large');
 
-test('openai-agents-api: a completed turn, the key only in the Authorization header, the session deleted', async () => {
-  const h = api(() => sse(completedTurn('example-gpt-large')));
+test('openai-agents-api: a completed answer, the key only in the Authorization header, nothing stored', async () => {
+  const h = api(answers(final));
   const result = await h.adapter.attempt(openaiRequest());
   assert.equal(result.outcome, 'completed');
   assert.equal(result.text, 'VERDICT: APPROVE');
+  assert.equal(result.evidencedModel, 'example-gpt-large');
   assert.deepEqual(result.usage, usage);
+  // Without a budget the input is not counted: one request only.
+  assert.equal(h.requests.length, 1);
   const [create] = h.requests;
+  assert.equal(create!.method, 'POST');
+  assert.equal(create!.url, 'https://api.openai.com/v1/responses');
   assert.equal(create!.headers.Authorization, `Bearer ${OPENAI_KEY}`);
   assert.ok(!JSON.stringify(create!.body).includes(OPENAI_KEY));
-  assert.deepEqual((create!.body as { environment: unknown }).environment, { type: 'none' });
-  assert.ok(h.requests.some((item) => item.method === 'DELETE' && item.url.endsWith(SESSION)));
+  const body = create!.body as Record<string, unknown>;
+  assert.deepEqual(Object.keys(body).sort(), [
+    'include',
+    'input',
+    'instructions',
+    'max_output_tokens',
+    'model',
+    'parallel_tool_calls',
+    'reasoning',
+    'store',
+    'stream',
+    'tool_choice',
+    'tools',
+    'truncation',
+  ]);
+  assert.equal(body.store, false);
+  assert.equal(body.stream, false);
+  assert.equal(body.max_output_tokens, MAX_OUTPUT_TOKENS);
+  assert.deepEqual(body.include, ['reasoning.encrypted_content']);
+  assert.deepEqual(body.reasoning, { effort: 'high' });
+  assert.equal(body.instructions, INSTRUCTIONS);
+  assert.deepEqual(body.tools, functions.definitions);
+  assert.deepEqual(body.input, [{ type: 'message', role: 'user', content: 'Review the change.' }]);
 });
 
-test('openai-agents-api: every function call is answered once with its read function', async () => {
-  const action = {
-    type: 'function_call',
-    call_id: 'call-1',
-    turn_id: 'turn-1',
-    name: 'read_file',
-    arguments: '{"path":"src/example.ts"}',
-  };
-  const h = api(() =>
-    sse([
-      created('example-gpt-large'),
-      { type: 'agent.session.requires_action', session: { required_actions: [action, action] } },
-      ...completedTurn('example-gpt-large').slice(1),
-    ]),
-  );
+test('openai-agents-api: every call of a response is answered once; the next request replays the output and adds the results', async () => {
+  const listCall = call('call-2', 'list_files', '{"prefix":"src/"}');
+  const h = api(answers(asking(readCall('call-1'), listCall), final));
   assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
-  const results = h.requests.filter((item) =>
-    JSON.stringify(item.body ?? '').includes('tool_result'),
+  assert.equal(h.requests.length, 2);
+  const input = (h.requests[1]!.body as { input: Record<string, unknown>[] }).input;
+  assert.deepEqual(
+    input.map((item) => item.type),
+    [
+      'message',
+      'reasoning',
+      'function_call',
+      'function_call',
+      'function_call_output',
+      'function_call_output',
+    ],
   );
-  assert.equal(results.length, 1);
-  assert.match(JSON.stringify(results[0]!.body), /1: export const example = 2;/u);
+  assert.deepEqual(input[1], reasoning);
+  assert.deepEqual(input[2], readCall('call-1'));
+  assert.equal(input[4]!.call_id, 'call-1');
+  assert.match(String(input[4]!.output), /1: export const example = 2;/u);
+  assert.equal(input[5]!.call_id, 'call-2');
+  assert.deepEqual(Object.keys(input[4]!).sort(), ['call_id', 'output', 'type']);
+  // A call id the router already answered is no new call: the attempt stops.
+  const repeated = api(answers(asking(readCall('call-1')), asking(readCall('call-1'))));
+  const stopped = await repeated.adapter.attempt(openaiRequest());
+  assert.equal(stopped.outcome, 'invalid_response');
+  assert.equal(functionResults(repeated.requests).length, 1);
 });
 
-// The live Agents API sends a call's arguments as a JSON object, not as JSON text.
 test('openai-agents-api: arguments as a JSON object are read like JSON text; another shape is refused', async () => {
   const answered = async (given: unknown) => {
-    const action = {
-      type: 'function_call',
-      call_id: 'call-1',
-      turn_id: 'turn-1',
-      name: 'read_file',
-      arguments: given,
-    };
-    const h = api(() =>
-      sse([
-        created('example-gpt-large'),
-        { type: 'agent.session.requires_action', session: { required_actions: [action] } },
-        ...completedTurn('example-gpt-large').slice(1),
-      ]),
+    const h = api(
+      answers(
+        () => json(response('example-gpt-large', [{ ...readCall('call-1'), arguments: given }])),
+        final,
+      ),
     );
     assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
-    const results = h.requests.filter((item) =>
-      JSON.stringify(item.body ?? '').includes('tool_result'),
-    );
+    const results = functionResults(h.requests);
     assert.equal(results.length, 1);
-    return JSON.stringify(results[0]!.body);
+    return results[0]!;
   };
   assert.match(await answered({ path: 'src/example.ts' }), /1: export const example = 2;/u);
   assert.match(await answered('{"path":"src/example.ts"}'), /1: export const example = 2;/u);
@@ -579,41 +616,51 @@ test('openai-agents-api: arguments as a JSON object are read like JSON text; ano
 test('openai-agents-api: deeply nested arguments refuse their call only; the attempt goes on', async () => {
   const depth = 20000;
   const deep = `${'['.repeat(depth)}${']'.repeat(depth)}`;
-  const call = (id: string, args: string) =>
-    `{"type":"function_call","call_id":"${id}","turn_id":"turn-1","name":"read_file","arguments":${args}}`;
-  const events = [
-    `data: ${JSON.stringify(created('example-gpt-large'))}`,
-    `data: {"type":"agent.session.requires_action","session":{"required_actions":[${call('call-1', `{"path":${deep}}`)},${call('call-2', '{"path":"src/example.ts"}')}]}}`,
-    ...completedTurn('example-gpt-large')
-      .slice(1)
-      .map((event) => `data: ${JSON.stringify(event)}`),
-  ];
-  const h = api(
-    () =>
-      new Response(events.map((line) => `${line}\n\n`).join(''), {
-        status: 200,
-        headers: { 'content-type': 'text/event-stream' },
-      }),
+  const raw = (id: string, args: string) =>
+    `{"type":"function_call","call_id":"${id}","name":"read_file","arguments":${args}}`;
+  const first = JSON.stringify(response('example-gpt-large', [])).replace(
+    '"output":[]',
+    `"output":[${raw('call-1', `{"path":${deep}}`)},${raw('call-2', '{"path":"src/example.ts"}')}]`,
   );
+  const h = api(answers(() => new Response(first, { status: 200 }), final));
   assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
-  const results = h.requests
-    .filter((item) => JSON.stringify(item.body ?? '').includes('tool_result'))
-    .map((item) => JSON.stringify(item.body));
-  assert.equal(results.length, 2);
-  assert.match(results[0]!, /refused: invalid arguments/u);
-  assert.match(results[1]!, /1: export const example = 2;/u);
+  const sent = functionResults(h.requests);
+  assert.equal(sent.length, 2);
+  assert.match(sent[0]!, /refused: invalid arguments/u);
+  assert.match(sent[1]!, /1: export const example = 2;/u);
+  // The replayed call carries the arguments as the text the router read: the value written as
+  // JSON text where this Node can write it, `null` where it is too deep.
+  let read = 'null';
+  try {
+    read = JSON.stringify(JSON.parse(`{"path":${deep}}`));
+  } catch {
+    // stays `null`
+  }
+  const replayed = (h.requests[1]!.body as { input: Record<string, unknown>[] }).input;
+  assert.equal(replayed.find((item) => item.call_id === 'call-1')?.arguments, read);
 });
 
-test('openai-agents-api: another model, effort or tool set stops before any function call', async () => {
-  for (const event of [
-    created('example-gpt-small'),
-    created('example-gpt-large', 'low'),
-    created('example-gpt-large', 'high', [{ type: 'function', name: 'list_files' }]),
-  ]) {
-    const h = api(() => sse([event, { type: 'agent.session.turn.completed', usage }]));
+test('openai-agents-api: another model, effort, tool set or a stored response stops before any function call', async () => {
+  for (const [fields, model, outcome] of [
+    [{}, 'example-gpt-small', 'model_mismatch'],
+    [{ effort: 'low' }, 'example-gpt-large', 'model_mismatch'],
+    [
+      { tools: [{ type: 'function', name: 'list_files' }] },
+      'example-gpt-large',
+      'invalid_response',
+    ],
+    [{ store: true }, 'example-gpt-large', 'invalid_response'],
+    [{ store: undefined }, 'example-gpt-large', 'invalid_response'],
+  ] as const) {
+    const h = api(answers(() => json(response(model, [readCall('call-1')], fields))));
     const result = await h.adapter.attempt(openaiRequest());
-    assert.ok(['model_mismatch', 'invalid_response'].includes(result.outcome), result.outcome);
+    assert.equal(result.outcome, outcome, JSON.stringify(fields));
+    assert.equal(functionResults(h.requests).length, 0);
   }
+  // Twin: the requested model, effort, tools and no storage answer the call.
+  const h = api(answers(asking(readCall('call-1')), final));
+  assert.equal((await h.adapter.attempt(openaiRequest())).outcome, 'completed');
+  assert.equal(functionResults(h.requests).length, 1);
 });
 
 test('openai-agents-api: error answers classify by status and structured code only', () => {
@@ -621,6 +668,7 @@ test('openai-agents-api: error answers classify by status and structured code on
   assert.equal(statusOutcome(429, { code: 'insufficient_quota' }), 'credit_exhausted');
   assert.equal(statusOutcome(429, { type: 'insufficient_quota' }), 'rate_limited');
   assert.equal(statusOutcome(429, { code: 'organization_spend_limit_exceeded' }), 'spending_limit');
+  assert.equal(statusOutcome(429, { code: 'project_spend_limit_exceeded' }), 'spending_limit');
   assert.equal(
     statusOutcome(429, { code: 'rate_limit_exceeded', message: 'credit' }),
     'rate_limited',
@@ -635,39 +683,47 @@ test('openai-agents-api: error answers classify by status and structured code on
   assert.equal(limitOutcome({ message: 'credit_balance_exhausted' }), null);
 });
 
-test('openai-agents-api: in-turn limits, failures, a lost network and a lost stream', async () => {
-  const inTurn = api(() =>
-    sse([
-      created('example-gpt-large'),
-      { type: 'error', error: { code: 'credit_balance_exhausted' } },
-    ]),
+test('openai-agents-api: failed, incomplete, unknown and unreadable responses, and a lost network', async () => {
+  const ended = async (answer: () => Response) =>
+    (await api(answers(answer)).adapter.attempt(openaiRequest())).outcome;
+  const failedWith = (code: string) => () =>
+    json(response('example-gpt-large', [], { status: 'failed', extra: { error: { code } } }));
+  assert.equal(await ended(failedWith('credit_balance_exhausted')), 'credit_exhausted');
+  assert.equal(await ended(failedWith('project_spend_limit_exceeded')), 'spending_limit');
+  assert.equal(await ended(failedWith('server_error')), 'interrupted');
+  const incomplete = (reason: string) => () =>
+    json(
+      response('example-gpt-large', [reasoning], {
+        status: 'incomplete',
+        extra: { incomplete_details: { reason } },
+      }),
+    );
+  assert.equal(await ended(incomplete('max_output_tokens')), 'limit_exceeded');
+  assert.equal(await ended(incomplete('content_filter')), 'content_rejected');
+  assert.equal(await ended(incomplete('max_messages')), 'interrupted');
+  assert.equal(
+    await ended(() =>
+      json(response('example-gpt-large', [message('x')], { status: 'in_progress' })),
+    ),
+    'invalid_response',
   );
-  assert.equal((await inTurn.adapter.attempt(openaiRequest())).outcome, 'credit_exhausted');
-  const failed = api(() =>
-    sse([
-      created('example-gpt-large'),
-      { type: 'agent.session.turn.failed', turn: { error: { code: 'server_error' } } },
-    ]),
+  assert.equal(
+    await ended(() =>
+      json(response('example-gpt-large', [{ type: 'web_search_call', id: 'ws-1' }])),
+    ),
+    'invalid_response',
   );
-  assert.equal((await failed.adapter.attempt(openaiRequest())).outcome, 'interrupted');
-  const network = api(() => {
-    throw new TypeError('fetch failed');
-  });
-  assert.equal((await network.adapter.attempt(openaiRequest())).outcome, 'unavailable');
+  assert.equal(await ended(() => new Response('{not json', { status: 200 })), 'invalid_response');
+  assert.equal(
+    await ended(() => {
+      throw new TypeError('fetch failed');
+    }),
+    'unavailable',
+  );
   // The registration itself: review switches on the three reasons, role on none.
-  assert.deepEqual(inTurn.adapter.switchReasons, {
+  assert.deepEqual(api(final).adapter.switchReasons, {
     review: ['credit_exhausted', 'spending_limit', 'unavailable'],
   });
-  const garbled = api(() => new Response('data: {not json\n\n'));
-  assert.equal((await garbled.adapter.attempt(openaiRequest())).outcome, 'invalid_response');
-  const lost = api(() => sse([created('example-gpt-large')]));
-  const result = await lost.adapter.attempt(openaiRequest());
-  assert.equal(result.outcome, 'unavailable');
-  assert.ok(
-    lost.requests.some((item) =>
-      JSON.stringify(item.body ?? '').includes('agent.session.input.cancel'),
-    ),
-  );
 });
 
 test('openai-agents-api: an https base URL without credentials only', () => {
@@ -678,83 +734,57 @@ test('openai-agents-api: an https base URL without credentials only', () => {
     'https://api.example.com/v1?x=1',
   ])
     assert.throws(
-      () =>
-        agentsApiProvider({
-          transport: transport(() => json({})).handler,
-          baseUrl,
-        }),
+      () => responsesApiProvider({ transport: transport(final).handler, baseUrl }),
       /https/u,
     );
 });
 
-test('openai-agents-api: the event stream parser joins data lines and skips the end marker', async () => {
-  const body = 'data: {"type":"a"}\r\n\r\ndata: [DONE]\n\nevent: x\ndata: {"type":\ndata: "b"}\n\n';
-  const events = [];
-  for await (const event of serverEvents(new Response(body))) events.push(event);
-  assert.deepEqual(events, [{ type: 'a' }, { type: 'b' }]);
-});
-
-test('openai-agents-api: error answers during a reconnect are classified, not read as a lost stream', async () => {
-  for (const [state, events, outcome] of [
-    [json({ error: { code: 'invalid_api_key' } }, 401), null, 'authentication_failed'],
-    [json({ error: { code: 'rate_limit_exceeded' } }, 429), null, 'rate_limited'],
-    [
-      json({ status: 'in_progress' }),
-      json({ error: { code: 'invalid_api_key' } }, 403),
-      'authentication_failed',
-    ],
-    [json({ status: 'in_progress' }), json({}, 503), 'unavailable'],
+test('openai-agents-api: a request cut off by the turn limit or the deadline is a limit; one that fails by itself is unavailability', async () => {
+  for (const [hang, fields, outcome] of [
+    [true, { limits: { turnMs: 30 } }, 'limit_exceeded'],
+    [true, { deadlineInMs: 30 }, 'limit_exceeded'],
+    [false, {}, 'unavailable'],
   ] as const) {
-    const t = transport(() => sse([created('example-gpt-large')]));
-    const handler: Transport = async (url, init) => {
-      if (init.method === 'GET' && url.endsWith(SESSION)) return state.clone();
-      if (init.method === 'GET' && url.includes('/events?stream=true') && events)
-        return events.clone();
+    const t = transport(answers(asking(readCall('call-1'))));
+    const handler: Transport = (url, init) => {
+      if (typeof init.body === 'string' && init.body.includes('function_call_output')) {
+        if (!hang) return Promise.reject(new TypeError('fetch failed'));
+        // The request hangs until the turn's signal aborts it.
+        return new Promise((_, reject) =>
+          init.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
+        );
+      }
       return t.handler(url, init);
     };
-    const adapter = agentsApiProvider({
+    const adapter = responsesApiProvider({
       transport: handler,
-      sleep: noSleep,
-      limits: { usagePolls: 0 },
+      ...('limits' in fields ? { limits: fields.limits } : {}),
     });
-    assert.equal((await adapter.attempt(openaiRequest())).outcome, outcome);
+    const result = await adapter.attempt(
+      openaiRequest('deadlineInMs' in fields ? { deadline: Date.now() + fields.deadlineInMs } : {}),
+    );
+    assert.equal(result.outcome, outcome);
   }
 });
 
-test('openai-agents-api: a hanging request ends at the turn limit or the deadline and is still cleaned up', async () => {
-  for (const fields of [{ limits: { turnMs: 20 } }, { deadlineInMs: 20 }]) {
-    const requests: string[] = [];
-    const createdEvent = created('example-gpt-large');
-    let opened = false;
-    const handler: Transport = (url, init) => {
-      requests.push(`${init.method} ${url}`);
-      if (init.method === 'POST' && url.endsWith('/agents/sessions') && !opened) {
-        opened = true;
-        // The stream opens with the session and then hangs until the turn's signal aborts it.
-        const body = new ReadableStream({
-          start(stream) {
-            stream.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(createdEvent)}\n\n`));
-            init.signal?.addEventListener('abort', () => stream.error(new Error('aborted')));
-          },
-        });
-        return Promise.resolve(new Response(body));
-      }
-      if (init.method === 'DELETE') return Promise.resolve(new Response(null, { status: 204 }));
-      return Promise.resolve(json({ status: 'cancelled' }));
-    };
-    const adapter = agentsApiProvider({
-      transport: handler,
-      sleep: noSleep,
-      limits: { usagePolls: 0, ...('limits' in fields ? fields.limits : {}) },
-    });
-    const result = await adapter.attempt(
-      openaiRequest(
-        'deadlineInMs' in fields ? { deadline: Date.now() + fields.deadlineInMs! } : {},
+test('openai-agents-api: a structured refusal ends the attempt as a refusal; twin without it completes', async () => {
+  const refused = api(
+    answers(() =>
+      json(
+        response('example-gpt-large', [
+          reasoning,
+          { ...message(''), content: [{ type: 'refusal', refusal: 'Not this one.' }] },
+        ]),
       ),
-    );
-    assert.equal(result.outcome, 'limit_exceeded');
-    assert.ok(requests.some((item) => item.startsWith('DELETE')));
-  }
+    ),
+  );
+  assert.equal((await refused.adapter.attempt(openaiRequest())).outcome, 'model_refused');
+  const plain = api(
+    answers(() => json(response('example-gpt-large', [reasoning, message('refusal is a word')]))),
+  );
+  const answered = await plain.adapter.attempt(openaiRequest());
+  assert.equal(answered.outcome, 'completed');
+  assert.equal(answered.text, 'refusal is a word');
 });
 
 test('a role call never switches billing, whatever an adapter declares; no subscription adapter serves role', async () => {
@@ -790,43 +820,6 @@ test('a role call never switches billing, whatever an adapter declares; no subsc
   );
 });
 
-test('openai-agents-api: a function result cut off by the turn limit is a limit; one that fails by itself is unavailability', async () => {
-  const action = {
-    type: 'function_call',
-    call_id: 'call-1',
-    turn_id: 'turn-1',
-    name: 'read_file',
-    arguments: '{}',
-  };
-  for (const [hang, outcome] of [
-    [true, 'limit_exceeded'],
-    [false, 'unavailable'],
-  ] as const) {
-    const t = transport(() =>
-      sse([
-        created('example-gpt-large'),
-        { type: 'agent.session.requires_action', session: { required_actions: [action] } },
-      ]),
-    );
-    const handler: Transport = (url, init) => {
-      if (init.method === 'POST' && JSON.stringify(init.body ?? '').includes('tool_result')) {
-        if (!hang) return Promise.reject(new TypeError('fetch failed'));
-        // The request hangs until the turn's signal aborts it.
-        return new Promise((_, reject) =>
-          init.signal?.addEventListener('abort', () => reject(new Error('aborted'))),
-        );
-      }
-      return t.handler(url, init);
-    };
-    const adapter = agentsApiProvider({
-      transport: handler,
-      sleep: noSleep,
-      limits: { usagePolls: 0, turnMs: 30 },
-    });
-    assert.equal((await adapter.attempt(openaiRequest())).outcome, outcome);
-  }
-});
-
 test('claude-cli: an assistant answer from another model than the session started with is evidenced', () => {
   const stream = (answerModel: string) =>
     lines([
@@ -844,33 +837,4 @@ test('claude-cli: an assistant answer from another model than the session starte
   );
   // The CLI's synthetic error message is no model evidence.
   assert.equal(classifyClaude(ran(stream('<synthetic>'))).evidencedModel, 'example-claude-large');
-});
-
-test('openai-agents-api: a structured refusal ends the attempt as a refusal; twin without it completes', async () => {
-  for (const marker of [
-    { type: 'agent.session.turn.output_refusal.done', turn_id: 'turn-1' },
-    {
-      type: 'agent.session.turn.output_item.done',
-      item: { type: 'message', content: [{ type: 'refusal' }] },
-    },
-    {
-      type: 'agent.session.turn.output_item.done',
-      item: { type: 'message', stop_reason: 'refusal' },
-    },
-  ]) {
-    const [first, ...rest] = completedTurn('example-gpt-large');
-    const refused = api(() => sse([first, marker, ...rest]));
-    assert.equal((await refused.adapter.attempt(openaiRequest())).outcome, 'model_refused');
-  }
-  const plain = api(() =>
-    sse([
-      ...completedTurn('example-gpt-large').slice(0, 1),
-      {
-        type: 'agent.session.turn.output_item.done',
-        item: { type: 'message', content: [{ type: 'output_text', text: 'refusal is a word' }] },
-      },
-      ...completedTurn('example-gpt-large').slice(1),
-    ]),
-  );
-  assert.equal((await plain.adapter.attempt(openaiRequest())).outcome, 'completed');
 });
