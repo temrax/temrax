@@ -10,8 +10,10 @@ export const recorded = {
   version: fixture('docker-version-1.44.txt'),
   list: fixture('docker-ls-1.44.txt'),
   inspect: fixture('docker-inspect-1.44.txt'),
+  probe: fixture('psql-probe.txt'),
+  probeLeased: fixture('psql-probe-leased.txt'),
   lease: fixture('psql-lease.txt'),
-  leaseExists: fixture('psql-lease-exists.txt'),
+  reap: fixture('psql-reap.txt'),
   status: fixture('psql-status.txt'),
   statusEmpty: fixture('psql-status-empty.txt'),
   cancel: fixture('psql-cancel.txt'),
@@ -54,6 +56,11 @@ export class FakeDocker {
   /** Container present: the answers of `container ls` and `container inspect`. */
   listed: string | null = recorded.list;
   inspected = recorded.inspect;
+  /** Answers of the next container inspect calls before inspected. */
+  inspections: string[] = [];
+  /** What container start does: its exit code and whether the container then runs. */
+  startCode = 0;
+  startRuns = true;
   version: Answer = { code: 0, stdout: recorded.version };
   ready: Answer[] = [];
   /** By default the recorded answer of the operation the script names. */
@@ -61,8 +68,9 @@ export class FakeDocker {
     const operation = /'operation', '([a-z]+)'/u.exec(input)?.[1];
     if (operation === 'status') return { code: 0, stdout: recorded.status };
     if (operation === 'cancel') return { code: 0, stdout: recorded.cancel };
-    if (operation === 'release' || operation === 'reap')
-      return { code: 0, stdout: recorded.release.replace('"release"', `"${operation}"`) };
+    if (operation === 'release') return { code: 0, stdout: recorded.release };
+    if (operation === 'reap') return { code: 0, stdout: recorded.reap };
+    if (operation === 'probe') return { code: 0, stdout: recorded.probe };
     return { code: 0, stdout: recorded.lease };
   };
   created = 0;
@@ -103,7 +111,8 @@ export class FakeDocker {
     if (first === 'version') return this.version;
     if (first !== 'container') return { code: 125 };
     if (second === 'ls') return { code: 0, stdout: this.listed ?? '' };
-    if (second === 'inspect') return { code: 0, stdout: this.inspected };
+    if (second === 'inspect')
+      return { code: 0, stdout: this.inspections.shift() ?? this.inspected };
     if (second === 'run') {
       this.created += 1;
       this.listed = recorded.list;
@@ -111,10 +120,11 @@ export class FakeDocker {
     }
     if (second === 'start') {
       this.started += 1;
-      this.inspected = inspectWith((value) => {
-        value.State.Status = 'running';
-      });
-      return { code: 0, stdout: containerId + '\n' };
+      if (this.startRuns)
+        this.inspected = inspectWith((value) => {
+          value.State.Status = 'running';
+        });
+      return { code: this.startCode, stdout: containerId + '\n' };
     }
     if (second === 'exec' && command.args.includes('pg_isready'))
       return this.ready.shift() ?? { code: 0 };

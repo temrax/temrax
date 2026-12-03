@@ -43,8 +43,11 @@ const clientEnv: Record<string, string> = Object.fromEntries(
 );
 const hex = (bytes: number) => randomBytes(bytes).toString('hex');
 const holder = (): LeaseHolder => ({ acquisition: hex(16), entry: 'load' });
+// Every supervised call: lane, the first three arguments, exit code, duration and the start of its
+// standard error, shown only when a lease fails.
+const trace: string[] = [];
 const leased = (outcome: LeaseOutcome) => {
-  assert.equal(outcome.outcome, 'leased', JSON.stringify(outcome));
+  assert.equal(outcome.outcome, 'leased', [JSON.stringify(outcome), ...trace].join('\n'));
   return outcome as Extract<LeaseOutcome, { outcome: 'leased' }>;
 };
 function filesBelow(folder: string): string[] {
@@ -99,7 +102,23 @@ test(
     const executions = new Map<string, ToolExecution>();
     const execution = (lane: string): ToolExecution => {
       let found = executions.get(lane);
-      if (!found) executions.set(lane, (found = nativeExecution(join(root, 'jobs', lane))));
+      if (!found) {
+        const inner = nativeExecution(join(root, 'jobs', lane));
+        found = async (command) => {
+          const start = Date.now();
+          const head = lane + ' ' + command.args.slice(0, 3).join(' ');
+          try {
+            const result = await inner(command);
+            const error = result.stderr.trim().replace(/\s+/gu, ' ').slice(0, 200);
+            trace.push(`${head} -> ${result.code} ${Date.now() - start} ms ${error}`);
+            return result;
+          } catch (error) {
+            trace.push(`${head} -> threw ${String(error)}`);
+            throw error;
+          }
+        };
+        executions.set(lane, found);
+      }
       return found;
     };
     const adapter = postgresDockerAdapter({
@@ -156,7 +175,12 @@ test(
     );
 
     // Use: each holder writes into its own database with the environment it was given.
-    const use = (lease: ReturnType<typeof leased>, lane: string, statement: string) =>
+    const use = (
+      lease: ReturnType<typeof leased>,
+      lane: string,
+      statement: string,
+      database = lease.environment.PGDATABASE!,
+    ) =>
       execution(lane)({
         executable: docker,
         cwd: root,
@@ -176,7 +200,7 @@ test(
           '--username',
           lease.environment.PGUSER!,
           '--dbname',
-          lease.environment.PGDATABASE!,
+          database,
           '--command',
           statement,
         ],
@@ -194,6 +218,28 @@ test(
       assert.equal(result.code, 0, result.stderr);
       assert.equal(result.stdout.trim(), '1');
     }
+    // Isolation: a holder's role reaches neither another holder's database, nor the maintenance
+    // database, nor the template, and cannot change the template.
+    for (const target of [leaseB.lease, 'postgres', 'template1', 'temrax_template_1']) {
+      const denied = await use(leaseA, 'use-a', 'SELECT 1', target);
+      assert.notEqual(denied.code, 0, target);
+    }
+    const altered = await use(
+      leaseA,
+      'use-a',
+      'ALTER DATABASE temrax_template_1 WITH ALLOW_CONNECTIONS true',
+    );
+    assert.notEqual(altered.code, 0);
+    assert.equal(
+      sql(`SELECT datallowconn FROM pg_database WHERE datname = 'temrax_template_1'`),
+      'f',
+    );
+    assert.equal(
+      sql(
+        `SELECT rolsuper OR rolcreatedb OR rolcreaterole FROM pg_roles WHERE rolname = '${leaseA.environment.PGUSER}'`,
+      ),
+      'f',
+    );
     const hostPsql =
       process.platform === 'win32'
         ? null
@@ -226,6 +272,7 @@ test(
       outcome: 'refused',
       reason: 'conflict',
     });
+    assert.equal(sql(`SELECT count(*) FROM pg_database WHERE datname = '${leaseA.lease}'`), '1');
 
     // Cancel ends B's work in progress; its database stays until release or reap.
     const sleeping = use(leaseB, 'use-b', 'SELECT pg_sleep(60)');
@@ -262,9 +309,11 @@ test(
     );
     assert.deepEqual((await adapter.status(resource)).leases, []);
 
-    // A holder that crashed while building: reap removes its build database.
+    // A holder that crashed between marking its build database as a template and publishing it:
+    // reap clears the mark and removes it.
     const c = holder();
     sql(`CREATE DATABASE temrax_b_${c.acquisition}`);
+    sql(`ALTER DATABASE temrax_b_${c.acquisition} WITH IS_TEMPLATE true ALLOW_CONNECTIONS false`);
     assert.deepEqual(await adapter.reap(resource, c, null), { outcome: 'ended' });
     assert.equal(
       sql(`SELECT count(*) FROM pg_database WHERE datname = 'temrax_b_${c.acquisition}'`),
@@ -319,6 +368,8 @@ test(
       plain(['container', 'inspect', '--format', '{{.Id}} {{.State.Status}}', container]).trim(),
       containerId + ' running',
     );
+    assert.equal(sql(`SELECT count(*) FROM pg_roles WHERE rolname LIKE 'temrax_r_%'`), '0');
+    assert.equal(sql(`SELECT count(*) FROM pg_database WHERE datname ~ '^temrax_[lb]_'`), '0');
     const secrets = [leaseA.environment.PGPASSWORD!, leaseD.environment.PGPASSWORD!];
     const records = filesBelow(join(root, 'jobs'));
     assert.ok(records.length > 0);

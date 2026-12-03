@@ -28,8 +28,11 @@ import {
   applicationName,
   endScript,
   leaseDatabase,
+  leaseRole,
   leaseScript,
+  probeScript,
   readAnswer,
+  scramVerifier,
   statusScript,
   type EndOperation,
   type PostgresAnswer,
@@ -69,7 +72,6 @@ class Stop {
 }
 interface Container {
   readonly id: string;
-  readonly password: string;
 }
 interface Call {
   readonly lane: string;
@@ -80,6 +82,8 @@ interface Call {
 export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceAdapter {
   const clock = options.clock ?? Date.now;
   const pollMs = options.pollMs ?? 500;
+  /** Polls for a container another caller is starting, at most this many times. */
+  const startWaits = 20;
   const endWaitMs = options.endWaitMs ?? 120000;
   const lanes = new Lanes(options.execution);
   const baseEnv = dockerEnvironment(options.environment);
@@ -155,35 +159,51 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
     create: boolean,
   ): Promise<Container | null> {
     const readers = await connect(call);
-    let found = await find(call, readers, resource);
-    if (found === null) {
-      if (!create) return null;
-      const password = randomBytes(32).toString('hex');
-      const created = await docker(
-        call,
-        dockerArgs.create(resource),
-        '',
-        { POSTGRES_PASSWORD: password },
-        [password],
-      );
-      if (created.kind !== 'exited') throw interrupted(created);
-      // A refused creation (a name taken meanwhile, a port in use) is judged by what exists now.
-      found = await find(call, readers, resource);
-      if (found === null) throw new Stop('unavailable');
-    }
-    if (found.fit.fit !== 'own') throw new Stop('conflict');
-    if (!found.fit.running) {
-      if (found.fit.state !== 'exited' && found.fit.state !== 'created')
-        throw new Stop('unavailable');
-      const started = await docker(call, dockerArgs.start(found.id));
-      if (started.kind !== 'exited') throw interrupted(started);
-      if (started.code !== 0) throw new Stop('unavailable');
-    }
+    let created = false;
+    let started = false;
+    let waits = 0;
+    // Every step is judged by what Docker shows afterwards, not by its exit code: another caller
+    // may create or start the same container at the same moment.
     for (;;) {
-      const ready = await docker(call, dockerArgs.ready(found.id));
-      if (ready.kind !== 'exited') throw interrupted(ready);
-      if (ready.code === 0) return { id: found.id, password: found.fit.password };
-      if (ready.code !== 1 && ready.code !== 2) throw new Stop('tool_failed');
+      const found = await find(call, readers, resource);
+      if (found === null) {
+        if (!create) return null;
+        if (created) throw new Stop('unavailable');
+        created = true;
+        const password = randomBytes(32).toString('hex');
+        const answer = await docker(
+          call,
+          dockerArgs.create(resource),
+          '',
+          { POSTGRES_PASSWORD: password },
+          [password],
+        );
+        if (answer.kind !== 'exited') throw interrupted(answer);
+        continue;
+      }
+      if (found.fit.fit !== 'own') throw new Stop('conflict');
+      if (found.fit.running) return ready(call, found.id);
+      const stopped = found.fit.state === 'exited' || found.fit.state === 'created';
+      if (!stopped && found.fit.state !== 'restarting') throw new Stop('unavailable');
+      if (stopped && !started) {
+        started = true;
+        const answer = await docker(call, dockerArgs.start(found.id));
+        if (answer.kind !== 'exited') throw interrupted(answer);
+        continue;
+      }
+      // Starting elsewhere, or not started by this caller's start: wait a bounded while.
+      waits += 1;
+      if (waits > startWaits || clock() + pollMs >= call.deadline) throw new Stop('unavailable');
+      await new Promise((resolve) => setTimeout(resolve, pollMs));
+    }
+  }
+  /** Waits until PostgreSQL in the container accepts connections over TCP. */
+  async function ready(call: Call, id: string): Promise<Container> {
+    for (;;) {
+      const answer = await docker(call, dockerArgs.ready(id));
+      if (answer.kind !== 'exited') throw interrupted(answer);
+      if (answer.code === 0) return { id };
+      if (answer.code !== 1 && answer.code !== 2) throw new Stop('tool_failed');
       if (clock() + pollMs >= call.deadline) throw new Stop('deadline_passed');
       await new Promise((resolve) => setTimeout(resolve, pollMs));
     }
@@ -203,15 +223,27 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
       throw new Stop('tool_failed');
     }
   }
-  function environment(resource: PostgresDockerResource, lease: string, password: string) {
+  /** The run environment of one lease: its own role and database, never the superuser. */
+  function environment(
+    resource: PostgresDockerResource,
+    lease: string,
+    role: string,
+    password: string,
+  ) {
     const port = String(resource.port);
+    // Built through the URL API, which also percent-encodes the user information.
+    const url = new URL('postgresql://127.0.0.1');
+    url.username = role;
+    url.password = password;
+    url.port = port;
+    url.pathname = '/' + lease;
     return {
       PGHOST: '127.0.0.1',
       PGPORT: port,
       PGDATABASE: lease,
-      PGUSER: 'postgres',
+      PGUSER: role,
       PGPASSWORD: password,
-      DATABASE_URL: `postgresql://postgres:${password}@127.0.0.1:${port}/${lease}`,
+      DATABASE_URL: url.href,
     };
   }
   const acquisitionPattern = /^[0-9a-f]{32}$/u;
@@ -231,35 +263,48 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
       signal: request.signal,
     };
     const name = leaseDatabase(holder.acquisition);
-    // Set once the lease script may have created something of this holder; cleared when the
-    // script reports an earlier lease of the holder, which is not this call's to remove.
-    let created = false;
+    const role = leaseRole(holder.acquisition);
+    const application = applicationName(holder.acquisition);
+    const cleanup = (): Promise<EndOutcome> =>
+      end('reap', resource, holder, { lane: call.lane, deadline: clock() + endWaitMs });
+    // Set only after the probe proved that the holder had no lease database: from then on
+    // everything of the holder in the container was made by this call (its lane runs one call
+    // at a time, and an acquisition belongs to one hold), so a failure may remove it.
+    let owned = false;
     try {
       const container = await ensure(call, resource, true);
       if (container === null) throw new Stop('unavailable');
-      created = true;
+      const probe = await psql(
+        call,
+        container,
+        application,
+        probeScript(holder.acquisition, request.deadline - clock()),
+      );
+      if (probe.operation !== 'probe') throw new Stop('tool_failed');
+      if (probe.leased) throw new Stop('conflict');
+      owned = true;
+      // Leftovers of an attempt of this holder that ended before its answer.
+      if (probe.leftover && (await cleanup()).outcome !== 'ended') {
+        owned = false;
+        throw new Stop('tool_failed');
+      }
+      const password = randomBytes(32).toString('hex');
       const answer = await psql(
         call,
         container,
-        applicationName(holder.acquisition),
-        leaseScript(holder.acquisition, request.deadline - clock()),
+        application,
+        leaseScript(holder.acquisition, request.deadline - clock(), scramVerifier(password)),
       );
-      if (answer.operation !== 'lease') throw new Stop('tool_failed');
-      if (answer.state === 'exists') {
-        created = false;
-        throw new Stop('conflict');
-      }
-      if (!answer.same) throw new Stop('conflict');
+      if (answer.operation !== 'lease' || !answer.same)
+        throw new Stop(answer.operation === 'lease' ? 'conflict' : 'tool_failed');
       return {
         outcome: 'leased',
         lease: name,
-        environment: environment(resource, name, container.password),
+        environment: environment(resource, name, role, password),
       };
     } catch (error) {
-      // A refused lease leaves nothing behind where the adapter can prove it; what it cannot
-      // remove now, `reap` finds by the holder's names.
-      if (created)
-        await end('reap', resource, holder, { lane: call.lane, deadline: clock() + endWaitMs });
+      // What this call made and cannot remove now, `reap` finds by the holder's names.
+      if (owned) await cleanup();
       return { outcome: 'refused', reason: error instanceof Stop ? error.reason : 'tool_failed' };
     }
   }
@@ -281,7 +326,14 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
         endScript(operation, holder.acquisition, call.deadline - clock()),
       );
       if (answer.operation !== operation) throw new Stop('tool_failed');
-      if (answer.databases === 0 && answer.sessions === 0) return { outcome: 'ended' };
+      const clear =
+        answer.operation === 'cancel'
+          ? answer.databases === 0 && answer.sessions === 0
+          : (answer.operation === 'release' || answer.operation === 'reap') &&
+            answer.databases === 0 &&
+            answer.roles === 0 &&
+            answer.sessions === 0;
+      if (clear) return { outcome: 'ended' };
       return { outcome: 'unconfirmed', reason: 'end_unconfirmed' };
     } catch (error) {
       if (error instanceof Stop && error.reason === 'conflict')
@@ -322,15 +374,10 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
         if (found === null) return { available: false, leases: [], reason: 'unavailable' };
         if (found.fit.fit !== 'own') return { available: false, leases: null, reason: 'conflict' };
         if (!found.fit.running) return { available: false, leases: null, reason: 'unavailable' };
-        const ready = await docker(call, dockerArgs.ready(found.id));
-        if (ready.kind !== 'exited' || ready.code !== 0)
+        const accepting = await docker(call, dockerArgs.ready(found.id));
+        if (accepting.kind !== 'exited' || accepting.code !== 0)
           return { available: false, leases: null, reason: 'unavailable' };
-        const answer = await psql(
-          call,
-          { id: found.id, password: found.fit.password },
-          'temrax-status',
-          statusScript(endWaitMs),
-        );
+        const answer = await psql(call, { id: found.id }, 'temrax-status', statusScript(endWaitMs));
         if (answer.operation !== 'status') throw new Stop('tool_failed');
         return { available: true, leases: answer.leases, reason: null };
       } catch (error) {

@@ -9,7 +9,14 @@ import {
   fitOf,
   readVersion,
 } from '../src/docker.ts';
-import { endScript, leaseScript, readAnswer, statusScript } from '../src/postgres.ts';
+import {
+  endScript,
+  leaseScript,
+  probeScript,
+  readAnswer,
+  scramVerifier,
+  statusScript,
+} from '../src/postgres.ts';
 import {
   FakeDocker,
   containerId,
@@ -69,6 +76,11 @@ test('lease creates the shared container once, waits until it is ready and clone
   fake.ready = [{ code: 2 }, { code: 1 }, { code: 0 }];
   const outcome = await lease(adapter(fake));
   const name = 'temrax_l_' + 'a'.repeat(32);
+  const role = 'temrax_r_' + 'a'.repeat(32);
+  assert.equal(outcome.outcome, 'leased');
+  const environment = outcome.outcome === 'leased' ? outcome.environment : {};
+  const secret = environment.PGPASSWORD!;
+  assert.match(secret, /^[0-9a-f]{64}$/);
   assert.deepEqual(outcome, {
     outcome: 'leased',
     lease: name,
@@ -76,28 +88,45 @@ test('lease creates the shared container once, waits until it is ready and clone
       PGHOST: '127.0.0.1',
       PGPORT: '25432',
       PGDATABASE: name,
-      PGUSER: 'postgres',
-      PGPASSWORD: password,
-      DATABASE_URL: `postgresql://postgres:${password}@127.0.0.1:25432/${name}`,
+      PGUSER: role,
+      PGPASSWORD: secret,
+      DATABASE_URL: environment.DATABASE_URL,
     },
   });
+  const url = new URL(environment.DATABASE_URL!);
+  assert.deepEqual(
+    [url.protocol, url.username, url.password, url.hostname, url.port, url.pathname],
+    ['postgresql:', role, secret, '127.0.0.1', '25432', '/' + name],
+  );
   assert.equal(fake.created, 1);
   assert.equal(fake.started, 0);
   onlyAllowed(fake);
   const create = fake.calls.find((call) => call.args[1] === 'run')!;
-  const generated = create.env.POSTGRES_PASSWORD!;
-  assert.match(generated, /^[0-9a-f]{64}$/);
-  assert.deepEqual(create.sensitiveValues, [generated]);
+  const superuser = create.env.POSTGRES_PASSWORD!;
+  assert.match(superuser, /^[0-9a-f]{64}$/);
+  assert.notEqual(superuser, secret);
+  assert.deepEqual(create.sensitiveValues, [superuser]);
   for (const call of fake.calls) {
     assert.equal(call.lane, 'holder-' + 'a'.repeat(32));
     assert.equal(call.env.DOCKER_API_VERSION, '1.44');
     assert.equal(Object.hasOwn(call.env, 'TOY_TOKEN'), false);
-    assert.ok(!call.args.some((arg) => arg.includes(generated) || arg.includes(password)));
-    assert.ok(!call.input.includes(password));
+    for (const value of [superuser, secret, password]) {
+      assert.ok(!call.args.some((arg) => arg.includes(value)));
+      assert.ok(!call.input.includes(value));
+    }
   }
-  const script = fake.calls.find((call) => call.args.includes('psql'))!.input;
-  assert.ok(script.includes(`CREATE DATABASE ${name} TEMPLATE temrax_template_1;`));
-  assert.ok(script.includes('pg_advisory_lock('));
+  // The recorded superuser password of the container never reaches a holder.
+  assert.ok(!JSON.stringify(outcome).includes(password));
+  const scripts = fake.calls.filter((call) => call.args.includes('psql')).map((call) => call.input);
+  assert.equal(scripts.length, 2);
+  assert.ok(scripts[0]!.includes(`'operation', 'probe'`));
+  assert.ok(
+    scripts[1]!.includes(`CREATE DATABASE ${name} TEMPLATE temrax_template_1 OWNER ${role};`),
+  );
+  assert.ok(scripts[1]!.includes(`REVOKE ALL ON DATABASE ${name} FROM PUBLIC;`));
+  assert.ok(scripts[1]!.includes('NOSUPERUSER NOCREATEDB NOCREATEROLE'));
+  assert.ok(scripts[1]!.includes(`PASSWORD 'SCRAM-SHA-256$4096:`));
+  assert.ok(scripts[1]!.includes('pg_advisory_lock('));
 });
 
 test('every Docker call is one of the built argument vectors; nothing is passed through', async () => {
@@ -191,6 +220,46 @@ test('a stopped own container is started, never recreated; other states refuse u
   }
 });
 
+test('a container another caller creates or starts at the same moment is judged by what Docker shows', async () => {
+  const exited = inspectWith((v) => (v.State.Status = 'exited'));
+  const created = inspectWith((v) => (v.State.Status = 'created'));
+  // This caller's start fails because another caller starts it: the container runs afterwards.
+  const raced = new FakeDocker();
+  raced.inspected = created;
+  raced.startCode = 1;
+  raced.startRuns = false;
+  raced.inspections = [created, created, created];
+  const racedLease = lease(adapter(raced));
+  setTimeout(() => (raced.inspected = recorded.inspect), 5);
+  assert.equal((await racedLease).outcome, 'leased');
+  assert.equal(raced.started, 1);
+  assert.equal(raced.created, 0);
+  // A start that fails and a container that stays stopped refuse after a bounded wait.
+  const stuck = new FakeDocker();
+  stuck.inspected = exited;
+  stuck.startCode = 1;
+  stuck.startRuns = false;
+  assert.deepEqual(await lease(adapter(stuck)), { outcome: 'refused', reason: 'unavailable' });
+  assert.equal(stuck.started, 1);
+  // A creation refused because another caller created the container first: that one is used.
+  const second = new FakeDocker();
+  second.listed = null;
+  second.inspections = [created];
+  assert.equal((await lease(adapter(second))).outcome, 'leased');
+  assert.deepEqual([second.created, second.started], [1, 1]);
+  // A creation that leaves no container refuses; nothing is created twice.
+  const failed = new FakeDocker();
+  failed.listed = null;
+  const execution = failed.execution;
+  failed.execution = (lane) => async (command) => {
+    const result = await execution(lane)(command);
+    if (command.args[1] === 'run') failed.listed = null;
+    return result;
+  };
+  assert.deepEqual(await lease(adapter(failed)), { outcome: 'refused', reason: 'unavailable' });
+  assert.equal(failed.created, 1);
+});
+
 test('claim 8: Docker answers are read exactly; anything unknown never leases', async () => {
   const version = JSON.parse(recorded.version);
   const cases: [Partial<FakeDocker> & { psqlAnswer?: Answer }, string][] = [
@@ -243,40 +312,68 @@ test('claim 8: Docker answers are read exactly; anything unknown never leases', 
     [{ inspected: inspectWith((v) => (v.Id = 'ab'.repeat(32))) }, 'tool_failed'],
     [{ inspected: inspectWith((v) => (v.Config.Env = 'POSTGRES_PASSWORD')) }, 'tool_failed'],
     [{ inspected: inspectWith((v) => (v.State.Status = 1)) }, 'tool_failed'],
-    [{ psqlAnswer: { code: 3, stdout: '' } }, 'tool_failed'],
-    [
-      {
-        psqlAnswer: {
-          code: 0,
-          stdout: recorded.lease.replace('temrax-postgres-1', 'temrax-postgres-2'),
-        },
-      },
-      'tool_failed',
-    ],
-    [
-      { psqlAnswer: { code: 0, stdout: recorded.lease.replace('}', ', "extra" : 1}') } },
-      'tool_failed',
-    ],
-    [
-      { psqlAnswer: { code: 0, stdout: recorded.lease.replace('"created"', '"made"') } },
-      'tool_failed',
-    ],
-    [{ psqlAnswer: { code: 0, stdout: recorded.lease.replace('true', '"true"') } }, 'tool_failed'],
-    [{ psqlAnswer: { code: 0, stdout: recorded.lease + recorded.lease } }, 'tool_failed'],
-    [{ psqlAnswer: { code: 0, stdout: recorded.release } }, 'tool_failed'],
-    [{ psqlAnswer: { code: 0, stdout: recorded.leaseExists } }, 'conflict'],
     [{ ready: [{ code: 3 }] }, 'tool_failed'],
     [{ ready: [{ code: 127 }] }, 'tool_failed'],
   ];
   for (const [change, reason] of cases) {
     const fake = new FakeDocker();
-    const { psqlAnswer, ...rest } = change;
-    Object.assign(fake, rest);
-    if (psqlAnswer) fake.psql = () => psqlAnswer;
+    Object.assign(fake, change);
     assert.deepEqual(
       await lease(adapter(fake)),
       { outcome: 'refused', reason },
       JSON.stringify(change).slice(0, 160),
+    );
+  }
+  // PostgreSQL's answers: the probe's and the lease script's, each read exactly.
+  const twice = (text: string, member: string) => text.replace('}', `, ${member}}`);
+  const psqlCases: [Answer, Answer, string][] = [
+    [{ code: 0, stdout: recorded.probeLeased }, { code: 0, stdout: recorded.lease }, 'conflict'],
+    [{ code: 3 }, { code: 0, stdout: recorded.lease }, 'tool_failed'],
+    [
+      { code: 0, stdout: recorded.probe.replace('false', '0') },
+      { code: 0, stdout: recorded.lease },
+      'tool_failed',
+    ],
+    [
+      { code: 0, stdout: twice(recorded.probeLeased, '"leased" : false') },
+      { code: 0, stdout: recorded.lease },
+      'tool_failed',
+    ],
+    [{ code: 0, stdout: recorded.probe }, { code: 3 }, 'tool_failed'],
+    [
+      { code: 0, stdout: recorded.probe },
+      { code: 0, stdout: recorded.lease.replace('temrax-postgres-1', 'temrax-postgres-2') },
+      'tool_failed',
+    ],
+    [
+      { code: 0, stdout: recorded.probe },
+      { code: 0, stdout: twice(recorded.lease, '"extra" : 1') },
+      'tool_failed',
+    ],
+    [
+      { code: 0, stdout: recorded.probe },
+      { code: 0, stdout: twice(recorded.lease, '"same" : true') },
+      'tool_failed',
+    ],
+    [
+      { code: 0, stdout: recorded.probe },
+      { code: 0, stdout: recorded.lease.replace('"built" : true', '"built" : 1') },
+      'tool_failed',
+    ],
+    [
+      { code: 0, stdout: recorded.probe },
+      { code: 0, stdout: recorded.lease + recorded.lease },
+      'tool_failed',
+    ],
+    [{ code: 0, stdout: recorded.probe }, { code: 0, stdout: recorded.release }, 'tool_failed'],
+  ];
+  for (const [probe, leased, reason] of psqlCases) {
+    const fake = new FakeDocker();
+    fake.psql = answering(probe, leased);
+    assert.deepEqual(
+      await lease(adapter(fake)),
+      { outcome: 'refused', reason },
+      JSON.stringify([probe, leased]).slice(0, 200),
     );
   }
   // A container whose name only contains the configured one is not it: creation follows.
@@ -286,44 +383,92 @@ test('claim 8: Docker answers are read exactly; anything unknown never leases', 
   assert.equal(fake.created, 1);
 });
 
+/** Answers the probe, the lease script and the reap script; records each script. */
+function answering(
+  probe: Answer,
+  leased: Answer,
+  reaped: Answer = { code: 0, stdout: recorded.reap },
+) {
+  const scripts: string[] = [];
+  const respond = (input: string): Answer => {
+    scripts.push(input);
+    if (input.includes(`'operation', 'probe'`)) return probe;
+    if (input.includes(`'operation', 'reap'`)) return reaped;
+    return leased;
+  };
+  return Object.assign(respond, { scripts });
+}
+const kinds = (scripts: readonly string[]) =>
+  scripts.map((script) => /'operation', '([a-z]+)'/u.exec(script)![1]);
+
 test('a clone that differs from its template is removed and refused', async () => {
   const fake = new FakeDocker();
-  const scripts: string[] = [];
-  fake.psql = (input) => {
-    scripts.push(input);
-    return scripts.length === 1
-      ? { code: 0, stdout: recorded.lease.replace('"same" : true', '"same" : false') }
-      : { code: 0, stdout: recorded.release.replace('"release"', '"reap"') };
-  };
+  const respond = answering(
+    { code: 0, stdout: recorded.probe },
+    { code: 0, stdout: recorded.lease.replace('"same" : true', '"same" : false') },
+  );
+  fake.psql = respond;
   assert.deepEqual(await lease(adapter(fake)), { outcome: 'refused', reason: 'conflict' });
-  assert.equal(scripts.length, 2);
-  assert.ok(scripts[1]!.includes('DROP DATABASE IF EXISTS temrax_l_' + 'a'.repeat(32)));
+  assert.deepEqual(kinds(respond.scripts), ['probe', 'lease', 'reap']);
+  assert.ok(respond.scripts[2]!.includes('DROP DATABASE IF EXISTS temrax_l_' + 'a'.repeat(32)));
+  assert.ok(respond.scripts[2]!.includes('DROP ROLE IF EXISTS temrax_r_' + 'a'.repeat(32)));
 });
 
-test('a lease that fails once its script ran reaps the holder; an earlier lease is kept', async () => {
-  for (const [first, reason, reaped] of [
-    [{ code: 3, stdout: '' }, 'tool_failed', true],
-    [{ code: null, started: false, expired: true }, 'deadline_passed', true],
-    [{ code: 0, stdout: 'toy\n' }, 'tool_failed', true],
-    [{ code: 0, stdout: recorded.leaseExists }, 'conflict', false],
+test('only what a lease made is removed: a failed lease reaps, an earlier lease is kept', async () => {
+  const probe: Answer = { code: 0, stdout: recorded.probe };
+  // After the probe found no lease of the holder, a failed or unknown lease script is reaped.
+  for (const [leased, reason] of [
+    [{ code: 3 }, 'tool_failed'],
+    [{ code: null, started: false, expired: true }, 'deadline_passed'],
+    [{ code: 0, stdout: 'toy\n' }, 'tool_failed'],
   ] as const) {
     const fake = new FakeDocker();
-    const scripts: string[] = [];
-    fake.psql = (input) => {
-      scripts.push(input);
-      return scripts.length === 1
-        ? first
-        : { code: 0, stdout: recorded.release.replace('"release"', '"reap"') };
-    };
+    const respond = answering(probe, leased);
+    fake.psql = respond;
     assert.deepEqual(await lease(adapter(fake)), { outcome: 'refused', reason });
-    assert.equal(scripts.length, reaped ? 2 : 1, JSON.stringify(first));
-    if (reaped) assert.ok(scripts[1]!.includes(`'operation', 'reap'`));
+    assert.deepEqual(kinds(respond.scripts), ['probe', 'lease', 'reap'], JSON.stringify(leased));
   }
-  // Before the script ran nothing was created, so nothing is reaped.
-  const fake = new FakeDocker();
-  fake.ready = [{ code: 3 }];
-  assert.deepEqual(await lease(adapter(fake)), { outcome: 'refused', reason: 'tool_failed' });
-  assert.ok(!fake.calls.some((call) => call.args.includes('psql')));
+  // An existing lease, or a probe that failed or whose answer is unknown: nothing is removed.
+  for (const [answer, reason] of [
+    [{ code: 0, stdout: recorded.probeLeased }, 'conflict'],
+    [{ code: 3 }, 'tool_failed'],
+    [{ code: null, started: false, expired: true }, 'deadline_passed'],
+    [{ code: 0, stdout: 'toy\n' }, 'tool_failed'],
+  ] as const) {
+    const fake = new FakeDocker();
+    const respond = answering(answer, { code: 0, stdout: recorded.lease });
+    fake.psql = respond;
+    assert.deepEqual(await lease(adapter(fake)), { outcome: 'refused', reason });
+    assert.deepEqual(kinds(respond.scripts), ['probe'], JSON.stringify(answer));
+  }
+  // Leftovers of an earlier attempt of the holder are reaped before the lease script.
+  const leftover = {
+    code: 0,
+    stdout: recorded.probe.replace('"leftover" : false', '"leftover" : true'),
+  };
+  const cleaned = new FakeDocker();
+  const respond = answering(leftover, { code: 0, stdout: recorded.lease });
+  cleaned.psql = respond;
+  assert.equal((await lease(adapter(cleaned))).outcome, 'leased');
+  assert.deepEqual(kinds(respond.scripts), ['probe', 'reap', 'lease']);
+  // Leftovers that do not go refuse before the lease script, and are not reaped twice.
+  const stuck = new FakeDocker();
+  const stuckRespond = answering(
+    leftover,
+    { code: 0, stdout: recorded.lease },
+    {
+      code: 0,
+      stdout: recorded.reap.replace('"roles" : 0', '"roles" : 1'),
+    },
+  );
+  stuck.psql = stuckRespond;
+  assert.deepEqual(await lease(adapter(stuck)), { outcome: 'refused', reason: 'tool_failed' });
+  assert.deepEqual(kinds(stuckRespond.scripts), ['probe', 'reap']);
+  // Before any script ran nothing was made, so nothing is reaped.
+  const early = new FakeDocker();
+  early.ready = [{ code: 3 }];
+  assert.deepEqual(await lease(adapter(early)), { outcome: 'refused', reason: 'tool_failed' });
+  assert.ok(!early.calls.some((call) => call.args.includes('psql')));
 });
 
 test('ends are ended only when the counts prove nothing of the holder remains', async () => {
@@ -334,94 +479,52 @@ test('ends are ended only when the counts prove nothing of the holder remains', 
     () => a.reap(resource, holder('a'), null),
     () => a.reap(resource, holder('a'), name),
   ];
-  const answers: [Answer, string][] = [
+  // One answer per operation: `cancel` counts build databases and sessions, `release` and `reap`
+  // also the role; `counts` gives the numbers (or other token texts) in that order.
+  const shaped = (operation: string, counts: readonly string[], format = 'temrax-postgres-1') => {
+    const keys =
+      operation === 'cancel' ? ['databases', 'sessions'] : ['databases', 'roles', 'sessions'];
+    const members = keys.map((key, index) => `"${key}" : ${counts[index] ?? counts.at(-1)}`);
+    return `{"format" : "${format}", "operation" : "${operation}", ${members.join(', ')}}\n`;
+  };
+  const cases: [(operation: string) => Answer, string][] = [
+    [(op) => ({ code: 0, stdout: shaped(op, ['0']) }), 'ended'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['1', '0']) }), 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['0', '2', '2']) }), 'unconfirmed'],
+    // A role left (release, reap) or a session left (cancel).
+    [(op) => ({ code: 0, stdout: shaped(op, ['0', '1', '0']) }), 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['-1', '0']) }), 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['-1e-400', '0']) }), 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['-0', '0']) }), 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['0.0', '0']) }), 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['0e0', '0']) }), 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['"0"', '0']) }), 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['1, "databases" : 0', '0']) }), 'unconfirmed'],
     [
-      {
-        code: 0,
-        stdout:
-          '{"format" : "temrax-postgres-1", "operation" : "OP", "databases" : 0, "sessions" : 0}\n',
-      },
-      'ended',
-    ],
-    [
-      {
-        code: 0,
-        stdout:
-          '{"format" : "temrax-postgres-1", "operation" : "OP", "databases" : 1, "sessions" : 0}\n',
-      },
+      (op) => ({ code: 0, stdout: shaped(op === 'cancel' ? 'release' : 'cancel', ['0']) }),
       'unconfirmed',
     ],
-    [
-      {
-        code: 0,
-        stdout:
-          '{"format" : "temrax-postgres-1", "operation" : "OP", "databases" : 0, "sessions" : 2}\n',
-      },
-      'unconfirmed',
-    ],
-    [
-      {
-        code: 0,
-        stdout:
-          '{"format" : "temrax-postgres-1", "operation" : "OP", "databases" : -1, "sessions" : 0}\n',
-      },
-      'unconfirmed',
-    ],
-    [
-      {
-        code: 0,
-        stdout:
-          '{"format" : "temrax-postgres-1", "operation" : "OP", "databases" : "0", "sessions" : 0}\n',
-      },
-      'unconfirmed',
-    ],
-    [
-      {
-        code: 0,
-        stdout:
-          '{"format" : "temrax-postgres-1", "operation" : "lease", "databases" : 0, "sessions" : 0}\n',
-      },
-      'unconfirmed',
-    ],
-    [
-      {
-        code: 0,
-        stdout:
-          '{"format" : "temrax-postgres-0", "operation" : "OP", "databases" : 0, "sessions" : 0}\n',
-      },
-      'unconfirmed',
-    ],
-    [{ code: 3, stdout: '' }, 'unconfirmed'],
-    [{ code: 0, throws: true }, 'unconfirmed'],
-    [{ code: 0, confirmedEnd: false, stdout: '{}' }, 'unconfirmed'],
-    [
-      {
-        code: 0,
-        confirmedEnd: false,
-        stdout:
-          '{"format" : "temrax-postgres-1", "operation" : "OP", "databases" : 0, "sessions" : 0}\n',
-      },
-      'unconfirmed',
-    ],
-    [{ code: null, started: false }, 'unconfirmed'],
+    [(op) => ({ code: 0, stdout: shaped(op, ['0'], 'temrax-postgres-0') }), 'unconfirmed'],
+    [() => ({ code: 3, stdout: '' }), 'unconfirmed'],
+    [() => ({ code: 0, throws: true }), 'unconfirmed'],
+    [() => ({ code: 0, confirmedEnd: false, stdout: '{}' }), 'unconfirmed'],
+    [(op) => ({ code: 0, confirmedEnd: false, stdout: shaped(op, ['0']) }), 'unconfirmed'],
+    [() => ({ code: null, started: false }), 'unconfirmed'],
   ];
   const operations = ['release', 'cancel', 'reap', 'reap'];
-  for (const [answer, expected] of answers)
+  for (const [answer, expected] of cases)
     for (const [index, operation] of operations.entries()) {
       const fake = new FakeDocker();
-      fake.psql = () => ({ ...answer, stdout: answer.stdout?.replace('OP', operation) });
+      fake.psql = () => answer(operation);
       const outcome = await ends(adapter(fake))[index]!();
-      assert.equal(outcome.outcome, expected, operation + ' ' + JSON.stringify(answer));
+      assert.equal(outcome.outcome, expected, operation + ' ' + JSON.stringify(answer(operation)));
       if (expected === 'unconfirmed')
         assert.deepEqual(outcome, { outcome: 'unconfirmed', reason: 'end_unconfirmed' });
     }
   // Lanes: release on the holder's lane, cancel and reap on lanes of their own.
   for (const [index, lane] of ['holder-', 'cancel-', 'reap-'].entries()) {
     const fake = new FakeDocker();
-    fake.psql = () => ({
-      code: 0,
-      stdout: answers[0]![0].stdout!.replace('OP', operations[index]!),
-    });
+    fake.psql = () => ({ code: 0, stdout: shaped(operations[index]!, ['0']) });
     assert.deepEqual(await ends(adapter(fake))[index]!(), { outcome: 'ended' });
     assert.deepEqual([...new Set(fake.calls.map((call) => call.lane))], [lane + 'a'.repeat(32)]);
   }
@@ -589,47 +692,79 @@ test('two holders lease in parallel; each lane runs one call at a time', async (
   assert.deepEqual([...shared.most.values()], [1, 1]);
 });
 
-test('the password reaches only the run environment: never an argument, script, answer or error', async () => {
+test('passwords: the superuser password never leaves the container, the lease password only to its holder', async () => {
   const fake = new FakeDocker();
   const a = adapter(fake);
+  const leased = await lease(a);
+  assert.equal(leased.outcome, 'leased');
+  const secret = leased.outcome === 'leased' ? leased.environment.PGPASSWORD! : '';
   const answers = [
     await a.status(resource),
     await a.release(resource, holder('a'), 'temrax_l_' + 'a'.repeat(32)),
     await a.cancel(resource, holder('a')),
     await a.reap(resource, holder('a'), null),
   ];
-  for (const answer of answers) assert.ok(!JSON.stringify(answer).includes(password));
-  for (const call of fake.calls) {
-    assert.ok(!call.args.join(' ').includes(password));
-    assert.ok(!call.input.includes(password));
-    assert.equal(Object.hasOwn(call.env, 'POSTGRES_PASSWORD'), false);
-  }
-  const leased = await lease(adapter(new FakeDocker()));
-  assert.equal(leased.outcome, 'leased');
+  for (const answer of [...answers, leased]) assert.ok(!JSON.stringify(answer).includes(password));
+  for (const answer of answers) assert.ok(!JSON.stringify(answer).includes(secret));
+  for (const call of fake.calls)
+    for (const value of [password, secret]) {
+      assert.ok(!call.args.join(' ').includes(value));
+      assert.ok(!call.input.includes(value));
+      assert.ok(!Object.values(call.env).includes(value));
+    }
+  // A second lease of another holder gets another password.
+  const other = await lease(a, 'b');
+  assert.equal(other.outcome, 'leased');
+  assert.notEqual(other.outcome === 'leased' ? other.environment.PGPASSWORD : secret, secret);
 });
 
-test('scripts name only databases derived from the acquisition and read one recorded answer', () => {
+test('scripts name only what derives from the acquisition and read one recorded answer', () => {
   const acquisition = 'c'.repeat(32);
+  const verifier = scramVerifier('toy-password', Buffer.alloc(16, 7));
   const names = (script: string) =>
-    [...script.matchAll(/temrax_[a-z]+_[0-9a-f1]+/gu)].map((match) => match[0]).sort();
-  assert.deepEqual(
-    [...new Set(names(leaseScript(acquisition, 1000)))],
-    ['temrax_b_' + acquisition, 'temrax_l_' + acquisition, 'temrax_template_1'],
-  );
+    [
+      ...new Set([...script.matchAll(/temrax_[a-z]+_[0-9a-f1]+/gu)].map((match) => match[0])),
+    ].sort();
+  assert.deepEqual(names(leaseScript(acquisition, 1000, verifier)), [
+    'temrax_b_' + acquisition,
+    'temrax_l_' + acquisition,
+    'temrax_r_' + acquisition,
+    'temrax_template_1',
+  ]);
+  assert.deepEqual(names(probeScript(acquisition, 1000)), [
+    'temrax_b_' + acquisition,
+    'temrax_l_' + acquisition,
+    'temrax_r_' + acquisition,
+  ]);
   const cancel = endScript('cancel', acquisition, 1000);
+  assert.ok(cancel.includes('ALTER DATABASE temrax_b_' + acquisition + ' WITH IS_TEMPLATE false;'));
   assert.ok(cancel.includes('DROP DATABASE IF EXISTS temrax_b_' + acquisition));
   assert.ok(!cancel.includes('DROP DATABASE IF EXISTS temrax_l_'));
-  for (const operation of ['release', 'reap'] as const)
+  assert.ok(!cancel.includes('DROP ROLE'));
+  for (const operation of ['release', 'reap'] as const) {
+    const script = endScript(operation, acquisition, 1000);
+    assert.ok(script.includes('DROP DATABASE IF EXISTS temrax_l_' + acquisition));
+    assert.ok(script.includes('DROP ROLE IF EXISTS temrax_r_' + acquisition));
+    assert.ok(script.includes(`usename = 'temrax_r_${acquisition}'`));
+    // The template mark of a build database is cleared before it is dropped.
     assert.ok(
-      endScript(operation, acquisition, 1000).includes(
-        'DROP DATABASE IF EXISTS temrax_l_' + acquisition,
-      ),
+      script.indexOf('IS_TEMPLATE false') < script.indexOf('DROP DATABASE IF EXISTS temrax_b_'),
     );
+  }
   assert.ok(statusScript(1000).startsWith('SET statement_timeout = 1000;'));
-  assert.ok(leaseScript(acquisition, 0).startsWith('SET statement_timeout = 1;'));
-  assert.ok(leaseScript(acquisition, 9e15).startsWith('SET statement_timeout = 2147483647;'));
+  assert.ok(leaseScript(acquisition, 0, verifier).startsWith('SET statement_timeout = 1;'));
+  assert.ok(
+    leaseScript(acquisition, 9e15, verifier).startsWith('SET statement_timeout = 2147483647;'),
+  );
   for (const bad of ['C'.repeat(32), 'c'.repeat(31), "c'; DROP"])
-    assert.throws(() => leaseScript(bad, 1));
+    assert.throws(() => leaseScript(bad, 1, verifier));
+  for (const bad of ['toy-password', verifier + "'", verifier.replace('4096', '1')])
+    assert.throws(() => leaseScript(acquisition, 1, bad), /invalid-verifier/u);
+  // The verifier: SCRAM-SHA-256 with 4096 iterations, the salt given, never the password itself.
+  assert.match(verifier, /^SCRAM-SHA-256\$4096:BwcHBwcHBwcHBwcHBwcHBw==\$/u);
+  assert.equal(scramVerifier('toy-password', Buffer.alloc(16, 7)), verifier);
+  assert.notEqual(scramVerifier('toy-password'), scramVerifier('toy-password'));
+  assert.ok(!verifier.includes('toy-password'));
   // The recorded samples decode; the readers of API 1.44 are the only ones registered.
   const version = readVersion(recorded.version);
   assert.deepEqual(version, { clientApi: '1.44', serverOs: 'linux' });
@@ -637,19 +772,33 @@ test('scripts name only databases derived from the acquisition and read one reco
   assert.equal(readers.listed(recorded.list, 'toy-postgres'), containerId);
   assert.equal(readers.listed(recorded.list, 'toy'), null);
   const fit = fitOf(readers.inspected(recorded.inspect, containerId), resource);
-  assert.deepEqual(fit, { fit: 'own', password, running: true, state: 'running' });
+  assert.deepEqual(fit, { fit: 'own', running: true, state: 'running' });
   assert.throws(() => containerAnswers({ clientApi: '1.43', serverOs: 'linux' }));
-  assert.deepEqual(readAnswer(recorded.lease), {
-    operation: 'lease',
-    state: 'created',
-    built: true,
-    same: true,
+  assert.throws(() =>
+    readers.inspected(
+      recorded.inspect.replace('"Name":', '"Name":"/toy-other","Name":'),
+      containerId,
+    ),
+  );
+  assert.deepEqual(readAnswer(recorded.probe), {
+    operation: 'probe',
+    leased: false,
+    leftover: false,
   });
+  assert.deepEqual(readAnswer(recorded.lease), { operation: 'lease', built: true, same: true });
   assert.deepEqual(readAnswer(recorded.cancel), { operation: 'cancel', databases: 0, sessions: 0 });
+  assert.deepEqual(readAnswer(recorded.reap), {
+    operation: 'reap',
+    databases: 0,
+    roles: 0,
+    sessions: 0,
+  });
   assert.deepEqual(readAnswer(recorded.statusEmpty), { operation: 'status', leases: [] });
   for (const bad of [
     recorded.cancel.replace('"databases" : 0', '"databases" : -1'),
     recorded.cancel.replace('"sessions" : 0', '"sessions" : 0.5'),
+    recorded.cancel.replace('"sessions" : 0', '"sessions" : -1e-400'),
+    recorded.cancel.replace('"sessions" : 0', '"sessions" : 0, "sessions" : 0'),
     recorded.cancel + '\n',
   ])
     assert.throws(() => readAnswer(bad), JSON.stringify(bad));

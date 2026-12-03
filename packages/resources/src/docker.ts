@@ -5,6 +5,7 @@
 // `docker version` reports is the observed format version.
 import { decodeExternalFormat, type ExternalFormat } from '@temrax/core';
 import type { PostgresDockerResource } from '@temrax/core/execution';
+import { readJson } from './json.ts';
 
 export const dockerApiVersion = '1.44';
 /** Labels the adapter gives the shared container; a container without them is not its own. */
@@ -176,7 +177,7 @@ function strings(value: unknown): readonly string[] | null {
 function oneLine(text: string): Json {
   if (!text.endsWith('\n') || text.indexOf('\n') !== text.length - 1)
     throw new Error('not-one-line');
-  return JSON.parse(text.slice(0, -1)) as Json;
+  return readJson(text.slice(0, -1)) as Json;
 }
 
 /** What `docker version` says: the pinned client API version and a Linux daemon. */
@@ -219,7 +220,7 @@ const api144: ContainerAnswers = {
     if (!stdout.endsWith('\n')) throw new Error('list-shape');
     let found: string | null = null;
     for (const line of stdout.slice(0, -1).split('\n')) {
-      const value: unknown = JSON.parse(line);
+      const value = readJson(line);
       if (!isRecord(value)) throw new Error('list-shape');
       const id = own(value, 'ID');
       const names = own(value, 'Names');
@@ -289,7 +290,6 @@ export function containerAnswers(version: DockerVersion): ContainerAnswers {
 export type ContainerFit =
   | {
       readonly fit: 'own';
-      readonly password: string;
       readonly running: boolean;
       readonly state: string;
     }
@@ -327,7 +327,7 @@ export function fitOf(
     container.env.some((entry) => /^POSTGRES_(?:USER|DB)=/u.test(entry))
   )
     return foreign;
-  const password = passwords[0]!.slice('POSTGRES_PASSWORD='.length);
-  if (!passwordPattern.test(password)) return foreign;
-  return { fit: 'own', password, running: container.state === 'running', state: container.state };
+  // The superuser's password is checked for the form create gives and never read further.
+  if (!passwordPattern.test(passwords[0]!.slice('POSTGRES_PASSWORD='.length))) return foreign;
+  return { fit: 'own', running: container.state === 'running', state: container.state };
 }

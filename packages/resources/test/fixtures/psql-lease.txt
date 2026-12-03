@@ -1,1 +1,1 @@
-{"format" : "temrax-postgres-1", "operation" : "lease", "state" : "created", "built" : true, "same" : true}
+{"format" : "temrax-postgres-1", "operation" : "lease", "built" : true, "same" : true}

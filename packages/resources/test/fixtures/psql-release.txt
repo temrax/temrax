@@ -1,1 +1,1 @@
-{"format" : "temrax-postgres-1", "operation" : "release", "databases" : 0, "sessions" : 0}
+{"format" : "temrax-postgres-1", "operation" : "release", "databases" : 0, "roles" : 0, "sessions" : 0}
