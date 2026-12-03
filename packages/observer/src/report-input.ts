@@ -102,7 +102,17 @@ function plain(value: unknown, where: string): Plain {
 function list<T>(value: unknown, copy: (item: unknown, where: string) => T, where: string): T[] {
   if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) fail(where);
   const length = dataValueOrLength(value, where);
-  if (Reflect.ownKeys(value).length !== length + 1) fail(where);
+  // The own keys must be exactly `length` and the canonical indices below it: each key one of them,
+  // none twice, and as many as there are.
+  const keys = Reflect.ownKeys(value);
+  const expected = new Set<string>(['length']);
+  for (let index = 0; index < length; index++) expected.add(`${index}`);
+  const seen = new Set<string>();
+  for (const key of keys) {
+    if (typeof key !== 'string' || !expected.has(key) || seen.has(key)) fail(where);
+    seen.add(key);
+  }
+  if (seen.size !== expected.size) fail(where);
   const items: T[] = [];
   for (let index = 0; index < length; index++)
     items.push(copy(dataValue(value, index, where), `${where}[${index}]`));

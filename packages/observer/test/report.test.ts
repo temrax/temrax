@@ -900,3 +900,26 @@ test('the report uses its own copy: a proxy that changes a value after the check
   assert.equal(report.journal.lines, recorded.length);
   assert.equal(report.journal.refusedLines, 0);
 });
+
+test('a list whose own keys hide an index and add another member is refused, whatever its count', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  const base = {
+    analysis,
+    journalLines: recorded,
+    stream: 'operational' as const,
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    run: null,
+  };
+  const target = Object.assign([...recorded], { note: 'extra' });
+  // The key list hides index 0 and reports `note`: the count is still length + 1.
+  const hiding = new Proxy(target, {
+    ownKeys: (array) => Reflect.ownKeys(array).filter((key) => key !== '0'),
+  });
+  assert.equal(Reflect.ownKeys(hiding).length, recorded.length + 1);
+  assert.throws(() => buildReport({ ...base, journalLines: hiding }), TypeError);
+  const doubled = new Proxy([...recorded], {
+    ownKeys: (array) => [...Reflect.ownKeys(array).filter((key) => key !== '1'), '0'],
+  });
+  assert.throws(() => buildReport({ ...base, journalLines: doubled }), TypeError);
+});
