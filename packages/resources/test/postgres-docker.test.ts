@@ -195,7 +195,6 @@ test('a foreign container is never started, changed or removed: lease refuses co
     (v: any) => v.Config.Env.push('POSTGRES_USER=toy'),
     (v: any) => v.Config.Env.push('POSTGRES_PASSWORD=' + 'ab'.repeat(32)),
     (v: any) => (v.Config.Env[0] = 'POSTGRES_PASSWORD=toy'),
-    (v: any) => (v.Name = '/toy-postgres-2'),
   ]) {
     const fake = new FakeDocker();
     fake.inspected = inspectWith(change);
@@ -395,9 +394,9 @@ test('claim 8: Docker answers are read exactly; anything unknown never leases', 
       JSON.stringify([probe, leased]).slice(0, 200),
     );
   }
-  // A container whose name only contains the configured one is not it: creation follows.
+  // Another container the name filter lists is not it: creation follows.
   const fake = new FakeDocker();
-  fake.listed = recorded.list.replace('"Names":"toy-postgres"', '"Names":"toy-postgres-2"');
+  fake.listed = recorded.list.replace(containerId, 'fedcba9876543210'.repeat(4));
   assert.equal((await lease(adapter(fake))).outcome, 'leased');
   assert.equal(fake.created, 1);
 });
@@ -525,42 +524,61 @@ test('two leases of one holder at once: the second waits, finds the first and re
   assert.deepEqual(order, ['probe', 'lease', 'release']);
 });
 
-test('claim 8: a list row whose names do not read is never taken for absence', async () => {
-  const row = (names: string) =>
-    recorded.list.replace('"Names":"toy-postgres"', `"Names":${names}`);
-  for (const names of [
-    '""',
-    '"toy postgres"',
-    '",toy-postgres"',
-    '"toy-postgres,"',
-    '"-x"',
-    '"/x"',
-  ])
-    for (const end of [
-      (a: ResourceAdapter) => a.reap(resource, holder('a'), null),
-      (a: ResourceAdapter) => a.release(resource, holder('a'), 'temrax_l_' + 'a'.repeat(32)),
-    ]) {
-      const fake = new FakeDocker();
-      fake.listed = row(names);
-      assert.deepEqual(
-        await end(adapter(fake)),
-        { outcome: 'unconfirmed', reason: 'end_unconfirmed' },
-        names,
-      );
-      const leasing = new FakeDocker();
-      leasing.listed = row(names);
-      assert.deepEqual(
-        await lease(adapter(leasing)),
-        { outcome: 'refused', reason: 'tool_failed' },
-        names,
-      );
-      assert.equal(leasing.created, 0);
-    }
-  // Valid names of other containers, a link alias included, are absence: nothing can remain.
-  for (const names of ['"toy-other"', '"toy-other,toy-web/db"']) {
+// A row's own text never decides: the inspection of each listed id does.
+test('claim 8: absence is proven by inspecting every container the name filter listed', async () => {
+  const other = 'fedcba9876543210'.repeat(4);
+  const third = '0011223344556677'.repeat(4);
+  const rows = (...ids: string[]) =>
+    ids
+      .map((id) =>
+        recorded.list
+          .replace(containerId, id)
+          .replace('"Names":"toy-postgres"', '"Names":"toy-x/y/z"'),
+      )
+      .join('');
+  const ends = (a: ResourceAdapter) => [
+    () => a.reap(resource, holder('a'), null),
+    () => a.release(resource, holder('a'), 'temrax_l_' + 'a'.repeat(32)),
+  ];
+  const ours = new FakeDocker();
+  ours.listed = rows(other, containerId);
+  assert.equal((await lease(adapter(ours))).outcome, 'leased');
+  assert.equal(ours.created, 0);
+  // Only other containers inspected: absence, so an end is ended and a lease creates.
+  for (const index of [0, 1]) {
     const fake = new FakeDocker();
-    fake.listed = row(names);
-    assert.deepEqual(await adapter(fake).reap(resource, holder('a'), null), { outcome: 'ended' });
+    fake.listed = rows(other, third);
+    assert.deepEqual(await ends(adapter(fake))[index]!(), { outcome: 'ended' });
+    assert.equal(fake.calls.filter((call) => call.args[1] === 'inspect').length, 2);
+  }
+  // Two listed containers that both inspect to the configured name, a candidate that cannot be
+  // inspected or read, a repeated or malformed id, or too many candidates: never absence.
+  const twice = new FakeDocker();
+  twice.listed = rows(other, containerId);
+  twice.inspectById.set(
+    other,
+    inspectWith((v) => (v.Id = other)),
+  );
+  const unreadable = new FakeDocker();
+  unreadable.listed = rows(other, containerId);
+  unreadable.inspectById.set(other, '{"Id":\n');
+  const repeated = new FakeDocker();
+  repeated.listed = rows(other, other);
+  const malformed = new FakeDocker();
+  malformed.listed = '{"ID":"toy","Names":"toy-postgres"}\n';
+  const many = new FakeDocker();
+  many.listed = rows(
+    ...Array.from({ length: 33 }, (_, n) => n.toString(16).padStart(2, '0').repeat(32)),
+  );
+  for (const fake of [twice, unreadable, repeated, malformed, many]) {
+    const settled = new FakeDocker();
+    Object.assign(settled, { listed: fake.listed, inspectById: fake.inspectById });
+    assert.deepEqual(await ends(adapter(fake))[0]!(), {
+      outcome: 'unconfirmed',
+      reason: 'end_unconfirmed',
+    });
+    assert.deepEqual(await lease(adapter(settled)), { outcome: 'refused', reason: 'tool_failed' });
+    assert.equal(settled.created, 0);
   }
 });
 
@@ -862,8 +880,8 @@ test('scripts name only what derives from the acquisition and read one recorded 
   const version = readVersion(recorded.version);
   assert.deepEqual(version, { clientApi: '1.44', serverOs: 'linux' });
   const readers = containerAnswers(version);
-  assert.equal(readers.listed(recorded.list, 'toy-postgres'), containerId);
-  assert.equal(readers.listed(recorded.list, 'toy'), null);
+  assert.deepEqual(readers.listed(recorded.list), [containerId]);
+  assert.deepEqual(readers.listed(''), []);
   const fit = fitOf(readers.inspected(recorded.inspect, containerId), resource);
   assert.deepEqual(fit, { fit: 'own', running: true, state: 'running' });
   assert.throws(() => containerAnswers({ clientApi: '1.43', serverOs: 'linux' }));

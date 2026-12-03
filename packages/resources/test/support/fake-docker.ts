@@ -56,6 +56,8 @@ export class FakeDocker {
   /** Container present: the answers of `container ls` and `container inspect`. */
   listed: string | null = recorded.list;
   inspected = recorded.inspect;
+  /** Answers of `container inspect` for other ids (default: a container named `toy-other`). */
+  inspectById = new Map<string, string>();
   /** Answers of the next container inspect calls before inspected. */
   inspections: string[] = [];
   /** What container start does: its exit code and whether the container then runs. */
@@ -111,8 +113,18 @@ export class FakeDocker {
     if (first === 'version') return this.version;
     if (first !== 'container') return { code: 125 };
     if (second === 'ls') return { code: 0, stdout: this.listed ?? '' };
-    if (second === 'inspect')
-      return { code: 0, stdout: this.inspections.shift() ?? this.inspected };
+    if (second === 'inspect') {
+      const id = command.args[4]!;
+      const answer =
+        this.inspectById.get(id) ??
+        (id === containerId
+          ? (this.inspections.shift() ?? this.inspected)
+          : inspectWith((value) => {
+              value.Id = id;
+              value.Name = '/toy-other';
+            }));
+      return { code: 0, stdout: answer };
+    }
     if (second === 'run') {
       this.created += 1;
       this.listed = recorded.list;

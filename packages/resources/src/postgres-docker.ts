@@ -23,6 +23,8 @@ import {
   fitOf,
   readVersion,
   type ContainerAnswers,
+  type ContainerFit,
+  type InspectedContainer,
 } from './docker.ts';
 import {
   applicationName,
@@ -150,21 +152,30 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
     const listed = await docker(call, dockerArgs.list(resource));
     if (listed.kind !== 'exited') throw interrupted(listed);
     if (listed.code !== 0) throw new Stop('unavailable');
-    let id: string | null;
+    let ids: readonly string[];
     try {
-      id = readers.listed(listed.stdout, resource.container);
+      ids = readers.listed(listed.stdout);
     } catch {
       throw new Stop('tool_failed');
     }
-    if (id === null) return null;
-    const inspected = await docker(call, dockerArgs.inspect(id));
-    if (inspected.kind !== 'exited') throw interrupted(inspected);
-    if (inspected.code !== 0) throw new Stop('unavailable');
-    try {
-      return { id, fit: fitOf(readers.inspected(inspected.stdout, id), resource) };
-    } catch {
-      throw new Stop('tool_failed');
+    // Which listed container carries the configured name is read from each one's own inspection,
+    // so absence is proven only when every candidate the name filter listed is another container.
+    let found: { id: string; fit: ContainerFit } | null = null;
+    for (const id of ids) {
+      const inspected = await docker(call, dockerArgs.inspect(id));
+      if (inspected.kind !== 'exited') throw interrupted(inspected);
+      if (inspected.code !== 0) throw new Stop('unavailable');
+      let container: InspectedContainer;
+      try {
+        container = readers.inspected(inspected.stdout, id);
+      } catch {
+        throw new Stop('tool_failed');
+      }
+      if (container.name !== '/' + resource.container) continue;
+      if (found !== null) throw new Stop('tool_failed');
+      found = { id, fit: fitOf(container, resource) };
     }
+    return found;
   }
   /**
    * The shared container, running and ready. Created only when no container has the name; a

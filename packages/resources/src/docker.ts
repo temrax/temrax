@@ -18,8 +18,6 @@ const imagePattern = /^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$/u;
 const idPattern = /^[0-9a-f]{64}$/u;
 const passwordPattern = /^[0-9a-f]{64}$/u;
 const holderNamePattern = /^temrax-[0-9a-f]{32}$/u;
-/** One entry of a list row's `Names`: a container name, or a link alias `<container>/<alias>`. */
-const listedNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/u;
 
 /** Environment names a Docker client may need; everything else is left out. */
 const environmentNames = [
@@ -200,10 +198,16 @@ export function readVersion(stdout: string): DockerVersion {
   return { clientApi, serverOs };
 }
 
+/** At most this many candidates of a name filter are inspected; more refuse. */
+export const candidateLimit = 32;
+
 /** The container answers of one API version: list lines and the inspected container. */
 export interface ContainerAnswers {
-  /** The id of the container named exactly `container`, or `null` when none is. */
-  listed(stdout: string, container: string): string | null;
+  /**
+   * The ids of every container the name filter listed, each once. Which of them carries the
+   * configured name is decided by inspecting each one, never by the list row's own text.
+   */
+  listed(stdout: string): readonly string[];
   inspected(stdout: string, id: string): InspectedContainer;
 }
 export interface InspectedContainer {
@@ -217,25 +221,20 @@ export interface InspectedContainer {
 }
 
 const api144: ContainerAnswers = {
-  listed(stdout, container) {
-    if (stdout === '') return null;
+  listed(stdout) {
+    if (stdout === '') return [];
     if (!stdout.endsWith('\n')) throw new Error('list-shape');
-    let found: string | null = null;
+    const ids: string[] = [];
     for (const line of stdout.slice(0, -1).split('\n')) {
       const value = readJson(line);
       if (!isRecord(value)) throw new Error('list-shape');
       const id = own(value, 'ID');
-      const names = own(value, 'Names');
-      if (typeof id !== 'string' || !idPattern.test(id) || typeof names !== 'string')
+      if (typeof id !== 'string' || !idPattern.test(id) || ids.includes(id))
         throw new Error('list-shape');
-      // A row whose names do not read is never taken for another container.
-      if (!names.split(',').every((name) => listedNamePattern.test(name)))
-        throw new Error('list-shape');
-      if (!names.split(',').includes(container)) continue;
-      if (found !== null) throw new Error('list-twice');
-      found = id;
+      ids.push(id);
     }
-    return found;
+    if (ids.length > candidateLimit) throw new Error('list-too-long');
+    return ids;
   },
   inspected(stdout, id) {
     const value = oneLine(stdout);

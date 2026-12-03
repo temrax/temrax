@@ -40,8 +40,7 @@ generation. The adapter never starts a process itself.
 1. **Docker.** `docker version` must report the client API version `1.44` (the adapter sets
    `DOCKER_API_VERSION=1.44`, so every answer has that version's shape) and a Linux daemon. A failed
    call is `unavailable`; an answer that does not decode, or another API version, is `tool_failed`.
-2. **The shared container.** `container ls --all --no-trunc --filter name=<container>` finds the
-   container whose name is exactly the configured one; `container inspect` reads it. It is the
+2. **The shared container.** `container ls --all --no-trunc --filter name=<container>` lists the candidates (at most 32; more refuse), and `container inspect` reads each one: the container whose inspected name is exactly the configured one is it, and absence is proven only when every candidate is another container; a list row's own text never decides. It is the
    adapter's own only when its name, image, labels `temrax.provider=postgres-docker` and
    `temrax.adapter=1`, the single published port `127.0.0.1:<port>` → `5432/tcp` and one
    `POSTGRES_PASSWORD` of 64 hex digits (and no `POSTGRES_USER` or `POSTGRES_DB`) are what the adapter
