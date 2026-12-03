@@ -63,7 +63,10 @@ leases, never persisted).
   receives each chunk of standard output and error, `report` the elapsed milliseconds every
   `reportIntervalMs`) starts the command through the supervisor (its records in the hold's job
   directory, the command in `cwd`, `env` and the lease environment over the caller's environment)
-  and waits for its end; the job's time limit is what remains of the runtime limit. It refuses
+  and waits for its end; the job's time limit is what remains of the runtime limit. Before
+  anything launches, the run reserves its start in the hold's record (job token of all zeros), in
+  one write that requires no recorded cancellation and an unchanged job; until the job replaces the
+  reservation, `cancel`, `release`, `reap` and `status` see a run that has not ended. It refuses
   `cancel_requested` after a cancellation, `run_active` while an earlier run has no confirmed end
   or another run of the hold is under way, `not_held` once the hold is being released or released,
   `not_holder` for a hold of another process. Past the runtime limit the run is cancelled with the
@@ -92,7 +95,9 @@ leases, never persisted).
   a later phase.
 - `reap()` is the only release after a crash (REQ-SLOTS-001). It releases a hold only when the
   supervisor proves its holder ended, its latest job reached a terminal state (`confirmed-end`,
-  `launch-failed`, `crash-cleanup`) and every lease's adapter `reap` reports `ended`; it drops a
+  `launch-failed`, `crash-cleanup`; never older than the job the record names; a reserved start
+  whose generation never appeared is no job once its holder ended, since only the holder starts
+  jobs) and every lease's adapter `reap` reports `ended`; it drops a
   contender whose process is proven ended. Everything else is kept with the reason
   `holder_living`, `holder_unknown`, `run_unconfirmed` or `lease_unconfirmed`. Released entries are
   recorded in `reaped` (the latest 256). It answers `{ released, kept }`: the released entries as
