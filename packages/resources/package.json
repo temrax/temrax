@@ -1,0 +1,42 @@
+{
+  "name": "@temrax/resources",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/temrax/temrax.git",
+    "directory": "packages/resources"
+  },
+  "engines": {
+    "node": ">=24.12.0"
+  },
+  "exports": {
+    "./none": "./src/none.ts",
+    "./postgres-docker": "./src/postgres-docker.ts"
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "prepack": "node ../../scripts/build-package.ts"
+  },
+  "dependencies": {
+    "@temrax/core": "workspace:0.0.0",
+    "@temrax/schema": "workspace:0.0.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "exports": {
+      "./none": {
+        "types": "./dist/src/none.d.ts",
+        "default": "./dist/src/none.js"
+      },
+      "./postgres-docker": {
+        "types": "./dist/src/postgres-docker.d.ts",
+        "default": "./dist/src/postgres-docker.js"
+      }
+    }
+  }
+}
