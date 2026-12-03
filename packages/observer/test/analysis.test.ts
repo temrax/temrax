@@ -407,3 +407,30 @@ test('a delivery its usage names without a known merge is open and still counts 
     [1, { minNano: 450_000n, maxNano: 450_000n }],
   );
 });
+
+test('a gap event alone leaves the coverage incomplete', () => {
+  const usage = author(100, 10, '2026-01-02T09:00:00Z', one);
+  const gapEvent = event(
+    'gap',
+    { dimension: 'time', reason: 'missing_time', records: 1 },
+    { context: one },
+  );
+  const analysis = analyze({
+    journalLines: journal([usage, gapEvent]),
+    attribution: { attributed: [] },
+    deliveries: [merged],
+    predicate: mergedWithRouterApprovalPredicate,
+    catalog,
+    expectedSources: ['claude-transcript'],
+  });
+  const [delivery] = analysis.deliveries;
+  assert.deepEqual(
+    [
+      delivery!.cost.valued,
+      delivery!.coverage.sources,
+      delivery!.coverage.gapEvents,
+      delivery!.coverage.complete,
+    ],
+    [1, { 'claude-transcript': true }, { 'time/missing_time': 1 }, false],
+  );
+});
