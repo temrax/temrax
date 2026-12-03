@@ -2,7 +2,11 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { createPrivateFolder, placesOf } from '../packages/cli/src/places.ts';
+import type { loadConfig } from '../packages/core/src/config.ts';
+import type { executionSettings } from '../packages/core/src/execution.ts';
+import type { Hold, openSlots } from '../packages/slots/src/index.ts';
 
 // The pinned review starter: runs one cross-family review of Temrax's own pull requests through
 // `temrax route` of the tool checkout at the pin. Pin record, stage plan and configuration come
@@ -14,6 +18,9 @@ import { fileURLToPath } from 'node:url';
 //        [--git <file>] [--claude <file>] [--codex <file>] [--check]
 //
 // The starter builds its own argument list; nothing the caller supplies is passed through.
+// While the base's stage plan has slots `observing`, the review waits in arrival order for a load
+// slot of the slot code of the pinned clone; when no slot can be had, the starter records why and
+// runs the review without one, so a slot never blocks a review.
 
 export const STARTER_PATH = 'scripts/pinned-review.ts';
 export const PIN_PATH = 'temrax.pin.json';
@@ -47,6 +54,9 @@ export type Author = keyof typeof AUTHORS;
 
 // Stages in which the router is Temrax's review route.
 const ROUTER_IN_USE = ['observing', 'required'];
+
+// The label of a review's hold in the slot-state record.
+export const SLOT_LABEL = 'pinned-review';
 
 // The Codex home of the subscription fallback: a home of its own below the user's home, never the
 // client's default home and never a folder the caller names, so the fallback runs on the login
@@ -83,9 +93,13 @@ export interface Pin {
   readonly commit: string;
 }
 
+// Whether the review takes a slot: only while the base's stage plan has slots `observing`.
+export type SlotStage = 'observing' | 'not_in_use';
+
 export interface Prepared {
   readonly pin: Pin;
   readonly role: string;
+  readonly slots: SlotStage;
   readonly argv: readonly string[];
 }
 
@@ -288,6 +302,25 @@ export function reviewRole(config: unknown, author: Author): string {
   return role;
 }
 
+// The stage of slots in the base's stage plan, from its last record. While slots are `observing`
+// the review takes a slot and proceeds without one when none can be had; a stage that makes them
+// binding needs a starter that binds, so this one refuses `required`. Any other stage, or no
+// record, leaves slots out of the review.
+export function slotStage(config: unknown): SlotStage {
+  const records = isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : null;
+  const slots = Array.isArray(records)
+    ? records.filter((record) => isRecord(record) && record.component === 'slots').at(-1)
+    : undefined;
+  if (!isRecord(slots)) return 'not_in_use';
+  if (slots.stage === 'observing') return 'observing';
+  if (slots.stage === 'required')
+    throw new StarterRefusal(
+      'slots_required_unsupported',
+      'this starter takes slots only while they are observing',
+    );
+  return 'not_in_use';
+}
+
 function inside(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path === '' || (!path.startsWith('..') && !isAbsolute(path));
@@ -371,7 +404,9 @@ export function prepare(input: StarterInput, self: Buffer): Prepared {
     );
 
   const pin = parsePin(jsonAtBase(git, repository, base, PIN_PATH));
-  const role = reviewRole(jsonAtBase(git, repository, base, CONFIG_PATH), input.author);
+  const config = jsonAtBase(git, repository, base, CONFIG_PATH);
+  const role = reviewRole(config, input.author);
+  const slots = slotStage(config);
 
   // The tool checkout is clean, at the pinned commit, and the tag peels to it here and at origin.
   const status = gitText(git, tool, ['status', '--porcelain=v1', '--untracked-files=all']);
@@ -431,14 +466,194 @@ export function prepare(input: StarterInput, self: Buffer): Prepared {
           'native',
         ]),
   ];
-  return { pin, role, argv };
+  return { pin, role, slots, argv };
+}
+
+// The slot code of the pinned clone: the slots package, the configuration loader the router uses,
+// and the CLI's state folder. Loaded from the clone only after its checks passed, never from this
+// checkout or the pull request.
+export interface SlotCode {
+  readonly loadConfig: typeof loadConfig;
+  readonly executionSettings: typeof executionSettings;
+  readonly openSlots: typeof openSlots;
+  readonly placesOf: typeof placesOf;
+  readonly createPrivateFolder: typeof createPrivateFolder;
+}
+
+export async function loadSlotCode(tool: string): Promise<SlotCode> {
+  const load = (...path: string[]) => import(pathToFileURL(join(tool, 'packages', ...path)).href);
+  const [slots, config, execution, places] = await Promise.all([
+    load('slots', 'src', 'index.ts'),
+    load('core', 'src', 'config.ts'),
+    load('core', 'src', 'execution.ts'),
+    load('cli', 'src', 'places.ts'),
+  ]);
+  const code = {
+    loadConfig: config.loadConfig,
+    executionSettings: execution.executionSettings,
+    openSlots: slots.openSlots,
+    placesOf: places.placesOf,
+    createPrivateFolder: places.createPrivateFolder,
+  };
+  if (Object.values(code).some((value) => typeof value !== 'function'))
+    throw new Error('slot code incomplete');
+  return code;
+}
+
+// Why a review runs without a slot while slots are observing.
+export type SlotSkip =
+  | 'slot_code_unavailable'
+  | 'config_unreadable'
+  | 'state_unavailable'
+  | 'stuck_hold'
+  | 'slot_refused';
+
+export type SlotRecord =
+  | { readonly stage: 'not_in_use' }
+  | {
+      readonly stage: 'observing';
+      readonly outcome: 'held';
+      readonly stateDir: string;
+      readonly acquisition: string;
+      readonly slots: readonly number[];
+      readonly queued: boolean;
+      readonly waitedMs: number;
+      readonly release: 'released' | 'refused' | null;
+      readonly releaseCode: string | null;
+    }
+  | {
+      readonly stage: 'observing';
+      readonly outcome: 'none';
+      readonly stateDir: string | null;
+      readonly reason: SlotSkip;
+      readonly code: string | null;
+      readonly kept: readonly string[];
+      readonly queued: boolean;
+      readonly waitedMs: number | null;
+    };
+
+export interface SlotTaken {
+  readonly record: SlotRecord;
+  readonly hold: Hold | null;
+}
+
+// The refusal code an error of the slot code carries, if it carries one.
+function codeOf(error: unknown): string | null {
+  const code = isRecord(error) ? error.code : undefined;
+  return typeof code === 'string' && /^[a-z][a-z0-9_]{0,63}$/u.test(code) ? code : null;
+}
+
+// Waits in arrival order for one load slot of the review. Every failure becomes a record of why
+// the review runs without a slot; nothing here throws, so the review always runs. The settings
+// come from the configuration at the base, read by the pinned clone's loader.
+export async function takeSlot(
+  input: StarterInput,
+  home: string,
+  options: {
+    readonly load?: (tool: string) => Promise<SlotCode>;
+    readonly queued?: () => void;
+  } = {},
+): Promise<SlotTaken> {
+  let stateDir: string | null = null;
+  let queued = false;
+  let started: number | null = null;
+  const skip = (reason: SlotSkip, code: string | null = null, kept: string[] = []) => ({
+    record: {
+      stage: 'observing' as const,
+      outcome: 'none' as const,
+      stateDir,
+      reason,
+      code,
+      kept,
+      queued,
+      waitedMs: started === null ? null : Date.now() - started,
+    },
+    hold: null,
+  });
+  let code: SlotCode;
+  try {
+    code = await (options.load ?? loadSlotCode)(input.tool);
+  } catch {
+    return skip('slot_code_unavailable');
+  }
+  let settings: ReturnType<SlotCode['executionSettings']>;
+  try {
+    settings = code.executionSettings(
+      await code.loadConfig({
+        source: {
+          kind: 'base',
+          repository: input.repository,
+          commit: input.base,
+          gitExecutable: input.git,
+        },
+      }),
+    );
+  } catch (error) {
+    return skip('config_unreadable', codeOf(error));
+  }
+  stateDir = settings.slots.stateDir;
+  let slots: ReturnType<SlotCode['openSlots']>;
+  try {
+    const stateRoot = code.placesOf(home).state;
+    code.createPrivateFolder(stateRoot, process.platform, process.env);
+    slots = code.openSlots({ stateRoot, settings });
+  } catch (error) {
+    return skip('state_unavailable', codeOf(error));
+  }
+  try {
+    // A hold no path can end would keep the review waiting until the deadline for nothing.
+    const kept = (await slots.reap()).kept
+      .filter((entry) => entry.reason !== 'holder_living')
+      .map((entry) => entry.reason);
+    if (kept.length > 0) return skip('stuck_hold', null, kept);
+    started = Date.now();
+    const hold = await slots.acquire(
+      { request: 'load' },
+      {
+        label: SLOT_LABEL,
+        queued: () => {
+          queued = true;
+          options.queued?.();
+        },
+      },
+    );
+    return {
+      record: {
+        stage: 'observing',
+        outcome: 'held',
+        stateDir,
+        acquisition: hold.acquisition,
+        slots: hold.slots,
+        queued,
+        waitedMs: Date.now() - started,
+        release: null,
+        releaseCode: null,
+      },
+      hold,
+    };
+  } catch (error) {
+    return skip('slot_refused', codeOf(error));
+  }
+}
+
+// Frees the review's slot; a refused release stays in the record, and the next starter's reap
+// frees the hold once this process ended.
+async function releaseSlot(taken: SlotTaken): Promise<SlotRecord> {
+  if (taken.hold === null || taken.record.stage !== 'observing' || taken.record.outcome !== 'held')
+    return taken.record;
+  try {
+    await taken.hold.release();
+    return { ...taken.record, release: 'released' };
+  } catch (error) {
+    return { ...taken.record, release: 'refused', releaseCode: codeOf(error) };
+  }
 }
 
 function line(value: Record<string, unknown>): void {
   process.stdout.write(`${JSON.stringify(value)}\n`);
 }
 
-export function main(args: readonly string[]): number {
+export async function main(args: readonly string[]): Promise<number> {
   let input: StarterInput;
   let prepared: Prepared;
   try {
@@ -461,26 +676,37 @@ export function main(args: readonly string[]): number {
     argv: [process.execPath, ...prepared.argv],
     startedAt: new Date().toISOString(),
   };
-  if (input.check) {
+  const write = (fields: Record<string, unknown>) =>
     writeFileSync(
       join(input.out, 'starter.json'),
-      `${JSON.stringify({ ...record, exit: 0 }, null, 2)}\n`,
+      `${JSON.stringify({ ...record, ...fields }, null, 2)}\n`,
     );
-    line({ starter: 'checked', pin: prepared.pin, role: prepared.role });
+  const taken: SlotTaken =
+    prepared.slots === 'observing'
+      ? await takeSlot(input, homedir(), { queued: () => line({ starter: 'waiting_for_slot' }) })
+      : { record: { stage: 'not_in_use' }, hold: null };
+  if (input.check) {
+    // A check takes and frees the slot as a review would, without a model call.
+    const slot = await releaseSlot(taken);
+    write({ slot, exit: 0 });
+    line({ starter: 'checked', pin: prepared.pin, role: prepared.role, slot });
     return 0;
   }
-  writeFileSync(join(input.out, 'starter.json'), `${JSON.stringify(record, null, 2)}\n`);
-  const run = spawnSync(process.execPath, prepared.argv, {
-    cwd: input.tool,
-    stdio: 'inherit',
-    windowsHide: true,
-  });
-  const exit = run.status ?? 4;
-  writeFileSync(
-    join(input.out, 'starter.json'),
-    `${JSON.stringify({ ...record, endedAt: new Date().toISOString(), exit }, null, 2)}\n`,
-  );
+  const runStartedAt = new Date().toISOString();
+  write({ slot: taken.record, runStartedAt });
+  let exit = 4;
+  try {
+    const run = spawnSync(process.execPath, prepared.argv, {
+      cwd: input.tool,
+      stdio: 'inherit',
+      windowsHide: true,
+    });
+    exit = run.status ?? 4;
+  } finally {
+    const slot = await releaseSlot(taken);
+    write({ slot, runStartedAt, endedAt: new Date().toISOString(), exit });
+  }
   return exit;
 }
 
-if (import.meta.main) process.exitCode = main(process.argv.slice(2));
+if (import.meta.main) process.exitCode = await main(process.argv.slice(2));

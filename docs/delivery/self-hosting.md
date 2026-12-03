@@ -7,7 +7,8 @@ read from the base commit of each pull request:
 
 - [`temrax.pin.json`](../../temrax.pin.json): the pin, a tag and its commit (REQ-DIST-006).
 - [`temrax.config.json`](../../temrax.config.json): the stage plan (`delivery.stages`), the
-  review configuration of the router and, since configuration version 2, the observation settings.
+  review configuration of the router, since configuration version 2 the observation settings, and
+  since version 3 the slot settings of pinned reviews.
 
 ## Stage plan
 
@@ -23,12 +24,13 @@ Both are rule pull requests. The table equals the configuration records; a test 
 | `hooks`     | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
 | `router`    | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
 | `observer`  | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
+| `slots`     | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
 
 <!-- stage-plan:end -->
 
-Not yet built, so not in the plan: slots (3, being built in phase P3), `verify` (4), `review` and
-`gate` (5), the procedure pack with the client adapters (6) and the team gate (7). The supervisor
-is no step of its own; it runs under the router.
+Not yet built, so not in the plan: `verify` (4), `review` and `gate` (5), the procedure pack with
+the client adapters (6) and the team gate (7). The supervisor is no step of its own; it runs under
+the router.
 
 **The router is required.** Since `pin-3` the pinned router is the required review route of
 Temrax's own pull requests: a pull request merges only when a pinned review covers its expected base
@@ -60,8 +62,10 @@ limit or an unavailable API (see below). The switch belongs to the pinned router
 
 Gaps that stay with `required`:
 
-- One pinned review per host at a time. A second job started at the same moment is blocked before
-  any call (`end_unconfirmed`, no cost) and is run again alone; that is a rerun, not a fallback.
+- One pinned review per host at a time. Since `pin-5` a second review waits for the review slot
+  instead (see [slots in own use](#slots-in-own-use)). When a starter runs without a slot, which it
+  records, two jobs can still meet: the second is then blocked before any call (`end_unconfirmed`,
+  no cost) and is run again alone; that is a rerun, not a fallback.
 - Second reviews of protective functions run on the external review tool until a later rule pull
   request moves them; the first review of such a change is the required pinned review.
 - Reviews of the cleaning work in the export workspace
@@ -96,7 +100,8 @@ The starter refuses before any model call unless:
 1. the base is a commit of `origin/main` and the candidate contains it;
 2. the starter itself equals `scripts/pinned-review.ts` at the base;
 3. `temrax.pin.json` and `temrax.config.json` read at the base have their form, the router's stage
-   is `observing` or `required`, and every profile of the author's role is of the other provider;
+   is `observing` or `required`, every profile of the author's role is of the other provider, and
+   the stage of slots is not `required` (a binding slot needs a starter that binds);
 4. the pinned clone is outside the pull request's checkout, clean, at the pinned commit, and the
    tag names that commit both in the clone and at `origin`; a moved, deleted or missing tag
    refuses;
@@ -107,8 +112,10 @@ It then runs `temrax route` of the pinned clone with an argument list of its own
 `review-of-claude` (an OpenAI reviewer over the OpenAI API) for a Claude author or
 `review-of-codex` (an Anthropic reviewer over the Claude CLI) for a Codex author, route
 `api-first`, the author's provider as caller, `result.json` and `answer.md` in `--out`. It never
-passes a configuration folder, so the router reads its configuration from the base. `--check`
-stops after the checks.
+passes a configuration folder, so the router reads its configuration from the base. While slots
+are `observing` at the base, it first takes the review slot (see
+[slots in own use](#slots-in-own-use)). `--check` takes and frees the slot the same way and stops
+there, without a model call.
 
 **The Codex CLI as subscription fallback.** For a Claude author on Windows, `--codex` adds the
 Codex CLI on the `native` launcher with the Codex home `.temrax/codex-native` below the user's
@@ -120,7 +127,7 @@ runs under a forced subscription login and gets no API key, so it cannot bill th
 Codex author never gets it: its reviewer is Anthropic's, and the Codex CLI would review its own
 provider's work. Without `--codex` such an outcome stops the job as blocked; under `required` the merge then waits and the owner chooses one of the three ways of the
 [stage plan](#stage-plan); nothing falls back to the external review tool. `starter.json` in
-`--out` records the pin, the commits, the role, the argument list and the exit code.
+`--out` records the pin, the commits, the role, the argument list, the slot and the exit code.
 
 The job budget `router.maxBudgetUsd` holds inside each API attempt (see the router's
 [limits and budgets](../../packages/router/README.md#limits-and-budgets)); the job time limit is
@@ -218,6 +225,71 @@ Observer: <delivery> <state> · cost <amount> (<state>, <method>, valued <n>, ga
 review <amount> over <n> attempts · time <seconds | unknown, open <n>> · coverage <coverage> ·
 report <UTC time>
 ```
+
+## Slots in own use
+
+Since `pin-5` slots take part in Temrax's own work at stage `observing`
+([slots-evidence.md](slots-evidence.md)). Their first own use is the one resource Temrax's own work
+shares on a host: `temrax route` reads Git through one job directory of the supervisor per host,
+so two pinned reviews at once collide, and the later one is blocked before any call. The starter
+now takes a load slot for each review and waits for it in arrival order.
+
+The `execution` section of [`temrax.config.json`](../../temrax.config.json) (configuration
+version 3) sets three slot fields; every other field keeps its default, and there are no resources:
+
+| Field                   | Value           | Meaning                                                                                                                             |
+| ----------------------- | --------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| `load`                  | `1`             | one pinned review at a time on the host                                                                                             |
+| `acquisitionDeadlineMs` | `3600000`       | a review waits at most one hour, twice the router's job time limit, so it outwaits a full-length review in front and the one before |
+| `stateDir`              | `pinned-review` | the slot state of reviews, apart from the `default` folder of `temrax slot`, below the CLI's state folder in the user's home        |
+
+**The slot step.** After every check of the starter passed and before `temrax route` runs, the
+starter:
+
+1. loads the slot package, the configuration loader and the CLI's state place from the pinned
+   clone, never from the pull request or the checkout it runs from;
+2. reads the configuration at the base with that loader, the one the router uses, and takes its
+   execution settings;
+3. creates the CLI's state folder if it is missing, writable only by the user, as the CLI does;
+4. reaps the holds of starters that ended without freeing their slot;
+5. takes one load slot labelled `pinned-review`, waiting in arrival order, and prints
+   `{"starter":"waiting_for_slot"}` once when it joins the queue;
+6. runs the review as before, and frees the slot when the review ended, whatever its exit.
+
+**A slot never blocks a review while slots are observing.** The starter runs the review without a
+slot, as before `pin-5`, and records why, when:
+
+- the pinned clone has no slot code that loads (`slot_code_unavailable`, a pin before `pin-5`);
+- the clone's loader refuses the base configuration (`config_unreadable` with its code; the router
+  then refuses the job too);
+- the state folder cannot be made (`state_unavailable`);
+- the reap keeps a hold whose holder is not proven living (`stuck_hold`, with the kept reasons
+  `holder_unknown`, `run_unconfirmed` or `lease_unconfirmed`): no path of the slot API ends such
+  a hold, so waiting would only reach the deadline;
+- the slot API refuses (`slot_refused` with its code): the acquisition deadline passed
+  (`deadline_passed`), the slot state cannot be read (`state_unreadable`), its lock stays taken
+  (`state_busy`), or another code of its list.
+
+If another review runs at the same moment, the later one may then be blocked before any call and is
+run again alone. `starter.json` holds the slot as `slot`: `{ "stage": "not_in_use" }` while slots
+are not observing at the base; otherwise `stage`, `outcome` and `stateDir`, and for `held` the
+`acquisition`, `slots`, `queued`, `waitedMs` and `release` (`released`, or `refused` with
+`releaseCode`), for `none` the `reason`, `code`, `kept`, `queued` and `waitedMs`. A refused
+release leaves the hold, and the next starter's reap frees it once the process that held it ended.
+A starter ended from outside while its review runs leaves a hold that the next starter reaps while
+the review process may still run; for that pair the old limit applies.
+
+The slot state can be read with `temrax slot status --config-dir <main checkout>` (the version 3
+file of the main checkout names the state folder), and `temrax doctor` reports it as
+`slots.pinned-review`. Making the slot binding, so that a review without a slot waits or stops, is
+a later raise of the stage on the owner's decision; this starter refuses a stage plan that has
+slots `required`.
+
+Version 3 changes no router or observation field. The loader of `pin-5` reads it; the loaders of
+`pin-4` and `pin-3` refuse it (`unsupported_version`), as `pin-2` and earlier refuse version 2.
+A return to `pin-4` therefore needs the file back at version 2 first (without `execution`); the
+starter then records `slot_code_unavailable`, since the `pin-4` clone has no slot code, and
+runs reviews without a slot, or leaves slots out once their stage is lowered.
 
 ## Proof
 
