@@ -1,0 +1,270 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { checkCatalog } from '@temrax/pricing';
+import type { ObserverEvent } from '@temrax/schema/observer-event';
+import {
+  analyze,
+  mergedWithRouterApprovalPredicate,
+  readCommitDeliveries,
+  readDeliveryMerges,
+  readWorkWindows,
+  type DeliveryFacts,
+} from '../src/index.ts';
+import { git, ID_PATTERN, MAIN, REGISTRY, registry, toy } from './support/deliveries.ts';
+import { event, journal, routerResult, sha256, tokens } from './support/events.ts';
+
+// Invented models and rates in USD per million tokens; amounts calculated by hand.
+const catalog = checkCatalog({
+  schemaVersion: 1,
+  models: {
+    'invented-author': {
+      provider: 'anthropic',
+      inputPerMillion: 3,
+      outputPerMillion: 15,
+      reasoningPerMillion: 15,
+      cachedInputPerMillion: 0.3,
+      cacheWrite5mPerMillion: 3.75,
+      cacheWrite1hPerMillion: 6,
+      source: 'https://example.invalid/prices',
+      retrievedAt: '2026-01-03',
+    },
+    'invented-reviewer': {
+      provider: 'openai',
+      inputPerMillion: 2,
+      outputPerMillion: 10,
+      reasoningPerMillion: 10,
+      containerSmallPerSession: 0,
+      source: 'https://example.invalid/prices',
+      retrievedAt: '2026-01-02',
+    },
+  },
+});
+const one = { delivery: 'TOY.1' };
+const merged: DeliveryFacts = {
+  delivery: 'TOY.1',
+  merges: [
+    {
+      delivery: 'TOY.1',
+      commit: 'a'.repeat(40),
+      tree: 'b'.repeat(40),
+      mergedAt: '2026-01-02T10:00:00.000Z',
+      pullRequest: 11,
+    },
+  ],
+};
+const session = sha256('toy-session\nauthor');
+const base = {
+  deliveries: [merged],
+  predicate: mergedWithRouterApprovalPredicate,
+  catalog,
+  expectedSources: [],
+};
+const reviewerResponse = (context: object) =>
+  event(
+    'usage',
+    {
+      provider: 'openai',
+      model: 'invented-reviewer',
+      billing: 'api',
+      tokens: { input: 1000, cachedInput: 0, cacheWrite: 0, output: 100, reasoning: 0 },
+    },
+    { adapter: 'codex-rollout', at: '2026-01-02T09:05:00Z', context: { session, ...context } },
+  );
+const approval = (run: string) =>
+  routerResult(
+    `review-${run}`,
+    {
+      operation: 'review',
+      status: 'finished',
+      verdict: 'approve',
+      findings: { blocker: 0, major: 0, minor: 0 },
+    },
+    [{ model: 'invented-reviewer', input: 1000, output: 100, recordedUsd: null }],
+    { ...one, run },
+  );
+
+test('a run the attribution gives supersedes the router attempt of that run, and keeps its part', () => {
+  const response = reviewerResponse({});
+  const analysis = analyze({
+    ...base,
+    journalLines: journal([response, ...approval('toy-run')]),
+    attribution: {
+      attributed: [{ eventId: response.eventId, unit: { delivery: 'TOY.1', run: 'toy-run' } }],
+    },
+  });
+  const [delivery] = analysis.deliveries;
+  // The response alone: 1,000 × 2 + 100 × 10 = 3,000 micro-USD, exact, as review cost.
+  assert.deepEqual(
+    [delivery!.cost.valued, delivery!.cost.maxNano, delivery!.costByPart.review!.maxNano],
+    [1, 3_000_000n, 3_000_000n],
+  );
+  assert.equal(delivery!.costShares.review, 1_000_000);
+  assert.equal(analysis.supersededAttempts, 1);
+  // Coverage per run: the run's adapters.
+  assert.deepEqual(delivery!.coverage.runs, {
+    'toy-run': { adapters: ['codex-rollout', 'router-result'], gapEvents: {} },
+  });
+});
+
+test('an event repeated in the journal is valued once; an id with two contents is left out', () => {
+  const usage = event(
+    'usage',
+    { provider: 'anthropic', model: 'invented-author', billing: null, tokens: tokens(100, 10) },
+    { adapter: 'claude-transcript', at: '2026-01-02T09:00:00Z', context: one },
+  );
+  // The same event observed again later is the same event.
+  const again = { ...usage, observedAt: '2026-02-02T00:00:00Z' } as ObserverEvent;
+  const repeated = analyze({
+    ...base,
+    journalLines: journal([usage, again]),
+    attribution: { attributed: [] },
+  });
+  // 100 × 3 + 10 × 15 = 450 micro-USD, once.
+  assert.deepEqual(
+    [
+      repeated.deliveries[0]!.cost.valued,
+      repeated.deliveries[0]!.cost.maxNano,
+      repeated.duplicateEvents,
+    ],
+    [1, 450_000n, 1],
+  );
+  const other = {
+    ...usage,
+    payload: { ...usage.payload, tokens: tokens(200, 10) },
+  } as ObserverEvent;
+  const conflicting = analyze({
+    ...base,
+    journalLines: journal([usage, other]),
+    attribution: { attributed: [] },
+  });
+  assert.deepEqual(
+    [conflicting.deliveries[0]!.cost.valued, conflicting.conflictingEventIds],
+    [0, 1],
+  );
+});
+
+test("a gap that names only one of the delivery's sessions marks its coverage, without being given to it", () => {
+  const usage = event(
+    'usage',
+    { provider: 'anthropic', model: 'invented-author', billing: null, tokens: tokens(100, 10) },
+    { adapter: 'claude-transcript', at: '2026-01-02T09:00:00Z', context: { session } },
+  );
+  const sessionGap = event(
+    'gap',
+    { dimension: 'usage', reason: 'missing_usage', records: 3 },
+    { adapter: 'claude-transcript', context: { session } },
+  );
+  const otherGap = event(
+    'gap',
+    { dimension: 'usage', reason: 'missing_usage', records: 5 },
+    { adapter: 'claude-transcript', context: { session: sha256('toy-session\nother') } },
+  );
+  const analysis = analyze({
+    ...base,
+    expectedSources: ['claude-transcript'],
+    journalLines: journal([usage, sessionGap, otherGap]),
+    attribution: { attributed: [{ eventId: usage.eventId, unit: one }] },
+  });
+  const [delivery] = analysis.deliveries;
+  assert.deepEqual(
+    [
+      delivery!.coverage.gapEvents,
+      delivery!.coverage.sessionGapEvents,
+      delivery!.coverage.complete,
+    ],
+    [{}, { 'usage/missing_usage': 3 }, false],
+  );
+});
+
+test('expected sources are adapter ids, so no path or branch name can enter the output', () => {
+  for (const expectedSources of [
+    ['C:/toy/folder'],
+    ['toy/branch'],
+    ['Has Space'],
+    ['claude-transcript', 'claude-transcript'],
+    [''],
+    ['-toy'],
+  ])
+    assert.throws(
+      () =>
+        analyze({ ...base, expectedSources, journalLines: [], attribution: { attributed: [] } }),
+      TypeError,
+      JSON.stringify(expectedSources),
+    );
+  for (const unit of [{ run: 'has space' }, { run: 7 }, null])
+    assert.throws(
+      () =>
+        analyze({
+          ...base,
+          journalLines: [],
+          attribution: { attributed: [{ eventId: 'a'.repeat(64), unit }] } as never,
+        }),
+      TypeError,
+    );
+});
+
+test('a reviewed commit binds to the delivery its own branch line delivered, never through the main line', async (t) => {
+  const repo = toy(t);
+  const start = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
+  const worktree = repo.worktree('toy-bind', 'toy/bind', '2026-01-01T01:00:00Z');
+  repo.commitIn(
+    worktree,
+    '2026-01-01T01:10:00Z',
+    REGISTRY,
+    registry([['TOY.1', [31]]]),
+    'TOY.1 Claim',
+  );
+  const reviewed = git(worktree, null, 'rev-parse', 'HEAD').trim();
+  repo.squash('toy/bind', '2026-01-01T02:00:00Z', 'TOY.1 Bind (#31)');
+  const { merges } = await readDeliveryMerges(repo.repository, {
+    main: MAIN,
+    registry: REGISTRY,
+    idPattern: ID_PATTERN,
+  });
+  const unknown = 'f'.repeat(40);
+  const bound = await readCommitDeliveries(repo.repository, {
+    commits: [reviewed, start, unknown],
+    merges,
+    main: MAIN,
+  });
+  // The branch's own commit binds; the main line's start commit is in the branch too, but it binds
+  // nothing; an unknown commit binds nothing.
+  assert.deepEqual(
+    [bound.get(reviewed), bound.get(start), bound.get(unknown)],
+    ['TOY.1', null, null],
+  );
+});
+
+test('a worktree whose reflog holds nothing gives no window, whatever it has checked out', async (t) => {
+  const repo = toy(t);
+  const worktree = repo.worktree('toy-expired', 'toy/expired', '2026-01-01T01:00:00Z');
+  repo.commitIn(
+    worktree,
+    '2026-01-01T01:10:00Z',
+    REGISTRY,
+    registry([['TOY.1', [41]]]),
+    'TOY.1 Claim',
+  );
+  repo.squash('toy/expired', '2026-01-01T02:00:00Z', 'TOY.1 Expired (#41)');
+  const { merges } = await readDeliveryMerges(repo.repository, {
+    main: MAIN,
+    registry: REGISTRY,
+    idPattern: ID_PATTERN,
+  });
+  const read = () =>
+    readWorkWindows(repo.repository, {
+      sessions: [{ session, worktree, since: '2026-01-01T00:30:00Z' }],
+      merges,
+      main: MAIN,
+      observedAt: '2026-01-02T00:00:00Z',
+      stream: 'operational',
+    });
+  // With its reflog, the window opens at the oldest entry, not at the session's earlier start.
+  const before = await read();
+  assert.equal(before.lines.length > 0, true);
+  const first = JSON.parse(before.lines[0]!) as ObserverEvent;
+  assert.equal(first.occurredAt! > '2026-01-01T00:30:00Z', true);
+  git(worktree, null, 'reflog', 'expire', '--expire=all', '--all');
+  const after = await read();
+  assert.deepEqual([after.lines.length, after.placed], [0, 0]);
+});

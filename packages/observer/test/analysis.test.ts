@@ -215,6 +215,8 @@ test('a hand-calculated delivery: full cost with the failed round, coverage, int
   assert.deepEqual(first!.coverage, {
     sources: { 'claude-transcript': true, 'router-result': true, 'codex-rollout': false },
     gapEvents: {},
+    sessionGapEvents: {},
+    runs: {},
     complete: false,
   });
   assert.deepEqual(first!.judgement, { checked: true, reasons: [] });

@@ -91,8 +91,9 @@ that holds its time. The windows come from Git:
   in `context.session`), the folder it was started in and the time of its first record. A folder
   that is no worktree of the repository (`git worktree list`) gives no window (`unplaced`).
 - **Branch lines.** A worktree's history is its `HEAD` reflog: a checkout ends one stretch and starts
-  another, a rename keeps the line and adds its old name. The oldest stretch holds from the
-  worktree's first recorded state, since Git records every later move of `HEAD`.
+  another, a rename keeps the line and adds its old name. The oldest stretch starts at the oldest
+  entry the reflog still holds; before it there is no record of what was checked out, so no stretch
+  covers that time, and a worktree whose reflog holds nothing has no stretch.
 - **Line to delivery.** A branch line delivered a merge when a commit reachable from its local or
   remote-tracking branches, and not from the main line, has the merge commit's tree: a squash merge
   of a head that contains the main line has exactly that head's tree. A line that delivered exactly
@@ -106,8 +107,15 @@ that holds its time. The windows come from Git:
 
 Limits: usage of a delivery not merged yet stays unattributed until its merge (a pull request's head
 branch is GitHub's record, not a local one); a squash merge of a head that did not contain the main
-line has another tree and gives no window; a worktree removed before the analysis, or whose reflog
-expired, gives none. Each limit leaves usage unattributed and counted, never attributed by guess.
+line has another tree and gives no window; a worktree removed before the analysis gives none, and
+time before the oldest reflog entry (for example a session's reading before its first branch
+rename, when the worktree's creation was not logged) is in no window. Each limit leaves usage
+unattributed and counted, never attributed by guess.
+
+`readCommitDeliveries(repository, { commits, merges, main })` binds commits by the same line rule, so
+a caller can set `context.delivery` on a review result through the commit it reviewed. A commit the
+main line already holds is in every later branch and binds to none; so does an unknown commit, one
+no branch contains, and one whose line delivered none or several deliveries.
 
 ### Process state: `readProcessState(repository, commit, groups)`, `changedGroups(before, after)`
 
@@ -125,8 +133,11 @@ A predicate plug-in judges a delivery from its merges (Git) and the journal's ev
 - `default`: a known merge; the last verification outcome of the delivery before its last merge
   (by time; an outcome without time cannot be placed before the merge) is passed, complete and with
   a valid gate; at least one review assignment (`context.role`, operation `review`; QA and role
-  calls excluded), each with a last outcome that is a finished approval. Outcomes without time are
-  ordered only when they all agree; otherwise `review_order_unknown`.
+  calls excluded), each with a last outcome that is a finished approval with no blocker or major
+  finding. Outcomes without time are ordered only when they all agree; otherwise
+  `review_order_unknown`. A verification outcome without time never makes a delivery checked, and
+  one that is not green leaves the order unknown (`verification_order_unknown`), since it could have
+  been the last.
 - `merged-router-approval` (interim, for a project without its own verification and gate records):
   merged on the main line; required checks passed, because the main line's ruleset refuses a merge
   without them (the records cannot show a bypass or a ruleset change, a named limit); and at least
@@ -136,13 +147,16 @@ A predicate plug-in judges a delivery from its merges (Git) and the journal's ev
 
 ### Analysis: `analyze({ journalLines, attribution, deliveries, predicate, catalog, expectedSources })`
 
-Every journal line is read with `parseJournalEntry`; a refused line is counted. Each `usage` event is
+Every journal line is read with `parseJournalEntry`; a refused line is counted. An event repeated with
+the same content (apart from `observedAt`) is read once (`duplicateEvents`); an event id that names
+different content is left out with all its events (`conflictingEventIds`). Each `usage` event is
 valued once with `@temrax/pricing`: per response for `claude-transcript` and `codex-rollout`, per
 attempt for `router-result` (`valueAttempt`, with the attempt's recorded API-equivalent amount found
 through the adapter's event ids: SHA-256 of the adapter, the result's digest that its review outcome
-names, the kind and the place `attempt-<n>` or `attempt-<n>-api-equivalent`). Per-response usage
-with a `context.run` supersedes a router attempt of the same run, so the same work is never valued
-twice; usage of another adapter is counted as `usageWithoutBasis`. A usage belongs to the delivery
+names, the kind and the place `attempt-<n>` or `attempt-<n>-api-equivalent`). A usage's run is its
+`context.run` or the run `attribution` gives it; per-response usage of a run supersedes the router
+attempts of the same run, so the same work is never valued twice, and it takes their operation as
+its part. Usage of another adapter is counted as `usageWithoutBasis`. A usage belongs to the delivery
 its own context names or, for session usage, the delivery `attribution` gives; any other usage is
 `unattributed` and stays beside both cost figures.
 
@@ -151,9 +165,11 @@ included) and its parts by router operation (`review`, `qa`; `verification` and 
 source and are `null`), with shares in parts per million of the upper amount; seconds by phase from
 the delivery's closed spans (`delivery` is the work windows) and waiting seconds by reason, with
 time shares of the phases `review`, `qa`, `verification` and `gate` over `delivery`; interventions by
-class (`null` when none is recorded: unknown, not zero); coverage: whether each expected source
-(adapter) has an event of the delivery, the delivery's gap events, and `complete` only without any
-missing source, gap event or valuation gap.
+class (`null` when none is recorded: unknown, not zero); coverage: whether each expected source (an
+adapter id, lowercase words joined by hyphens) has an event of the delivery, the delivery's gap
+events, the gap events that name only one of the delivery's sessions (not given to it, but they
+mark it), the adapters and gap events per run, and `complete` only without any missing source, gap
+event, session gap event or valuation gap.
 
 Two figures (REQ-OBS-011): **cost per checked delivery** divides the cost of the checked deliveries
 that have a valued cost by their number (unchanged); **full cost per successful delivery** divides

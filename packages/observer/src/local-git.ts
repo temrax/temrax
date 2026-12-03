@@ -7,11 +7,14 @@ import { execFile } from 'node:child_process';
 export class GitReadFailure extends Error {
   readonly code = 'git_read_failed';
   readonly form: string;
+  /** Git's exit code, or `null` when Git did not exit by itself (not found, killed). */
+  readonly exitCode: number | null;
 
-  constructor(form: string) {
+  constructor(form: string, exitCode: number | null) {
     super(`git_read_failed: ${form}`);
     this.name = 'GitReadFailure';
     this.form = form;
+    this.exitCode = exitCode;
   }
 }
 
@@ -21,6 +24,7 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'reflog',
   'branch-refs',
   'refs-containing',
+  'on-main-line',
   'trees-off-main',
   'file-at',
   'worktrees',
@@ -49,9 +53,9 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
-function run(folder: string, form: string, args: readonly string[], input?: string) {
+function run(folder: string, form: string, args: readonly string[]) {
   return new Promise<string>((resolve, reject) => {
-    const child = execFile(
+    execFile(
       'git',
       ['-c', 'protocol.allow=never', '-c', 'core.fsmonitor=false', ...args],
       {
@@ -61,9 +65,11 @@ function run(folder: string, form: string, args: readonly string[], input?: stri
         encoding: 'utf8',
         maxBuffer: 256 * 1024 * 1024,
       },
-      (error, stdout) => (error === null ? resolve(stdout) : reject(new GitReadFailure(form))),
+      (error, stdout) => {
+        if (error === null) resolve(stdout);
+        else reject(new GitReadFailure(form, typeof error.code === 'number' ? error.code : null));
+      },
     );
-    if (input !== undefined) child.stdin?.end(input);
   });
 }
 
@@ -117,6 +123,25 @@ export function refsContaining(repository: string, commit: string): Promise<stri
     'refs/heads',
     'refs/remotes',
   ]);
+}
+
+/**
+ * Whether the main line already contains the commit (Git's `merge-base --is-ancestor`): exit code 0
+ * is yes, 1 is no; anything else (an unknown commit) is no answer, `null`.
+ */
+export async function onMainLine(
+  repository: string,
+  commit: string,
+  main: string,
+): Promise<boolean | null> {
+  checked(fullId.test(commit) && refName.test(main));
+  try {
+    await run(repository, 'on-main-line', ['merge-base', '--is-ancestor', commit, main]);
+    return true;
+  } catch (error) {
+    if (!(error instanceof GitReadFailure)) throw error;
+    return error.exitCode === 1 ? false : null;
+  }
 }
 
 /** The trees of every commit reachable from the tips and not from the main line. */

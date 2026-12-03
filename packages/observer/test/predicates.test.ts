@@ -52,6 +52,7 @@ const review = (
     adapter?: string;
     delivery?: string;
     major?: number;
+    blocker?: number;
   } = {},
 ) =>
   event(
@@ -69,7 +70,7 @@ const review = (
             operation: 'review',
             status: 'finished',
             verdict,
-            findings: { blocker: 0, major: extra.major ?? 0, minor: 1 },
+            findings: { blocker: extra.blocker ?? 0, major: extra.major ?? 0, minor: 1 },
             result: sha256(`toy-${at}-${verdict}`),
           }
         : {
@@ -178,6 +179,24 @@ test('default: each missing part is named', () => {
       [green, review('request_changes', null), review('approve', null)],
       facts,
       ['review_order_unknown'],
+    ],
+    [
+      'an approval that leaves a major finding open',
+      [green, review('approve', '2026-01-02T09:30:00Z', { major: 1 })],
+      facts,
+      ['review_not_approved'],
+    ],
+    [
+      'an approval that leaves a blocker open',
+      [green, review('approve', '2026-01-02T09:30:00Z', { blocker: 1 })],
+      facts,
+      ['review_not_approved'],
+    ],
+    [
+      'a red verification without time beside a timed green one',
+      [green, verification(null, 'failed'), approved],
+      facts,
+      ['verification_order_unknown'],
     ],
   ];
   for (const [name, events, delivery, reasons] of cases)

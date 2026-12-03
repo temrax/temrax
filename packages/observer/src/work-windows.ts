@@ -10,6 +10,7 @@ import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 import {
   branchRefs,
   currentBranch,
+  onMainLine,
   reflog,
   refsContaining,
   treesOffMain,
@@ -50,8 +51,8 @@ export interface WorkWindows {
 export interface Stretch {
   /** The names the branch line had (renames keep the line). */
   readonly names: ReadonlySet<string>;
-  /** `null`: from the worktree's first recorded state on. */
-  readonly from: string | null;
+  /** The first record of the stretch: a checkout, or the oldest entry the reflog still holds. */
+  readonly from: string;
   /** `null`: still checked out. */
   readonly to: string | null;
 }
@@ -85,17 +86,21 @@ const branchName = (ref: string) => (BRANCH_REF.exec(ref) ?? REMOTE_REF.exec(ref
 /**
  * The stretches of a worktree, oldest first, from its `HEAD` reflog (newest first): a rename keeps
  * the branch line and adds the old name; a checkout ends the stretch of the line it moved to and
- * starts one of the line it moved from. The oldest stretch holds from the worktree's first recorded
- * state; Git records every later move of `HEAD`.
+ * starts one of the line it moved from. The oldest stretch starts at the oldest entry the reflog
+ * still holds: before it there is no record of what was checked out, so no stretch covers that
+ * time, and a worktree whose reflog holds nothing has no stretch at all.
  */
 export function stretchesOf(current: string | null, reflogText: string): readonly Stretch[] {
   const stretches: Stretch[] = [];
   let names = new Set(current === null ? [] : [current]);
   let to: string | null = null;
+  let oldest: string | null = null;
   for (const line of reflogText.split('\n')) {
     const [selector, subject] = line.split('\0');
     const unix = selector === undefined ? undefined : SELECTOR.exec(selector)?.[1];
     if (unix === undefined || subject === undefined) continue;
+    const at = isoOf(unix);
+    oldest = at;
     const renamed = RENAMED.exec(subject);
     if (renamed !== null) {
       if (names.has(renamed[2]!)) names.add(renamed[1]!);
@@ -103,12 +108,12 @@ export function stretchesOf(current: string | null, reflogText: string): readonl
     }
     const moved = MOVED.exec(subject);
     if (moved === null) continue;
-    const at = isoOf(unix);
     stretches.push({ names, from: at, to });
     names = new Set([moved[1]!]);
     to = at;
   }
-  stretches.push({ names, from: null, to });
+  if (oldest !== null && (to === null || instant(oldest) < instant(to)))
+    stretches.push({ names, from: oldest, to });
   return stretches.reverse();
 }
 
@@ -243,7 +248,7 @@ export async function readWorkWindows(
         continue;
       }
       const start =
-        stretch.from === null || instant(stretch.from) < instant(place.since)
+        instant(stretch.from) < instant(place.since)
           ? place.since
           : stretch.from;
       if (stretch.to !== null && instant(stretch.to) <= instant(start)) continue;
@@ -261,8 +266,9 @@ export async function readWorkWindows(
 /**
  * The delivery of each commit, by the same rule as a work window: the branches that contain the
  * commit form a line, and the line must have delivered exactly one delivery of `merges`. A caller
- * binds a review result to its delivery through the commit the result reviewed; `null` when no
- * branch contains it or the line delivered none or several.
+ * binds a review result to its delivery through the commit the result reviewed; `null` when the
+ * main line already holds the commit (every later branch contains it), when no branch contains it,
+ * or when the line delivered none or several.
  */
 export async function readCommitDeliveries(
   repository: string,
@@ -280,6 +286,12 @@ export async function readCommitDeliveries(
   const deliveryOf = await lineDeliveries(repository, checkMerges(input.merges), input.main);
   const result = new Map<string, string | null>();
   for (const commit of input.commits) {
+    // A commit the main line already holds is in every later branch; it names none of them. An
+    // unknown commit names none either.
+    if ((await onMainLine(repository, commit, input.main)) !== false) {
+      result.set(commit, null);
+      continue;
+    }
     const names = new Set(
       (await refsContaining(repository, commit)).split('\n').flatMap((ref) => {
         const name = branchName(ref);

@@ -208,11 +208,22 @@ test('the reflog walk keeps a renamed line and splits at checkouts', () => {
       stretch.to,
     ]),
     [
-      [['toy/a', 'toy/a-x'], null, '2026-01-01T04:10:00.000Z'],
+      // The oldest stretch starts at the oldest entry the reflog holds, the rename.
+      [['toy/a', 'toy/a-x'], '2026-01-01T04:00:00.000Z', '2026-01-01T04:10:00.000Z'],
       [['toy/b'], '2026-01-01T04:10:00.000Z', null],
     ],
   );
-  assert.deepEqual(stretchesOf(null, ''), [{ names: new Set(), from: null, to: null }]);
+  // No reflog, no record of what was checked out: no stretch at all.
+  assert.deepEqual(stretchesOf('toy/b', ''), []);
+  assert.deepEqual(stretchesOf(null, 'not a reflog line\n'), []);
+  // An expired reflog that keeps only its newest entry: nothing before that entry.
+  assert.deepEqual(
+    stretchesOf('toy/b', 'HEAD@{1767240600}\0commit: toy').map((stretch) => [
+      stretch.from,
+      stretch.to,
+    ]),
+    [['2026-01-01T04:10:00.000Z', null]],
+  );
 });
 
 test('work window inputs are read by their exact shape before Git runs', async (t) => {

@@ -54,6 +54,7 @@ test('the delivery and process readers run only read-only Git forms, with checke
     'current-branch',
     'file-at',
     'first-parent-log',
+    'on-main-line',
     'reflog',
     'refs-containing',
     'tree-files',

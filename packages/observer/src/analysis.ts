@@ -30,7 +30,7 @@ import {
 export interface UsageAttribution {
   readonly attributed: readonly {
     readonly eventId: string;
-    readonly unit: { readonly delivery?: string };
+    readonly unit: { readonly delivery?: string; readonly run?: string };
   }[];
 }
 
@@ -41,7 +41,7 @@ export interface AnalysisInput {
   readonly deliveries: readonly DeliveryFacts[];
   readonly predicate: DeliveryPredicate;
   readonly catalog: PriceCatalog;
-  /** Adapters every delivery is expected to have events of; a missing one is a coverage gap. */
+  /** Adapter ids every delivery is expected to have events of; a missing one is a coverage gap. */
   readonly expectedSources: readonly string[];
 }
 
@@ -73,7 +73,19 @@ export interface Coverage {
   readonly sources: Readonly<Record<string, boolean>>;
   /** Gap events bound to the delivery, by `dimension/reason`. */
   readonly gapEvents: Readonly<Record<string, number>>;
-  /** Every expected source present, no gap event and no valuation gap. */
+  /**
+   * Gap events that name only a session whose usage this delivery holds, by `dimension/reason`.
+   * Their delivery is not guessed: they mark the delivery's coverage incomplete and stay unbound.
+   */
+  readonly sessionGapEvents: Readonly<Record<string, number>>;
+  /** Per run (`context.run`, or the run the attribution gives): adapters seen and gap events. */
+  readonly runs: Readonly<
+    Record<
+      string,
+      { readonly adapters: readonly string[]; readonly gapEvents: Readonly<Record<string, number>> }
+    >
+  >;
+  /** Every expected source present, no gap event of the delivery or its sessions, no valuation gap. */
   readonly complete: boolean;
 }
 
@@ -98,6 +110,10 @@ export interface Analysis {
   /** Usage events of an adapter whose granularity the analysis does not know. */
   readonly usageWithoutBasis: number;
   readonly refusedLines: number;
+  /** Journal entries whose event repeats an earlier one (same id and content); read once. */
+  readonly duplicateEvents: number;
+  /** Event ids that name different content; every event of such an id is left out. */
+  readonly conflictingEventIds: number;
 }
 
 type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
@@ -113,42 +129,69 @@ const routerEventId = (digest: string, kind: string, place: string) =>
   sha256([ROUTER, digest, kind, place].join('\n'));
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 const EVENT_ID = /^[0-9a-f]{64}$/u;
+// An adapter id: lowercase words joined by hyphens, as the adapters name themselves.
+const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 
+// Every entry is read with the journal reader; an event repeated with the same content (an emitter
+// that sent it twice) is read once, and an id that names different content is left out whole.
 function readEvents(lines: readonly string[]) {
-  const events: ObserverEvent[] = [];
+  const first = new Map<string, { readonly event: ObserverEvent; readonly content: string }>();
+  const conflicting = new Set<string>();
   let refused = 0;
-  for (const line of lines)
+  let duplicates = 0;
+  for (const line of lines) {
+    let event: ObserverEvent;
     try {
-      events.push(parseJournalEntry(line).event);
+      event = parseJournalEntry(line).event;
     } catch (error) {
       if (!(error instanceof ObserverEventRefusal)) throw error;
       refused += 1;
+      continue;
     }
-  return { events, refused };
+    const content = JSON.stringify({ ...event, observedAt: null });
+    const earlier = first.get(event.eventId);
+    if (earlier === undefined) first.set(event.eventId, { event, content });
+    else if (earlier.content === content) duplicates += 1;
+    else conflicting.add(event.eventId);
+  }
+  const events = [...first.values()]
+    .filter((item) => !conflicting.has(item.event.eventId))
+    .map((item) => item.event);
+  return { events, refused, duplicates, conflicting: conflicting.size };
 }
 
-function attributedDeliveries(attribution: UsageAttribution): ReadonlyMap<string, string> {
+interface AttributedUnit {
+  readonly delivery?: string;
+  readonly run?: string;
+}
+
+function attributedUnits(attribution: UsageAttribution): ReadonlyMap<string, AttributedUnit> {
   if (
     typeof attribution !== 'object' ||
     attribution === null ||
     !Array.isArray(attribution.attributed)
   )
     throw new TypeError('attribution must hold an attributed list');
-  const map = new Map<string, string>();
+  const map = new Map<string, AttributedUnit>();
+  const identifier = (value: unknown) =>
+    value === undefined || (typeof value === 'string' && IDENTIFIER.test(value));
   for (const item of attribution.attributed) {
     if (
       typeof item !== 'object' ||
       item === null ||
       typeof item.eventId !== 'string' ||
-      !EVENT_ID.test(item.eventId)
+      !EVENT_ID.test(item.eventId) ||
+      typeof item.unit !== 'object' ||
+      item.unit === null
     )
-      throw new TypeError('an attributed item needs an event id');
-    const delivery =
-      typeof item.unit === 'object' && item.unit !== null ? item.unit.delivery : undefined;
-    if (delivery === undefined) continue;
-    if (typeof delivery !== 'string' || !IDENTIFIER.test(delivery))
-      throw new TypeError('an attributed delivery must be an identifier');
-    map.set(item.eventId, delivery);
+      throw new TypeError('an attributed item needs an event id and a unit');
+    const { delivery, run } = item.unit;
+    if (!identifier(delivery) || !identifier(run))
+      throw new TypeError('an attributed delivery and run must be identifiers');
+    map.set(item.eventId, {
+      ...(delivery === undefined ? {} : { delivery }),
+      ...(run === undefined ? {} : { run }),
+    });
   }
   return map;
 }
@@ -243,18 +286,19 @@ function spansOf(events: readonly Of<'time_span'>[]) {
 /**
  * Analyses a journal. Each usage event is valued once: per response for the client adapters, per
  * attempt for router results (from the recorded amount, see `valueAttempt`), unless per-response
- * usage carries the same `context.run`, which then supersedes the attempt. A usage belongs to the
- * delivery its own context names or, for session usage, the delivery its attribution names; every
- * other usage is unattributed and stays beside both cost figures.
+ * usage of the same run (`context.run`, or the run its attribution gives) supersedes the attempt;
+ * such a response takes the attempt's operation as its part. A usage belongs to the delivery its
+ * own context names or, for session usage, the delivery its attribution names; every other usage is
+ * unattributed and stays beside both cost figures.
  */
 export function analyze(input: AnalysisInput): Analysis {
-  const { events, refused } = readEvents(input.journalLines);
-  const attributed = attributedDeliveries(input.attribution);
+  const { events, refused, duplicates, conflicting } = readEvents(input.journalLines);
+  const units = attributedUnits(input.attribution);
   if (!Array.isArray(input.deliveries)) throw new TypeError('deliveries must be a list');
   const facts = input.deliveries.map(checkFacts);
   if (new Set(facts.map((item) => item.delivery)).size !== facts.length)
     throw new TypeError('each delivery may appear once');
-  const { predicate } = input;
+  const { predicate, expectedSources } = input;
   if (
     typeof predicate !== 'object' ||
     predicate === null ||
@@ -263,32 +307,49 @@ export function analyze(input: AnalysisInput): Analysis {
   )
     throw new TypeError('predicate must be a predicate plug-in');
   if (
-    !Array.isArray(input.expectedSources) ||
-    !input.expectedSources.every((name) => typeof name === 'string')
+    !Array.isArray(expectedSources) ||
+    !expectedSources.every((name) => typeof name === 'string' && ADAPTER_ID.test(name)) ||
+    new Set(expectedSources).size !== expectedSources.length
   )
-    throw new TypeError('expectedSources must list adapter names');
+    throw new TypeError('expectedSources must list distinct adapter ids');
+  const runOf = (event: ObserverEvent) => event.context.run ?? units.get(event.eventId)?.run;
+  const deliveryOf = (event: ObserverEvent) =>
+    event.context.delivery ?? units.get(event.eventId)?.delivery;
   const attempts = routerAttempts(events);
+  // The operation of each run's router attempts, so a response that supersedes them keeps its part.
+  const operations = new Map<string, Set<RouterAttempt['operation']>>();
+  for (const event of events) {
+    const attempt = attempts.get(event.eventId);
+    const run = runOf(event);
+    if (attempt === undefined || run === undefined) continue;
+    operations.set(run, new Set([...(operations.get(run) ?? []), attempt.operation]));
+  }
+  const partOf = (operation: RouterAttempt['operation'] | undefined): SharedPart | null =>
+    operation === 'review' ? 'review' : operation === 'qa' ? 'qa' : null;
   const runsWithResponses = new Set(
-    events.flatMap((event) =>
-      event.kind === 'usage' &&
-      PER_RESPONSE.has(event.source.adapter) &&
-      event.context.run !== undefined
-        ? [event.context.run]
-        : [],
-    ),
+    events.flatMap((event) => {
+      const run = runOf(event);
+      return event.kind === 'usage' && PER_RESPONSE.has(event.source.adapter) && run !== undefined
+        ? [run]
+        : [];
+    }),
   );
   const valuedBy = new Map<string, { valuation: Valuation; part: SharedPart | null }[]>();
+  const sessionsBy = new Map<string, Set<string>>();
   const unattributed: Valuation[] = [];
   let superseded = 0;
   let withoutBasis = 0;
   for (const event of events) {
     if (event.kind !== 'usage') continue;
+    const run = runOf(event);
     let valuation: Valuation;
     let part: SharedPart | null = null;
-    if (PER_RESPONSE.has(event.source.adapter))
+    if (PER_RESPONSE.has(event.source.adapter)) {
       valuation = valueResponse(input.catalog, event.payload);
-    else if (event.source.adapter === ROUTER) {
-      if (event.context.run !== undefined && runsWithResponses.has(event.context.run)) {
+      const known = run === undefined ? undefined : operations.get(run);
+      if (known !== undefined && known.size === 1) part = partOf([...known][0]);
+    } else if (event.source.adapter === ROUTER) {
+      if (run !== undefined && runsWithResponses.has(run)) {
         superseded += 1;
         continue;
       }
@@ -297,14 +358,22 @@ export function analyze(input: AnalysisInput): Analysis {
         usage: event.payload,
         recordedUsd: attempt?.recordedUsd ?? null,
       });
-      part = attempt?.operation === 'review' ? 'review' : attempt?.operation === 'qa' ? 'qa' : null;
+      part = partOf(attempt?.operation);
     } else {
       withoutBasis += 1;
       continue;
     }
-    const delivery = event.context.delivery ?? attributed.get(event.eventId);
-    if (delivery === undefined) unattributed.push(valuation);
-    else valuedBy.set(delivery, [...(valuedBy.get(delivery) ?? []), { valuation, part }]);
+    const delivery = deliveryOf(event);
+    if (delivery === undefined) {
+      unattributed.push(valuation);
+      continue;
+    }
+    valuedBy.set(delivery, [...(valuedBy.get(delivery) ?? []), { valuation, part }]);
+    if (event.context.session !== undefined)
+      sessionsBy.set(
+        delivery,
+        new Set([...(sessionsBy.get(delivery) ?? []), event.context.session]),
+      );
   }
   // A delivery its usage names but Git does not know as merged is open, and still a delivery.
   const known = new Set(facts.map((item) => item.delivery));
@@ -315,9 +384,15 @@ export function analyze(input: AnalysisInput): Analysis {
       .sort()
       .map((delivery) => ({ delivery, merges: [] })),
   ];
-  const analyses = allFacts.map((facts): DeliveryAnalysis => {
-    const own = events.filter((event) => event.context.delivery === facts.delivery);
-    const valued = valuedBy.get(facts.delivery) ?? [];
+  const gapKey = (event: Of<'gap'>) => `${event.payload.dimension}/${event.payload.reason}`;
+  const count = (record: Record<string, number>, key: string, by: number) => {
+    record[key] = (record[key] ?? 0) + by;
+  };
+  const analyses = allFacts.map((delivery): DeliveryAnalysis => {
+    const id = delivery.delivery;
+    const own = events.filter((event) => event.context.delivery === id);
+    const held = events.filter((event) => deliveryOf(event) === id);
+    const valued = valuedBy.get(id) ?? [];
     const cost = sumValuations(valued.map((item) => item.valuation));
     const costByPart = Object.fromEntries(
       PARTS.map((part) => [
@@ -341,23 +416,33 @@ export function analyze(input: AnalysisInput): Analysis {
       counts[event.payload.class] = (counts[event.payload.class] ?? 0) + event.payload.count;
     const gapEvents: Record<string, number> = {};
     for (const event of own)
-      if (event.kind === 'gap') {
-        const key = `${event.payload.dimension}/${event.payload.reason}`;
-        gapEvents[key] = (gapEvents[key] ?? 0) + event.payload.records;
-      }
-    const adapters = new Set([
-      ...own.map((event) => event.source.adapter),
-      ...events
-        .filter((event) => attributed.get(event.eventId) === facts.delivery)
-        .map((event) => event.source.adapter),
-    ]);
-    const sources = Object.fromEntries(
-      input.expectedSources.map((name) => [name, adapters.has(name)]),
-    );
-    const valuationGaps = Object.values(cost.gaps).reduce((sum, count) => sum + count, 0);
+      if (event.kind === 'gap') count(gapEvents, gapKey(event), event.payload.records);
+    // Gaps of the delivery's sessions that name no delivery: not given to it, but they mark it.
+    const sessions = sessionsBy.get(id) ?? new Set<string>();
+    const sessionGapEvents: Record<string, number> = {};
+    for (const event of events)
+      if (
+        event.kind === 'gap' &&
+        event.context.delivery === undefined &&
+        event.context.session !== undefined &&
+        sessions.has(event.context.session)
+      )
+        count(sessionGapEvents, gapKey(event), event.payload.records);
+    const runs: Record<string, { adapters: string[]; gapEvents: Record<string, number> }> = {};
+    for (const event of held) {
+      const run = runOf(event);
+      if (run === undefined) continue;
+      const entry = (runs[run] ??= { adapters: [], gapEvents: {} });
+      if (!entry.adapters.includes(event.source.adapter)) entry.adapters.push(event.source.adapter);
+      if (event.kind === 'gap') count(entry.gapEvents, gapKey(event), event.payload.records);
+    }
+    for (const entry of Object.values(runs)) entry.adapters.sort();
+    const adapters = new Set(held.map((event) => event.source.adapter));
+    const sources = Object.fromEntries(expectedSources.map((name) => [name, adapters.has(name)]));
+    const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
     return {
-      delivery: facts.delivery,
-      judgement: predicate.judge(facts, events),
+      delivery: id,
+      judgement: predicate.judge(delivery, events),
       cost,
       costByPart,
       costShares: Object.fromEntries(
@@ -381,9 +466,12 @@ export function analyze(input: AnalysisInput): Analysis {
       coverage: {
         sources,
         gapEvents,
+        sessionGapEvents,
+        runs,
         complete:
           Object.values(sources).every(Boolean) &&
           Object.keys(gapEvents).length === 0 &&
+          Object.keys(sessionGapEvents).length === 0 &&
           valuationGaps === 0,
       },
     };
@@ -400,5 +488,7 @@ export function analyze(input: AnalysisInput): Analysis {
     supersededAttempts: superseded,
     usageWithoutBasis: withoutBasis,
     refusedLines: refused,
+    duplicateEvents: duplicates,
+    conflictingEventIds: conflicting,
   };
 }
