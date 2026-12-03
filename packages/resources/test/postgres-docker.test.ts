@@ -233,6 +233,8 @@ test('claim 8: Docker answers are read exactly; anything unknown never leases', 
     ],
     [{ version: { code: 0, stdout: recorded.version.trimEnd() } }, 'tool_failed'],
     [{ version: { code: 0, stdout: recorded.version + recorded.version } }, 'tool_failed'],
+    [{ version: { code: 0, stdout: recorded.version + '\n' } }, 'tool_failed'],
+    [{ version: { code: 0, stdout: recorded.version, confirmedEnd: false } }, 'tool_failed'],
     [{ version: { code: 0, stdout: '{"Client":' } }, 'tool_failed'],
     [{ listed: '{"ID":"toy","Names":"toy-postgres"}\n' }, 'tool_failed'],
     [{ listed: recorded.list.trimEnd() }, 'tool_failed'],
@@ -392,6 +394,15 @@ test('ends are ended only when the counts prove nothing of the holder remains', 
     [{ code: 3, stdout: '' }, 'unconfirmed'],
     [{ code: 0, throws: true }, 'unconfirmed'],
     [{ code: 0, confirmedEnd: false, stdout: '{}' }, 'unconfirmed'],
+    [
+      {
+        code: 0,
+        confirmedEnd: false,
+        stdout:
+          '{"format" : "temrax-postgres-1", "operation" : "OP", "databases" : 0, "sessions" : 0}\n',
+      },
+      'unconfirmed',
+    ],
     [{ code: null, started: false }, 'unconfirmed'],
   ];
   const operations = ['release', 'cancel', 'reap', 'reap'];
@@ -566,6 +577,16 @@ test('two holders lease in parallel; each lane runs one call at a time', async (
     'status',
   ]);
   onlyAllowed(fake, ['a', 'b']);
+  // Calls of two operations on one lane never overlap.
+  const shared = new FakeDocker();
+  shared.pause = 2;
+  const b = adapter(shared);
+  await Promise.all([b.status(resource), b.status(resource), b.status(resource)]);
+  await Promise.all([
+    lease(b, 'c'),
+    b.release(resource, holder('c'), 'temrax_l_' + 'c'.repeat(32)),
+  ]);
+  assert.deepEqual([...shared.most.values()], [1, 1]);
 });
 
 test('the password reaches only the run environment: never an argument, script, answer or error', async () => {
@@ -626,4 +647,10 @@ test('scripts name only databases derived from the acquisition and read one reco
   });
   assert.deepEqual(readAnswer(recorded.cancel), { operation: 'cancel', databases: 0, sessions: 0 });
   assert.deepEqual(readAnswer(recorded.statusEmpty), { operation: 'status', leases: [] });
+  for (const bad of [
+    recorded.cancel.replace('"databases" : 0', '"databases" : -1'),
+    recorded.cancel.replace('"sessions" : 0', '"sessions" : 0.5'),
+    recorded.cancel + '\n',
+  ])
+    assert.throws(() => readAnswer(bad), JSON.stringify(bad));
 });
