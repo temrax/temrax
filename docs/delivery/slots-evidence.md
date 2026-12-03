@@ -7,10 +7,10 @@ exclusive window, cancel, reap and the operator release), the resource providers
 with the slot check of `doctor`. This record collects the P3 evidence at one evidence commit, for
 the acceptance of milestone M3.
 
-- **Evidence commit:** `c1f1d08`, a commit of [M3.4](https://github.com/temrax/temrax/pull/58) that
+- **Evidence commit:** `4d3c80f`, a commit of [M3.4](https://github.com/temrax/temrax/pull/58) that
   contains `main` at `ca52d67` (M3.2). Commits after it change only this record and the package row.
   The suite recorded here is the test set of the evidence commit.
-- **CI at the evidence commit:** [run 47204773127](https://github.com/temrax/temrax/actions/runs/47204773127),
+- **CI at the evidence commit:** [run 47207916234](https://github.com/temrax/temrax/actions/runs/47207916234),
   all eight jobs passed.
 - **Stage:** slots are not in Temrax's own use yet; they enter as `observing` after this acceptance,
   with the next pin, when the pinned review starter takes a load slot.
@@ -39,13 +39,13 @@ is the CLI (`temrax slot`, `temrax doctor`) and the slot API of `@temrax/slots`.
 
 ## Suite
 
-| Run                                               | Where                 | Tests | Passed | Skipped | Failed | Duration |
-| ------------------------------------------------- | --------------------- | ----: | -----: | ------: | -----: | -------: |
-| `pnpm test`, Node 26.13.1                         | CI `test (26)`        | 1,352 |  1,325 |      27 |      0 |    153 s |
-| `pnpm test`, Node 24.12.0                         | CI `test (24.12)`     | 1,352 |  1,325 |      27 |      0 |    122 s |
-| Package tests, Node 26.13.1                       | CI `windows-test`     | 1,223 |  1,192 |      31 |      0 |    220 s |
-| `postgres-docker` evidence and resource tests     | CI `resources-docker` |    24 |     24 |       0 |      0 |     21 s |
-| `pnpm check` (format, types, tests), Node 24.14.0 | host                  | 1,352 |  1,317 |      35 |      0 |     79 s |
+| Run                                            | Where                 | Tests | Passed | Skipped | Failed | Duration |
+| ---------------------------------------------- | --------------------- | ----: | -----: | ------: | -----: | -------: |
+| `pnpm test`, Node 26.13.1                      | CI `test (26)`        | 1,355 |  1,328 |      27 |      0 |    177 s |
+| `pnpm test`, Node 24.12.0                      | CI `test (24.12)`     | 1,355 |  1,328 |      27 |      0 |    122 s |
+| Package tests, Node 26.13.1                    | CI `windows-test`     | 1,226 |  1,195 |      31 |      0 |    230 s |
+| `postgres-docker` evidence and resource tests  | CI `resources-docker` |    24 |     24 |       0 |      0 |     18 s |
+| `pnpm typecheck` and `pnpm test`, Node 24.14.0 | host                  | 1,355 |  1,320 |      35 |      0 |     80 s |
 
 Skips are platform cases of the router and the supervisor (Linux-only supervision cases on Windows,
 Windows-only cases on Linux, cases that need a named WSL distribution, the Codex read-profile
@@ -82,27 +82,31 @@ planted violations, exclusion in both orders and concurrently, N+1, arrival orde
 reap, cancellation, runtime limit, refusals with twins, four processes in a stress run).
 
 **The operator release.** Claim 10 says that after a crash only reap releases a slot. This package
-adds the operator's release of one hold that reap can never end (a reserved start whose not-started
-marker is gone, a job whose end the supervisor cannot confirm or whose records it cannot read, a
-lease whose end its adapter cannot confirm). It has reap's precondition and is recorded as a reap: it is refused while the supervisor
-does not prove the holder ended (`holder_living`, `holder_unknown`) and while the supervisor still
-works on the hold's job (`run_active`); it removes the hold only against the record's current
-holder and records it in `reaped` (`holder_ended`); it adds only the operator's statement, logged
-first, that the job's processes or the lease's resource were ended through the operating system.
-Its cases are in `packages/slots/test/operator-release.test.ts` (8) and in an independent
-counter-test written from the contract text alone, `packages/slots/test/operator-release-oracle.test.ts`
-(36 cases). Each count below is the number of the file's cases whose names the job's log shows as
-passed.
+adds the operator's release of one hold that reap can never end. It has reap's precondition and
+is recorded as a reap: it is refused while the supervisor does not prove the holder ended
+(`holder_living`, `holder_unknown`); it needs the supervisor's positive evidence that no helper
+of the hold's job works any more (no job, a terminal job, a reserved start whose generation never
+appeared, or an unconfirmed end whose helper the supervisor proved lost) and is refused
+(`run_active`) for every other state, also when the job's records cannot be read; it logs its
+entry before anything of the hold changes; it removes the hold only against the record's current
+holder and records it in `reaped` (`holder_ended`). It adds only the operator's statement that the
+job's processes or the lease's resource were ended through the operating system. Its cases are in
+`packages/slots/test/operator-release.test.ts` (9) and in an independent counter-test written
+from the contract text alone, `packages/slots/test/operator-release-oracle.test.ts` (36 cases;
+first comparison 33 agreed, the three others were the release of a job whose records cannot be
+read and the order of lease ends and log entry, where the implementation now follows the
+counter-test's reading). Each count below is the number of the file's cases whose names the
+job's log shows as passed.
 
 | Test file                                                  | `test (24.12)` | `test (26)` | `windows-test` |
 | ---------------------------------------------------------- | -------------- | ----------- | -------------- |
 | `packages/slots/test/claim-10.test.ts` (8)                 | 8 passed       | 8 passed    | 8 passed       |
 | `packages/slots/test/claim-10-oracle.test.ts` (13)         | 13 passed      | 13 passed   | 13 passed      |
-| `packages/slots/test/operator-release.test.ts` (8)         | 8 passed       | 8 passed    | 8 passed       |
+| `packages/slots/test/operator-release.test.ts` (9)         | 9 passed       | 9 passed    | 9 passed       |
 | `packages/slots/test/operator-release-oracle.test.ts` (36) | 36 passed      | 36 passed   | 36 passed      |
 | `packages/slots/test/platform-neutral.test.ts` (2)         | 2 passed       | 2 passed    | 2 passed       |
 | `packages/slots/test/slots.test.ts` (26)                   | 26 passed      | 26 passed   | 26 passed      |
-| `packages/cli/test/slot.test.ts` (9)                       | 9 passed       | 9 passed    | 9 passed       |
+| `packages/cli/test/slot.test.ts` (11)                      | 11 passed      | 11 passed   | 11 passed      |
 
 **Result:** `passed`. Every case pair and both counter-tests ran and passed at the evidence commit on
 Linux (two Node lines) and on Windows. The real workload below adds a plausibility count on the
@@ -158,9 +162,9 @@ engine):
 | Run with a `postgres-docker` lease (database used through the lease role)        | 1, exit 0                                            |
 | Run cancelled through `temrax slot cancel`                                       | 1, cancel `ended`, run ended with the cancel request |
 | Window request: waited behind the load holds, wait reason, inbox events          | 1, `host`, start and end written                     |
-| Status samples during the run: most load holds, most windows, window beside load | 27 samples: 2, 1, never                              |
+| Status samples during the run: most load holds, most windows, window beside load | 28 samples: 2, 1, never                              |
 | Final `status`, `reap`, `doctor`                                                 | no hold, nothing reaped or kept, `doctor` exit 0     |
-| Duration                                                                         | 18.7 s in all; the window request waited 12.9 s      |
+| Duration                                                                         | 19.4 s in all; the window request waited 13.2 s      |
 
 ## Open gaps
 
@@ -178,4 +182,9 @@ engine):
 reap`.
 - **One load count per state location:** the version 1 record holds no load count, so contenders of
   one state folder with different counts each apply their own; configure one count per state folder.
+- **Holds no path ends:** a hold whose holder ended and whose job records the supervisor cannot
+  read, or whose job reports a failed output reader, keeps its slot: neither `reap` nor the
+  operator release can show that the job's helper no longer works, and the slot API does not
+  release without that evidence. Such a hold blocks its slot until its job directory is repaired
+  outside Temrax; none occurred in any run.
 - **Own use:** the pinned review starter does not take a load slot yet; that is the next pin.
