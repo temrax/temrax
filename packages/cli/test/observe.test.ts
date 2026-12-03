@@ -389,6 +389,13 @@ test('a default telemetry root that is a link is refused and counted; a given on
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const report = reportOf(project.repository, last(world));
   assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 0, refused: 1 });
+  // The same for the Claude projects root.
+  const projects = join(world.home, '.claude', 'projects');
+  renameSync(projects, join(world.root, 'projects-elsewhere'));
+  symlinkSync(join(world.root, 'projects-elsewhere'), projects, 'junction');
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const again = reportOf(project.repository, last(world));
+  assert.deepEqual(again.run!.sources[0], { adapter: 'claude-transcript', read: 0, refused: 1 });
   assert.ok(
     report.gaps.some((gap) => gap.id === 'source_refused' && gap.adapter === 'codex-rollout'),
   );
