@@ -18,6 +18,8 @@ const imagePattern = /^[a-z0-9][A-Za-z0-9._/:@-]{0,254}$/u;
 const idPattern = /^[0-9a-f]{64}$/u;
 const passwordPattern = /^[0-9a-f]{64}$/u;
 const holderNamePattern = /^temrax-[0-9a-f]{32}$/u;
+/** One entry of a list row's `Names`: a container name, or a link alias `<container>/<alias>`. */
+const listedNamePattern = /^[A-Za-z0-9][A-Za-z0-9_.-]*(?:\/[A-Za-z0-9][A-Za-z0-9_.-]*)*$/u;
 
 /** Environment names a Docker client may need; everything else is left out. */
 const environmentNames = [
@@ -225,6 +227,9 @@ const api144: ContainerAnswers = {
       const id = own(value, 'ID');
       const names = own(value, 'Names');
       if (typeof id !== 'string' || !idPattern.test(id) || typeof names !== 'string')
+        throw new Error('list-shape');
+      // A row whose names do not read is never taken for another container.
+      if (!names.split(',').every((name) => listedNamePattern.test(name)))
         throw new Error('list-shape');
       if (!names.split(',').includes(container)) continue;
       if (found !== null) throw new Error('list-twice');

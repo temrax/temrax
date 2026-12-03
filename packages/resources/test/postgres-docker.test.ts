@@ -120,10 +120,14 @@ test('lease creates the shared container once, waits until it is ready and clone
   const scripts = fake.calls.filter((call) => call.args.includes('psql')).map((call) => call.input);
   assert.equal(scripts.length, 2);
   assert.ok(scripts[0]!.includes(`'operation', 'probe'`));
-  assert.ok(
-    scripts[1]!.includes(`CREATE DATABASE ${name} TEMPLATE temrax_template_1 OWNER ${role};`),
+
+  // The clone is closed to connections until everyone but its owner is shut out.
+  const clone = scripts[1]!.indexOf(
+    `CREATE DATABASE ${name} TEMPLATE temrax_template_1 OWNER ${role} ALLOW_CONNECTIONS false;`,
   );
-  assert.ok(scripts[1]!.includes(`REVOKE ALL ON DATABASE ${name} FROM PUBLIC;`));
+  const revoke = scripts[1]!.indexOf(`REVOKE ALL ON DATABASE ${name} FROM PUBLIC;`);
+  const open = scripts[1]!.indexOf(`ALTER DATABASE ${name} WITH ALLOW_CONNECTIONS true;`);
+  assert.ok(clone >= 0 && clone < revoke && revoke < open, scripts[1]);
   assert.ok(scripts[1]!.includes('NOSUPERUSER NOCREATEDB NOCREATEROLE'));
   assert.ok(scripts[1]!.includes(`PASSWORD 'SCRAM-SHA-256$4096:`));
   assert.ok(scripts[1]!.includes('pg_advisory_lock('));
@@ -484,6 +488,80 @@ test('only what a lease made is removed: a failed lease reaps, an earlier lease 
   early.ready = [{ code: 3 }];
   assert.deepEqual(await lease(adapter(early)), { outcome: 'refused', reason: 'tool_failed' });
   assert.ok(!early.calls.some((call) => call.args.includes('psql')));
+});
+
+test('two leases of one holder at once: the second waits, finds the first and removes nothing', async () => {
+  const fake = new FakeDocker();
+  fake.pause = 2;
+  const scripts: string[] = [];
+  let leased = false;
+  fake.psql = (input) => {
+    scripts.push(input);
+    if (input.includes(`'operation', 'probe'`))
+      return { code: 0, stdout: leased ? recorded.probeLeased : recorded.probe };
+    if (input.includes(`'operation', 'lease'`)) {
+      leased = true;
+      return { code: 0, stdout: recorded.lease };
+    }
+    return { code: 0, stdout: recorded.reap };
+  };
+  const a = adapter(fake);
+  const [first, second] = await Promise.all([lease(a), lease(a)]);
+  assert.equal(first.outcome, 'leased');
+  assert.deepEqual(second, { outcome: 'refused', reason: 'conflict' });
+  assert.deepEqual(kinds(scripts), ['probe', 'lease', 'probe']);
+  // A release queued behind a lease of the holder runs after it.
+  const queued = new FakeDocker();
+  const order: string[] = [];
+  queued.psql = (input) => {
+    const kind = /'operation', '([a-z]+)'/u.exec(input)![1]!;
+    order.push(kind);
+    if (kind === 'probe') return { code: 0, stdout: recorded.probe };
+    if (kind === 'lease') return { code: 0, stdout: recorded.lease };
+    return { code: 0, stdout: recorded.release };
+  };
+  const b = adapter(queued);
+  await Promise.all([lease(b), b.release(resource, holder('a'), 'temrax_l_' + 'a'.repeat(32))]);
+  assert.deepEqual(order, ['probe', 'lease', 'release']);
+});
+
+test('claim 8: a list row whose names do not read is never taken for absence', async () => {
+  const row = (names: string) =>
+    recorded.list.replace('"Names":"toy-postgres"', `"Names":${names}`);
+  for (const names of [
+    '""',
+    '"toy postgres"',
+    '",toy-postgres"',
+    '"toy-postgres,"',
+    '"-x"',
+    '"/x"',
+  ])
+    for (const end of [
+      (a: ResourceAdapter) => a.reap(resource, holder('a'), null),
+      (a: ResourceAdapter) => a.release(resource, holder('a'), 'temrax_l_' + 'a'.repeat(32)),
+    ]) {
+      const fake = new FakeDocker();
+      fake.listed = row(names);
+      assert.deepEqual(
+        await end(adapter(fake)),
+        { outcome: 'unconfirmed', reason: 'end_unconfirmed' },
+        names,
+      );
+      const leasing = new FakeDocker();
+      leasing.listed = row(names);
+      assert.deepEqual(
+        await lease(adapter(leasing)),
+        { outcome: 'refused', reason: 'tool_failed' },
+        names,
+      );
+      assert.equal(leasing.created, 0);
+    }
+  // Valid names of other containers, a link alias included, are absence: nothing can remain.
+  for (const names of ['"toy-other"', '"toy-other,toy-web/db"']) {
+    const fake = new FakeDocker();
+    fake.listed = row(names);
+    assert.deepEqual(await adapter(fake).reap(resource, holder('a'), null), { outcome: 'ended' });
+  }
 });
 
 test('ends are ended only when the counts prove nothing of the holder remains', async () => {

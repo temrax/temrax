@@ -83,6 +83,7 @@ export function leaseScript(acquisition: string, milliseconds: number, verifier:
     `AND NOT EXISTS (SELECT FROM aclexplode(d.datacl) a WHERE a.grantee = 0) ` +
     `AND r.rolcanlogin AND NOT r.rolsuper AND NOT r.rolcreatedb AND NOT r.rolcreaterole ` +
     `AND NOT r.rolreplication AND NOT r.rolbypassrls ` +
+    `AND NOT EXISTS (SELECT FROM pg_stat_activity a WHERE a.datname = '${lease}') ` +
     `FROM pg_database d, pg_roles r WHERE d.datname = '${lease}' AND r.rolname = '${role}')`;
   return (
     timeouts(milliseconds) +
@@ -96,8 +97,10 @@ export function leaseScript(acquisition: string, milliseconds: number, verifier:
     `\\endif\n` +
     `SELECT pg_advisory_unlock(${builderLock}) AS unlocked \\gset\n` +
     `CREATE ROLE ${role} LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION NOBYPASSRLS PASSWORD '${verifier}';\n` +
-    `CREATE DATABASE ${lease} TEMPLATE ${templateName} OWNER ${role};\n` +
+    // The clone allows no connection until everyone but its owner is shut out.
+    `CREATE DATABASE ${lease} TEMPLATE ${templateName} OWNER ${role} ALLOW_CONNECTIONS false;\n` +
     `REVOKE ALL ON DATABASE ${lease} FROM PUBLIC;\n` +
+    `ALTER DATABASE ${lease} WITH ALLOW_CONNECTIONS true;\n` +
     answer(`'operation', 'lease', 'built', :'build' = 't', 'same', ${same}`)
   );
 }

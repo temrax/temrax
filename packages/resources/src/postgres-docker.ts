@@ -87,6 +87,23 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
   const endWaitMs = options.endWaitMs ?? 120000;
   const lanes = new Lanes(options.execution);
   const baseEnv = dockerEnvironment(options.environment);
+  // `lease` and `release` of one holder run one after the other as whole operations, so a
+  // second lease of the holder probes only after the first has finished (`cancel` and `reap` are
+  // not queued behind them: they end work in progress).
+  const operations = new Map<string, Promise<unknown>>();
+  function serial<T>(key: string, work: () => Promise<T>): Promise<T> {
+    const previous = operations.get(key) ?? Promise.resolve();
+    const current = previous.then(work, work);
+    const tail = current.then(
+      () => undefined,
+      () => undefined,
+    );
+    operations.set(key, tail);
+    void tail.then(() => {
+      if (operations.get(key) === tail) operations.delete(key);
+    });
+    return current;
+  }
 
   async function docker(
     call: Call,
@@ -254,7 +271,10 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
     return resource.provider === 'postgres-docker';
   }
 
-  async function lease(request: LeaseRequest): Promise<LeaseOutcome> {
+  function lease(request: LeaseRequest): Promise<LeaseOutcome> {
+    return serial('holder-' + request.holder.acquisition, () => leaseNow(request));
+  }
+  async function leaseNow(request: LeaseRequest): Promise<LeaseOutcome> {
     const { resource, holder } = request;
     if (!isOwn(resource) || !acquisitionPattern.test(holder.acquisition))
       return { outcome: 'refused', reason: 'invalid_settings' };
@@ -365,7 +385,8 @@ export function postgresDockerAdapter(options: PostgresDockerOptions): ResourceA
     provider: 'postgres-docker',
     adapterVersion: 1,
     lease,
-    release: (resource, holder, lease) => ending('release', resource, holder, lease),
+    release: (resource, holder, lease) =>
+      serial('holder-' + holder.acquisition, () => ending('release', resource, holder, lease)),
     cancel: (resource, holder) => ending('cancel', resource, holder, null),
     reap: (resource, holder, lease) => ending('reap', resource, holder, lease),
     async status(resource): Promise<ResourceStatus> {
