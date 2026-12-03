@@ -23,13 +23,19 @@ try {
 ## Settings
 
 `settings` is `executionSettings(config)` of `@temrax/core/execution`; each slot parameter acts
-alone (REQ-SUP-005): `load` (N), `lanes` (most load slots one hold takes), `exclusive` (whether the
-window is offered), `acquisitionDeadlineMs` (longest wait), `runtimeLimitMs` (a hold's runtime
+alone (REQ-SUP-005): `load` (N), `lanes` (most load slots one hold takes; a process may hold
+several holds), `exclusive` (whether the window is offered), `acquisitionDeadlineMs` (longest wait,
+counted from the `acquire` call), `runtimeLimitMs` (a hold's runtime
 limit), `reportIntervalMs` (elapsed-time reports of a run), `cancelWaitMs` (how long `cancel` waits
 for a confirmed end) and `stateDir`. `resources` are bound with `bindResources` and passed as
 `resources`; `backend` replaces the file destination of the slot state.
 
 ## Admission
+
+`acquire(request, { label, resources, signal })` takes `{ request: 'load', lanes }` (`lanes` 1 by
+default) or `{ request: 'exclusive' }` for the window. Before anything is written it refuses
+`invalid_request` for lanes outside 1 to `lanes` (and to N), a label that is not a lowercase
+identifier or an unconfigured resource name, and `window_not_offered` when `exclusive` is off.
 
 - A **load** request of `lanes` L is admitted when the window is free, the load slots already held
   plus L do not exceed the contender's own N, and L of the numbers 1 to N are free; it takes the
@@ -39,9 +45,10 @@ for a confirmed end) and `stateDir`. `resources` are bound with `bindResources` 
   waiting, whatever either requests; nobody overtakes. A contender that is not admitted at once
   joins the queue; its arrival is the record revision of the write that queued it. An earlier
   contender stops blocking only when the supervisor proves its process ended or its own
-  acquisition deadline passed.
+  acquisition deadline passed; a contender that ended stays listed until `reap` drops it.
 - The waiting contender polls until it is admitted, its acquisition deadline passes
-  (`deadline_passed`) or its signal aborts (`cancelled`); then it leaves the queue.
+  (`deadline_passed`, checked before every admission) or its signal aborts (`cancelled`); then it
+  leaves the queue. Callers see the queue only through `status()`.
 - Contenders that share a state location with different N each apply their own N to all load
   slots held there, so no admission exceeds the admitted contender's N. Configure one N per state
   location.
@@ -52,32 +59,49 @@ for a confirmed end) and `stateDir`. `resources` are bound with `bindResources` 
 `slots`, `deadline` (the runtime limit, epoch milliseconds) and `environment` (from the resource
 leases, never persisted).
 
-- `run(command, { output, report })` starts the command through the supervisor in the hold's job
-  directory and waits for its end; the job's time limit is what remains of the runtime limit. It
-  refuses `cancel_requested` after a cancellation, `run_active` while an earlier run has no
-  confirmed end, `not_holder` in another process. Past the runtime limit the run is cancelled with
-  the reason `runtime_limit`. The outcome is `ended` (exit code, output `complete` or
+- `run({ executable, cwd, args, env }, { output, report })` (both options optional: `output`
+  receives each chunk of standard output and error, `report` the elapsed milliseconds every
+  `reportIntervalMs`) starts the command through the supervisor (its records in the hold's job
+  directory, the command in `cwd`, `env` and the lease environment over the caller's environment)
+  and waits for its end; the job's time limit is what remains of the runtime limit. It refuses
+  `cancel_requested` after a cancellation, `run_active` while an earlier run has no confirmed end
+  or another run of the hold is under way, `not_held` once the hold is being released or released,
+  `not_holder` for a hold of another process. Past the runtime limit the run is cancelled with the
+  reason `runtime_limit`: the hold stays, `cancelRequested()` is then true and a further run
+  refuses `cancel_requested`. The outcome is `ended` (exit code, output `complete` or
   `incomplete`, the cancel reason or `null`), `launch_failed`, `crash_cleanup`, or `unconfirmed`
   with the supervisor's reason; an unconfirmed run keeps the hold.
-- `release()` ends the leases and frees the hold. It refuses `run_active` while the hold's latest
-  run has no confirmed end, `end_unconfirmed` while a lease does not report `ended` (the hold
-  stays), and `not_holder` in another process.
-- `cancelRequested()` tells a holder without a run that a cancellation was requested.
+- `release()` ends the leases and frees the hold. It refuses `run_active` while a run of the hold
+  is under way or its latest run has no confirmed end, `end_unconfirmed` while a lease does not
+  report `ended` (the hold stays), `not_held` once released, and `not_holder` when the record names
+  another process as holder.
+- `cancelRequested()` (a promise of a boolean) tells a holder without a run that a cancellation
+  was requested.
 
 ## Cancel, reap and status
 
 - `cancel(acquisition)` is the only way to end a protected run (REQ-SLOTS-003): it records the
   request in the hold, asks the supervisor to stop the hold's job and waits up to `cancelWaitMs`
-  for the confirmed end: `ended`, `unconfirmed` (`end_unconfirmed`) or `refused` (`not_held`). The
-  hold stays held until its holder releases it or `reap` proves the holder ended.
+  for the confirmed end: `ended`, `unconfirmed` (`end_unconfirmed`) or `refused` (`not_held`, also
+  for a waiting contender's acquisition). A hold without a run is `ended` once its holder released
+  it within the wait. The hold stays held until its holder releases it or `reap` proves the holder
+  ended. Every other way to end a protected run through this package refuses while the run has no
+  confirmed end: `release` and a second `run` (`run_active`), `reap` (`holder_living` or
+  `run_unconfirmed`). Calls below the package (the supervisor's own functions, operating-system
+  kill commands) are outside the slot API; agents' kill commands are refused by the client hook of
+  a later phase.
 - `reap()` is the only release after a crash (REQ-SLOTS-001). It releases a hold only when the
   supervisor proves its holder ended, its latest job reached a terminal state (`confirmed-end`,
   `launch-failed`, `crash-cleanup`) and every lease's adapter `reap` reports `ended`; it drops a
   contender whose process is proven ended. Everything else is kept with the reason
   `holder_living`, `holder_unknown`, `run_unconfirmed` or `lease_unconfirmed`. Released entries are
-  recorded in `reaped` (the latest 256).
+  recorded in `reaped` (the latest 256). It answers `{ released, kept }`: the released entries as
+  recorded, and each kept hold with its acquisition, entry and reason (living contenders are not
+  listed).
 - `status()` reads the record and asks the supervisor about each holder and contender; it writes
-  nothing.
+  nothing. It answers `revision`, `holds` (acquisition, entry, label, slots, holder, `holderState`
+  `living`, `ended` or `unknown`, times, `running`, cancel request), `waiting` (acquisition, label,
+  request, arrival, deadline, `holderState`) and `reaped`.
 
 ## Files
 
