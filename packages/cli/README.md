@@ -215,8 +215,10 @@ appends them to the journal of one stream and writes that stream's report. `--ro
      first folder it records (`cwd`) is a current worktree, and is placed there;
    - Codex rollouts below `--codex-sessions` (default `<home>/.codex/sessions`), only those whose
      first line (`session_meta`) records the folder of a current worktree of the repository;
-   - a recorded folder is compared as text only (normalized, case folded only on Windows and
-     macOS): it is never resolved, so a recorded network share is never reached, and never written;
+   - a recorded folder is compared as text only, by the platform's own path rules: absolute,
+     normalized, trailing separators removed (on Windows `` and `/`, elsewhere only `/`, where a
+     backslash belongs to a name), case folded only on Windows and macOS; it is never resolved, so
+     a recorded network share is never reached, and never written;
    - router results (`result.json`) below each `--router-results` folder: a result is journaled
      with the delivery its reviewed commit binds to by ancestry, or without a delivery when it
      names no commit (another format); a result whose commit binds to no delivery yet is not
@@ -229,7 +231,9 @@ appends them to the journal of one stream and writes that stream's report. `--ro
      worktrees exist, the append-only journal keeps their sessions after a worktree is removed.
      A link (to a file or a folder), a folder that cannot be listed, and a file outside its root or
      above its bound are refused and counted (`source_refused`), never followed or read. A default folder
-     that does not exist is read as nothing; a folder given by option must exist (`source_missing`).
+     that does not exist is read as nothing; a default folder that is a link or no folder is refused
+     and counted. A folder given by option must exist (`source_missing`) and be a real folder, not a
+     link (`source_refused`); both refuse the command line before anything is read or written.
 4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the
    journal's owner, into the stream's journal (`file` or `git-ref`). An event the journal already
    holds is not appended again.

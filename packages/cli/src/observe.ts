@@ -95,8 +95,15 @@ function folderOption(host: Host, options: ParsedOptions, name: string, fallback
     : { path: hostPath(host, given, name), given: true };
 }
 
-const isFolder = (path: string) =>
-  lstatSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+/**
+ * How a folder the command reads from stands, asked of the file system without following a link:
+ * `absent`, a real `folder`, or `refused` (a link, a junction, a file or anything else).
+ */
+export function rootState(path: string): 'absent' | 'folder' | 'refused' {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (stat === undefined) return 'absent';
+  return stat.isDirectory() ? 'folder' : 'refused';
+}
 
 // Reads the request from the command line; every refusal happens before anything is read or written.
 function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
@@ -161,9 +168,13 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
     ...(claude.given ? [[claude.path, '--claude-projects']] : []),
     ...(codex.given ? [[codex.path, '--codex-sessions']] : []),
     ...routerResults.map((path) => [path, '--router-results']),
-  ] as const)
-    if (!isFolder(path))
+  ] as const) {
+    const state = rootState(path);
+    if (state === 'absent')
       throw new CliRefusal('source_missing', `the folder of option ${name} does not exist`);
+    if (state === 'refused')
+      throw new CliRefusal('source_refused', `the folder of option ${name} is a link or no folder`);
+  }
   return request;
 }
 
@@ -215,17 +226,26 @@ function* entriesBelow(
 }
 
 // Case is folded where the file system folds it (Windows, macOS) and kept elsewhere.
-const folds = (host: Host) => host.platform === 'win32' || host.platform === 'darwin';
+const folds = (platform: NodeJS.Platform) => platform === 'win32' || platform === 'darwin';
 
-// A folder as text, compared without case where the file system folds it. Nothing here touches
-// the file system: a folder a record names is only text and is never resolved, so a recorded
-// network share (`\\host\…`) can never make the reading reach the network.
-function comparable(host: Host, folder: string): string | null {
-  if (folder.includes('\0')) return null;
-  const path = host.platform === 'win32' ? win32 : posix;
+/**
+ * A folder as a comparison key, by the path rules of the platform and nothing else: absolute, no
+ * NUL, normalized by the platform's own path module, without trailing separators (on Windows `\`
+ * and `/`; elsewhere only `/`, where a backslash is a character of a name), case folded only where
+ * the file system folds it. Nothing here touches the file system: a folder a record names is only
+ * text and is never resolved, so a recorded network share can never make the reading reach the
+ * network. `null` for anything that is no absolute folder.
+ */
+export function folderKey(platform: NodeJS.Platform, folder: string): string | null {
+  if (typeof folder !== 'string' || folder.length === 0 || folder.includes('\0')) return null;
+  const windows = platform === 'win32';
+  const path = windows ? win32 : posix;
   if (!path.isAbsolute(folder)) return null;
-  const normal = path.normalize(folder).replace(/[\\/]+$/u, '');
-  return folds(host) ? normal.toLowerCase() : normal;
+  const normal = path.normalize(folder);
+  const root = path.parse(normal).root;
+  const trimmed =
+    normal.length > root.length ? normal.replace(windows ? /[\\/]+$/u : /\/+$/u, '') : normal;
+  return folds(platform) ? trimmed.toLowerCase() : trimmed;
 }
 
 // Claude Code names a project folder after the folder the session started in, every character
@@ -233,7 +253,7 @@ function comparable(host: Host, folder: string): string | null {
 // candidate folders; each transcript's own recorded folder decides.
 const claudeFolderName = (host: Host, folder: string) => {
   const name = folder.replace(/[^A-Za-z0-9]/gu, '-');
-  return folds(host) ? name.toLowerCase() : name;
+  return folds(host.platform) ? name.toLowerCase() : name;
 };
 
 interface SourceTally {
@@ -339,18 +359,21 @@ function readClients(
   const byFolder = new Map<string, string>();
   const claudeNames = new Set<string>();
   for (const worktree of worktrees) {
-    const key = comparable(host, worktree);
+    const key = folderKey(host.platform, worktree);
     if (key === null) continue;
     byFolder.set(key, worktree);
     claudeNames.add(claudeFolderName(host, worktree));
   }
   // A record is read only when the folder it records is a current worktree of this repository.
   const place = (folder: string | null) => {
-    const key = folder === null ? null : comparable(host, folder);
+    const key = folder === null ? null : folderKey(host.platform, folder);
     return key === null ? undefined : byFolder.get(key);
   };
   const claude = claudeTranscriptSource.adapter;
-  if (isFolder(request.claudeProjects)) {
+  // A default root that does not exist holds nothing; one that is a link or no folder is refused.
+  const claudeRoot = rootState(request.claudeProjects);
+  if (claudeRoot === 'refused') tally(collected, claude).refused += 1;
+  if (claudeRoot === 'folder') {
     let projects;
     try {
       projects = readdirSync(request.claudeProjects, { withFileTypes: true });
@@ -359,7 +382,7 @@ function readClients(
       tally(collected, claude).refused += 1;
     }
     for (const entry of projects ?? []) {
-      if (!claudeNames.has(folds(host) ? entry.name.toLowerCase() : entry.name)) continue;
+      if (!claudeNames.has(folds(host.platform) ? entry.name.toLowerCase() : entry.name)) continue;
       const folder = join(request.claudeProjects, entry.name);
       if (!entry.isDirectory()) {
         tally(collected, claude).refused += 1;
@@ -379,7 +402,9 @@ function readClients(
     }
   }
   const codex = codexRolloutSource.adapter;
-  if (isFolder(request.codexSessions))
+  const codexRoot = rootState(request.codexSessions);
+  if (codexRoot === 'refused') tally(collected, codex).refused += 1;
+  if (codexRoot === 'folder')
     for (const found of entriesBelow(request.codexSessions, (name) => ROLLOUT_FILE.test(name))) {
       if (found.kind === 'refused') {
         tally(collected, codex).refused += 1;
@@ -409,7 +434,11 @@ async function readRouterResults(
     candidate: string | null;
   }[] = [];
   const counts = tally(collected, routerResultSource.adapter);
-  for (const root of request.routerResults)
+  for (const root of request.routerResults) {
+    if (rootState(root) !== 'folder') {
+      counts.refused += 1;
+      continue;
+    }
     for (const found of entriesBelow(root, (name) => name === RESULT_FILE)) {
       if (found.kind === 'refused') {
         counts.refused += 1;
@@ -435,6 +464,7 @@ async function readRouterResults(
       }
       records.push({ record, readable, candidate });
     }
+  }
   const candidates = [
     ...new Set(records.flatMap((item) => (item.candidate === null ? [] : [item.candidate]))),
   ];

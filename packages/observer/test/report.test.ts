@@ -643,3 +643,54 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
       what,
     );
 });
+
+test('report input records are plain data: no Date, Map, getter, symbol key or array subclass', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  const base = {
+    analysis,
+    journalLines: recorded,
+    stream: 'operational' as const,
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    catalog,
+    run: null,
+  };
+  const [first, ...rest] = analysis.deliveries;
+  const withCoverage = (coverage: object) => ({
+    ...analysis,
+    deliveries: [{ ...first!, coverage: { ...first!.coverage, ...coverage } }, ...rest],
+  });
+  // A record without a prototype is plain data and is read.
+  assert.equal(
+    buildReport({
+      ...base,
+      analysis: withCoverage({
+        sources: Object.assign(Object.create(null), first!.coverage.sources),
+      }) as never,
+    }).deliveries[0]!.coverage.sources['router-result'],
+    true,
+  );
+  class Reasons extends Array<string> {}
+  const getter = { ...first!.coverage.sources };
+  Object.defineProperty(getter, 'router-result', { enumerable: true, get: () => true });
+  const symbol = { ...first!.coverage.sources, [Symbol('extra')]: true };
+  const twins: [string, unknown][] = [
+    ['a Date as a record', withCoverage({ sources: new Date(0) })],
+    ['a Map as a record', withCoverage({ sources: new Map([['router-result', true]]) })],
+    ['a getter in a record', withCoverage({ sources: getter })],
+    ['a symbol key in a record', withCoverage({ sources: symbol })],
+    ['a Date as gap counts', withCoverage({ gapEvents: new Date(0) })],
+    [
+      'an array subclass as a list',
+      {
+        ...analysis,
+        deliveries: [
+          { ...first!, judgement: { checked: true, reasons: Reasons.from([]) } },
+          ...rest,
+        ],
+      },
+    ],
+  ];
+  for (const [what, bad] of twins)
+    assert.throws(() => buildReport({ ...base, analysis: bad as never }), TypeError, what);
+});

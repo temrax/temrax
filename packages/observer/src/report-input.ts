@@ -61,11 +61,39 @@ function fail(where: string): never {
 
 type Plain = Record<string, unknown>;
 
-function object(value: unknown, keys: readonly string[], where: string): Plain {
+// A plain record: an object whose prototype is `Object.prototype` or `null` (so no `Date`, `Map`,
+// class instance or array), whose own keys are all strings, and whose own properties are all
+// enumerable data properties (no getter can answer one value to the check and another later).
+function plain(value: unknown, where: string): Plain {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(where);
-  const own = Object.keys(value);
-  if (own.length !== keys.length || !keys.every((key) => Object.hasOwn(value, key))) fail(where);
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) fail(where);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') fail(where);
+    const property = Object.getOwnPropertyDescriptor(value, key)!;
+    if (!Object.hasOwn(property, 'value') || property.enumerable !== true) fail(where);
+  }
   return value as Plain;
+}
+
+// A plain list: a real `Array` whose own keys are its indices and `length`, each index an
+// enumerable data property, each item passing the check (through the one list reader).
+function list<T>(value: unknown, check: (item: unknown) => item is T, where: string): readonly T[] {
+  if (!Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) fail(where);
+  for (const key of Reflect.ownKeys(value)) {
+    if (key === 'length') continue;
+    if (typeof key !== 'string' || !/^(?:0|[1-9][0-9]*)$/u.test(key)) fail(where);
+    const property = Object.getOwnPropertyDescriptor(value, key)!;
+    if (!Object.hasOwn(property, 'value') || property.enumerable !== true) fail(where);
+  }
+  return readList(value, check, where);
+}
+
+function object(value: unknown, keys: readonly string[], where: string): Plain {
+  const record = plain(value, where);
+  const own = Object.keys(record);
+  if (own.length !== keys.length || !keys.every((key) => Object.hasOwn(record, key))) fail(where);
+  return record;
 }
 
 const isCount = (value: unknown): value is number =>
@@ -96,8 +124,7 @@ function record(
   check: (item: unknown, where: string) => void,
   where: string,
 ): void {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) fail(where);
-  for (const [name, item] of Object.entries(value)) {
+  for (const [name, item] of Object.entries(plain(value, where))) {
     if (!key(name)) fail(where);
     check(item, `${where}.${name}`);
   }
@@ -154,7 +181,7 @@ function checkDelivery(value: unknown, where: string): void {
   text(item.delivery, IDENTIFIER, `${where}.delivery`);
   const judgement = object(item.judgement, ['checked', 'reasons'], `${where}.judgement`);
   oneOf(judgement.checked, [true, false], `${where}.judgement.checked`);
-  readList(
+  list(
     judgement.reasons,
     (reason: unknown): reason is string => (REASONS as readonly unknown[]).includes(reason),
     `${where}.judgement.reasons`,
@@ -206,7 +233,7 @@ function checkDelivery(value: unknown, where: string): void {
     (name) => IDENTIFIER.test(name),
     (run, at) => {
       const entry = object(run, ['adapters', 'gapEvents'], at);
-      readList(
+      list(
         entry.adapters,
         (name: unknown): name is string => typeof name === 'string' && ADAPTER_ID.test(name),
         `${at}.adapters`,
@@ -215,7 +242,7 @@ function checkDelivery(value: unknown, where: string): void {
     },
     `${where}.coverage.runs`,
   );
-  readList(
+  list(
     coverage.gapEventIds,
     (id: unknown): id is string => typeof id === 'string' && EVENT_ID.test(id),
     `${where}.coverage.gapEventIds`,
@@ -252,7 +279,7 @@ function checkCut(value: unknown, where: string): void {
     const classes = object(amendments[subject], CLASSES, `${where}.amendments.${subject}`);
     for (const name of CLASSES) count(classes[name], `${where}.amendments.${subject}.${name}`);
   }
-  readList(
+  list(
     cut.deliveries,
     (id: unknown): id is string => typeof id === 'string' && IDENTIFIER.test(id),
     `${where}.deliveries`,
@@ -287,7 +314,7 @@ export function checkAnalysis(value: unknown): asserts value is Analysis {
     ],
     'analysis',
   );
-  const deliveries = readList(
+  const deliveries = list(
     analysis.deliveries,
     (item: unknown): item is unknown => (checkDelivery(item, 'analysis.deliveries'), true),
     'analysis.deliveries',
@@ -306,7 +333,7 @@ export function checkAnalysis(value: unknown): asserts value is Analysis {
     'missingCutRecords',
   ])
     count(analysis[name], `analysis.${name}`);
-  readList(
+  list(
     analysis.cuts,
     (item: unknown): item is unknown => (checkCut(item, 'analysis.cuts'), true),
     'analysis.cuts',
@@ -322,7 +349,7 @@ export function checkRun(value: unknown): void {
     'run',
   );
   oneOf(run.collect, COLLECT, 'run.collect');
-  const sources = readList(
+  const sources = list(
     run.sources,
     (item: unknown): item is unknown => {
       const source = object(item, ['adapter', 'read', 'refused'], 'run.sources');

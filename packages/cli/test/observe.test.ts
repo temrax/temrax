@@ -9,6 +9,8 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
@@ -374,4 +376,28 @@ test('a transcript is read only when the folder it records is a worktree; a link
     ),
   );
   assert.equal(report.deliveries[0]!.cost.valued, 3);
+});
+
+test('a default telemetry root that is a link is refused and counted; a given one is refused', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  // Move the real Codex sessions aside and put a link where the default root is.
+  const sessions = join(world.home, '.codex', 'sessions');
+  const moved = join(world.root, 'sessions-elsewhere');
+  renameSync(sessions, moved);
+  symlinkSync(moved, sessions, 'junction');
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 0, refused: 1 });
+  assert.ok(
+    report.gaps.some((gap) => gap.id === 'source_refused' && gap.adapter === 'codex-rollout'),
+  );
+  // The same link given by option refuses the command line before anything is written.
+  const linkedRuns = join(world.root, 'runs-link');
+  symlinkSync(project.runs, linkedRuns, 'junction');
+  const refused = args(project).map((value) => (value === project.runs ? linkedRuns : value));
+  rmSync(join(project.repository, '.temrax'), { recursive: true, force: true });
+  assert.equal(await run(refused, world.host), EXIT.refused);
+  assert.equal(last(world).refusal, 'source_refused');
+  assert.ok(!existsSync(join(project.repository, '.temrax')));
 });
