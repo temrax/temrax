@@ -469,3 +469,32 @@ test('claim 8: a slot state that cannot be read exactly blocks and is never repl
   writeState(world, []);
   assert.equal((await slot(world, 'status')).exit, EXIT.passed);
 });
+
+test('a refusal never repeats an unknown option, in slot and in doctor', async (t) => {
+  const world = makeWorld(t);
+  const marker = 'TEMRAX_EXAMPLE_SECRET_VALUE';
+  for (const argv of [
+    ['slot', 'status', `--${marker}`],
+    ['slot', 'status', `--config-dir=${marker}`],
+    ['slot', 'run', '--cwd', world.root, `--${marker}`, '--', node],
+    ['doctor', `--${marker}`],
+    ['doctor', `--git=${marker}`],
+  ]) {
+    assert.equal(await run(argv, world.host), EXIT.refused, JSON.stringify(argv));
+    assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'invalid_option');
+  }
+  assert.ok(!world.lines.join('\n').includes(marker));
+});
+
+test('run releases its hold on every path after the acquisition, an unexpected failure included', async (t) => {
+  const world = makeWorld(t);
+  const location = writeState(world, []);
+  // A file where the job directories of protected runs belong: the run cannot prepare its job.
+  writeFileSync(`${location}.jobs`, 'toy');
+  const { exit, line } = await slot(world, 'run', '--cwd', world.root, '--', ...print('x'));
+  // Linux acquires and fails before the launch (an unexpected failure, exit 4); Windows builds its
+  // identity helper below that folder and refuses before any hold (exit 2).
+  assert.ok(exit === EXIT.failed || exit === EXIT.jobBlocked, JSON.stringify(line));
+  const record = JSON.parse(readFileSync(join(location, 'state.json'), 'utf8'));
+  assert.deepEqual([record.load, record.window], [[], null]);
+});

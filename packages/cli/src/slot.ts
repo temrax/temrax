@@ -388,8 +388,10 @@ async function runOperation(
       { output: (channel, bytes) => host.output(channel, bytes) },
     );
   } catch (error) {
-    if (!(error instanceof SlotRefusal)) throw error;
+    // Every path after the acquisition tries the release; the slot API refuses it while a run
+    // has no confirmed end, so the hold stays exactly when it must.
     const released = await releaseHold(hold);
+    if (!(error instanceof SlotRefusal)) throw error;
     return slotRefusal(host, head, error, { ...held, ...released });
   }
   const released = await releaseHold(hold);
@@ -415,7 +417,7 @@ const KEPT_STEPS: Readonly<Record<string, string>> = {
   holder_unknown:
     'The process of a hold could not be identified; run temrax slot reap again once the host answers identity questions.',
   run_unconfirmed:
-    'A hold of an ended process keeps a run whose end is not confirmed: end every process it may have left through the operating system (restart the host), then run temrax slot release --operator with the acquisition and --reason host-restarted or processes-ended.',
+    'A hold of an ended process keeps a run whose end is not confirmed: end every process it may have left through the operating system (restart the host), then run temrax slot release --operator with the acquisition and --reason host-restarted or processes-ended; it is refused while the supervisor cannot show that the helper of the job ended.',
   lease_unconfirmed:
     'A hold of an ended process keeps a resource lease whose end is not confirmed: remove what the lease made (for postgres-docker its database and role), then run temrax slot release --operator with the acquisition and --reason resource-removed.',
 };

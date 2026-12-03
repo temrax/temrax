@@ -3,7 +3,7 @@
 // and job states come from a supervisor the test steers.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
@@ -123,7 +123,10 @@ test('the operator release is refused for a living holder and one that cannot be
   assert.equal((await api.status()).holds.length, 2);
 });
 
-test('the operator release is refused while the supervisor still works on the job', async (t) => {
+test('the operator release needs the supervisor to show that no helper of the job works', async (t) => {
+  // Every state the supervisor does not answer with a proven helper end refuses, including an
+  // unconfirmed end whose helper may still live (a failed output reader, an identity question the
+  // operating system did not answer, records that do not fit).
   for (const state of [
     { state: 'running' },
     { state: 'reserved' },
@@ -131,6 +134,11 @@ test('the operator release is refused while the supervisor still works on the jo
     { state: 'unconfirmed', reason: 'starting' },
     { state: 'unconfirmed', reason: 'writer-outstanding' },
     { state: 'unconfirmed', reason: 'cleanup-pending' },
+    { state: 'unconfirmed', reason: 'pipe-read-failed' },
+    { state: 'unconfirmed', reason: 'identity-unavailable' },
+    { state: 'unconfirmed', reason: 'identity-mismatch' },
+    { state: 'unconfirmed', reason: 'record-unreadable' },
+    { state: 'unconfirmed', reason: 'invalid-ticket' },
   ] as State[]) {
     const job = { generation: 1, token: randomUUID() };
     const ran = { ...holdOf(1, deadHolder()), job };
@@ -141,6 +149,50 @@ test('the operator release is refused while the supervisor still works on the jo
       JSON.stringify(state),
     );
     assert.deepEqual(logged, []);
+  }
+  // A supervisor that cannot read the job's records at all, and a recorded job whose directory
+  // is gone, give no evidence either.
+  const job = { generation: 1, token: randomUUID() };
+  const throwing = {
+    ...supervisorIn({ state: 'running' } as State, job),
+    inspect(): State {
+      throw new Error('toy-records-unreadable');
+    },
+  };
+  for (const supervisor of [
+    throwing,
+    {
+      ...throwing,
+      recover(): never {
+        throw new Error('toy-records-unreadable');
+      },
+    },
+  ]) {
+    const { api, logged, log } = world(t, [{ ...holdOf(1, deadHolder()), job }], { supervisor });
+    assert.deepEqual(await api.operatorRelease(acquisition(1), log), {
+      outcome: 'refused',
+      reason: 'run_active',
+    });
+    assert.deepEqual(logged, []);
+  }
+  const gone = world(t, [{ ...holdOf(1, deadHolder()), job }]);
+  rmSync(join(gone.location + '.jobs', acquisition(1)), { recursive: true });
+  assert.deepEqual(await gone.api.operatorRelease(acquisition(1), gone.log), {
+    outcome: 'refused',
+    reason: 'run_active',
+  });
+});
+
+test('a helper the supervisor proved ended lets the operator release the hold', async (t) => {
+  for (const reason of ['keeper-lost', 'witness-lost']) {
+    const job = { generation: 1, token: randomUUID() };
+    const { api, logged, log } = world(t, [{ ...holdOf(1, deadHolder()), job }], {
+      supervisor: supervisorIn({ state: 'unconfirmed', reason } as State, job),
+    });
+    const outcome = await api.operatorRelease(acquisition(1), log);
+    assert.equal(outcome.outcome, 'released', reason);
+    assert.equal(outcome.outcome === 'released' && outcome.job, 'unconfirmed');
+    assert.equal(logged.length, 1);
   }
 });
 
@@ -167,9 +219,9 @@ test('a hold reap keeps forever is released by the operator, logged first', asyn
     label: 'toy',
     holder: deadHolder(),
     job: 'unconfirmed',
-    leasesUnconfirmed: [],
+    leases: [],
   };
-  assert.deepEqual(outcome, { outcome: 'released', ...expected });
+  assert.deepEqual(outcome, { outcome: 'released', ...expected, leasesUnconfirmed: [] });
   assert.deepEqual(logged, [expected]);
   const status = await api.status();
   assert.equal(status.holds.length, 0);
@@ -221,18 +273,27 @@ test('leases whose end is unconfirmed leave the record with the hold and are nam
   assert.equal(outcome.outcome, 'released');
   assert.deepEqual(outcome.outcome === 'released' && outcome.leasesUnconfirmed, ['toy']);
   assert.equal(outcome.outcome === 'released' && outcome.job, 'none');
+  // The log names the hold's leases before any of them is asked to end.
   assert.deepEqual(
-    logged.map((entry) => entry.leasesUnconfirmed),
+    logged.map((entry) => entry.leases),
     [['toy']],
   );
-  // The adapter was asked to end the lease first (once by reap, once by the operator release).
+  // The adapter was asked to end the lease (once by reap, once by the operator release).
   assert.deepEqual(calls, ['reap toy toy-lease-1', 'reap toy toy-lease-1']);
   // With no unconfirmed job, the job directory goes with the hold.
   assert.equal(existsSync(join(location + '.jobs', acquisition(1))), false);
 });
 
-test('a log that cannot be written releases nothing', async (t) => {
-  const { api } = world(t, [holdOf(1, deadHolder())]);
+test('a log that cannot be written changes nothing, not even a lease', async (t) => {
+  const calls: string[] = [];
+  const leased = {
+    ...holdOf(1, deadHolder()),
+    leases: [
+      { resource: 'toy', provider: 'none' as const, adapterVersion: 1, lease: 'toy-lease-1' },
+    ],
+  };
+  const { api, location } = world(t, [leased], {}, stubResources(calls, 'ended'));
+  const before = readFileSync(join(location, 'state.json'));
   await assert.rejects(
     api.operatorRelease(acquisition(1), {
       record() {
@@ -241,7 +302,10 @@ test('a log that cannot be written releases nothing', async (t) => {
     }),
     /toy-log-unwritable/u,
   );
-  assert.equal((await api.status()).holds.length, 1);
+  // No adapter was asked, the record is byte for byte as before and the job directory stays.
+  assert.deepEqual(calls, []);
+  assert.deepEqual(readFileSync(join(location, 'state.json')), before);
+  assert.equal(existsSync(join(location + '.jobs', acquisition(1))), true);
 });
 
 test('the operator release of an acquisition that is not held refuses and changes nothing', async (t) => {

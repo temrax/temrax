@@ -116,23 +116,30 @@ leases, never persisted).
   recorded in `reaped` (the latest 256). It answers `{ released, kept }`: the released entries as
   recorded, and each kept hold with its acquisition, entry and reason (living contenders are not
   listed).
-- `operatorRelease(acquisition, { record })` is the operator's release of a hold that no other
-  path can end: a reserved start whose not-started marker is gone (the launch may have begun), a
-  job whose end the supervisor cannot confirm, or a lease whose end its adapter cannot confirm. It
-  refuses `not_held`; `holder_living` or `holder_unknown` unless the supervisor proves the
-  holder ended; and `run_active` while the supervisor still works on the hold's job (running,
-  reserved, stop requested, or an unconfirmed state the supervisor resolves by itself), which
-  `cancel` ends. Otherwise it asks each lease's adapter to `reap` (leases reported `ended` leave
-  the hold's record, as in `reap`), hands the entry (acquisition, entry, label, holder, `job`:
-  `none`, `ended`, `unconfirmed` or `start_unconfirmed`, and `leasesUnconfirmed`) to `record`
-  before the hold is removed (when `record` throws, the hold stays), and then removes the hold as
-  `reap` does, against the current record and its holder, recorded in `reaped` with the reason
-  `holder_ended`, which the supervisor proved. The entry is written before the removal is
-  attempted: a concurrent `reap` that removed the hold first makes the answer `not_held`, so the
-  log names attempts and the answer names the outcome. A job whose records the supervisor cannot
-  read counts as `unconfirmed`. The job directory of a job whose end is not confirmed stays. Before
-  calling it, the operator confirms through the operating system that no process of the job
-  remains, or that what an unconfirmed lease made was removed.
+- `operatorRelease(acquisition, { record })` is the operator's release of a hold that `reap` can
+  never end, with the supervisor's positive evidence that no helper of its job works any more:
+  no job, a terminal job, a reserved start whose generation never appeared and whose not-started
+  marker is gone (the supervisor publishes a generation before it starts any process), or an
+  unconfirmed end whose helper the supervisor proved ended (`keeper-lost`, `witness-lost`); and a
+  lease whose end its adapter cannot confirm. It refuses `not_held`; `holder_living` or
+  `holder_unknown` unless the supervisor proves the holder ended; and `run_active` for every
+  other state of the hold's job: running, reserved, stop requested, an unconfirmed end whose
+  helper may still work (a failed output reader, an identity the operating system did not
+  answer, records that do not fit), and a job whose records the supervisor cannot read at all.
+  `cancel` ends a job the supervisor still works on. Otherwise it first hands the entry
+  (acquisition, entry, label, holder, `job`: `none`, `ended`, `unconfirmed` or
+  `start_unconfirmed`, and `leases`, the resources the hold records leases of) to `record`;
+  when `record` throws, nothing changes. Then it asks each lease's adapter to `reap` (ended leases
+  leave the record, as in `reap`) and removes the hold as `reap` does, against the current record
+  and its holder, recorded in `reaped` with the reason `holder_ended`, which the supervisor
+  proved. The answer adds `leasesUnconfirmed`, the leases whose end their adapter did not confirm.
+  The entry is written before anything is attempted: a concurrent `reap` that removed the hold
+  first makes the answer `not_held`, so the log names attempts and the answer names the outcome.
+  The job directory of a job whose end is not confirmed stays. Before calling it, the operator
+  confirms through the operating system that no process of the job remains, or that what an
+  unconfirmed lease made was removed. A hold whose job records the supervisor cannot read, or
+  whose job reports a failed output reader, keeps its slot: no path of this package can show
+  that its job ended.
 - `status()` reads the record and asks the supervisor about each holder and contender; it writes
   nothing. It answers `revision`, `holds` (acquisition, entry, label, slots, holder, `holderState`
   `living`, `ended` or `unknown`, times, `running`, cancel request), `waiting` (acquisition, label,

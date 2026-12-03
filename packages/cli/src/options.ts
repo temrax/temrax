@@ -26,10 +26,10 @@ export function parseOptions(argv: readonly string[], spec: OptionSpec): ParsedO
     if (kind === undefined)
       throw new CliRefusal(
         'invalid_option',
-        argument.startsWith('--')
-          ? `unknown option ${argument.split('=')[0]}`
-          : 'positional arguments are not accepted',
+        // A fixed text: the argument itself may hold a key and is never repeated.
+        argument.startsWith('--') ? 'unknown option' : 'positional arguments are not accepted',
       );
+    // Only a name of the allow-list is repeated in a message from here on.
     if (values.has(argument) || flags.has(argument))
       throw new CliRefusal('invalid_option', `option ${argument} is given twice`);
     if (kind === 'flag') {

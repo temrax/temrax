@@ -179,22 +179,26 @@ export interface SlotStatus {
 }
 /** What the supervisor says of a hold's latest job once its holder is proven ended. */
 export type OperatorJob = 'none' | 'ended' | 'unconfirmed' | 'start_unconfirmed';
-/** The facts of one operator release, handed to the caller's log before the record changes. */
+/** The facts of one operator release, handed to the caller's log before anything changes. */
 export interface OperatorReleaseEntry {
   readonly acquisition: string;
   readonly entry: Entry;
   readonly label: string;
   readonly holder: ProcessIdentity;
   readonly job: OperatorJob;
-  /** Resources whose adapter did not report the lease ended; they leave the record unconfirmed. */
-  readonly leasesUnconfirmed: readonly string[];
+  /** Resources the hold records leases of; their adapters are asked to end them. */
+  readonly leases: readonly string[];
 }
 export interface OperatorReleaseOptions {
-  /** Writes the entry to the operator's log; when it throws, nothing is released. */
+  /** Writes the entry to the operator's log; when it throws, nothing changes. */
   readonly record: (entry: OperatorReleaseEntry) => void;
 }
 export type OperatorReleaseOutcome =
-  | ({ readonly outcome: 'released' } & OperatorReleaseEntry)
+  | ({
+      readonly outcome: 'released';
+      /** Resources whose adapter did not report the lease ended; they left the record unconfirmed. */
+      readonly leasesUnconfirmed: readonly string[];
+    } & OperatorReleaseEntry)
   | {
       readonly outcome: 'refused';
       readonly reason: 'not_held' | 'holder_living' | 'holder_unknown' | 'run_active';
@@ -236,6 +240,9 @@ const sameJob = (a: LoadHold['job'], b: LoadHold['job']) =>
   a === null ? b === null : b !== null && a.generation === b.generation && a.token === b.token;
 // States the supervisor resolves by itself while its helper still works.
 const settling = new Set(['starting', 'writer-outstanding', 'cleanup-pending']);
+// Unconfirmed ends whose helper the supervisor proved ended: the POSIX keeper is not living, the
+// Windows keeper ended without its request record. Only these let the operator release a hold.
+const helperEnded = new Set(['keeper-lost', 'witness-lost']);
 
 /** Folder of the protected runs' job directories, beside and never inside the state location. */
 export function slotJobRoot(stateRoot: string, stateDir: string): string {
@@ -880,22 +887,25 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
   }
 
   /**
-   * The latest job of a hold whose holder is proven ended: `active` while the supervisor still
-   * works on it (it may end by itself or through `cancel`), otherwise what is known of its end.
+   * The latest job of a hold whose holder is proven ended, released by the operator only with the
+   * supervisor's positive evidence that no helper of the job works any more: no job; a terminal
+   * job; a reserved start whose generation never appeared (the supervisor publishes a generation
+   * before it starts any process); or an unconfirmed end whose helper the supervisor proved ended.
+   * Anything else is `active`: the supervisor works on it, or its records do not tell.
    */
   function jobOfEndedHolder(hold: LoadHold | WindowHold): OperatorJob | 'active' {
     const job = latestJob(hold);
     if (job === undefined) return 'none';
     if (job === 'pending') return isUnstarted(hold) ? 'none' : 'start_unconfirmed';
-    if (job === 'unreadable') return 'unconfirmed';
+    if (job === 'unreadable') return 'active';
     let state: State;
     try {
       state = supervisor.inspect(job);
     } catch {
-      return 'unconfirmed';
+      return 'active';
     }
     if (isTerminal(state)) return 'ended';
-    if (state.state === 'unconfirmed' && !settling.has(state.reason)) return 'unconfirmed';
+    if (state.state === 'unconfirmed' && helperEnded.has(state.reason)) return 'unconfirmed';
     return 'active';
   }
 
@@ -907,25 +917,26 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       ({ outcome: 'refused', reason }) as const;
     if (typeof acquisition !== 'string' || !acquisitionPattern.test(acquisition))
       return refused('not_held');
-    const found = findHold((await load()).state, acquisition);
-    if (!found) return refused('not_held');
-    const life = identity.state(found.hold.holder);
-    if (life !== 'ended') return refused(life === 'living' ? 'holder_living' : 'holder_unknown');
-    const job = jobOfEndedHolder(found.hold);
-    if (job === 'active') return refused('run_active');
-    await endLeases(found, 'reap');
     const current = findHold((await load()).state, acquisition);
-    if (!current || !sameIdentity(current.hold.holder, found.hold.holder))
-      return refused('not_held');
+    if (!current) return refused('not_held');
+    const life = identity.state(current.hold.holder);
+    if (life !== 'ended') return refused(life === 'living' ? 'holder_living' : 'holder_unknown');
+    const job = jobOfEndedHolder(current.hold);
+    if (job === 'active') return refused('run_active');
     const entry: OperatorReleaseEntry = {
       acquisition,
       entry: current.entry,
       label: current.hold.label,
       holder: current.hold.holder,
       job,
-      leasesUnconfirmed: current.hold.leases.map((lease) => lease.resource),
+      leases: current.hold.leases.map((lease) => lease.resource),
     };
+    // Logged before anything of the hold changes: its leases, its record, its job directory.
     options.record(entry);
+    await endLeases(current, 'reap');
+    const after = findHold((await load()).state, acquisition);
+    if (!after || !sameIdentity(after.hold.holder, current.hold.holder)) return refused('not_held');
+    const leasesUnconfirmed = after.hold.leases.map((lease) => lease.resource);
     const released = await update((state) => {
       const next = reapEntries(state, [
         {
@@ -941,7 +952,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
     if (!released) return refused('not_held');
     // The job directory of a job whose end is unconfirmed stays as the supervisor's evidence.
     if (job === 'none' || job === 'ended') removeJobDirectory(acquisition);
-    return { outcome: 'released', ...entry };
+    return { outcome: 'released', ...entry, leasesUnconfirmed };
   }
 
   async function status(): Promise<SlotStatus> {

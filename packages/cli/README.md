@@ -243,16 +243,19 @@ it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
    **`cancel`** records a cancel request for a hold and waits for its run's confirmed end.
    **`reap`** releases what processes proven ended left and lists what it keeps, with the operator
    step for each reason other than `holder_living`.
-5. **`release --operator`** releases one hold that no other path can end: a reserved start whose
-   not-started marker is gone, a job whose end the supervisor cannot confirm, or a lease whose end
-   its adapter cannot confirm. It is refused while the holder lives or cannot be judged
-   (`holder_living`, `holder_unknown`) and while the supervisor still works on the job
-   (`run_active`; `cancel` ends it). End the job's processes (restart the host) or remove what the
-   lease made through the operating system first, then state that with `--reason`. One JSON line
-   is appended to `<home>/.temrax/state/execution/operator.jsonl` before the record changes: time,
-   state folder, acquisition, entry, label, holder identity, job state (`none`, `ended`,
-   `unconfirmed`, `start_unconfirmed`), resources whose lease end is not confirmed, and the reason.
-   The job directory of an unconfirmed job stays.
+5. **`release --operator`** releases one hold that `reap` can never end, when the supervisor shows
+   that no helper of its job works any more: a reserved start whose generation never appeared and
+   whose not-started marker is gone, a job whose helper the supervisor proved lost
+   (`keeper-lost`, `witness-lost`), or a lease whose end its adapter cannot confirm. It is refused
+   while the holder lives or cannot be judged (`holder_living`, `holder_unknown`) and for every
+   other state of the job (`run_active`): one the supervisor still works on (`cancel` ends it), or
+   one whose records do not show that its helper ended. End the job's processes (restart the host)
+   or remove what the lease made through the operating system first, then state that with
+   `--reason`. One JSON line is appended to `<home>/.temrax/state/execution/operator.jsonl` before
+   anything of the hold changes: time, state folder, acquisition, entry, label, holder identity,
+   job state (`none`, `ended`, `unconfirmed`, `start_unconfirmed`), the resources the hold records
+   leases of, and the reason; the output adds the leases whose end stayed unconfirmed. The job
+   directory of an unconfirmed job stays.
 
 | Exit | `slot`                                                                                                                                                                                                                                                            |
 | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

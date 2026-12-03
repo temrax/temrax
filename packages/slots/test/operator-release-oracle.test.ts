@@ -346,10 +346,8 @@ function oracle(holder: HolderCase, job: JobCase, lease: LeaseCase): Expectation
       codes: state !== undefined && working.has(state.state) ? [code, 'run_active'] : [code],
     };
   }
-  // Resolved with the contract text: "A job whose records the supervisor cannot read counts as
-  // `unconfirmed`" (first comparison: this oracle kept the hold; the release rests on the
-  // operator's statement, as for a lost keeper, since a refusal would leave a hold no path ends).
-  if (job.kind === 'unreadable') return released('unconfirmed');
+  // Without an answer of the supervisor it is not shown that it no longer works on the job.
+  if (job.kind === 'unreadable') return { kind: 'kept' };
   if (job.kind === 'none') return released('none');
   if (state !== undefined) {
     if (terminal.has(state.state)) return released('ended');
@@ -479,13 +477,17 @@ async function runCase(t: TestContext, item: Case): Promise<void> {
     assert.equal(first.entry.label, 'verify');
     assert.deepEqual({ ...first.entry.holder }, { ...holder });
     assert.equal(first.entry.job, kind);
-    const count = unconfirmedCount(first.entry.leasesUnconfirmed);
+    // The outcome names the leases whose end stayed unconfirmed; the entry, logged first, names
+    // the leases the hold records (contract after the redesign of round 1).
+    const outcome = (result as { readonly value: Record<string, unknown> }).value;
+    const count = unconfirmedCount(outcome['leasesUnconfirmed']);
     assert.equal(count > 0, leasesUnconfirmed, 'leasesUnconfirmed');
-    if (Array.isArray(first.entry.leasesUnconfirmed) && leasesUnconfirmed)
-      assert.ok(JSON.stringify(first.entry.leasesUnconfirmed).includes('db'));
+    if (Array.isArray(outcome['leasesUnconfirmed']) && leasesUnconfirmed)
+      assert.ok(JSON.stringify(outcome['leasesUnconfirmed']).includes('db'));
+    assert.deepEqual([...first.entry.leases], adapter === undefined ? [] : ['db']);
     if (adapter !== undefined) {
       assert.deepEqual(reaps, [{ resource: 'db', acquisition: held, entry, lease: 'lease-1' }]);
-      assert.deepEqual(events, ['reap', 'record'], 'each lease is reaped before record');
+      assert.deepEqual(events, ['record', 'reap'], 'the log comes before any lease end');
     }
     assert.ok(!heldAcquisitions(after).includes(held), 'the hold is removed');
     assert.deepEqual(
@@ -498,10 +500,9 @@ async function runCase(t: TestContext, item: Case): Promise<void> {
     assert.ok(!status.holds.some((hold) => hold.acquisition === held));
     assert.ok(status.reaped.some((reaped) => reaped.acquisition === held));
     if (keeps) assert.ok(existsSync(directory), 'the job directory of an unconfirmed end stays');
-    // Resolved with the contract text: ended leases leave the record as in `reap`, and the entry
-    // goes to `record` "before the hold is removed" (first comparison: "before the record
-    // changes", which an ended lease's removal contradicted).
-    assert.ok(first.heldOnDisk, 'record is called before the hold is removed');
+    // The entry goes to `record` before anything of the hold changes (first comparison: a
+    // disagreement on this point; the implementation follows it since the redesign of round 1).
+    assert.ok(first.unchangedOnDisk, 'record is called before the record changes');
   };
 
   switch (expected.kind) {
@@ -512,10 +513,10 @@ async function runCase(t: TestContext, item: Case): Promise<void> {
       await assertKept();
       break;
     case 'kept':
-      // DISAGREEMENT (case "ended holder, unreadable job directory"): the supervisor gives no
-      // answer about the hold's job, so it is not shown that it no longer works on it (claim 10:
-      // no release while the supervisor still works on the job); the implementation releases the
-      // hold as `job: 'unconfirmed'`.
+      // Case "ended holder, unreadable job directory": the supervisor gives no answer about the
+      // hold's job, so it is not shown that it no longer works on it (claim 10: no release while
+      // the supervisor still works on the job). First comparison: a disagreement; the
+      // implementation keeps the hold since the redesign of round 1.
       assert.notEqual(result.kind, 'released', show(result));
       assert.deepEqual(reaps, [], 'no lease is reaped when nothing is released');
       await assertKept();
@@ -712,9 +713,9 @@ test('operator release: record throws, nothing is released; the twin then releas
   const again = await attempt(slots, held, () => {});
   assert.deepEqual(again, { kind: 'refused', code: 'not_held' });
 
-  // Resolved with the contract text: when `record` throws "the hold stays" (asserted above); its
-  // ended leases have left the record as in `reap` (first comparison: "the record is unchanged").
-  assert.deepEqual(heldAcquisitions(afterFailure), heldAcquisitions(before), 'the hold stays');
+  // When `record` throws nothing changes (first comparison: a disagreement on the ended lease; the
+  // implementation follows it since the redesign of round 1).
+  assert.deepEqual(content(afterFailure), content(before), 'the record is unchanged');
 });
 
 test('operator release: not_held for an unknown acquisition and for a waiting contender', async (t) => {
