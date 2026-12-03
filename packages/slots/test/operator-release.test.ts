@@ -281,13 +281,23 @@ test('a reserved start whose job directory cannot be looked up is no proof of an
   if (process.platform !== 'win32' && !root) {
     const hidden = world(t, [reserved]);
     chmodSync(hidden.location + '.jobs', 0o000);
-    t.after(() => chmodSync(hidden.location + '.jobs', 0o700));
-    assert.deepEqual(await hidden.api.operatorRelease(acquisition(1), hidden.log), {
-      outcome: 'refused',
-      reason: 'run_active',
-    });
-    chmodSync(hidden.location + '.jobs', 0o700);
+    try {
+      assert.deepEqual(await hidden.api.operatorRelease(acquisition(1), hidden.log), {
+        outcome: 'refused',
+        reason: 'run_active',
+      });
+    } finally {
+      // Searchable again, so the test's own folder can be removed.
+      chmodSync(hidden.location + '.jobs', 0o700);
+    }
   }
+  // A hold that never reserved a start has no job, whatever the lookup answers: an unsearchable
+  // or broken job-directory parent neither keeps it nor blocks its release.
+  const never = world(t, [holdOf(1, deadHolder())]);
+  rmSync(never.location + '.jobs', { recursive: true });
+  writeFileSync(never.location + '.jobs', 'toy');
+  const free = await never.api.operatorRelease(acquisition(1), never.log);
+  assert.equal(free.outcome === 'released' && free.job, 'none');
   // The twin: a job directory that is proven absent shows that the start never launched.
   const absent = world(t, [reserved]);
   rmSync(absent.location + '.jobs', { recursive: true });

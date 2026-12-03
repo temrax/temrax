@@ -314,13 +314,16 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
     const pending = recorded !== null && recorded.token === pendingToken;
     let newest: Ticket | undefined;
     // Absence counts only when the operating system says the directory does not exist; a lookup
-    // that fails otherwise (no access, a file in the path) proves nothing.
+    // that fails otherwise (no access, a file in the path) proves nothing. A hold whose record
+    // names no job never reserved a start, and only a reserved start launches, so it has no job
+    // whatever the lookup answers.
+    const unknown = recorded === null ? undefined : 'unreadable';
     let present: boolean;
     try {
       present = lstatSync(directory).isDirectory();
-      if (!present) return 'unreadable';
+      if (!present) return unknown;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'unreadable';
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return unknown;
       present = false;
     }
     if (present) {
