@@ -366,8 +366,10 @@ function decodeRollout(
         readTurnEdge(reading, line, payload, closed);
     }
     // The chain of totals survives only lines known to carry no count; any other line (unreadable,
-    // of an unknown type, an event whose payload or type cannot be read) may have been a count.
-    else if (!countFree.has(String(document?.type))) breakChain(reading, `usage\n${line.index}`);
+    // of an unknown type or a type that is no string, an event whose payload or type cannot be
+    // read) may have been a count.
+    else if (typeof document?.type !== 'string' || !countFree.has(document.type))
+      breakChain(reading, `usage\n${line.index}`);
   }
   if (uncoveredRecords > 0)
     reading.out.push(

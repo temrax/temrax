@@ -399,9 +399,15 @@ test('a line that is unreadable or of an unknown type between totals breaks the 
     '"type":"event_msg"',
     '"type":"event_msg","type":"event_msg"',
   );
+  // A type that only reads as an allowed one after string conversion is no allowed type.
+  const arrayType = count(2, total(150), total(50)).replace(
+    '"type":"event_msg"',
+    '"type":["response_item"]',
+  );
   for (const between of [
     refusedCount,
     '{"timestamp":"2030-01-02T04:04:02.000Z","type":"example","payload":{}}',
+    arrayType,
   ]) {
     const lines = read(
       [
