@@ -7,10 +7,10 @@ exclusive window, cancel, reap and the operator release), the resource providers
 with the slot check of `doctor`. This record collects the P3 evidence at one evidence commit, for
 the acceptance of milestone M3.
 
-- **Evidence commit:** `4d3c80f`, a commit of [M3.4](https://github.com/temrax/temrax/pull/58) that
+- **Evidence commit:** `7efdd2b`, a commit of [M3.4](https://github.com/temrax/temrax/pull/58) that
   contains `main` at `ca52d67` (M3.2). Commits after it change only this record and the package row.
   The suite recorded here is the test set of the evidence commit.
-- **CI at the evidence commit:** [run 47207916234](https://github.com/temrax/temrax/actions/runs/47207916234),
+- **CI at the evidence commit:** [run 47212193168](https://github.com/temrax/temrax/actions/runs/47212193168),
   all eight jobs passed.
 - **Stage:** slots are not in Temrax's own use yet; they enter as `observing` after this acceptance,
   with the next pin, when the pinned review starter takes a load slot.
@@ -41,11 +41,11 @@ is the CLI (`temrax slot`, `temrax doctor`) and the slot API of `@temrax/slots`.
 
 | Run                                            | Where                 | Tests | Passed | Skipped | Failed | Duration |
 | ---------------------------------------------- | --------------------- | ----: | -----: | ------: | -----: | -------: |
-| `pnpm test`, Node 26.13.1                      | CI `test (26)`        | 1,355 |  1,328 |      27 |      0 |    177 s |
-| `pnpm test`, Node 24.12.0                      | CI `test (24.12)`     | 1,355 |  1,328 |      27 |      0 |    122 s |
-| Package tests, Node 26.13.1                    | CI `windows-test`     | 1,226 |  1,195 |      31 |      0 |    230 s |
-| `postgres-docker` evidence and resource tests  | CI `resources-docker` |    24 |     24 |       0 |      0 |     18 s |
-| `pnpm typecheck` and `pnpm test`, Node 24.14.0 | host                  | 1,355 |  1,320 |      35 |      0 |     80 s |
+| `pnpm test`, Node 26.13.1                      | CI `test (26)`        | 1,357 |  1,330 |      27 |      0 |    127 s |
+| `pnpm test`, Node 24.12.0                      | CI `test (24.12)`     | 1,357 |  1,330 |      27 |      0 |    128 s |
+| Package tests, Node 26.13.1                    | CI `windows-test`     | 1,228 |  1,197 |      31 |      0 |    224 s |
+| `postgres-docker` evidence and resource tests  | CI `resources-docker` |    24 |     24 |       0 |      0 |     19 s |
+| `pnpm typecheck` and `pnpm test`, Node 24.14.0 | host                  | 1,357 |  1,322 |      35 |      0 |     81 s |
 
 Skips are platform cases of the router and the supervisor (Linux-only supervision cases on Windows,
 Windows-only cases on Linux, cases that need a named WSL distribution, the Codex read-profile
@@ -87,11 +87,12 @@ is recorded as a reap: it is refused while the supervisor does not prove the hol
 (`holder_living`, `holder_unknown`); it needs the supervisor's positive evidence that no helper
 of the hold's job works any more (no job, a terminal job, a reserved start whose generation never
 appeared, or an unconfirmed end whose helper the supervisor proved lost) and is refused
-(`run_active`) for every other state, also when the job's records cannot be read; it logs its
+(`run_active`) for every other state, also when the job's records cannot be read or a lookup
+cannot show that the job directory does not exist; it logs its
 entry before anything of the hold changes; it removes the hold only against the record's current
 holder and records it in `reaped` (`holder_ended`). It adds only the operator's statement that the
 job's processes or the lease's resource were ended through the operating system. Its cases are in
-`packages/slots/test/operator-release.test.ts` (9) and in an independent counter-test written
+`packages/slots/test/operator-release.test.ts` (10) and in an independent counter-test written
 from the contract text alone, `packages/slots/test/operator-release-oracle.test.ts` (36 cases;
 first comparison 33 agreed, the three others were the release of a job whose records cannot be
 read and the order of lease ends and log entry, where the implementation now follows the
@@ -102,7 +103,7 @@ job's log shows as passed.
 | ---------------------------------------------------------- | -------------- | ----------- | -------------- |
 | `packages/slots/test/claim-10.test.ts` (8)                 | 8 passed       | 8 passed    | 8 passed       |
 | `packages/slots/test/claim-10-oracle.test.ts` (13)         | 13 passed      | 13 passed   | 13 passed      |
-| `packages/slots/test/operator-release.test.ts` (9)         | 9 passed       | 9 passed    | 9 passed       |
+| `packages/slots/test/operator-release.test.ts` (10)        | 10 passed      | 10 passed   | 10 passed      |
 | `packages/slots/test/operator-release-oracle.test.ts` (36) | 36 passed      | 36 passed   | 36 passed      |
 | `packages/slots/test/platform-neutral.test.ts` (2)         | 2 passed       | 2 passed    | 2 passed       |
 | `packages/slots/test/slots.test.ts` (26)                   | 26 passed      | 26 passed   | 26 passed      |
@@ -120,7 +121,7 @@ development host.
 | Configuration through `temrax slot`                     | the same refusals as `config_refused` with exit 3 before anything is written; versions 1, 2 and 3 accepted                                                                                                                                                                                          | `packages/cli/test/slot.test.ts` (configuration)                                             |
 | Slot-state record                                       | an unknown or fractional version, missing or unknown parts, an invalid twin of every field, duplicate acquisitions, a window beside load holds, secret shapes, an oversized record; the valid twin parses                                                                                           | `packages/schema/test/slot-state.test.ts`                                                    |
 | Slot-state file and lock files                          | a byte order mark, invalid UTF-8, invalid JSON, an unknown or fractional version, an unknown or repeated key, a window beside load holds: refused `state_unreadable`, never replaced; a lock file that names no owner exactly, a living or unprovable owner: never removed; the valid twins proceed | `packages/slots/test/slots.test.ts`                                                          |
-| Slot-state file through `temrax slot` and `doctor`      | not JSON, a byte order mark, schema version 2: blocked `state_unreadable` (exit 2) and the bytes unchanged; the valid twin reads                                                                                                                                                                    | `packages/cli/test/slot.test.ts` (claim 8), `packages/cli/test/doctor.test.ts` (slot state)  |
+| Slot-state file through `temrax slot` and `doctor`      | not JSON, a byte order mark, schema version 2: blocked `state_unreadable` (exit 2) and the bytes unchanged; a state location that is a file, a link or a junction: `state_unreadable` in `doctor`, never skipped; the valid twins read                                                              | `packages/cli/test/slot.test.ts` (claim 8), `packages/cli/test/doctor.test.ts` (slot state)  |
 | Command line of `temrax slot`                           | an unknown operation, a positional argument, `--name=value`, an option of another operation, invalid lanes, labels, deliveries and acquisitions, a command that is not a fully qualified file: refused without repeating the value                                                                  | `packages/cli/test/slot.test.ts` (allow-lists)                                               |
 | Resource adapter answers (Docker and PostgreSQL output) | an unknown client API version, an answer that does not decode, repeated JSON names, a list row that is not a container: never success; the recorded answers of API 1.44 and PostgreSQL 18.4 decode                                                                                                  | `packages/resources/test/postgres-docker.test.ts`, `packages/resources/test/json.test.ts`    |
 | Wait events                                             | written only through the observation inbox, which validates each event against the observer event schema version 1 before it writes; nothing reads them in P3 but the observer's collector, whose boundary is P2 evidence                                                                           | `packages/cli/test/slot.test.ts` (wait reasons)                                              |
@@ -162,9 +163,9 @@ engine):
 | Run with a `postgres-docker` lease (database used through the lease role)        | 1, exit 0                                            |
 | Run cancelled through `temrax slot cancel`                                       | 1, cancel `ended`, run ended with the cancel request |
 | Window request: waited behind the load holds, wait reason, inbox events          | 1, `host`, start and end written                     |
-| Status samples during the run: most load holds, most windows, window beside load | 28 samples: 2, 1, never                              |
+| Status samples during the run: most load holds, most windows, window beside load | 27 samples: 2, 1, never                              |
 | Final `status`, `reap`, `doctor`                                                 | no hold, nothing reaped or kept, `doctor` exit 0     |
-| Duration                                                                         | 19.4 s in all; the window request waited 13.2 s      |
+| Duration                                                                         | 18.2 s in all; the window request waited 12.7 s      |
 
 ## Open gaps
 
@@ -183,7 +184,8 @@ reap`.
 - **One load count per state location:** the version 1 record holds no load count, so contenders of
   one state folder with different counts each apply their own; configure one count per state folder.
 - **Holds no path ends:** a hold whose holder ended and whose job records the supervisor cannot
-  read, or whose job reports a failed output reader, keeps its slot: neither `reap` nor the
+  read (a job directory the operating system cannot look up included), or whose job reports a
+  failed output reader, keeps its slot: neither `reap` nor the
   operator release can show that the job's helper no longer works, and the slot API does not
   release without that evidence. Such a hold blocks its slot until its job directory is repaired
   outside Temrax; none occurred in any run.
