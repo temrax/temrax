@@ -469,4 +469,34 @@ test('the state location and the job directories never meet', (t) => {
   assert.throws(() => slotStateLocation(root, 'default.jobs'));
 });
 
+test('an earlier contender blocks while it lives and waits, not after its own deadline', async (t) => {
+  const me = realProbe().current();
+  const contender = (deadline: string) => ({
+    acquisition: acquisition(6),
+    holder: me,
+    label: 'toy',
+    request: 'load',
+    lanes: 1,
+    arrival: 1,
+    arrivedAt: '2026-01-01T00:00:00.000Z',
+    deadline,
+  });
+  const waiting = open(t, { load: 1, acquisitionDeadlineMs: 300 });
+  writeRecord(
+    waiting.location,
+    JSON.stringify(
+      record({ revision: 1, waiting: [contender('2999-01-01T00:00:00.000Z') as never] }),
+    ),
+  );
+  await refused(waiting.api.acquire(load, label), 'deadline_passed');
+  const expired = open(t, { load: 1, acquisitionDeadlineMs: 300 });
+  writeRecord(
+    expired.location,
+    JSON.stringify(
+      record({ revision: 1, waiting: [contender('2026-01-01T00:30:00.000Z') as never] }),
+    ),
+  );
+  const hold = await expired.api.acquire(load, label);
+  await hold.release();
+});
 export type { Slots };
