@@ -377,3 +377,25 @@ test('a link inside the namespace stops the write before any file', (t) => {
   assert.deepEqual(readdirSync(elsewhere), []);
   assert.equal(existsSync(join(elsewhere, '20260201T000002000Z.md')), false);
 });
+
+test('only a missing cost of the probe-gate adapter is the probe gate gap; its other gaps are source gaps', () => {
+  const lines = journal([
+    event(
+      'gap',
+      { dimension: 'cost', reason: 'missing_cost', records: 2 },
+      { adapter: 'router-probe-gate', eventId: sha256('report-test-probe-cost') },
+    ),
+    event(
+      'gap',
+      { dimension: 'source', reason: 'invalid_record', records: 1 },
+      { adapter: 'router-probe-gate', eventId: sha256('report-test-probe-invalid') },
+    ),
+  ]);
+  assert.deepEqual(
+    reportOf(lines).gaps.filter((gap) => gap.adapter === 'router-probe-gate'),
+    [
+      { id: 'probe_gate_cost', adapter: 'router-probe-gate', key: 'cost/missing_cost', records: 2 },
+      { id: 'source_gap', adapter: 'router-probe-gate', key: 'source/invalid_record', records: 1 },
+    ],
+  );
+});

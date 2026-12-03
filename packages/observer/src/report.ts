@@ -338,7 +338,10 @@ function sourceGaps(events: readonly ObserverEvent[]): GapView[] {
     if (event.kind !== 'gap') continue;
     const adapter = event.source.adapter;
     const key = `${event.payload.dimension}/${event.payload.reason}`;
-    const id: GapId = adapter === 'router-probe-gate' ? 'probe_gate_cost' : 'source_gap';
+    const id: GapId =
+      adapter === 'router-probe-gate' && key === 'cost/missing_cost'
+        ? 'probe_gate_cost'
+        : 'source_gap';
     const name = JSON.stringify([id, adapter, key]);
     const known = byKey.get(name);
     byKey.set(name, {

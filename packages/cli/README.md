@@ -219,7 +219,11 @@ appends them to the journal of one stream and writes that stream's report. `--ro
      names no commit (another format); a result whose commit binds to no delivery yet is not
      journaled and counted (`router_results_awaiting_binding`), so its journal entry never has to
      change when the delivery merges. The probe gates a result shows are a cost gap
-     (`router-probe-gate`), since result version 1 records no probe cost.
+     (`router-probe-gate`), since result version 1 records no probe cost; a result of another
+     format is one gap of the result source, and its probe gates are not known.
+     Only sessions started in a current worktree are read: a session of a worktree removed before
+     the first run cannot be placed and is in neither figure. Once `observe` runs while the
+     worktrees exist, the append-only journal keeps their sessions after a worktree is removed.
      A file that is a link or exceeds its bound is refused and counted, never read. A default folder
      that does not exist is read as nothing; a folder given by option must exist (`source_missing`).
 4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the

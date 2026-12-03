@@ -107,6 +107,24 @@ test('observe journals the project and writes its report below the namespace onl
       gaps.some((gap) => JSON.stringify(gap) === JSON.stringify(expected)),
       JSON.stringify(expected),
     );
+  // One probe gate (the approval's Codex CLI attempt); the approval's Agents API attempt has no
+  // usage and no cost; the result of another format is one gap of the result source only; the
+  // result awaiting its binding is not journaled.
+  const router = (key: string, records: number) => ({
+    id: 'source_gap',
+    adapter: 'router-result',
+    key,
+    records,
+  });
+  assert.deepEqual(
+    report.gaps.filter((gap) => gap.adapter !== undefined && gap.adapter.startsWith('router-')),
+    [
+      router('usage/missing_usage', 1),
+      router('cost/missing_cost', 1),
+      { id: 'probe_gate_cost', adapter: 'router-probe-gate', key: 'cost/missing_cost', records: 1 },
+      router('source/unknown_format_version', 1),
+    ],
+  );
   // Nothing outside the namespace changed: the project, the home with its telemetry, the results.
   assert.deepEqual(project.files(project.repository), before.repository);
   assert.deepEqual(world.listing(world.home), before.home);

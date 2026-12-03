@@ -363,7 +363,11 @@ async function readRouterResults(
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): Promise<number> {
-  const records: { root: string; record: { bytes: Uint8Array }; candidate: string | null }[] = [];
+  const records: {
+    record: { bytes: Uint8Array };
+    readable: boolean;
+    candidate: string | null;
+  }[] = [];
   const counts = tally(collected, routerResultSource.adapter);
   for (const root of request.routerResults)
     for (const file of filesBelow(root, (name) => name === RESULT_FILE)) {
@@ -377,13 +381,15 @@ async function readRouterResults(
       }
       counts.read += 1;
       let candidate: string | null = null;
+      let readable = false;
       try {
         const result = parseResult(new TextDecoder('utf-8', { fatal: true }).decode(record.bytes));
         candidate = result.binding === null ? null : result.binding.candidate;
+        readable = true;
       } catch (error) {
         if (!(error instanceof ResultRefusal) && !(error instanceof TypeError)) throw error;
       }
-      records.push({ root, record, candidate });
+      records.push({ record, readable, candidate });
     }
   const candidates = [
     ...new Set(records.flatMap((item) => (item.candidate === null ? [] : [item.candidate]))),
@@ -397,14 +403,17 @@ async function readRouterResults(
           main: request.main,
         });
   let awaiting = 0;
-  for (const { record, candidate } of records) {
+  for (const { record, readable, candidate } of records) {
     const delivery = candidate === null ? null : (bound.get(candidate) ?? null);
     if (candidate !== null && delivery === null) {
       awaiting += 1;
       continue;
     }
     const context = delivery === null ? {} : { delivery };
-    for (const source of [routerResultSource, routerProbeGateSource])
+    // A result of another format is one gap of the result source; its probe gates are not known.
+    for (const source of readable
+      ? [routerResultSource, routerProbeGateSource]
+      : [routerResultSource])
       collected.lines.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
   }
   return awaiting;
