@@ -129,7 +129,7 @@ A contract never quotes content of a file the view withholds; the router refuses
 before any call (`request_refused`). No tracked file of this repository is withheld by the fixed
 secret recognizers, and a test keeps it so.
 
-The job budget of Temrax's own reviews is a ceiling for the worst case, 20 USD per job. Since
+The job budget of Temrax's own reviews is a ceiling for the worst case, 5 USD per job. Since
 `pin-3` the router keeps it with the usage the provider reports for each model response (see the
 cost bound from reported usage below), and the largest replayed review needed a bound of 1.42 USD.
 The ceiling is the owner's decision. Under `required` a ceiling lower than a review needs blocks
@@ -352,8 +352,8 @@ starter, no router defect and no fallback. In addition, the final review round o
 five merged pull requests (#41 to #45) and the round of #35 that stopped at `pin-2` ran again
 through the router at `5147bf1`. Each used its recorded contract unchanged (each request hash equals
 the recorded one), the argument list this starter builds for a Claude author with the Codex
-fallback, and this change's configuration (stage `required`, job ceiling 20 USD) as configuration
-folder, since the older bases hold older configurations. Every reviewer was `gpt-6.1-sol`, `xhigh`,
+fallback, and this change's configuration as first proposed (stage `required`, job ceiling 20 USD)
+as configuration folder, since the older bases hold older configurations. Every reviewer was `gpt-6.1-sol`, `xhigh`,
 on the OpenAI channel; no run switched to the Codex CLI; each started with no other router job on
 the host.
 
@@ -403,12 +403,12 @@ differences, explained:
 **Job ceiling.** The largest bound measured at `5147bf1` was 1.423 USD, before the last of 22
 responses of #35, the largest pair (spend 0.513 USD; its largest request had 124,269 input tokens).
 One response's worst case is at most 1.68 USD while its request stays below 272,000 input tokens,
-and at least 3.20 USD from there (9.70 USD at the model's largest input). The ceiling stays 20 USD
-until the owner decides. Proposed: 5 USD, 3.5 times the largest measured bound. Under it every
-review whose requests stay below 272,000 input tokens, more than twice the largest request of #35,
-finishes as long as it has spent less than 3.3 USD, six times the spend of #35. A review with a
-larger request stops once its spend passes about 1.8 USD, and its merge waits as described in the
-stage plan.
+and at least 3.20 USD from there (9.70 USD at the model's largest input). On the owner's decision
+the ceiling is 5 USD, 3.5 times the largest measured bound; every traced replay above stayed below
+1.5 USD of bound and would have finished under it. Under it every review whose requests stay below 272,000
+input tokens, more than twice the largest request of #35, finishes as long as it has spent less
+than 3.3 USD, six times the spend of #35. A review with a larger request stops once its spend
+passes about 1.8 USD, and its merge waits as described in the stage plan.
 
 ## Fallback while the router was observing
 
