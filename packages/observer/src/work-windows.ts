@@ -185,10 +185,11 @@ function edgeLine(
  * working tree first. A caller places client sessions by these folders; no folder is guessed.
  */
 export async function readWorktrees(repository: string): Promise<readonly string[]> {
+  // Every field ends in NUL and a record ends in an empty field; a folder is taken as Git wrote it.
   return (await worktrees(repository))
-    .split('\n')
-    .filter((line) => line.startsWith('worktree '))
-    .map((line) => line.slice('worktree '.length));
+    .split('\0')
+    .filter((field) => field.startsWith('worktree '))
+    .map((field) => field.slice('worktree '.length));
 }
 
 /**

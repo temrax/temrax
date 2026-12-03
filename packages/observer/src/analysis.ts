@@ -95,11 +95,15 @@ export type AmendmentCounts = Readonly<
 /** A package cut's SPEC runs, role time, usage and coverage, each counted once per cut. */
 export interface CutAnalysis {
   readonly cut: string;
-  /** SPEC runs: closed (a start with its end), open (a start without end), untimed edges. */
+  /**
+   * SPEC runs: closed (a start with its end), open (a start without end), edges without time, and
+   * edges that cannot be paired (an end without an open run, a start while one is open).
+   */
   readonly runs: {
     readonly closed: number;
     readonly open: number;
     readonly untimedEdges: number;
+    readonly unpairedEdges: number;
     readonly seconds: number;
   };
   /** Seconds of the cut's closed spans by `context.role`; spans without a role beside them. */
@@ -118,9 +122,11 @@ export interface CutAnalysis {
     readonly openSpans: number;
     /** The cut's span edges without time: they cannot be placed, their time is unknown. */
     readonly untimedSpanEdges: number;
+    /** The cut's span edges that cannot be paired (an end without its start, a second start). */
+    readonly unpairedSpanEdges: number;
     /**
-     * At least one closed run; no open run, open span or edge without time; no gap event; no
-     * valuation gap.
+     * At least one closed run; no open run, open span, edge without time or unpaired edge; no gap
+     * event; no valuation gap.
      */
     readonly complete: boolean;
   };
@@ -333,28 +339,35 @@ const shareOf = (part: bigint | null, whole: bigint | null): Share =>
 function closedSpans(events: readonly Of<'time_span'>[]) {
   const starts = new Map<string, Of<'time_span'>>();
   const closed: { readonly start: Of<'time_span'>; readonly seconds: number }[] = [];
+  // A start while its span is open and an end without an open start cannot be paired: counted.
+  let unpaired = 0;
   const ordered = events
     .filter((event) => event.occurredAt !== null)
     .toSorted((a, b) => Date.parse(a.occurredAt!) - Date.parse(b.occurredAt!));
   for (const event of ordered) {
     const key = JSON.stringify([event.context.session ?? null, event.payload.span]);
     if (event.payload.edge === 'start') {
-      if (!starts.has(key)) starts.set(key, event);
+      if (starts.has(key)) unpaired += 1;
+      else starts.set(key, event);
       continue;
     }
     const start = starts.get(key);
-    if (start === undefined) continue;
+    if (start === undefined) {
+      unpaired += 1;
+      continue;
+    }
     starts.delete(key);
     closed.push({
       start,
       seconds: (Date.parse(event.occurredAt!) - Date.parse(start.occurredAt!)) / 1000,
     });
   }
-  return { closed, open: starts.size };
+  return { closed, open: starts.size, unpaired };
 }
 
 // SPEC runs of one cut: by `context.run` (or none), in time order, each start opens a run and the
-// next end of the same run closes it; an edge without time cannot be placed and is counted.
+// next end of the same run closes it; an edge without time cannot be placed, and a start while a run
+// is open or an end without an open run cannot be paired: both are counted.
 function specRuns(events: readonly Of<'spec_run'>[]) {
   const untimedEdges = events.filter((event) => event.occurredAt === null).length;
   const byRun = new Map<string, Of<'spec_run'>[]>();
@@ -365,6 +378,7 @@ function specRuns(events: readonly Of<'spec_run'>[]) {
   }
   let closed = 0;
   let open = 0;
+  let unpairedEdges = 0;
   let seconds = 0;
   for (const edges of byRun.values()) {
     let started: string | null = null;
@@ -373,16 +387,20 @@ function specRuns(events: readonly Of<'spec_run'>[]) {
     )) {
       if (edge.payload.edge === 'start') {
         if (started === null) started = edge.occurredAt;
+        else unpairedEdges += 1;
         continue;
       }
-      if (started === null) continue;
+      if (started === null) {
+        unpairedEdges += 1;
+        continue;
+      }
       closed += 1;
       seconds += (Date.parse(edge.occurredAt!) - Date.parse(started)) / 1000;
       started = null;
     }
     if (started !== null) open += 1;
   }
-  return { closed, open, untimedEdges, seconds };
+  return { closed, open, untimedEdges, unpairedEdges, seconds };
 }
 
 const SUBJECTS: readonly AmendmentPayload['subject'][] = ['amendment', 'late_question'];
@@ -715,8 +733,11 @@ function analyzeCuts(
         gapEvents,
         openSpans: spans.open,
         untimedSpanEdges,
+        unpairedSpanEdges: spans.unpaired,
         complete:
           runs.closed > 0 &&
+          runs.unpairedEdges === 0 &&
+          spans.unpaired === 0 &&
           spans.open === 0 &&
           untimedSpanEdges === 0 &&
           runs.open === 0 &&

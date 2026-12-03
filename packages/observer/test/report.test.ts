@@ -207,7 +207,13 @@ test('the SPEC run of the pre-calculated journal: runs, role time and usage once
   const [cut] = report.spec.cuts;
   assert.equal(cut!.cut, 'CUT-TOY-1');
   // 07:00 to 07:30.
-  assert.deepEqual(cut!.runs, { closed: 1, open: 0, untimedEdges: 0, seconds: 1800 });
+  assert.deepEqual(cut!.runs, {
+    closed: 1,
+    open: 0,
+    untimedEdges: 0,
+    unpairedEdges: 0,
+    seconds: 1800,
+  });
   assert.deepEqual(cut!.secondsByRole, { author: 1200, reviewer: 600 });
   assert.equal(cut!.secondsWithoutRole, 0);
   // 100,000 × 3 + 10,000 × 15 = 0.45 USD, once.
@@ -224,6 +230,7 @@ test('the SPEC run of the pre-calculated journal: runs, role time and usage once
     gapEvents: {},
     openSpans: 0,
     untimedSpanEdges: 0,
+    unpairedSpanEdges: 0,
     complete: true,
   });
 });
@@ -256,7 +263,7 @@ test('missing SPEC information is unknown, disagreement is conflicting, never no
     ],
   );
   const cut = report.spec.cuts.find((item) => item.cut === 'CUT-TOY-2')!;
-  assert.deepEqual(cut.runs, { closed: 0, open: 1, untimedEdges: 1, seconds: 0 });
+  assert.deepEqual(cut.runs, { closed: 0, open: 1, untimedEdges: 1, unpairedEdges: 0, seconds: 0 });
   assert.equal(cut.coverage.complete, false);
   assert.equal(cut.usage.state, 'unknown');
 });
@@ -417,7 +424,18 @@ test('a cut without a closed run is incomplete, whatever else it holds', () => {
   const [cut] = reportOf(lines).spec.cuts;
   assert.deepEqual(
     [cut!.cut, cut!.runs.closed, cut!.runs.open, cut!.coverage],
-    ['CUT-TOY-3', 0, 0, { gapEvents: {}, openSpans: 0, untimedSpanEdges: 0, complete: false }],
+    [
+      'CUT-TOY-3',
+      0,
+      0,
+      {
+        gapEvents: {},
+        openSpans: 0,
+        untimedSpanEdges: 0,
+        unpairedSpanEdges: 0,
+        complete: false,
+      },
+    ],
   );
 });
 
@@ -703,4 +721,95 @@ test('report input records are plain data: no Date, Map, getter, symbol key or a
   ];
   for (const [what, bad] of twins)
     assert.throws(() => buildReport({ ...base, analysis: bad as never }), TypeError, what);
+});
+
+test('an end without its start beside a complete run is counted and leaves the cut incomplete', () => {
+  const cut = 'CUT-TOY-5';
+  const edge = (kind: 'spec_run' | 'time_span', name: string, at: string, end: boolean) =>
+    kind === 'spec_run'
+      ? event(
+          'spec_run',
+          { cut, edge: end ? 'end' : 'start' },
+          { adapter: 'toy-spec', at, eventId: sha256(`cut-5-${name}`) },
+        )
+      : event(
+          'time_span',
+          {
+            span: sha256(`cut-5-span-${name}`),
+            edge: end ? 'end' : 'start',
+            phase: 'spec',
+            activity: 'work',
+            waitReason: null,
+          },
+          {
+            adapter: 'toy-clock',
+            at,
+            context: { cut, role: 'author' },
+            eventId: sha256(`cut-5-${name}-${end}`),
+          },
+        );
+  const complete = [
+    edge('spec_run', 'a-start', '2026-01-02T07:00:00Z', false),
+    edge('spec_run', 'a-end', '2026-01-02T07:30:00Z', true),
+    edge('time_span', 'x', '2026-01-02T07:00:00Z', false),
+    edge('time_span', 'x', '2026-01-02T07:10:00Z', true),
+  ];
+  assert.equal(reportOf(journal(complete)).spec.cuts[0]!.coverage.complete, true);
+  const runEndOnly = reportOf(
+    journal([...complete, edge('spec_run', 'b-end', '2026-01-02T09:00:00Z', true)]),
+  ).spec.cuts[0]!;
+  assert.deepEqual(
+    [runEndOnly.runs.closed, runEndOnly.runs.unpairedEdges, runEndOnly.coverage.complete],
+    [1, 1, false],
+  );
+  const spanEndOnly = reportOf(
+    journal([...complete, edge('time_span', 'y', '2026-01-02T07:20:00Z', true)]),
+  ).spec.cuts[0]!;
+  assert.deepEqual(
+    [
+      spanEndOnly.secondsByRole,
+      spanEndOnly.coverage.unpairedSpanEdges,
+      spanEndOnly.coverage.complete,
+    ],
+    [{ author: 600 }, 1, false],
+  );
+});
+
+test('the outer report input is plain data too: no getter, extra member or list subclass', () => {
+  const analysis = analysisOf(recorded, ['claude-transcript', 'router-result']);
+  const base = {
+    analysis,
+    journalLines: recorded,
+    stream: 'operational' as const,
+    otherStreamEntries: 0,
+    observedAt: '2026-02-01T00:00:02.000Z',
+    catalog,
+    run: null,
+  };
+  assert.equal(buildReport(base).journal.otherStreamEntries, 0);
+  // A getter answers 0 to a check and text to a later read: refused before any read.
+  let reads = 0;
+  const getter = { ...base };
+  Object.defineProperty(getter, 'otherStreamEntries', {
+    enumerable: true,
+    get: () => (reads++ === 0 ? 0 : 'many'),
+  });
+  class Lines extends Array<string> {}
+  const twins: [string, unknown][] = [
+    ['a getter for a count', getter],
+    ['an extra member', { ...base, note: 'x' }],
+    ['a list subclass of lines', { ...base, journalLines: Lines.from(recorded) }],
+    ['a sparse list of lines', { ...base, journalLines: [, ...recorded] }],
+    [
+      'a catalog that is not the checked one',
+      { ...base, catalog: { schemaVersion: 1, models: {} } },
+    ],
+    ['an input of another class', Object.assign(new (class Input {})(), base)],
+  ];
+  for (const [what, bad] of twins) assert.throws(() => buildReport(bad as never), TypeError, what);
+  assert.throws(
+    () => selectStream(Lines.from(recorded), 'operational'),
+    TypeError,
+    'selectStream takes a plain list too',
+  );
 });

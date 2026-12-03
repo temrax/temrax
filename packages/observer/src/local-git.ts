@@ -160,9 +160,12 @@ export async function fileAt(repository: string, commit: string, path: string) {
   }
 }
 
-/** Every worktree of the repository in Git's porcelain form. */
+/**
+ * Every worktree of the repository in Git's porcelain form with NUL-terminated fields (`-z`), so a
+ * folder name is never quoted or split, whatever characters it holds.
+ */
 export function worktrees(repository: string): Promise<string> {
-  return run(repository, 'worktrees', ['worktree', 'list', '--porcelain']);
+  return run(repository, 'worktrees', ['worktree', 'list', '--porcelain', '-z']);
 }
 
 /** Every file of a commit's tree: mode, type, object id and path, NUL-separated. */

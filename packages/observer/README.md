@@ -90,8 +90,9 @@ name can be deleted and reused; the commits a reflog records cannot):
 
 - **Sessions in worktrees.** The caller names each client session (as its telemetry events name it
   in `context.session`), the folder it was started in and the time of its first record. A folder
-  that is no worktree of the repository (`git worktree list`) gives no window (`unplaced`). `readWorktrees(repository)` lists the worktree folders, so a caller can place its
-  sessions by them.
+  that is no worktree of the repository (`git worktree list`) gives no window (`unplaced`). `readWorktrees(repository)` lists the worktree folders as Git writes them (`worktree list
+--porcelain -z`, so no folder name is quoted or split), and a caller can place its sessions by
+  them.
 - **Stretches.** A worktree's history is its `HEAD` reflog: every entry records the commit `HEAD`
   moved to; only the entries known to keep the line (a commit of any kind, a merge into it, a
   branch rename, a cherry-pick) extend a stretch, and every other entry (a checkout, a reset, a
@@ -199,12 +200,13 @@ gives (`attribution` units may name `delivery`, `cut`, `role` and `run`).
   no SPEC), `conflicting` when the records disagree.
 - **Per cut** (`cuts`, one entry per cut any event names, in id order): SPEC runs from `spec_run`
   edges, paired in time order per `context.run` (closed runs and their seconds, open runs, edges
-  without time); seconds of the cut's closed spans by `context.role` and without a role; every
+  without time, and unpaired edges: an end without an open run or a start while one is open); seconds of the cut's closed spans by `context.role` and without a role; every
   valued usage of the cut, once; amendments and late contract questions by class (`avoidable`,
   `unavoidable`, `unknown`); the deliveries whose origin names the cut; and coverage: the cut's gap
   events, the cut's role spans that are open (`openSpans`) and span edges without time
-  (`untimedSpanEdges`), and `complete` only with a closed run, no open run, open span or edge
-  without time, no gap event and no valuation gap.
+  (`untimedSpanEdges`), its span edges that cannot be paired (`unpairedSpanEdges`), and `complete`
+  only with a closed run, no open run, open span, edge without time or unpaired edge, no gap event
+  and no valuation gap.
 - Per delivery, `coverage.gapEventIds` lists the ids of the gap events its `gapEvents` and
   `sessionGapEvents` count, so a sum over deliveries counts a gap of a shared session once.
 - `missingCutRecords` counts the gap events that report a missing cut.
@@ -221,7 +223,7 @@ adapter and model identifiers as the journal's schema admits them; a run is name
 evaluation run never reaches the operational report, nor the reverse (REQ-OBS-012). A refused line
 is kept for the analysis, which counts it.
 
-`buildReport` first reads its input exactly (`report-input.ts`): every count of the analysis and the run a safe integer of at least 0, every identifier, adapter id, state, reason and gap key one its pattern or list allows, every amount a `bigint` or `null`, every list a real array without holes, every record exactly its members; anything else is a `TypeError` and no report is built.
+`buildReport` first reads its whole input exactly into a frozen snapshot (`report-input.ts`) and then reads only the snapshot: the outer input a plain record of exactly its members, the journal lines a plain list of strings, the price catalog as `checkCatalog` returns it (frozen plain data); every count of the analysis and the run a safe integer of at least 0, every identifier, adapter id, state, reason and gap key one its pattern or list allows, every amount a `bigint` or `null`, every list a real array without holes, every record exactly its members; anything else is a `TypeError` and no report is built.
 
 Every amount is an `AmountView`: `state` (`known` valued without gap, `partial` valued with gaps
 beside it, `unknown` nothing valued), `method` (`exact`, `interval`, `upper` or `null`), `minUsd`

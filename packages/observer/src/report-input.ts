@@ -2,8 +2,9 @@
 // safe integer of at least 0, every identifier matches its pattern, every state one of its values,
 // every list a real array without holes, every record exactly the members it may have. Nothing is
 // coerced; anything else is a `TypeError` before the report reads a value.
-import type { ValuationTotal } from '@temrax/pricing';
+import type { PriceCatalog, ValuationTotal } from '@temrax/pricing';
 import type { Analysis } from './analysis.ts';
+import type { RunFacts } from './report.ts';
 import { readList } from './read-list.ts';
 
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
@@ -268,10 +269,15 @@ function checkCut(value: unknown, where: string): void {
     where,
   );
   text(cut.cut, IDENTIFIER, `${where}.cut`);
-  const runs = object(cut.runs, ['closed', 'open', 'untimedEdges', 'seconds'], `${where}.runs`);
+  const runs = object(
+    cut.runs,
+    ['closed', 'open', 'untimedEdges', 'unpairedEdges', 'seconds'],
+    `${where}.runs`,
+  );
   count(runs.closed, `${where}.runs.closed`);
   count(runs.open, `${where}.runs.open`);
   count(runs.untimedEdges, `${where}.runs.untimedEdges`);
+  count(runs.unpairedEdges, `${where}.runs.unpairedEdges`);
   seconds(runs.seconds, `${where}.runs.seconds`);
   record(cut.secondsByRole, (name) => IDENTIFIER.test(name), seconds, `${where}.secondsByRole`);
   seconds(cut.secondsWithoutRole, `${where}.secondsWithoutRole`);
@@ -288,12 +294,13 @@ function checkCut(value: unknown, where: string): void {
   );
   const coverage = object(
     cut.coverage,
-    ['gapEvents', 'openSpans', 'untimedSpanEdges', 'complete'],
+    ['gapEvents', 'openSpans', 'untimedSpanEdges', 'unpairedSpanEdges', 'complete'],
     `${where}.coverage`,
   );
   gapCounts(coverage.gapEvents, `${where}.coverage.gapEvents`);
   count(coverage.openSpans, `${where}.coverage.openSpans`);
   count(coverage.untimedSpanEdges, `${where}.coverage.untimedSpanEdges`);
+  count(coverage.unpairedSpanEdges, `${where}.coverage.unpairedSpanEdges`);
   oneOf(coverage.complete, [true, false], `${where}.coverage.complete`);
 }
 
@@ -343,7 +350,7 @@ export function checkAnalysis(value: unknown): asserts value is Analysis {
 }
 
 /** The facts of a run exactly: counts, a collector status and adapter ids, nothing else. */
-export function checkRun(value: unknown): void {
+export function checkRun(value: unknown): asserts value is RunFacts | null {
   if (value === null) return;
   const run = object(
     value,
@@ -371,4 +378,70 @@ export function checkRun(value: unknown): void {
   for (const name of ['delivered', 'unregistered', 'ambiguous'])
     count(merges[name], `run.merges.${name}`);
   count(run.routerResultsAwaitingBinding, 'run.routerResultsAwaitingBinding');
+}
+
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+const isText = (item: unknown): item is string => typeof item === 'string';
+
+// A price catalog as `checkCatalog` of the pricing package returns it: frozen plain data, version 1,
+// each entry frozen plain data whose `model` is its own key and whose provider is a known one. The
+// report only asks whether a model has an entry; frozen data properties cannot change after this.
+function checkedCatalog(value: unknown): PriceCatalog {
+  const catalog = object(value, ['schemaVersion', 'models'], 'input.catalog');
+  if (catalog.schemaVersion !== 1 || !Object.isFrozen(catalog)) fail('input.catalog');
+  const models = plain(catalog.models, 'input.catalog.models');
+  if (!Object.isFrozen(models)) fail('input.catalog.models');
+  for (const [model, entry] of Object.entries(models)) {
+    const item = plain(entry, `input.catalog.models.${model}`);
+    if (
+      !Object.isFrozen(item) ||
+      item.model !== model ||
+      (item.provider !== 'openai' && item.provider !== 'anthropic')
+    )
+      fail(`input.catalog.models.${model}`);
+  }
+  return catalog as unknown as PriceCatalog;
+}
+
+/** A list of journal lines: a plain list of strings (no subclass, getter or extra key). */
+export const readJournalLines = (value: unknown, where: string): readonly string[] =>
+  list(value, isText, where);
+
+/**
+ * The whole report input, read once into a snapshot: the outer record is plain data with exactly
+ * its members, each read by its exact type (the stream, a count, a UTC time, a plain list of lines,
+ * a price catalog as the catalog reader accepts it, the analysis and the run as above). The report
+ * reads only the snapshot, so no value can change between the check and its use.
+ */
+export function readReportInput(value: unknown): Readonly<{
+  analysis: Analysis;
+  journalLines: readonly string[];
+  stream: 'operational' | 'evaluation';
+  otherStreamEntries: number;
+  observedAt: string;
+  catalog: PriceCatalog;
+  run: RunFacts | null;
+}> {
+  const input = object(
+    value,
+    ['analysis', 'journalLines', 'stream', 'otherStreamEntries', 'observedAt', 'catalog', 'run'],
+    'input',
+  );
+  const { analysis, journalLines, stream, otherStreamEntries, observedAt, catalog, run } = input;
+  oneOf(stream, ['operational', 'evaluation'], 'input.stream');
+  count(otherStreamEntries, 'input.otherStreamEntries');
+  text(observedAt, TIMESTAMP, 'input.observedAt');
+  const lines = readJournalLines(journalLines, 'input.journalLines');
+  const prices = checkedCatalog(catalog);
+  checkAnalysis(analysis);
+  checkRun(run);
+  return Object.freeze({
+    analysis,
+    journalLines: lines,
+    stream: stream as 'operational' | 'evaluation',
+    otherStreamEntries: otherStreamEntries as number,
+    observedAt: observedAt as string,
+    catalog: prices,
+    run: run as RunFacts | null,
+  });
 }

@@ -29,7 +29,7 @@ import type {
 } from './analysis.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
-import { checkAnalysis, checkRun } from './report-input.ts';
+import { readJournalLines, readReportInput } from './report-input.ts';
 import { isText, readList } from './read-list.ts';
 
 export const REPORT_FORMAT = 'temrax-observation-report/1';
@@ -225,7 +225,7 @@ export function selectStream(
     throw new TypeError('stream must be operational or evaluation');
   const lines: string[] = [];
   let otherStream = 0;
-  for (const line of readList(journalLines, isText, 'journalLines')) {
+  for (const line of readJournalLines(journalLines, 'journalLines')) {
     let event: ObserverEvent;
     try {
       event = parseJournalEntry(line).event;
@@ -395,19 +395,11 @@ function readEvents(lines: readonly string[]): ObserverEvent[] {
 }
 
 /** Builds the report of one stream from its analysis; amounts stay `null` where unknown. */
-export function buildReport(input: ReportInput): ObservationReport {
-  if (typeof input !== 'object' || input === null)
-    throw new TypeError('report input must be an object');
+export function buildReport(given: ReportInput): ObservationReport {
+  // Every value below comes from the checked snapshot, never from the caller's object again.
+  const input = readReportInput(given);
   const { analysis, stream, run } = input;
-  checkAnalysis(analysis);
-  checkRun(run);
-  if (stream !== 'operational' && stream !== 'evaluation')
-    throw new TypeError('stream must be operational or evaluation');
-  if (typeof input.observedAt !== 'string' || !TIMESTAMP.test(input.observedAt))
-    throw new TypeError('observedAt must be a UTC time');
-  if (!Number.isSafeInteger(input.otherStreamEntries) || input.otherStreamEntries < 0)
-    throw new TypeError('otherStreamEntries must be a count');
-  const lines = readList(input.journalLines, isText, 'journalLines');
+  const lines = input.journalLines;
   const events = readEvents(lines);
   const deliveries = analysis.deliveries.map(deliveryOf);
   const cuts = analysis.cuts.map((cut): CutView => ({
@@ -631,7 +623,7 @@ export function renderReport(report: ObservationReport): string {
           .map(([name, count]) => `\`${name}\` ${count}`)
           .join(', ');
       out.push(
-        `| ${cell(cut.cut)} | closed ${cut.runs.closed}, open ${cut.runs.open}, untimed edges ${cut.runs.untimedEdges}, ${seconds(cut.runs.seconds)} | ${roles.join(', ') || '`unknown`'} | ${money(cut.usage, cut.usage.method)} (\`${cut.usage.state}\`, valued ${cut.usage.valued}) | ${classes(cut.amendments.amendment)} | ${classes(cut.amendments.late_question)} | ${cut.deliveries.map(cell).join(', ') || 'none'} | ${cut.coverage.complete ? '`complete`' : '`incomplete`'}${cut.coverage.openSpans > 0 ? `; open spans ${cut.coverage.openSpans}` : ''}${cut.coverage.untimedSpanEdges > 0 ? `; untimed span edges ${cut.coverage.untimedSpanEdges}` : ''}${Object.keys(cut.coverage.gapEvents).length > 0 ? `; gaps ${gapList(cut.coverage.gapEvents)}` : ''} |`,
+        `| ${cell(cut.cut)} | closed ${cut.runs.closed}, open ${cut.runs.open}, untimed edges ${cut.runs.untimedEdges}, unpaired edges ${cut.runs.unpairedEdges}, ${seconds(cut.runs.seconds)} | ${roles.join(', ') || '`unknown`'} | ${money(cut.usage, cut.usage.method)} (\`${cut.usage.state}\`, valued ${cut.usage.valued}) | ${classes(cut.amendments.amendment)} | ${classes(cut.amendments.late_question)} | ${cut.deliveries.map(cell).join(', ') || 'none'} | ${cut.coverage.complete ? '`complete`' : '`incomplete`'}${cut.coverage.openSpans > 0 ? `; open spans ${cut.coverage.openSpans}` : ''}${cut.coverage.untimedSpanEdges > 0 ? `; untimed span edges ${cut.coverage.untimedSpanEdges}` : ''}${cut.coverage.unpairedSpanEdges > 0 ? `; unpaired span edges ${cut.coverage.unpairedSpanEdges}` : ''}${Object.keys(cut.coverage.gapEvents).length > 0 ? `; gaps ${gapList(cut.coverage.gapEvents)}` : ''} |`,
       );
     }
   }
