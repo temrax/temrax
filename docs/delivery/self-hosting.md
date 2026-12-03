@@ -17,11 +17,11 @@ Both are rule pull requests. The table equals the configuration records; a test 
 
 <!-- stage-plan:start -->
 
-| Component   | Ladder step | Stage     | Since      | From pin | Evidence                                     |
-| ----------- | ----------- | --------- | ---------- | -------- | -------------------------------------------- |
-| `stage0-ci` | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md) |
-| `hooks`     | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md) |
-| `router`    | 1           | observing | 2026-12-02 | `pin-2`  | [router-evidence.md](router-evidence.md)     |
+| Component   | Ladder step | Stage    | Since      | From pin | Evidence                                                                                                                   |
+| ----------- | ----------- | -------- | ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `stage0-ci` | 0           | required | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
+| `hooks`     | 0           | required | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
+| `router`    | 1           | required | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
 
 <!-- stage-plan:end -->
 
@@ -29,11 +29,43 @@ Not yet built, so not in the plan: the observer (step 2), slots (3), `verify` (4
 `gate` (5), the procedure pack with the client adapters (6) and the team gate (7). The supervisor is
 no step of its own; it runs under the router.
 
-**The router on trial.** While the router is `observing`, it is the only review route of Temrax's
-own pull requests for three pull requests in a row, and each `result.json` is read for its view,
-omissions and cost. A defect found there, a refusal of the starter or a blocked job sends the
-review back to the external review tool that checked Temrax before; the stage is then lowered by a
-rule pull request. `required` follows only on the owner's decision after the trial.
+**The router is required.** Since `pin-3` the pinned router is the required review route of
+Temrax's own pull requests: a pull request merges only when a pinned review covers its expected base
+and its current head with no open blocker or major finding. Before that the router was `observing`
+for three trial pull requests in a row (#39, #40 and #41), and each `result.json` was read for its
+view, omissions and cost: every verdict was usable, with no refusal of the starter, no router defect
+and no fallback. The evidence of the raise is
+[below](#raising-the-pin-to-pin-3-and-the-router-to-required).
+
+When a pinned review does not reach a verdict, nothing falls back to the external review tool. A
+refusal of the starter (exit 3), a blocked job (exit 2, 3 or 4 of `temrax route`) or a defect found
+in `result.json` (a wrong view, a missing omission, cost beyond the budget) stops the merge. The
+worker reports the refusal code or the job's cause with the run's records, and the owner chooses
+one of three ways ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 6):
+
+1. run the review again once the cause is gone, for example after another job on the host ended;
+2. return to the preceding pin; or
+3. lower the router's stage to `observing`.
+
+The last two are rule pull requests that contain nothing else. Such a pull request is the only one
+that may be reviewed outside the required route: through the preceding pin, or, if that cannot run
+either, through the external review tool, on the owner's word and recorded in that pull request.
+Every other pull request waits until it has merged.
+
+The billing switch inside the router stays: for a Claude author started with `--codex`, the router
+may move the OpenAI reviewer from the API to the Codex CLI after exhausted credit, a reached spending
+limit or an unavailable API (see below). The switch belongs to the pinned router and is recorded in
+`result.json` (`switches`); it is no route around the router.
+
+Gaps that stay with `required`:
+
+- One pinned review per host at a time. A second job started at the same moment is blocked before
+  any call (`end_unconfirmed`, no cost) and is run again alone; that is a rerun, not a fallback.
+- Second reviews of protective functions run on the external review tool until a later rule pull
+  request moves them; the first review of such a change is the required pinned review.
+- Reviews of the cleaning work in the export workspace
+  ([record 0010](../architecture/adr/0010-distribution-and-packaging.md), decision 13) review no
+  Temrax pull request; they stay on the external review tool.
 
 ## The pin
 
@@ -71,7 +103,7 @@ The starter refuses before any model call unless:
    `.temrax/codex-native` below the user's home exists outside both checkouts.
 
 It then runs `temrax route` of the pinned clone with an argument list of its own: role
-`review-of-claude` (an OpenAI reviewer over the Agents API) for a Claude author or
+`review-of-claude` (an OpenAI reviewer over the OpenAI API) for a Claude author or
 `review-of-codex` (an Anthropic reviewer over the Claude CLI) for a Codex author, route
 `api-first`, the author's provider as caller, `result.json` and `answer.md` in `--out`. It never
 passes a configuration folder, so the router reads its configuration from the base. `--check`
@@ -80,7 +112,7 @@ stops after the checks.
 **The Codex CLI as subscription fallback.** For a Claude author on Windows, `--codex` adds the
 Codex CLI on the `native` launcher with the Codex home `.temrax/codex-native` below the user's
 home; the caller cannot name another home or launcher. The router registers it as the OpenAI
-provider's subscription adapter. The job still starts on the Agents API: the billing rule reaches
+provider's subscription adapter. The job still starts on the API: the billing rule reaches
 the Codex CLI only after the API attempt ended with exhausted credit, a reached spending limit or
 an unavailable API, and only after the client's read-profile probe passed in that job. The client
 runs under a forced subscription login and gets no API key, so it cannot bill the API account. A
@@ -97,19 +129,19 @@ A contract never quotes content of a file the view withholds; the router refuses
 before any call (`request_refused`). No tracked file of this repository is withheld by the fixed
 secret recognizers, and a test keeps it so.
 
-The job budget of Temrax's own reviews is a ceiling for the worst case, 20 USD per job. At
-`pin-2` the router bounds an Agents API attempt without the provider's usage, which arrives only
-when the turn ends, and that bound is several times the billed cost (gap below); a lower ceiling
-stops large reviews before their verdict. The ceiling is the owner's decision; the replay of #35
-under the raise to `pin-2` below shows why 8 USD was not enough.
+The job budget of Temrax's own reviews is a ceiling for the worst case, 20 USD per job. Since
+`pin-3` the router keeps it with the usage the provider reports for each model response (see the
+cost bound from reported usage below), and the largest replayed review needed a bound of 1.42 USD.
+The ceiling is the owner's decision. Under `required` a ceiling lower than a review needs blocks
+that pull request's merge, so it is set from that measurement (see the raise to `pin-3` below).
 
-**Named gap at `pin-2` (owner decision), closed on `main` by #44: a review as large as the replay
-of #35 does not finish within 20 USD.** Once a review's context passes 272 KB, the `pin-2` bound
-reserves about 1.9 USD per model response, about 14 times its cost. Such a round stops with
-`budget_exceeded` and falls back as below, recorded. Since #44 the OpenAI channel runs the
-Responses API and keeps the budget with the usage the provider reports for each response; the same
-replay now reaches its verdict at a bound of 1.24 USD (see the cost bound from reported usage
-below). Temrax's own reviews get it with the next pin.
+**Gap at `pin-2` (owner decision), closed by `pin-3`: a review as large as the replay of #35 did not
+finish within 20 USD.** Once a review's context passed 272 KB, the `pin-2` bound reserved about
+1.9 USD per model response, about 14 times its cost; such a round stopped with `budget_exceeded`
+and fell back, recorded. Since #44 the OpenAI channel runs the Responses API and keeps the budget
+with the usage the provider reports for each response; the same replay reached its verdict at a
+bound of 1.24 USD (see the cost bound from reported usage below), and again through the router at
+`pin-3` (see the raise to `pin-3` below).
 
 ## Proof
 
@@ -154,11 +186,12 @@ equivalent; the bound at the end was 1.135 USD, 5.9 times that cost. The provide
 per response; its spend reading at the start of responses 2 to 6 (0, 1, 4, 7 and 11 US cents) trails
 the cost by about one response.
 
-**Gap at `pin-2`: the in-attempt budget bound stays about 5 to 10 times the billed cost** on the
-Agents API route; the factor grows with the context a review reads (see the raise to `pin-2`
-below). The API reports usage only when the turn ends, so the bound still counts one token per byte
-and every context token at the uncached rate. The bound stays an upper bound, so the budget holds.
-#44 closes the gap on `main` with a route that reports usage per model response (below).
+**Gap at `pin-2`, closed by `pin-3`: the in-attempt budget bound stayed about 5 to 10 times the
+billed cost** on the Agents API route; the factor grew with the context a review read (see the raise
+to `pin-2` below). That API reports usage only when the turn ends, so the bound counted one token
+per byte and every context token at the uncached rate. The bound stayed an upper bound, so the
+budget held. #44 closed the gap with a route that reports usage per model response (below);
+`pin-3` contains it.
 
 ## Raising the pin to `pin-2`
 
@@ -276,9 +309,110 @@ threshold, at the long-context rates, although each request stayed below it (the
 115,275 input tokens). The #35 finding is the escaped identifier in a code-mode script that
 reaches another tool unseen, one of the two majors of the recorded round.
 
-## Fallback
+## Raising the pin to `pin-3` and the router to `required`
 
-A refusal of the starter (exit 3), a blocked job (exit 2, 3 or 4 of `temrax route`) or a defect
-found in `result.json` sends that review round to the external review tool. The pull request names,
-for each review round, the router that ran it and, for a fallback, the starter's refusal code or the
-job's cause. Nothing falls back silently or automatically.
+`pin-3` names `5147bf1`, the commit of `main` that merged the cost bound from reported usage (#44).
+It also holds #41 to #43 and #45; of what the router reads, only the configuration check changed
+there (#43 adds configuration version 2 and leaves version 1 unchanged). `pin-2` (`99152a7`) stays
+the last good revision. With the raise the router's stage moves from `observing` to `required`.
+Record 0016, decision 7 asks for two kinds of evidence first: agreement on real pull requests, and
+a counter-test with an independently specified expected result for each protective function at the
+exact revision. The evidence below was taken at exactly `5147bf1`, in a tool clone of its own; the
+review of this change ran from `pin-2`.
+
+**Suite.** `pnpm check` at `5147bf1` on the Windows host: 833 tests, 799 passed, 0 failed, 34
+skipped (host proofs that need a named distribution or client), in 66 s. The clone stayed clean.
+CI on `main` at the same commit passed all seven jobs
+([run 47000728716](https://github.com/temrax/temrax/actions/runs/47000728716)).
+
+**Counter-tests at `5147bf1`.** Changed since `pin-2` are the budget bound and the reading of the
+billing switch codes of the OpenAI channel (#44) and the configuration check (#43). For the raise
+to `required` every counter-test of the router's protective functions listed in
+[router-evidence](router-evidence.md#counter-tests-gegenprobe) ran again at `5147bf1`:
+
+| Protective function  | Counter-test                                                                    | Platform                 | Result                                               |
+| -------------------- | ------------------------------------------------------------------------------- | ------------------------ | ---------------------------------------------------- |
+| Schema check         | `schema/test/result.test.ts`, `schema/test/config.test.ts`                      | host                     | 53 of 53                                             |
+| Configuration        | `core/test/config.test.ts` (precedence and boundary oracle)                     | host                     | 25 of 25                                             |
+| Paths of `core`      | `core/test/path-encoding.test.ts`, `core/test/access.test.ts`                   | host; two cases on Linux | 13 of 13 on the host; the two Linux cases in CI      |
+| Supervision, POSIX   | `supervisor/test/streaming-oracle.test.ts` (catches a planted false end proof)  | Linux CI, run above      | 2 of 2 in both Node jobs                             |
+| Supervision, Windows | `scripts/windows-proof/adapter.ts` (nine OS-observed cases)                     | host                     | 9 of 9                                               |
+| Supervision, WSL     | `router/test/wsl-launcher.test.ts` (Linux end proof, three protocol faults)     | host and `Temrax-26.04`  | 9 of 9                                               |
+| Billing and fallback | `router/test/claim-19-oracle.test.ts` (independently written rows)              | host                     | 123 of 123                                           |
+| Data release         | `router/test/claim-5-gegenprobe.test.ts` (view and channels against the oracle) | host                     | 19 of 19                                             |
+| Codex read profile   | `router/test/codex-profile-gegenprobe.test.ts` (the client's own sandbox)       | host and `Temrax-26.04`  | 2 of 2, one per launcher; every row as in its oracle |
+| Budget bound         | `router/test/spend.test.ts` (hand-computed cases)                               | host                     | 16 of 16                                             |
+
+The claim tests 5 (66 of 66) and 19 (29 of 29) passed at the same commit. The clone stayed clean.
+
+**Agreement on real pull requests.** The trial ran over three pull requests in a row, #39, #40 and
+#41, each reviewed only through the pinned router: every verdict was usable, with no refusal of the
+starter, no router defect and no fallback. In addition, the final review round of each of the last
+five merged pull requests (#41 to #45) and the round of #35 that stopped at `pin-2` ran again
+through the router at `5147bf1`. Each used its recorded contract unchanged (each request hash equals
+the recorded one), the argument list this starter builds for a Claude author with the Codex
+fallback, and this change's configuration (stage `required`, job ceiling 20 USD) as configuration
+folder, since the older bases hold older configurations. Every reviewer was `gpt-6.1-sol`, `xhigh`,
+on the OpenAI channel; no run switched to the Codex CLI; each started with no other router job on
+the host.
+
+| Pull request | Pair               | Recorded result                                                                                                                       | Replay at `5147bf1`                                                       | View hash, omissions                                   |
+| ------------ | ------------------ | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------ |
+| #35          | `7957e2a..3d4c75e` | `REQUEST_CHANGES` 0/2/0 (external tool); no verdict at `pin-2` (`budget_exceeded`); `REQUEST_CHANGES` 0/1/0 through the router of #44 | `REQUEST_CHANGES` in two runs: 0/1/0, then 0/2/0, the two recorded majors | `6ff95f47…`, equal to `pin-2` and #44; none, as before |
+| #41          | `91125c5..b244fe8` | `APPROVE` 0/0/0, 0.273 USD (`pin-1`)                                                                                                  | `APPROVE` 0/0/0, 0.182 USD                                                | `2aef9d4d…`, equal to `pin-1`; none, as at `pin-1`     |
+| #42          | `99152a7..615d63e` | `APPROVE` 0/0/0, 0.108 USD (`pin-1`)                                                                                                  | `APPROVE` 0/0/0, 0.062 USD                                                | `7280fb4a…`, equal to `pin-1`; none, as at `pin-1`     |
+| #43          | `99152a7..a6937da` | `APPROVE` 0/0/0, 0.117 USD (`pin-1`)                                                                                                  | `APPROVE` 0/0/0, 0.222 USD                                                | `deec011e…`, equal to `pin-1`; none, as at `pin-1`     |
+| #44          | `42b5058..619e9cf` | `APPROVE` 0/0/0, 0.884 USD (`pin-2`, upper)                                                                                           | `APPROVE` 0/0/0, 0.297 USD by reported usage (0.568 upper)                | `dd74c616…`, equal to `pin-2`; none, as at `pin-2`     |
+| #45          | `42b5058..d51a401` | `APPROVE` 0/0/0, 0.142 USD (`pin-2`)                                                                                                  | `APPROVE` 0/0/0, 0.070 USD                                                | `a3a2d51e…`, equal to `pin-2`; none, as at `pin-2`     |
+
+All six replays gave the recorded verdict and the recorded number of findings per severity, with
+the recorded view hash and no omissions. The records of each replay, from its `result.json` (one
+attempt each, channel `openai-agents-api`, outcome `completed`), and, where a temporary record of
+each budget check ran in the tool clone (removed afterwards, clone clean), the spend by reported
+usage and the bound checked before the last response:
+
+| Pull request | Input tokens | Output tokens | `result.json` (USD) | Responses | Spend (USD) | Bound (USD) | Bound / spend | View hash (SHA-256)                                                | Request hash (SHA-256)                                             |
+| ------------ | ------------ | ------------- | ------------------- | --------- | ----------- | ----------- | ------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------ |
+| #35, run 1   | 712,494      | 8,170         | 0.798252 (upper)    | –         | –           | not traced  | –             | `6ff95f474a5ae3dd41c37cbbcc1acc78d31d7d796936bce77fd512fbe73b4549` | `bc085548ae70b1a3203fa88b6c5f33b3266298d660c16a48f81b956777649a11` |
+| #35, run 2   | 1,282,131    | 8,983         | 0.980829 (upper)    | 22        | 0.512885    | 1.423       | 2.8           | `6ff95f474a5ae3dd41c37cbbcc1acc78d31d7d796936bce77fd512fbe73b4549` | `bc085548ae70b1a3203fa88b6c5f33b3266298d660c16a48f81b956777649a11` |
+| #41          | 226,399      | 4,338         | 0.181545            | –         | 0.181545    | not traced  | –             | `2aef9d4dd103389c656f29b4890171c1132656e74ff5d65d1c663c528d403a0b` | `8496abf59fa89c07210b54c5297d8cb0b79ea9f6e53a7e862453bfc43969f7a0` |
+| #42          | 52,851       | 1,200         | 0.062019            | 6         | 0.062022    | 0.471       | 7.6           | `7280fb4a8b78639ce6124e5d50404980072a463d3ad55c9f8d817ad0f2e4c18a` | `f1dbeaf54ffbb05a691ea17cac9bbee1f58d0d7a3db2b021613edb9a1e9598ed` |
+| #43          | 163,061      | 1,279         | 0.222080            | 5         | 0.222082    | 0.924       | 4.2           | `deec011e01d4ab4e528d451f0fa29672a2252dae0e999d4dd13e67e9406945eb` | `d9b9cafcdbb20175622f40bc7c933bc5bd0be8349c198d68bf928d2fe6059b09` |
+| #44          | 463,321      | 5,204         | 0.567529 (upper)    | 12        | 0.296780    | 0.982       | 3.3           | `dd74c616dbe98132178f689c61d766141fda529af96006b53dcf5da4e743f53c` | `31bb9c7b434502cbec2c15a7a095c8eff89f797615a50cdd5d8bfd20998a9737` |
+| #45          | 45,951       | 2,052         | 0.070187            | 5         | 0.070188    | 0.464       | 6.6           | `a3a2d51e3aefe8449dedfd8115e4bccaf121eda5520bdcd03ffa4cd4df2f820d` | `78c6c2374ce47f286c2ed3c12f7a2d703b47c09233f3e323e183d8eb0b829aa1` |
+
+The recorded results name the same view and request hashes in full; for each traced replay the
+provider's input count equalled the input tokens it reported, response by response. The
+differences, explained:
+
+- #35: the external tool's round found two majors in the code-mode check of the Codex read
+  profile, a script that names both canary paths but reads one, and an escaped identifier that
+  reaches another tool unseen. The run through the router of #44 and the first run here reported
+  the second one only; the second run here, with the record of each budget check, reported both.
+  The reviewer read different amounts in the two runs (712,494 against 1,282,131 input tokens);
+  the verdict and the class of the blocking findings stayed the same.
+- Cost: the bound per response replaces the old bound, which reserved every response at its whole
+  context. Where an attempt's summed input passes 272,000 tokens (#35, #44), `result.json` prices
+  the whole sum at the long-context rates (method `upper`), although every single request stayed
+  below the threshold; the spend by reported usage is the real cost. #43 read more context than at
+  `pin-1` (163,061 against 90,583 input tokens) and cost more; the other replays cost less.
+- The bound over spend is highest for the smallest reviews, since every check reserves 32,000
+  output tokens for the next response; in absolute terms the largest bound was 1.423 USD (#35).
+
+**Job ceiling.** The largest bound measured at `5147bf1` was 1.423 USD, before the last of 22
+responses of #35, the largest pair (spend 0.513 USD; its largest request had 124,269 input tokens).
+One response's worst case is at most 1.68 USD while its request stays below 272,000 input tokens,
+and at least 3.20 USD from there (9.70 USD at the model's largest input). The ceiling stays 20 USD
+until the owner decides. Proposed: 5 USD, 3.5 times the largest measured bound. Under it every
+review whose requests stay below 272,000 input tokens, more than twice the largest request of #35,
+finishes as long as it has spent less than 3.3 USD, six times the spend of #35. A review with a
+larger request stops once its spend passes about 1.8 USD, and its merge waits as described in the
+stage plan.
+
+## Fallback while the router was observing
+
+From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job
+or a defect found in `result.json` sent that review round to the external review tool; the pull
+request named, for each review round, the router that ran it and, for a fallback, the starter's
+refusal code or the job's cause. Since the router is `required` this fallback is gone; the
+[stage plan](#stage-plan) says what happens instead.

@@ -20,6 +20,10 @@ at one evidence commit.
   live replay of the largest recorded review reached its verdict (see
   [self-hosting](self-hosting.md#cost-bound-from-reported-usage)); the live probe P2 below ran on
   the Agents API.
+- **Stage:** the router is `required` for Temrax's own pull requests since `pin-3`
+  ([M1.22](https://github.com/temrax/temrax/pull/48)). The evidence of that raise, the replays of
+  merged pull requests and the counter-tests below rerun at `5147bf1`, is in
+  [self-hosting](self-hosting.md#raising-the-pin-to-pin-3-and-the-router-to-required).
 - **CI at the evidence commit:** [run 46726535993](https://github.com/temrax/temrax/actions/runs/46726535993),
   all seven jobs passed.
 - **Acceptance rule:** every claim P1 owns has its evidence at the stated level and each protective

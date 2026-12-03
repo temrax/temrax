@@ -28,6 +28,16 @@ test('the repository configuration loads and gives each author a reviewer of the
     assert.equal(reviewRole(raw, author), AUTHORS[author].role);
 });
 
+test("the router's effect level equals the stage of its last stage record", () => {
+  const config = resolveConfig({ project: read('temrax.config.json') });
+  const router = (config.delivery?.stages ?? [])
+    .filter((record) => record.component === 'router')
+    .at(-1);
+  assert.ok(router !== undefined);
+  assert.ok(['observing', 'required'].includes(router.stage));
+  assert.equal(config.router.effectLevel, router.stage);
+});
+
 test('the stage table equals the stage records', () => {
   const config = resolveConfig({ project: read('temrax.config.json') });
   const records = (config.delivery?.stages ?? []).map((record) => [
