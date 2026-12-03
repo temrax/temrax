@@ -177,8 +177,9 @@ time shares of the phases `review`, `qa`, `verification` and `gate` over `delive
 class (`null` when none is recorded: unknown, not zero); coverage: whether each expected source (an
 adapter id, lowercase words joined by hyphens) has an event of the delivery, the delivery's gap
 events, the gap events that name only one of the delivery's sessions (every session an event the
-delivery holds names, work windows included; such gaps are not given to it, but they mark it), the adapters and gap events per run, and `complete` only without any missing source, gap
-event, session gap event or valuation gap.
+delivery holds names, work windows included; such gaps are not given to it, but they mark it), the
+adapters and gap events per run, and `complete` only without any missing source, gap event, session
+gap event or valuation gap.
 
 Two figures (REQ-OBS-011): **cost per checked delivery** divides the cost of the checked deliveries
 that have a valued cost by their number (unchanged); **full cost per successful delivery** divides
