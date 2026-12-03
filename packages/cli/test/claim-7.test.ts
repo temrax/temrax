@@ -8,10 +8,21 @@
 // runs without an observer. Recorded verification results are replayed through the observer in
 // each state, and an invalid record is excluded and disclosed while `observe` and the router go on.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { observationDefaults } from '@temrax/core/observation';
@@ -55,20 +66,22 @@ type State =
 
 const sha256 = (bytes: string | Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 
+const GIT_ENV = {
+  ...process.env,
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+  GIT_AUTHOR_NAME: 'Example Author',
+  GIT_AUTHOR_EMAIL: 'author@example.invalid',
+  GIT_COMMITTER_NAME: 'Example Author',
+  GIT_COMMITTER_EMAIL: 'author@example.invalid',
+};
+
 function git(repository: string, ...args: string[]): string {
   // Git's warnings (a ref that holds no object id) stay out of the test output.
   return execFileSync(gitPath(), ['-C', repository, ...args], {
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: {
-      ...process.env,
-      GIT_CONFIG_NOSYSTEM: '1',
-      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
-      GIT_AUTHOR_NAME: 'Example Author',
-      GIT_AUTHOR_EMAIL: 'author@example.invalid',
-      GIT_COMMITTER_NAME: 'Example Author',
-      GIT_COMMITTER_EMAIL: 'author@example.invalid',
-    },
+    env: GIT_ENV,
   }).trim();
 }
 
@@ -107,37 +120,44 @@ function stepsOf(outcomes: string): Step[][] {
     .map((line) => JSON.parse(line) as Step[]);
 }
 
-// Everything observation holds in a repository, as comparable lines: every path below the
-// namespace folder with its kind and, for a file, the SHA-256 of its bytes; every loose ref file
-// below `refs/temrax/` with the SHA-256 of its raw content (a ref that holds no object id
-// included); the packed refs below that prefix; and the refs Git lists there with their objects.
+// Everything observation holds in a repository, as comparable lines, byte for byte. Each node is
+// judged without following a link: the namespace folder and the `refs/temrax` folder themselves
+// and every path below them, with its kind (missing, link with its target, folder, file with the
+// SHA-256 of its bytes, other); names are kept as their bytes (hex), so a name that is not UTF-8
+// compares exactly. The packed refs below the prefix and what Git lists there (exit status and
+// output) are kept as raw bytes too.
 function namespaceSnapshot(root: string): string[] {
   const lines: string[] = [];
-  const walk = (folder: string, label: string) => {
-    if (!existsSync(folder)) return;
-    const children = readdirSync(folder, { withFileTypes: true }).sort((a, b) =>
-      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-    );
-    for (const entry of children) {
-      const path = join(folder, entry.name);
-      const name = `${label}/${entry.name}`;
-      if (entry.isDirectory()) {
-        lines.push(`${name}/`);
-        walk(path, name);
-      } else if (entry.isFile()) lines.push(`${name} ${sha256(readFileSync(path))}`);
-      else lines.push(`${name} other`);
-    }
+  const node = (path: Buffer, label: string): void => {
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) lines.push(`${label} missing`);
+    else if (stat.isSymbolicLink())
+      lines.push(`${label} link ${readlinkSync(path, { encoding: 'buffer' }).toString('hex')}`);
+    else if (stat.isDirectory()) {
+      lines.push(`${label}/`);
+      for (const name of readdirSync(path, { encoding: 'buffer' }).sort(Buffer.compare))
+        node(Buffer.concat([path, Buffer.from(sep), name]), `${label}/${name.toString('hex')}`);
+    } else if (stat.isFile()) lines.push(`${label} file ${sha256(readFileSync(path))}`);
+    else lines.push(`${label} other`);
   };
-  walk(join(root, '.temrax'), '.temrax');
-  walk(join(root, '.git', 'refs', 'temrax'), 'refs/temrax');
+  node(Buffer.from(join(root, '.temrax')), '.temrax');
+  node(Buffer.from(join(root, '.git', 'refs', 'temrax')), 'refs/temrax');
   const packed = join(root, '.git', 'packed-refs');
-  if (existsSync(packed))
-    lines.push(
-      ...readFileSync(packed, 'utf8')
-        .split('\n')
-        .filter((line) => line.includes('refs/temrax/')),
-    );
-  lines.push(git(root, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/temrax/'));
+  if (lstatSync(packed, { throwIfNoEntry: false })) {
+    const bytes = readFileSync(packed);
+    for (let at = 0; at < bytes.length;) {
+      const end = bytes.indexOf(10, at) < 0 ? bytes.length : bytes.indexOf(10, at);
+      const line = bytes.subarray(at, end);
+      if (line.includes('refs/temrax/')) lines.push(`packed ${line.toString('hex')}`);
+      at = end + 1;
+    }
+  }
+  const listed = spawnSync(
+    gitPath(),
+    ['-C', root, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/temrax/'],
+    { env: GIT_ENV, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  lines.push(`listed ${listed.status} ${listed.stdout.toString('hex')}`);
   return lines;
 }
 
@@ -468,7 +488,7 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
   assert.notEqual(binding(twin), binding(reference));
 });
 
-test('the namespace snapshot sees every change: an inbox file, a ref without an object id, the journal ref', (t) => {
+test('the namespace snapshot sees every change: an inbox file, refs, a folder turned link, packed ref name bytes', (t) => {
   const world = makeWorld(t);
   const repository = world.repository;
   const outcomes = join(world.root, 'observer-outcomes.jsonl');
@@ -485,6 +505,27 @@ test('the namespace snapshot sees every change: an inbox file, a ref without an 
   assert.notDeepEqual(changedRef, corrupt);
   git(repository, 'update-ref', 'refs/temrax/observation/operational/journal', world.base);
   assert.notDeepEqual(namespaceSnapshot(repository), changedRef);
+  // The namespace folder moved aside and replaced by a link to it: every path below it reads the
+  // same through the link, but the folder itself is now a link.
+  prepare(repository, 'invalid-record', outcomes);
+  const folder = namespaceSnapshot(repository);
+  const moved = join(world.root, 'moved-namespace');
+  renameSync(join(repository, '.temrax'), moved);
+  symlinkSync(moved, join(repository, '.temrax'), 'junction');
+  assert.notDeepEqual(namespaceSnapshot(repository), folder);
+  // A packed ref whose name ends in a byte that is not UTF-8, renamed to another such byte with
+  // the same object: both names would decode to the same replacement character.
+  prepare(repository, 'absent', outcomes);
+  const packed = (last: number) =>
+    Buffer.concat([
+      Buffer.from(`${world.base} refs/temrax/observation/name`),
+      Buffer.from([last, 10]),
+    ]);
+  writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x80));
+  const first = namespaceSnapshot(repository);
+  writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x81));
+  assert.notDeepEqual(namespaceSnapshot(repository), first);
+  rmSync(join(repository, '.git', 'packed-refs'));
 });
 
 test('claim 7: recorded verification results replayed through the observer stay unchanged in every state', async (t) => {
