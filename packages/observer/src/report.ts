@@ -29,6 +29,7 @@ import type {
 } from './analysis.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
+import { checkAnalysis, checkRun } from './report-input.ts';
 import { isText, readList } from './read-list.ts';
 
 export const REPORT_FORMAT = 'temrax-observation-report/1';
@@ -73,10 +74,14 @@ export interface AmountView {
   readonly longContextPossible: number;
 }
 
-/** The coverage of the deliveries a figure sums: how many are complete, and their gap events. */
+/**
+ * The coverage of the deliveries a figure sums: how many are complete, how many have no valued cost
+ * (their cost is unknown, not zero), and their gap events, each gap event counted once.
+ */
 export interface FigureCoverage {
   readonly complete: number;
   readonly incomplete: number;
+  readonly costUnknown: number;
   /** Gap events of those deliveries and of their sessions, by `dimension/reason`. */
   readonly gapEvents: Readonly<Record<string, number>>;
 }
@@ -254,21 +259,32 @@ const addCounts = (into: Record<string, number>, from: Readonly<Record<string, n
   for (const [key, count] of Object.entries(from)) into[key] = (into[key] ?? 0) + count;
 };
 
-function figureOf(figure: CostFigure, summed: readonly DeliveryView[]): FigureView {
+// A figure's coverage over the deliveries it sums. A gap event that several of them hold (a gap of
+// a session they share) is counted once, by its event id.
+function figureOf(
+  figure: CostFigure,
+  summed: readonly DeliveryAnalysis[],
+  gapById: ReadonlyMap<string, Extract<ObserverEvent, { kind: 'gap' }>>,
+): FigureView {
   const total = amountOf(figure.total);
   const per = figure.perDelivery;
   const gapEvents: Record<string, number> = {};
-  for (const item of summed) {
-    addCounts(gapEvents, item.coverage.gapEvents);
-    addCounts(gapEvents, item.coverage.sessionGapEvents);
+  for (const id of new Set(summed.flatMap((item) => item.coverage.gapEventIds))) {
+    const gap = gapById.get(id);
+    if (gap === undefined)
+      throw new TypeError('a gap event id of the analysis is not in the journal');
+    addCounts(gapEvents, {
+      [`${gap.payload.dimension}/${gap.payload.reason}`]: gap.payload.records,
+    });
   }
   const complete = summed.filter((item) => item.coverage.complete).length;
-  const coverage = { complete, incomplete: summed.length - complete, gapEvents };
+  const costUnknown = summed.filter((item) => item.cost.maxNano === null).length;
+  const coverage = { complete, incomplete: summed.length - complete, costUnknown, gapEvents };
   return {
     state:
       per === null || per.maxNano === null
         ? 'unknown'
-        : total.state === 'partial' || coverage.incomplete > 0
+        : total.state === 'partial' || coverage.incomplete > 0 || costUnknown > 0
           ? 'partial'
           : 'known',
     deliveries: figure.deliveries,
@@ -380,7 +396,11 @@ function readEvents(lines: readonly string[]): ObserverEvent[] {
 
 /** Builds the report of one stream from its analysis; amounts stay `null` where unknown. */
 export function buildReport(input: ReportInput): ObservationReport {
+  if (typeof input !== 'object' || input === null)
+    throw new TypeError('report input must be an object');
   const { analysis, stream, run } = input;
+  checkAnalysis(analysis);
+  checkRun(run);
   if (stream !== 'operational' && stream !== 'evaluation')
     throw new TypeError('stream must be operational or evaluation');
   if (typeof input.observedAt !== 'string' || !TIMESTAMP.test(input.observedAt))
@@ -447,8 +467,11 @@ export function buildReport(input: ReportInput): ObservationReport {
       addCounts(unboundGaps, {
         [`${event.payload.dimension}/${event.payload.reason}`]: event.payload.records,
       });
-  const checkedWithCost = deliveries.filter(
-    (item) => item.state === 'checked' && item.cost.valued > 0,
+  const checkedWithCost = analysis.deliveries.filter(
+    (item) => item.judgement.checked && item.cost.valued > 0,
+  );
+  const gapById = new Map(
+    events.flatMap((event) => (event.kind === 'gap' ? [[event.eventId, event] as const] : [])),
   );
   return {
     format: REPORT_FORMAT,
@@ -463,8 +486,12 @@ export function buildReport(input: ReportInput): ObservationReport {
     },
     run,
     figures: {
-      costPerCheckedDelivery: figureOf(analysis.costPerCheckedDelivery, checkedWithCost),
-      fullCostPerSuccessfulDelivery: figureOf(analysis.fullCostPerSuccessfulDelivery, deliveries),
+      costPerCheckedDelivery: figureOf(analysis.costPerCheckedDelivery, checkedWithCost, gapById),
+      fullCostPerSuccessfulDelivery: figureOf(
+        analysis.fullCostPerSuccessfulDelivery,
+        analysis.deliveries,
+        gapById,
+      ),
       unattributed: {
         ...unattributed,
         state:
@@ -542,7 +569,7 @@ export function renderReport(report: ObservationReport): string {
     ['full_cost_per_successful_delivery', figures.fullCostPerSuccessfulDelivery],
   ] as const)
     out.push(
-      `- \`${id}\`: ${figure.perDelivery === null ? '`unknown`' : money(figure.perDelivery, figure.total.method)} per delivery over ${figure.deliveries} · \`${figure.state}\` · deliveries complete ${figure.coverage.complete}, incomplete ${figure.coverage.incomplete}, gap events ${gapList(figure.coverage.gapEvents)} · total ${amountText(figure.total)}`,
+      `- \`${id}\`: ${figure.perDelivery === null ? '`unknown`' : money(figure.perDelivery, figure.total.method)} per delivery over ${figure.deliveries} · \`${figure.state}\` · deliveries complete ${figure.coverage.complete}, incomplete ${figure.coverage.incomplete}, cost unknown ${figure.coverage.costUnknown}, gap events ${gapList(figure.coverage.gapEvents)} · total ${amountText(figure.total)}`,
     );
   out.push(
     `- \`unattributed\`: ${amountText(figures.unattributed)} · gap events without delivery ${gapList(figures.unattributed.gapEvents)}`,
@@ -604,7 +631,7 @@ export function renderReport(report: ObservationReport): string {
           .map(([name, count]) => `\`${name}\` ${count}`)
           .join(', ');
       out.push(
-        `| ${cell(cut.cut)} | closed ${cut.runs.closed}, open ${cut.runs.open}, untimed edges ${cut.runs.untimedEdges}, ${seconds(cut.runs.seconds)} | ${roles.join(', ') || '`unknown`'} | ${money(cut.usage, cut.usage.method)} (\`${cut.usage.state}\`, valued ${cut.usage.valued}) | ${classes(cut.amendments.amendment)} | ${classes(cut.amendments.late_question)} | ${cut.deliveries.map(cell).join(', ') || 'none'} | ${cut.coverage.complete ? '`complete`' : '`incomplete`'}${Object.keys(cut.coverage.gapEvents).length > 0 ? `; gaps ${gapList(cut.coverage.gapEvents)}` : ''} |`,
+        `| ${cell(cut.cut)} | closed ${cut.runs.closed}, open ${cut.runs.open}, untimed edges ${cut.runs.untimedEdges}, ${seconds(cut.runs.seconds)} | ${roles.join(', ') || '`unknown`'} | ${money(cut.usage, cut.usage.method)} (\`${cut.usage.state}\`, valued ${cut.usage.valued}) | ${classes(cut.amendments.amendment)} | ${classes(cut.amendments.late_question)} | ${cut.deliveries.map(cell).join(', ') || 'none'} | ${cut.coverage.complete ? '`complete`' : '`incomplete`'}${cut.coverage.openSpans > 0 ? `; open spans ${cut.coverage.openSpans}` : ''}${cut.coverage.untimedSpanEdges > 0 ? `; untimed span edges ${cut.coverage.untimedSpanEdges}` : ''}${Object.keys(cut.coverage.gapEvents).length > 0 ? `; gaps ${gapList(cut.coverage.gapEvents)}` : ''} |`,
       );
     }
   }

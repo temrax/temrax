@@ -209,11 +209,14 @@ appends them to the journal of one stream and writes that stream's report. `--ro
    request. Worktrees from `git worktree list`; work windows from each worktree's `HEAD` reflog.
 3. **Telemetry**, read only below the declared folders, through the versioned adapters of
    `@temrax/telemetry`:
-   - Claude Code transcripts below `--claude-projects` (default `<home>/.claude/projects`), only in
-     a project folder whose name is the encoded folder of exactly one worktree of the repository;
+   - Claude Code transcripts below `--claude-projects` (default `<home>/.claude/projects`) in a
+     project folder whose name is the encoded folder of a worktree of the repository (case folded
+     only on Windows and macOS); the encoding is lossy, so each transcript is read only when the
+     first folder it records (`cwd`) is a current worktree, and is placed there;
    - Codex rollouts below `--codex-sessions` (default `<home>/.codex/sessions`), only those whose
-     first line records the folder of a worktree of the repository (the folder is compared and
-     never written);
+     first line (`session_meta`) records the folder of a current worktree of the repository;
+   - a recorded folder is compared as text only (normalized, case folded only on Windows and
+     macOS): it is never resolved, so a recorded network share is never reached, and never written;
    - router results (`result.json`) below each `--router-results` folder: a result is journaled
      with the delivery its reviewed commit binds to by ancestry, or without a delivery when it
      names no commit (another format); a result whose commit binds to no delivery yet is not
@@ -224,7 +227,8 @@ appends them to the journal of one stream and writes that stream's report. `--ro
      Only sessions started in a current worktree are read: a session of a worktree removed before
      the first run cannot be placed and is in neither figure. Once `observe` runs while the
      worktrees exist, the append-only journal keeps their sessions after a worktree is removed.
-     A file that is a link or exceeds its bound is refused and counted, never read. A default folder
+     A link (to a file or a folder), a folder that cannot be listed, and a file outside its root or
+     above its bound are refused and counted (`source_refused`), never followed or read. A default folder
      that does not exist is read as nothing; a folder given by option must exist (`source_missing`).
 4. **Journal**: every event passes the inbox (privacy filter, validation) and the collector, the
    journal's owner, into the stream's journal (`file` or `git-ref`). An event the journal already

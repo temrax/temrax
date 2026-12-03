@@ -192,35 +192,49 @@ async function observeSettings(request: ObserveRequest): Promise<{
   return { settings, predicate };
 }
 
-// Every file below a folder whose name passes the test; links and junctions are never followed.
-function* filesBelow(folder: string, test: (name: string) => boolean): Generator<string> {
+// Every entry below a folder: a regular file whose name passes the test is `file`; a link (never
+// followed: it may lead to or name a source file) and a folder that cannot be listed are
+// `refused`, so the caller counts them instead of reading nothing in silence.
+function* entriesBelow(
+  folder: string,
+  test: (name: string) => boolean,
+): Generator<{ readonly path: string; readonly kind: 'file' | 'refused' }> {
   let entries;
   try {
     entries = readdirSync(folder, { withFileTypes: true });
   } catch {
+    yield { path: folder, kind: 'refused' };
     return;
   }
   for (const entry of entries.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))) {
     const path = join(folder, entry.name);
-    if (entry.isDirectory()) yield* filesBelow(path, test);
-    else if (entry.isFile() && test(entry.name)) yield path;
+    if (entry.isSymbolicLink()) yield { path, kind: 'refused' };
+    else if (entry.isDirectory()) yield* entriesBelow(path, test);
+    else if (test(entry.name)) yield { path, kind: entry.isFile() ? 'file' : 'refused' };
   }
 }
 
-// A folder as text, compared without case on Windows and macOS. Nothing here touches the file
-// system: a folder a rollout records is only text and is never resolved, so a recorded network
-// share (`\\host\…`) can never make the reading reach the network.
+// Case is folded where the file system folds it (Windows, macOS) and kept elsewhere.
+const folds = (host: Host) => host.platform === 'win32' || host.platform === 'darwin';
+
+// A folder as text, compared without case where the file system folds it. Nothing here touches
+// the file system: a folder a record names is only text and is never resolved, so a recorded
+// network share (`\\host\…`) can never make the reading reach the network.
 function comparable(host: Host, folder: string): string | null {
   if (folder.includes('\0')) return null;
   const path = host.platform === 'win32' ? win32 : posix;
   if (!path.isAbsolute(folder)) return null;
   const normal = path.normalize(folder).replace(/[\\/]+$/u, '');
-  return host.platform === 'win32' || host.platform === 'darwin' ? normal.toLowerCase() : normal;
+  return folds(host) ? normal.toLowerCase() : normal;
 }
 
 // Claude Code names a project folder after the folder the session started in, every character
-// other than an ASCII letter or digit replaced by a dash.
-const claudeFolderName = (folder: string) => folder.replace(/[^A-Za-z0-9]/gu, '-');
+// other than an ASCII letter or digit replaced by a dash. The name is lossy, so it only selects
+// candidate folders; each transcript's own recorded folder decides.
+const claudeFolderName = (host: Host, folder: string) => {
+  const name = folder.replace(/[^A-Za-z0-9]/gu, '-');
+  return folds(host) ? name.toLowerCase() : name;
+};
 
 interface SourceTally {
   read: number;
@@ -239,25 +253,27 @@ function tally(collected: Collected, adapter: string): SourceTally {
   return entry;
 }
 
-// Reads one client file through its adapter and places its sessions in the worktree.
-function readClientFile(
+// One source file within its declared root, or `null` (counted as refused) for a link, a file
+// outside the root or one above the bound.
+function readSource(collected: Collected, adapter: string, root: string, file: string) {
+  try {
+    return readRecordFile(root, file, CLIENT_RECORD_BYTES);
+  } catch (error) {
+    if (!(error instanceof TelemetryRecordRefusal)) throw error;
+    tally(collected, adapter).refused += 1;
+    return null;
+  }
+}
+
+// Reads one client record through its adapter and places its sessions in the worktree.
+function readClientRecord(
   collected: Collected,
   source: TelemetrySource,
-  root: string,
-  file: string,
+  record: { readonly bytes: Uint8Array },
   worktree: string,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
-  const counts = tally(collected, source.adapter);
-  let record;
-  try {
-    record = readRecordFile(root, file, CLIENT_RECORD_BYTES);
-  } catch (error) {
-    if (!(error instanceof TelemetryRecordRefusal)) throw error;
-    counts.refused += 1;
-    return;
-  }
-  counts.read += 1;
+  tally(collected, source.adapter).read += 1;
   for (const line of readTelemetryRecord(source, record, { ...telemetry, context: {} })) {
     collected.lines.push(line);
     const event = parseObserverEvent(line);
@@ -269,29 +285,47 @@ function readClientFile(
   }
 }
 
+const plainObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const decodeText = (bytes: Uint8Array): string | null => {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+};
+const parseLine = (line: string): unknown => {
+  try {
+    return JSON.parse(line);
+  } catch {
+    return null;
+  }
+};
+
 // The working folder a Codex rollout records in its first line (`session_meta`), read by exact
 // type only to place the rollout; it is never written anywhere.
 function rolloutFolder(bytes: Uint8Array): string | null {
   const end = bytes.indexOf(0x0a);
-  let first: unknown;
-  try {
-    first = JSON.parse(
-      new TextDecoder('utf-8', { fatal: true }).decode(end < 0 ? bytes : bytes.subarray(0, end)),
-    );
-  } catch {
+  const text = decodeText(end < 0 ? bytes : bytes.subarray(0, end));
+  const first = text === null ? null : parseLine(text);
+  if (!plainObject(first) || first.type !== 'session_meta' || !plainObject(first.payload))
     return null;
-  }
-  if (typeof first !== 'object' || first === null || Array.isArray(first)) return null;
-  const { type, payload } = first as Record<string, unknown>;
-  if (
-    type !== 'session_meta' ||
-    typeof payload !== 'object' ||
-    payload === null ||
-    Array.isArray(payload)
-  )
-    return null;
-  const cwd = (payload as Record<string, unknown>).cwd;
+  const cwd = first.payload.cwd;
   return typeof cwd === 'string' && cwd.length > 0 ? cwd : null;
+}
+
+// The working folder a Claude Code transcript records: the `cwd` of its first line that names one,
+// read by exact type only to place the transcript; it is never written anywhere.
+function transcriptFolder(bytes: Uint8Array): string | null {
+  const text = decodeText(bytes);
+  if (text === null) return null;
+  for (const line of text.split('\n')) {
+    const value = parseLine(line);
+    if (!plainObject(value) || !Object.hasOwn(value, 'cwd')) continue;
+    const cwd = value.cwd;
+    return typeof cwd === 'string' && cwd.length > 0 ? cwd : null;
+  }
+  return null;
 }
 
 function readClients(
@@ -301,56 +335,62 @@ function readClients(
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
 ): void {
-  // Each worktree by its resolved folder and by the project folder name Claude Code gives it.
+  // Each worktree by its folder as text, and the project folder names Claude Code gives them.
   const byFolder = new Map<string, string>();
-  const byClaudeName = new Map<string, string[]>();
+  const claudeNames = new Set<string>();
   for (const worktree of worktrees) {
     const key = comparable(host, worktree);
     if (key === null) continue;
     byFolder.set(key, worktree);
-    const name = claudeFolderName(worktree).toLowerCase();
-    byClaudeName.set(name, [...(byClaudeName.get(name) ?? []), worktree]);
+    claudeNames.add(claudeFolderName(host, worktree));
   }
-  if (isFolder(request.claudeProjects))
-    for (const entry of readdirSync(request.claudeProjects, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
-      const matches = byClaudeName.get(entry.name.toLowerCase()) ?? [];
-      // Only a project folder of exactly one worktree of this repository is read.
-      if (matches.length !== 1) continue;
-      for (const file of filesBelow(join(request.claudeProjects, entry.name), (name) =>
-        name.endsWith('.jsonl'),
-      ))
-        readClientFile(
-          collected,
-          claudeTranscriptSource,
-          request.claudeProjects,
-          file,
-          matches[0]!,
-          telemetry,
-        );
+  // A record is read only when the folder it records is a current worktree of this repository.
+  const place = (folder: string | null) => {
+    const key = folder === null ? null : comparable(host, folder);
+    return key === null ? undefined : byFolder.get(key);
+  };
+  const claude = claudeTranscriptSource.adapter;
+  if (isFolder(request.claudeProjects)) {
+    let projects;
+    try {
+      projects = readdirSync(request.claudeProjects, { withFileTypes: true });
+    } catch {
+      projects = null;
+      tally(collected, claude).refused += 1;
     }
-  if (isFolder(request.codexSessions))
-    for (const file of filesBelow(request.codexSessions, (name) => ROLLOUT_FILE.test(name))) {
-      let record;
-      try {
-        record = readRecordFile(request.codexSessions, file, CLIENT_RECORD_BYTES);
-      } catch (error) {
-        if (!(error instanceof TelemetryRecordRefusal)) throw error;
+    for (const entry of projects ?? []) {
+      if (!claudeNames.has(folds(host) ? entry.name.toLowerCase() : entry.name)) continue;
+      const folder = join(request.claudeProjects, entry.name);
+      if (!entry.isDirectory()) {
+        tally(collected, claude).refused += 1;
         continue;
       }
-      const folder = rolloutFolder(record.bytes);
-      const key = folder === null ? null : comparable(host, folder);
-      const worktree = key === null ? undefined : byFolder.get(key);
+      for (const found of entriesBelow(folder, (name) => name.endsWith('.jsonl'))) {
+        if (found.kind === 'refused') {
+          tally(collected, claude).refused += 1;
+          continue;
+        }
+        const record = readSource(collected, claude, request.claudeProjects, found.path);
+        if (record === null) continue;
+        const worktree = place(transcriptFolder(record.bytes));
+        if (worktree !== undefined)
+          readClientRecord(collected, claudeTranscriptSource, record, worktree, telemetry);
+      }
+    }
+  }
+  const codex = codexRolloutSource.adapter;
+  if (isFolder(request.codexSessions))
+    for (const found of entriesBelow(request.codexSessions, (name) => ROLLOUT_FILE.test(name))) {
+      if (found.kind === 'refused') {
+        tally(collected, codex).refused += 1;
+        continue;
+      }
+      const record = readSource(collected, codex, request.codexSessions, found.path);
+      if (record === null) continue;
       // A rollout of another folder belongs to another project and is not read.
-      if (worktree === undefined) continue;
-      readClientFile(
-        collected,
-        codexRolloutSource,
-        request.codexSessions,
-        file,
-        worktree,
-        telemetry,
-      );
+      const worktree = place(rolloutFolder(record.bytes));
+      if (worktree !== undefined)
+        readClientRecord(collected, codexRolloutSource, record, worktree, telemetry);
     }
 }
 
@@ -370,10 +410,14 @@ async function readRouterResults(
   }[] = [];
   const counts = tally(collected, routerResultSource.adapter);
   for (const root of request.routerResults)
-    for (const file of filesBelow(root, (name) => name === RESULT_FILE)) {
+    for (const found of entriesBelow(root, (name) => name === RESULT_FILE)) {
+      if (found.kind === 'refused') {
+        counts.refused += 1;
+        continue;
+      }
       let record;
       try {
-        record = readRecordFile(root, file, RESULT_BYTES);
+        record = readRecordFile(root, found.path, RESULT_BYTES);
       } catch (error) {
         if (!(error instanceof TelemetryRecordRefusal)) throw error;
         counts.refused += 1;

@@ -114,7 +114,14 @@ export interface CutAnalysis {
   readonly coverage: {
     /** Gap events of the cut, by `dimension/reason`. */
     readonly gapEvents: Readonly<Record<string, number>>;
-    /** At least one closed run, no open run or untimed edge, no gap event, no valuation gap. */
+    /** The cut's role spans that started and did not end: their time is unknown. */
+    readonly openSpans: number;
+    /** The cut's span edges without time: they cannot be placed, their time is unknown. */
+    readonly untimedSpanEdges: number;
+    /**
+     * At least one closed run; no open run, open span or edge without time; no gap event; no
+     * valuation gap.
+     */
     readonly complete: boolean;
   };
 }
@@ -136,6 +143,11 @@ export interface Coverage {
       { readonly adapters: readonly string[]; readonly gapEvents: Readonly<Record<string, number>> }
     >
   >;
+  /**
+   * The event ids of the gap events counted in `gapEvents` and `sessionGapEvents`, so a sum over
+   * several deliveries counts a gap their sessions share once.
+   */
+  readonly gapEventIds: readonly string[];
   /** Every expected source present, no gap event of the delivery or its sessions, no valuation gap. */
   readonly complete: boolean;
 }
@@ -549,8 +561,12 @@ export function analyze(input: AnalysisInput): Analysis {
     for (const event of interventions)
       counts[event.payload.class] = (counts[event.payload.class] ?? 0) + event.payload.count;
     const gapEvents: Record<string, number> = {};
+    const gapEventIds: string[] = [];
     for (const event of own)
-      if (event.kind === 'gap') count(gapEvents, gapKey(event), event.payload.records);
+      if (event.kind === 'gap') {
+        count(gapEvents, gapKey(event), event.payload.records);
+        gapEventIds.push(event.eventId);
+      }
     // Gaps of the delivery's sessions that name no delivery: not given to it, but they mark it.
     const sessions = sessionsBy.get(id) ?? new Set<string>();
     const sessionGapEvents: Record<string, number> = {};
@@ -560,8 +576,10 @@ export function analyze(input: AnalysisInput): Analysis {
         event.context.delivery === undefined &&
         event.context.session !== undefined &&
         sessions.has(event.context.session)
-      )
+      ) {
         count(sessionGapEvents, gapKey(event), event.payload.records);
+        gapEventIds.push(event.eventId);
+      }
     const runs: Record<string, { adapters: string[]; gapEvents: Record<string, number> }> = {};
     for (const event of held) {
       const run = runOf(event);
@@ -603,6 +621,7 @@ export function analyze(input: AnalysisInput): Analysis {
         gapEvents,
         sessionGapEvents,
         runs,
+        gapEventIds: gapEventIds.sort(),
         complete:
           Object.values(present).every(Boolean) &&
           Object.keys(gapEvents).length === 0 &&
@@ -658,12 +677,11 @@ function analyzeCuts(
         (event): event is Of<'spec_run'> => event.kind === 'spec_run' && event.payload.cut === cut,
       ),
     );
-    const spans = closedSpans(
-      events.filter(
-        (event): event is Of<'time_span'> =>
-          event.kind === 'time_span' && event.context.cut === cut,
-      ),
+    const cutSpans = events.filter(
+      (event): event is Of<'time_span'> => event.kind === 'time_span' && event.context.cut === cut,
     );
+    const spans = closedSpans(cutSpans);
+    const untimedSpanEdges = cutSpans.filter((event) => event.occurredAt === null).length;
     const secondsByRole: Record<string, number> = {};
     let secondsWithoutRole = 0;
     for (const span of spans.closed) {
@@ -695,8 +713,12 @@ function analyzeCuts(
         .map((item) => item.delivery),
       coverage: {
         gapEvents,
+        openSpans: spans.open,
+        untimedSpanEdges,
         complete:
           runs.closed > 0 &&
+          spans.open === 0 &&
+          untimedSpanEdges === 0 &&
           runs.open === 0 &&
           runs.untimedEdges === 0 &&
           Object.keys(gapEvents).length === 0 &&

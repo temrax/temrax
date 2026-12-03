@@ -4,7 +4,15 @@
 // the command's input boundary; evaluation runs kept out of the operational report (REQ-OBS-012).
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
@@ -291,7 +299,7 @@ test('a root outside the repository receives the namespace; the repository stays
   assert.deepEqual(readdirSync(root), ['.temrax']);
 });
 
-test('a Claude project folder that two worktrees could name is not read; no session is guessed', async (t) => {
+test('a Claude project folder two worktrees could name: the recorded folder of each transcript decides', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);
   // `wt_toy_one` and `wt-toy-one` give Claude Code's project folder the same name.
@@ -308,8 +316,10 @@ test('a Claude project folder that two worktrees could name is not read; no sess
   );
   assert.equal(await run(args(project), world.host), EXIT.passed);
   const report = reportOf(project.repository, last(world));
-  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 0, refused: 0 });
+  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 1, refused: 0 });
   assert.deepEqual(report.run!.sources[1], { adapter: 'codex-rollout', read: 1, refused: 0 });
+  // The transcript records the merged worktree's folder, so its usage stays with TOY.1.
+  assert.equal(report.deliveries[0]!.cost.valued, 3);
 });
 
 test('a journal the collector cannot continue exits 1 and still reports what it can read', async (t) => {
@@ -332,4 +342,36 @@ test('a journal the collector cannot continue exits 1 and still reports what it 
   assert.equal(report.run!.collect, 'journal_broken');
   assert.equal(report.journal.lines, 0);
   assert.deepEqual(readdirSync(journalFolder), ['0000000000000001.jsonl']);
+});
+
+test('a transcript is read only when the folder it records is a worktree; a link is counted, never followed', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const projects = join(world.home, '.claude', 'projects');
+  const [folder] = readdirSync(projects).filter((name) => name.endsWith('wt-toy-one'));
+  const original = readFileSync(join(projects, folder!, `${SESSION_CANARY}.jsonl`), 'utf8');
+  // The same project folder name, but a transcript recorded in a folder that is no worktree.
+  const elsewhere = original.replaceAll(
+    JSON.stringify(project.worktree),
+    JSON.stringify(join(world.root, 'wt', 'toy-one')),
+  );
+  writeFileSync(
+    join(projects, folder!, 'other-session.jsonl'),
+    elsewhere.replaceAll(SESSION_CANARY, 'other-session'),
+  );
+  // A folder link inside the project folder and a link named like a rollout.
+  const target = join(world.root, 'link-target');
+  mkdirSync(target);
+  writeFileSync(join(target, 'hidden.jsonl'), original);
+  symlinkSync(target, join(projects, folder!, 'linked'), 'junction');
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.deepEqual(report.run!.sources[0], { adapter: 'claude-transcript', read: 1, refused: 1 });
+  assert.ok(
+    report.gaps.some(
+      (gap) =>
+        gap.id === 'source_refused' && gap.adapter === 'claude-transcript' && gap.records === 1,
+    ),
+  );
+  assert.equal(report.deliveries[0]!.cost.valued, 3);
 });

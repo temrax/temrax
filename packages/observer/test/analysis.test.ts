@@ -217,6 +217,7 @@ test('a hand-calculated delivery: full cost with the failed round, coverage, int
     gapEvents: {},
     sessionGapEvents: {},
     runs: {},
+    gapEventIds: [],
     complete: false,
   });
   assert.deepEqual(first!.judgement, { checked: true, reasons: [] });
