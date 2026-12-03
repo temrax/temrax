@@ -660,6 +660,11 @@ test('a cancel that meets a starting run never reports its end before the run en
   const running = hold.run({ executable: process.execPath, cwd: root, args: [] });
   await until(() => steered.calls.includes('start'));
   assert.equal((await api.status()).holds[0]!.running, true);
+  // The launch began only after the not-started marker went.
+  assert.equal(
+    existsSync(join(slotStateLocation(root, 'default') + '.jobs', hold.acquisition, 'unstarted-2')),
+    false,
+  );
   // The previous job has ended, but the starting one is not known yet: no end to report.
   assert.deepEqual(await api.cancel(hold.acquisition), {
     outcome: 'unconfirmed',
@@ -676,26 +681,82 @@ test('a cancel that meets a starting run never reports its end before the run en
   await hold.release();
 });
 
-test('a start reserved by a holder that then ended is no run; one that started is judged', async (t) => {
-  const { api, location } = open(t, { load: 2 });
+test('a reserved start of an ended holder is no run only while its not-started marker stands', async (t) => {
+  const zero = ['00000000', '0000', '0000', '0000', '000000000000'].join('-');
+  const ended = {
+    state: 'confirmed-end' as const,
+    root: invented(4194005, linux),
+    exitCode: 0,
+    output: 'complete' as const,
+    lostBytes: 0,
+  };
+  const earlier = randomUUID();
+  // Each job directory holds generation 1, ended; generation 2 was reserved by a holder that died.
+  const supervisor = {
+    async start(): Promise<never> {
+      throw new Error('not used');
+    },
+    inspect: () => ended,
+    cancel: () => ended,
+    recover: (slot: string) => ({ slot, generation: 1, token: earlier }),
+  };
+  const root = stateRoot(t);
+  const effective = settings({ load: 3 });
+  const api = openSlotsWith(
+    { stateRoot: root, settings: effective },
+    { identity: realProbe(), supervisor, pollMs: 20, lockWaitMs: 300 },
+  );
+  const location = slotStateLocation(root, effective.slots.stateDir);
   const reservation = (n: number) => ({
     ...holdOf(n, deadHolder(), [n]),
-    job: { generation: 1, token: ['00000000', '0000', '0000', '0000', '000000000000'].join('-') },
+    job: { generation: 2, token: zero },
   });
   writeRecord(
     location,
-    JSON.stringify(record({ revision: 1, load: [reservation(1), reservation(2)] })),
+    JSON.stringify(record({ revision: 1, load: [reservation(1), reservation(2), reservation(3)] })),
   );
-  // The holder of 1 ended before its job directory held the reserved generation: released.
-  // The holder of 2 left a job directory whose generation the supervisor cannot read: kept.
-  mkdirSync(join(location + '.jobs', acquisition(2), 'generation-1'), { recursive: true });
+  for (const n of [1, 2, 3])
+    mkdirSync(join(location + '.jobs', acquisition(n)), { recursive: true });
+  // 1: the holder died before it removed the marker, so it never launched: released.
+  writeFileSync(join(location + '.jobs', acquisition(1), 'unstarted-2'), '');
+  // 2: the marker is gone, so the launch may have begun and its generation may be lost: kept.
+  // 3: a marker of another generation proves nothing about generation 2: kept.
+  writeFileSync(join(location + '.jobs', acquisition(3), 'unstarted-1'), '');
   const report = await api.reap();
   assert.deepEqual(
     report.released.map((entry) => entry.acquisition),
     [acquisition(1)],
   );
-  assert.deepEqual(report.kept, [
-    { acquisition: acquisition(2), entry: 'load', reason: 'run_unconfirmed' },
-  ]);
+  assert.deepEqual(
+    report.kept.map((entry) => [entry.acquisition, entry.reason]),
+    [
+      [acquisition(2), 'run_unconfirmed'],
+      [acquisition(3), 'run_unconfirmed'],
+    ],
+  );
 });
+
+test('a reserved start whose job directory cannot be read is kept', async (t) => {
+  const { api, location } = open(t, { load: 1 });
+  const zero = ['00000000', '0000', '0000', '0000', '000000000000'].join('-');
+  writeRecord(
+    location,
+    JSON.stringify(
+      record({
+        revision: 1,
+        load: [{ ...holdOf(1, deadHolder(), [1]), job: { generation: 1, token: zero } }],
+      }),
+    ),
+  );
+  // The supervisor cannot read a generation folder without its records.
+  mkdirSync(join(location + '.jobs', acquisition(1), 'generation-1'), { recursive: true });
+  writeFileSync(join(location + '.jobs', acquisition(1), 'unstarted-1'), '');
+  const report = await api.reap();
+  assert.deepEqual(report.released, []);
+  assert.deepEqual(
+    report.kept.map((entry) => entry.reason),
+    ['run_unconfirmed'],
+  );
+});
+
 export type { Slots };

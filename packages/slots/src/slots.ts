@@ -2,7 +2,15 @@
 // record 0007 decisions 6, 8 and 9). Admission is decided on one slot-state record through
 // compare-and-set; whether a process lives and whether a run ended is asked of the supervisor.
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  realpathSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -309,14 +317,27 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       return 'unreadable';
     return newest;
   }
+  /** Marks a reserved start whose launch has not begun; removed right before the launch. */
+  const unstarted = (acquisition: string, generation: number) =>
+    join(jobDirectory(acquisition), `unstarted-${generation}`);
+  function isUnstarted(hold: LoadHold | WindowHold): boolean {
+    if (hold.job === null) return false;
+    try {
+      return lstatSync(unstarted(hold.acquisition, hold.job.generation)).isFile();
+    } catch {
+      return false;
+    }
+  }
   /**
-   * Whether the hold's latest job reached a terminal state. A reserved start without its job counts
-   * as ended only once the holder is proven ended: only the holding process starts jobs.
+   * Whether the hold's latest job reached a terminal state. A reserved start without its job is
+   * no run only with positive evidence: its holder is proven ended (only the holding process starts
+   * jobs) and the marker the holder removes before launching is still there. Without the marker the
+   * launch may have begun, so the start stays unconfirmed.
    */
   function jobEnded(hold: LoadHold | WindowHold, holderEnded = false): boolean {
     const job = latestJob(hold);
     if (job === undefined) return true;
-    if (job === 'pending') return holderEnded;
+    if (job === 'pending') return holderEnded && isUnstarted(hold);
     if (job === 'unreadable') return false;
     try {
       return isTerminal(supervisor.inspect(job));
@@ -573,6 +594,23 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       const previous = latestJob(found.hold);
       const generation =
         (typeof previous === 'object' ? previous.generation : (prior?.generation ?? 0)) + 1;
+      // Positive evidence that the launch has not begun, for a reap after this process ends: the
+      // marker exists before the reservation and goes right before the supervisor is called.
+      const marker = unstarted(acquisition, generation);
+      mkdirSync(jobDirectory(acquisition), { recursive: true, mode: 0o700 });
+      writeFileSync(marker, '', { mode: 0o600 });
+      const withdraw = () =>
+        update((state) => {
+          const current = findHold(state, acquisition)?.hold.job ?? null;
+          const mine =
+            current !== null && current.token === pendingToken && current.generation === generation;
+          return {
+            next: mine
+              ? replaceHold(state, acquisition, (hold) => ({ ...hold, job: prior }))
+              : null,
+            result: undefined,
+          };
+        }).catch(() => undefined);
       const reserved = await update((state) => {
         const current = findHold(state, acquisition);
         if (!current || !sameIdentity(current.hold.holder, me))
@@ -588,7 +626,17 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           result: 'reserved' as const,
         };
       });
-      if (reserved !== 'reserved') throw new SlotRefusal(reserved);
+      if (reserved !== 'reserved') {
+        rmSync(marker, { force: true });
+        throw new SlotRefusal(reserved);
+      }
+      try {
+        unlinkSync(marker);
+      } catch {
+        // The evidence could not be withdrawn: launching now would let it lie.
+        await withdraw();
+        throw new SlotRefusal('state_unreadable');
+      }
       const extra = { ...environment, ...(command.env ?? {}) };
       let closed = false;
       let outputAt = Date.now();
@@ -615,17 +663,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         const reserved = error instanceof Error ? (error.cause as Ticket | undefined) : undefined;
         if (reserved === undefined || typeof reserved.slot !== 'string') {
           // Nothing was launched: withdraw the reservation, unless the record moved on.
-          await update((state) => {
-            const current = findHold(state, acquisition)?.hold.job ?? null;
-            const mine = current !== null && current.token === pendingToken;
-            return {
-              next:
-                mine && current.generation === generation
-                  ? replaceHold(state, acquisition, (hold) => ({ ...hold, job: prior }))
-                  : null,
-              result: undefined,
-            };
-          }).catch(() => undefined);
+          await withdraw();
           const reason = error instanceof Error ? error.message : '';
           throw new SlotRefusal(
             reason === 'occupied'
