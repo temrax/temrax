@@ -23,3 +23,5 @@
 
 Size <S, M, L> · start to merge <min> · ready for review to merge <min> · owner waiting <min> ·
 rounds <n> · findings <blocker/major/minor> · review cost <USD> · CI <min>
+
+Observer: <after the merge, from temrax observe as docs/delivery/self-hosting.md describes>

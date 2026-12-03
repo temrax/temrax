@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "router": {
     "route": "api-first",
     "assignments": [
@@ -34,6 +34,13 @@
       { "provider": "anthropic", "name": "TEMRAX_ANTHROPIC_API_KEY" }
     ]
   },
+  "observation": {
+    "destination": "file",
+    "namespace": "observation",
+    "freeText": false,
+    "paths": "shorten",
+    "predicate": "merged-router-approval"
+  },
   "delivery": {
     "stages": [
       {
@@ -56,6 +63,13 @@
         "date": "2026-12-03",
         "evidence": "docs/delivery/self-hosting.md",
         "decision": "owner decision after the trial, pin pin-3, pull request #48"
+      },
+      {
+        "component": "observer",
+        "stage": "observing",
+        "date": "2026-12-03",
+        "evidence": "docs/delivery/observer-evidence.md",
+        "decision": "owner decision after the M2 acceptance, pin pin-4, pull request #53"
       }
     ]
   }

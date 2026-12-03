@@ -66,7 +66,10 @@ CLI's version-1 override keeps working beside a version-2 project.
 
 The pinned router reads `temrax.config.json` at the review base with its own reader, which knows
 only version 1 and refuses version 2. This repository's file therefore stays at version 1 until a
-pin whose reader knows version 2 is set; a test loads it and asserts version 1. A version-1 project
+pin whose reader knows version 2 is set; a test loads it and asserts version 1. (Status: `pin-3`
+and `pin-4` read both versions, and since `pin-4` the file is version 2 with the observation section
+of own use; see [self-hosting](../delivery/self-hosting.md#the-observer-in-own-use). The test now
+asserts version 2 and the router part under the route override.) A version-1 project
 gets the version-2 observation defaults from `observationSettings`, without any change to its
 effective configuration.
 

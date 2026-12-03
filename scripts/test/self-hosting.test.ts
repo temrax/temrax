@@ -1,11 +1,13 @@
 // The repository's own self-hosting records: the pin record has its form, the configuration passes
-// the configuration loader, the starter accepts it for both authors, and the stage table in
-// docs/delivery/self-hosting.md equals the stage records.
+// the configuration loader, the starter accepts it for both authors, the observer observes with free
+// text off, and the stage table in docs/delivery/self-hosting.md equals the stage records.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveConfig } from '../../packages/core/src/config.ts';
+import { observationSettings } from '../../packages/core/src/observation.ts';
+import { predicateById } from '../../packages/observer/src/predicates.ts';
 import { AUTHORS, parsePin, reviewRole } from '../pinned-review.ts';
 
 const read = (path: string) =>
@@ -36,6 +38,18 @@ test("the router's effect level equals the stage of its last stage record", () =
   assert.ok(router !== undefined);
   assert.ok(['observing', 'required'].includes(router.stage));
   assert.equal(config.router.effectLevel, router.stage);
+});
+
+test('the observer observes: its stage record, free text off and a predicate it carries', () => {
+  const config = resolveConfig({ project: read('temrax.config.json') });
+  const observer = (config.delivery?.stages ?? [])
+    .filter((record) => record.component === 'observer')
+    .at(-1);
+  assert.equal(observer?.stage, 'observing');
+  const settings = observationSettings(config);
+  assert.equal(settings.freeText, false);
+  assert.notEqual(predicateById(settings.predicate), null);
+  assert.equal(settings.predicate, 'merged-router-approval');
 });
 
 test('the stage table equals the stage records', () => {

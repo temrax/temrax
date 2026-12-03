@@ -6,8 +6,8 @@ request it checks. This file explains the records; the records themselves are ma
 read from the base commit of each pull request:
 
 - [`temrax.pin.json`](../../temrax.pin.json): the pin, a tag and its commit (REQ-DIST-006).
-- [`temrax.config.json`](../../temrax.config.json): the stage plan (`delivery.stages`) and the
-  review configuration of the router.
+- [`temrax.config.json`](../../temrax.config.json): the stage plan (`delivery.stages`), the
+  review configuration of the router and, since configuration version 2, the observation settings.
 
 ## Stage plan
 
@@ -17,17 +17,18 @@ Both are rule pull requests. The table equals the configuration records; a test 
 
 <!-- stage-plan:start -->
 
-| Component   | Ladder step | Stage    | Since      | From pin | Evidence                                                                                                                   |
-| ----------- | ----------- | -------- | ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `stage0-ci` | 0           | required | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
-| `hooks`     | 0           | required | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
-| `router`    | 1           | required | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
+| Component   | Ladder step | Stage     | Since      | From pin | Evidence                                                                                                                   |
+| ----------- | ----------- | --------- | ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `stage0-ci` | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
+| `hooks`     | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
+| `router`    | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
+| `observer`  | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
 
 <!-- stage-plan:end -->
 
-Not yet built, so not in the plan: the observer (step 2), slots (3), `verify` (4), `review` and
-`gate` (5), the procedure pack with the client adapters (6) and the team gate (7). The supervisor is
-no step of its own; it runs under the router.
+Not yet built, so not in the plan: slots (3), `verify` (4), `review` and `gate` (5), the procedure
+pack with the client adapters (6) and the team gate (7). The supervisor is no step of its own; it
+runs under the router.
 
 **The router is required.** Since `pin-3` the pinned router is the required review route of
 Temrax's own pull requests: a pull request merges only when a pinned review covers its expected base
@@ -142,6 +143,81 @@ and fell back, recorded. Since #44 the OpenAI channel runs the Responses API and
 with the usage the provider reports for each response; the same replay reached its verdict at a
 bound of 1.24 USD (see the cost bound from reported usage below), and again through the router at
 `pin-3` (see the raise to `pin-3` below).
+
+## The observer in own use
+
+Since `pin-4` the observer measures Temrax's own deliveries at stage `observing`: it records and
+never blocks ([record 0013](../architecture/adr/0013-fail-open-observer.md)), and no pull request
+waits for it. Its evidence is [observer-evidence.md](observer-evidence.md).
+
+The `observation` section of [`temrax.config.json`](../../temrax.config.json) (configuration
+version 2) sets:
+
+| Field         | Value                    | Meaning                                                                                    |
+| ------------- | ------------------------ | ------------------------------------------------------------------------------------------ |
+| `destination` | `file`                   | journal and reports are files below the namespace in the folder given as `--root`          |
+| `namespace`   | `observation`            | the namespace that verification leaves out                                                 |
+| `freeText`    | `false`                  | notes are dropped: the privacy filter cannot know this project's own private words         |
+| `paths`       | `shorten`                | a path in a kept note would keep only its last segment; with free text off no note is kept |
+| `predicate`   | `merged-router-approval` | the interim predicate below                                                                |
+
+Version 2 changes no router field. The configuration check that the router runs is the same at
+`pin-3` and `pin-4` and reads both versions (#43); `pin-2` and earlier read only version 1. A return
+to the preceding pin therefore still reads this file; a return to `pin-2` or earlier would first
+need it back at version 1.
+
+**The interim predicate.** Until Temrax records its own verification and gate, a delivery counts as
+checked when it is merged on `main` (read from Git; the ruleset of `main` refuses a merge without
+the required checks, and the records cannot show a bypass) and at least one finished review of the
+router bound to the delivery approves with no blocker and no major finding. The product's default
+predicate also asks for a green verification run with a valid gate, which no source records yet,
+so it would count no delivery of Temrax as checked.
+
+**The measurement line of a pull request.** Every pull request carries the measurement line of the
+template. Its observer part comes from `temrax observe` of the tool clone of the current pin, run
+after the merge (a delivery exists only once its merge is on `main` and its package row links the
+pull request) and before the package's worktree is removed (client sessions are placed only in
+current worktrees):
+
+```text
+node <pinned clone>/packages/cli/src/main.ts observe --repository <main checkout, pulled>
+     --root <observation folder outside every checkout> --delivery-pattern '^M[0-9]+\.[0-9]+$'
+     --router-results <folder of pinned review results> [--router-results <folder> ...]
+     --expect claude-transcript|codex-rollout --expect router-result
+```
+
+Without `--config-dir` it reads `temrax.config.json` of the main checkout, so the observation
+settings above apply. Every run uses the same root: the journal is append-only, so sessions of a
+worktree removed later stay in it. A work window stays open while the package's worktree still holds
+the delivered line, and closes when the worktree moves to another line (a checkout or a reset); to
+record the time, the worktree is switched off the line, for example detached at the merged `main`,
+before the run. Only folders with results of pinned reviews are given: the
+observer cannot tell a pinned review from a replay or another router run of the same commit pair,
+since `result.json` names no pin, and such a run would count for the delivery its candidate belongs
+to.
+
+The line is taken from the delivery's row of the report (`reports/<UTC time>.md`, and the same
+fields in `deliveries` of the `.json` beside it):
+
+| Part     | Report field                   | Written as                                                                                                                                           |
+| -------- | ------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| state    | `state`, `reasons`             | `checked`, or `not_checked` with its reasons                                                                                                         |
+| cost     | `cost`                         | amount, state, method, valued usages, valuation gaps; an upper bound in API-equivalent USD that includes usage billed to a subscription              |
+| review   | `costByPart.review`            | amount and valued router attempts: one attempt per pinned round, two in a round where the router switched channels (`switches` in its `result.json`) |
+| time     | `time.secondsByPhase.delivery` | seconds of closed work windows, or `unknown` with the number of open spans while a window is open                                                    |
+| coverage | `coverage`                     | `complete` or `incomplete`, missing sources and gap events                                                                                           |
+
+A gap is written as the gap and never as zero: `unknown` stays `unknown`. The template's rounds and
+review cost come from the review part. Written by hand remain the size; start to merge, ready for review to merge and owner waiting (no source records the claim,
+the ready time or an owner's wait, and interventions are `unknown`); findings per severity, counted
+from `answer.md` (the report gives no findings per round); and the CI duration (no source reads
+GitHub yet). The observer part is one line below the template's line:
+
+```text
+Observer: <delivery> <state> · cost <amount> (<state>, <method>, valued <n>, gaps <gaps | none>) ·
+review <amount> over <n> attempts · time <seconds | unknown, open <n>> · coverage <coverage> ·
+report <UTC time>
+```
 
 ## Proof
 
