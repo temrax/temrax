@@ -193,6 +193,7 @@ test('claim 8: resources accept none and postgres-docker and refuse everything e
     { ...postgres, container: '-toy' },
     { ...postgres, container: 'toy postgres' },
     { ...postgres, container: 'a'.repeat(129) },
+    { ...postgres, container: 'a' },
     { ...postgres, image: '--privileged' },
     { ...postgres, image: '-e' },
     { ...postgres, image: 'Toy-postgres' },
@@ -201,6 +202,8 @@ test('claim 8: resources accept none and postgres-docker and refuse everything e
     { ...postgres, image: 'a'.repeat(256) },
   ])
     refused(resources([resource]), 'invalid_document');
+  for (const container of ['ab', 'a'.repeat(128), 'Toy_postgres.1-a'])
+    assert.doesNotThrow(() => parseConfig(resources([{ ...postgres, container }])), container);
   for (const image of [
     'postgres',
     'postgres:17',
