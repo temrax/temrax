@@ -108,6 +108,26 @@ const catalog = checkCatalog({
       source,
       retrievedAt: '2026-01-08',
     },
+    'invented-thinker-long': {
+      provider: 'openai',
+      inputPerMillion: 1,
+      outputPerMillion: 4,
+      reasoningPerMillion: 8,
+      containerSmallPerSession: 0,
+      cachedInputPerMillion: 0.1,
+      cacheWrite30mPerMillion: 1.25,
+      cacheWrite12hPerMillion: 2.5,
+      longContext: {
+        thresholdInputTokens: 1000,
+        inputPerMillion: 2,
+        cachedInputPerMillion: 0.2,
+        cacheWrite30mPerMillion: 2.5,
+        cacheWrite12hPerMillion: 5,
+        outputPerMillion: 6,
+      },
+      source,
+      retrievedAt: '2026-01-10',
+    },
   },
 });
 
@@ -292,6 +312,52 @@ test('two tiers reached at once are a gap', () => {
   assert.equal(response(both(1500)).tier, 'long_context');
 });
 
+test('a higher tier prices reasoning only where the entry prices reasoning like output', () => {
+  const long = (reasoning: number | null) =>
+    valueResponse(
+      catalog,
+      of('invented-thinker-long', 'openai', {
+        input: 1500,
+        cachedInput: 0,
+        cacheWrite: 0,
+        output: 100,
+        reasoning,
+      }),
+    );
+  // The catalog states no long-context reasoning rate for an entry whose reasoning rate differs.
+  assert.equal(gapOf(long(10)), 'missing_rate');
+  assert.equal(gapOf(long(null)), 'missing_rate');
+  // Without reasoning tokens: 1,500 × 2 + 100 × 6 = 3,600 micro-USD.
+  assert.deepEqual(
+    [response(long(0)).minNano, response(long(0)).tier],
+    [3_600_000n, 'long_context'],
+  );
+});
+
+test('a tier threshold that is no count leaves the tier unknown', () => {
+  // Built by hand past the catalog reader, which would refuse it: the valuation checks it again.
+  const entry = catalog.models['invented-open']!;
+  const broken = {
+    schemaVersion: 1 as const,
+    models: {
+      'invented-open': {
+        ...entry,
+        longContext: {
+          ...(entry as { longContext: object }).longContext,
+          thresholdInputTokens: 1.5,
+        },
+      },
+    },
+  } as unknown as typeof catalog;
+  const usage = open({ input: 10, cachedInput: 0, cacheWrite: 0, output: 1, reasoning: 0 });
+  assert.equal(gapOf(valueResponse(broken, usage)), 'missing_rate');
+  assert.equal(gapOf(valueAttempt(broken, { usage, recordedUsd: null })), 'missing_rate');
+  assert.equal(
+    attempt(valueAttempt(broken, { usage, recordedUsd: 0.5 })).longContext,
+    'not-assessed',
+  );
+});
+
 test('unreported parts widen the interval to every rate their tokens may take', () => {
   // Writes unreported: the 600 tokens that are not cache reads may be plain (2) or writes (2.5, 5):
   // 300 × 0.2 + 600 × 2 (or × 5) + 200 × 10 = 60 + 1,200 (3,000) + 2,000 = 3,260 to 5,060.
@@ -415,6 +481,9 @@ test('every read value is judged by its exact type, never coerced', () => {
     ['input', '900'],
     ['input', 900.5],
     ['input', -1],
+    ['cachedInput', -1],
+    ['cacheWrite', -1],
+    ['reasoning', -1],
     ['input', Number.MAX_SAFE_INTEGER + 1],
     ['input', Number.NaN],
     ['cachedInput', true],
@@ -567,6 +636,15 @@ test('an attempt without a recorded amount is bounded by every rate and tier its
     }),
   );
   assert.equal(parts.maxNano, 5_220_000n);
+  // The bound rounds up: one input token at 0.0005 per million is 0.5 nano-USD.
+  const tiny = of('invented-tiny', 'openai', {
+    input: 1,
+    cachedInput: 0,
+    cacheWrite: 0,
+    output: 0,
+    reasoning: 0,
+  });
+  assert.equal(attempt(valueAttempt(catalog, { usage: tiny, recordedUsd: null })).maxNano, 1n);
   assert.equal(gapOf(valueAttempt(catalog, { usage: null, recordedUsd: null })), 'missing_usage');
   assert.equal(
     gapOf(valueAttempt(catalog, { usage: open({ output: 1 }), recordedUsd: null })),
