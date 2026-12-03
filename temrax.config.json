@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 2,
+  "schemaVersion": 3,
   "router": {
     "route": "api-first",
     "assignments": [
@@ -41,6 +41,13 @@
     "paths": "shorten",
     "predicate": "merged-router-approval"
   },
+  "execution": {
+    "slots": {
+      "load": 1,
+      "acquisitionDeadlineMs": 3600000,
+      "stateDir": "pinned-review"
+    }
+  },
   "delivery": {
     "stages": [
       {
@@ -70,6 +77,13 @@
         "date": "2026-12-03",
         "evidence": "docs/delivery/observer-evidence.md",
         "decision": "owner decision after the M2 acceptance, pin pin-4, pull request #53"
+      },
+      {
+        "component": "slots",
+        "stage": "observing",
+        "date": "2026-12-04",
+        "evidence": "docs/delivery/slots-evidence.md",
+        "decision": "owner decision after the M3 acceptance, pin pin-5, pull request #59"
       }
     ]
   }
