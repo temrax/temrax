@@ -125,7 +125,9 @@ leases, never persisted).
   `holder_unknown` unless the supervisor proves the holder ended; and `run_active` for every
   other state of the hold's job: running, reserved, stop requested, an unconfirmed end whose
   helper may still work (a failed output reader, an identity the operating system did not
-  answer, records that do not fit), and a job whose records the supervisor cannot read at all.
+  answer, records that do not fit), and a job whose records the supervisor cannot read at all. A
+  job directory counts as absent only when the operating system says that it does not exist; a
+  lookup that fails otherwise (no access, no folder) is a job whose records cannot be read.
   `cancel` ends a job the supervisor still works on. Otherwise it first hands the entry
   (acquisition, entry, label, holder, `job`: `none`, `ended`, `unconfirmed` or
   `start_unconfirmed`, and `leases`, the resources the hold records leases of) to `record`;

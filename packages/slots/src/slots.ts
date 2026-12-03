@@ -2,15 +2,7 @@
 // record 0007 decisions 6, 8 and 9). Admission is decided on one slot-state record through
 // compare-and-set; whether a process lives and whether a run ended is asked of the supervisor.
 import { randomBytes } from 'node:crypto';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  realpathSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import {
@@ -321,7 +313,17 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
     const recorded = hold.job;
     const pending = recorded !== null && recorded.token === pendingToken;
     let newest: Ticket | undefined;
-    if (existsSync(directory)) {
+    // Absence counts only when the operating system says the directory does not exist; a lookup
+    // that fails otherwise (no access, a file in the path) proves nothing.
+    let present: boolean;
+    try {
+      present = lstatSync(directory).isDirectory();
+      if (!present) return 'unreadable';
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return 'unreadable';
+      present = false;
+    }
+    if (present) {
       try {
         newest = supervisor.recover(directory);
       } catch {

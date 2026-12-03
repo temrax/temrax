@@ -155,7 +155,7 @@ ends the job object the records name, so inspecting a copy would end it too), wh
 recovery of the next start. The slot state of `temrax slot` is inspected on every platform: its
 record is read through the slots package's own reader (which holds the state lock for the read, as
 every reader does) and whether its holders live is asked of the supervisor's identity probe, whose
-Windows helper is built in the disposable folder; the jobs of holds are not inspected, `temrax slot
+Windows helper is built in the disposable folder; an entry with a state folder's name that is no real folder (a file, a link, a junction) is reported `state_unreadable`, never skipped; the jobs of holds are not inspected, `temrax slot
 reap` decides them. `doctor` never changes a host or distribution setting.
 
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`

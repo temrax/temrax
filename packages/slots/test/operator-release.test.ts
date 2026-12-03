@@ -3,7 +3,7 @@
 // and job states come from a supervisor the test steers.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import {
@@ -249,6 +249,50 @@ test('a reserved start without its not-started marker is released by the operato
   assert.equal(outcome.outcome === 'released' && outcome.job, 'start_unconfirmed');
   assert.equal(logged.length, 1);
   assert.equal(existsSync(join(location + '.jobs', acquisition(1))), true);
+});
+
+test('a reserved start whose job directory cannot be looked up is no proof of an absent start', async (t) => {
+  const reserved = { ...holdOf(1, deadHolder()), job: { generation: 1, token: zero } };
+  // A file where the job directory itself belongs: the lookup answers that it is no folder, so a
+  // launch may have published its generation somewhere this lookup cannot see.
+  const blocked = world(t, [reserved]);
+  const own = join(blocked.location + '.jobs', acquisition(1));
+  rmSync(own, { recursive: true });
+  writeFileSync(own, 'toy');
+  assert.deepEqual(await blocked.api.operatorRelease(acquisition(1), blocked.log), {
+    outcome: 'refused',
+    reason: 'run_active',
+  });
+  assert.deepEqual(blocked.logged, []);
+  assert.deepEqual(
+    (await blocked.api.reap()).kept.map((entry) => entry.reason),
+    ['run_unconfirmed'],
+  );
+  // A file in place of the parent folder: Linux answers ENOTDIR (no proof, refused); Windows answers
+  // that the path does not exist, which holds, since no folder can exist below a file.
+  const parent = world(t, [reserved]);
+  rmSync(parent.location + '.jobs', { recursive: true });
+  writeFileSync(parent.location + '.jobs', 'toy');
+  const answer = await parent.api.operatorRelease(acquisition(1), parent.log);
+  if (process.platform === 'win32') assert.equal(answer.outcome, 'released');
+  else assert.deepEqual(answer, { outcome: 'refused', reason: 'run_active' });
+  // Linux, as a user the permission bits bind: a job-directory parent without search permission.
+  const root = process.getuid?.() === 0;
+  if (process.platform !== 'win32' && !root) {
+    const hidden = world(t, [reserved]);
+    chmodSync(hidden.location + '.jobs', 0o000);
+    t.after(() => chmodSync(hidden.location + '.jobs', 0o700));
+    assert.deepEqual(await hidden.api.operatorRelease(acquisition(1), hidden.log), {
+      outcome: 'refused',
+      reason: 'run_active',
+    });
+    chmodSync(hidden.location + '.jobs', 0o700);
+  }
+  // The twin: a job directory that is proven absent shows that the start never launched.
+  const absent = world(t, [reserved]);
+  rmSync(absent.location + '.jobs', { recursive: true });
+  const outcome = await absent.api.operatorRelease(acquisition(1), absent.log);
+  assert.equal(outcome.outcome === 'released' && outcome.job, 'start_unconfirmed');
 });
 
 test('leases whose end is unconfirmed leave the record with the hold and are named', async (t) => {

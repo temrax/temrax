@@ -1,6 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import type { Dirent } from 'node:fs';
 import { join, posix } from 'node:path';
 import { resolveConfig } from '@temrax/core/config';
 import { slotStateLocation } from '@temrax/core/execution';
@@ -554,18 +555,37 @@ export async function slotStateChecks(
       return false;
     }
   };
-  const names = existsSync(folder)
-    ? readdirSync(folder, { withFileTypes: true })
-        .filter((entry) => entry.isDirectory() && stateFolder(entry.name))
-        .map((entry) => entry.name)
-        .sort()
-    : [];
-  if (names.length === 0) return [check('slots', 'passed', null, { locations: 0 })];
+  // The folder and every entry with a state folder's name count; only a real folder is read, and
+  // a file, a link or a junction under such a name is reported, never skipped.
+  const unreadable = (id: string, location: string) => {
+    steps.push(
+      `The slot state location ${location} is no real folder (a file, a link or a junction); Temrax reads slot state only from real folders. Move it aside once no process uses it.`,
+    );
+    return check(id, 'blocked', 'state_unreadable', { location });
+  };
+  let listing: Dirent[];
+  try {
+    if (!lstatSync(folder).isDirectory()) return [unreadable('slots', folder)];
+    listing = readdirSync(folder, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return [check('slots', 'passed', null, { locations: 0 })];
+    return [unreadable('slots', folder)];
+  }
+  const entries = listing
+    .filter((entry) => stateFolder(entry.name))
+    .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  if (entries.length === 0) return [check('slots', 'passed', null, { locations: 0 })];
   const identity = identityProbe(helperFolder);
   const checks: Check[] = [];
-  for (const name of names) {
+  for (const entry of entries) {
+    const { name } = entry;
     const id = `slots.${name}`;
     const location = slotStateLocation(stateRoot, name);
+    if (!entry.isDirectory() || entry.isSymbolicLink()) {
+      checks.push(unreadable(id, location));
+      continue;
+    }
     let text: string | null;
     try {
       text = await fileSlotBackend(location, identity, { lockWaitMs: SLOT_LOCK_WAIT_MS }).read();

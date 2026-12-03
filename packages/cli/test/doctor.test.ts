@@ -2,7 +2,14 @@
 // keeper prerequisites reported, unconfirmed jobs reported and never released.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
@@ -12,7 +19,7 @@ import { resolveConfig } from '@temrax/core/config';
 import { readProfiles } from '@temrax/router';
 import type { ProviderAdapter, ToolCall } from '@temrax/router';
 import { run } from '../src/cli.ts';
-import { qualifyWsl } from '../src/doctor.ts';
+import { qualifyWsl, slotStateChecks } from '../src/doctor.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { createPrivateFolder, placesOf } from '../src/places.ts';
@@ -753,4 +760,49 @@ test('doctor inspects the slot state on every platform: a hold of an ended proce
   assert.equal(await run(['slot', 'reap', '--config-dir', config], world.host), EXIT.passed);
   await run(['doctor'], world.host);
   assert.equal(find(report(world), 'slots.toy-pool')?.status, 'passed');
+});
+
+test('doctor reports a slot state location that is no real folder instead of skipping it', async (t) => {
+  const world = makeWorld(t);
+  const state = placesOf(world.home).state;
+  const execution = join(state, 'execution');
+  mkdirSync(join(execution, 'toy-real'), { recursive: true });
+  const elsewhere = join(world.root, 'elsewhere');
+  mkdirSync(elsewhere);
+  const empty = JSON.stringify({
+    schemaVersion: 1,
+    revision: 0,
+    load: [],
+    window: null,
+    waiting: [],
+    reaped: [],
+  });
+  writeFileSync(join(elsewhere, 'state.json'), empty);
+  writeFileSync(join(execution, 'toy-file'), empty);
+  symlinkSync(
+    elsewhere,
+    join(execution, 'toy-link'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  const steps: string[] = [];
+  const checks = await slotStateChecks(state, join(world.home, '.temrax', 'toy-identity'), steps);
+  assert.deepEqual(
+    checks.map((entry) => [entry.id, entry.status, entry.reason]),
+    [
+      ['slots.toy-file', 'blocked', 'state_unreadable'],
+      ['slots.toy-link', 'blocked', 'state_unreadable'],
+      ['slots.toy-real', 'passed', null],
+    ],
+  );
+  assert.equal(steps.length, 2);
+  // The execution folder itself as a file is reported too.
+  const other = makeWorld(t);
+  const otherState = placesOf(other.home).state;
+  mkdirSync(otherState, { recursive: true });
+  writeFileSync(join(otherState, 'execution'), 'toy');
+  const folder = await slotStateChecks(otherState, join(other.home, '.temrax', 'toy-identity'), []);
+  assert.deepEqual(
+    folder.map((entry) => [entry.id, entry.status, entry.reason]),
+    [['slots', 'blocked', 'state_unreadable']],
+  );
 });
