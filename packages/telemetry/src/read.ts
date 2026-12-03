@@ -9,8 +9,9 @@ import {
 import { buildEventLine, type RecordFrame } from './event-line.ts';
 import { sha256 } from './record.ts';
 
-// The attribution the caller gave; an adapter may add its own client but never change these.
-const attributionKeys = ['delivery', 'cut', 'run', 'role', 'session'] as const;
+// The attribution the caller gave; an adapter may add its own client, and its record's own session
+// pseudonym where the caller named none, but never change these.
+const attributionKeys = ['delivery', 'cut', 'run', 'role'] as const;
 
 function parsed(line: unknown): ObserverEvent | null {
   if (typeof line !== 'string') return null;
@@ -23,7 +24,8 @@ function parsed(line: unknown): ObserverEvent | null {
 }
 
 const sameAttribution = (event: EventContext, caller: EventContext): boolean =>
-  attributionKeys.every((key) => event[key] === caller[key]);
+  attributionKeys.every((key) => event[key] === caller[key]) &&
+  (caller.session === undefined || event.session === caller.session);
 
 // A line counts only when it is a valid event of exactly this adapter, version and read.
 function isAdmitted(

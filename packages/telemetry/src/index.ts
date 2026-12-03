@@ -1,6 +1,12 @@
 // Versioned telemetry adapters (REQ-OBS-005, REQ-CORE-011). They depend on `schema` and `core`
 // only; the entry layer reads the records and hands their bytes over.
+export { attributeUsage } from './attribution.ts';
+export type { Attribution, AttributionResult, WorkUnit } from './attribution.ts';
+export { claudeHookSource, projectClaudeHookInput } from './claude-hook.ts';
+export { claudeTranscriptSource } from './claude-transcript.ts';
+export { codexRolloutSource } from './codex-rollout.ts';
 export { readTelemetryRecord } from './read.ts';
+export { readRecordFile } from './record-file.ts';
 export { TelemetryRecordRefusal } from './record.ts';
 export { routerResultSource } from './router-result.ts';
 export { verifyResultSource } from './verify-result.ts';

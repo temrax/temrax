@@ -4,7 +4,7 @@ Versioned telemetry adapters (REQ-OBS-005, REQ-CORE-011) behind the `TelemetrySo
 `@temrax/core/observation`. The package depends on `@temrax/schema` and `@temrax/core` only
 (dependency table row 3); it never imports the router, the observer or a client, and the router
 never knows it. The entry layer reads each record and hands its bytes to an adapter; an adapter
-opens no file.
+opens no file. `readRecordFile` (below) is the one reader of source files the package offers.
 
 ## Reading a record
 
@@ -19,7 +19,8 @@ each one valid under `parseObserverEvent`. It implements the caller contract of 
 2. Only a listed version is decoded. A throwing decoder gives a gap `source`/`invalid_record`.
 3. Every returned line must pass `parseObserverEvent` (free text off) and be an event of exactly this
    adapter, adapter version, format version, stream and read time, with the caller's `delivery`,
-   `cut`, `run`, `role` and `session` unchanged. A line that is not becomes a gap
+   `cut`, `run` and `role` unchanged, and the caller's `session` unchanged where the caller named
+   one (an adapter adds its record's own session pseudonym only where the caller named none). A line that is not becomes a gap
    `source`/`invalid_record`; the other lines stay.
 
 Nothing is read as zero and nothing blocks. The caller's context must itself form a valid event
@@ -27,13 +28,17 @@ Nothing is read as zero and nothing blocks. The caller's context must itself for
 it looks at the record. The adapter gets a frozen copy of that context, and the reader checks the
 attribution against its own copy, so a decoder can change neither.
 
-Every line the two adapters below build is checked against the observer-event schema before it
+Every line the adapters below build is checked against the observer-event schema before it
 leaves `decode`, also when `decode` is called directly: a value the schema refuses (a path in a
 model name, free text in a catalogue name) turns that line into a gap `source`/`invalid_record` at
 its place. Counts and versions are judged by their exact JSON token, as the schema readers judge
-them by exact decimal value: `1.0` is 1, `0.99999999999999999` and `-1e-400` are no integers. Event ids are SHA-256 over the adapter, the record's SHA-256, the kind and
-the event's place in the record, so a record read again keeps its ids. Neither source below has a
-time, so `occurredAt` is `null`; both adapters set `context.client` to their own client.
+them by exact decimal value: `1.0` is 1, `0.99999999999999999` and `-1e-400` are no integers. Event ids are SHA-256 over the adapter, the record's identity, the kind and
+the event's place in the record, so a record read again keeps its ids: the identity is the SHA-256
+of a whole file (router and verify results, hook records) or the session pseudonym of a growing
+file (transcripts, rollouts), whose places are message ids, line numbers and turn ids. Router and
+verify results have no time, so their `occurredAt` is `null`; the other sources give the time of
+the line or hook. Every adapter sets `context.client` to its own client. Client identifiers leave an
+adapter only as SHA-256 pseudonyms (`SHA-256(namespace \n id …)`).
 
 Token counts use the provider-neutral form of `@temrax/pricing`: `input` counts every prompt token,
 cache reads and writes included; `output` includes reasoning; `cachedInput`, `cacheWrite` and
@@ -88,3 +93,79 @@ record with a key of the wrong shape is refused as a whole.
 and unknown-version twin from them at run time (claim 8), check that an unknown version and a model
 without usage are gaps and never zero (claim 13), that no content, path or raw id leaves an
 adapter, and that loading the package reaches only `schema` and `core`.
+
+## `claudeTranscriptSource`
+
+Adapter `claude-transcript`, version 1: a Claude Code session transcript, one JSON object per line.
+The client writes no format version into a transcript; each line carries the version of the client
+that wrote it. Format versions are exact client versions (`2.1.322`, `2.1.330`, `2.1.332`,
+`2.1.334`); the record's version is the newest line's, and lines of an unlisted version in an
+otherwise listed record are a counted gap `source`/`unknown_format_version`. Bound 64 MiB, a line
+8 MiB. Unreadable lines and a last line still being written (no line feed) are a counted gap
+`source`/`invalid_record`; two session ids in one file refuse the record.
+
+Read are the session id (as `SHA-256("claude-session\n" + id)`) and, per assistant message, its id,
+time, model and usage. The reading is closed: an assistant line, its message and its usage may carry only the members these client versions write (an unknown member in the line or message is a counted `source`/`invalid_record`, in the usage a `usage`/`invalid_record`); an assistant line without a listed version is a counted `source`/`unknown_format_version`; iterations must add up to the message. A message is written once per content block with the same usage, so there
+is one `usage` per message id; all copies are judged together: one usage when every copy is a readable copy (every member read from it valid, its time included) of the same exact text (tokens as written); a message whose copies are all of an unlisted version is a counted `source`/`unknown_format_version`; any other mix (a refused copy, a copy of another version, a copy that differs in any token) is a counted `usage`/`invalid_record`, never one of its copies. An assistant line that names no message id is counted on its own. Tokens in
+the neutral form: `input` = input + cache creation + cache read, `cachedInput` = cache read,
+`cacheWrite` = cache creation, `output`, `reasoning` = the thinking count when it lies within the
+output. A message without usage is a gap `usage`/`missing_usage`; an unreadable counter or an
+iteration naming another model (advisor usage that the message's counters do not prove) is a gap
+`usage`/`invalid_record`. Billing is `null`. Transcripts give no time span: a live file has no
+stable end. Prompts, answers, thinking, tool calls and results, paths and branches are not read.
+
+## `codexRolloutSource`
+
+Adapter `codex-rollout`, version 1: a Codex rollout, one JSON object per line; the first line is the
+session start and names the client version (`0.171.0-alpha.13.2`). Bound 64 MiB, a line 8 MiB.
+Read are the thread id (as `SHA-256("codex-thread\n" + id)`), the model of each turn, the cumulative
+token totals and the turn start and end. The lines read (session start, turn context, token counts, turn start and end) are read closed: only the members this client version writes; lines not read (messages, tool calls) are not judged.
+
+- `usage` per response: the difference of consecutive totals (`total_token_usage` of `token_count`
+  events), in the neutral form (`input` includes cached input, `output` includes reasoning, which
+  the format must state). A total equal to the previous one adds nothing. The first total counts
+  only when it equals its last response; otherwise (a resumed or forked thread) it is a gap
+  `usage`/`missing_usage`. A decreasing or unreadable total, or a response before any model, is a
+  gap `usage`/`invalid_record`; usage is only ever the difference between two accepted totals in a row: any token count that is not accepted (unreadable, without `info`, an unknown member, parts beyond their totals, a decrease, a difference whose parts do not fit) breaks the chain, and so does every line not known to carry no count (an unreadable line, a line of an unknown type, an event whose payload or type cannot be read), and the next accepted total only starts a new one, as a gap `usage`/`missing_usage`, so no response is counted twice or at a later time. Per-response records are covered by the next total and not counted beside it; those after the last total are covered by none (a gap `usage`/`missing_usage`); a rollout
+  with only those is a gap `usage`/`missing_usage`.
+- `time_span` per turn: `start` at the turn's start, `end` at its completion or abort, span
+  `SHA-256("codex-turn\n" + thread + "\n" + turn)`, phase `turn`; a turn without id is a gap
+  `time`/`missing_time`.
+
+In every counter set and difference the parts lie within their totals: cached input and cache writes within the input, reasoning within the output (`total_tokens` is not relied on). A turn context that cannot be read leaves no model, so later usage is a gap and never takes a stale model. Messages, reasoning, tool calls and results, and paths are not read. The work unit comes from the
+caller's context, never from the rollout.
+
+## `projectClaudeHookInput` and `claudeHookSource`
+
+`projectClaudeHookInput(input, at)` turns the input a Claude Code hook receives into a Temrax hook
+record, or `null` for an event that marks no time. It is the privacy boundary of the hook source:
+it reads the event name, the session id and, for subagent events, the agent id, and writes
+`{schemaVersion: 1, event, at, session, agent}` with SHA-256 pseudonyms (`session` as the transcript
+source names it, `agent` as `SHA-256("claude-agent\n" + session + "\n" + agent)`); prompts, tool
+input and output, messages and paths in the input are never read. `at` is the time the hook fired.
+
+Adapter `claude-hook`, version 1, format version `1`, reads exactly those five keys (bound 4 KiB)
+into one `time_span` edge at `at`:
+
+| Event                           | Span                                                      | Phase      |
+| ------------------------------- | --------------------------------------------------------- | ---------- |
+| `SessionStart`, `SessionEnd`    | the session pseudonym                                     | `session`  |
+| `UserPromptSubmit`, `Stop`      | `SHA-256("claude-turn\n" + session)`; edges pair in order | `turn`     |
+| `SubagentStart`, `SubagentStop` | the agent pseudonym                                       | `subagent` |
+
+## `readRecordFile`
+
+`readRecordFile(root, file, maximumBytes)` reads one source file only from inside the declared
+source location: the operating system resolves the root and the file with their links, and the file
+must lie below the root, be a regular file with one name (no symbolic or hard link to a file
+elsewhere) and stay within the bound. Anything else is a `TelemetryRecordRefusal`, which the caller
+reports as a gap.
+
+## `attributeUsage`
+
+`attributeUsage(journalLines)` reads journal lines through `parseJournalEntry` only and attributes
+each `usage` event that names a session but no part of a work unit (no `delivery`, `cut`, `role` or `run`) to the work unit (`delivery`, `cut`, `role`,
+`run`) of the one window of that session that holds its time (REQ-SPEC-013). Windows are the time
+spans of the session: edges pair by session and span first, an end closes its span's window even when it names no or another work unit, and only a window whose start names a work unit attributes, with that unit; a window without its end stays open. A usage
+without time or without a holding window is `unattributed`, one held by windows of different work
+units `ambiguous`; refused lines are counted. Nothing is guessed.

@@ -17,39 +17,54 @@ export interface RecordFrame {
   readonly adapterVersion: number;
   /** The observed format version; `null` only for a gap whose version is unknown. */
   readonly formatVersion: string | null;
-  /** SHA-256 of the record's bytes: the stable identity of the source record. */
+  /**
+   * The stable identity of the source record: the SHA-256 of a whole file's bytes, or of the
+   * session a growing file belongs to, so that a record read again keeps its event ids.
+   */
   readonly recordDigest: string;
   readonly telemetry: TelemetryContext;
   /** The adapter's own client key; it replaces any client the caller named. */
   readonly client?: string;
+  /** The record's own session pseudonym; used only where the caller named no session. */
+  readonly session?: string;
 }
 
 /**
- * The event id: SHA-256 over the adapter, the record digest, the kind and the event's place in the
- * record. Adapter and format versions are left out, so a record read again keeps its ids.
+ * The event id: SHA-256 over the adapter, the record identity, the kind and the event's place in
+ * the record. Adapter and format versions are left out, so a record read again keeps its ids.
  */
 export function eventId(frame: RecordFrame, kind: Kind, place: string): string {
   return sha256([frame.adapter, frame.recordDigest, kind, place].join('\n'));
 }
 
 function contextOf(frame: RecordFrame): EventContext {
-  return frame.client === undefined
-    ? { ...frame.telemetry.context }
-    : { ...frame.telemetry.context, client: frame.client };
+  const caller = frame.telemetry.context;
+  return {
+    ...caller,
+    ...(caller.session === undefined && frame.session !== undefined
+      ? { session: frame.session }
+      : {}),
+    ...(frame.client === undefined ? {} : { client: frame.client }),
+  };
 }
 
-/** One event as a JSON line, not yet checked. Neither source record carries a time. */
+/** A SHA-256 pseudonym of a client's own identifier, in a namespace per kind of identifier. */
+export const pseudonym = (namespace: string, ...parts: readonly string[]): string =>
+  sha256([namespace, ...parts].join('\n'));
+
+/** One event as a JSON line, not yet checked; `occurredAt` is the source's own time or `null`. */
 export function buildEventLine<K extends Kind>(
   frame: RecordFrame,
   kind: K,
   place: string,
   payload: PayloadOf<K>,
+  occurredAt: string | null = null,
 ): string {
   return JSON.stringify({
     schemaVersion: 1,
     kind,
     eventId: eventId(frame, kind, place),
-    occurredAt: null,
+    occurredAt,
     observedAt: frame.telemetry.observedAt,
     stream: frame.telemetry.stream,
     source: {
@@ -83,8 +98,9 @@ export function eventLine<K extends Kind>(
   kind: K,
   place: string,
   payload: PayloadOf<K>,
+  occurredAt: string | null = null,
 ): string {
-  const line = buildEventLine(frame, kind, place, payload);
+  const line = buildEventLine(frame, kind, place, payload, occurredAt);
   if (isValidEvent(line)) return line;
   const gap = buildEventLine(frame, 'gap', place, {
     dimension: 'source',

@@ -1,3 +1,4 @@
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { TelemetryRecord } from '@temrax/core/observation';
 
@@ -98,7 +99,11 @@ type SourceReviver = (
 
 /** One JSON object per record, read closed: no duplicate or reserved key at any depth. */
 export function readJsonObject(record: TelemetryRecord, maximumBytes: number): JsonRecord {
-  const text = recordText(record, maximumBytes);
+  return parseJsonObject(recordText(record, maximumBytes));
+}
+
+/** One JSON object from text, read closed like `readJsonObject`; a refusal otherwise. */
+export function parseJsonObject(text: string): JsonRecord {
   const tokens = new WeakMap<object, Map<string, string>>();
   const keepToken: SourceReviver = function (key, value, context) {
     if (typeof value === 'number' && context?.source !== undefined) {
@@ -132,4 +137,51 @@ export function schemaVersionOf(json: JsonRecord): string | null {
   if (version === null || version < 1n || version > largestCount)
     throw new TelemetryRecordRefusal();
   return String(version);
+}
+
+export interface JsonLine {
+  /** Zero-based line number in the record. */
+  readonly index: number;
+  /** The line read closed, or `null` when it is no JSON object. */
+  readonly json: JsonRecord | null;
+}
+
+/**
+ * The lines of a JSON-lines record: strict UTF-8 within `maximumBytes`, each complete line at most
+ * `maximumLineBytes` and read closed. A last line without its line feed is still being written and
+ * is reported in `incompleteTail`, not read.
+ */
+export function readJsonLines(
+  record: TelemetryRecord,
+  bounds: { readonly maximumBytes: number; readonly maximumLineBytes: number },
+): { readonly lines: readonly JsonLine[]; readonly incompleteTail: boolean } {
+  const text = recordText(record, bounds.maximumBytes);
+  const parts = text.split('\n');
+  const tail = parts.pop() ?? '';
+  const lines = parts.flatMap((raw, index): JsonLine[] => {
+    const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
+    if (line.trim() === '') return [];
+    if (Buffer.byteLength(line) > bounds.maximumLineBytes) return [{ index, json: null }];
+    try {
+      return [{ index, json: parseJsonObject(line) }];
+    } catch (error) {
+      if (error instanceof TelemetryRecordRefusal) return [{ index, json: null }];
+      throw error;
+    }
+  });
+  return { lines, incompleteTail: tail.trim() !== '' };
+}
+
+/** A string member of an object, or `null` when it is absent or no string. */
+export const textOf = (holder: unknown, key: string): string | null =>
+  isPlainObject(holder) && typeof holder[key] === 'string' ? holder[key] : null;
+
+const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+
+/** A UTC timestamp in the observer-event form that names a real calendar second. */
+export function isUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string' || !utcTimestamp.test(value)) return false;
+  const second = value.slice(0, 19);
+  const date = new Date(`${second}Z`);
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 19) === second;
 }
