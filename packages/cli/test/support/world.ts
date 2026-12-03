@@ -67,6 +67,8 @@ export interface World {
   readonly base: string;
   readonly candidate: string;
   readonly lines: string[];
+  // What commands started through `slot run` wrote, per channel.
+  readonly output: { stdout: string; stderr: string };
   readonly host: Host;
   // A file below the world's own folder.
   file(name: string, content: string): string;
@@ -127,6 +129,7 @@ export function makeWorld(
     writeFileSync(join(repository, name), content);
   const candidate = commitAll(repository, 'invented candidate');
   const lines: string[] = [];
+  const output = { stdout: '', stderr: '' };
   const host: Host = {
     platform: process.platform,
     environment: {
@@ -140,6 +143,7 @@ export function makeWorld(
       throw new Error('no network in tests');
     },
     write: (line) => lines.push(line),
+    output: (channel, bytes) => (output[channel] += Buffer.from(bytes).toString('utf8')),
     execution: (slot) => nativeExecution(slot),
     wslExecution: (wsl) => wslExecution(wsl),
     wslShell: async () => ({ code: null, stdout: '' }),
@@ -152,6 +156,7 @@ export function makeWorld(
     base,
     candidate,
     lines,
+    output,
     host,
     file(name, content) {
       const path = join(root, name);

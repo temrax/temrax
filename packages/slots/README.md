@@ -32,7 +32,7 @@ for a confirmed end) and `stateDir`. `resources` are bound with `bindResources` 
 
 ## Admission
 
-`acquire(request, { label, resources, signal })` takes `{ request: 'load', lanes }` (`lanes` 1 by
+`acquire(request, { label, resources, signal, queued })` takes `{ request: 'load', lanes }` (`lanes` 1 by
 default) or `{ request: 'exclusive' }` for the window. Before anything is written it refuses
 `invalid_request` for lanes outside 1 to `lanes` (and to N), a label that is not a lowercase
 identifier or an unconfigured resource name, and `window_not_offered` when `exclusive` is off.
@@ -48,7 +48,11 @@ identifier or an unconfigured resource name, and `window_not_offered` when `excl
   acquisition deadline passed; a contender that ended stays listed until `reap` drops it.
 - The waiting contender polls until it is admitted, its acquisition deadline passes
   (`deadline_passed`, checked before every admission) or its signal aborts (`cancelled`); then it
-  leaves the queue. Callers see the queue only through `status()`.
+  leaves the queue. Callers see the queue through `status()`, and their own wait through the
+  option `queued`: it is called once, right after the request joined the queue, with the
+  acquisition and `window`, which is true when the exclusive window is held, requested by this
+  request or requested by a contender that arrived earlier. A notice that throws changes nothing.
+  The package emits no observation of its own; the caller decides what a wait means.
 - Contenders that share a state location with different N each apply their own N to all load
   slots held there, so no admission exceeds the admitted contender's N. Configure one N per state
   location.
@@ -90,13 +94,17 @@ leases, never persisted).
   request in the hold, asks the supervisor to stop the hold's job and waits up to `cancelWaitMs`
   for the confirmed end: `ended`, `unconfirmed` (`end_unconfirmed`) or `refused` (`not_held`, also
   for a waiting contender's acquisition). A hold without a run is `ended` once its holder released
-  it within the wait. The hold stays held until its holder releases it or `reap` proves the holder
-  ended. Every other way to end a protected run through this package refuses while the run has no
-  confirmed end: `release` and a second `run` (`run_active`), `reap` (`holder_living` or
-  `run_unconfirmed`). Calls below the package (the supervisor's own functions, operating-system
+  it within the wait, and also once an operator release removed the hold (whose end then rests on
+  the operator's statement). The hold stays held until its holder releases it, `reap` proves the
+  holder ended, or the operator releases it. Every other way to end a protected run through this
+  package refuses while the run has no confirmed end: `release` and a second `run` (`run_active`),
+  `reap` (`holder_living` or `run_unconfirmed`), the operator release (`run_active` while the
+  supervisor still works on the job). Calls below the package (the supervisor's own functions, operating-system
   kill commands) are outside the slot API; agents' kill commands are refused by the client hook of
   a later phase.
-- `reap()` is the only release after a crash (REQ-SLOTS-001). It releases a hold only when the
+- `reap()` is the release after a crash (REQ-SLOTS-001); the operator release below is its
+  operator-confirmed form for one hold and has the same precondition (the holder proven ended). It
+  releases a hold only when the
   supervisor proves its holder ended, its latest job reached a terminal state (`confirmed-end`,
   `launch-failed`, `crash-cleanup`; never older than the job the record names; a reserved start
   whose generation never appeared is no job only when its holder ended and its `unstarted` marker
@@ -108,6 +116,32 @@ leases, never persisted).
   recorded in `reaped` (the latest 256). It answers `{ released, kept }`: the released entries as
   recorded, and each kept hold with its acquisition, entry and reason (living contenders are not
   listed).
+- `operatorRelease(acquisition, { record })` is the operator's release of a hold that `reap` can
+  never end, with the supervisor's positive evidence that no helper of its job works any more:
+  no job, a terminal job, a reserved start whose generation never appeared and whose not-started
+  marker is gone (the supervisor publishes a generation before it starts any process), or an
+  unconfirmed end whose helper the supervisor proved ended (`keeper-lost`, `witness-lost`); and a
+  lease whose end its adapter cannot confirm. It refuses `not_held`; `holder_living` or
+  `holder_unknown` unless the supervisor proves the holder ended; and `run_active` for every
+  other state of the hold's job: running, reserved, stop requested, an unconfirmed end whose
+  helper may still work (a failed output reader, an identity the operating system did not
+  answer, records that do not fit), and a job whose records the supervisor cannot read at all. A
+  job directory counts as absent only when the operating system says that it does not exist; a
+  lookup that fails otherwise (no access, no folder) is a job whose records cannot be read.
+  `cancel` ends a job the supervisor still works on. Otherwise it first hands the entry
+  (acquisition, entry, label, holder, `job`: `none`, `ended`, `unconfirmed` or
+  `start_unconfirmed`, and `leases`, the resources the hold records leases of) to `record`;
+  when `record` throws, nothing changes. Then it asks each lease's adapter to `reap` (ended leases
+  leave the record, as in `reap`) and removes the hold as `reap` does, against the current record
+  and its holder, recorded in `reaped` with the reason `holder_ended`, which the supervisor
+  proved. The answer adds `leasesUnconfirmed`, the leases whose end their adapter did not confirm.
+  The entry is written before anything is attempted: a concurrent `reap` that removed the hold
+  first makes the answer `not_held`, so the log names attempts and the answer names the outcome.
+  The job directory of a job whose end is not confirmed stays. Before calling it, the operator
+  confirms through the operating system that no process of the job remains, or that what an
+  unconfirmed lease made was removed. A hold whose job records the supervisor cannot read, or
+  whose job reports a failed output reader, keeps its slot: no path of this package can show
+  that its job ended.
 - `status()` reads the record and asks the supervisor about each holder and contender; it writes
   nothing. It answers `revision`, `holds` (acquisition, entry, label, slots, holder, `holderState`
   `living`, `ended` or `unknown`, times, `running`, cancel request), `waiting` (acquisition, label,

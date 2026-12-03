@@ -9,12 +9,13 @@ export interface Places {
   readonly root: string;
   // The only key file the CLI reads, in dotenv form, holding configured key names only.
   readonly keyFile: string;
-  // The CLI's persistent state: supervisor slots and fresh review checkouts.
+  // The CLI's persistent state: the supervisor's job directories, fresh review checkouts and the
+  // slot state of `temrax slot` (below `execution`).
   readonly state: string;
-  // The slot of the supervised Git reader.
-  readonly gitSlot: string;
-  // The one slot every native CLI reviewer shares, whatever its billing.
-  readonly nativeSlot: string;
+  // The supervisor's job directory of the Git reader (`slots` in its path names no slot).
+  readonly gitJobDirectory: string;
+  // The one job directory of the supervisor every native CLI reviewer shares, whatever its billing.
+  readonly nativeJobDirectory: string;
   // The parent of the fresh checkout of each CLI attempt and of the profile probe's folders.
   readonly checkouts: string;
 }
@@ -28,8 +29,8 @@ export function placesOf(home: string): Places {
     root,
     keyFile: join(root, KEY_FILE_NAME),
     state,
-    gitSlot: join(state, 'slots', 'git'),
-    nativeSlot: join(state, 'slots', 'native'),
+    gitJobDirectory: join(state, 'slots', 'git'),
+    nativeJobDirectory: join(state, 'slots', 'native'),
     checkouts: join(state, 'checkouts'),
   };
 }
@@ -49,7 +50,7 @@ function windowsUser(environment: Readonly<Record<string, string | undefined>>):
 }
 
 // Creates a folder that only the current user can write. On Windows a folder the CLI creates gets
-// an access list of its own with only the user (the supervisor refuses a slot that others can
+// an access list of its own with only the user (the supervisor refuses a job directory that others can
 // write); an existing folder keeps its access list, and the supervisor checks it.
 export function createPrivateFolder(
   path: string,

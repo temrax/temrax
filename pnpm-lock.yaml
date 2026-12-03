@@ -51,12 +51,18 @@ importers:
       '@temrax/pricing':
         specifier: workspace:0.0.0
         version: link:../pricing
+      '@temrax/resources':
+        specifier: workspace:0.0.0
+        version: link:../resources
       '@temrax/router':
         specifier: workspace:0.0.0
         version: link:../router
       '@temrax/schema':
         specifier: workspace:0.0.0
         version: link:../schema
+      '@temrax/slots':
+        specifier: workspace:0.0.0
+        version: link:../slots
       '@temrax/supervisor':
         specifier: workspace:0.0.0
         version: link:../supervisor

@@ -1,13 +1,15 @@
 # The `temrax` command
 
-`temrax <command> [options]` is the primary contract of Temrax. This phase delivers three commands:
+`temrax <command> [options]` is the primary contract of Temrax. This phase delivers four commands:
 
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
   confirmed.
 - `observe` journals the telemetry of a repository on this host and writes its observation report.
+- `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
+  API's `status`, `cancel`, `reap` and the operator's release.
 
-`verify`, `gate`, `review`, `slot` and `render` belong to later phases. They answer with
+`verify`, `gate`, `review` and `render` belong to later phases. They answer with
 the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
 from an unknown command (`unknown_command`) and from a failed run. `temrax` without a command
 prints the usage and exits 0.
@@ -40,6 +42,7 @@ variable or repository file moves them.
 | `<home>/.temrax/state/slots/git`    | Supervisor job directory of the Git reader                                  |
 | `<home>/.temrax/state/slots/native` | The one supervisor job directory every native CLI reviewer shares           |
 | `<home>/.temrax/state/checkouts`    | Fresh read-only checkouts of each CLI attempt and the profile probe's files |
+| `<home>/.temrax/state/execution`    | The slot state of `temrax slot`, its job directories and the operator log   |
 
 On Windows the CLI creates `state` with an access list of its own that only the current user can
 write; the supervisor refuses a job directory that others can write. A job directory is the folder
@@ -147,24 +150,29 @@ blocks no other check. Only when a check's process end stays unconfirmed are the
 folders kept and named in the operator steps, since removing them could race the workload.
 `doctor` never writes into the CLI's persistent job directories: on Linux and in WSL the
 supervisor inspects a disposable copy of a job directory's records; a Windows job directory is not
-inspected, because there inspection itself ends a job whose helper was lost, which is the recovery
-of the next start. `doctor` never changes a
-host or distribution setting.
+inspected, because there inspection itself ends a job whose helper was lost (the helper's cleanup
+ends the job object the records name, so inspecting a copy would end it too), which is the
+recovery of the next start. The slot state of `temrax slot` is inspected on every platform: its
+record is read through the slots package's own reader (which holds the state lock for the read, as
+every reader does) and whether its holders live is asked of the supervisor's identity probe, whose
+Windows helper is built in the disposable folder; an entry with a state folder's name that is no real folder (a file, a link, a junction) is reported `state_unreadable`, never skipped; the jobs of holds are not inspected, `temrax slot
+reap` decides them. `doctor` never changes a host or distribution setting.
 
 The read-profile probe (`--probe-profiles`) runs the real client on the subscription like `route`
 does, in its own home: the client keeps its own session record there, as after any review.
 Disposable client homes would need copies of the client's login, which `doctor` does not make.
 
-| Check                                 | Passes when                                                                                                                                         |
-| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `native.keeper-compiler`              | Linux: `cc` compiles a source that includes the C library headers the keeper needs                                                                  |
-| `native.launcher`                     | A process tree (root and child) runs through the native supervisor with a confirmed end and both outputs                                            |
-| `git`                                 | `--git --version` answers through the native launcher                                                                                               |
-| `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                             |
-| `wsl.environment`                     | The distribution runs WSL2, Windows interop is disabled (no enabled Windows binary format, no interop variable), and `cc` compiles with the headers |
-| `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                     |
-| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)             |
-| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; for the Codex CLI the detail holds the summary of its trace  |
+| Check                                 | Passes when                                                                                                                                                                                                                                                                           |
+| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `native.keeper-compiler`              | Linux: `cc` compiles a source that includes the C library headers the keeper needs                                                                                                                                                                                                    |
+| `native.launcher`                     | A process tree (root and child) runs through the native supervisor with a confirmed end and both outputs                                                                                                                                                                              |
+| `git`                                 | `--git --version` answers through the native launcher                                                                                                                                                                                                                                 |
+| `client.claude`, `client.codex`       | The client answers `--version` on its launcher; the version is recorded                                                                                                                                                                                                               |
+| `wsl.environment`                     | The distribution runs WSL2, Windows interop is disabled (no enabled Windows binary format, no interop variable), and `cc` compiles with the headers                                                                                                                                   |
+| `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                                                                                                                                                       |
+| `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                               |
+| `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block |
+| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; for the Codex CLI the detail holds the summary of its trace                                                                                                                                    |
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
 `not_requested`). The **support matrix** lists only the launchers whose probe passed on this host
@@ -184,7 +192,77 @@ supervisor's helper recovers a lost client by itself.
 
 The report's `operatorSteps` name what the operator must do, for example disabling Windows interop
 in the distribution (`[interop] enabled=false` in `/etc/wsl.conf`, then `wsl --terminate`),
-installing `cc` and the C library headers, or resolving an unconfirmed job.
+installing `cc` and the C library headers, resolving an unconfirmed job, or reaping a slot state.
+
+## `temrax slot`
+
+```text
+temrax slot run --cwd <dir> [--config-dir <dir>] [--lanes <n> | --exclusive] [--label <id>]
+                [--resource <name>]... [--docker <file>] [--root <dir>] [--delivery <id>]
+                -- <file> [<argument>]...
+temrax slot status [--config-dir <dir>]
+temrax slot cancel --acquisition <acquisition> [--config-dir <dir>]
+temrax slot reap [--config-dir <dir>] [--docker <file>]
+temrax slot release --operator <acquisition> --reason host-restarted|processes-ended|resource-removed
+                    [--config-dir <dir>] [--docker <file>]
+```
+
+`slot` is the slot API of `@temrax/slots` on this host: N load slots and one exclusive window per
+state location, waiting in arrival order, a protected run that ends only through `cancel`, and
+`reap` as the release after a crash (the operator release is its operator-confirmed form for one
+hold). The operation is the first word; each operation takes
+only its own options, and `--resource` is a list option. The slot state lives in
+`<home>/.temrax/state/execution/<state folder>`, the job directories of its protected runs beside
+it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
+
+1. **Configuration** only from `--config-dir` (the folder holding `temrax.config.json`; nothing is
+   searched). Version 3: its `execution` section (slot count, lanes, the window, acquisition
+   deadline, runtime limit, report interval, cancel wait, state folder, resources). Versions 1 and
+   2, and no `--config-dir`: the documented defaults (two load slots, one lane, the window offered,
+   a 4 h acquisition deadline, a 1 h runtime limit, 60 s reports, a 120 s cancel wait, the state
+   folder `default`, no resources). The output names which applied (`configuration`). A refused
+   configuration exits 3 (`config_refused`). Contenders of one state folder should agree on its
+   load slot count.
+2. **`run`** reaps first, then acquires one hold (`--lanes`, 1 by default, or `--exclusive` for the
+   window) under `--label` (`run` by default) with the resources named, runs the command once in
+   the hold through the supervisor, and releases the hold. The command follows `--`: a fully
+   qualified executable and its arguments, passed as a vector and never through a shell or the
+   search path, in `--cwd`, with the resources' run environment over this process's environment.
+   Its standard output and error go to the CLI's standard error; standard output stays the one JSON
+   line. A configured `postgres-docker` resource needs the Docker client (`--docker`, else its
+   usual place; never the search path); its calls run through the supervisor.
+3. **Waiting.** When the run joins the queue, the CLI emits a `time_span` wait start (and its end
+   once the wait ends) into the observation inbox of `--root`, by default `--config-dir`, in the
+   `operational` stream of the configuration's namespace: phase `slot`, wait reason `host` when
+   the exclusive window is held, requested by this run or by a contender that arrived earlier, and
+   `slot` otherwise; source `temrax-slot`, the span named after the acquisition, the delivery from
+   `--delivery`. No free text and no path. Without `--root` and `--config-dir` nothing is emitted.
+   The output's `waited` names the reason, the milliseconds and what the inbox answered.
+4. **`status`** lists holds (acquisition, entry, label, slots, holder and whether the supervisor
+   says it lives, times, `running`, a cancel request), waiting contenders and recent reaps.
+   **`cancel`** records a cancel request for a hold and waits for its run's confirmed end.
+   **`reap`** releases what processes proven ended left and lists what it keeps, with the operator
+   step for each reason other than `holder_living`.
+5. **`release --operator`** releases one hold that `reap` can never end, when the supervisor shows
+   that no helper of its job works any more: a reserved start whose generation never appeared and
+   whose not-started marker is gone, a job whose helper the supervisor proved lost
+   (`keeper-lost`, `witness-lost`), or a lease whose end its adapter cannot confirm. It is refused
+   while the holder lives or cannot be judged (`holder_living`, `holder_unknown`) and for every
+   other state of the job (`run_active`): one the supervisor still works on (`cancel` ends it), or
+   one whose records do not show that its helper ended. End the job's processes (restart the host)
+   or remove what the lease made through the operating system first, then state that with
+   `--reason`. One JSON line is appended to `<home>/.temrax/state/execution/operator.jsonl` before
+   anything of the hold changes: time, state folder, acquisition, entry, label, holder identity,
+   job state (`none`, `ended`, `unconfirmed`, `start_unconfirmed`), the resources the hold records
+   leases of, and the reason; the output adds the leases whose end stayed unconfirmed. The job
+   directory of an unconfirmed job stays.
+
+| Exit | `slot`                                                                                                                                                                                                                                                            |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | `run`: the command ended with exit code 0 and the hold was released; `status`; `cancel` ended the run; `reap` kept nothing but living holders; the operator release released                                                                                      |
+| 1    | `run`: the command ended with another exit code or after a cancellation; `cancel` of a hold that does not exist; `reap` kept a hold the operator must look at; a refused operator release                                                                         |
+| 2    | The slot job is blocked: not admitted (`deadline_passed`, `resource_refused`, `state_busy`, `state_unreadable` and the other slot refusals), the run's end not confirmed, the launch failed, or the hold kept because it could not be released (`releaseRefused`) |
+| 3    | Refused before any slot was asked for: options, configuration, or a request the configuration does not allow (`invalid_request`, `window_not_offered`)                                                                                                            |
 
 ## `temrax observe`
 
