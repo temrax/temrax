@@ -486,6 +486,76 @@ input tokens, more than twice the largest request of #35, finishes as long as it
 than 3.3 USD, six times the spend of #35. A review with a larger request stops once its spend
 passes about 1.8 USD, and its merge waits as described in the stage plan.
 
+## Raising the pin to `pin-4`
+
+`pin-4` names `8a91793`, the commit of `main` at which the observer phase was accepted (#46 to #52
+on top of `pin-3`). `pin-3` (`5147bf1`) stays the last good revision. With the raise the observer
+enters the stage plan at `observing` and the configuration moves to version 2; the router stays
+`required` with the same values. The evidence below was taken at exactly `8a91793`, in a tool clone
+of its own; the review of this change ran from `pin-3`.
+
+**What the router runs did not change.** Between the two pins the router, the supervisor, `core`,
+`schema` and the starter are byte-equal:
+
+```text
+git diff --exit-code --stat 5147bf18ea3688f8014baf858b90b43f669e79e2 8a9179382aac08251454003b3f89e1f817b9410a -- packages/router/src packages/supervisor/src packages/core/src packages/schema scripts/pinned-review.ts
+```
+
+prints nothing and exits 0, and each path names the same Git object at both commits:
+
+| Path                        | Object at `5147bf1` and `8a91793` |
+| --------------------------- | --------------------------------- |
+| `packages/router/src`       | `190c8a2f…`                       |
+| `packages/supervisor/src`   | `814f3682…`                       |
+| `packages/core/src`         | `570986db…`                       |
+| `packages/schema`           | `ba6ce304…`                       |
+| `scripts/pinned-review.ts`  | `3ea19332…`                       |
+| `packages/cli/src/route.ts` | `a5bebed8…`                       |
+
+`packages/pricing/src` only gained the valuation module (`valuation.ts` and its export in
+`index.ts`); the catalogue and the cost functions the router uses are unchanged. The command line
+gained `observe` (`cli.ts`, `observe.ts`) and a list option kind that `route` does not use
+(`options.ts`); claim 7 (#52) shows the router's results unchanged with a healthy, absent and broken
+observer. No protective function of the router changed, so the evidence is proportional: the suite,
+the counter-tests of claims 5 and 19, and one replayed pair instead of five.
+
+**Suite.** `pnpm check` at `8a91793` on the Windows host: 1,185 tests, 1,151 passed, 0 failed, 34
+skipped (host proofs that need a named distribution or client), in 85 s. The clone stayed clean.
+CI on `main` at the same commit passed all seven jobs
+([run 47154361283](https://github.com/temrax/temrax/actions/runs/47154361283)).
+
+**Counter-tests at `8a91793`.**
+
+| Counter-test                                                                    | Result     |
+| ------------------------------------------------------------------------------- | ---------- |
+| `router/test/claim-5-gegenprobe.test.ts` (view and channels against the oracle) | 19 of 19   |
+| `router/test/claim-5.test.ts`                                                   | 66 of 66   |
+| `router/test/claim-19-oracle.test.ts` (independently written rows)              | 123 of 123 |
+| `router/test/claim-19.test.ts`                                                  | 29 of 29   |
+
+**Replay.** The final round of #51 (`6243685..4cc80e8`, recorded through `pin-3`) ran again through
+the router at `8a91793`, with its recorded contract unchanged, the argument list the starter builds
+for a Claude author with the Codex fallback, and this change's configuration (version 2) as
+configuration folder; no other router job ran on the host.
+
+| Item         | Recorded (`pin-3`)                                                 | Replay at `8a91793`      |
+| ------------ | ------------------------------------------------------------------ | ------------------------ |
+| Verdict      | `APPROVE` 0/0/0                                                    | `APPROVE` 0/0/0          |
+| Tokens       | 24,505 input, 727 output                                           | 23,890 input, 684 output |
+| Cost (USD)   | 0.030283                                                           | 0.029498                 |
+| View hash    | `b24ee68e8e1d7de16f9fa01c202493f35d3a4d94e8c2d9e03f6a96e1d2654803` | equal                    |
+| Request hash | `fae09e54372295b472b61fe0683a0863567d5af69ca562f1cd0797d2b882b0b3` | equal                    |
+| Omissions    | none                                                               | none                     |
+
+One attempt on the OpenAI channel, `completed`, no switch to the Codex CLI. The clone stayed clean.
+
+**The configuration in version 2.** The configuration loader of the `pin-3` and of the `pin-4`
+clone, called as `temrax route` calls it (the file at a commit of this change, with the starter's
+route override), reads this change's file: version 2, a router part equal to the file's, and the
+observation section as set. The starter's pin and role checks accept it for both authors. The loader
+of `pin-2` refuses it (`unsupported_version`), as described in
+[the observer in own use](#the-observer-in-own-use).
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job
