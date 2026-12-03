@@ -40,6 +40,7 @@ export { GitFailure, gitRefDestination, gitSubcommands } from './git-ref-destina
 export { ObservationPathError, streamLayout, type StreamLayout } from './layout.ts';
 export { acquireLock, LockLost, type Lease, type LockOptions, type LockOutcome } from './lock.ts';
 export { GitReadFailure, gitReadForms } from './local-git.ts';
+export { readList } from './read-list.ts';
 export {
   readDeliveryMerges,
   registryRows,
@@ -51,7 +52,9 @@ export {
   readCommitDeliveries,
   readWorkWindows,
   stretchesOf,
+  type HeldCommit,
   type SessionPlace,
+  type Stretch,
   type WorkWindowInput,
   type WorkWindows,
 } from './work-windows.ts';

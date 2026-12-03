@@ -3,6 +3,7 @@
 // delivery ran under and which deliveries changed it. The groups and their paths are settings.
 import { createHash } from 'node:crypto';
 import { treeFiles } from './local-git.ts';
+import { readList } from './read-list.ts';
 
 /** A group name and the repository paths it covers: a file, or a folder with everything below. */
 export type ProcessGroups = Readonly<Record<string, readonly string[]>>;
@@ -27,11 +28,13 @@ export function checkProcessGroups(groups: unknown): ProcessGroups {
   for (const [name, paths] of entries) {
     if (!GROUP_NAME.test(name))
       throw new TypeError(`process group name not allowed: ${JSON.stringify(name)}`);
-    if (!Array.isArray(paths) || paths.length === 0 || paths.length > 64)
+    const list = readList(
+      paths,
+      (path: unknown): path is string => typeof path === 'string' && PATH.test(path),
+      `process group ${name}`,
+    );
+    if (list.length === 0 || list.length > 64)
       throw new TypeError(`process group ${name} must list 1 to 64 paths`);
-    for (const path of paths)
-      if (typeof path !== 'string' || !PATH.test(path))
-        throw new TypeError(`process group ${name} names a path that is not allowed`);
   }
   return Object.freeze(
     Object.fromEntries(entries.map(([name, paths]) => [name, Object.freeze([...paths])])),

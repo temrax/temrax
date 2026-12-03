@@ -50,15 +50,13 @@ test('the sources import only local Node modules, the shared kernel and each oth
 
 test('the delivery and process readers run only read-only Git forms, with checked arguments', async (t) => {
   assert.deepEqual([...gitReadForms].sort(), [
-    'branch-refs',
-    'current-branch',
+    'commits-off-main',
     'file-at',
     'first-parent-log',
-    'on-main-line',
+    'is-ancestor',
     'reflog',
     'refs-containing',
     'tree-files',
-    'trees-off-main',
     'worktrees',
   ]);
   const root = world(t);

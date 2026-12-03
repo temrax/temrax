@@ -268,3 +268,127 @@ test('a worktree whose reflog holds nothing gives no window, whatever it has che
   const after = await read();
   assert.deepEqual([after.lines.length, after.placed], [0, 0]);
 });
+
+test('a branch name deleted and reused for another delivery gives the old stretch no window', async (t) => {
+  const repo = toy(t);
+  // An abandoned line under a name, then the name deleted and reused for a delivery elsewhere.
+  const old = repo.worktree('toy-old', 'toy/reuse', '2026-01-01T01:00:00Z');
+  repo.commitIn(old, '2026-01-01T01:10:00Z', 'abandoned.txt', 'abandoned\n', 'Abandoned work');
+  git(old, '2026-01-01T01:20:00Z', 'checkout', '--quiet', '--detach', 'main');
+  git(repo.repository, null, 'branch', '-D', '--quiet', 'toy/reuse');
+  const fresh = repo.worktree('toy-new', 'toy/reuse', '2026-01-01T02:00:00Z');
+  repo.commitIn(
+    fresh,
+    '2026-01-01T02:10:00Z',
+    REGISTRY,
+    registry([['TOY.5', [51]]]),
+    'TOY.5 Claim',
+  );
+  repo.squash('toy/reuse', '2026-01-01T03:00:00Z', 'TOY.5 Reused name (#51)');
+  const { merges } = await readDeliveryMerges(repo.repository, {
+    main: MAIN,
+    registry: REGISTRY,
+    idPattern: ID_PATTERN,
+  });
+  const windows = await readWorkWindows(repo.repository, {
+    sessions: [
+      { session, worktree: old, since: '2026-01-01T01:00:00Z' },
+      { session: sha256('toy-session\nnew'), worktree: fresh, since: '2026-01-01T02:00:00Z' },
+    ],
+    merges,
+    main: MAIN,
+    observedAt: '2026-01-02T00:00:00Z',
+    stream: 'operational',
+  });
+  const edges = windows.lines.map((line) => JSON.parse(line) as ObserverEvent);
+  // Only the worktree whose HEAD held the merged head gets the delivery's window.
+  assert.deepEqual(
+    [...new Set(edges.map((edge) => edge.context.session))],
+    [sha256('toy-session\nnew')],
+  );
+  assert.deepEqual(
+    edges.map((edge) => edge.context.delivery),
+    ['TOY.5'],
+  );
+});
+
+test('lists with holes are refused wherever a list is read', async (t) => {
+  const repo = toy(t);
+  const hole = new Array(1);
+  assert.throws(
+    () => mergedWithRouterApprovalPredicate.judge({ delivery: 'TOY.1', merges: hole } as never, []),
+    TypeError,
+  );
+  for (const changed of [
+    { deliveries: [{ delivery: 'TOY.1', merges: hole }] },
+    { deliveries: hole },
+    { expectedSources: hole },
+    { journalLines: hole },
+    { attribution: { attributed: hole } },
+  ])
+    assert.throws(
+      () =>
+        analyze({
+          ...base,
+          journalLines: [],
+          attribution: { attributed: [] },
+          ...changed,
+        } as never),
+      TypeError,
+      Object.keys(changed)[0],
+    );
+  await assert.rejects(
+    readWorkWindows(repo.repository, {
+      sessions: hole,
+      merges: [],
+      main: MAIN,
+      observedAt: '2026-01-02T00:00:00Z',
+      stream: 'operational',
+    }),
+    TypeError,
+  );
+  await assert.rejects(
+    readCommitDeliveries(repo.repository, { commits: hole, merges: [], main: MAIN }),
+    TypeError,
+  );
+  await assert.rejects(
+    readCommitDeliveries(repo.repository, { commits: [], merges: hole, main: MAIN }),
+    TypeError,
+  );
+});
+
+test("a session with only a window and a gap still marks its delivery's coverage", () => {
+  const other = sha256('toy-session\ngap-only');
+  const usage = event(
+    'usage',
+    { provider: 'anthropic', model: 'invented-author', billing: null, tokens: tokens(100, 10) },
+    { adapter: 'claude-transcript', at: '2026-01-02T09:00:00Z', context: { ...one, session } },
+  );
+  const window = (edge: 'start' | 'end', at: string) =>
+    event(
+      'time_span',
+      { span: sha256('toy-window'), edge, phase: 'delivery', activity: 'work', waitReason: null },
+      { adapter: 'git-work-window', at, context: { ...one, session: other } },
+    );
+  const gap = event(
+    'gap',
+    { dimension: 'usage', reason: 'missing_usage', records: 2 },
+    { adapter: 'claude-transcript', context: { session: other } },
+  );
+  const analysis = analyze({
+    ...base,
+    expectedSources: ['claude-transcript'],
+    journalLines: journal([
+      usage,
+      window('start', '2026-01-02T08:00:00Z'),
+      window('end', '2026-01-02T10:00:00Z'),
+      gap,
+    ]),
+    attribution: { attributed: [] },
+  });
+  const [delivery] = analysis.deliveries;
+  assert.deepEqual(
+    [delivery!.coverage.sources, delivery!.coverage.sessionGapEvents, delivery!.coverage.complete],
+    [{ 'claude-transcript': true }, { 'usage/missing_usage': 2 }, false],
+  );
+});

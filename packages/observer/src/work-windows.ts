@@ -1,21 +1,15 @@
-// Work windows from Git: the time a client session spent in a delivery's worktree while a branch
-// that delivered it was checked out there. A window is a pair of `time_span` edges naming the
+// Work windows from Git: the time a client session spent in a worktree while that worktree's `HEAD`
+// held the very commits that a delivery merged. A window is a pair of `time_span` edges naming the
 // session and the delivery, so `attributeUsage` of the telemetry package gives the session's usage
-// inside it to that delivery; usage no window holds stays unattributed. The same branch-line rule
-// binds a reviewed commit to its delivery.
+// inside it to that delivery; usage no window holds stays unattributed. Branch names are never used
+// to decide: a name can be deleted and reused, the commits a reflog records cannot. The same commit
+// rule binds a reviewed commit to its delivery.
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
 import { checkMerges, type DeliveryMerge } from './deliveries.ts';
-import {
-  branchRefs,
-  currentBranch,
-  onMainLine,
-  reflog,
-  refsContaining,
-  treesOffMain,
-  worktrees,
-} from './local-git.ts';
+import { commitsOffMain, isAncestor, reflog, refsContaining, worktrees } from './local-git.ts';
+import { readList } from './read-list.ts';
 
 /** A client session and the worktree it ran in, from where the client stored the session. */
 export interface SessionPlace {
@@ -43,27 +37,32 @@ export interface WorkWindows {
   readonly placed: number;
   /** Sessions whose folder is no worktree of the repository (removed, or another folder). */
   readonly unplaced: number;
-  /** Stretches of a session's worktree whose branch line delivered no merge, or several. */
+  /** Stretches of a session's worktree that held no delivered head, or those of several. */
   readonly stretchesWithoutDelivery: number;
 }
 
-/** One stretch of a worktree's history with one branch line checked out. */
+/** A commit `HEAD` held, as the reflog records it. */
+export interface HeldCommit {
+  readonly commit: string;
+  readonly tree: string;
+}
+
+/** One stretch of a worktree's history between two moves to another line (checkout, reset). */
 export interface Stretch {
-  /** The names the branch line had (renames keep the line). */
-  readonly names: ReadonlySet<string>;
-  /** The first record of the stretch: a checkout, or the oldest entry the reflog still holds. */
+  /** The first record of the stretch: the move that began it, or the oldest entry still held. */
   readonly from: string;
-  /** `null`: still checked out. */
+  /** `null`: the stretch is the worktree's present. */
   readonly to: string | null;
+  /** Every commit `HEAD` held during the stretch. */
+  readonly held: readonly HeldCommit[];
 }
 
 const ADAPTER = 'git-work-window';
 const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
-const RENAMED = /^Branch: renamed refs\/heads\/(\S+) to refs\/heads\/(\S+)$/u;
-const MOVED = /^checkout: moving from (\S+) to (\S+)$/u;
+// The two reflog subjects with which `HEAD` moves to another line; every other entry (commit, merge,
+// rename, pull) keeps it.
+const MOVED = /^(?:checkout: moving from \S+ to \S+|reset: moving to \S+)$/u;
 const SELECTOR = /^HEAD@\{([1-9][0-9]{0,11})\}$/u;
-const BRANCH_REF = /^refs\/heads\/(.+)$/u;
-const REMOTE_REF = /^refs\/remotes\/[^/]+\/(.+)$/u;
 const SESSION = /^[0-9a-f]{64}$/u;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
 const FULL_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
@@ -81,94 +80,79 @@ const comparable = (folder: string) => {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 };
 const isoOf = (unix: string) => new Date(Number.parseInt(unix, 10) * 1000).toISOString();
-const branchName = (ref: string) => (BRANCH_REF.exec(ref) ?? REMOTE_REF.exec(ref))?.[1] ?? null;
+const isCommitId = (value: unknown): value is string =>
+  typeof value === 'string' && FULL_ID.test(value);
 
 /**
- * The stretches of a worktree, oldest first, from its `HEAD` reflog (newest first): a rename keeps
- * the branch line and adds the old name; a checkout ends the stretch of the line it moved to and
- * starts one of the line it moved from. The oldest stretch starts at the oldest entry the reflog
- * still holds: before it there is no record of what was checked out, so no stretch covers that
- * time, and a worktree whose reflog holds nothing has no stretch at all.
+ * The stretches of a worktree, oldest first, from its `HEAD` reflog (newest first): every entry adds
+ * the commit `HEAD` moved to, to the stretch it belongs to; a checkout or reset ends that stretch at
+ * its time. The oldest stretch starts at the oldest entry the reflog still holds: before it there is
+ * no record, so no stretch covers that time, and an empty reflog gives none.
  */
-export function stretchesOf(current: string | null, reflogText: string): readonly Stretch[] {
+export function stretchesOf(reflogText: string): readonly Stretch[] {
   const stretches: Stretch[] = [];
-  let names = new Set(current === null ? [] : [current]);
+  let held: HeldCommit[] = [];
   let to: string | null = null;
   let oldest: string | null = null;
   for (const line of reflogText.split('\n')) {
-    const [selector, subject] = line.split('\0');
+    const [selector, subject, commit, tree] = line.split('\0');
     const unix = selector === undefined ? undefined : SELECTOR.exec(selector)?.[1];
-    if (unix === undefined || subject === undefined) continue;
+    if (unix === undefined || subject === undefined || !isCommitId(commit) || !isCommitId(tree))
+      continue;
     const at = isoOf(unix);
     oldest = at;
-    const renamed = RENAMED.exec(subject);
-    if (renamed !== null) {
-      if (names.has(renamed[2]!)) names.add(renamed[1]!);
-      continue;
-    }
-    const moved = MOVED.exec(subject);
-    if (moved === null) continue;
-    stretches.push({ names, from: at, to });
-    names = new Set([moved[1]!]);
+    held.push({ commit, tree });
+    if (!MOVED.test(subject)) continue;
+    stretches.push({ from: at, to, held });
+    held = [];
     to = at;
   }
-  if (oldest !== null && (to === null || instant(oldest) < instant(to)))
-    stretches.push({ names, from: oldest, to });
+  if (oldest !== null && held.length > 0 && (to === null || instant(oldest) < instant(to)))
+    stretches.push({ from: oldest, to, held });
   return stretches.reverse();
 }
 
 /**
- * The delivery of a branch line: a commit reachable from the line's local or remote-tracking
- * branches, and not from the main line, has a merge's tree. Exactly one delivery, or `null`.
+ * The delivery whose merged head `HEAD` held: a commit with a merge's tree that the main line does
+ * not hold (a squash merge of a head that contains the main line has that head's tree; the merge
+ * commit itself is on the main line). Exactly one delivery, or `null`.
  */
-async function lineDeliveries(
+async function heldDelivery(
   repository: string,
-  merges: readonly DeliveryMerge[],
+  held: readonly HeldCommit[],
+  byTree: ReadonlyMap<string, ReadonlySet<string>>,
   main: string,
-): Promise<(names: ReadonlySet<string>) => Promise<string | null>> {
-  const tips = new Map<string, string[]>();
-  for (const line of (await branchRefs(repository)).split('\n')) {
-    const [ref, tip] = line.split('\0');
-    const name = ref === undefined ? null : branchName(ref);
-    if (name === null || tip === undefined || !FULL_ID.test(tip)) continue;
-    tips.set(name, [...(tips.get(name) ?? []), tip]);
+): Promise<string | null> {
+  const deliveries = new Set<string>();
+  const seen = new Set<string>();
+  for (const { commit, tree } of held) {
+    const matched = byTree.get(tree);
+    if (matched === undefined || seen.has(commit)) continue;
+    seen.add(commit);
+    if ((await isAncestor(repository, commit, main)) !== false) continue;
+    for (const delivery of matched) deliveries.add(delivery);
   }
+  return deliveries.size === 1 ? [...deliveries][0]! : null;
+}
+
+function treeIndex(merges: readonly DeliveryMerge[]): ReadonlyMap<string, ReadonlySet<string>> {
   const byTree = new Map<string, Set<string>>();
   for (const merge of merges)
     byTree.set(merge.tree, new Set([...(byTree.get(merge.tree) ?? []), merge.delivery]));
-  const cache = new Map<string, string | null>();
-  return async (names) => {
-    const key = [...names].sort().join('\n');
-    const known = cache.get(key);
-    if (known !== undefined) return known;
-    const lineTips = [...new Set([...names].flatMap((name) => tips.get(name) ?? []))];
-    const deliveries = new Set<string>();
-    if (lineTips.length > 0)
-      for (const tree of (await treesOffMain(repository, lineTips, main)).split('\n'))
-        for (const delivery of byTree.get(tree) ?? []) deliveries.add(delivery);
-    const delivery = deliveries.size === 1 ? [...deliveries][0]! : null;
-    cache.set(key, delivery);
-    return delivery;
-  };
+  return byTree;
 }
 
-function checkInput(input: WorkWindowInput): void {
-  const { sessions, observedAt, stream } = input;
-  if (!Array.isArray(sessions)) throw new TypeError('sessions must be a list');
-  for (const place of sessions)
-    if (
-      typeof place !== 'object' ||
-      place === null ||
-      typeof place.session !== 'string' ||
-      !SESSION.test(place.session) ||
-      typeof place.worktree !== 'string' ||
-      place.worktree.length === 0 ||
-      !isTime(place.since)
-    )
-      throw new TypeError('a session place needs a session pseudonym, a folder and a UTC time');
-  if (!isTime(observedAt) || (stream !== 'operational' && stream !== 'evaluation'))
-    throw new TypeError('observedAt must be a UTC time and stream a known stream');
-}
+const isSessionPlace = (place: unknown): place is SessionPlace => {
+  if (typeof place !== 'object' || place === null || Array.isArray(place)) return false;
+  const { session, worktree, since } = place as Record<string, unknown>;
+  return (
+    typeof session === 'string' &&
+    SESSION.test(session) &&
+    typeof worktree === 'string' &&
+    worktree.length > 0 &&
+    isTime(since)
+  );
+};
 
 function edgeLine(
   input: WorkWindowInput,
@@ -195,15 +179,22 @@ function edgeLine(
 
 /**
  * Reads work windows: for every session placed in a worktree of the repository, the stretches of
- * that worktree's history whose branch line delivered exactly one delivery of `merges`, from the
- * later of the stretch's start and the session's first record to the stretch's end, open while the
- * line is still checked out. Worktree folders and branch names never leave this function.
+ * that worktree's history during which `HEAD` held the merged head of exactly one delivery of
+ * `merges`, from the later of the stretch's start and the session's first record to the stretch's
+ * end, open for the worktree's present stretch. Worktree folders and commits never leave this
+ * function; a window carries only the session and the delivery.
  */
 export async function readWorkWindows(
   repository: string,
   input: WorkWindowInput,
 ): Promise<WorkWindows> {
-  checkInput(input);
+  const sessions = readList(input.sessions, isSessionPlace, 'sessions');
+  if (
+    !isTime(input.observedAt) ||
+    (input.stream !== 'operational' && input.stream !== 'evaluation')
+  )
+    throw new TypeError('observedAt must be a UTC time and stream a known stream');
+  const byTree = treeIndex(checkMerges(input.merges));
   const known = new Map<string, string>();
   for (const line of (await worktrees(repository)).split('\n')) {
     if (!line.startsWith('worktree ')) continue;
@@ -214,13 +205,12 @@ export async function readWorkWindows(
       // A worktree whose folder is gone holds no session.
     }
   }
-  const deliveryOf = await lineDeliveries(repository, checkMerges(input.merges), input.main);
-  const history = new Map<string, readonly Stretch[]>();
+  const history = new Map<string, readonly { stretch: Stretch; delivery: string | null }[]>();
   const lines: string[] = [];
   let placed = 0;
   let unplaced = 0;
   let stretchesWithoutDelivery = 0;
-  for (const place of input.sessions) {
+  for (const place of sessions) {
     let key: string;
     try {
       key = comparable(place.worktree);
@@ -235,14 +225,18 @@ export async function readWorkWindows(
     }
     let stretches = history.get(key);
     if (stretches === undefined) {
-      const current = await currentBranch(folder);
-      stretches = stretchesOf(current === null ? null : branchName(current), await reflog(folder));
+      const resolved: { stretch: Stretch; delivery: string | null }[] = [];
+      for (const stretch of stretchesOf(await reflog(folder)))
+        resolved.push({
+          stretch,
+          delivery: await heldDelivery(repository, stretch.held, byTree, input.main),
+        });
+      stretches = resolved;
       history.set(key, stretches);
     }
     const worktreeKey = sha256(`worktree\n${key}`);
     let windows = 0;
-    for (const [index, stretch] of stretches.entries()) {
-      const delivery = await deliveryOf(stretch.names);
+    for (const [index, { stretch, delivery }] of stretches.entries()) {
       if (delivery === null) {
         stretchesWithoutDelivery += 1;
         continue;
@@ -261,11 +255,12 @@ export async function readWorkWindows(
 }
 
 /**
- * The delivery of each commit, by the same rule as a work window: the branches that contain the
- * commit form a line, and the line must have delivered exactly one delivery of `merges`. A caller
- * binds a review result to its delivery through the commit the result reviewed; `null` when the
- * main line already holds the commit (every later branch contains it), when no branch contains it,
- * or when the line delivered none or several.
+ * The delivery of each commit, by ancestry, never by branch name: the commit binds to a delivery when
+ * it is that delivery's merged head or an ancestor of it (a commit with the merge's tree, reachable
+ * from a branch that contains the commit, not held by the main line). A caller binds a review result
+ * to its delivery through the commit the result reviewed. `null` when the main line holds the
+ * commit, when it is unknown, when no branch contains it, or when it leads to none or several
+ * deliveries.
  */
 export async function readCommitDeliveries(
   repository: string,
@@ -275,27 +270,33 @@ export async function readCommitDeliveries(
     readonly main: string;
   },
 ): Promise<ReadonlyMap<string, string | null>> {
-  if (
-    !Array.isArray(input.commits) ||
-    !input.commits.every((commit) => typeof commit === 'string' && FULL_ID.test(commit))
-  )
-    throw new TypeError('commits must be full commit ids');
-  const deliveryOf = await lineDeliveries(repository, checkMerges(input.merges), input.main);
+  const commits = readList(input.commits, isCommitId, 'commits');
+  const byTree = treeIndex(checkMerges(input.merges));
   const result = new Map<string, string | null>();
-  for (const commit of input.commits) {
-    // A commit the main line already holds is in every later branch; it names none of them. An
-    // unknown commit names none either.
-    if ((await onMainLine(repository, commit, input.main)) !== false) {
+  for (const commit of commits) {
+    if ((await isAncestor(repository, commit, input.main)) !== false) {
       result.set(commit, null);
       continue;
     }
-    const names = new Set(
-      (await refsContaining(repository, commit)).split('\n').flatMap((ref) => {
-        const name = branchName(ref);
-        return name === null ? [] : [name];
-      }),
-    );
-    result.set(commit, names.size === 0 ? null : await deliveryOf(names));
+    const tips = [
+      ...new Set(
+        (await refsContaining(repository, commit))
+          .split('\n')
+          .map((line) => line.split('\0')[1])
+          .filter(isCommitId),
+      ),
+    ];
+    const deliveries = new Set<string>();
+    if (tips.length > 0)
+      for (const line of (await commitsOffMain(repository, tips, input.main)).split('\n')) {
+        const [head, tree] = line.split('\0');
+        const matched = tree === undefined ? undefined : byTree.get(tree);
+        if (matched === undefined || !isCommitId(head)) continue;
+        // The merged head must be the reviewed commit or descend from it.
+        if (head !== commit && (await isAncestor(repository, commit, head)) !== true) continue;
+        for (const delivery of matched) deliveries.add(delivery);
+      }
+    result.set(commit, deliveries.size === 1 ? [...deliveries][0]! : null);
   }
   return result;
 }

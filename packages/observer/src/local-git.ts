@@ -22,13 +22,11 @@ export class GitReadFailure extends Error {
 export const gitReadForms: ReadonlySet<string> = new Set([
   'first-parent-log',
   'reflog',
-  'branch-refs',
   'refs-containing',
-  'on-main-line',
-  'trees-off-main',
+  'is-ancestor',
+  'commits-off-main',
   'file-at',
   'worktrees',
-  'current-branch',
   'tree-files',
 ]);
 
@@ -91,52 +89,46 @@ export function firstParentLog(repository: string, main: string): Promise<string
   ]);
 }
 
-/** The reflog of a worktree's `HEAD`, newest first: selector with Unix time, then the subject. */
+/**
+ * The reflog of a worktree's `HEAD`, newest first: selector with Unix time, subject, and the commit
+ * and tree `HEAD` moved to.
+ */
 export function reflog(worktree: string): Promise<string> {
   return run(worktree, 'reflog', [
     'log',
     '--walk-reflogs',
     '--date=unix',
-    '--format=%gd%x00%gs',
+    '--format=%gd%x00%gs%x00%H%x00%T',
     'HEAD',
     '--',
   ]);
 }
 
-/** Local and remote-tracking branches with their tip commit. */
-export function branchRefs(repository: string): Promise<string> {
-  return run(repository, 'branch-refs', [
+/** Local and remote-tracking branches whose history contains the commit, with their tips. */
+export function refsContaining(repository: string, commit: string): Promise<string> {
+  checked(fullId.test(commit));
+  return run(repository, 'refs-containing', [
     'for-each-ref',
+    `--contains=${commit}`,
     '--format=%(refname)%00%(objectname)',
     'refs/heads',
     'refs/remotes',
   ]);
 }
 
-/** Local and remote-tracking branches whose history contains the commit. */
-export function refsContaining(repository: string, commit: string): Promise<string> {
-  checked(fullId.test(commit));
-  return run(repository, 'refs-containing', [
-    'for-each-ref',
-    `--contains=${commit}`,
-    '--format=%(refname)',
-    'refs/heads',
-    'refs/remotes',
-  ]);
-}
-
 /**
- * Whether the main line already contains the commit (Git's `merge-base --is-ancestor`): exit code 0
- * is yes, 1 is no; anything else (an unknown commit) is no answer, `null`.
+ * Whether a commit is an ancestor of (or equal to) another commit or the main line (Git's
+ * `merge-base --is-ancestor`): exit code 0 is yes, 1 is no; anything else (an unknown commit) is no
+ * answer, `null`.
  */
-export async function onMainLine(
+export async function isAncestor(
   repository: string,
   commit: string,
-  main: string,
+  of: string,
 ): Promise<boolean | null> {
-  checked(fullId.test(commit) && refName.test(main));
+  checked(fullId.test(commit) && (fullId.test(of) || refName.test(of)));
   try {
-    await run(repository, 'on-main-line', ['merge-base', '--is-ancestor', commit, main]);
+    await run(repository, 'is-ancestor', ['merge-base', '--is-ancestor', commit, of]);
     return true;
   } catch (error) {
     if (!(error instanceof GitReadFailure)) throw error;
@@ -144,10 +136,17 @@ export async function onMainLine(
   }
 }
 
-/** The trees of every commit reachable from the tips and not from the main line. */
-export function treesOffMain(repository: string, tips: readonly string[], main: string) {
+/** Every commit reachable from the tips and not from the main line, with its tree. */
+export function commitsOffMain(repository: string, tips: readonly string[], main: string) {
   checked(tips.length > 0 && tips.every((tip) => fullId.test(tip)) && refName.test(main));
-  return run(repository, 'trees-off-main', ['log', '--format=%T', ...tips, '--not', main, '--']);
+  return run(repository, 'commits-off-main', [
+    'log',
+    '--format=%H%x00%T',
+    ...tips,
+    '--not',
+    main,
+    '--',
+  ]);
 }
 
 /** The text of the file at `<commit>:<path>`, or `null` when the commit has no such file. */
@@ -164,16 +163,6 @@ export async function fileAt(repository: string, commit: string, path: string) {
 /** Every worktree of the repository in Git's porcelain form. */
 export function worktrees(repository: string): Promise<string> {
   return run(repository, 'worktrees', ['worktree', 'list', '--porcelain']);
-}
-
-/** The branch a worktree has checked out, or an empty answer when its `HEAD` is detached. */
-export async function currentBranch(worktree: string): Promise<string | null> {
-  try {
-    return (await run(worktree, 'current-branch', ['symbolic-ref', '--quiet', 'HEAD'])).trim();
-  } catch (error) {
-    if (error instanceof GitReadFailure) return null;
-    throw error;
-  }
 }
 
 /** Every file of a commit's tree: mode, type, object id and path, NUL-separated. */

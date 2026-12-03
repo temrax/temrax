@@ -193,32 +193,37 @@ test('a branch line that delivered two deliveries gives no window', async (t) =>
   assert.deepEqual([windows.lines.length, windows.placed], [0, 0]);
 });
 
-test('the reflog walk keeps a renamed line and splits at checkouts', () => {
+test('the reflog walk splits at checkouts and resets and keeps the commits HEAD held', () => {
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((x) => x.repeat(40));
+  const [ta, tb, tc, td] = ['1', '2', '3', '4'].map((x) => x.repeat(40));
   const text = [
-    'HEAD@{1767240600}\0checkout: moving from toy/a to toy/b',
-    'HEAD@{1767240300}\0commit: toy',
-    'HEAD@{1767240000}\0Branch: renamed refs/heads/toy/a-x to refs/heads/toy/a',
+    `HEAD@{1767241200}\0reset: moving to HEAD~1\0${d}\0${td}`,
+    `HEAD@{1767240600}\0checkout: moving from toy/a to toy/b\0${c}\0${tc}`,
+    `HEAD@{1767240300}\0commit: toy\0${b}\0${tb}`,
+    `HEAD@{1767240000}\0Branch: renamed refs/heads/toy/a-x to refs/heads/toy/a\0${a}\0${ta}`,
     'not a reflog line',
+    `HEAD@{1767239000}\0commit: an id of another form\0short\0${ta}`,
     '',
   ].join('\n');
   assert.deepEqual(
-    stretchesOf('toy/b', text).map((stretch) => [
-      [...stretch.names].sort(),
+    stretchesOf(text).map((stretch) => [
       stretch.from,
       stretch.to,
+      stretch.held.map((item) => item.commit),
     ]),
     [
-      // The oldest stretch starts at the oldest entry the reflog holds, the rename.
-      [['toy/a', 'toy/a-x'], '2026-01-01T04:00:00.000Z', '2026-01-01T04:10:00.000Z'],
-      [['toy/b'], '2026-01-01T04:10:00.000Z', null],
+      // The oldest stretch starts at the oldest entry the reflog holds (the rename keeps the line).
+      ['2026-01-01T04:00:00.000Z', '2026-01-01T04:10:00.000Z', [b, a]],
+      ['2026-01-01T04:10:00.000Z', '2026-01-01T04:20:00.000Z', [c]],
+      ['2026-01-01T04:20:00.000Z', null, [d]],
     ],
   );
   // No reflog, no record of what was checked out: no stretch at all.
-  assert.deepEqual(stretchesOf('toy/b', ''), []);
-  assert.deepEqual(stretchesOf(null, 'not a reflog line\n'), []);
+  assert.deepEqual(stretchesOf(''), []);
+  assert.deepEqual(stretchesOf('not a reflog line\n'), []);
   // An expired reflog that keeps only its newest entry: nothing before that entry.
   assert.deepEqual(
-    stretchesOf('toy/b', 'HEAD@{1767240600}\0commit: toy').map((stretch) => [
+    stretchesOf(`HEAD@{1767240600}\0commit: toy\0${b}\0${tb}`).map((stretch) => [
       stretch.from,
       stretch.to,
     ]),

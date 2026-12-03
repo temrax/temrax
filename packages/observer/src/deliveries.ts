@@ -1,6 +1,7 @@
 // Deliveries as Git records them: a merge on the main line whose subject names its pull request,
 // joined to the one row of the package registry at that merge that links the same pull request.
 import { fileAt, firstParentLog, refName, repositoryPath } from './local-git.ts';
+import { readList } from './read-list.ts';
 
 export interface DeliverySettings {
   /** The main line, for example `refs/remotes/origin/main`. */
@@ -143,7 +144,5 @@ export function isDeliveryMerge(value: unknown): value is DeliveryMerge {
 
 /** Checks a list of delivery merges, refusing the whole list for one of another shape. */
 export function checkMerges(merges: unknown): readonly DeliveryMerge[] {
-  if (!Array.isArray(merges) || !merges.every(isDeliveryMerge))
-    throw new TypeError('merges must be delivery merges');
-  return merges;
+  return readList(merges, isDeliveryMerge, 'merges');
 }

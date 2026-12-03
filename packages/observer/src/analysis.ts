@@ -25,6 +25,7 @@ import {
   type DeliveryPredicate,
   type Judgement,
 } from './predicates.ts';
+import { isText, readList } from './read-list.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -134,7 +135,8 @@ const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 
 // Every entry is read with the journal reader; an event repeated with the same content (an emitter
 // that sent it twice) is read once, and an id that names different content is left out whole.
-function readEvents(lines: readonly string[]) {
+function readEvents(given: readonly string[]) {
+  const lines = readList(given, isText, 'journalLines');
   const first = new Map<string, { readonly event: ObserverEvent; readonly content: string }>();
   const conflicting = new Set<string>();
   let refused = 0;
@@ -166,16 +168,18 @@ interface AttributedUnit {
 }
 
 function attributedUnits(attribution: UsageAttribution): ReadonlyMap<string, AttributedUnit> {
-  if (
-    typeof attribution !== 'object' ||
-    attribution === null ||
-    !Array.isArray(attribution.attributed)
-  )
+  if (typeof attribution !== 'object' || attribution === null)
     throw new TypeError('attribution must hold an attributed list');
+  const items = readList(
+    attribution.attributed,
+    (item: unknown): item is UsageAttribution['attributed'][number] =>
+      typeof item === 'object' && item !== null,
+    'attribution.attributed',
+  );
   const map = new Map<string, AttributedUnit>();
   const identifier = (value: unknown) =>
     value === undefined || (typeof value === 'string' && IDENTIFIER.test(value));
-  for (const item of attribution.attributed) {
+  for (const item of items) {
     if (
       typeof item !== 'object' ||
       item === null ||
@@ -294,8 +298,11 @@ function spansOf(events: readonly Of<'time_span'>[]) {
 export function analyze(input: AnalysisInput): Analysis {
   const { events, refused, duplicates, conflicting } = readEvents(input.journalLines);
   const units = attributedUnits(input.attribution);
-  if (!Array.isArray(input.deliveries)) throw new TypeError('deliveries must be a list');
-  const facts = input.deliveries.map(checkFacts);
+  const facts = readList(
+    input.deliveries,
+    (item: unknown): item is DeliveryFacts => checkFacts(item) === item,
+    'deliveries',
+  );
   if (new Set(facts.map((item) => item.delivery)).size !== facts.length)
     throw new TypeError('each delivery may appear once');
   const { predicate, expectedSources } = input;
@@ -306,11 +313,12 @@ export function analyze(input: AnalysisInput): Analysis {
     typeof predicate.judge !== 'function'
   )
     throw new TypeError('predicate must be a predicate plug-in');
-  if (
-    !Array.isArray(expectedSources) ||
-    !expectedSources.every((name) => typeof name === 'string' && ADAPTER_ID.test(name)) ||
-    new Set(expectedSources).size !== expectedSources.length
-  )
+  const sources = readList(
+    expectedSources,
+    (name: unknown): name is string => typeof name === 'string' && ADAPTER_ID.test(name),
+    'expectedSources',
+  );
+  if (new Set(sources).size !== sources.length)
     throw new TypeError('expectedSources must list distinct adapter ids');
   const runOf = (event: ObserverEvent) => event.context.run ?? units.get(event.eventId)?.run;
   const deliveryOf = (event: ObserverEvent) =>
@@ -369,11 +377,13 @@ export function analyze(input: AnalysisInput): Analysis {
       continue;
     }
     valuedBy.set(delivery, [...(valuedBy.get(delivery) ?? []), { valuation, part }]);
-    if (event.context.session !== undefined)
-      sessionsBy.set(
-        delivery,
-        new Set([...(sessionsBy.get(delivery) ?? []), event.context.session]),
-      );
+  }
+  // The sessions of a delivery: every session that an event the delivery holds names, whether or
+  // not that event was valued (usage, work windows, gaps, outcomes).
+  for (const event of events) {
+    const delivery = deliveryOf(event);
+    if (delivery === undefined || event.context.session === undefined) continue;
+    sessionsBy.set(delivery, new Set([...(sessionsBy.get(delivery) ?? []), event.context.session]));
   }
   // A delivery its usage names but Git does not know as merged is open, and still a delivery.
   const known = new Set(facts.map((item) => item.delivery));
@@ -438,7 +448,7 @@ export function analyze(input: AnalysisInput): Analysis {
     }
     for (const entry of Object.values(runs)) entry.adapters.sort();
     const adapters = new Set(held.map((event) => event.source.adapter));
-    const sources = Object.fromEntries(expectedSources.map((name) => [name, adapters.has(name)]));
+    const present = Object.fromEntries(sources.map((name) => [name, adapters.has(name)]));
     const valuationGaps = Object.values(cost.gaps).reduce((sum, value) => sum + value, 0);
     return {
       delivery: id,
@@ -464,12 +474,12 @@ export function analyze(input: AnalysisInput): Analysis {
       openSpans: spans.open,
       interventions: interventions.length === 0 ? null : counts,
       coverage: {
-        sources,
+        sources: present,
         gapEvents,
         sessionGapEvents,
         runs,
         complete:
-          Object.values(sources).every(Boolean) &&
+          Object.values(present).every(Boolean) &&
           Object.keys(gapEvents).length === 0 &&
           Object.keys(sessionGapEvents).length === 0 &&
           valuationGaps === 0,
