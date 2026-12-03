@@ -206,7 +206,7 @@ export interface Slots {
   status(): Promise<SlotStatus>;
   /** The only way to end a protected run: records the request, stops the job, awaits its end. */
   cancel(acquisition: string): Promise<CancelOutcome>;
-  /** The only release after a crash: frees what proven-ended holders left. */
+  /** The release after a crash: frees what proven-ended holders left. */
   reap(): Promise<ReapReport>;
   /**
    * The operator's release of one hold no other path can end: only when its holder is proven

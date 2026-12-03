@@ -209,7 +209,8 @@ temrax slot release --operator <acquisition> --reason host-restarted|processes-e
 
 `slot` is the slot API of `@temrax/slots` on this host: N load slots and one exclusive window per
 state location, waiting in arrival order, a protected run that ends only through `cancel`, and
-`reap` as the only release after a crash. The operation is the first word; each operation takes
+`reap` as the release after a crash (the operator release is its operator-confirmed form for one
+hold). The operation is the first word; each operation takes
 only its own options, and `--resource` is a list option. The slot state lives in
 `<home>/.temrax/state/execution/<state folder>`, the job directories of its protected runs beside
 it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
