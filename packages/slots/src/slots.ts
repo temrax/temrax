@@ -1,0 +1,746 @@
+// N load slots and one exclusive window in platform-neutral Node (REQ-SLOTS-001, -003, -004;
+// record 0007 decisions 6, 8 and 9). Admission is decided on one slot-state record through
+// compare-and-set; whether a process lives and whether a run ended is asked of the supervisor.
+import { randomBytes } from 'node:crypto';
+import { existsSync, mkdirSync, realpathSync, rmSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import {
+  slotStateLocation,
+  type BoundResource,
+  type EndOutcome,
+  type ExecutionSettings,
+  type LeaseHolder,
+  type SlotBackend,
+} from '@temrax/core/execution';
+import {
+  parseSlotState,
+  type CancelRequest,
+  type LeaseEntry,
+  type LoadHold,
+  type ProcessIdentity,
+  type ReapedEntry,
+  type SlotState,
+  type WindowHold,
+} from '@temrax/schema/slot-state';
+import {
+  hostSupervisor,
+  identityProbe,
+  terminalStates,
+  type HostSupervisor,
+  type IdentityProbe,
+  type IdentityState,
+  type State,
+  type Ticket,
+} from '@temrax/supervisor/host';
+import {
+  admit,
+  capacityFor,
+  dequeue,
+  earlierThan,
+  emptyState,
+  enqueue,
+  findHold,
+  holdsOf,
+  reapEntries,
+  removeHold,
+  replaceHold,
+  waitingLimit,
+  type Entry,
+  type FoundHold,
+  type SlotRequest,
+} from './admission.ts';
+import { fileSlotBackend } from './file-backend.ts';
+import { SlotRefusal } from './refusal.ts';
+
+export interface SlotsOptions {
+  /** Absolute state folder of the host, for example the CLI's `<home>/.temrax/state`. */
+  readonly stateRoot: string;
+  /** `executionSettings(config)` of the effective configuration. */
+  readonly settings: ExecutionSettings;
+  /** Configured resources with their adapters (`bindResources`); none by default. */
+  readonly resources?: ReadonlyMap<string, BoundResource>;
+  /** Replaceable destination of the slot state; the file backend at the state location by default. */
+  readonly backend?: SlotBackend;
+}
+/** Replacements for tests; the defaults are the host's supervisor and identity. */
+export interface SlotSeams {
+  readonly identity?: IdentityProbe;
+  readonly supervisor?: HostSupervisor;
+  /** Interval of waiting and run polls; 250 milliseconds by default. */
+  readonly pollMs?: number;
+  /** Longest wait for the file backend's state lock; 60 seconds by default. */
+  readonly lockWaitMs?: number;
+}
+export type AcquireRequest =
+  { readonly request: 'load'; readonly lanes?: number } | { readonly request: 'exclusive' };
+export interface AcquireOptions {
+  /** Identifier shown in the record: a lowercase letter, then letters, digits, `_` or `-`. */
+  readonly label: string;
+  /** Names of configured resources to lease for the hold. */
+  readonly resources?: readonly string[];
+  readonly signal?: AbortSignal;
+}
+export interface RunCommand {
+  readonly executable: string;
+  readonly cwd: string;
+  readonly args: readonly string[];
+  /** Added to the inherited environment and the resources' run environment. */
+  readonly env?: Readonly<Record<string, string>>;
+}
+export interface RunOptions {
+  readonly output?: (channel: 'stdout' | 'stderr', bytes: Buffer) => void;
+  /** Called every `reportIntervalMs` with the run's elapsed milliseconds. */
+  readonly report?: (elapsedMs: number) => void;
+}
+export type RunOutcome =
+  | {
+      readonly outcome: 'ended';
+      readonly exitCode: number;
+      readonly output: 'complete' | 'incomplete';
+      readonly cancel: CancelRequest['reason'] | null;
+    }
+  | {
+      readonly outcome: 'launch_failed' | 'crash_cleanup';
+      readonly cancel: CancelRequest['reason'] | null;
+    }
+  | { readonly outcome: 'unconfirmed'; readonly reason: string };
+export type CancelOutcome =
+  | { readonly outcome: 'ended' }
+  | { readonly outcome: 'unconfirmed'; readonly reason: 'end_unconfirmed' }
+  | { readonly outcome: 'refused'; readonly reason: 'not_held' };
+export interface Hold {
+  readonly acquisition: string;
+  readonly entry: Entry;
+  /** Load slot numbers; empty for the window. */
+  readonly slots: readonly number[];
+  /** Epoch milliseconds of the runtime limit. */
+  readonly deadline: number;
+  /** Run environment from the resource leases; never persisted. */
+  readonly environment: Readonly<Record<string, string>>;
+  /** Runs the protected command through the supervisor and waits for its confirmed end. */
+  run(command: RunCommand, options?: RunOptions): Promise<RunOutcome>;
+  cancelRequested(): Promise<boolean>;
+  /** Ends the leases and frees the hold; refuses while its run has no confirmed end. */
+  release(): Promise<void>;
+}
+export type KeptReason =
+  'holder_living' | 'holder_unknown' | 'run_unconfirmed' | 'lease_unconfirmed';
+export interface ReapReport {
+  readonly released: readonly ReapedEntry[];
+  readonly kept: readonly {
+    readonly acquisition: string;
+    readonly entry: Entry | 'waiting';
+    readonly reason: KeptReason;
+  }[];
+}
+export interface HoldView {
+  readonly acquisition: string;
+  readonly entry: Entry;
+  readonly label: string;
+  readonly slots: readonly number[];
+  readonly holder: ProcessIdentity;
+  readonly holderState: IdentityState;
+  readonly acquiredAt: string;
+  readonly deadline: string;
+  readonly running: boolean;
+  readonly cancel: CancelRequest | null;
+}
+export interface SlotStatus {
+  readonly revision: number;
+  readonly holds: readonly HoldView[];
+  readonly waiting: readonly {
+    readonly acquisition: string;
+    readonly label: string;
+    readonly request: 'load' | 'exclusive';
+    readonly arrival: number;
+    readonly deadline: string;
+    readonly holderState: IdentityState;
+  }[];
+  readonly reaped: readonly ReapedEntry[];
+}
+export interface Slots {
+  /** Waits in arrival order until the request is admitted, its deadline passes or it is aborted. */
+  acquire(request: AcquireRequest, options: AcquireOptions): Promise<Hold>;
+  /** Read only: holds, waiting contenders and recent reaps, with what the supervisor knows. */
+  status(): Promise<SlotStatus>;
+  /** The only way to end a protected run: records the request, stops the job, awaits its end. */
+  cancel(acquisition: string): Promise<CancelOutcome>;
+  /** The only release after a crash: frees what proven-ended holders left. */
+  reap(): Promise<ReapReport>;
+}
+
+const labelPattern = /^[a-z][a-z0-9_-]{0,63}$/;
+const acquisitionPattern = /^[0-9a-f]{32}$/;
+const leasePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const environmentName = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const reportStateEveryMs = 1000;
+const outputStallMs = 5000;
+const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
+const sameIdentity = (a: ProcessIdentity, b: ProcessIdentity) =>
+  a.pid === b.pid && a.created === b.created;
+const isTerminal = (state: State) => terminalStates.includes(state.state);
+// States the supervisor resolves by itself while its helper still works.
+const settling = new Set(['starting', 'writer-outstanding', 'cleanup-pending']);
+
+/** Folder of the protected runs' job directories, beside and never inside the state location. */
+export function slotJobRoot(stateRoot: string, stateDir: string): string {
+  return slotStateLocation(stateRoot, stateDir) + '.jobs';
+}
+
+function inheritedEnvironment(): Record<string, string> {
+  const environment: Record<string, string> = {};
+  const seen = new Set<string>();
+  for (const [name, value] of Object.entries(process.env)) {
+    const key = process.platform === 'win32' ? name.toUpperCase() : name;
+    if (
+      value === undefined ||
+      !environmentName.test(name) ||
+      seen.has(key) ||
+      !value.isWellFormed() ||
+      value.includes('\0')
+    )
+      continue;
+    seen.add(key);
+    environment[name] = value;
+  }
+  return environment;
+}
+
+export function openSlots(options: SlotsOptions): Slots {
+  return openSlotsWith(options, {});
+}
+
+export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
+  if (typeof options.stateRoot !== 'string' || !isAbsolute(options.stateRoot))
+    throw new SlotRefusal('invalid_request');
+  mkdirSync(options.stateRoot, { recursive: true, mode: 0o700 });
+  const stateRoot = realpathSync.native(options.stateRoot);
+  const { settings } = options;
+  const slots = settings.slots;
+  const location = slotStateLocation(stateRoot, slots.stateDir);
+  const jobRoot = slotJobRoot(stateRoot, slots.stateDir);
+  const identity = seams.identity ?? identityProbe(join(jobRoot, 'identity'));
+  const supervisor = seams.supervisor ?? hostSupervisor;
+  const pollMs = seams.pollMs ?? 250;
+  const resources = options.resources ?? new Map<string, BoundResource>();
+  const backend =
+    options.backend ??
+    fileSlotBackend(location, identity, {
+      ...(seams.lockWaitMs === undefined ? {} : { lockWaitMs: seams.lockWaitMs }),
+    });
+  const jobDirectory = (acquisition: string) => join(jobRoot, acquisition);
+
+  async function load(): Promise<{ text: string | null; state: SlotState }> {
+    let text: string | null;
+    try {
+      text = await backend.read();
+    } catch (error) {
+      throw error instanceof SlotRefusal ? error : new SlotRefusal('state_unreadable');
+    }
+    if (text === null) return { text, state: emptyState };
+    try {
+      return { text, state: parseSlotState(text) };
+    } catch {
+      throw new SlotRefusal('state_unreadable');
+    }
+  }
+  async function commit(expected: string | null, next: SlotState): Promise<boolean> {
+    const text = JSON.stringify(next) + '\n';
+    try {
+      parseSlotState(text);
+    } catch {
+      throw new SlotRefusal('state_conflict');
+    }
+    try {
+      return await backend.compareAndSet(expected, text);
+    } catch (error) {
+      throw error instanceof SlotRefusal ? error : new SlotRefusal('state_unreadable');
+    }
+  }
+  /** Applies `change` to the current record until its write wins; `null` writes nothing. */
+  async function update<T>(
+    change: (state: SlotState) => { readonly next: SlotState | null; readonly result: T },
+  ): Promise<T> {
+    for (;;) {
+      const { text, state } = await load();
+      const { next, result } = change(state);
+      if (next === null || (await commit(text, next))) return result;
+    }
+  }
+
+  /** The latest job of a hold: its directory's newest ticket, `unreadable` when unprovable. */
+  function latestJob(hold: LoadHold | WindowHold): Ticket | 'unreadable' | undefined {
+    const directory = jobDirectory(hold.acquisition);
+    if (!existsSync(directory)) return hold.job === null ? undefined : 'unreadable';
+    try {
+      return supervisor.recover(directory) ?? (hold.job === null ? undefined : 'unreadable');
+    } catch {
+      return 'unreadable';
+    }
+  }
+  function jobEnded(hold: LoadHold | WindowHold): boolean {
+    const job = latestJob(hold);
+    if (job === undefined) return true;
+    if (job === 'unreadable') return false;
+    try {
+      return isTerminal(supervisor.inspect(job));
+    } catch {
+      return false;
+    }
+  }
+  function removeJobDirectory(acquisition: string): void {
+    try {
+      rmSync(jobDirectory(acquisition), { recursive: true, force: true, maxRetries: 2 });
+    } catch {
+      // Best effort: a job directory left behind holds only ended records.
+    }
+  }
+
+  /**
+   * Ends every lease of a hold with its adapter; only `ended` counts. Ended leases leave the
+   * record; anything else stays for a later release or reap.
+   */
+  async function endLeases(found: FoundHold, mode: 'release' | 'reap'): Promise<boolean> {
+    const holder: LeaseHolder = { acquisition: found.hold.acquisition, entry: found.entry };
+    const ended = new Set<string>();
+    for (const lease of found.hold.leases) {
+      const bound = resources.get(lease.resource);
+      if (bound === undefined || bound.adapter.provider !== lease.provider) continue;
+      let outcome: EndOutcome;
+      try {
+        outcome =
+          mode === 'release' && lease.lease !== null
+            ? await bound.adapter.release(bound.resource, holder, lease.lease)
+            : await bound.adapter.reap(bound.resource, holder, lease.lease);
+      } catch {
+        continue;
+      }
+      if (outcome.outcome === 'ended') ended.add(lease.resource);
+    }
+    if (ended.size > 0)
+      await update((state) => ({
+        next: replaceHold(state, found.hold.acquisition, (hold) => ({
+          ...hold,
+          leases: hold.leases.filter((lease) => !ended.has(lease.resource)),
+        })),
+        result: undefined,
+      }));
+    return ended.size === found.hold.leases.length;
+  }
+
+  function validate(request: AcquireRequest, options: AcquireOptions): SlotRequest {
+    if (typeof options.label !== 'string' || !labelPattern.test(options.label))
+      throw new SlotRefusal('invalid_request');
+    const names = options.resources ?? [];
+    if (new Set(names).size !== names.length || names.some((name) => !resources.has(name)))
+      throw new SlotRefusal('invalid_request');
+    if (request.request === 'exclusive') {
+      if (!slots.exclusive) throw new SlotRefusal('window_not_offered');
+      return { request: 'exclusive' };
+    }
+    if (request.request !== 'load') throw new SlotRefusal('invalid_request');
+    const lanes = request.lanes ?? 1;
+    if (!Number.isSafeInteger(lanes) || lanes < 1 || lanes > slots.lanes || lanes > slots.load)
+      throw new SlotRefusal('invalid_request');
+    return { request: 'load', lanes };
+  }
+
+  async function acquire(request: AcquireRequest, options: AcquireOptions): Promise<Hold> {
+    const wanted = validate(request, options);
+    let me: ProcessIdentity;
+    try {
+      me = identity.current();
+    } catch {
+      throw new SlotRefusal('identity_unavailable');
+    }
+    const acquisition = randomBytes(16).toString('hex');
+    const arrivedAt = Date.now();
+    const deadline = arrivedAt + slots.acquisitionDeadlineMs;
+    const names = options.resources ?? [];
+    const entry: Entry = wanted.request === 'exclusive' ? 'window' : 'load';
+    const ended = new Set<string>();
+    // A contender that arrived earlier blocks until its deadline passes or it is proven ended.
+    const blocked = (state: SlotState, now: number) => {
+      for (const contender of earlierThan(state, acquisition)) {
+        if (Date.parse(contender.deadline) <= now) continue;
+        const key = `${contender.holder.pid}:${contender.holder.created}`;
+        if (ended.has(key)) continue;
+        if (identity.state(contender.holder) !== 'ended') return true;
+        ended.add(key);
+      }
+      return false;
+    };
+    const leave = () =>
+      update((state) => ({ next: dequeue(state, acquisition), result: undefined }));
+    let waiting = false;
+    let admitted: LoadHold | WindowHold | undefined;
+    while (admitted === undefined) {
+      if (options.signal?.aborted) {
+        await leave();
+        throw new SlotRefusal('cancelled');
+      }
+      const { text, state } = await load();
+      const now = Date.now();
+      if (waiting && !state.waiting.some((contender) => contender.acquisition === acquisition))
+        throw new SlotRefusal('state_conflict');
+      const take = capacityFor(state, wanted, slots.load);
+      if (take !== null && !blocked(state, now)) {
+        const hold = {
+          acquisition,
+          holder: me,
+          label: options.label,
+          ...(take === 'window' ? {} : { slots: [...take] }),
+          acquiredAt: iso(now),
+          deadline: iso(now + slots.runtimeLimitMs),
+          job: null,
+          // Recorded before the adapters create anything, so a reap finds what a crash left.
+          leases: names.map((name): LeaseEntry => ({
+            resource: name,
+            provider: resources.get(name)!.adapter.provider,
+            adapterVersion: resources.get(name)!.adapter.adapterVersion,
+            lease: null,
+          })),
+          cancel: null,
+        } as LoadHold | WindowHold;
+        if (await commit(text, admit(state, hold, entry))) admitted = hold;
+        continue;
+      }
+      if (now >= deadline) {
+        await leave();
+        throw new SlotRefusal('deadline_passed');
+      }
+      if (!waiting) {
+        if (state.waiting.length >= waitingLimit) throw new SlotRefusal('state_busy');
+        const contender = {
+          acquisition,
+          holder: me,
+          label: options.label,
+          ...(wanted.request === 'load'
+            ? { request: 'load' as const, lanes: wanted.lanes }
+            : { request: 'exclusive' as const }),
+          arrivedAt: iso(arrivedAt),
+          deadline: iso(deadline),
+        };
+        waiting = await commit(text, enqueue(state, contender));
+        continue;
+      }
+      try {
+        await delay(pollMs, undefined, options.signal ? { signal: options.signal } : {});
+      } catch {
+        // An abort ends the pause; the loop leaves the queue.
+      }
+    }
+    const hold = admitted;
+    const found: FoundHold = { hold, entry };
+    const environment: Record<string, string> = {};
+    for (const name of names) {
+      const bound = resources.get(name)!;
+      let lease: string | undefined;
+      let given: Readonly<Record<string, string>> = {};
+      try {
+        const outcome = await bound.adapter.lease({
+          resource: bound.resource,
+          holder: { acquisition, entry },
+          deadline,
+          ...(options.signal ? { signal: options.signal } : {}),
+        });
+        if (outcome.outcome === 'leased' && leasePattern.test(outcome.lease)) {
+          lease = outcome.lease;
+          given = outcome.environment;
+        }
+      } catch {
+        lease = undefined;
+      }
+      const clash = Object.entries(given).some(
+        ([key, value]) => Object.hasOwn(environment, key) && environment[key] !== value,
+      );
+      if (lease === undefined || clash) {
+        const current = findHold((await load()).state, acquisition) ?? found;
+        if (await endLeases(current, 'reap'))
+          await update((state) => ({ next: removeHold(state, acquisition), result: undefined }));
+        throw new SlotRefusal('resource_refused');
+      }
+      const leased = lease;
+      await update((state) => ({
+        next: replaceHold(state, acquisition, (held) => ({
+          ...held,
+          leases: held.leases.map((item) =>
+            item.resource === name ? { ...item, lease: leased } : item,
+          ),
+        })),
+        result: undefined,
+      }));
+      Object.assign(environment, given);
+    }
+    return holdHandle(hold, entry, me, Object.freeze(environment));
+  }
+
+  function holdHandle(
+    admitted: LoadHold | WindowHold,
+    entry: Entry,
+    me: ProcessIdentity,
+    environment: Readonly<Record<string, string>>,
+  ): Hold {
+    const { acquisition } = admitted;
+    const deadline = Date.parse(admitted.deadline);
+    const own = async () => {
+      const found = findHold((await load()).state, acquisition);
+      if (!found) throw new SlotRefusal('not_held');
+      if (!sameIdentity(found.hold.holder, me)) throw new SlotRefusal('not_holder');
+      return found;
+    };
+    const requestCancel = (reason: CancelRequest['reason']) =>
+      update((state) => {
+        const found = findHold(state, acquisition);
+        if (!found || found.hold.cancel !== null) return { next: null, result: undefined };
+        return {
+          next: replaceHold(state, acquisition, (hold) => ({
+            ...hold,
+            cancel: { requestedAt: iso(Date.now()), reason },
+          })),
+          result: undefined,
+        };
+      });
+
+    async function run(command: RunCommand, options: RunOptions = {}): Promise<RunOutcome> {
+      const found = await own();
+      if (found.hold.cancel !== null) throw new SlotRefusal('cancel_requested');
+      if (!jobEnded(found.hold)) throw new SlotRefusal('run_active');
+      const remaining = deadline - Date.now();
+      if (remaining <= 0) throw new SlotRefusal('deadline_passed');
+      const extra = { ...environment, ...(command.env ?? {}) };
+      let closed = false;
+      let outputAt = Date.now();
+      let ticket: Ticket;
+      let startFailed = false;
+      try {
+        ticket = await supervisor.start(jobDirectory(acquisition), {
+          executable: command.executable,
+          cwd: command.cwd,
+          args: command.args,
+          ...(Object.keys(extra).length > 0
+            ? { env: { ...inheritedEnvironment(), ...extra } }
+            : {}),
+          timeoutMs: Math.min(2147483647, remaining),
+          capture: {
+            output(channel, bytes) {
+              if (bytes.length > 0) outputAt = Date.now();
+              options.output?.(channel, bytes);
+            },
+            closed() {
+              closed = true;
+            },
+          },
+        });
+      } catch (error) {
+        const reserved = error instanceof Error ? (error.cause as Ticket | undefined) : undefined;
+        if (reserved === undefined || typeof reserved.slot !== 'string') {
+          const reason = error instanceof Error ? error.message : '';
+          throw new SlotRefusal(
+            reason === 'occupied'
+              ? 'run_active'
+              : reason === 'identity-unavailable'
+                ? 'identity_unavailable'
+                : 'invalid_request',
+          );
+        }
+        ticket = reserved;
+        startFailed = true;
+      }
+      const job = { generation: ticket.generation, token: ticket.token };
+      const cancelled = await update((state) => {
+        const current = findHold(state, acquisition);
+        if (!current) return { next: null, result: false };
+        return {
+          next: replaceHold(state, acquisition, (hold) => ({ ...hold, job })),
+          result: current.hold.cancel !== null,
+        };
+      });
+      let stop = startFailed || cancelled;
+      const started = Date.now();
+      let nextReport = started + slots.reportIntervalMs;
+      let nextStateRead = started + reportStateEveryMs;
+      let stallSince: number | undefined;
+      let terminal: State;
+      for (;;) {
+        const now = Date.now();
+        if (!stop && now >= deadline) {
+          await requestCancel('runtime_limit');
+          stop = true;
+        }
+        if (!stop && now >= nextStateRead) {
+          nextStateRead = now + reportStateEveryMs;
+          stop = (await own()).hold.cancel !== null;
+        }
+        const state = stop ? supervisor.cancel(ticket) : supervisor.inspect(ticket);
+        if (isTerminal(state)) {
+          terminal = state;
+          break;
+        }
+        if (state.state === 'unconfirmed') {
+          if (!settling.has(state.reason)) return { outcome: 'unconfirmed', reason: state.reason };
+          if (state.reason === 'writer-outstanding') {
+            stallSince ??= now;
+            if (now - Math.max(stallSince, outputAt) >= outputStallMs)
+              return { outcome: 'unconfirmed', reason: state.reason };
+          }
+        }
+        if (now >= nextReport) {
+          nextReport = now + slots.reportIntervalMs;
+          options.report?.(now - started);
+        }
+        await delay(Math.min(pollMs, 200));
+      }
+      const drainUntil = Date.now() + outputStallMs;
+      while (!closed && Date.now() < drainUntil) await delay(10);
+      const cancel = findHold((await load()).state, acquisition)?.hold.cancel?.reason ?? null;
+      if (terminal.state !== 'confirmed-end')
+        return {
+          outcome: terminal.state === 'launch-failed' ? 'launch_failed' : 'crash_cleanup',
+          cancel,
+        };
+      return {
+        outcome: 'ended',
+        exitCode: terminal.exitCode,
+        output: closed && terminal.output === 'complete' ? 'complete' : 'incomplete',
+        cancel,
+      };
+    }
+
+    async function release(): Promise<void> {
+      const found = await own();
+      if (!jobEnded(found.hold)) throw new SlotRefusal('run_active');
+      if (!(await endLeases(found, 'release'))) throw new SlotRefusal('end_unconfirmed');
+      await update((state) => {
+        const current = findHold(state, acquisition);
+        if (!current || !sameIdentity(current.hold.holder, me))
+          return { next: null, result: undefined };
+        return { next: removeHold(state, acquisition), result: undefined };
+      });
+      removeJobDirectory(acquisition);
+    }
+
+    return {
+      acquisition,
+      entry,
+      slots: entry === 'load' ? (admitted as LoadHold).slots : [],
+      deadline,
+      environment,
+      run,
+      cancelRequested: async () => (await own()).hold.cancel !== null,
+      release,
+    };
+  }
+
+  async function cancel(acquisition: string): Promise<CancelOutcome> {
+    if (typeof acquisition !== 'string' || !acquisitionPattern.test(acquisition))
+      return { outcome: 'refused', reason: 'not_held' };
+    const held = await update((state) => {
+      const found = findHold(state, acquisition);
+      if (!found) return { next: null, result: false };
+      if (found.hold.cancel !== null) return { next: null, result: true };
+      return {
+        next: replaceHold(state, acquisition, (hold) => ({
+          ...hold,
+          cancel: { requestedAt: iso(Date.now()), reason: 'requested' },
+        })),
+        result: true,
+      };
+    });
+    if (!held) return { outcome: 'refused', reason: 'not_held' };
+    const until = Date.now() + slots.cancelWaitMs;
+    for (;;) {
+      const found = findHold((await load()).state, acquisition);
+      if (!found) return { outcome: 'ended' };
+      const job = latestJob(found.hold);
+      if (job !== undefined && job !== 'unreadable') {
+        try {
+          if (isTerminal(supervisor.cancel(job))) return { outcome: 'ended' };
+        } catch {
+          // Unprovable this round; the wait continues until the cancel wait passes.
+        }
+      }
+      if (Date.now() >= until) return { outcome: 'unconfirmed', reason: 'end_unconfirmed' };
+      await delay(Math.min(pollMs, 200));
+    }
+  }
+
+  async function reap(): Promise<ReapReport> {
+    const { state } = await load();
+    const released: ReapedEntry[] = [];
+    const kept: { acquisition: string; entry: Entry | 'waiting'; reason: KeptReason }[] = [];
+    for (const found of holdsOf(state)) {
+      const { hold, entry } = found;
+      const life = identity.state(hold.holder);
+      if (life !== 'ended') {
+        kept.push({
+          acquisition: hold.acquisition,
+          entry,
+          reason: life === 'living' ? 'holder_living' : 'holder_unknown',
+        });
+        continue;
+      }
+      if (!jobEnded(hold)) {
+        kept.push({ acquisition: hold.acquisition, entry, reason: 'run_unconfirmed' });
+        continue;
+      }
+      if (!(await endLeases(found, 'reap'))) {
+        kept.push({ acquisition: hold.acquisition, entry, reason: 'lease_unconfirmed' });
+        continue;
+      }
+      released.push({
+        acquisition: hold.acquisition,
+        entry,
+        holder: hold.holder,
+        reapedAt: iso(Date.now()),
+        reason: 'holder_ended',
+      });
+    }
+    for (const contender of state.waiting) {
+      if (identity.state(contender.holder) === 'ended')
+        released.push({
+          acquisition: contender.acquisition,
+          entry: 'waiting',
+          holder: contender.holder,
+          reapedAt: iso(Date.now()),
+          reason: 'holder_ended',
+        });
+    }
+    if (released.length > 0)
+      await update((current) => ({ next: reapEntries(current, released), result: undefined }));
+    for (const entry of released)
+      if (entry.entry !== 'waiting') removeJobDirectory(entry.acquisition);
+    return { released, kept };
+  }
+
+  async function status(): Promise<SlotStatus> {
+    const { state } = await load();
+    return {
+      revision: state.revision,
+      holds: holdsOf(state).map(({ hold, entry }) => ({
+        acquisition: hold.acquisition,
+        entry,
+        label: hold.label,
+        slots: entry === 'load' ? (hold as LoadHold).slots : [],
+        holder: hold.holder,
+        holderState: identity.state(hold.holder),
+        acquiredAt: hold.acquiredAt,
+        deadline: hold.deadline,
+        running: !jobEnded(hold),
+        cancel: hold.cancel,
+      })),
+      waiting: state.waiting.map((contender) => ({
+        acquisition: contender.acquisition,
+        label: contender.label,
+        request: contender.request,
+        arrival: contender.arrival,
+        deadline: contender.deadline,
+        holderState: identity.state(contender.holder),
+      })),
+      reaped: state.reaped,
+    };
+  }
+
+  return { acquire, status, cancel, reap };
+}

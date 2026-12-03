@@ -91,6 +91,18 @@ importers:
 
   packages/schema: {}
 
+  packages/slots:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+      '@temrax/supervisor':
+        specifier: workspace:0.0.0
+        version: link:../supervisor
+
   packages/suite-format: {}
 
   packages/supervisor:

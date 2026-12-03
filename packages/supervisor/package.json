@@ -15,7 +15,8 @@
   "exports": {
     "./windows": "./src/windows/index.ts",
     "./posix": "./src/posix/index.ts",
-    "./execution": "./src/public-execution.ts"
+    "./execution": "./src/public-execution.ts",
+    "./host": "./src/host.ts"
   },
   "imports": {
     "#windows-storage": "./check-storage.js"
@@ -41,6 +42,10 @@
       "./execution": {
         "types": "./dist/src/public-execution.d.ts",
         "default": "./dist/src/public-execution.js"
+      },
+      "./host": {
+        "types": "./dist/src/host.d.ts",
+        "default": "./dist/src/host.js"
       }
     }
   },

@@ -1,0 +1,472 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import {
+  slotStateLocation,
+  type BoundResource,
+  type ResourceAdapter,
+  type ExecutionSettings,
+} from '@temrax/core/execution';
+import { parseSlotState } from '@temrax/schema/slot-state';
+import { openSlotsWith, type Slots } from '../src/slots.ts';
+import { SlotRefusal } from '../src/refusal.ts';
+import { realProbe } from './support/probe.ts';
+import { acquisition, invented, record, settings, stateRoot } from './support/world.ts';
+
+const linux = process.platform !== 'win32';
+function open(t: TestContext, slots: Parameters<typeof settings>[0] = {}, extra = {}) {
+  const root = stateRoot(t);
+  const effective = settings(slots);
+  const api = openSlotsWith(
+    { stateRoot: root, settings: effective, ...extra },
+    { identity: realProbe(), pollMs: 20, lockWaitMs: 300 },
+  );
+  const location = slotStateLocation(root, effective.slots.stateDir);
+  return { api, root, location, effective };
+}
+async function refused(promise: Promise<unknown>, code: string) {
+  await assert.rejects(promise, (error) => error instanceof SlotRefusal && error.code === code);
+}
+const load = { request: 'load' } as const;
+const exclusive = { request: 'exclusive' } as const;
+const label = { label: 'toy' };
+const pending = <T>(promise: Promise<T>) => {
+  const box: { value?: T; error?: unknown; settled: boolean } = { settled: false };
+  promise.then(
+    (value) => Object.assign(box, { value, settled: true }),
+    (error) => Object.assign(box, { error, settled: true }),
+  );
+  return box;
+};
+const until = async (accepts: () => boolean, ms = 5000) => {
+  const deadline = Date.now() + ms;
+  while (!accepts()) {
+    if (Date.now() > deadline) throw new Error('test-observation-deadline');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 150));
+
+test('the twin within capacity: N contenders are admitted at once on distinct slots', async (t) => {
+  const { api } = open(t, { load: 3, lanes: 2 });
+  const first = await api.acquire({ request: 'load', lanes: 2 }, label);
+  const second = await api.acquire(load, label);
+  assert.deepEqual([first.slots, second.slots], [[1, 2], [3]]);
+  const status = await api.status();
+  assert.deepEqual(
+    status.holds.map((hold) => [hold.slots, hold.holderState]),
+    [
+      [[1, 2], 'living'],
+      [[3], 'living'],
+    ],
+  );
+  await first.release();
+  await second.release();
+  assert.equal((await api.status()).holds.length, 0);
+});
+
+test('N+1: the contender beyond N waits until its deadline and leaves the queue', async (t) => {
+  const { api } = open(t, { load: 2, acquisitionDeadlineMs: 300 });
+  const holds = [await api.acquire(load, label), await api.acquire(load, label)];
+  const started = Date.now();
+  await refused(api.acquire(load, label), 'deadline_passed');
+  assert.ok(Date.now() - started >= 300);
+  assert.equal((await api.status()).waiting.length, 0);
+  for (const hold of holds) await hold.release();
+});
+
+test('a waiting contender is admitted when a holder releases', async (t) => {
+  const { api } = open(t, { load: 1 });
+  const holder = await api.acquire(load, label);
+  const waiter = pending(api.acquire(load, label));
+  await settle();
+  assert.equal(waiter.settled, false);
+  assert.equal((await api.status()).waiting.length, 1);
+  await holder.release();
+  await until(() => waiter.settled);
+  assert.deepEqual(waiter.value?.slots, [1]);
+  await waiter.value!.release();
+});
+
+test('load slots and the window exclude each other in both acquisition orders', async (t) => {
+  const { api } = open(t, { load: 2 });
+  // Load first: the window waits for the last load hold.
+  const loaded = [await api.acquire(load, label), await api.acquire(load, label)];
+  const windowed = pending(api.acquire(exclusive, label));
+  await settle();
+  await loaded[0]!.release();
+  await settle();
+  assert.equal(windowed.settled, false, 'one load hold still blocks the window');
+  await loaded[1]!.release();
+  await until(() => windowed.settled);
+  assert.equal(windowed.value?.entry, 'window');
+  // Window first: a load request waits for the window.
+  const after = pending(api.acquire(load, label));
+  await settle();
+  assert.equal(after.settled, false);
+  await windowed.value!.release();
+  await until(() => after.settled);
+  assert.deepEqual(after.value?.slots, [1]);
+  await after.value!.release();
+});
+
+test('no contender overtakes an earlier one, whatever it requests', async (t) => {
+  const { api } = open(t, { load: 2, lanes: 2 });
+  const holds = [await api.acquire(load, label), await api.acquire(load, label)];
+  const order: string[] = [];
+  const wide = api.acquire({ request: 'load', lanes: 2 }, { label: 'wide' });
+  void wide.then(() => order.push('wide'));
+  await settle();
+  const narrow = api.acquire(load, { label: 'narrow' });
+  void narrow.then(() => order.push('narrow'));
+  await settle();
+  await holds[0]!.release();
+  await settle();
+  // One slot is free: enough for the later narrow request, not for the earlier wide one.
+  assert.deepEqual(order, []);
+  await holds[1]!.release();
+  const admitted = await wide;
+  await settle();
+  assert.deepEqual(order, ['wide']);
+  await admitted.release();
+  await (await narrow).release();
+  assert.deepEqual(order, ['wide', 'narrow']);
+  // An earlier exclusive request is not overtaken by a later load request either.
+  const held = await api.acquire(load, label);
+  const windowed = api.acquire(exclusive, { label: 'window' });
+  void windowed.then(() => order.push('window'));
+  await settle();
+  const late = api.acquire(load, { label: 'late' });
+  void late.then(() => order.push('late'));
+  await settle();
+  assert.deepEqual(order.slice(2), [], 'a free load slot does not let the later request pass');
+  await held.release();
+  await (await windowed).release();
+  await (await late).release();
+  assert.deepEqual(order.slice(2), ['window', 'late']);
+});
+
+test('requests outside the configuration refuse before anything is written', async (t) => {
+  const { api, location } = open(t, { load: 2, lanes: 1, exclusive: false });
+  await refused(api.acquire(exclusive, label), 'window_not_offered');
+  await refused(api.acquire({ request: 'load', lanes: 2 }, label), 'invalid_request');
+  await refused(api.acquire({ request: 'load', lanes: 0 }, label), 'invalid_request');
+  await refused(api.acquire(load, { label: 'Not-a-label' }), 'invalid_request');
+  await refused(api.acquire(load, { label: 'toy', resources: ['absent'] }), 'invalid_request');
+  assert.equal(existsSync(join(location, 'state.json')), false);
+});
+
+test('an aborted wait leaves the queue with the reason cancelled', async (t) => {
+  const { api } = open(t, { load: 1 });
+  const holder = await api.acquire(load, label);
+  const abort = new AbortController();
+  const waiter = pending(api.acquire(load, { label: 'toy', signal: abort.signal }));
+  await settle();
+  abort.abort();
+  await until(() => waiter.settled);
+  assert.ok(waiter.error instanceof SlotRefusal && waiter.error.code === 'cancelled');
+  assert.equal((await api.status()).waiting.length, 0);
+  await holder.release();
+});
+
+test('the slot parameters act separately (REQ-SUP-005)', async (t) => {
+  // Slot count and lanes.
+  const a = open(t, { load: 3, lanes: 1 });
+  await refused(a.api.acquire({ request: 'load', lanes: 2 }, label), 'invalid_request');
+  const three = [];
+  for (let n = 0; n < 3; n++) three.push(await a.api.acquire(load, label));
+  assert.deepEqual(
+    three.map((hold) => hold.slots[0]),
+    [1, 2, 3],
+  );
+  for (const hold of three) await hold.release();
+  // Acquisition deadline alone decides how long a contender waits.
+  const b = open(t, { load: 1, acquisitionDeadlineMs: 250, runtimeLimitMs: 60000 });
+  const held = await b.api.acquire(load, label);
+  const started = Date.now();
+  await refused(b.api.acquire(load, label), 'deadline_passed');
+  const waited = Date.now() - started;
+  assert.ok(waited >= 250 && waited < 5000, String(waited));
+  // Runtime limit alone sets the hold's deadline.
+  assert.ok(Math.abs(held.deadline - Date.now() - 60000) < 5000);
+  // The cancel wait alone bounds how long cancel waits for an end it cannot confirm.
+  const c = open(t, { load: 1, cancelWaitMs: 300 });
+  const idle = await c.api.acquire(load, label);
+  const before = Date.now();
+  assert.deepEqual(await c.api.cancel(idle.acquisition), {
+    outcome: 'unconfirmed',
+    reason: 'end_unconfirmed',
+  });
+  assert.ok(Date.now() - before >= 300);
+  assert.equal(await idle.cancelRequested(), true);
+  await idle.release();
+  await held.release();
+});
+
+test('cancel of an unknown acquisition is refused and changes nothing', async (t) => {
+  const { api } = open(t);
+  assert.deepEqual(await api.cancel(acquisition(1)), { outcome: 'refused', reason: 'not_held' });
+  assert.deepEqual(await api.cancel('../escape'), { outcome: 'refused', reason: 'not_held' });
+});
+
+function stubAdapter(
+  calls: string[],
+  answers: { lease?: 'leased' | 'refused'; end?: 'ended' | 'unconfirmed' } = {},
+) {
+  const adapter: ResourceAdapter = {
+    provider: 'none',
+    adapterVersion: 1,
+    async lease(request) {
+      calls.push(`lease ${request.resource.name} ${request.holder.entry}`);
+      return answers.lease === 'refused'
+        ? { outcome: 'refused', reason: 'unavailable' }
+        : { outcome: 'leased', lease: 'toy-lease-1', environment: { TOY_RESOURCE: 'on' } };
+    },
+    async release(resource, _holder, lease) {
+      calls.push(`release ${resource.name} ${lease}`);
+      return answers.end === 'unconfirmed'
+        ? { outcome: 'unconfirmed', reason: 'end_unconfirmed' }
+        : { outcome: 'ended' };
+    },
+    async status() {
+      return { available: true, leases: [], reason: null };
+    },
+    async cancel() {
+      return { outcome: 'ended' };
+    },
+    async reap(resource, _holder, lease) {
+      calls.push(`reap ${resource.name} ${lease}`);
+      return answers.end === 'unconfirmed'
+        ? { outcome: 'unconfirmed', reason: 'end_unconfirmed' }
+        : { outcome: 'ended' };
+    },
+  };
+  const resource = { name: 'toy', provider: 'none' } as const;
+  return new Map<string, BoundResource>([['toy', { resource, adapter }]]);
+}
+
+test('a resource is leased for the hold, recorded, and released only on ended', async (t) => {
+  const calls: string[] = [];
+  const { api, location } = open(t, {}, { resources: stubAdapter(calls) });
+  const hold = await api.acquire(load, { label: 'toy', resources: ['toy'] });
+  assert.deepEqual(hold.environment, { TOY_RESOURCE: 'on' });
+  const stored = parseSlotState(readFileSync(join(location, 'state.json'), 'utf8'));
+  assert.deepEqual(stored.load[0]!.leases, [
+    { resource: 'toy', provider: 'none', adapterVersion: 1, lease: 'toy-lease-1' },
+  ]);
+  assert.ok(!readFileSync(join(location, 'state.json'), 'utf8').includes('TOY_RESOURCE'));
+  await hold.release();
+  assert.deepEqual(calls, ['lease toy load', 'release toy toy-lease-1']);
+
+  const held: string[] = [];
+  const stuck = open(t, {}, { resources: stubAdapter(held, { end: 'unconfirmed' }) });
+  const kept = await stuck.api.acquire(load, { label: 'toy', resources: ['toy'] });
+  await refused(kept.release(), 'end_unconfirmed');
+  assert.equal((await stuck.api.status()).holds.length, 1, 'an unconfirmed lease keeps the hold');
+
+  const refusedCalls: string[] = [];
+  const none = open(t, {}, { resources: stubAdapter(refusedCalls, { lease: 'refused' }) });
+  await refused(none.api.acquire(load, { label: 'toy', resources: ['toy'] }), 'resource_refused');
+  assert.equal((await none.api.status()).holds.length, 0);
+  assert.deepEqual(refusedCalls, ['lease toy load', 'reap toy null']);
+});
+
+function writeRecord(location: string, text: string) {
+  mkdirSync(location, { recursive: true });
+  writeFileSync(join(location, 'state.json'), text);
+}
+const deadHolder = () => invented(4194000, linux);
+const holdOf = (n: number, holder: { pid: number; created: string }, slots = [1]) => ({
+  acquisition: acquisition(n),
+  holder,
+  label: 'toy',
+  slots,
+  acquiredAt: '2026-01-01T00:00:00.000Z',
+  deadline: '2026-01-01T01:00:00.000Z',
+  job: null,
+  leases: [] as never[],
+  cancel: null,
+});
+
+test('only reap releases the slot of an ended holder; a living holder is kept', async (t) => {
+  const calls: string[] = [];
+  const { api, location } = open(
+    t,
+    { load: 2, acquisitionDeadlineMs: 300 },
+    {
+      resources: stubAdapter(calls),
+    },
+  );
+  const me = realProbe().current();
+  const crashed = {
+    ...holdOf(1, deadHolder()),
+    leases: [{ resource: 'toy', provider: 'none' as const, adapterVersion: 1, lease: null }],
+  };
+  writeRecord(
+    location,
+    JSON.stringify(record({ revision: 3, load: [crashed, holdOf(2, me, [2])] })),
+  );
+  // The crashed holder's slot stays taken until reap: a newcomer is refused at its deadline.
+  await refused(api.acquire(load, label), 'deadline_passed');
+  const report = await api.reap();
+  assert.deepEqual(
+    report.released.map((entry) => [entry.acquisition, entry.entry, entry.reason]),
+    [[acquisition(1), 'load', 'holder_ended']],
+  );
+  assert.deepEqual(report.kept, [
+    { acquisition: acquisition(2), entry: 'load', reason: 'holder_living' },
+  ]);
+  assert.deepEqual(calls, ['reap toy null']);
+  const after = await api.acquire(load, label);
+  assert.deepEqual(after.slots, [1]);
+  const status = await api.status();
+  assert.deepEqual(
+    status.reaped.map((entry) => entry.acquisition),
+    [acquisition(1)],
+  );
+  await after.release();
+});
+
+test('reap keeps a hold whose holder cannot be identified or whose lease end is unconfirmed', async (t) => {
+  const calls: string[] = [];
+  const { api, location } = open(
+    t,
+    { load: 2 },
+    {
+      resources: stubAdapter(calls, { end: 'unconfirmed' }),
+    },
+  );
+  const foreign = invented(4194001, !linux); // the other platform's form: never provable here
+  const leased = {
+    ...holdOf(2, deadHolder(), [2]),
+    leases: [{ resource: 'toy', provider: 'none' as const, adapterVersion: 1, lease: 'toy-1' }],
+  };
+  writeRecord(
+    location,
+    JSON.stringify(record({ revision: 2, load: [holdOf(1, foreign), leased] })),
+  );
+  const report = await api.reap();
+  assert.deepEqual(report.released, []);
+  assert.deepEqual(
+    report.kept.map((entry) => entry.reason),
+    ['holder_unknown', 'lease_unconfirmed'],
+  );
+  assert.equal((await api.status()).holds.length, 2);
+});
+
+test('reap removes an ended contender from the queue so it blocks nobody', async (t) => {
+  const { api, location } = open(t, { load: 1 });
+  const contender = {
+    acquisition: acquisition(5),
+    holder: deadHolder(),
+    label: 'toy',
+    request: 'exclusive',
+    arrival: 1,
+    arrivedAt: '2026-01-01T00:00:00.000Z',
+    deadline: '2999-01-01T00:00:00.000Z',
+  };
+  writeRecord(location, JSON.stringify(record({ revision: 1, waiting: [contender as never] })));
+  // An ended earlier contender does not block, even before reap removes it.
+  const hold = await api.acquire(load, label);
+  await hold.release();
+  const report = await api.reap();
+  assert.deepEqual(
+    report.released.map((entry) => entry.entry),
+    ['waiting'],
+  );
+  assert.equal((await api.status()).waiting.length, 0);
+});
+
+// Claim 8 at the state-file boundary: an invalid record, an unknown version and any text that
+// is not the record exactly refuse and are never overwritten; the valid twin is accepted.
+test('the state file is read exactly and an unreadable record is never replaced', async (t) => {
+  const valid = JSON.stringify(record({ revision: 1 }));
+  const cases: [string, string | Buffer][] = [
+    ['invalid JSON', '{'],
+    ['unknown version', valid.replace('"schemaVersion":1', '"schemaVersion":2')],
+    ['fractional version', valid.replace('"schemaVersion":1', '"schemaVersion":1.5')],
+    ['unknown key', valid.replace('"revision":1', '"revision":1,"extra":true')],
+    ['duplicate key', valid.replace('"revision":1', '"revision":1,"revision":2')],
+    ['byte order mark', '﻿' + valid],
+    ['not UTF-8', Buffer.from([0x7b, 0xff, 0x7d])],
+    [
+      'window beside load',
+      JSON.stringify(
+        record({
+          revision: 1,
+          load: [holdOf(1, deadHolder())],
+          window: { ...holdOf(2, deadHolder()), slots: undefined } as never,
+        }),
+      ),
+    ],
+  ];
+  for (const [name, text] of cases) {
+    const { api, location } = open(t);
+    mkdirSync(location, { recursive: true });
+    writeFileSync(join(location, 'state.json'), text);
+    const before = readFileSync(join(location, 'state.json'));
+    await refused(api.acquire(load, label), 'state_unreadable');
+    await refused(api.status(), 'state_unreadable');
+    await refused(api.reap(), 'state_unreadable');
+    assert.deepEqual(readFileSync(join(location, 'state.json')), before, name);
+  }
+  const { api, location } = open(t);
+  writeRecord(location, valid);
+  const hold = await api.acquire(load, label);
+  assert.equal((await api.status()).revision, 2);
+  await hold.release();
+});
+
+// Claim 8 at the lock-file boundary: a lock is removed only when the supervisor proves its
+// owner ended; a living owner, an unprovable owner or a lock file that names no owner exactly
+// keeps the lock, and the caller gives up with state_busy.
+test('a lock file goes only when its owner is proven ended', async (t) => {
+  const me = realProbe().current();
+  const lockText = (token: string, owner: { pid: number; created: string }) =>
+    [token, owner.pid, owner.created].join('\n');
+  const kept: [string, (token: string) => string][] = [
+    ['living owner', (token) => lockText(token, me)],
+    ['other platform form', (token) => lockText(token, invented(4194002, !linux))],
+    ['wrong token', () => lockText(randomUUID(), deadHolder())],
+    ['extra line', (token) => lockText(token, deadHolder()) + '\n'],
+  ];
+  for (const [name, content] of kept) {
+    const { api, location } = open(t);
+    mkdirSync(location, { recursive: true });
+    const token = randomUUID();
+    writeFileSync(join(location, `lock-${token}`), content(token));
+    await refused(api.status(), 'state_busy');
+    assert.ok(existsSync(join(location, `lock-${token}`)), name);
+  }
+  const named = open(t);
+  mkdirSync(named.location, { recursive: true });
+  writeFileSync(join(named.location, 'lock-toy'), lockText('toy', deadHolder()));
+  await refused(named.api.status(), 'state_busy');
+  // The twin: a lock left by an ended owner is removed and the operation proceeds.
+  const { api, location } = open(t);
+  mkdirSync(location, { recursive: true });
+  const token = randomUUID();
+  writeFileSync(join(location, `lock-${token}`), lockText(token, deadHolder()));
+  const hold = await api.acquire(load, label);
+  assert.deepEqual(
+    readdirSync(location).filter((name) => name.startsWith('lock-')),
+    [],
+  );
+  await hold.release();
+});
+
+test('the state location and the job directories never meet', (t) => {
+  const root = stateRoot(t);
+  const effective: ExecutionSettings = settings();
+  const location = slotStateLocation(root, effective.slots.stateDir);
+  void openSlotsWith({ stateRoot: root, settings: effective }, { identity: realProbe() });
+  assert.equal(location, join(root, 'execution', 'default'));
+  // Job directories live in `<location>.jobs`; a state folder name never holds a dot.
+  assert.ok(!join(root, 'execution', 'default.jobs').startsWith(location + '\\'));
+  assert.ok(!join(root, 'execution', 'default.jobs').startsWith(location + '/'));
+  assert.throws(() => slotStateLocation(root, 'default.jobs'));
+});
+
+export type { Slots };
