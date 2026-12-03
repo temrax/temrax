@@ -305,7 +305,7 @@ const JOBS: readonly {
     prompt: PROMPT,
     exit: EXIT.domainBlocked,
     modelCalls: true,
-    states: ['healthy', 'journal-corrupt'],
+    states: ALL_STATES,
   },
   {
     name: 'a job blocked by a failed profile probe',
@@ -313,7 +313,7 @@ const JOBS: readonly {
     prompt: PROMPT,
     exit: EXIT.jobBlocked,
     modelCalls: true,
-    states: ['healthy', 'journal-corrupt'],
+    states: ALL_STATES,
   },
   {
     name: 'a job refused before any model call',
@@ -321,7 +321,7 @@ const JOBS: readonly {
     prompt: `${PROMPT}\n${RAW_DIFF}`,
     exit: EXIT.jobBlocked,
     modelCalls: false,
-    states: ['healthy', 'journal-corrupt'],
+    states: ALL_STATES,
   },
 ];
 
@@ -385,7 +385,7 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
         const after = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
         assert.deepEqual(after, [4 + 2 * during.length, 4 + 2 * during.length]);
       }
-      if (state === 'invalid-record') {
+      if (state === 'invalid-record' && job.modelCalls) {
         // The first collect (file) discloses both records and removes the invalid one; the
         // record of the unknown version stays in the inbox and is disclosed in the Git journal too.
         assert.deepEqual(await inboxGaps(repository, 'file'), [
@@ -394,6 +394,12 @@ test('claim 7: router results are equal with an absent, a healthy and a broken o
         ]);
         assert.deepEqual(await inboxGaps(repository, 'git-ref'), ['unknown_format_version']);
       }
+      if (!job.modelCalls)
+        // No model call, so no observer step ran: the namespace is as it was prepared.
+        assert.deepEqual(
+          tips,
+          await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind))),
+        );
       // Equal: exit, result bytes but the job id, answer, summary and the review request.
       assert.deepEqual(comparable(observedRun), baseline, `${job.name}, ${state}`);
       assert.deepEqual(

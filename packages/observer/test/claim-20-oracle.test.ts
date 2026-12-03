@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createHash } from 'node:crypto';
 import { filterEvent, type FilterSettings } from '../src/index.ts';
-import { pseudonym } from '../src/digest.ts';
 import { expand } from './support/canaries.ts';
 import { allBytes, objectsText, observation, world } from './support/world.ts';
 
@@ -30,6 +30,12 @@ interface OracleCase {
 const oracle = JSON.parse(
   readFileSync(join(import.meta.dirname, 'fixtures', 'claim-20-oracle.json'), 'utf8'),
 ) as { format: string; cases: OracleCase[] };
+
+// The session pseudonym as the contract defines it (the observer README, "Session"): SHA-256 of
+// `temrax-observer:session:v1`, a line feed and the raw value. Written here from that text, never
+// taken from the implementation, so the oracle's `pseudonym` is judged independently.
+const sessionPseudonym = (raw: string): string =>
+  createHash('sha256').update(`temrax-observer:session:v1\n${raw}`, 'utf8').digest('hex');
 
 const pointer = (value: unknown, path: string): unknown =>
   path
@@ -89,8 +95,16 @@ for (const entry of oracle.cases)
     const session = pointer(written, '/context/session');
     if (entry.expect.session === 'absent') assert.equal(session, undefined);
     if (entry.expect.session === 'unchanged') assert.equal(session, raw);
-    if (entry.expect.session === 'pseudonym')
-      assert.equal(session, pseudonym('session', String(raw)));
+    if (entry.expect.session === 'pseudonym') {
+      assert.equal(typeof raw, 'string');
+      assert.equal(session, sessionPseudonym(raw as string), `pseudonym: ${entry.id}`);
+      // The raw session is never written, neither in the line nor in a decoded string (an empty
+      // raw value is in every text and has nothing to hide).
+      if (raw !== '') {
+        assert.ok(!outcome.line.includes(raw as string), `raw session: ${entry.id}`);
+        assert.ok(!decoded.some((value) => value.includes(raw as string)), `raw: ${entry.id}`);
+      }
+    }
   });
 
 test('oracle: no excluded string reaches any written byte through inbox and collector', async (t) => {
