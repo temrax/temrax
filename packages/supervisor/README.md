@@ -6,7 +6,7 @@ implementation from `@temrax/supervisor/windows`. Both expose `start`, `inspect`
 
 ```ts
 const ticket = await start(
-  slotDirectory,
+  jobDirectory,
   {
     executable: absoluteExecutable,
     cwd: absoluteWorkingDirectory,
@@ -24,9 +24,12 @@ Windows processes launched through interop cannot be contained by the Linux kern
 other POSIX kernels refuse before reservation. The environment must stay configured for Linux
 workloads throughout the job.
 
+The first argument is the supervisor's job directory (parameter `slot` in the code): the folder
+that holds the records of the jobs started there. It is no slot of the slots package.
+
 Retain the request UUID before starting. A retry returns its original generation; changed
-command or deadline data refuses. Each slot directory admits one active generation. Unknown
-completion blocks a new request. A restarted client calls `recover(slotDirectory)` and then
+command or deadline data refuses. Each job directory admits one active generation. Unknown
+completion blocks a new request. A restarted client calls `recover(jobDirectory)` and then
 `inspect`, `cancel` or `reap`. Cancellation requests do not themselves mean completion.
 The POSIX default deadline is one hour; positive integer milliseconds up to 2147483647 are
 accepted. This optional field is specific to the POSIX command.
