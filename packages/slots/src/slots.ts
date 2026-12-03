@@ -33,6 +33,7 @@ import {
 } from '@temrax/schema/slot-state';
 import {
   hostSupervisor,
+  runEnvironment,
   identityProbe,
   terminalStates,
   type HostSupervisor,
@@ -181,7 +182,6 @@ export interface Slots {
 const labelPattern = /^[a-z][a-z0-9_-]{0,63}$/;
 const acquisitionPattern = /^[0-9a-f]{32}$/;
 const leasePattern = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-const environmentName = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const reportStateEveryMs = 1000;
 const outputStallMs = 5000;
 const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
@@ -201,30 +201,6 @@ const settling = new Set(['starting', 'writer-outstanding', 'cleanup-pending']);
 /** Folder of the protected runs' job directories, beside and never inside the state location. */
 export function slotJobRoot(stateRoot: string, stateDir: string): string {
   return slotStateLocation(stateRoot, stateDir) + '.jobs';
-}
-
-const nameKey = (name: string) => (process.platform === 'win32' ? name.toUpperCase() : name);
-/**
- * The run's own values over the caller's environment, one entry per name as the platform compares
- * names; inherited entries the supervisor cannot pass on are left out.
- */
-function runEnvironment(extra: Readonly<Record<string, string>>): Record<string, string> {
-  const environment: Record<string, string> = { ...extra };
-  const seen = new Set(Object.keys(extra).map(nameKey));
-  for (const [name, value] of Object.entries(process.env)) {
-    const key = nameKey(name);
-    if (
-      value === undefined ||
-      !environmentName.test(name) ||
-      seen.has(key) ||
-      !value.isWellFormed() ||
-      value.includes('\0')
-    )
-      continue;
-    seen.add(key);
-    environment[name] = value;
-  }
-  return environment;
 }
 
 export function openSlots(options: SlotsOptions): Slots {

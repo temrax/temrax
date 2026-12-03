@@ -101,6 +101,32 @@ export function identityProbe(helperDirectory: string): IdentityProbe {
   return process.platform === 'win32' ? windowsProbe(helperDirectory) : linuxProbe;
 }
 
+const environmentName = /^[A-Za-z_][A-Za-z0-9_]*$/;
+// Windows compares environment names without regard to case; Linux compares them exactly.
+const nameKey = (name: string) => (process.platform === 'win32' ? name.toUpperCase() : name);
+/**
+ * A job's own values over the caller's environment, one entry per name as this platform compares
+ * names; inherited entries a supervised command cannot receive are left out.
+ */
+export function runEnvironment(extra: Readonly<Record<string, string>>): Record<string, string> {
+  const environment: Record<string, string> = { ...extra };
+  const seen = new Set(Object.keys(extra).map(nameKey));
+  for (const [name, value] of Object.entries(process.env)) {
+    const key = nameKey(name);
+    if (
+      value === undefined ||
+      !environmentName.test(name) ||
+      seen.has(key) ||
+      !value.isWellFormed() ||
+      value.includes('\0')
+    )
+      continue;
+    seen.add(key);
+    environment[name] = value;
+  }
+  return environment;
+}
+
 /** The supervisor implementation of this host: Windows, or Linux including WSL 2. */
 export const hostSupervisor: HostSupervisor =
   process.platform === 'win32'

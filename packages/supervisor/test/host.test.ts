@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
-import { identityProbe, terminalStates } from '../src/host.ts';
+import { identityProbe, runEnvironment, terminalStates } from '../src/host.ts';
 
 const windows = process.platform === 'win32';
 const supported = windows || process.platform === 'linux';
@@ -76,3 +76,18 @@ test(
     assert.deepEqual(terminalStates, ['confirmed-end', 'launch-failed', 'crash-cleanup']);
   },
 );
+
+test('a job environment puts its own values over the caller environment, once per name', () => {
+  const name = 'TEMRAX_HOST_TEST_VALUE';
+  process.env[name] = 'inherited';
+  try {
+    const own = windows ? name.toLowerCase() : name;
+    const environment = runEnvironment({ [own]: 'own' });
+    assert.equal(environment[own], 'own');
+    // Windows compares names without case: the inherited entry gives way; Linux keeps both.
+    assert.equal(Object.hasOwn(environment, name), !windows);
+    assert.equal(environment[name], windows ? undefined : 'inherited');
+  } finally {
+    delete process.env[name];
+  }
+});

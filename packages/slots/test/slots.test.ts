@@ -759,4 +759,54 @@ test('a reserved start whose job directory cannot be read is kept', async (t) =>
   );
 });
 
+test('an earlier contender the supervisor cannot judge still blocks', async (t) => {
+  const { api, location } = open(t, { load: 1, acquisitionDeadlineMs: 300 });
+  const contender = {
+    acquisition: acquisition(7),
+    holder: invented(4194006, !linux), // the other platform's form: always unknown here
+    label: 'toy',
+    request: 'load',
+    lanes: 1,
+    arrival: 1,
+    arrivedAt: '2026-01-01T00:00:00.000Z',
+    deadline: '2999-01-01T00:00:00.000Z',
+  };
+  writeRecord(location, JSON.stringify(record({ revision: 1, waiting: [contender as never] })));
+  await refused(api.acquire(load, label), 'deadline_passed');
+});
+
+test('a run whose end the supervisor cannot confirm keeps the hold and every way around cancel shut', async (t) => {
+  const token = randomUUID();
+  let started = false;
+  const supervisor = {
+    async start(slot: string) {
+      started = true;
+      return { slot, generation: 1, token };
+    },
+    inspect: () => ({ state: 'unconfirmed' as const, reason: 'keeper-lost' }),
+    cancel: () => ({ state: 'stop-requested' as const }),
+    recover: (slot: string) => (started ? { slot, generation: 1, token } : undefined),
+  };
+  const root = stateRoot(t);
+  const api = openSlotsWith(
+    { stateRoot: root, settings: settings({ load: 1, cancelWaitMs: 300 }) },
+    { identity: realProbe(), supervisor, pollMs: 20, lockWaitMs: 300 },
+  );
+  const hold = await api.acquire(load, label);
+  const outcome = await hold.run({ executable: process.execPath, cwd: root, args: [] });
+  assert.deepEqual(outcome, { outcome: 'unconfirmed', reason: 'keeper-lost' });
+  // The run call returned, the job did not end: no release, no second run.
+  await refused(hold.release(), 'run_active');
+  await refused(hold.run({ executable: process.execPath, cwd: root, args: [] }), 'run_active');
+  assert.equal((await api.status()).holds[0]!.running, true);
+  // A stop the supervisor only requested is no end.
+  const before = Date.now();
+  assert.deepEqual(await api.cancel(hold.acquisition), {
+    outcome: 'unconfirmed',
+    reason: 'end_unconfirmed',
+  });
+  assert.ok(Date.now() - before >= 300);
+  assert.equal((await api.reap()).kept[0]!.reason, 'holder_living');
+});
+
 export type { Slots };

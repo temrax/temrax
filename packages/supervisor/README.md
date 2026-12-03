@@ -55,8 +55,10 @@ identity as the supervisor records it (Windows: creation time; Linux: `<boot id>
 and answers for a recorded identity `living`, `ended` (the operating system proves the process
 gone, its PID free or held by another start) or `unknown` (anything not proven, an identity of the
 other platform's form included). On Windows the supervisor's native helper is built once into
-`helperDirectory`, an absolute folder the user owns, apart from every job directory. The slots
-package uses this entry and never branches on the platform.
+`helperDirectory`, an absolute folder the user owns, apart from every job directory.
+`runEnvironment(extra)` gives a job's environment: `extra` over the caller's, one entry per name as
+the platform compares names (Windows without case), leaving out inherited entries a supervised
+command cannot receive. The slots package uses this entry and never branches on the platform.
 
 ## Streaming execution
 
