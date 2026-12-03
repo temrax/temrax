@@ -1,0 +1,5411 @@
+{
+  "format": "claim-20-oracle/1",
+  "read": [
+    "docs/requirements/obs.md (rows REQ-OBS-002, -006, -007, -009)",
+    "docs/requirements/claims.md (claims 8 and 20)",
+    "docs/architecture/adr/0005-interfaces-and-schemas.md",
+    "docs/architecture/adr/0008-persistence-and-state.md",
+    "docs/architecture/adr/0009-security-and-trust-boundaries.md",
+    "docs/architecture/adr/0013-fail-open-observer.md",
+    "docs/design/observation-contracts.md",
+    "@temrax/schema: README.md",
+    "@temrax/schema: observer-event-v1.schema.json",
+    "@temrax/core: README.md (section Observation seams)",
+    "@temrax/core: CONFIGURATION.md (section Versions and observation)",
+    "@temrax/observer: README.md",
+    "@temrax/schema: the observer-event-v1 test fixtures (amendment.json, cost.json, delivery_cut.json, gap.json, intervention.json, journal-entry.json, merge.json, review_outcome.json, spec_run.json, time_span.json, usage.json, verification_outcome.json)"
+  ],
+  "cases": [
+    {
+      "id": "ft-off-plain",
+      "about": "Free text off removes a harmless note and keeps the record with every allowed field.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "Owner asked to split the package."
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["Owner asked to split the package."],
+        "fields": {
+          "/kind": "intervention",
+          "/eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+          "/occurredAt": "2026-01-02T03:04:05.123Z",
+          "/observedAt": "2026-01-02T03:04:06Z",
+          "/stream": "operational",
+          "/source/adapter": "toy-adapter",
+          "/source/adapterVersion": 1,
+          "/source/formatVersion": "1",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent",
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "ft-off-drive",
+      "about": "Free text off removes a note holding a drive path; the record is kept.",
+      "settings": {
+        "freeText": false,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "see {{winpath}} for details"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "plan.txt", "for details"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent",
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ft-off-uuid",
+      "about": "Free text off removes a note holding a session-like UUID; the record is kept.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "session {{uuid}} stalled"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{uuid}}", "stalled"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "ft-off-secret",
+      "about": "Free text off removes a note holding a secret before validation, so the record is kept and not refused.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "used {{sk}} once"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{sk}}", "used"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "ft-off-amendment-rooted",
+      "about": "Free text off removes an amendment note holding a rooted home path and keeps cut, subject and class.",
+      "settings": {
+        "freeText": false,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "amendment",
+        "eventId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "cut": "TOY-CUT",
+          "subject": "late_question",
+          "class": "unknown",
+          "note": "{{posixhome}} changed"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "amendment",
+          "/eventId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+          "/payload/cut": "TOY-CUT",
+          "/payload/subject": "late_question",
+          "/payload/class": "unknown",
+          "/context/delivery": "TOY.1",
+          "/context/run": "toy-run-1"
+        },
+        "note": "absent",
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ft-off-string-true",
+      "about": "freeText given as the string \"true\" is not exactly true, so the note is removed and the record kept.",
+      "settings": {
+        "freeText": "true",
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "Owner asked to split the package."
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["Owner asked"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "ft-off-number-one",
+      "about": "freeText given as the number 1 counts as off: the note with a home path is removed and the record kept.",
+      "settings": {
+        "freeText": 1,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "see {{tilde}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{tilde}}", "canary-plan", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "ft-off-no-note",
+      "about": "Free text off on a record without a note keeps it unchanged in content.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent",
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ft-off-note-on-merge",
+      "about": "Free text off removes any payload.note, even on a kind without a note, and the merge record is kept.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "merge",
+        "eventId": "7777777777777777777777777777777777777777777777777777777777777777",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "delivery": "TOY.1",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "note": "merged after {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "merged after"],
+        "fields": {
+          "/kind": "merge",
+          "/payload/delivery": "TOY.1",
+          "/payload/commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "/context/run": "toy-run-1"
+        },
+        "note": "absent",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "ft-on-plain",
+      "about": "Free text on keeps a harmless note verbatim with every allowed field (twin of ft-off-plain).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "Owner asked to split the package."
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+          "/occurredAt": "2026-01-02T03:04:05.123Z",
+          "/observedAt": "2026-01-02T03:04:06Z",
+          "/stream": "operational",
+          "/source/adapter": "toy-adapter",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": {
+          "equals": "Owner asked to split the package."
+        },
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "ft-on-plain-amendment",
+      "about": "Free text on keeps a harmless amendment note verbatim with cut, subject and class.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "amendment",
+        "eventId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "cut": "TOY-CUT",
+          "subject": "late_question",
+          "class": "unknown",
+          "note": "Question came after the cut was fixed."
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "amendment",
+          "/payload/cut": "TOY-CUT",
+          "/payload/subject": "late_question",
+          "/payload/class": "unknown",
+          "/context/delivery": "TOY.1",
+          "/context/run": "toy-run-1"
+        },
+        "note": {
+          "equals": "Question came after the cut was fixed."
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ft-on-unicode",
+      "about": "A harmless note with non-ASCII letters and an en dash needs no change and is kept as written.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "Prüfung verschoben – später erneut"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": {
+          "equals": "Prüfung verschoben – später erneut"
+        }
+      }
+    },
+    {
+      "id": "ft-on-secret-words",
+      "about": "Secret-named words without an assignment are not a secret shape; the note is kept verbatim (twin of sec-assign).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "password rotation done; the secret was not shown"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "password rotation done; the secret was not shown"
+        }
+      }
+    },
+    {
+      "id": "ft-on-run-31",
+      "about": "A 31-character run mixing letters and digits stays below the 32 limit; the note is kept verbatim (twin of sec-run-32).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "build-2026-12-03-step-4-of-9-ok passed"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "build-2026-12-03-step-4-of-9-ok passed"
+        }
+      }
+    },
+    {
+      "id": "ft-on-letters-40",
+      "about": "A 40-character run of letters only does not mix letters and digits; the note is kept verbatim (twin of sec-longtoken).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "abcdefghijklmnopqrstuvwxyzabcdefghijklmn passed"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "abcdefghijklmnopqrstuvwxyzabcdefghijklmn passed"
+        }
+      }
+    },
+    {
+      "id": "ft-on-len-256",
+      "about": "A plain note of exactly 256 characters is kept verbatim (twin of shp-len-257).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note x"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note x"
+        }
+      }
+    },
+    {
+      "id": "sh-drive",
+      "about": "Shorten replaces a backslash drive path by the ellipsis and its last segment.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "opened {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "Users"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": {
+          "equals": "opened …/plan.txt"
+        },
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "sh-drive-fwd",
+      "about": "Shorten replaces a drive path written with forward slashes at the start of the note.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{winpath-fwd}} was edited"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath-fwd}}", "canary-person", "private", "Users"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": {
+          "equals": "…/plan.txt was edited"
+        }
+      }
+    },
+    {
+      "id": "sh-share",
+      "about": "Shorten replaces a network share path and hides the host name.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "copied to {{share}} today"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{share}}", "canary-host"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": {
+          "equals": "copied to …/plan.txt today"
+        }
+      }
+    },
+    {
+      "id": "sh-tilde",
+      "about": "Shorten replaces a home path and keeps only its last segment.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "kept in {{tilde}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{tilde}}", "private", "~/"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": {
+          "equals": "kept in …/canary-plan.txt"
+        }
+      }
+    },
+    {
+      "id": "sh-rooted",
+      "about": "Shorten replaces a rooted path at the start of the note.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{posixhome}} changed"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private", "/home/"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": {
+          "equals": "…/plan.txt changed"
+        }
+      }
+    },
+    {
+      "id": "sh-fileurl",
+      "about": "Shorten replaces a file location with a scheme as one path.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "open {{fileurl}} now"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{fileurl}}", "canary-person", "file:", "Users"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": {
+          "equals": "open …/plan.txt now"
+        }
+      }
+    },
+    {
+      "id": "sh-weburl",
+      "about": "Shorten replaces a web location without query or credentials by its last segment.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "read {{weburl}} first"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{weburl}}", "canary.example.invalid", "docs/plan", "https:"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": {
+          "equals": "read …/plan first"
+        }
+      }
+    },
+    {
+      "id": "sh-spaces",
+      "about": "A drive path with spaces continues over words holding a separator and is replaced whole.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "moved {{winpath-spaces}} yesterday"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath-spaces}}", "Canary Person", "My Notes", "Person", "Notes", "Users"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": {
+          "equals": "moved …/plan.txt yesterday"
+        }
+      }
+    },
+    {
+      "id": "sh-comma",
+      "about": "Trailing punctuation after a path stays outside it and the rest of the note is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "saved to {{posixhome}}, then closed."
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "saved to …/plan.txt, then closed."
+        }
+      }
+    },
+    {
+      "id": "sh-key",
+      "about": "A drive path right after key= is replaced and the key stays.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "file={{winpath}} failed"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "file=…/plan.txt failed"
+        }
+      }
+    },
+    {
+      "id": "sh-parens",
+      "about": "A path inside parentheses is replaced and both parentheses stay.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "log ({{posixhome}}) kept"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "log (…/plan.txt) kept"
+        }
+      }
+    },
+    {
+      "id": "sh-quote",
+      "about": "A path inside double quotes is replaced and both quotes stay.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "path \"{{winpath-fwd}}\" missing"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath-fwd}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "path \"…/plan.txt\" missing"
+        }
+      }
+    },
+    {
+      "id": "sh-two-paths",
+      "about": "A word that starts a path of its own ends the previous path, so two paths are replaced separately.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{winpath}} {{posixhome}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "{{posixhome}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "…/plan.txt …/plan.txt"
+        }
+      }
+    },
+    {
+      "id": "sh-continue",
+      "about": "A path continues across a space into a following word that holds a separator, so its last segment comes from that word.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{posixhome}} and/or more"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "…/or more"
+        }
+      }
+    },
+    {
+      "id": "sh-eight-paths",
+      "about": "A 347-character note with eight drive paths fits within 256 characters after shortening and is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{winpath}} and {{winpath}} and {{winpath}} and {{winpath}} and {{winpath}} and {{winpath}} and {{winpath}} and {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "…/plan.txt and …/plan.txt and …/plan.txt and …/plan.txt and …/plan.txt and …/plan.txt and …/plan.txt and …/plan.txt"
+        }
+      }
+    },
+    {
+      "id": "sh-after-257",
+      "about": "A 286-character note that is still 257 characters after shortening is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note x {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "plan.txt", "note note"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sh-after-256",
+      "about": "A 285-character note that is exactly 256 characters after shortening is kept (twin of sh-after-257).",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note notes {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note notes …/plan.txt"
+        }
+      }
+    },
+    {
+      "id": "sh-url-4096",
+      "about": "A note of exactly 4096 characters made mostly of one long location is shortened and kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "see {{weburl}}/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefg/end"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{weburl}}", "canary.example.invalid", "abcdefghi"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "equals": "see …/end"
+        }
+      }
+    },
+    {
+      "id": "sh-url-4097",
+      "about": "The same long-location note at 4097 characters exceeds 4096 before any replacement and is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "see {{weburl}}/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefghi/abcdefg/ends"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{weburl}}", "canary.example.invalid", "abcdefghi", "ends"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sh-drive-after-pipe",
+      "about": "A drive path after a character outside the start list is either replaced or, as a remaining drive start, removes the note; either way the private parts are absent.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "x|{{winpath}} copied"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "Users"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        }
+      }
+    },
+    {
+      "id": "ps-drive",
+      "about": "Pseudonymize replaces a drive path by path- and 12 hex digits and keeps nothing of it.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "opened {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "plan.txt", "Users"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": {
+          "matches": "^opened path-[0-9a-f]{12}$"
+        },
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "ps-drive-fwd",
+      "about": "Pseudonymize replaces a forward-slash drive path at the start of the note.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{winpath-fwd}} was edited"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath-fwd}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^path-[0-9a-f]{12} was edited$"
+        }
+      }
+    },
+    {
+      "id": "ps-share",
+      "about": "Pseudonymize replaces a network share path.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "copied to {{share}} today"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{share}}", "canary-host", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^copied to path-[0-9a-f]{12} today$"
+        }
+      }
+    },
+    {
+      "id": "ps-tilde",
+      "about": "Pseudonymize replaces a home path including its last segment.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "kept in {{tilde}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{tilde}}", "canary-plan", "private", "~/"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^kept in path-[0-9a-f]{12}$"
+        }
+      }
+    },
+    {
+      "id": "ps-rooted",
+      "about": "Pseudonymize replaces a rooted path at the start of the note.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{posixhome}} changed"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private", "plan.txt", "/home/"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^path-[0-9a-f]{12} changed$"
+        }
+      }
+    },
+    {
+      "id": "ps-fileurl",
+      "about": "Pseudonymize replaces a file location with a scheme.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "open {{fileurl}} now"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{fileurl}}", "canary-person", "plan.txt", "file:"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^open path-[0-9a-f]{12} now$"
+        }
+      }
+    },
+    {
+      "id": "ps-weburl",
+      "about": "Pseudonymize replaces a web location without query or credentials.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "read {{weburl}} first"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{weburl}}", "canary.example.invalid", "docs/plan", "https:"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^read path-[0-9a-f]{12} first$"
+        }
+      }
+    },
+    {
+      "id": "ps-spaces",
+      "about": "Pseudonymize replaces a drive path with spaces as one path.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "moved {{winpath-spaces}} yesterday"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": [
+          "{{winpath-spaces}}",
+          "Canary Person",
+          "My Notes",
+          "Person",
+          "Notes",
+          "plan.txt"
+        ],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^moved path-[0-9a-f]{12} yesterday$"
+        }
+      }
+    },
+    {
+      "id": "ps-comma",
+      "about": "Pseudonymize leaves trailing punctuation outside the replaced path.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "saved to {{posixhome}}, then closed."
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^saved to path-[0-9a-f]{12}, then closed\\.$"
+        }
+      }
+    },
+    {
+      "id": "ps-same-twice",
+      "about": "The same path twice gets the same pseudonym both times.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{winpath}} vs {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^path-([0-9a-f]{12}) vs path-\\1$"
+        }
+      }
+    },
+    {
+      "id": "ps-distinct",
+      "about": "Two different paths get two different pseudonyms.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{winpath}} {{posixhome}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "{{posixhome}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^path-([0-9a-f]{12}) path-(?!\\1)[0-9a-f]{12}$"
+        }
+      }
+    },
+    {
+      "id": "ps-eight-paths",
+      "about": "A 347-character note with eight equal drive paths fits after pseudonymizing and is kept with one pseudonym repeated.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{winpath}} and {{winpath}} and {{winpath}} and {{winpath}} and {{winpath}} and {{winpath}} and {{winpath}} and {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^path-([0-9a-f]{12})(?: and path-\\1){7}$"
+        }
+      }
+    },
+    {
+      "id": "ps-unknown-upper",
+      "about": "A paths value other than exactly 'shorten' (here upper case) behaves as pseudonymize.",
+      "settings": {
+        "freeText": true,
+        "paths": "SHORTEN"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "opened {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^opened path-[0-9a-f]{12}$"
+        }
+      }
+    },
+    {
+      "id": "ps-unknown-null",
+      "about": "A null paths value behaves as pseudonymize.",
+      "settings": {
+        "freeText": true,
+        "paths": null
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{posixhome}} changed"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^path-[0-9a-f]{12} changed$"
+        }
+      }
+    },
+    {
+      "id": "id-note",
+      "about": "A UUID-form identifier in a note becomes id- and 12 hex digits.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "retry of {{uuid}} done"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{uuid}}"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/run": "toy-run-1"
+        },
+        "note": {
+          "matches": "^retry of id-[0-9a-f]{12} done$"
+        },
+        "unchanged": true
+      }
+    },
+    {
+      "id": "id-upper",
+      "about": "An upper-case UUID-form identifier in a note is replaced as well.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "retry of {{UUID}} done"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{UUID}}", "{{uuid}}"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^retry of id-[0-9a-f]{12} done$"
+        }
+      }
+    },
+    {
+      "id": "id-same-twice",
+      "about": "The same UUID twice gets the same identifier pseudonym.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{uuid}} then {{uuid}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{uuid}}"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^id-([0-9a-f]{12}) then id-\\1$"
+        }
+      }
+    },
+    {
+      "id": "id-distinct",
+      "about": "Two different UUIDs get two different identifier pseudonyms.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{uuid}} then {{uuid2}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{uuid}}", "{{uuid2}}"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": {
+          "matches": "^id-([0-9a-f]{12}) then id-(?!\\1)[0-9a-f]{12}$"
+        }
+      }
+    },
+    {
+      "id": "ses-uuid",
+      "about": "A raw UUID session is replaced by its 64-hex pseudonym and every other field is kept.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "{{uuid}}"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{uuid}}"],
+        "fields": {
+          "/kind": "intervention",
+          "/eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent",
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "ses-uuid-upper",
+      "about": "An upper-case UUID session is not 64 lowercase hex digits and is pseudonymized.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "{{UUID}}"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{UUID}}", "{{uuid}}"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ses-literal",
+      "about": "A plain raw session value gets the exact SHA-256 pseudonym of the prefix, a line feed and the raw value.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "toy-session-1"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["toy-session-1"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/run": "toy-run-1",
+          "/context/session": "dcc75f9a73e0db8cdc857b3182175e338806b71332e2e4cdad8febf52ca997c7"
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ses-literal-usage",
+      "about": "The same raw session value on another kind and call gives the same pseudonym.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "usage",
+        "eventId": "1111111111111111111111111111111111111111111111111111111111111111",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "toy-session-1"
+        },
+        "payload": {
+          "provider": "toy-provider",
+          "model": "toy-model-1",
+          "billing": "api",
+          "tokens": {
+            "input": 1200,
+            "cachedInput": 800,
+            "cacheWrite": null,
+            "output": 300,
+            "reasoning": null
+          }
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["toy-session-1"],
+        "fields": {
+          "/kind": "usage",
+          "/payload/provider": "toy-provider",
+          "/payload/model": "toy-model-1",
+          "/payload/tokens/input": 1200,
+          "/payload/tokens/cacheWrite": null,
+          "/context/session": "dcc75f9a73e0db8cdc857b3182175e338806b71332e2e4cdad8febf52ca997c7"
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ses-upper-hex",
+      "about": "A session of 64 upper-case hex digits is not lowercase and is pseudonymized.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEE"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/context/session": "ea0d1d5fc6222a1f23ebfa6dc9a65c8c3321edf0a60ba3ed19bdc43e87dbc2b6"
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ses-empty",
+      "about": "An empty session string is not 64 hex digits and is replaced by the pseudonym of the empty raw value.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": ""
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/context/session": "1d9acad8964ab597d697256db800644188a62b4c002ce7a4857de83e79fa6d48"
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ses-path",
+      "about": "A session holding a host path is pseudonymized; the path never reaches the line.",
+      "settings": {
+        "freeText": false,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "{{winpath}}"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ses-secret",
+      "about": "A session holding a secret shape is pseudonymized before validation, so the record is kept without the secret.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "{{sk}}"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{sk}}"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ses-hex-kept",
+      "about": "A session that is already 64 lowercase hex digits is kept unchanged (twin of ses-uuid).",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification"
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "ses-none",
+      "about": "A record whose context has no session keeps an empty context and no session.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {},
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context": {}
+        },
+        "session": "absent"
+      }
+    },
+    {
+      "id": "ses-combined-on",
+      "about": "Free text, path and session canaries together: session pseudonymized, UUID and path in the note replaced, allowed fields kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "{{uuid}}"
+        },
+        "payload": {
+          "class": "correction",
+          "count": 3,
+          "note": "retry {{uuid}} on {{posixhome}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{uuid}}", "{{posixhome}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "correction",
+          "/payload/count": 3,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": {
+          "matches": "^retry id-[0-9a-f]{12} on …/plan\\.txt$"
+        },
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "ses-combined-off",
+      "about": "Free text off with a raw session and a note holding path and UUID: note removed, session pseudonymized, amendment fields kept.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "amendment",
+        "eventId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "{{uuid}}"
+        },
+        "payload": {
+          "cut": "TOY-CUT",
+          "subject": "amendment",
+          "class": "avoidable",
+          "note": "{{winpath}} for {{uuid}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{uuid}}", "{{winpath}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "amendment",
+          "/payload/cut": "TOY-CUT",
+          "/payload/subject": "amendment",
+          "/payload/class": "avoidable",
+          "/context/delivery": "TOY.1",
+          "/context/run": "toy-run-1"
+        },
+        "note": "absent",
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "sec-assign",
+      "about": "An assignment to a secret-named key removes the whole note; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "retry with {{assign}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{assign}}", "canary-value", "retry with"],
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1",
+          "/context/role": "toy-role",
+          "/context/client": "toy-client"
+        },
+        "note": "absent",
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "sec-jwt",
+      "about": "A JSON Web Token removes the whole note; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "header {{jwt}} seen"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{jwt}}", "eyJ", "header"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-pem",
+      "about": "A BEGIN block removes the whole note; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{pem}} pasted"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{pem}}", "BEGIN", "pasted"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-sk",
+      "about": "An sk- key removes the whole note; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "key {{sk}} used"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{sk}}", "key"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-ghp",
+      "about": "A GitHub token removes the whole note; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "pushed with {{ghp}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{ghp}}", "ghp_", "pushed"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-aws",
+      "about": "An AWS access key id removes the whole note; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "id {{aws}} seen"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{aws}}", "AKIA"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-bearer",
+      "about": "A bearer-scheme token removes the whole note (by the filter or by the reader's secret_value retry); the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "sent {{bearer}} again"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{bearer}}", "Bearer"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-urlcred",
+      "about": "A location with credentials removes the whole note instead of being shortened as a path.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "fetch {{urlcred}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{urlcred}}", "canary-user", "canary-pass", "fetch"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-urlquery",
+      "about": "A location with a query string removes the whole note (twin: sh-weburl without query is kept).",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "fetch {{urlquery}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{urlquery}}", "key=canary", "fetch"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-email",
+      "about": "A mail address removes the whole note; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "mail {{email}} later"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{email}}", "canary.person", "later"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-longtoken",
+      "about": "A remaining run of 40 letters and digits removes the whole note (twin: ft-on-letters-40).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "saw {{longtoken}} in log"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{longtoken}}", "in log"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-run-32",
+      "about": "A remaining 32-character run mixing letters and digits removes the note (twin: ft-on-run-31).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "build-2026-12-03-step-04-of-9-ok passed"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["build-2026-12-03-step-04-of-9-ok", "passed"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-whole-with-path",
+      "about": "A note holding a path and a secret assignment is removed whole, not shortened (free text, path and secret line together).",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "{{posixhome}} holds {{assign}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": [
+          "{{posixhome}}",
+          "{{assign}}",
+          "canary-person",
+          "private",
+          "plan.txt",
+          "canary-value",
+          "holds"
+        ],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "sec-amendment-email",
+      "about": "A mail address in an amendment note removes the note and keeps cut, subject and class.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "amendment",
+        "eventId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "cut": "TOY-CUT",
+          "subject": "late_question",
+          "class": "unknown",
+          "note": "ask {{email}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{email}}", "canary.person"],
+        "fields": {
+          "/kind": "amendment",
+          "/payload/cut": "TOY-CUT",
+          "/payload/subject": "late_question",
+          "/payload/class": "unknown",
+          "/context/delivery": "TOY.1"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "fld-delivery-aws",
+      "about": "An AWS key id in context.delivery refuses the record with secret_value.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "{{aws}}",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "secret_value",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "fld-run-sk",
+      "about": "An sk- key in context.run refuses the record with secret_value.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "{{sk}}",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "secret_value"
+      }
+    },
+    {
+      "id": "fld-cut-ghp",
+      "about": "A GitHub token in context.cut refuses the record with secret_value.",
+      "settings": {
+        "freeText": false,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "{{ghp}}",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "secret_value"
+      }
+    },
+    {
+      "id": "fld-payload-cut-pem",
+      "about": "A BEGIN block in the amendment payload.cut refuses the record with secret_value.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "amendment",
+        "eventId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "cut": "{{pem}}",
+          "subject": "late_question",
+          "class": "unknown"
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "secret_value"
+      }
+    },
+    {
+      "id": "fld-format-bearer",
+      "about": "A bearer-scheme token in source.formatVersion refuses the record with secret_value.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "{{bearer}}"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "secret_value"
+      }
+    },
+    {
+      "id": "fld-aws-with-note",
+      "about": "With a harmless note present, a secret in context.delivery still refuses the record after the note is removed and the record read again.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "{{aws}}",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "Owner asked to split the package."
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "secret_value",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "shp-empty",
+      "about": "An empty note is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": ""
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "intervention",
+          "/stream": "operational",
+          "/payload/class": "clarification",
+          "/payload/count": 2,
+          "/context/delivery": "TOY.1",
+          "/context/cut": "TOY-CUT",
+          "/context/run": "toy-run-1"
+        },
+        "note": "absent",
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "shp-lf",
+      "about": "A multi-line note is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "line one\nline two"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["line one", "line two"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "shp-tab",
+      "about": "A note holding a tab control character is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "column\tvalue"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["column", "value"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "shp-nul",
+      "about": "A note holding a NUL character is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "head\u0000tail"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["head", "tail"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "shp-del",
+      "about": "A note holding the DEL control character is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "headtail"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["head", "tail"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "shp-c1",
+      "about": "A note holding a C1 control character (next line) is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "headtail"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["head", "tail"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "shp-ls",
+      "about": "A note holding a line separator is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "head tail"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["head", "tail"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "shp-ps",
+      "about": "A note holding a paragraph separator is removed; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "amendment",
+        "eventId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "cut": "TOY-CUT",
+          "subject": "late_question",
+          "class": "unknown",
+          "note": "head tail"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["head", "tail"],
+        "fields": {
+          "/kind": "amendment",
+          "/payload/cut": "TOY-CUT",
+          "/payload/subject": "late_question",
+          "/payload/class": "unknown"
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "shp-len-257",
+      "about": "A plain note of 257 characters is removed; the record is kept (twin: ft-on-len-256).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note note xy"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["note note"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "shp-lf-path",
+      "about": "A multi-line note with a path is removed before any path replacement; the record is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "see\n{{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{winpath}}", "canary-person", "private", "plan.txt"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        },
+        "note": "absent"
+      }
+    },
+    {
+      "id": "unk-top-prompt",
+      "about": "A top-level prompt field refuses the record with invalid_document.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        },
+        "prompt": "canary prompt text"
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "unk-top-answer",
+      "about": "A top-level answer field refuses the record with invalid_document even with free text off.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        },
+        "answer": "canary answer text"
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "unk-context-prompt",
+      "about": "A prompt field inside context refuses the record with invalid_document.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+          "prompt": "canary prompt text"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "unk-payload-transcript",
+      "about": "A transcript field in the intervention payload refuses the record with invalid_document.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "transcript": "canary transcript text"
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "unk-payload-answer",
+      "about": "An answer field in the amendment payload refuses the record with invalid_document.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "amendment",
+        "eventId": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "cut": "TOY-CUT",
+          "subject": "late_question",
+          "class": "unknown",
+          "answer": "canary answer text"
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "unk-usage-prompt",
+      "about": "A prompt field in a usage payload refuses the record with invalid_document.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "usage",
+        "eventId": "1111111111111111111111111111111111111111111111111111111111111111",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "provider": "toy-provider",
+          "model": "toy-model-1",
+          "billing": "api",
+          "tokens": {
+            "input": 1200,
+            "cachedInput": 800,
+            "cacheWrite": null,
+            "output": 300,
+            "reasoning": null
+          },
+          "prompt": "canary prompt text"
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "idf-run-drive",
+      "about": "A drive path in context.run is not an identifier and refuses the record.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "{{winpath}}",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "idf-delivery-rooted",
+      "about": "A rooted home path in context.delivery is not an identifier and refuses the record.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "{{posixhome}}",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "idf-cut-tilde",
+      "about": "A home path in context.cut is not an identifier and refuses the record.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "{{tilde}}",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "idf-run-urn-uuid",
+      "about": "A raw session-like URN in context.run holds colons, is not an identifier and refuses the record.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "urn:uuid:{{uuid}}",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "idf-note-on-merge-on",
+      "about": "With free text on, a note on a merge payload is not part of its closed structure and refuses the record (twin: ft-off-note-on-merge).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "merge",
+        "eventId": "7777777777777777777777777777777777777777777777777777777777777777",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "delivery": "TOY.1",
+          "commit": "cccccccccccccccccccccccccccccccccccccccc",
+          "note": "merged after review"
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "c8-valid-intervention",
+      "about": "The valid intervention fixture is kept with every field (claim 8 valid twin).",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/schemaVersion": 1,
+          "/kind": "intervention",
+          "/eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+          "/occurredAt": "2026-01-02T03:04:05.123Z",
+          "/observedAt": "2026-01-02T03:04:06Z",
+          "/stream": "operational",
+          "/source": {
+            "adapter": "toy-adapter",
+            "adapterVersion": 1,
+            "formatVersion": "1"
+          },
+          "/context": {
+            "delivery": "TOY.1",
+            "cut": "TOY-CUT",
+            "run": "toy-run-1",
+            "role": "toy-role",
+            "client": "toy-client",
+            "session": "f6fbf5866891a8a0601fbcd0edf61d8a358ea253b1a3a670688d7291e325272c"
+          },
+          "/payload": {
+            "class": "clarification",
+            "count": 2
+          }
+        },
+        "note": "absent",
+        "session": "pseudonym",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "c8-valid-usage",
+      "about": "The valid usage fixture is kept with provider, model and token counts.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "usage",
+        "eventId": "1111111111111111111111111111111111111111111111111111111111111111",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "provider": "toy-provider",
+          "model": "toy-model-1",
+          "billing": "api",
+          "tokens": {
+            "input": 1200,
+            "cachedInput": 800,
+            "cacheWrite": null,
+            "output": 300,
+            "reasoning": null
+          }
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "usage",
+          "/payload/provider": "toy-provider",
+          "/payload/model": "toy-model-1",
+          "/payload/billing": "api",
+          "/payload/tokens": {
+            "input": 1200,
+            "cachedInput": 800,
+            "cacheWrite": null,
+            "output": 300,
+            "reasoning": null
+          },
+          "/context/role": "toy-role"
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "c8-valid-gap",
+      "about": "The valid gap fixture with a null occurredAt is kept.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "gap",
+        "eventId": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+        "occurredAt": null,
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "99.0-toy"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "dimension": "usage",
+          "reason": "unknown_format_version",
+          "records": 3
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "fields": {
+          "/kind": "gap",
+          "/occurredAt": null,
+          "/source/formatVersion": "99.0-toy",
+          "/payload/dimension": "usage",
+          "/payload/reason": "unknown_format_version",
+          "/payload/records": 3
+        },
+        "session": "pseudonym"
+      }
+    },
+    {
+      "id": "c8-version-2",
+      "about": "An unknown schemaVersion 2 is refused as unsupported_version (twin: c8-valid-intervention).",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 2,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "unsupported_version",
+        "unchanged": true
+      }
+    },
+    {
+      "id": "c8-version-2-raw",
+      "about": "Version 2 stays unsupported_version even after the filter pseudonymized the session and rewrote the note.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 2,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "{{uuid}}"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "opened {{winpath}}"
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "unsupported_version"
+      }
+    },
+    {
+      "id": "c8-version-0",
+      "about": "schemaVersion 0 is below 1 and refused as invalid_document.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 0,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "c8-version-missing",
+      "about": "A record without schemaVersion is refused as invalid_document.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "c8-count-zero",
+      "about": "An intervention count of 0 is invalid and refused as invalid_document.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 0,
+          "note": "Owner asked to split the package."
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "c8-kind-prompt",
+      "about": "An unknown kind named prompt is refused as invalid_document.",
+      "settings": {
+        "freeText": false,
+        "paths": "pseudonymize"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "prompt",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2
+        }
+      },
+      "expect": {
+        "outcome": "refused",
+        "reason": "invalid_document"
+      }
+    },
+    {
+      "id": "c8-null",
+      "about": "A null candidate is refused as not_an_object.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": null,
+      "expect": {
+        "outcome": "refused",
+        "reason": "not_an_object"
+      }
+    },
+    {
+      "id": "c8-array",
+      "about": "An array candidate is refused as not_an_object.",
+      "settings": {
+        "freeText": true,
+        "paths": "pseudonymize"
+      },
+      "candidate": [
+        {
+          "schemaVersion": 1,
+          "kind": "intervention",
+          "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+          "occurredAt": "2026-01-02T03:04:05.123Z",
+          "observedAt": "2026-01-02T03:04:06Z",
+          "stream": "operational",
+          "source": {
+            "adapter": "toy-adapter",
+            "adapterVersion": 1,
+            "formatVersion": "1"
+          },
+          "context": {},
+          "payload": {
+            "class": "clarification",
+            "count": 2
+          }
+        }
+      ],
+      "expect": {
+        "outcome": "refused",
+        "reason": "not_an_object"
+      }
+    },
+    {
+      "id": "c8-string",
+      "about": "A bare string candidate holding a path is refused as not_an_object.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": "{{winpath}}",
+      "expect": {
+        "outcome": "refused",
+        "reason": "not_an_object"
+      }
+    },
+    {
+      "id": "probe-arrow-rooted",
+      "about": "Probe beyond the README start list: a rooted home path right after '>' is not a listed path start, yet claim 20 requires the private parts to be absent.",
+      "settings": {
+        "freeText": true,
+        "paths": "shorten"
+      },
+      "candidate": {
+        "schemaVersion": 1,
+        "kind": "intervention",
+        "eventId": "4444444444444444444444444444444444444444444444444444444444444444",
+        "occurredAt": "2026-01-02T03:04:05.123Z",
+        "observedAt": "2026-01-02T03:04:06Z",
+        "stream": "operational",
+        "source": {
+          "adapter": "toy-adapter",
+          "adapterVersion": 1,
+          "formatVersion": "1"
+        },
+        "context": {
+          "delivery": "TOY.1",
+          "cut": "TOY-CUT",
+          "run": "toy-run-1",
+          "role": "toy-role",
+          "client": "toy-client",
+          "session": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+        },
+        "payload": {
+          "class": "clarification",
+          "count": 2,
+          "note": "moved a->{{posixhome}}"
+        }
+      },
+      "expect": {
+        "outcome": "kept",
+        "absent": ["{{posixhome}}", "canary-person", "private"],
+        "fields": {
+          "/kind": "intervention",
+          "/payload/class": "clarification",
+          "/payload/count": 2
+        }
+      }
+    }
+  ],
+  "ambiguities": [
+    "Start qualifier scope: the README lists 'after the start, a space or one of \" ' ` ( [ { < = , ; :' right after home and rooted paths; it is unclear whether drive, share and scheme paths need it too. Every exact case puts paths at the start, after a space or after a listed character; sh-drive-after-pipe asserts only absence (replaced or removed as a remaining drive start). A word ending in a letter directly before ':/' (for example 'dir:/x') could be read as a drive path, so no case uses that form.",
+    "Trailing punctuation set is not enumerated. The oracle assumes '.', ',', ')' and '\"' end a path (sh-comma, sh-parens, sh-quote, ps-comma).",
+    "Path separators for the continuation rule are assumed to be '/' and '\\\\'. sh-continue follows the literal rule: 'and/or' holds a separator and starts no path, so the path continues and its last segment is 'or'.",
+    "'Control character' is read as Unicode category Cc (U+0000-U+001F, U+007F, U+0080-U+009F), matching the schema note pattern; shp-del and shp-c1 depend on this.",
+    "Upper-case UUIDs are assumed to be of the 'UUID form' (id-upper); whether upper and lower case of one UUID share a pseudonym is not asserted.",
+    "Hex digits of path- and id- pseudonyms are assumed lowercase, like the session pseudonym; the oracle does not assert which hash or key derives them, only 12 hex digits, equality for equal input and inequality for different input.",
+    "An empty session string is assumed to be a raw value and pseudonymized (ses-empty), not treated as absent. A null, number or object session has no case.",
+    "'Any payload.note is removed' with free text off is read literally, also for a kind without a note (ft-off-note-on-merge kept). A non-string note has no case.",
+    "Secret-named keys: only the {{assign}} placeholder (password with '=') is available, so the other 13 keys, the ':' form, spacing, case and variants such as api_key are not covered. Vendor token prefixes beyond sk-, ghp_ and AKIA are not enumerated in the README and not covered.",
+    "Last segment when a path has none or ends in a separator, and the treatment of a scheme location's host, are not defined precisely; no case.",
+    "Length is assumed to count UTF-16 code units with the ellipsis as one unit; boundary cases are ASCII apart from the ellipsis and assume the briefed expansions ({{winpath}} 39 characters, {{weburl}} 40 characters).",
+    "A bare UUID, a JWT or a 40-character token fits the identifier pattern; the README filters only context.session and the note, so such a value in context.run or context.delivery would be written. The brief expected a refusal; the oracle only has idf-run-urn-uuid (colons, so not an identifier) and flags this as a possible claim-20 gap.",
+    "probe-arrow-rooted goes beyond the README: a rooted path after '>' (also '|', ')', ']', '}', '!') is not a listed start, so a README-exact filter keeps it verbatim. The probe expects absence per claim 20.",
+    "absent checks: the written line is JSON, so backslashes in Windows paths appear doubled; a raw backslash placeholder in 'absent' passes vacuously against the line. The harness should also check the decoded event, and each case lists backslash-free fragments.",
+    "freeText null stands for 'not given'; JSON cannot express undefined. Values JSON cannot represent (invalid_document at the copy step) cannot be expressed in this JSON oracle.",
+    "schemaVersion given as the string \"1\", as 1.0 (equal to 1 after the JSON copy) or as a fraction has no case; only 0, 2 and missing are used."
+  ],
+  "adjustments": [
+    {
+      "cases": [
+        "ft-off-plain",
+        "ft-off-drive",
+        "ft-off-amendment-rooted",
+        "ft-off-no-note",
+        "ft-on-plain",
+        "ft-on-plain-amendment",
+        "sh-drive",
+        "ps-drive",
+        "ses-hex-kept",
+        "sec-assign",
+        "shp-empty",
+        "c8-valid-intervention",
+        "c8-valid-usage",
+        "c8-valid-gap"
+      ],
+      "change": "expectations 'session: unchanged' and a literal /context/session for a 64-hex candidate session became 'session: pseudonym' (the README formula)",
+      "reason": "The contract changed after the oracle was written: the round-1 cleaning review found that a raw 64-hex client session identifier was written unchanged; a candidate session is now always pseudonymized and the collector keeps the emitter's pseudonym. Not an oracle error and not an implementation error."
+    },
+    {
+      "cases": ["id-distinct"],
+      "change": "none in the oracle; the test helper now expands placeholder names that contain digits",
+      "reason": "The harness expanded only names of letters and hyphens, so {{uuid2}} stayed literal. Harness defect, fixed in test/support/canaries.ts."
+    }
+  ]
+}
