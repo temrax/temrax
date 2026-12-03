@@ -3,7 +3,7 @@
 // and a last valid approval per review assignment; the interim predicate asks only what a project
 // without its own verification and gate records can show locally.
 import type { ObserverEvent } from '@temrax/schema/observer-event';
-import type { DeliveryMerge } from './deliveries.ts';
+import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 
 /** What Git says about a delivery: its merges on the main line. */
 export interface DeliveryFacts {
@@ -34,6 +34,20 @@ export interface DeliveryPredicate {
 }
 
 type Of<K extends ObserverEvent['kind']> = Extract<ObserverEvent, { kind: K }>;
+
+const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
+
+/** Checks delivery facts by exact shape: an identifier and merges of that delivery. */
+export function checkFacts(facts: unknown): DeliveryFacts {
+  if (typeof facts !== 'object' || facts === null || Array.isArray(facts))
+    throw new TypeError('delivery facts must be an object');
+  const { delivery, merges } = facts as Record<string, unknown>;
+  if (typeof delivery !== 'string' || !IDENTIFIER.test(delivery))
+    throw new TypeError('a delivery must be an identifier');
+  if (!checkMerges(merges).every((merge) => merge.delivery === delivery))
+    throw new TypeError('the merges of delivery facts must be merges of that delivery');
+  return facts as DeliveryFacts;
+}
 
 const judgement = (reasons: readonly PredicateReason[]): Judgement => ({
   checked: reasons.length === 0,
@@ -107,7 +121,7 @@ function reviewReasons(facts: DeliveryFacts, events: readonly ObserverEvent[]) {
 export const defaultPredicate: DeliveryPredicate = Object.freeze({
   id: 'default',
   judge(facts: DeliveryFacts, events: readonly ObserverEvent[]): Judgement {
-    if (facts.merges.length === 0) return judgement(['merge_unknown']);
+    if (checkFacts(facts).merges.length === 0) return judgement(['merge_unknown']);
     return judgement([...verificationReasons(facts, events), ...reviewReasons(facts, events)]);
   },
 });
@@ -122,7 +136,7 @@ export const defaultPredicate: DeliveryPredicate = Object.freeze({
 export const mergedWithRouterApprovalPredicate: DeliveryPredicate = Object.freeze({
   id: 'merged-router-approval',
   judge(facts: DeliveryFacts, events: readonly ObserverEvent[]): Judgement {
-    if (facts.merges.length === 0) return judgement(['merge_unknown']);
+    if (checkFacts(facts).merges.length === 0) return judgement(['merge_unknown']);
     const approved = events.some(
       (event) =>
         event.kind === 'review_outcome' &&

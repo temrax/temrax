@@ -118,3 +118,32 @@ export async function readDeliveryMerges(
   }
   return { merges, unregistered, ambiguous };
 }
+
+const MERGED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
+
+/** Whether a value is a delivery merge as `readDeliveryMerges` gives it, by exact type and form. */
+export function isDeliveryMerge(value: unknown): value is DeliveryMerge {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  const { delivery, commit, tree, mergedAt, pullRequest } = value as Record<string, unknown>;
+  if (typeof mergedAt !== 'string' || !MERGED_AT.test(mergedAt)) return false;
+  const time = Date.parse(mergedAt);
+  return (
+    typeof delivery === 'string' &&
+    IDENTIFIER.test(delivery) &&
+    typeof commit === 'string' &&
+    COMMIT.test(commit) &&
+    typeof tree === 'string' &&
+    COMMIT.test(tree) &&
+    Number.isFinite(time) &&
+    new Date(time).toISOString().slice(0, 10) === mergedAt.slice(0, 10) &&
+    Number.isSafeInteger(pullRequest) &&
+    (pullRequest as number) > 0
+  );
+}
+
+/** Checks a list of delivery merges, refusing the whole list for one of another shape. */
+export function checkMerges(merges: unknown): readonly DeliveryMerge[] {
+  if (!Array.isArray(merges) || !merges.every(isDeliveryMerge))
+    throw new TypeError('merges must be delivery merges');
+  return merges;
+}

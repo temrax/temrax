@@ -434,3 +434,40 @@ test('a gap event alone leaves the coverage incomplete', () => {
     [1, { 'claude-transcript': true }, { 'time/missing_time': 1 }, false],
   );
 });
+
+test('delivery facts and the predicate are read by their exact shape', () => {
+  const base = {
+    journalLines: [],
+    attribution: { attributed: [] },
+    deliveries: [merged],
+    predicate: mergedWithRouterApprovalPredicate,
+    catalog,
+    expectedSources: [],
+  };
+  const merge = merged.merges[0]!;
+  for (const deliveries of [
+    'TOY.1',
+    [null],
+    [{ delivery: 'has space', merges: [] }],
+    [{ delivery: 'TOY.1', merges: 'none' }],
+    [{ delivery: 'TOY.1', merges: [{ ...merge, delivery: 'TOY.2' }] }],
+    [{ delivery: 'TOY.1', merges: [{ ...merge, mergedAt: '2026-02-30T10:00:00Z' }] }],
+    [{ delivery: 'TOY.1', merges: [{ ...merge, mergedAt: 'yesterday' }] }],
+    [{ delivery: 'TOY.1', merges: [{ ...merge, commit: 'HEAD' }] }],
+    [{ delivery: 'TOY.1', merges: [{ ...merge, pullRequest: '11' }] }],
+    [merged, merged],
+  ])
+    assert.throws(
+      () => analyze({ ...base, deliveries: deliveries as never }),
+      TypeError,
+      JSON.stringify(deliveries),
+    );
+  for (const predicate of [null, { id: 'toy' }, { judge: () => ({ checked: true, reasons: [] }) }])
+    assert.throws(() => analyze({ ...base, predicate: predicate as never }), TypeError);
+  // A predicate checks the facts it is given, also when called directly.
+  assert.throws(
+    () =>
+      defaultPredicate.judge({ delivery: 'TOY.1', merges: [{ ...merge, tree: 'b' }] } as never, []),
+    TypeError,
+  );
+});

@@ -6,7 +6,7 @@
 import { createHash } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
-import type { DeliveryMerge } from './deliveries.ts';
+import { checkMerges, type DeliveryMerge } from './deliveries.ts';
 import {
   branchRefs,
   currentBranch,
@@ -209,7 +209,7 @@ export async function readWorkWindows(
       // A worktree whose folder is gone holds no session.
     }
   }
-  const deliveryOf = await lineDeliveries(repository, input.merges, input.main);
+  const deliveryOf = await lineDeliveries(repository, checkMerges(input.merges), input.main);
   const history = new Map<string, readonly Stretch[]>();
   const lines: string[] = [];
   let placed = 0;
@@ -277,7 +277,7 @@ export async function readCommitDeliveries(
     !input.commits.every((commit) => typeof commit === 'string' && FULL_ID.test(commit))
   )
     throw new TypeError('commits must be full commit ids');
-  const deliveryOf = await lineDeliveries(repository, input.merges, input.main);
+  const deliveryOf = await lineDeliveries(repository, checkMerges(input.merges), input.main);
   const result = new Map<string, string | null>();
   for (const commit of input.commits) {
     const names = new Set(

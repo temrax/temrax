@@ -19,7 +19,12 @@ import {
   type ObserverEvent,
   type WaitReason,
 } from '@temrax/schema/observer-event';
-import type { DeliveryFacts, DeliveryPredicate, Judgement } from './predicates.ts';
+import {
+  checkFacts,
+  type DeliveryFacts,
+  type DeliveryPredicate,
+  type Judgement,
+} from './predicates.ts';
 
 /** What `attributeUsage` of the telemetry package gives: a usage event's id and its work unit. */
 export interface UsageAttribution {
@@ -245,6 +250,18 @@ function spansOf(events: readonly Of<'time_span'>[]) {
 export function analyze(input: AnalysisInput): Analysis {
   const { events, refused } = readEvents(input.journalLines);
   const attributed = attributedDeliveries(input.attribution);
+  if (!Array.isArray(input.deliveries)) throw new TypeError('deliveries must be a list');
+  const facts = input.deliveries.map(checkFacts);
+  if (new Set(facts.map((item) => item.delivery)).size !== facts.length)
+    throw new TypeError('each delivery may appear once');
+  const { predicate } = input;
+  if (
+    typeof predicate !== 'object' ||
+    predicate === null ||
+    typeof predicate.id !== 'string' ||
+    typeof predicate.judge !== 'function'
+  )
+    throw new TypeError('predicate must be a predicate plug-in');
   if (
     !Array.isArray(input.expectedSources) ||
     !input.expectedSources.every((name) => typeof name === 'string')
@@ -290,9 +307,9 @@ export function analyze(input: AnalysisInput): Analysis {
     else valuedBy.set(delivery, [...(valuedBy.get(delivery) ?? []), { valuation, part }]);
   }
   // A delivery its usage names but Git does not know as merged is open, and still a delivery.
-  const known = new Set(input.deliveries.map((facts) => facts.delivery));
+  const known = new Set(facts.map((item) => item.delivery));
   const allFacts: DeliveryFacts[] = [
-    ...input.deliveries,
+    ...facts,
     ...[...valuedBy.keys()]
       .filter((delivery) => !known.has(delivery))
       .sort()
@@ -340,7 +357,7 @@ export function analyze(input: AnalysisInput): Analysis {
     const valuationGaps = Object.values(cost.gaps).reduce((sum, count) => sum + count, 0);
     return {
       delivery: facts.delivery,
-      judgement: input.predicate.judge(facts, events),
+      judgement: predicate.judge(facts, events),
       cost,
       costByPart,
       costShares: Object.fromEntries(
