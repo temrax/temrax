@@ -127,8 +127,8 @@ test('claim 8 and 13: an unknown client version is a gap, never a usage', () => 
   upgraded[1] = { ...upgraded[1], version: '2.1.999' };
   upgraded[2] = { ...upgraded[2], version: '2.1.999' };
   const mixed = read(textOf(upgraded));
-  assert.deepEqual(gapsOf(mixed), [gap('source', 'unknown_format_version', 2)]);
-  assert.deepEqual(kindsOf(mixed), ['gap', 'usage']);
+  assert.deepEqual(gapsOf(mixed), [gap('source', 'unknown_format_version', 1)]);
+  assert.deepEqual(kindsOf(mixed), ['usage', 'gap']);
   assert.deepEqual(gapsOf(read(textOf(rows().map(({ version, ...line }) => line)))), [
     gap('source', 'unknown_format_version', 1, null),
   ]);
@@ -196,8 +196,8 @@ test('claim 8: unknown members, a malformed assistant line or a missing line ver
       (lines) => (lines[4].message.usage.iterations[0].output_tokens = 59),
       gap('usage', 'invalid_record'),
     ],
-    ['message member', (lines) => (lines[4].message.example = 1), gap('source', 'invalid_record')],
-    ['line member', (lines) => (lines[4].example = 1), gap('source', 'invalid_record')],
+    ['message member', (lines) => (lines[4].message.example = 1), gap('usage', 'invalid_record')],
+    ['line member', (lines) => (lines[4].example = 1), gap('usage', 'invalid_record')],
     ['message id', (lines) => delete lines[4].message.id, gap('source', 'invalid_record')],
     ['line version', (lines) => delete lines[4].version, gap('source', 'unknown_format_version')],
     [
@@ -243,4 +243,27 @@ test('an iteration of another model is a gap even when the sums still agree', ()
   const same = rows();
   same[4].message.usage.iterations[0].model = 'example-model-a';
   assert.deepEqual(gapsOf(read(textOf(same))), []);
+});
+
+test('a refused copy refuses its whole message, even beside a readable copy', () => {
+  const broken = rows();
+  broken[2].message.usage.output_tokens = 41;
+  broken[2].message.usage.iterations[0].output_tokens = 41;
+  delete broken[2].message.model;
+  const lines = read(textOf(broken));
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record')]);
+  assert.deepEqual(
+    eventsOf(lines)
+      .filter((event) => event.kind === 'usage')
+      .map((event) => (event.payload as { tokens: { output: number } }).tokens.output),
+    [60],
+  );
+  // A message whose copies are all of an unlisted version is one unknown-version gap.
+  const upgraded = rows();
+  upgraded[4].version = '2.1.999';
+  assert.deepEqual(gapsOf(read(textOf(upgraded))), [gap('source', 'unknown_format_version')]);
+  // A copy of an unlisted version beside a listed one refuses the message.
+  const mixed = rows();
+  mixed[2].version = '2.1.999';
+  assert.deepEqual(gapsOf(read(textOf(mixed))), [gap('usage', 'invalid_record')]);
 });

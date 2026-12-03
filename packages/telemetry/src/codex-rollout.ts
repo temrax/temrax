@@ -159,10 +159,34 @@ interface Reading {
   readonly thread: string;
   readonly out: string[];
   model: string | null;
-  // The last total usage was counted from; `null` before the first total and after a total that
-  // could not be a baseline (a decrease), until the next total sets one again.
+  // The chain of accepted totals: usage is only ever the difference between two accepted totals
+  // in a row. `null` before the first total and after any token count that was not accepted (an
+  // unreadable, unknown-member or decreasing one); the next accepted total then only starts a new
+  // chain, as a gap, so no response's tokens move to a later time or are counted twice.
   previous: Tokens | null;
   started: boolean;
+}
+
+function breakChain(reading: Reading, place: string) {
+  reading.previous = null;
+  reading.started = true;
+  reading.out.push(
+    gapLine(reading.frame, place, { dimension: 'usage', reason: 'invalid_record', records: 1 }),
+  );
+}
+
+// The accepted total and last response of a token count, `null` before the first response, or
+// `'refused'` when the count is not readable as this version writes it.
+function totalsOf(json: JsonRecord, payload: Record<string, unknown>, closed: boolean) {
+  if (!closed || !hasOnlyKeys(payload, tokenCountKeys)) return 'refused';
+  const info = payload.info;
+  if (info === null || info === undefined) return null; // reported before the first response
+  if (!isPlainObject(info) || !hasOnlyKeys(info, infoKeys)) return 'refused';
+  const total = countersOf(json, info.total_token_usage);
+  const last = countersOf(json, info.last_token_usage);
+  if (total === null || last === null || info.last_usage_includes_reasoning !== true)
+    return 'refused';
+  return { total, last };
 }
 
 function readTokenCount(
@@ -173,38 +197,27 @@ function readTokenCount(
 ) {
   const json = line.json!;
   const place = `usage\n${line.index}`;
-  const usageGap = (reason: 'invalid_record' | 'missing_usage') => {
-    reading.out.push(gapLine(reading.frame, place, { dimension: 'usage', reason, records: 1 }));
-  };
-  if (!closed || !hasOnlyKeys(payload, tokenCountKeys)) return usageGap('invalid_record');
-  const info = payload.info;
-  if (info === null || info === undefined) return; // reported before the first response
-  const total = isPlainObject(info) ? countersOf(json, info.total_token_usage) : null;
-  const last = isPlainObject(info) ? countersOf(json, info.last_token_usage) : null;
-  if (
-    !isPlainObject(info) ||
-    !hasOnlyKeys(info, infoKeys) ||
-    total === null ||
-    last === null ||
-    info.last_usage_includes_reasoning !== true
-  )
-    return usageGap('invalid_record');
+  const totals = totalsOf(json, payload, closed);
+  if (totals === null) return;
+  if (totals === 'refused') return breakChain(reading, place);
+  const { total, last } = totals;
   const previous = reading.previous;
   if (previous === null) {
     reading.previous = total;
     // A first total starts from zero only when it equals its last response; otherwise (a resumed or
-    // forked thread, or the first total after a decrease) it holds counts this file does not prove.
-    if (reading.started || !sameCounters(total, last)) return usageGap('missing_usage');
+    // forked thread, or a chain started again after a refused count) it holds counts this file
+    // does not prove.
+    if (reading.started || !sameCounters(total, last)) {
+      reading.out.push(
+        gapLine(reading.frame, place, { dimension: 'usage', reason: 'missing_usage', records: 1 }),
+      );
+      return;
+    }
     reading.started = true;
     return emitUsage(reading, place, total, json);
   }
   const delta = difference(total, previous);
-  if (delta === null) {
-    // A decreasing total is no baseline: the next total sets one again, as a gap.
-    reading.previous = null;
-    reading.started = true;
-    return usageGap('invalid_record');
-  }
+  if (delta === null) return breakChain(reading, place);
   reading.previous = total;
   if (isZero(delta)) return;
   emitUsage(reading, place, delta, json);

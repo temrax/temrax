@@ -106,7 +106,7 @@ otherwise listed record are a counted gap `source`/`unknown_format_version`. Bou
 
 Read are the session id (as `SHA-256("claude-session\n" + id)`) and, per assistant message, its id,
 time, model and usage. The reading is closed: an assistant line, its message and its usage may carry only the members these client versions write (an unknown member in the line or message is a counted `source`/`invalid_record`, in the usage a `usage`/`invalid_record`); an assistant line without a listed version is a counted `source`/`unknown_format_version`; iterations must add up to the message. A message is written once per content block with the same usage, so there
-is one `usage` per message id; every copy is judged by its exact tokens, and copies that differ in any token are a gap, never one of them. Tokens in
+is one `usage` per message id; all copies are judged together: one usage when every copy is a readable copy of the same exact text (tokens as written); a message whose copies are all of an unlisted version is a counted `source`/`unknown_format_version`; any other mix (a refused copy, a copy of another version, a copy that differs in any token) is a counted `usage`/`invalid_record`, never one of its copies. An assistant line that names no message id is counted on its own. Tokens in
 the neutral form: `input` = input + cache creation + cache read, `cachedInput` = cache read,
 `cacheWrite` = cache creation, `output`, `reasoning` = the thinking count when it lies within the
 output. A message without usage is a gap `usage`/`missing_usage`; an unreadable counter or an
@@ -126,7 +126,7 @@ token totals and the turn start and end. The lines read (session start, turn con
   the format must state). A total equal to the previous one adds nothing. The first total counts
   only when it equals its last response; otherwise (a resumed or forked thread) it is a gap
   `usage`/`missing_usage`. A decreasing or unreadable total, or a response before any model, is a
-  gap `usage`/`invalid_record`; a decreasing total is no baseline, so the next total only sets a new one, as a gap `usage`/`missing_usage`, and nothing is counted twice. Per-response records are covered by the next total and not counted beside it; those after the last total are covered by none (a gap `usage`/`missing_usage`); a rollout
+  gap `usage`/`invalid_record`; usage is only ever the difference between two accepted totals in a row: any token count that is not accepted (unreadable, an unknown member, a decrease) breaks the chain, and the next accepted total only starts a new one, as a gap `usage`/`missing_usage`, so no response is counted twice or at a later time. Per-response records are covered by the next total and not counted beside it; those after the last total are covered by none (a gap `usage`/`missing_usage`); a rollout
   with only those is a gap `usage`/`missing_usage`.
 - `time_span` per turn: `start` at the turn's start, `end` at its completion or abort, span
   `SHA-256("codex-turn\n" + thread + "\n" + turn)`, phase `turn`; a turn without id is a gap

@@ -204,14 +204,14 @@ function exactText(json: JsonRecord, value: unknown): string {
   return JSON.stringify(value) ?? 'null';
 }
 
+// An assistant line keeps the message id it names even when it is refused, so that a refused copy
+// still refuses its message: copies of one message are judged together, never one chosen.
 type Reading =
   | { readonly kind: 'skip' }
-  | { readonly kind: 'invalid' }
-  | { readonly kind: 'unknown_version' }
+  | { readonly kind: 'invalid' | 'unknown_version'; readonly id: string | null }
   | {
       readonly kind: 'message';
       readonly id: string;
-      readonly session: string;
       readonly occurredAt: string | null;
       readonly identity: string;
       readonly tokens: UsagePayload['tokens'] | 'invalid_record' | 'missing_usage';
@@ -219,27 +219,27 @@ type Reading =
     };
 
 function readLine(line: JsonLine): Reading {
-  if (line.json === null) return { kind: 'invalid' };
+  if (line.json === null) return { kind: 'invalid', id: null };
   const { document } = line.json;
   if (document.type !== 'assistant') return { kind: 'skip' };
-  const version = textOf(document, 'version');
-  if (version === null || !clientVersions.includes(version)) return { kind: 'unknown_version' };
   const message = document.message;
-  const session = textOf(document, 'sessionId');
+  const id = isPlainObject(message) ? textOf(message, 'id') : null;
+  const version = textOf(document, 'version');
+  if (version === null || !clientVersions.includes(version)) return { kind: 'unknown_version', id };
+  const model = isPlainObject(message) ? textOf(message, 'model') : null;
   if (
     !hasOnlyKeys(document, lineKeys) ||
     !isPlainObject(message) ||
-    !hasOnlyKeys(message, messageKeys)
+    !hasOnlyKeys(message, messageKeys) ||
+    id === null ||
+    model === null ||
+    textOf(document, 'sessionId') === null
   )
-    return { kind: 'invalid' };
-  const id = textOf(message, 'id');
-  const model = textOf(message, 'model');
-  if (id === null || model === null || session === null) return { kind: 'invalid' };
+    return { kind: 'invalid', id };
   const usage = message.usage;
   return {
     kind: 'message',
     id,
-    session,
     occurredAt: textOf(document, 'timestamp'),
     identity: exactText(line.json, [model, usage ?? null]),
     tokens: !Object.hasOwn(message, 'usage')
@@ -271,8 +271,9 @@ function decodeTranscript(
   const { lines, incompleteTail } = readJsonLines(record, bounds);
   const session = sessionOf(lines);
   const readings = lines.map(readLine);
-  const messages = readings.filter((reading) => reading.kind === 'message');
-  if (session === null && messages.length > 0) throw new TelemetryRecordRefusal();
+  const assistant = readings.filter((reading) => reading.kind !== 'skip');
+  if (session === null && assistant.some((reading) => reading.kind === 'message'))
+    throw new TelemetryRecordRefusal();
   const identity = claudeSessionPseudonym(session ?? '');
   const frame: RecordFrame = {
     adapter,
@@ -286,33 +287,52 @@ function decodeTranscript(
   const out: string[] = [];
   const counted = (
     place: string,
+    dimension: 'source' | 'usage',
     reason: 'invalid_record' | 'unknown_format_version',
     n: number,
   ) => {
-    if (n > 0) out.push(gapLine(frame, place, { dimension: 'source', reason, records: n }));
+    if (n > 0) out.push(gapLine(frame, place, { dimension, reason, records: n }));
   };
+  // Lines that name no message id stand alone; the others are judged with their message.
+  const unnamed = assistant.filter((reading) => reading.id === null);
   counted(
     'lines-invalid',
+    'source',
     'invalid_record',
-    readings.filter((reading) => reading.kind === 'invalid').length,
+    unnamed.filter((reading) => reading.kind === 'invalid').length,
   );
-  counted('tail', 'invalid_record', incompleteTail ? 1 : 0);
+  counted('tail', 'source', 'invalid_record', incompleteTail ? 1 : 0);
   counted(
     'lines-unknown-version',
+    'source',
     'unknown_format_version',
-    readings.filter((reading) => reading.kind === 'unknown_version').length,
+    unnamed.filter((reading) => reading.kind === 'unknown_version').length,
   );
-  // Each message is written once per content block with the same usage: one usage per message id;
-  // copies that differ in any token are a gap, never one of them.
-  const byId = Map.groupBy(messages, (message) => message.id);
-  let conflicting = 0;
+  // Each message is written once per content block with the same usage: one usage per message id
+  // when every copy is a readable copy of the same exact text; a message of an unlisted version is
+  // an unknown-version gap; any other mix (a refused copy, a differing copy) is a gap, never one of
+  // its copies.
+  const byId = Map.groupBy(
+    assistant.filter((reading) => reading.id !== null),
+    (reading) => reading.id!,
+  );
+  let unknownVersion = 0;
+  let refused = 0;
   for (const [id, copies] of byId) {
     const [first] = copies;
-    if (copies.some((copy) => copy.identity !== first!.identity)) {
-      conflicting++;
+    if (copies.every((copy) => copy.kind === 'unknown_version')) {
+      unknownVersion++;
       continue;
     }
-    const place = `message\n${id}`;
+    if (
+      first!.kind !== 'message' ||
+      copies.some((copy) => copy.kind !== 'message' || copy.identity !== first!.identity)
+    ) {
+      refused++;
+      continue;
+    }
+    const place = `message
+${id}`;
     const tokens = first!.tokens;
     out.push(
       typeof tokens === 'string'
@@ -326,14 +346,8 @@ function decodeTranscript(
           ),
     );
   }
-  if (conflicting > 0)
-    out.push(
-      gapLine(frame, 'messages-conflicting', {
-        dimension: 'usage',
-        reason: 'invalid_record',
-        records: conflicting,
-      }),
-    );
+  counted('messages-unknown-version', 'source', 'unknown_format_version', unknownVersion);
+  counted('messages-refused', 'usage', 'invalid_record', refused);
   return out;
 }
 

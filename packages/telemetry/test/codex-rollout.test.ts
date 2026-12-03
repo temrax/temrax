@@ -189,7 +189,10 @@ test('claim 8: an unknown member in a counter, a token count or a turn context i
   assert.deepEqual(gapsOf(read(textOf(edge))), [gap('time', 'invalid_record')]);
   const line = rows();
   line[5].example = 1;
-  assert.deepEqual(gapsOf(read(textOf(line))), [gap('usage', 'invalid_record')]);
+  assert.deepEqual(gapsOf(read(textOf(line))), [
+    gap('usage', 'invalid_record'),
+    gap('usage', 'missing_usage'),
+  ]);
   // Lines the adapter does not read (messages) are not judged by their members.
   const message = rows();
   message[4].metadata = { example: true };
@@ -248,4 +251,49 @@ test('a per-response record after the last total is covered by no total: a gap',
   const lines = read(textOf(late));
   assert.deepEqual(gapsOf(lines), [gap('usage', 'missing_usage')]);
   assert.equal(eventsOf(lines).filter((event) => event.kind === 'usage').length, 2);
+});
+
+test('a refused count in the middle breaks the chain: its tokens never move to a later total', () => {
+  const total = (input: number) => ({
+    input_tokens: input,
+    cached_input_tokens: 0,
+    cache_write_input_tokens: 0,
+    output_tokens: 1,
+    reasoning_output_tokens: 0,
+    total_tokens: input + 1,
+  });
+  const count = (second: number, now: object, last: object, extra: object = {}) => ({
+    timestamp: `2030-01-02T04:02:${String(second).padStart(2, '0')}.000Z`,
+    type: 'event_msg',
+    payload: {
+      type: 'token_count',
+      info: {
+        total_token_usage: now,
+        last_token_usage: last,
+        last_usage_includes_reasoning: true,
+        ...extra,
+      },
+    },
+  });
+  const [meta, context] = rows();
+  const first = { ...total(100) };
+  const lines = read(
+    textOf([
+      meta,
+      context,
+      count(1, first, first),
+      count(2, total(150), { ...total(50), output_tokens: 0, total_tokens: 50 }, { example: 1 }),
+      count(3, total(200), { ...total(50), output_tokens: 0, total_tokens: 50 }),
+      count(4, total(250), { ...total(50), output_tokens: 0, total_tokens: 50 }),
+    ]),
+  );
+  assert.deepEqual(gapsOf(lines), [gap('usage', 'invalid_record'), gap('usage', 'missing_usage')]);
+  const usage = eventsOf(lines).filter((event) => event.kind === 'usage');
+  assert.deepEqual(
+    usage.map((event) => [event.occurredAt, (tokens(event) as { input: number }).input]),
+    [
+      ['2030-01-02T04:02:01.000Z', 100],
+      ['2030-01-02T04:02:04.000Z', 50],
+    ],
+  );
 });
