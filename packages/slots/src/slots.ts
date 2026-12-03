@@ -180,6 +180,13 @@ const iso = (milliseconds: number) => new Date(milliseconds).toISOString();
 const sameIdentity = (a: ProcessIdentity, b: ProcessIdentity) =>
   a.pid === b.pid && a.created === b.created;
 const isTerminal = (state: State) => terminalStates.includes(state.state);
+/**
+ * The job token a hold records while a run start is reserved and its job not yet known. The
+ * supervisor draws random version 4 tokens, so this all-zero token never names a real job.
+ */
+const pendingToken = ['00000000', '0000', '0000', '0000', '000000000000'].join('-');
+const sameJob = (a: LoadHold['job'], b: LoadHold['job']) =>
+  a === null ? b === null : b !== null && a.generation === b.generation && a.token === b.token;
 // States the supervisor resolves by itself while its helper still works.
 const settling = new Set(['starting', 'writer-outstanding', 'cleanup-pending']);
 
@@ -276,29 +283,40 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
 
   /**
    * The latest job of a hold: its directory's newest ticket, never older than the job the record
-   * names (a newer generation a crash left unrecorded is taken); `unreadable` when unprovable.
+   * names (a newer generation a crash left unrecorded is taken). `pending` while a start the record
+   * reserved has no job of that generation yet; `unreadable` when unprovable.
    */
-  function latestJob(hold: LoadHold | WindowHold): Ticket | 'unreadable' | undefined {
+  function latestJob(hold: LoadHold | WindowHold): Ticket | 'pending' | 'unreadable' | undefined {
     const directory = jobDirectory(hold.acquisition);
-    if (!existsSync(directory)) return hold.job === null ? undefined : 'unreadable';
+    const recorded = hold.job;
+    const pending = recorded !== null && recorded.token === pendingToken;
     let newest: Ticket | undefined;
-    try {
-      newest = supervisor.recover(directory);
-    } catch {
-      return 'unreadable';
-    }
-    if (hold.job === null) return newest;
+    if (existsSync(directory)) {
+      try {
+        newest = supervisor.recover(directory);
+      } catch {
+        return 'unreadable';
+      }
+    } else if (recorded !== null && !pending) return 'unreadable';
+    if (recorded === null) return newest;
+    if (pending)
+      return newest !== undefined && newest.generation >= recorded.generation ? newest : 'pending';
     if (
       newest === undefined ||
-      newest.generation < hold.job.generation ||
-      (newest.generation === hold.job.generation && newest.token !== hold.job.token)
+      newest.generation < recorded.generation ||
+      (newest.generation === recorded.generation && newest.token !== recorded.token)
     )
       return 'unreadable';
     return newest;
   }
-  function jobEnded(hold: LoadHold | WindowHold): boolean {
+  /**
+   * Whether the hold's latest job reached a terminal state. A reserved start without its job counts
+   * as ended only once the holder is proven ended: only the holding process starts jobs.
+   */
+  function jobEnded(hold: LoadHold | WindowHold, holderEnded = false): boolean {
     const job = latestJob(hold);
     if (job === undefined) return true;
+    if (job === 'pending') return holderEnded;
     if (job === 'unreadable') return false;
     try {
       return isTerminal(supervisor.inspect(job));
@@ -548,6 +566,29 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       if (!jobEnded(found.hold)) throw new SlotRefusal('run_active');
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new SlotRefusal('deadline_passed');
+      // The start is reserved in the record before anything launches, in one write that requires
+      // no recorded cancellation and an unchanged job: from here on cancel, release and reap see a
+      // run that has not ended, until the job is recorded or the reservation is withdrawn.
+      const prior = found.hold.job;
+      const previous = latestJob(found.hold);
+      const generation =
+        (typeof previous === 'object' ? previous.generation : (prior?.generation ?? 0)) + 1;
+      const reserved = await update((state) => {
+        const current = findHold(state, acquisition);
+        if (!current || !sameIdentity(current.hold.holder, me))
+          return { next: null, result: 'not_held' as const };
+        if (current.hold.cancel !== null)
+          return { next: null, result: 'cancel_requested' as const };
+        if (!sameJob(current.hold.job, prior)) return { next: null, result: 'run_active' as const };
+        return {
+          next: replaceHold(state, acquisition, (hold) => ({
+            ...hold,
+            job: { generation, token: pendingToken },
+          })),
+          result: 'reserved' as const,
+        };
+      });
+      if (reserved !== 'reserved') throw new SlotRefusal(reserved);
       const extra = { ...environment, ...(command.env ?? {}) };
       let closed = false;
       let outputAt = Date.now();
@@ -573,6 +614,18 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       } catch (error) {
         const reserved = error instanceof Error ? (error.cause as Ticket | undefined) : undefined;
         if (reserved === undefined || typeof reserved.slot !== 'string') {
+          // Nothing was launched: withdraw the reservation, unless the record moved on.
+          await update((state) => {
+            const current = findHold(state, acquisition)?.hold.job ?? null;
+            const mine = current !== null && current.token === pendingToken;
+            return {
+              next:
+                mine && current.generation === generation
+                  ? replaceHold(state, acquisition, (hold) => ({ ...hold, job: prior }))
+                  : null,
+              result: undefined,
+            };
+          }).catch(() => undefined);
           const reason = error instanceof Error ? error.message : '';
           throw new SlotRefusal(
             reason === 'occupied'
@@ -586,18 +639,12 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         startFailed = true;
       }
       const job = { generation: ticket.generation, token: ticket.token };
-      const cancelled = await update((state) => {
-        const current = findHold(state, acquisition);
-        if (!current) return { next: null, result: false };
-        return {
-          next: replaceHold(state, acquisition, (hold) => ({ ...hold, job })),
-          result: current.hold.cancel !== null,
-        };
-      });
-      let stop = startFailed || cancelled;
+      let jobRecorded = false;
+      let stop = startFailed;
       const started = Date.now();
       let nextReport = started + slots.reportIntervalMs;
-      let nextStateRead = started + reportStateEveryMs;
+      // The first round records the job in place of the reservation and reads any cancellation.
+      let nextStateRead = started;
       let stallSince: number | undefined;
       let terminal: State;
       for (;;) {
@@ -608,12 +655,24 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           stop = true;
           await requestCancel('runtime_limit').catch(() => undefined);
         }
-        if (!stop && now >= nextStateRead) {
+        if ((!stop || !jobRecorded) && now >= nextStateRead) {
           nextStateRead = now + reportStateEveryMs;
-          stop = await own().then(
-            (found) => found.hold.cancel !== null,
-            () => false,
-          );
+          try {
+            const cancelled = await update((state) => {
+              const current = findHold(state, acquisition);
+              if (!current) return { next: null, result: false };
+              return {
+                next: jobRecorded
+                  ? null
+                  : replaceHold(state, acquisition, (hold) => ({ ...hold, job })),
+                result: current.hold.cancel !== null,
+              };
+            });
+            jobRecorded = true;
+            stop ||= cancelled;
+          } catch {
+            // Retried next round; the reservation keeps every other operation from seeing an end.
+          }
         }
         const state = stop ? supervisor.cancel(ticket) : supervisor.inspect(ticket);
         if (isTerminal(state)) {
@@ -696,7 +755,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       const found = findHold((await load()).state, acquisition);
       if (!found) return { outcome: 'ended' };
       const job = latestJob(found.hold);
-      if (job !== undefined && job !== 'unreadable') {
+      if (typeof job === 'object') {
         try {
           if (isTerminal(supervisor.cancel(job))) return { outcome: 'ended' };
         } catch {
@@ -723,7 +782,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         });
         continue;
       }
-      if (!jobEnded(hold)) {
+      if (!jobEnded(hold, true)) {
         kept.push({ acquisition: hold.acquisition, entry, reason: 'run_unconfirmed' });
         continue;
       }

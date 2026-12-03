@@ -603,4 +603,99 @@ test('the latest job is never older than the job the record names', async (t) =>
     [acquisition(1)],
   );
 });
+
+/** A supervisor the test steers: generation 1 ended, a start that waits until it is let go. */
+function steeredSupervisor() {
+  const tokens = [randomUUID(), randomUUID()];
+  const states = new Map<number, 'running' | 'ended'>([[1, 'ended']]);
+  let newest = 1;
+  let letGo!: () => void;
+  const gate = new Promise<void>((resolve) => (letGo = resolve));
+  const calls: string[] = [];
+  const ended = {
+    state: 'confirmed-end' as const,
+    root: invented(4194004, linux),
+    exitCode: 0,
+    output: 'complete' as const,
+    lostBytes: 0,
+  };
+  const ticket = (slot: string, generation: number) => ({
+    slot,
+    generation,
+    token: tokens[generation - 1]!,
+  });
+  const supervisor = {
+    async start(slot: string) {
+      calls.push('start');
+      await gate;
+      newest = 2;
+      states.set(2, 'running');
+      return ticket(slot, 2);
+    },
+    inspect: (job: { generation: number }) =>
+      states.get(job.generation) === 'ended' ? ended : { state: 'running' as const },
+    cancel: (job: { generation: number }) => {
+      calls.push(`cancel ${job.generation}`);
+      states.set(job.generation, 'ended');
+      return ended;
+    },
+    recover: (slot: string) => ticket(slot, newest),
+  };
+  return { supervisor, letGo, calls };
+}
+
+test('a cancel that meets a starting run never reports its end before the run ended', async (t) => {
+  const steered = steeredSupervisor();
+  const root = stateRoot(t);
+  const effective = settings({ load: 1, cancelWaitMs: 400 });
+  const api = openSlotsWith(
+    { stateRoot: root, settings: effective },
+    { identity: realProbe(), supervisor: steered.supervisor, pollMs: 20, lockWaitMs: 300 },
+  );
+  const hold = await api.acquire(load, label);
+  mkdirSync(join(slotStateLocation(root, 'default') + '.jobs', hold.acquisition), {
+    recursive: true,
+  });
+  // The hold ran before (generation 1 ended); a new run reserves its start and waits in start.
+  const running = hold.run({ executable: process.execPath, cwd: root, args: [] });
+  await until(() => steered.calls.includes('start'));
+  assert.equal((await api.status()).holds[0]!.running, true);
+  // The previous job has ended, but the starting one is not known yet: no end to report.
+  assert.deepEqual(await api.cancel(hold.acquisition), {
+    outcome: 'unconfirmed',
+    reason: 'end_unconfirmed',
+  });
+  await refused(hold.release(), 'run_active');
+  // Let the start finish: the holder records the job, sees the cancellation and stops it.
+  steered.letGo();
+  const outcome = await running;
+  assert.equal(outcome.outcome, 'ended');
+  assert.equal(outcome.outcome === 'ended' && outcome.cancel, 'requested');
+  assert.ok(steered.calls.includes('cancel 2'));
+  assert.deepEqual(await api.cancel(hold.acquisition), { outcome: 'ended' });
+  await hold.release();
+});
+
+test('a start reserved by a holder that then ended is no run; one that started is judged', async (t) => {
+  const { api, location } = open(t, { load: 2 });
+  const reservation = (n: number) => ({
+    ...holdOf(n, deadHolder(), [n]),
+    job: { generation: 1, token: ['00000000', '0000', '0000', '0000', '000000000000'].join('-') },
+  });
+  writeRecord(
+    location,
+    JSON.stringify(record({ revision: 1, load: [reservation(1), reservation(2)] })),
+  );
+  // The holder of 1 ended before its job directory held the reserved generation: released.
+  // The holder of 2 left a job directory whose generation the supervisor cannot read: kept.
+  mkdirSync(join(location + '.jobs', acquisition(2), 'generation-1'), { recursive: true });
+  const report = await api.reap();
+  assert.deepEqual(
+    report.released.map((entry) => entry.acquisition),
+    [acquisition(1)],
+  );
+  assert.deepEqual(report.kept, [
+    { acquisition: acquisition(2), entry: 'load', reason: 'run_unconfirmed' },
+  ]);
+});
 export type { Slots };
