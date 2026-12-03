@@ -610,7 +610,6 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     stream: request.stream,
     otherStreamEntries: selected.otherStream,
     observedAt,
-    catalog: bundledCatalog,
     run,
   });
   const written = writeReport(request.root, settings, report);

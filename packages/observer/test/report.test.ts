@@ -101,7 +101,6 @@ function reportOf(lines: readonly string[], stream: 'operational' | 'evaluation'
     stream,
     otherStreamEntries: selected.otherStream,
     observedAt: '2026-02-01T00:00:02.000Z',
-    catalog,
     run: null,
   });
 }
@@ -505,7 +504,6 @@ const buildOf = (lines: readonly string[], expectedSources: readonly string[]) =
     stream: 'operational',
     otherStreamEntries: 0,
     observedAt: '2026-02-01T00:00:02.000Z',
-    catalog,
     run: null,
   });
 
@@ -612,7 +610,6 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
     stream: 'operational' as const,
     otherStreamEntries: 0,
     observedAt: '2026-02-01T00:00:02.000Z',
-    catalog,
     run,
   };
   assert.equal(buildReport(input).run!.sources[0]!.read, 1);
@@ -670,7 +667,6 @@ test('report input records are plain data: no Date, Map, getter, symbol key or a
     stream: 'operational' as const,
     otherStreamEntries: 0,
     observedAt: '2026-02-01T00:00:02.000Z',
-    catalog,
     run: null,
   };
   const [first, ...rest] = analysis.deliveries;
@@ -790,7 +786,6 @@ test('the outer report input is plain data too: no getter, extra member or list 
     stream: 'operational' as const,
     otherStreamEntries: 0,
     observedAt: '2026-02-01T00:00:02.000Z',
-    catalog,
     run: null,
   };
   assert.equal(buildReport(base).journal.otherStreamEntries, 0);
@@ -807,13 +802,15 @@ test('the outer report input is plain data too: no getter, extra member or list 
     ['an extra member', { ...base, note: 'x' }],
     ['a list subclass of lines', { ...base, journalLines: Lines.from(recorded) }],
     ['a sparse list of lines', { ...base, journalLines: [, ...recorded] }],
+    // The catalog is the analysis's input, never the report's: a catalog member is refused.
+    ['a catalog beside the analysis', { ...base, catalog }],
     [
-      'a catalog that is not the checked one',
-      { ...base, catalog: { schemaVersion: 1, models: {} } },
+      'an unlisted-model count as text',
+      { ...base, analysis: { ...base.analysis, unlistedModels: { 'invented-unpriced': '1' } } },
     ],
     [
-      'a frozen catalog whose models can still change',
-      { ...base, catalog: Object.freeze({ schemaVersion: 1, models: { ...catalog.models } }) },
+      'an unlisted model id with a path',
+      { ...base, analysis: { ...base.analysis, unlistedModels: { '../x': 1 } } },
     ],
     ['an input of another class', Object.assign(new (class Input {})(), base)],
   ];

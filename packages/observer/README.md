@@ -210,6 +210,8 @@ gives (`attribution` units may name `delivery`, `cut`, `role` and `run`).
 - Per delivery, `coverage.gapEventIds` lists the ids of the gap events its `gapEvents` and
   `sessionGapEvents` count, so a sum over deliveries counts a gap of a shared session once.
 - `missingCutRecords` counts the gap events that report a missing cut.
+- `unlistedModels` counts, by model, the usage events of a model the price catalog does not list:
+  the report names them as a gap and never guesses a price.
 
 ## Report: `buildReport`, `renderReport`, `writeReport`, `selectStream`
 
@@ -223,7 +225,7 @@ adapter and model identifiers as the journal's schema admits them; a run is name
 evaluation run never reaches the operational report, nor the reverse (REQ-OBS-012). A refused line
 is kept for the analysis, which counts it.
 
-`buildReport` first reads its whole input exactly into a frozen snapshot (`report-input.ts`) and then reads only the snapshot: the outer input a plain record of exactly its members, the journal lines a plain list of strings, the price catalog as `checkCatalog` returns it (frozen plain data); every count of the analysis and the run a safe integer of at least 0, every identifier, adapter id, state, reason and gap key one its pattern or list allows, every amount a `bigint` or `null`, every list a real array without holes, every record exactly its members; anything else is a `TypeError` and no report is built.
+`buildReport` first reads its whole input exactly into a frozen snapshot (`report-input.ts`) and then reads only the snapshot: the outer input a plain record of exactly its members, the journal lines a plain list of strings (the price catalog is the analysis's input only, never the report's); every count of the analysis and the run a safe integer of at least 0, every identifier, adapter id, state, reason and gap key one its pattern or list allows, every amount a `bigint` or `null`, every list a real array without holes, every record exactly its members; anything else is a `TypeError` and no report is built.
 
 Every amount is an `AmountView`: `state` (`known` valued without gap, `partial` valued with gaps
 beside it, `unknown` nothing valued), `method` (`exact`, `interval`, `upper` or `null`), `minUsd`

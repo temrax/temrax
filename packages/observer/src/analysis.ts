@@ -7,6 +7,7 @@
 // contract questions by class.
 import { createHash } from 'node:crypto';
 import {
+  priceEntry,
   sumValuations,
   valueAttempt,
   valueResponse,
@@ -183,6 +184,11 @@ export interface Analysis {
   readonly duplicateEvents: number;
   /** Event ids that name different content; every event of such an id is left out. */
   readonly conflictingEventIds: number;
+  /**
+   * Usage events of a model the price catalog does not list, by model: a named gap, never a guessed
+   * price (the analysis is the one reader of the catalog).
+   */
+  readonly unlistedModels: Readonly<Record<string, number>>;
   /** The SPEC part, one entry per package cut any event names, in id order. */
   readonly cuts: readonly CutAnalysis[];
   /** Gap events that report a missing cut (`attribution/missing_cut`), by record count. */
@@ -649,6 +655,10 @@ export function analyze(input: AnalysisInput): Analysis {
     };
   });
   const cuts = analyzeCuts(events, valuedByCut, analyses, gapKey);
+  const unlistedModels: Record<string, number> = {};
+  for (const event of events)
+    if (event.kind === 'usage' && priceEntry(input.catalog, event.payload.model) === null)
+      unlistedModels[event.payload.model] = (unlistedModels[event.payload.model] ?? 0) + 1;
   const missingCutRecords = events.reduce(
     (sum, event) =>
       event.kind === 'gap' && event.payload.reason === 'missing_cut'
@@ -672,6 +682,7 @@ export function analyze(input: AnalysisInput): Analysis {
     conflictingEventIds: conflicting,
     cuts,
     missingCutRecords,
+    unlistedModels,
   };
 }
 

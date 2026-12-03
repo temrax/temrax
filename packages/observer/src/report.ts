@@ -343,7 +343,6 @@ export interface ReportInput {
   readonly stream: ObservationStream;
   readonly otherStreamEntries: number;
   readonly observedAt: string;
-  readonly catalog: PriceCatalog;
   readonly run: RunFacts | null;
 }
 
@@ -368,17 +367,6 @@ function sourceGaps(events: readonly ObserverEvent[]): GapView[] {
     });
   }
   return [...byKey.values()];
-}
-
-// Usage of models the price catalog does not list, by model: a named gap, never a guessed price.
-function modelsNotInCatalog(events: readonly ObserverEvent[], catalog: PriceCatalog): GapView[] {
-  const byModel = new Map<string, number>();
-  for (const event of events)
-    if (event.kind === 'usage' && priceEntry(catalog, event.payload.model) === null)
-      byModel.set(event.payload.model, (byModel.get(event.payload.model) ?? 0) + 1);
-  return [...byModel]
-    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-    .map(([key, records]) => ({ id: 'model_not_in_catalog', key, records }));
 }
 
 function readEvents(lines: readonly string[]): ObserverEvent[] {
@@ -428,7 +416,10 @@ export function buildReport(given: ReportInput): ObservationReport {
       valuation[reason] = (valuation[reason] ?? 0) + count;
   for (const [reason, count] of Object.entries(valuation) as [ValuationGap, number][])
     add('valuation_gap', count, { key: reason });
-  gaps.push(...modelsNotInCatalog(events, input.catalog));
+  for (const [key, records] of Object.entries(analysis.unlistedModels).sort(([a], [b]) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  ))
+    add('model_not_in_catalog', records, { key });
   add('usage_without_basis', analysis.usageWithoutBasis);
   // A part without any span of its phase in the journal: its time share stays unknown.
   const phases = new Set(

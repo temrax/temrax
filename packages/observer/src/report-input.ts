@@ -2,7 +2,7 @@
 // safe integer of at least 0, every identifier matches its pattern, every state one of its values,
 // every list a real array without holes, every record exactly the members it may have. Nothing is
 // coerced; anything else is a `TypeError` before the report reads a value.
-import type { PriceCatalog, ValuationTotal } from '@temrax/pricing';
+import type { ValuationTotal } from '@temrax/pricing';
 import type { Analysis } from './analysis.ts';
 import type { RunFacts } from './report.ts';
 import { readList } from './read-list.ts';
@@ -13,6 +13,8 @@ const EVENT_ID = /^[0-9a-f]{64}$/u;
 const GAP_KEY =
   /^(?:usage|cost|time|attribution|source)\/(?:unknown_format_version|invalid_record|missing_usage|missing_cost|missing_price|missing_time|missing_source|missing_cut)$/u;
 const PHASE = /^[a-z][a-z0-9_-]{0,63}$/u;
+// A model id as the observer-event schema admits it.
+const MODEL = /^[A-Za-z0-9][A-Za-z0-9._\[\]-]{0,127}$/u;
 const VALUATION_GAPS = [
   'model_not_in_catalog',
   'provider_mismatch',
@@ -320,6 +322,7 @@ export function checkAnalysis(value: unknown): asserts value is Analysis {
       'conflictingEventIds',
       'cuts',
       'missingCutRecords',
+      'unlistedModels',
     ],
     'analysis',
   );
@@ -342,6 +345,7 @@ export function checkAnalysis(value: unknown): asserts value is Analysis {
     'missingCutRecords',
   ])
     count(analysis[name], `analysis.${name}`);
+  record(analysis.unlistedModels, (name) => MODEL.test(name), count, 'analysis.unlistedModels');
   list(
     analysis.cuts,
     (item: unknown): item is unknown => (checkCut(item, 'analysis.cuts'), true),
@@ -383,26 +387,6 @@ export function checkRun(value: unknown): asserts value is RunFacts | null {
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;
 const isText = (item: unknown): item is string => typeof item === 'string';
 
-// A price catalog as `checkCatalog` of the pricing package returns it: frozen plain data, version 1,
-// each entry frozen plain data whose `model` is its own key and whose provider is a known one. The
-// report only asks whether a model has an entry; frozen data properties cannot change after this.
-function checkedCatalog(value: unknown): PriceCatalog {
-  const catalog = object(value, ['schemaVersion', 'models'], 'input.catalog');
-  if (catalog.schemaVersion !== 1 || !Object.isFrozen(catalog)) fail('input.catalog');
-  const models = plain(catalog.models, 'input.catalog.models');
-  if (!Object.isFrozen(models)) fail('input.catalog.models');
-  for (const [model, entry] of Object.entries(models)) {
-    const item = plain(entry, `input.catalog.models.${model}`);
-    if (
-      !Object.isFrozen(item) ||
-      item.model !== model ||
-      (item.provider !== 'openai' && item.provider !== 'anthropic')
-    )
-      fail(`input.catalog.models.${model}`);
-  }
-  return catalog as unknown as PriceCatalog;
-}
-
 /** A list of journal lines: a plain list of strings (no subclass, getter or extra key). */
 export const readJournalLines = (value: unknown, where: string): readonly string[] =>
   list(value, isText, where);
@@ -419,20 +403,18 @@ export function readReportInput(value: unknown): Readonly<{
   stream: 'operational' | 'evaluation';
   otherStreamEntries: number;
   observedAt: string;
-  catalog: PriceCatalog;
   run: RunFacts | null;
 }> {
   const input = object(
     value,
-    ['analysis', 'journalLines', 'stream', 'otherStreamEntries', 'observedAt', 'catalog', 'run'],
+    ['analysis', 'journalLines', 'stream', 'otherStreamEntries', 'observedAt', 'run'],
     'input',
   );
-  const { analysis, journalLines, stream, otherStreamEntries, observedAt, catalog, run } = input;
+  const { analysis, journalLines, stream, otherStreamEntries, observedAt, run } = input;
   oneOf(stream, ['operational', 'evaluation'], 'input.stream');
   count(otherStreamEntries, 'input.otherStreamEntries');
   text(observedAt, TIMESTAMP, 'input.observedAt');
   const lines = readJournalLines(journalLines, 'input.journalLines');
-  const prices = checkedCatalog(catalog);
   checkAnalysis(analysis);
   checkRun(run);
   return Object.freeze({
@@ -441,7 +423,6 @@ export function readReportInput(value: unknown): Readonly<{
     stream: stream as 'operational' | 'evaluation',
     otherStreamEntries: otherStreamEntries as number,
     observedAt: observedAt as string,
-    catalog: prices,
     run: run as RunFacts | null,
   });
 }
