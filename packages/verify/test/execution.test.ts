@@ -34,7 +34,7 @@ import {
   toyReport,
   type ExecutionWorld,
 } from './support/execution.ts';
-import { temporaryFolder, toyGroups } from './support/world.ts';
+import { buildStep, temporaryFolder, toyGroups } from './support/world.ts';
 
 const green = toyReport({ passed: 3, failed: 0 });
 const red = toyReport({ passed: 2, failed: 1 });
@@ -795,4 +795,27 @@ test('a job that ends at its runtime limit is a stop even when the slot API name
   );
   assert.equal(execution.cancel, 'runtime_limit');
   assert.equal(world.witnessed.length, 1);
+});
+
+test('an ignore file a step writes as its own declared output is foreign too', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { group: group.group, steps: [buildStep({ outputs: ['toy/.gitignore'] })] }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => {
+          writeFileSync(join(root, 'toy/.gitignore'), 'conftest.toy\n');
+          writeFileSync(join(root, 'toy/conftest.toy'), 'planted\n');
+        }),
+      }),
+    ),
+  );
+  const build = result(run, world, 'build');
+  assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+  assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
 });
