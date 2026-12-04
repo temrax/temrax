@@ -1,0 +1,9 @@
+[project]
+name = "temrax-synthetic-suite"
+version = "1.0.0"
+description = "Invented delivery packages of the public synthetic suite."
+requires-python = ">=3.10"
+
+[tool.pytest.ini_options]
+pythonpath = ["tea-timer/reference", "pantry-ledger/reference", "trail-slug/reference"]
+testpaths = ["tea-timer/oracle", "pantry-ledger/oracle", "trail-slug/oracle"]
