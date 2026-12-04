@@ -252,19 +252,53 @@ test('a file entry that names a tag of the approval blob is a broken store', asy
     '-w',
     '--stdin',
   );
-  // `mktree` refuses such an entry, so the forger writes the raw tree: every entry of the tip plus
-  // a file entry under the approval's digest that names the tag.
+  const commit = forgeTree(world, [{ name: sha256(text), object: tag }]);
+  // Git's own listing calls the entry a blob; the store does not believe the mode.
+  assert.match(world.toy.run('ls-tree', commit, '--', sha256(text)), / blob /);
+  await assert.rejects(
+    readApproval(world.store, sha256(text)),
+    refusedWith('approval_store_broken'),
+  );
+  // The twin under its own name, as a blob, reads.
+  forgeTree(world, [{ name: sha256(text), object: target }]);
+  assert.deepEqual(await readApproval(world.store, sha256(text)), approval);
+});
+
+test('a raw tree that names one digest twice is a broken store', async (t) => {
+  const world = await toyWorld(t);
+  const approval = approvalOf(world.scaffold, { approvedAt: '2026-12-04T18:00:00Z' });
+  const text = canonicalText(approval);
+  const target = blob(world, text);
+  const other = blob(world, 'other bytes\n');
+  forgeTree(world, [
+    { name: sha256(text), object: other },
+    { name: sha256(text), object: target },
+  ]);
+  await assert.rejects(
+    readApproval(world.store, sha256(text)),
+    refusedWith('approval_store_broken'),
+  );
+});
+
+/**
+ * Writes a raw tree on top of the approval ref, as a forger with repository access could: every
+ * entry of the tip plus the given ones, in the given order after the sort by name. `mktree` would
+ * refuse a tag behind a file mode or a name twice.
+ */
+function forgeTree(world: ToyWorld, extra: readonly { name: string; object: string }[]): string {
   const { toy, store } = world;
   const tip = toy.run('rev-parse', '--verify', store.ref);
+  const names = new Set(extra.map((entry) => entry.name));
   const entries = toy
     .run('ls-tree', tip)
     .split('\n')
     .map((line) => {
       const [meta, name] = line.split('\t') as [string, string];
       return { name, object: meta.split(' ')[2]! };
-    });
-  entries.push({ name: sha256(text), object: tag });
-  entries.sort((one, other) => (one.name < other.name ? -1 : 1));
+    })
+    .filter((entry) => !names.has(entry.name));
+  entries.push(...extra);
+  entries.sort((one, other) => (one.name < other.name ? -1 : one.name > other.name ? 1 : 0));
   const raw = Buffer.concat(
     entries.map((entry) =>
       Buffer.concat([
@@ -281,10 +315,5 @@ test('a file entry that names a tag of the approval blob is a broken store', asy
   ).trim();
   const commit = toy.run('commit-tree', tree, '-p', tip, '-m', 'forged');
   toy.run('update-ref', store.ref, commit);
-  // Git's own listing calls the entry a blob; the store does not believe the mode.
-  assert.match(toy.run('ls-tree', commit, '--', sha256(text)), / blob /);
-  await assert.rejects(
-    readApproval(world.store, sha256(text)),
-    refusedWith('approval_store_broken'),
-  );
-});
+  return commit;
+}

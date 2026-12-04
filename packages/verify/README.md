@@ -93,15 +93,16 @@ it.
 ref or the entry does not exist (or the digest has another form), and refuse `forged_record` when
 the blob's bytes do not hash to its name or are not exactly the canonical text of a record of the
 kind (a leading byte-order mark included). A symbolic approval ref (even to a missing target), a ref
-to anything but a commit, a tree entry of another mode, type or name form, an entry whose object is
-not itself a blob (Git's listing names the type the mode implies; a forged tree can point a file
-entry at a tag), or a ref name Git refuses is `approval_store_broken`.
+to anything but a commit, a tree entry of another mode, type or name form, a name that appears
+twice, an entry whose object is not itself a blob (Git's listing names the type the mode implies; a
+forged tree can point a file entry at a tag), or a ref name Git refuses is `approval_store_broken`.
 
 Git runs from the full path the caller gives, with an argument vector built here from an allow-list
 of plumbing subcommands, without user or system configuration, hooks, a file-system monitor,
-replace objects, lazy fetch or any transport, with literal pathspecs; the approval commits name an
-invented identity and are not signed. A file read at a commit must be a blob object itself, never a
-tag that leads to one.
+replace objects, grafts, lazy fetch or any transport, with literal pathspecs, and with
+`core.ignorecase` set to how the platform's file system compares names (without case on Windows
+and macOS); the approval commits name an invented identity and are not signed. A file read at a
+commit must be a blob object itself, never a tag that leads to one.
 
 ## Starting a plan (claims 2 and 11)
 
@@ -129,12 +130,18 @@ decides:
 3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
    commit of the repository.
 4. `unsupported_submodule`: the head's tree holds a gitlink.
-5. `dirty_tree`: the repository's index holds a staged change against the head's tree, a file of
-   the head's tree is missing from the working tree or differs in content or mode, or a file is
-   there that the ignore rules do not ignore. The repository's own index is not
-   trusted: a fresh temporary index is read from the head's tree, so every file is compared by
-   content (assume-unchanged and skip-worktree bits and stat data play no part). Ignored files are
-   not part of the bound tree; what execution reads from them is the execution's concern.
+5. `dirty_tree`: the repository's index holds a staged change against the head's tree; or an entry
+   of the head's tree is not on disk exactly: a folder that is not a real folder (a link to a folder
+   counts as changed), a link that is not a link to the same target, a file that is not a regular
+   file with exactly the bytes of its blob (Git hashes it without any conversion: no attribute,
+   line-end, encoding or filter applies, so a checkout that converts line ends is not the bound
+   tree) or, except on Windows, which records none, without the executable bit its mode says; or an
+   untracked file is there that the `.gitignore` files in the working tree do not ignore (named
+   against a fresh index read from the head's tree; the repository's exclude file and configured
+   exclude files are not read). The repository's own index is not trusted for the working tree:
+   its assume-unchanged and skip-worktree bits and its stat data play no part. Ignored files are
+   not part of the bound tree, and a `.gitignore` file that is itself untracked can ignore itself;
+   what execution reads from them is the execution's concern.
 6. `base_not_ancestor`: the base is not an ancestor of the head.
 7. `untrusted_configuration`: the base plan's configuration digest or unknown policy is not the
    base's (`baseConfiguration`), or the store's ref is not the base's `git.approvalRef`.

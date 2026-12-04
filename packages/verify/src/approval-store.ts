@@ -79,7 +79,8 @@ async function readEntries(store: ApprovalStore, tip: string): Promise<Map<strin
   const entries = new Map<string, string>();
   for (const entry of listing.split('\0').filter((text) => text.length > 0)) {
     const match = entryForm.exec(entry);
-    if (!match) throw new VerifyRefusal('approval_store_broken');
+    // A raw tree can name one entry twice; only the last would remain in the map.
+    if (!match || entries.has(match[2]!)) throw new VerifyRefusal('approval_store_broken');
     entries.set(match[2]!, match[1]!);
   }
   // The mode says blob; the object itself must be one (a forged tree can name a tag).

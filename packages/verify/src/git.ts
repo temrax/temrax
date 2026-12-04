@@ -4,7 +4,8 @@
 // lazy fetch or any transport, and with literal pathspecs. The repository's own configuration is
 // read before anything else and must hold only keys that start no program and move no path.
 import { execFile } from 'node:child_process';
-import { mkdtemp, rm } from 'node:fs/promises';
+import type { Stats } from 'node:fs';
+import { lstat, mkdtemp, readlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { VerifyRefusal } from './refusal.ts';
@@ -21,8 +22,6 @@ const subcommands: ReadonlySet<string> = new Set([
   'cat-file',
   'ls-tree',
   'read-tree',
-  'update-index',
-  'diff-files',
   'diff-index',
   'ls-files',
   'merge-base',
@@ -35,6 +34,8 @@ const subcommands: ReadonlySet<string> = new Set([
   'commit-tree',
   'update-ref',
 ]);
+// Windows and macOS file systems compare names without case by default.
+const foldsNames = process.platform === 'win32' || process.platform === 'darwin';
 // A hooks folder that never exists: `update-ref` never starts the repository's own hooks.
 const noHooks = '/dev/null/temrax-no-hooks';
 // A fixed, visibly invented identity: an approval commit names no person.
@@ -55,6 +56,8 @@ function environment(): NodeJS.ProcessEnv {
     GIT_CONFIG_SYSTEM: '/dev/null',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_NO_REPLACE_OBJECTS: '1',
+    // A graft file that never exists: `info/grafts` cannot add parents to a commit.
+    GIT_GRAFT_FILE: '/dev/null/temrax-no-grafts',
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',
@@ -94,6 +97,10 @@ export function runGit(
         `core.hooksPath=${noHooks}`,
         '-c',
         'core.fsmonitor=false',
+        // Names compare as the file system compares them: on a case-sensitive one, a case variant
+        // of a tracked path is another, untracked file.
+        '-c',
+        `core.ignorecase=${foldsNames}`,
         ...args,
       ],
       {
@@ -176,31 +183,102 @@ export async function isAncestor(target: GitRepository, older: string, newer: st
   throw new VerifyRefusal('git_failed');
 }
 
+interface TreeEntry {
+  readonly mode: string;
+  readonly object: string;
+  readonly path: string;
+}
+
+/** Every entry of the commit's tree, folders before what they hold. */
+async function treeEntries(target: GitRepository, commit: string): Promise<TreeEntry[]> {
+  const listing = await gitText(target, ['ls-tree', '-r', '-t', '-z', '--full-tree', commit]);
+  return listing
+    .split('\0')
+    .filter((entry) => entry.length > 0)
+    .map((entry) => {
+      const match = /^(\d{6}) [a-z]+ ([0-9a-f]{40}|[0-9a-f]{64})\t(.+)$/su.exec(entry);
+      if (!match) throw new VerifyRefusal('git_failed');
+      return { mode: match[1]!, object: match[2]!, path: match[3]! };
+    });
+}
+
+// Windows records no executable bit; elsewhere the bit must say what the mode says.
+const recordsExecutableBit = process.platform !== 'win32';
+
 /**
- * Whether the repository's index holds no staged change against the commit's tree, every file of
- * that tree is in the working tree with the same content and mode, and no other file is there that
- * the ignore rules do not ignore. For the working tree the repository's own index is never trusted
- * (its assume-unchanged and skip-worktree bits, its stat data): a fresh temporary index is read from
- * the commit's tree, so Git compares every file by content.
+ * Whether every entry of the tree is on disk exactly: a folder as a real folder, a link as a link
+ * to the same target, a file as a regular file with the executable bit of its mode and exactly the
+ * bytes of its blob. Bytes are hashed by Git without any conversion (no attribute, line-end,
+ * encoding or filter), so nothing on disk can be normalized into the bound content.
+ */
+async function isTreeOnDisk(target: GitRepository, entries: readonly TreeEntry[]) {
+  const files: TreeEntry[] = [];
+  const links: { readonly object: string; readonly bytes: Buffer }[] = [];
+  for (const entry of entries) {
+    // A path holding a line feed cannot be named on a line to Git.
+    if (entry.path.includes('\n')) return false;
+    const path = join(target.repository, ...entry.path.split('/'));
+    let status: Stats;
+    try {
+      status = await lstat(path);
+    } catch {
+      return false;
+    }
+    if (entry.mode === '040000') {
+      if (!status.isDirectory()) return false;
+    } else if (entry.mode === '120000') {
+      if (!status.isSymbolicLink()) return false;
+      links.push({ object: entry.object, bytes: await readlink(path, { encoding: 'buffer' }) });
+    } else if (entry.mode === '100644' || entry.mode === '100755') {
+      if (!status.isFile()) return false;
+      const executable = (status.mode & 0o111) !== 0;
+      if (recordsExecutableBit && executable !== (entry.mode === '100755')) return false;
+      files.push(entry);
+    } else return false;
+  }
+  if (files.length > 0) {
+    const hashed = (
+      await gitText(
+        target,
+        ['hash-object', '--no-filters', '--stdin-paths'],
+        Buffer.from(files.map((file) => file.path).join('\n') + '\n', 'utf8'),
+      )
+    )
+      .split('\n')
+      .filter((line) => line.length > 0);
+    if (hashed.length !== files.length) return false;
+    if (hashed.some((object, index) => object !== files[index]!.object)) return false;
+  }
+  for (const link of links) {
+    const object = (
+      await gitText(target, ['hash-object', '--no-filters', '--stdin'], link.bytes)
+    ).trim();
+    if (object !== link.object) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether the working tree holds the commit's tree exactly and nothing else that counts: no staged
+ * change in the repository's index, every entry on disk byte for byte (`isTreeOnDisk`), and no
+ * untracked file that the `.gitignore` files in the working tree do not ignore. The repository's own
+ * index is not trusted for the working tree (its assume-unchanged and skip-worktree bits, its stat
+ * data); its exclude file and configured exclude files are not read.
  */
 export async function isWorkingTreeClean(target: GitRepository, commit: string) {
   // A staged change is a change too; this compares index entries with the tree only.
   const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
   if (staged.code === 1) return false;
   if (staged.code !== 0) throw new VerifyRefusal('git_failed');
+  if (!(await isTreeOnDisk(target, await treeEntries(target, commit)))) return false;
+  // Untracked files are named against a fresh index read from the commit's tree.
   const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
   try {
     const index = join(folder, 'index');
     await gitText(target, ['read-tree', commit], undefined, index);
-    // Exit 1 only says that some entry needs an update; `diff-files` then names it as changed.
-    const refreshed = await runGit(target, ['update-index', '-q', '--refresh'], undefined, index);
-    if (refreshed.code !== 0 && refreshed.code !== 1) throw new VerifyRefusal('git_failed');
-    const differs = await runGit(target, ['diff-files', '--quiet'], undefined, index);
-    if (differs.code === 1) return false;
-    if (differs.code !== 0) throw new VerifyRefusal('git_failed');
     const others = await gitText(
       target,
-      ['ls-files', '--others', '--exclude-standard', '-z'],
+      ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z'],
       undefined,
       index,
     );

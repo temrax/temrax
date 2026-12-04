@@ -85,6 +85,7 @@ export function toyFiles(unknown: 'broad' | 'block' = 'broad'): Record<string, s
       schemaVersion: 4,
       evidence: { verify: { unknown }, git: { approvalRef: 'refs/temrax/approvals' } },
     }),
+    '.gitignore': 'toy-build-output/\n',
     'docs/toy.md': '# Toy\n\nThe toy library.\nIt adds two numbers.\n',
     'toy/src/alpha.ts': 'export const alpha = 1;\n',
     'toy/src/beta.ts': 'export const beta = 2;\n',
