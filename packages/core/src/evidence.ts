@@ -151,6 +151,19 @@ export interface RunnerPlugin {
 }
 
 /**
+ * How one runner's test graph reaches verification (REQ-VERIFY-002): the modules each of its tests
+ * loads, for impact selection. `produce` returns the graph text for the bound tree `tree` (a full
+ * Git object ID) as the runner computes it in that tree's checkout, or throws when it cannot. The
+ * entry layer supplies it; verification reads the text exactly, binds it to its tree and runner, and
+ * owns the cache.
+ */
+export interface TestGraphSource {
+  readonly runner: string;
+  readonly runnerVersion: number;
+  produce(tree: string): Promise<string>;
+}
+
+/**
  * The marker store (REQ-VCS-007, record 0008 decision 3). `read` gives the stored marker record
  * as text, or `null` when none was ever written; a stored record that cannot be read throws and
  * is never `null`. `compareAndSet` writes `next` only while the stored record still equals

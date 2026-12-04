@@ -1,10 +1,10 @@
 # @temrax/verify
 
-Verification in the Evidence context: the base plan, the binding of a verification plan, plan
-approval as a Git object, the start rule for an approved plan, checker provenance and the
-mixed-change guard. Dependency table row 8: it depends on `@temrax/schema` and `@temrax/core` only
-(the supervisor and slots join with execution). Impact selection, execution, reuse, the recheck,
-the marker and the `verify` command build on it.
+Verification in the Evidence context: the base plan, impact selection over the stack adapter's
+answers and a test graph, the binding of a verification plan, plan approval as a Git object, the
+start rule for an approved plan, checker provenance and the mixed-change guard. Dependency table row
+8: it depends on `@temrax/schema` and `@temrax/core` only (the supervisor and slots join with
+execution). Execution, reuse, the recheck, the marker and the `verify` command build on it.
 
 The records are those of `@temrax/schema/verify` (version 1); see
 [the design note](../../docs/design/verify-contracts.md).
@@ -46,6 +46,137 @@ sorted. It is pure and read back through the schema reader as well.
 `fixed` for a fixed group; else `risk` for a group with a step whose `risks` include a risk class the
 contract head names; else, while the selection is `unknown`, `unknown` for every group (the broad
 run).
+
+## Planning a change (REQ-VERIFY-002, REQ-VERIFY-003, claim 4)
+
+`planChange(input)` asks the stack adapter and builds the base plan of a change. Its input is the
+stack adapter (`StackAdapter` of `@temrax/core/evidence`, bound to the candidate's tree), the base
+commit, the bound tree's object ID (`tree`) and every path in that tree (`treePaths`, as Git lists
+the tree recursively), the changed paths between base and candidate, the base's configuration
+digest and unknown policy, the environment profile digest, the contract head and the test graphs
+(`graphs`: the graph sources of the runners that have one, and the graph cache or `null`). It
+answers `planned` with the base plan and the selection, or `blocked` with a reason and the
+unknown paths. In this order:
+
+1. `describe`. A refused or invalid answer is `blocked` `adapter_refused`. Its fixed steps form
+   the group `fixed`, each step marked fixed whatever the answer said.
+2. `affected` of the changed paths. A refused or invalid answer is `blocked` `adapter_refused`
+   (the selection is `UNKNOWN` with every changed path unknown; there is nothing to run broadly).
+3. `steps` of the answer's groups with all their members (the whole groups). A refused or invalid
+   answer is `blocked` `adapter_refused`; so is an answer in which a requested group has no step,
+   a step names a group that was not requested, or a group's test steps together do not hold every
+   member that was requested for it (an adapter that drops a test cannot plan).
+4. The groups that must stay whole: a group whose steps hold a fixed step, or a step with a risk
+   class the contract head names (REQ-VERIFY-005).
+5. The test graphs, only when the `affected` answer names no unknown path: `graphFor` for each
+   graph source (below), keyed by the tree, the source's runner and version, the adapter's name and
+   version, the configuration digest and the profile digest.
+6. `selectImpact` (below). A `blocked` selection is the answer.
+7. `steps` again, only for the groups the selection narrowed, with their selected members. A
+   refused or invalid answer, or one that fails the checks of step 3, keeps those groups whole with
+   the steps of step 3: a narrower plan is never forced on the adapter.
+8. `basePlan` of the base, the configuration, the adapter's name and version, the changed paths,
+   the selection's unknown paths and the groups (`fixed` first, then the selected groups with
+   their steps).
+
+Anything the base plan refuses is thrown as `invalid_plan`, as there.
+
+`selectImpact(input)` is the selection itself, a pure function. Its input is the changed paths,
+the tree's paths, the `affected` result (answered, refused or invalid), the graph lookups, the
+contract head and the groups that must stay whole (`whole`). The first rule that applies decides:
+
+1. **The adapter could not answer** (`affected` refused or invalid): `blocked` `adapter_refused`,
+   every changed path unknown.
+2. **A criterion test no group holds:** a test of a criterion of the contract head that is a
+   member of no group of the answer is `blocked` `uncovered` with those tests (`tests`, sorted):
+   the mandatory set cannot run.
+3. **Unmapped paths** (the answer's `unknown` is not empty): selection `unknown`, reason
+   `unmapped`, those paths unknown, every group of the answer whole.
+4. **A graph failed** (any lookup `failed`) while a path changed: selection `unknown`, reason
+   `graph_failed`, every changed path unknown, every group whole.
+5. **Never an empty selection on unknown:** an `unknown` selection (rule 3 or 4) whose answer has
+   no group is `blocked` `selection_unknown` with its unknown paths.
+6. Otherwise the selection is `complete` and a group is narrowed only when all of these hold:
+   at least one graph was found; every changed path is a module of the graphs found (a changed
+   path no graph knows could reach any test some other way, so nothing is narrowed); the group is
+   not in `whole`. A narrowed group keeps each member that:
+   - changed itself;
+   - is a test of a criterion of the contract head;
+   - is not a test of any graph found (the graphs cannot speak for it);
+   - reaches a changed path through the imports of the graphs (a test reaches itself and,
+     transitively, every module its modules import);
+   - reaches an open module, or a module that is not one of the tree's paths (an ignored or built
+     file, which a change of its sources would not name).
+     A narrowed group with no member left is not planned.
+
+A selection answers `selected` with `selection` (`complete` or `unknown`), `reason` (`null`,
+`unmapped` or `graph_failed`), `unknown` (sorted, within the changed paths), `groups` (each with
+its members, sorted by group, members sorted), `narrowed` (the names of the narrowed groups, sorted)
+and `whole` (the names of the groups planned whole, sorted). A blocked one answers `blocked` with
+`reason`, `unknown` (every changed path for `adapter_refused`, the unknown paths for
+`selection_unknown`, none for `uncovered`) and `tests` (the uncovered criterion tests, else none),
+and `planChange` passes it on unchanged. An `unknown` selection never narrows: under
+`verify.unknown` `broad` every group of the answer runs and no approval can exclude one
+(`mandatoryGroups`); under `block` the start refuses (`admitPlan` rule 10). Without graph sources
+nothing is narrowed: tier 1 plans the whole suite.
+
+What the graph cannot see stays a residual risk the plan names: a file a test reads at run time
+without importing it, when that file is also imported elsewhere. A changed file that is no module
+of any graph never narrows anything.
+
+## Test graph
+
+A test graph is what one runner's graph source answers for one tree: canonical JSON text (as
+`canonicalJson` writes it, at most 32 MiB) of the form
+
+| Field           | Value                                                                                                                                                                                                                                                                                          |
+| --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaVersion` | `1`                                                                                                                                                                                                                                                                                            |
+| `kind`          | `test-graph`                                                                                                                                                                                                                                                                                   |
+| `tree`          | the tree's object ID (40 or 64 lowercase hex digits)                                                                                                                                                                                                                                           |
+| `runner`        | identifier `[a-z][a-z0-9_-]{0,63}`                                                                                                                                                                                                                                                             |
+| `runnerVersion` | integer from 1 to 2147483647                                                                                                                                                                                                                                                                   |
+| `tests`         | the runner's test files, each the path of a module, sorted, unique                                                                                                                                                                                                                             |
+| `modules`       | at most 262144 records `{ path, imports, open }`, sorted by `path`, unique: `imports` the paths of the modules it loads, each a module of the graph, sorted, unique; `open` `true` when it loads anything the graph cannot name as a module (a computed import, a file outside the repository) |
+
+Paths are repository-relative POSIX paths in the record form of `@temrax/schema/verify`. Sorting is
+by UTF-16 code units. Modules from installed packages are not part of the graph: a change of the
+manifests or lock file names no module and so never narrows.
+
+`readTestGraph(text)` reads a graph exactly and throws `TestGraphRefusal` with `invalid_json` (not
+JSON), `unsupported_version` (`schemaVersion` another integer from 2), or `invalid_document`
+(anything else: a version that is not an integer of at least 1, text that is not exactly the
+canonical text of its value, a byte-order mark, another or a missing field, a value of another
+type or form, an unsorted or repeated list, a test or import that is no module).
+
+`TestGraphSource` (`@temrax/core/evidence`) is how a runner's graph reaches verification: `runner`,
+`runnerVersion` and `produce(tree)`, which returns the graph text for the bound tree's checkout or
+throws.
+
+## Graph cache
+
+`graphFor({ key, source, cache })` returns `found` with the graph and its `origin` (`cache` or
+`produced`), or `failed` with a reason. The key is `tree`, `runner` (`runner`, `runnerVersion`),
+`adapter` (`name`, `version`), `configuration` and `profile`. The cache (`folder`, and the
+`candidate` working tree it must stay away from) is an existing folder outside the candidate:
+`checkProvenance` over it (role `cache`) refuses `candidate_source` when its real path is the
+candidate's working tree, lies below it or holds it, and `unresolvable_source` when it does not
+exist or the path is not absolute; either is thrown before anything is read. Its entries are files
+named `graphCacheEntryName(key)`, the SHA-256 of the key's canonical text and `.json`, holding the
+canonical text of `{ schemaVersion: 1, kind: 'test-graph-cache', key, graph }`.
+
+1. An entry is used only when it is a regular file (not a link) of at most 32 MiB of UTF-8 text
+   that is exactly the canonical text of such a record, its `key` equals the key asked for in
+   every field, its graph reads with `readTestGraph`, and the graph's `tree`, `runner` and
+   `runnerVersion` are the key's. Anything else is no entry, never an error and never a graph.
+2. Without an entry, `produce(tree)` is asked. A throw is `failed` `producer_failed`; a refusal of
+   `readTestGraph` is `failed` with its code; a graph whose `tree`, `runner` or `runnerVersion` is
+   not the key's is `failed` `foreign_graph`.
+3. A produced graph is written as the entry (a new file renamed over the old one); a write that
+   fails leaves the result as it is.
+
+Every graph a lookup finds is bound to exactly the inputs of its key; a stale or foreign graph is
+never used.
 
 ## Binding (REQ-VERIFY-004)
 

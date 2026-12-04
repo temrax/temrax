@@ -1,0 +1,357 @@
+// Claim 4 and REQ-VERIFY-002/-003: impact selection misses no test the change reaches, a selection
+// error is UNKNOWN and never empty or narrower, and the clean mapped twin runs the narrowed selection.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { StepGroup } from '@temrax/core/evidence';
+import {
+  mandatoryGroups,
+  planChange,
+  selectImpact,
+  type ChangePlanInput,
+  type GraphLookup,
+  type ImpactInput,
+} from '../src/index.ts';
+import {
+  invalidAnswer,
+  refusedAnswer,
+  toyAdapter,
+  toyAffected,
+  toyDigest,
+  toyGraph,
+  toySource,
+  toyStepsFor,
+  toyTests,
+  toyTree,
+  toyTreePaths,
+  type ToyAdapterOptions,
+} from './support/impact.ts';
+import { toyContract } from './support/world.ts';
+
+const found: GraphLookup = { outcome: 'found', graph: toyGraph(), origin: 'produced' };
+const contract = toyContract({ risks: [] });
+
+function select(changed: readonly string[], overrides: Partial<ImpactInput> = {}) {
+  return selectImpact({
+    changed,
+    treePaths: toyTreePaths,
+    affected: toyAffected(),
+    graphs: [found],
+    contract,
+    whole: [],
+    ...overrides,
+  });
+}
+function members(selection: ReturnType<typeof select>, group = 'toy-unit'): readonly string[] {
+  assert.equal(selection.outcome, 'selected');
+  return selection.groups.find((one) => one.group === group)?.members ?? [];
+}
+// Always planned: the test of an open module and the test of a built file outside the tree.
+const always = ['toy/test/built.test.ts', 'toy/test/dynamic.test.ts'];
+
+test('claim 4: a changed shared module selects every test that reaches it, directly or not', () => {
+  const selection = select(['toy/src/shared.ts']);
+  assert.deepEqual(members(selection), [
+    'toy/test/alpha.test.ts', // through alpha.ts
+    ...always,
+    'toy/test/shared.test.ts',
+  ]);
+  assert.equal(selection.outcome === 'selected' && selection.selection, 'complete');
+  assert.deepEqual(selection.outcome === 'selected' && selection.narrowed, ['toy-unit']);
+  // Transitively: gamma.test reaches beta.ts through gamma.ts.
+  assert.deepEqual(members(select(['toy/src/beta.ts'])), [
+    'toy/test/beta.test.ts',
+    ...always,
+    'toy/test/gamma.test.ts',
+  ]);
+});
+
+test('claim 4: a changed test runs itself; a criterion test and a test no graph knows always run', () => {
+  assert.deepEqual(members(select(['toy/test/gamma.test.ts'])), [
+    ...always,
+    'toy/test/gamma.test.ts',
+  ]);
+  const criterion = toyContract({
+    risks: [],
+    criteria: [{ id: 'toy-criterion', tests: ['toy/test/beta.test.ts'] }],
+  });
+  assert.deepEqual(members(select(['toy/src/shared.ts'], { contract: criterion })), [
+    'toy/test/alpha.test.ts',
+    'toy/test/beta.test.ts',
+    ...always,
+    'toy/test/shared.test.ts',
+  ]);
+  const extra = 'toy/test/extra.test.ts';
+  const affected = toyAffected([], [{ group: 'toy-unit', members: [...toyTests, extra].sort() }]);
+  assert.ok(members(select(['toy/src/shared.ts'], { affected })).includes(extra));
+});
+
+test('claim 4: open modules and modules outside the tree keep their tests; the twin drops them', () => {
+  // Twin: the same graph with the open flag cleared and the built file in the tree.
+  const closed = toyGraph({
+    modules: toyGraph().modules.map((module) => ({ ...module, open: false })),
+  });
+  const selection = select(['toy/src/shared.ts'], {
+    graphs: [{ outcome: 'found', graph: closed, origin: 'produced' }],
+    treePaths: [...toyTreePaths, 'toy/dist/out.js'].sort(),
+  });
+  assert.deepEqual(members(selection), ['toy/test/alpha.test.ts', 'toy/test/shared.test.ts']);
+});
+
+test('claim 4: a changed path no graph knows narrows nothing, the selection stays complete', () => {
+  for (const path of ['docs/toy.md', 'package.json', 'toy/src/deleted.ts']) {
+    const selection = select(['toy/src/shared.ts', path]);
+    assert.equal(selection.outcome, 'selected');
+    assert.equal(selection.outcome === 'selected' && selection.selection, 'complete');
+    assert.deepEqual(members(selection), toyTests, path);
+    assert.deepEqual(selection.outcome === 'selected' && selection.narrowed, []);
+  }
+  // Without a graph (tier 1) every group runs whole.
+  assert.deepEqual(members(select(['toy/src/shared.ts'], { graphs: [] })), toyTests);
+});
+
+test('REQ-VERIFY-003: an unmapped path is UNKNOWN and runs every group whole; the mapped twin narrows', () => {
+  const affected = toyAffected(['toy/assets/logo.bin']);
+  const unknown = select(['toy/assets/logo.bin', 'toy/src/shared.ts'], { affected });
+  assert.deepEqual(unknown, {
+    outcome: 'selected',
+    selection: 'unknown',
+    reason: 'unmapped',
+    unknown: ['toy/assets/logo.bin'],
+    groups: [{ group: 'toy-unit', members: toyTests }],
+    narrowed: [],
+    whole: ['toy-unit'],
+  });
+  assert.equal(members(select(['toy/src/shared.ts'])).length, 4);
+});
+
+test('REQ-VERIFY-003: a failed graph is UNKNOWN over every changed path, never a narrower run', () => {
+  for (const reason of [
+    'producer_failed',
+    'invalid_document',
+    'unsupported_version',
+    'foreign_graph',
+  ] as const) {
+    const selection = select(['toy/src/beta.ts', 'toy/src/shared.ts'], {
+      graphs: [found, { outcome: 'failed', reason }],
+    });
+    assert.deepEqual(selection, {
+      outcome: 'selected',
+      selection: 'unknown',
+      reason: 'graph_failed',
+      unknown: ['toy/src/beta.ts', 'toy/src/shared.ts'],
+      groups: [{ group: 'toy-unit', members: toyTests }],
+      narrowed: [],
+      whole: ['toy-unit'],
+    });
+  }
+  // With nothing changed a failed graph decides nothing.
+  const quiet = select([], { graphs: [{ outcome: 'failed', reason: 'producer_failed' }] });
+  assert.equal(quiet.outcome === 'selected' && quiet.selection, 'complete');
+});
+
+test('claim 4: an adapter that cannot answer blocks; an unknown selection is never empty', () => {
+  for (const affected of [refusedAnswer, invalidAnswer])
+    assert.deepEqual(select(['toy/src/shared.ts'], { affected }), {
+      outcome: 'blocked',
+      reason: 'adapter_refused',
+      unknown: ['toy/src/shared.ts'],
+      tests: [],
+    });
+  const empty = toyAffected(['toy/assets/logo.bin'], []);
+  assert.deepEqual(select(['toy/assets/logo.bin'], { affected: empty }), {
+    outcome: 'blocked',
+    reason: 'selection_unknown',
+    unknown: ['toy/assets/logo.bin'],
+    tests: [],
+  });
+  // Twin: a complete answer without groups plans nothing to test, which is no error.
+  const none = select(['docs/toy.md'], { affected: toyAffected([], []), graphs: [] });
+  assert.equal(none.outcome === 'selected' && none.groups.length, 0);
+});
+
+test('REQ-VERIFY-002: a criterion test no group holds blocks as uncovered', () => {
+  const criterion = toyContract({
+    risks: [],
+    criteria: [
+      { id: 'toy-criterion', tests: ['toy/test/missing.test.ts', 'toy/test/beta.test.ts'] },
+    ],
+  });
+  assert.deepEqual(select(['toy/src/shared.ts'], { contract: criterion }), {
+    outcome: 'blocked',
+    reason: 'uncovered',
+    unknown: [],
+    tests: ['toy/test/missing.test.ts'],
+  });
+});
+
+test('REQ-VERIFY-005: a group that must stay whole is never narrowed; its neighbour is', () => {
+  const groups: StepGroup[] = [
+    { group: 'toy-risk', members: ['toy/test/beta.test.ts', 'toy/test/gamma.test.ts'] },
+    { group: 'toy-unit', members: toyTests },
+  ];
+  const selection = select(['toy/src/shared.ts'], {
+    affected: toyAffected([], groups),
+    whole: ['toy-risk'],
+  });
+  assert.equal(selection.outcome, 'selected');
+  assert.deepEqual(members(selection, 'toy-risk'), groups[0]!.members);
+  assert.equal(members(selection, 'toy-unit').length, 4);
+  assert.deepEqual(selection.outcome === 'selected' && selection.whole, ['toy-risk']);
+});
+
+function planInput(adapter: ToyAdapterOptions = {}, overrides: Partial<ChangePlanInput> = {}) {
+  const stub = toyAdapter(adapter);
+  const source = toySource();
+  const input: ChangePlanInput = {
+    adapter: stub,
+    base: 'b'.repeat(40),
+    tree: toyTree,
+    treePaths: toyTreePaths,
+    changed: ['toy/src/shared.ts'],
+    configuration: { digest: toyDigest, unknownPolicy: 'broad' },
+    profile: 'e'.repeat(64),
+    contract,
+    graphs: { sources: [source], cache: null },
+    ...overrides,
+  };
+  return { input, stub, source };
+}
+
+test('planChange: whole steps first, then steps of the narrowed group with its selected members', async () => {
+  const { input, stub, source } = planInput();
+  const plan = await planChange(input);
+  assert.equal(plan.outcome, 'planned');
+  assert.deepEqual(
+    stub.calls.map((call) => call.operation),
+    ['describe', 'affected', 'steps', 'steps'],
+  );
+  assert.deepEqual(stub.calls[3]!.input, [
+    {
+      group: 'toy-unit',
+      members: ['toy/test/alpha.test.ts', ...always, 'toy/test/shared.test.ts'],
+    },
+  ]);
+  assert.deepEqual(source.produced, [toyTree]);
+  if (plan.outcome !== 'planned') return;
+  assert.equal(plan.basePlan.selection, 'complete');
+  assert.deepEqual(
+    plan.basePlan.groups.map((group) => [group.group, group.fixed]),
+    [
+      ['fixed', true],
+      ['toy-unit', false],
+    ],
+  );
+  const unit = plan.basePlan.steps.find((step) => step.class === 'test')!;
+  assert.deepEqual(unit.members, ['toy/test/alpha.test.ts', ...always, 'toy/test/shared.test.ts']);
+});
+
+test('planChange: an adapter that cannot plan the narrower group runs it whole, never less', async () => {
+  for (const narrow of [
+    () => refusedAnswer,
+    // An answer that drops a requested member cannot plan.
+    (groups: readonly StepGroup[]) =>
+      toyStepsFor([{ group: groups[0]!.group, members: groups[0]!.members.slice(1) }]),
+  ]) {
+    const { input } = planInput({
+      steps: (groups, call) => (call === 1 ? toyStepsFor(groups) : narrow(groups)),
+    });
+    const plan = await planChange(input);
+    assert.equal(plan.outcome, 'planned');
+    if (plan.outcome !== 'planned') return;
+    const unit = plan.basePlan.steps.find((step) => step.class === 'test')!;
+    assert.deepEqual(unit.members, toyTests);
+    assert.deepEqual([plan.selection.narrowed, plan.selection.whole], [[], ['toy-unit']]);
+  }
+});
+
+test('planChange: an adapter that refuses describe, affected or the whole steps blocks', async () => {
+  const refusals: ToyAdapterOptions[] = [
+    { describe: refusedAnswer },
+    { affected: () => invalidAnswer },
+    { steps: () => refusedAnswer },
+    // A whole-steps answer without a step for the group, or with a foreign group.
+    { steps: () => toyStepsFor([]) },
+    { steps: () => toyStepsFor([{ group: 'toy-other', members: toyTests }]) },
+  ];
+  for (const adapter of refusals) {
+    const { input } = planInput(adapter);
+    assert.deepEqual(await planChange(input), {
+      outcome: 'blocked',
+      reason: 'adapter_refused',
+      unknown: ['toy/src/shared.ts'],
+      tests: [],
+    });
+  }
+});
+
+test('planChange: an unmapped path asks no graph and plans the broad run; under block too', async () => {
+  for (const unknownPolicy of ['broad', 'block'] as const) {
+    const { input, source, stub } = planInput(
+      { affected: () => toyAffected(['toy/assets/logo.bin']) },
+      {
+        changed: ['toy/assets/logo.bin', 'toy/src/shared.ts'],
+        configuration: { digest: toyDigest, unknownPolicy },
+      },
+    );
+    const plan = await planChange(input);
+    assert.deepEqual(source.produced, []);
+    assert.equal(stub.calls.filter((call) => call.operation === 'steps').length, 1);
+    assert.equal(plan.outcome, 'planned');
+    if (plan.outcome !== 'planned') return;
+    assert.deepEqual(
+      [plan.basePlan.selection, plan.basePlan.unknown, plan.basePlan.unknownPolicy],
+      ['unknown', ['toy/assets/logo.bin'], unknownPolicy],
+    );
+    // Every group is mandatory while the selection is unknown: no approval narrows the run.
+    assert.deepEqual(
+      [...mandatoryGroups(plan.basePlan, contract)],
+      [
+        ['fixed', 'fixed'],
+        ['toy-unit', 'unknown'],
+      ],
+    );
+  }
+});
+
+test('planChange: a group with a fixed or a contract risk step stays whole', async () => {
+  for (const overrides of [{ fixed: true }, { risks: ['toy-risk'] }]) {
+    const { input, stub } = planInput(
+      { steps: (groups) => toyStepsFor(groups, overrides) },
+      { contract: toyContract({ risks: ['toy-risk'] }) },
+    );
+    const plan = await planChange(input);
+    assert.equal(plan.outcome, 'planned');
+    assert.equal(stub.calls.filter((call) => call.operation === 'steps').length, 1);
+    if (plan.outcome === 'planned') assert.deepEqual(plan.selection.whole, ['toy-unit']);
+  }
+  // Twin: a risk class the contract does not name narrows as before.
+  const { input } = planInput({ steps: (groups) => toyStepsFor(groups, { risks: ['toy-risk'] }) });
+  const plan = await planChange(input);
+  assert.ok(plan.outcome === 'planned' && plan.selection.narrowed.includes('toy-unit'));
+});
+
+test('planChange: own use without graph sources plans the whole suite (tier 1)', async () => {
+  const { input, stub } = planInput({}, { graphs: { sources: [], cache: null } });
+  const plan = await planChange(input);
+  assert.equal(plan.outcome, 'planned');
+  assert.equal(stub.calls.filter((call) => call.operation === 'steps').length, 1);
+  if (plan.outcome === 'planned') {
+    assert.deepEqual(plan.selection.whole, ['toy-unit']);
+    assert.deepEqual(plan.basePlan.steps.find((step) => step.class === 'test')!.members, toyTests);
+  }
+});
+
+test('planChange: a producer that fails makes the selection UNKNOWN; the plan is the broad run', async () => {
+  const failing = toySource(() => {
+    throw new Error('toy producer failed');
+  });
+  const { input } = planInput({}, { graphs: { sources: [failing], cache: null } });
+  const plan = await planChange(input);
+  assert.equal(plan.outcome, 'planned');
+  if (plan.outcome !== 'planned') return;
+  assert.deepEqual(
+    [plan.selection.reason, plan.basePlan.selection, plan.basePlan.unknown],
+    ['graph_failed', 'unknown', ['toy/src/shared.ts']],
+  );
+  assert.deepEqual(plan.basePlan.steps.find((step) => step.class === 'test')!.members, toyTests);
+});

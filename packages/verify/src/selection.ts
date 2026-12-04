@@ -1,0 +1,305 @@
+// Impact selection (REQ-VERIFY-002, REQ-VERIFY-003, REQ-VERIFY-005, claim 4): which of the stack
+// adapter's groups and members a change must run. A selection that cannot be made is `UNKNOWN` and
+// never narrower than the adapter's answer; a test graph narrows a group only when every changed
+// path is a module it knows. Fixed and risk groups, changed tests, criterion tests and tests the
+// graphs cannot speak for always run.
+import type {
+  StackAdapter,
+  StackResult,
+  StepDraft,
+  StepGroup,
+  TestGraphSource,
+  UnknownPolicy,
+} from '@temrax/core/evidence';
+import type { BasePlan, ContractHead } from '@temrax/schema/verify';
+import { graphFor, type GraphCache, type GraphLookup } from './graph-cache.ts';
+import { reachOfTests, type TestGraph } from './graph.ts';
+import { basePlan, type AdapterGroup } from './plan.ts';
+
+export type ImpactBlockReason = 'adapter_refused' | 'uncovered' | 'selection_unknown';
+export interface ImpactBlocked {
+  readonly outcome: 'blocked';
+  readonly reason: ImpactBlockReason;
+  /** Every changed path (`adapter_refused`), the unknown paths (`selection_unknown`), else none. */
+  readonly unknown: readonly string[];
+  /** The criterion tests no group holds (`uncovered`), else none. */
+  readonly tests: readonly string[];
+}
+export type ImpactReason = 'unmapped' | 'graph_failed';
+export interface ImpactSelected {
+  readonly outcome: 'selected';
+  readonly selection: 'complete' | 'unknown';
+  readonly reason: ImpactReason | null;
+  readonly unknown: readonly string[];
+  /** The groups to plan with their members, sorted by group; members sorted. */
+  readonly groups: readonly StepGroup[];
+  /** The groups that lost a member to the selection (a group that lost all is not planned). */
+  readonly narrowed: readonly string[];
+  /** The groups planned with all their members. */
+  readonly whole: readonly string[];
+}
+export type ImpactSelection = ImpactSelected | ImpactBlocked;
+
+export interface ImpactInput {
+  /** Every path changed between base and candidate. */
+  readonly changed: readonly string[];
+  /** Every path of the bound tree. */
+  readonly treePaths: readonly string[];
+  /** The stack adapter's `affected` result for `changed`. */
+  readonly affected: StackResult<'affected'>;
+  /** The test graph lookups of the runners that have a graph source. */
+  readonly graphs: readonly GraphLookup[];
+  /** The contract head: its criterion tests always run. */
+  readonly contract: ContractHead;
+  /** The groups that must stay whole (a fixed step, or a risk class the contract names). */
+  readonly whole: readonly string[];
+}
+
+const byText = (one: string, other: string) => (one < other ? -1 : one > other ? 1 : 0);
+const sortedSet = (values: Iterable<string>) => [...new Set(values)].sort(byText);
+
+function blocked(
+  reason: ImpactBlockReason,
+  unknown: readonly string[],
+  tests: readonly string[],
+): ImpactBlocked {
+  return { outcome: 'blocked', reason, unknown, tests };
+}
+
+/** Whether a test must run: what it reaches meets the change, or the graphs cannot tell. */
+function mustRun(
+  member: string,
+  reach: ReturnType<typeof reachOfTests>,
+  changed: ReadonlySet<string>,
+  criteria: ReadonlySet<string>,
+): boolean {
+  if (changed.has(member) || criteria.has(member)) return true;
+  const reached = reach.get(member);
+  if (reached === undefined || reached.open) return true;
+  for (const module of reached.modules) if (changed.has(module)) return true;
+  return false;
+}
+
+/**
+ * The selection of a change. The first rule that applies decides: the adapter could not answer;
+ * a criterion test no group holds; unmapped paths; a failed graph; an unknown selection without a
+ * group; otherwise the complete selection, narrowed by the graphs found where they know every
+ * changed path.
+ */
+export function selectImpact(input: ImpactInput): ImpactSelection {
+  const changed = sortedSet(input.changed);
+  if (input.affected.outcome !== 'answered') return blocked('adapter_refused', changed, []);
+  const answer = input.affected.output;
+  const groups: StepGroup[] = answer.groups
+    .map(({ group, members }) => ({ group, members: sortedSet(members) }))
+    .sort((one, other) => byText(one.group, other.group));
+  const held = new Set(groups.flatMap((group) => group.members));
+  const criteria = sortedSet(input.contract.criteria.flatMap((criterion) => criterion.tests));
+  const uncovered = criteria.filter((test) => !held.has(test));
+  if (uncovered.length > 0) return blocked('uncovered', [], uncovered);
+
+  let reason: ImpactReason | null = null;
+  let unknown: readonly string[] = [];
+  if (answer.unknown.length > 0) [reason, unknown] = ['unmapped', sortedSet(answer.unknown)];
+  else if (changed.length > 0 && input.graphs.some((lookup) => lookup.outcome === 'failed'))
+    [reason, unknown] = ['graph_failed', changed];
+  const names = groups.map((group) => group.group);
+  if (reason !== null) {
+    if (groups.length === 0) return blocked('selection_unknown', unknown, []);
+    return {
+      outcome: 'selected',
+      selection: 'unknown',
+      reason,
+      unknown,
+      groups,
+      narrowed: [],
+      whole: names,
+    };
+  }
+
+  const found: TestGraph[] = input.graphs.flatMap((lookup) =>
+    lookup.outcome === 'found' ? [lookup.graph] : [],
+  );
+  const modules = new Set(found.flatMap((graph) => graph.modules.map((module) => module.path)));
+  // A changed path no graph knows could reach any test some other way: nothing is narrowed.
+  if (found.length === 0 || !changed.every((path) => modules.has(path)))
+    return {
+      outcome: 'selected',
+      selection: 'complete',
+      reason: null,
+      unknown: [],
+      groups,
+      narrowed: [],
+      whole: names,
+    };
+
+  const tree = new Set(input.treePaths);
+  const reach = reachOfTests(found, (path) => tree.has(path));
+  const changedSet = new Set(changed);
+  const criteriaSet = new Set(criteria);
+  const keepWhole = new Set(input.whole);
+  const planned: StepGroup[] = [];
+  const narrowed: string[] = [];
+  const whole: string[] = [];
+  for (const group of groups) {
+    const members = keepWhole.has(group.group)
+      ? group.members
+      : group.members.filter((member) => mustRun(member, reach, changedSet, criteriaSet));
+    if (members.length < group.members.length) narrowed.push(group.group);
+    else whole.push(group.group);
+    if (members.length > 0) planned.push({ group: group.group, members });
+  }
+  return {
+    outcome: 'selected',
+    selection: 'complete',
+    reason: null,
+    unknown: [],
+    groups: planned,
+    narrowed,
+    whole,
+  };
+}
+
+export interface ChangePlanInput {
+  /** The stack adapter, bound to the candidate's tree. */
+  readonly adapter: StackAdapter;
+  /** The base commit's object ID. */
+  readonly base: string;
+  /** The bound tree's object ID. */
+  readonly tree: string;
+  /** Every path of the bound tree. */
+  readonly treePaths: readonly string[];
+  /** Every path changed between base and candidate. */
+  readonly changed: readonly string[];
+  readonly configuration: { readonly digest: string; readonly unknownPolicy: UnknownPolicy };
+  /** The environment profile digest. */
+  readonly profile: string;
+  readonly contract: ContractHead;
+  readonly graphs: {
+    readonly sources: readonly TestGraphSource[];
+    readonly cache: GraphCache | null;
+  };
+}
+export type ChangePlan =
+  | { readonly outcome: 'planned'; readonly basePlan: BasePlan; readonly selection: ImpactSelected }
+  | ImpactBlocked;
+
+/**
+ * The step drafts per requested group, or `null` when the adapter refused or its answer does not
+ * plan every requested member: a step for a group not asked for, a group without a step, or a member
+ * no test step of its group holds.
+ */
+async function stepsOf(
+  adapter: StackAdapter,
+  groups: readonly StepGroup[],
+): Promise<ReadonlyMap<string, readonly StepDraft[]> | null> {
+  const answer = await adapter.steps(groups);
+  if (answer.outcome !== 'answered') return null;
+  const requested = new Map(groups.map((group) => [group.group, group.members]));
+  const steps = new Map<string, StepDraft[]>();
+  for (const { group, step } of answer.output.steps) {
+    if (!requested.has(group)) return null;
+    steps.set(group, [...(steps.get(group) ?? []), step]);
+  }
+  for (const [group, members] of requested) {
+    const drafts = steps.get(group);
+    if (drafts === undefined) return null;
+    const planned = new Set(
+      drafts.filter((step) => step.class === 'test').flatMap((step) => step.members),
+    );
+    if (members.some((member) => !planned.has(member))) return null;
+  }
+  return steps;
+}
+
+/**
+ * The base plan of a change, from the stack adapter's answers and the test graphs: `describe`,
+ * `affected`, the whole groups' `steps`, the graphs (only when a path changed and none is unmapped),
+ * the selection, then `steps` of the narrowed groups (kept whole when the adapter cannot plan them
+ * narrower), and the base plan with the fixed steps as the group `fixed`.
+ */
+export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
+  const { adapter, contract } = input;
+  const changed = sortedSet(input.changed);
+  const refused = blocked('adapter_refused', changed, []);
+  const described = await adapter.describe();
+  if (described.outcome !== 'answered') return refused;
+  const affected = await adapter.affected(changed);
+  if (affected.outcome !== 'answered') return refused;
+  const answered = affected.output.groups;
+  const wholeSteps: ReadonlyMap<string, readonly StepDraft[]> | null =
+    answered.length === 0 ? new Map() : await stepsOf(adapter, answered);
+  if (wholeSteps === null) return refused;
+  const risks = new Set(contract.risks);
+  const whole = [...wholeSteps]
+    .filter(([, steps]) =>
+      steps.some((step) => step.fixed || step.risks.some((risk) => risks.has(risk))),
+    )
+    .map(([group]) => group);
+
+  const graphs: GraphLookup[] = [];
+  if (affected.output.unknown.length === 0 && changed.length > 0)
+    for (const source of input.graphs.sources)
+      graphs.push(
+        await graphFor({
+          key: {
+            tree: input.tree,
+            runner: { runner: source.runner, runnerVersion: source.runnerVersion },
+            adapter: { name: described.output.adapter, version: described.output.adapterVersion },
+            configuration: input.configuration.digest,
+            profile: input.profile,
+          },
+          source,
+          cache: input.graphs.cache,
+        }),
+      );
+  const selected = selectImpact({
+    changed,
+    treePaths: input.treePaths,
+    affected,
+    graphs,
+    contract,
+    whole,
+  });
+  if (selected.outcome === 'blocked') return selected;
+  let selection: ImpactSelected = selected;
+
+  const narrowed = selected.groups.filter((group) => selected.narrowed.includes(group.group));
+  const narrowSteps: ReadonlyMap<string, readonly StepDraft[]> | null =
+    narrowed.length === 0 ? new Map() : await stepsOf(adapter, narrowed);
+  if (narrowSteps === null) {
+    // The adapter cannot plan the narrower groups: they run whole, never less.
+    const reverted = new Set(narrowed.map((group) => group.group));
+    const byName = new Map(answered.map((group) => [group.group, sortedSet(group.members)]));
+    selection = {
+      ...selection,
+      groups: selection.groups.map((group) =>
+        reverted.has(group.group)
+          ? { group: group.group, members: byName.get(group.group)! }
+          : group,
+      ),
+      narrowed: selection.narrowed.filter((name) => !reverted.has(name)),
+      whole: sortedSet([...selection.whole, ...reverted]),
+    };
+  }
+  const groups: AdapterGroup[] = [];
+  if (described.output.fixed.length > 0)
+    groups.push({
+      group: 'fixed',
+      steps: described.output.fixed.map((step) => ({ ...step, fixed: true })),
+    });
+  for (const group of selection.groups)
+    groups.push({
+      group: group.group,
+      steps: narrowSteps?.get(group.group) ?? wholeSteps.get(group.group)!,
+    });
+  const plan = basePlan({
+    base: input.base,
+    configuration: input.configuration,
+    adapter: { name: described.output.adapter, version: described.output.adapterVersion },
+    changed,
+    unknown: selection.unknown,
+    groups,
+  });
+  return { outcome: 'planned', basePlan: plan, selection };
+}
