@@ -396,10 +396,19 @@ function prepareOutputs(checkout: string, paths: readonly string[], report: stri
   }
 }
 
-/** The files below the step's outputs after the run, by path with their SHA-256, as a document. */
-function outputManifest(checkout: string, outputs: readonly string[]): string {
+/**
+ * The files below the step's outputs after the run, by path with their SHA-256, as a document. The
+ * report is left out: the receipt binds its bytes by their own digest, and a report folder is
+ * cleared between runs.
+ */
+function outputManifest(
+  checkout: string,
+  outputs: readonly string[],
+  report: string | null,
+): string {
   const files: [string, string][] = [];
   const walk = (path: string) => {
+    if (path === report) return;
     let status;
     try {
       status = lstatSync(local(checkout, path));
@@ -1010,7 +1019,9 @@ async function dispatchOnce(
   }
   const cases = step.class === 'test' ? (evidence?.cases ?? null) : null;
   const outputs =
-    step.outputs.length === 0 ? null : await store(context, outputManifest(checkout, step.outputs));
+    step.outputs.length === 0
+      ? null
+      : await store(context, outputManifest(checkout, step.outputs, report?.path ?? null));
   const usable =
     step.class !== 'test' ||
     (cases !== null &&
@@ -1160,7 +1171,10 @@ async function reuseOriginal(
       host: input.host.host,
       platform: input.host.platform,
       arch: input.host.arch,
-      outputs: step.outputs.length === 0 ? null : outputManifest(checkout, step.outputs),
+      outputs:
+        step.outputs.length === 0
+          ? null
+          : outputManifest(checkout, step.outputs, report?.path ?? null),
     },
     store: input.store,
     checkout: input.checkout,

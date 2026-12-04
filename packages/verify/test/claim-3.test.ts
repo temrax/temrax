@@ -366,3 +366,20 @@ test("records that are not the binding's refuse before anything starts", async (
     });
   assert.equal(world.witnessed.length, 0);
 });
+
+test('a test step whose declared output is its report is reused after its report folder is cleared', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-beta'
+      ? {
+          group: group.group,
+          steps: group.steps.map((step) => ({ ...step, outputs: ['.toy-reports/beta.json'] })),
+        }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  // `withReuse` clears the report folder before the run, as a verify command does.
+  const second = executed(await executePlan(withReuse(world, allGreen, 2)));
+  assert.ok(reusedOf(second, world, 'beta'));
+  assert.equal(callsOf(world, 'beta'), 1);
+});

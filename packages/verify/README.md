@@ -506,7 +506,8 @@ a run), newest first. A candidate stands for the obligation only when, in this o
    files that are not ignored cannot be inputs: the run starts only on a clean checkout and stops at
    any such file. A step without a declared scope binds the same;
 5. its head and base are ancestors of the current ones (`not_ancestor`);
-6. the step's outputs on disk equal its outputs manifest (`outputs_changed`);
+6. the step's outputs on disk equal its outputs manifest, its report aside (the receipt binds the
+   report's bytes, and a report folder is cleared between runs) (`outputs_changed`);
 7. no dispatch of an overlapping obligation started at or after it (in any run, this one included)
    without a passed recorded completion with the tree intact: no failure, stop, interruption, retry
    or open start (`newer_failure`). Obligations overlap when they are the same, or test steps of the
