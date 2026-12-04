@@ -1,0 +1,474 @@
+// Git is the authority for commits, trees, refs and objects. Verification runs an allow-listed set
+// of plumbing subcommands with an argument vector built here, from a Git executable named by its
+// full path, without user or system configuration, hooks, a file-system monitor, replace objects,
+// lazy fetch or any transport, and with literal pathspecs. The repository's own configuration is
+// read before anything else and must hold only keys that start no program and move no path.
+import { execFile } from 'node:child_process';
+import type { Stats } from 'node:fs';
+import { lstat, mkdtemp, readdir, readlink, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { VerifyRefusal } from './refusal.ts';
+
+/** A repository and the Git executable (a full path, never searched for) that reads it. */
+export interface GitRepository {
+  readonly repository: string;
+  readonly git: string;
+}
+
+const subcommands: ReadonlySet<string> = new Set([
+  'config',
+  'rev-parse',
+  'cat-file',
+  'ls-tree',
+  'read-tree',
+  'diff-index',
+  'ls-files',
+  'merge-base',
+  'diff-tree',
+  'check-ref-format',
+  'symbolic-ref',
+  'for-each-ref',
+  'hash-object',
+  'mktree',
+  'commit-tree',
+  'update-ref',
+]);
+// Paths that can never exist, on every platform: their parent is this module's own file in the
+// trusted installation (on Windows `/dev/null/...` would be an ordinary path on the current drive).
+const moduleFile = fileURLToPath(import.meta.url);
+/** A hooks folder that never exists: `update-ref` never starts the repository's own hooks. */
+export const noHooksPath = join(moduleFile, 'no-hooks');
+/** A graft file that never exists: `info/grafts` cannot add parents to a commit. */
+export const noGraftsPath = join(moduleFile, 'no-grafts');
+// A fixed, visibly invented identity: an approval commit names no person.
+const identity = {
+  GIT_AUTHOR_NAME: 'Temrax verify',
+  GIT_AUTHOR_EMAIL: 'verify@temrax.invalid',
+  GIT_COMMITTER_NAME: 'Temrax verify',
+  GIT_COMMITTER_EMAIL: 'verify@temrax.invalid',
+};
+
+function environment(): NodeJS.ProcessEnv {
+  const inherited = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+  );
+  return {
+    ...inherited,
+    GIT_CONFIG_NOSYSTEM: '1',
+    GIT_CONFIG_SYSTEM: '/dev/null',
+    GIT_CONFIG_GLOBAL: '/dev/null',
+    GIT_NO_REPLACE_OBJECTS: '1',
+    GIT_GRAFT_FILE: noGraftsPath,
+    GIT_NO_LAZY_FETCH: '1',
+    GIT_ALLOW_PROTOCOL: '',
+    GIT_TERMINAL_PROMPT: '0',
+    GIT_LITERAL_PATHSPECS: '1',
+    GIT_OPTIONAL_LOCKS: '0',
+    LC_ALL: 'C',
+    ...identity,
+  };
+}
+
+export interface GitAnswer {
+  readonly code: number;
+  readonly stdout: Buffer;
+}
+
+/**
+ * Runs one allowed subcommand; a nonzero exit is returned, a failure to run throws. `index` names
+ * a temporary index file of this module in place of the repository's index.
+ */
+export function runGit(
+  target: GitRepository,
+  args: readonly string[],
+  input?: Uint8Array,
+  index?: string,
+): Promise<GitAnswer> {
+  if (!isAbsolute(target.git) || !isAbsolute(target.repository))
+    return Promise.reject(new VerifyRefusal('unresolvable_source'));
+  if (!subcommands.has(args[0] ?? ''))
+    return Promise.reject(new TypeError('Git subcommand not allowed'));
+  return new Promise((resolve, reject) => {
+    const child = execFile(
+      target.git,
+      [
+        '-c',
+        'protocol.allow=never',
+        '-c',
+        `core.hooksPath=${noHooksPath}`,
+        '-c',
+        'core.fsmonitor=false',
+        // Names compare with their case on every file system: a name whose case differs from the
+        // tree is another, untracked file (on a file system without case this fails closed).
+        '-c',
+        'core.ignorecase=false',
+        // Commits are read from their objects, never from a commit-graph file that could name
+        // other parents.
+        '-c',
+        'core.commitGraph=false',
+        ...args,
+      ],
+      {
+        cwd: target.repository,
+        env: index === undefined ? environment() : { ...environment(), GIT_INDEX_FILE: index },
+        windowsHide: true,
+        encoding: 'buffer',
+        maxBuffer: 256 * 1024 * 1024,
+      },
+      (error, stdout) => {
+        if (error && (typeof error.code !== 'number' || error.signal)) {
+          reject(new VerifyRefusal('git_failed'));
+          return;
+        }
+        resolve({ code: typeof error?.code === 'number' ? error.code : 0, stdout });
+      },
+    );
+    child.stdin?.on('error', (error: NodeJS.ErrnoException) => {
+      if (error.code !== 'EPIPE') reject(new VerifyRefusal('git_failed'));
+    });
+    child.stdin?.end(input ?? new Uint8Array());
+  });
+}
+
+/** The answer of a subcommand that must succeed. */
+export async function gitText(
+  target: GitRepository,
+  args: readonly string[],
+  input?: Uint8Array,
+  index?: string,
+) {
+  const answer = await runGit(target, args, input, index);
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  return decodeText(answer.stdout);
+}
+
+// A byte-order mark is kept, never dropped: bytes and text must stay the same record.
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+export function decodeText(bytes: Uint8Array): string {
+  try {
+    return decoder.decode(bytes);
+  } catch {
+    throw new VerifyRefusal('git_failed');
+  }
+}
+
+export const objectIdPattern = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+
+/** The commit a revision names, or `null` when it names none. */
+export async function resolveCommit(
+  target: GitRepository,
+  revision: string,
+): Promise<string | null> {
+  const answer = await runGit(target, [
+    'rev-parse',
+    '--verify',
+    '--quiet',
+    '--end-of-options',
+    revision + '^{commit}',
+  ]);
+  if (answer.code !== 0) return null;
+  const commit = decodeText(answer.stdout).trim();
+  if (!objectIdPattern.test(commit)) throw new VerifyRefusal('git_failed');
+  return commit;
+}
+
+export async function treeOf(target: GitRepository, commit: string): Promise<string> {
+  const tree = (
+    await gitText(target, ['rev-parse', '--verify', '--end-of-options', commit + '^{tree}'])
+  ).trim();
+  if (!objectIdPattern.test(tree)) throw new VerifyRefusal('git_failed');
+  return tree;
+}
+
+/** Whether `older` is an ancestor of (or equal to) `newer`. */
+export async function isAncestor(target: GitRepository, older: string, newer: string) {
+  const answer = await runGit(target, ['merge-base', '--is-ancestor', older, newer]);
+  if (answer.code === 0) return true;
+  if (answer.code === 1) return false;
+  throw new VerifyRefusal('git_failed');
+}
+
+interface TreeEntry {
+  readonly mode: string;
+  readonly object: string;
+  readonly path: string;
+}
+
+/** Every entry of the commit's tree, folders before what they hold. */
+async function treeEntries(target: GitRepository, commit: string): Promise<TreeEntry[]> {
+  const listing = await gitText(target, ['ls-tree', '-r', '-t', '-z', '--full-tree', commit]);
+  return listing
+    .split('\0')
+    .filter((entry) => entry.length > 0)
+    .map((entry) => {
+      const match = /^(\d{6}) [a-z]+ ([0-9a-f]{40}|[0-9a-f]{64})\t(.+)$/su.exec(entry);
+      if (!match) throw new VerifyRefusal('git_failed');
+      return { mode: match[1]!, object: match[2]!, path: match[3]! };
+    });
+}
+
+// Windows records no executable bit; elsewhere the bit must say what the mode says.
+const recordsExecutableBit = process.platform !== 'win32';
+
+/**
+ * Whether every entry of the tree is on disk exactly: a folder as a real folder, a link as a link
+ * to the same target, a file as a regular file with the executable bit of its mode and exactly the
+ * bytes of its blob. Bytes are hashed by Git without any conversion (no attribute, line-end,
+ * encoding or filter), so nothing on disk can be normalized into the bound content.
+ */
+async function isTreeOnDisk(target: GitRepository, entries: readonly TreeEntry[]) {
+  const files: TreeEntry[] = [];
+  const links: { readonly object: string; readonly bytes: Buffer }[] = [];
+  for (const entry of entries) {
+    // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
+    // dropped: a path with a line feed or carriage return cannot be named exactly.
+    if (/[\n\r]/u.test(entry.path)) return false;
+    const path = join(target.repository, ...entry.path.split('/'));
+    let status: Stats;
+    try {
+      status = await lstat(path);
+    } catch {
+      return false;
+    }
+    if (entry.mode === '040000') {
+      if (!status.isDirectory()) return false;
+    } else if (entry.mode === '120000') {
+      if (!status.isSymbolicLink()) return false;
+      links.push({ object: entry.object, bytes: await readlink(path, { encoding: 'buffer' }) });
+    } else if (entry.mode === '100644' || entry.mode === '100755') {
+      if (!status.isFile()) return false;
+      // Git calls a file executable by its owner bit; a plain file has no execute bit at all.
+      const matchesMode =
+        entry.mode === '100755' ? (status.mode & 0o100) !== 0 : (status.mode & 0o111) === 0;
+      if (recordsExecutableBit && !matchesMode) return false;
+      files.push(entry);
+    } else return false;
+  }
+  if (files.length > 0) {
+    const hashed = (
+      await gitText(
+        target,
+        ['hash-object', '--no-filters', '--stdin-paths'],
+        // `./` first: Git would unquote a line that starts with a quote.
+        Buffer.from(files.map((file) => './' + file.path).join('\n') + '\n', 'utf8'),
+      )
+    )
+      .split('\n')
+      .filter((line) => line.length > 0);
+    if (hashed.length !== files.length) return false;
+    if (hashed.some((object, index) => object !== files[index]!.object)) return false;
+  }
+  for (const link of links) {
+    const object = (
+      await gitText(target, ['hash-object', '--no-filters', '--stdin'], link.bytes)
+    ).trim();
+    if (object !== link.object) return false;
+  }
+  return true;
+}
+
+/**
+ * Whether the working tree holds the commit's tree exactly and nothing else that counts: no staged
+ * change in the repository's index, every entry on disk byte for byte (`isTreeOnDisk`), and no
+ * untracked file that the `.gitignore` files in the working tree do not ignore. The repository's own
+ * index is not trusted for the working tree (its assume-unchanged and skip-worktree bits, its stat
+ * data); its exclude file and configured exclude files are not read.
+ */
+export async function isWorkingTreeClean(target: GitRepository, commit: string) {
+  // A staged change is a change too; this compares index entries with the tree only.
+  const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
+  if (staged.code === 1) return false;
+  if (staged.code !== 0) throw new VerifyRefusal('git_failed');
+  const entries = await treeEntries(target, commit);
+  if (!(await isTreeOnDisk(target, entries))) return false;
+  if (await holdsSpecialEntry(target, entries)) return false;
+  // Untracked files and folders (empty ones too) are named against a fresh index read from the
+  // commit's tree.
+  const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+  try {
+    const index = join(folder, 'index');
+    await gitText(target, ['read-tree', commit], undefined, index);
+    const others = await gitText(
+      target,
+      ['ls-files', '--others', '--directory', '--exclude-per-directory=.gitignore', '-z'],
+      undefined,
+      index,
+    );
+    return others.length === 0;
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Whether a folder of the tree holds an entry Git does not list at all: anything but a file, a
+ * folder or a link (a FIFO, a socket, a device). The repository's own `.git` at the root is skipped.
+ */
+async function holdsSpecialEntry(target: GitRepository, entries: readonly TreeEntry[]) {
+  const folders = [
+    '',
+    ...entries.filter((entry) => entry.mode === '040000').map((entry) => entry.path),
+  ];
+  for (const folder of folders) {
+    const listing = await readdir(join(target.repository, ...folder.split('/').filter(Boolean)), {
+      withFileTypes: true,
+    });
+    for (const entry of listing) {
+      if (folder === '' && entry.name === '.git') continue;
+      if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) return true;
+    }
+  }
+  return false;
+}
+
+/** Whether the commit's tree holds a gitlink (a submodule) anywhere. */
+export async function hasGitlink(target: GitRepository, commit: string): Promise<boolean> {
+  const listing = await gitText(target, ['ls-tree', '-r', '-z', '--full-tree', commit]);
+  return listing.split('\0').some((entry) => entry.startsWith('160000 '));
+}
+
+// Keys of the repository's own configuration that start no program and move no path; everything
+// else (filters, diff and merge drivers, includes, `core.worktree`, attribute and exclude files,
+// signing, editors, pagers, credential helpers, submodule commands, ...) refuses.
+const inertKeys: ReadonlySet<string> = new Set([
+  'core.repositoryformatversion',
+  'core.bare',
+  'core.filemode',
+  'core.logallrefupdates',
+  'core.ignorecase',
+  'core.symlinks',
+  'core.longpaths',
+  'core.precomposeunicode',
+  'core.autocrlf',
+  'core.eol',
+  'core.safecrlf',
+  'core.checkstat',
+  'core.trustctime',
+  'core.untrackedcache',
+  'core.fscache',
+  'core.preloadindex',
+  'core.protectntfs',
+  'core.protecthfs',
+  'core.quotepath',
+  // Both are overridden on every call.
+  'core.hookspath',
+  'core.fsmonitor',
+]);
+const inertSections: ReadonlySet<string> = new Set([
+  'branch',
+  'remote',
+  'user',
+  'extensions',
+  'init',
+  'gc',
+  'temrax',
+]);
+
+/**
+ * The keys of the repository's own configuration (local and worktree scope, includes not followed)
+ * outside the inert list, sorted; an include counts as such a key.
+ */
+export async function untrustedConfigurationKeys(target: GitRepository): Promise<string[]> {
+  const listing = await gitText(target, [
+    'config',
+    '--list',
+    '-z',
+    '--show-scope',
+    '--no-includes',
+  ]);
+  const tokens = listing.split('\0');
+  const keys = new Set<string>();
+  for (let index = 0; index + 1 < tokens.length; index += 2) {
+    const scope = tokens[index]!;
+    const key = tokens[index + 1]!.split('\n')[0]!;
+    // Command scope holds this module's own `-c` settings.
+    if (scope === 'command') continue;
+    const section = key.split('.')[0]!.toLowerCase();
+    if (!inertKeys.has(key.toLowerCase()) && !inertSections.has(section)) keys.add(key);
+  }
+  return [...keys].sort();
+}
+
+/** The paths that differ between two commits, a rename as both of its paths, sorted. */
+export async function changedPaths(target: GitRepository, from: string, to: string) {
+  const listing = await gitText(target, [
+    'diff-tree',
+    '-r',
+    '-z',
+    '--no-renames',
+    '--no-ext-diff',
+    '--name-only',
+    from,
+    to,
+  ]);
+  return listing
+    .split('\0')
+    .filter((path) => path.length > 0)
+    .sort();
+}
+
+/** The blob of a regular file at a commit, or `null` when the path names none. */
+export async function fileBlob(
+  target: GitRepository,
+  commit: string,
+  path: string,
+): Promise<string | null> {
+  const listing = await gitText(target, ['ls-tree', '-z', '--full-tree', commit, '--', path]);
+  const entries = listing.split('\0').filter((entry) => entry.length > 0);
+  if (entries.length !== 1) return null;
+  const match = /^100(?:644|755) blob ([0-9a-f]{40}|[0-9a-f]{64})\t(.*)$/su.exec(entries[0]!);
+  if (!match || match[2] !== path) return null;
+  // `ls-tree` names the type the mode implies; a forged tree can point a file entry at a tag.
+  return (await objectTypes(target, [match[1]!])).get(match[1]!) === 'blob' ? match[1]! : null;
+}
+
+/** The real type of each object (never peeled), or `missing`. */
+export async function objectTypes(
+  target: GitRepository,
+  objects: readonly string[],
+): Promise<Map<string, string>> {
+  const types = new Map<string, string>();
+  if (objects.length === 0) return types;
+  const listing = await gitText(
+    target,
+    ['cat-file', '--batch-check=%(objectname) %(objecttype)'],
+    Buffer.from(objects.join('\n') + '\n', 'utf8'),
+  );
+  for (const line of listing.split('\n').filter((text) => text.length > 0)) {
+    const [object, type] = line.split(' ');
+    if (object !== undefined && type !== undefined) types.set(object, type);
+  }
+  return types;
+}
+
+/** The bytes of an object that is a blob itself; anything else (a tag, a tree) refuses. */
+export async function blobBytes(target: GitRepository, blob: string): Promise<Buffer> {
+  if ((await objectTypes(target, [blob])).get(blob) !== 'blob')
+    throw new VerifyRefusal('git_failed');
+  const answer = await runGit(target, ['cat-file', 'blob', blob]);
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  return answer.stdout;
+}
+
+/** Whether a line (counted from 1) of a versioned regular text file at a commit exists and is not blank. */
+export async function hasLine(
+  target: GitRepository,
+  commit: string,
+  path: string,
+  line: number,
+): Promise<boolean> {
+  const blob = await fileBlob(target, commit, path);
+  if (blob === null) return false;
+  const bytes = await blobBytes(target, blob);
+  let text: string;
+  try {
+    text = decoder.decode(bytes);
+  } catch {
+    // A file that is not UTF-8 text has no line to name.
+    return false;
+  }
+  const found = text.split('\n')[line - 1];
+  return found !== undefined && found.trim().length > 0;
+}

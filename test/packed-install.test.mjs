@@ -34,6 +34,7 @@ const folders = [
   'runner-vitest',
   'runner-playwright',
   'slots',
+  'verify',
   'router',
   'cli',
 ];
