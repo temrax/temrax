@@ -6,7 +6,7 @@ import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSyn
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { until } from './facts.ts';
+import { info, until } from './facts.ts';
 import { fixture, observe } from './process-table.ts';
 import {
   cancel,
@@ -132,6 +132,14 @@ class Scenario {
       await delay(50);
     }
   }
+  /** Stops the keeper and returns when the kernel reports it stopped, with the time it saw that. */
+  async hold(ticket: Ticket): Promise<{ readonly keeper: number; readonly stoppedAt: number }> {
+    const keeper = keeperPid(ticket);
+    process.kill(keeper, 'SIGSTOP');
+    // proc_bsdinfo status 4 is SSTOP.
+    await until(() => info(this.tools.helper, keeper).status === 4, 'Keeper did not stop', 2000);
+    return { keeper, stoppedAt: Date.now() };
+  }
   runs(): number {
     const file = join(this.folder, 'replacement-runs');
     return existsSync(file) ? readFileSync(file, 'utf8').split('\n').length - 1 : 0;
@@ -157,7 +165,13 @@ class Scenario {
   async checkpoint(
     ticket: Ticket,
     checkpoint: string,
-    options: { attempt: boolean; state?: State; note?: string },
+    options: {
+      attempt: boolean;
+      state?: State;
+      note?: string;
+      /** For a held checkpoint: whether the keeper was proven stopped in time, and the tree. */
+      held?: { readonly inTime: boolean; readonly tree: readonly string[] };
+    },
   ) {
     const state = options.state ?? inspect(this.tools, ticket);
     // The attempt follows the state read at once; the listing comes after it.
@@ -178,8 +192,14 @@ class Scenario {
       replacementTested &&
       replacement.result === wanted &&
       replacement.runs === (wanted === 'permitted' ? 1 : 0);
+    // A held checkpoint counts only when the keeper was stopped in time and the independent
+    // listing still shows the whole tree.
+    const heldAsNamed =
+      !options.held ||
+      (options.held.inTime && living.join(',') === [...options.held.tree].sort().join(','));
     const notes = [
       ...(options.note ? [options.note] : []),
+      ...(heldAsNamed ? [] : ['the keeper was not held in time or the tree was not alive']),
       ...(endedBetween ? ['the job ended between the state read and the replacement attempt'] : []),
     ];
     this.rows.push({
@@ -198,7 +218,8 @@ class Scenario {
       pass:
         rule.allowed.includes(outcome) &&
         (rule.required === null || rule.required === outcome) &&
-        replacementHeld,
+        replacementHeld &&
+        heldAsNamed,
       ...(notes.length > 0 ? { note: notes.join('; ') } : {}),
     });
   }
@@ -297,14 +318,14 @@ const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
     const { ticket } = await fullTree(s);
     // The keeper is held still while the checkpoint is read, so the request is in place and the
     // whole tree still runs: the read cannot race the keeper's own reaction.
-    const keeper = keeperPid(ticket);
-    process.kill(keeper, 'SIGSTOP');
+    const { keeper } = await s.hold(ticket);
     const requested = cancel(s.tools, ticket);
     try {
       await s.checkpoint(ticket, 'requested', {
         attempt: true,
         state: requested,
-        note: 'read with the keeper stopped after the cancellation request',
+        note: 'read with the keeper stopped before the cancellation request',
+        held: { inTime: true, tree: ['child', 'grandchild', 'orphan', 'root'] },
       });
     } finally {
       process.kill(keeper, 'SIGCONT');
@@ -321,13 +342,20 @@ const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
     const deadline = deadlineOf(s.tools, ticket);
     if (deadline === undefined || Date.now() >= deadline - 500)
       throw new Error('No deadline window');
-    const keeper = keeperPid(ticket);
-    process.kill(keeper, 'SIGSTOP');
+    const { keeper, stoppedAt } = await s.hold(ticket);
     try {
       await delay(Math.max(0, deadline + 100 - Date.now()));
       await s.checkpoint(ticket, 'deadline-passed', {
         attempt: true,
-        note: 'read 100 ms after the published deadline with the keeper stopped since before it',
+        note:
+          'read 100 ms after the published deadline; the keeper was seen stopped ' +
+          (deadline - stoppedAt) +
+          ' ms before it',
+        // 50 ms covers a difference between the wall clock and the keeper's monotonic clock.
+        held: {
+          inTime: stoppedAt < deadline - 50,
+          tree: ['child', 'grandchild', 'orphan', 'root'],
+        },
       });
     } finally {
       process.kill(keeper, 'SIGCONT');
@@ -512,6 +540,34 @@ async function forgedReceipt(s: Scenario, variant: 'counters' | 'format'): Promi
   );
 }
 
+/** A read error and a receipt that would otherwise agree appear together: they contradict. */
+async function receiptBesideReadError(s: Scenario): Promise<ControlRow> {
+  const ticket = await s.start('family');
+  await s.waitLiving(['child', 'family', 'grandchild'], 'Incomplete family');
+  const folder = folderOf(ticket);
+  const root = readFileSync(join(folder, 'root'), 'utf8').split('\n');
+  const counters = s.mode === 'coalition' ? ['2', '1'] : ['0', '0'];
+  for (const [name, fields] of [
+    ['read-error', [ticket.token]],
+    ['receipt', [ticket.token, root[1]!, root[2]!, '0', 'complete', ...counters]],
+  ] as const) {
+    const staged = join(folder, '.forged-' + name);
+    writeFileSync(staged, fields.join('\n'), { flag: 'wx' });
+    linkSync(staged, join(folder, name));
+    unlinkSync(staged);
+  }
+  const state = await s.watch(ticket, 500, false);
+  const replacement = await s.tryReplacement();
+  return controlRow(
+    'receipt-beside-read-error',
+    forgedBasis,
+    { outcome: 'unconfirmed', replacement: 'refused' },
+    state,
+    replacement,
+    s.living(),
+  );
+}
+
 /** A refusal record appears while the bound tree runs: malformed, or well formed but too late. */
 async function forgedRefusal(
   s: Scenario,
@@ -602,6 +658,7 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
     ['forged-receipt-format', (scenario) => forgedReceipt(scenario, 'format')],
     ['refusal-malformed', (scenario) => forgedRefusal(scenario, 'malformed')],
     ['refusal-contradicting', (scenario) => forgedRefusal(scenario, 'contradicting')],
+    ['receipt-beside-read-error', receiptBesideReadError],
     ...(mode === 'coalition'
       ? ([
           ['lost-reply-before-bind', (scenario) => lostReply(scenario, 'before-bind')],

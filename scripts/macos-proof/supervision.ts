@@ -209,8 +209,8 @@ const unreadable: State = { state: 'unconfirmed', reason: 'record-unreadable' };
 /**
  * The state of one job from its records. A terminal state needs well-formed records that agree:
  * a refusal before any binding, a seal with nothing after it, a receipt for the recorded root with
- * the keeper alone in its coalition, or a cleanup after the keeper ended. Anything else that
- * contradicts itself is `unconfirmed`.
+ * the keeper alone in its coalition, or a cleanup after the keeper ended; never beside a read error.
+ * Anything else that contradicts itself is `unconfirmed`.
  */
 export function inspect(tools: Tools, ticket: Ticket): State {
   try {
@@ -220,7 +220,10 @@ export function inspect(tools: Tools, ticket: Ticket): State {
     // then read with its receipt, never as lost.
     const living = keeper && keeper !== 'sealed' ? identityState(tools, keeper) : undefined;
     const records = readRecords(folderOf(ticket), ticket.token, tools);
-    const after = Boolean(records.root || records.receipt || records.cleanup || records.deadline);
+    // Records the keeper writes only after it bound the job and set its deadline.
+    const after = Boolean(
+      records.root || records.receipt || records.cleanup || records.deadline || records.readError,
+    );
     if (records.refused)
       return records.keeper || records.coalition || after
         ? unreadable
@@ -246,6 +249,8 @@ export function inspect(tools: Tools, ticket: Ticket): State {
       if (
         !records.root ||
         records.cleanup ||
+        // The keeper publishes a read error instead of a receipt, never beside it.
+        records.readError ||
         root.pid !== records.root.pid ||
         root.identity !== records.root.identity ||
         !alone
@@ -253,8 +258,9 @@ export function inspect(tools: Tools, ticket: Ticket): State {
         return unreadable;
       return { state: 'confirmed-end', exitCode, output };
     }
+    // reap records a cleanup only after keeper loss without a read error.
     if (records.cleanup)
-      return ticket.mode === 'coalition' && living === 'ended'
+      return ticket.mode === 'coalition' && living === 'ended' && !records.readError
         ? { state: 'crash-cleanup' }
         : unreadable;
     if (records.readError) return { state: 'unconfirmed', reason: 'pipe-read-failed' };
