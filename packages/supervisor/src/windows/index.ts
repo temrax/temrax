@@ -24,12 +24,12 @@ import {
 import type { HelperFailureRecord } from '../helper.ts';
 import {
   readArtifactRecord,
-  recordedArtifact,
+  recordedHelper,
   releaseArtifact,
   useArtifact,
   writeArtifactRecord,
 } from '../artifact.ts';
-import { checkOwnedFolder, prepareArtifact, provision } from './compiler.ts';
+import { checkOwnedFolder, prepareArtifact, provision, windowsBuilder } from './compiler.ts';
 
 export interface Ticket {
   readonly slot: string;
@@ -257,9 +257,10 @@ function isStopRequested(folder: string, token: string) {
 // helper of the current source.
 function helperOf(t: Ticket): string {
   const record = readArtifactRecord(directory(t));
-  return record === undefined ? provision().path : recordedArtifact(record);
+  return record === undefined ? provision().path : recordedHelper(record, windowsBuilder);
 }
-// A job whose recorded helper is gone or changed is never inspected with another one: unproven.
+// A job whose recorded helper is gone, changed or outside a checked store is never inspected with
+// another one: unproven.
 function inspectRecorded(t: Ticket): State {
   let exe: string;
   try {
@@ -267,6 +268,8 @@ function inspectRecorded(t: Ticket): State {
   } catch (error) {
     if (error instanceof Error && error.message === 'artifact-unavailable')
       return unknown('artifact-unavailable');
+    // A store check or a build that failed answers nothing about the job: unproven, cause kept.
+    if (error instanceof HelperFailure) return unknown('helper-failed', error);
     throw error;
   }
   return inspectWith(exe, t);

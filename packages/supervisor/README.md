@@ -99,9 +99,8 @@ user's home folder; tests give each test process a store of its own. Below it on
 variant (`win32-x64`, `linux-x64`, `linux-arm64`) holds one folder per version, named by the
 SHA-256 of the variant, the embedded source, the compiler's identity (Windows: path, digest and
 time of `csc.exe`; Linux: `cc -v`) and the flags: the executable, its `sha256` and, on Windows, the
-source it was built from. Store folders
-are created with an access of their own (Windows: only the user) and checked like job directories
-(owned by the user, writable by no one else, not redirected).
+source it was built from. Store folders are created with an access of their own (Windows: only the
+user) and checked like job directories (owned by the user, writable by no one else, not redirected).
 
 - **Provisioning** builds a missing version in a temporary folder, runs it once without effect and
   publishes it by renaming the folder to its key; of concurrent provisions one rename wins and all
@@ -112,12 +111,14 @@ are created with an access of their own (Windows: only the user) and checked lik
 - **Jobs** record the version they start with (`artifact` in the generation folder: path and
   SHA-256; `jobArtifact(ticket)` reads it) and register a reference beside the versions.
   `inspect`, `reap`, `cancel` and the next start's check of the previous job run exactly the
-  recorded version; a missing or changed one leaves the end `unconfirmed` with reason
-  `artifact-unavailable`. A generation started before versions were recorded is inspected with the
+  recorded version, after checking that it lies in a version folder of a checked helper store
+  and still has its digest; a missing, changed or misplaced one leaves the end `unconfirmed` with
+  reason `artifact-unavailable`. A generation started before versions were recorded is inspected with the
   current version. Keepers, records and the first cause stay per job.
 - **Pruning** (after a new version is published) removes a version only when it is not the current
-  one, is at least a week old and no live job references it; a job is live until its job directory
-  is gone, its keeper wrote a receipt or its reservation was retired.
+  one, is at least a week old and no job that may still need it references it: a
+  job needs its version until its job directory is gone or a later generation was reserved there
+  (inspecting even an ended job runs its version).
 
 ## Streaming execution
 

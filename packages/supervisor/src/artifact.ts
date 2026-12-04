@@ -16,7 +16,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { firstCause, HelperFailure, recordFirstCause } from './helper.ts';
 
 /** The environment variable that places the helper store; without it, `~/.temrax/helpers`. */
@@ -83,6 +83,11 @@ const checked = new Set<string>();
 // A folder of the store, created private when missing, and checked like a job directory.
 function storeFolder(path: string, builder: HelperBuilder): string {
   builder.createFolder(path);
+  return checkedFolder(path, builder);
+}
+
+// A folder of the store that exists, checked once per process.
+function checkedFolder(path: string, builder: HelperBuilder): string {
   if (checked.has(path)) return path;
   builder.checkFolder(path);
   checked.add(path);
@@ -137,7 +142,10 @@ export function provisionHelper(builder: HelperBuilder): HelperArtifact {
   let found = readVersion(version, key, builder.executable);
   if (found === undefined && restoreRetired(variant, key))
     found = readVersion(version, key, builder.executable);
-  if (found !== undefined) return found;
+  if (found !== undefined) {
+    checkedFolder(version, builder);
+    return found;
+  }
   const failed = join(variant, 'failed-' + key);
   if (exists(failed)) {
     const record = firstCause(failed);
@@ -164,6 +172,7 @@ export function provisionHelper(builder: HelperBuilder): HelperArtifact {
   if (!published) removeQuietly(temporary);
   // A rename refused while no version exists published nothing (no build failed; nothing recorded).
   const artifact = readVersion(version, key, builder.executable) ?? unpublished();
+  checkedFolder(version, builder);
   // A new version makes older ones removable once no live job references them.
   if (published)
     try {
@@ -293,6 +302,28 @@ export function recordedArtifact(record: ArtifactRecord): string {
   return record.path;
 }
 
+/**
+ * The executable of a job's recorded version, before it is run: the record names a version folder
+ * of `builder`'s variant in a helper store (`<variant>/<key>/<executable>`), whose variant and
+ * version folders pass the store's ownership check, and the file still has the recorded digest. A
+ * record of another form, a changed or a missing file throws `artifact-unavailable`; a folder the
+ * check refuses throws its refusal. The recorded version is never replaced by another.
+ */
+export function recordedHelper(record: ArtifactRecord, builder: HelperBuilder): string {
+  const version = dirname(record.path);
+  const variant = dirname(version);
+  if (
+    basename(record.path) !== builder.executable ||
+    !versionName.test(basename(version)) ||
+    basename(variant) !== builder.variant ||
+    resolve(record.path) !== record.path
+  )
+    throw new Error('artifact-unavailable');
+  checkedFolder(variant, builder);
+  checkedFolder(version, builder);
+  return recordedArtifact(record);
+}
+
 const referenceOf = (artifact: HelperArtifact, token: string) =>
   join(dirname(dirname(artifact.path)), REFERENCES, token);
 
@@ -325,38 +356,25 @@ export function releaseArtifact(artifact: HelperArtifact, token: string): void {
 
 const tokenName = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
-// Whether the job a reference names has ended by its own records: its job directory is gone, its
-// keeper wrote a receipt, or its reservation was retired. A generation folder not yet reserved
-// belongs to a starting job; anything unreadable counts as live.
-function referenceEnded(token: string, job: string): boolean {
-  let folder;
+// Whether the job a reference names can no longer need its version: its job directory is gone, or
+// a later generation was reserved there (the next start's check of the previous job and every
+// inspection of the latest job run the recorded version, a confirmed end included). Anything else,
+// a generation not yet reserved and anything unreadable included, counts as live.
+function referenceEnded(job: string): boolean {
+  const generation = /^generation-([1-9][0-9]{0,15})$/.exec(basename(job))?.[1];
+  if (generation === undefined) return false;
+  const directory = dirname(job);
   try {
-    folder = lstatSync(job);
+    if (!lstatSync(directory).isDirectory()) return false;
   } catch (error) {
-    if (!absent(error)) return false;
-    try {
-      lstatSync(dirname(job));
-      return false;
-    } catch (parent) {
-      return absent(parent);
-    }
+    return absent(error);
   }
-  if (!folder.isDirectory()) return false;
-  const firstLine = (name: string) => {
-    try {
-      const file = join(job, name);
-      if (!lstatSync(file).isFile()) return undefined;
-      return readFileSync(file, 'utf8').split('\n');
-    } catch {
-      return undefined;
-    }
-  };
-  const receipt = firstLine('receipt');
-  if (receipt !== undefined && receipt[0] === token) return true;
-  const keeper = firstLine('keeper');
-  return (
-    keeper !== undefined && keeper.length === 2 && keeper[0] === token && keeper[1] === 'retired'
-  );
+  try {
+    lstatSync(join(directory, 'generation-' + (Number(generation) + 1)));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** What the references of a variant say: the keys live jobs use, or `null` when one is unreadable. */
@@ -389,7 +407,7 @@ function liveKeys(variant: string, removeEnded: boolean): Set<string> | null {
       !isAbsolute(record.job)
     )
       return null;
-    if (referenceEnded(name, record.job)) {
+    if (referenceEnded(record.job)) {
       if (removeEnded) removeQuietly(file);
     } else keys.add(record.key);
   }

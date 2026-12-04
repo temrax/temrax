@@ -8,6 +8,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -17,7 +18,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join, sep } from 'node:path';
+import { basename, dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import {
@@ -321,7 +322,13 @@ test('pruning removes only versions no live job references', supported, (t) => {
   const variant = variantFolder(invented().builder);
   const live = referencingJob(t, old);
   const finished = referencingJob(t, ended);
-  writeFileSync(join(finished.generation, 'receipt'), finished.token + '\nconfirmed-end');
+  // A job whose directory holds a later generation no longer needs its version.
+  mkdirSync(join(finished.jobs, 'generation-2'));
+  // A job that ended (its receipt written) and is still the latest in its directory keeps it: its
+  // inspection and the next start's check run the recorded version.
+  const lastVersion = provisionHelper(invented('invented latest').builder);
+  const latest = referencingJob(t, lastVersion);
+  writeFileSync(join(latest.generation, 'receipt'), latest.token + '\nconfirmed-end');
   // A starting job (its generation not reserved yet) keeps its version too.
   const starting = provisionHelper(invented('invented starting').builder);
   const jobs = privateTestFolder('temrax-artifact-job-');
@@ -333,12 +340,12 @@ test('pruning removes only versions no live job references', supported, (t) => {
   assert.deepEqual(removed.sort(), [ended.key, unused.key].sort());
   assert.deepEqual(
     entries(variant).filter((name) => /^[0-9a-f]{64}$/.test(name)),
-    [old.key, current.key, starting.key].sort(),
+    [old.key, current.key, starting.key, lastVersion.key].sort(),
   );
   // The ended job's reference is gone; the live ones stay.
-  assert.equal(readdirSync(join(variant, 'refs')).length, 2);
-  // Once the live job ends (its reservation retired), its version goes too.
-  writeFileSync(join(live.generation, 'keeper'), live.token + '\nretired');
+  assert.equal(readdirSync(join(variant, 'refs')).length, 3);
+  // Once the live job's directory is gone, its version goes too.
+  rmSync(live.jobs, { recursive: true, force: true });
   assert.deepEqual(pruneHelpers(variant, current.key, 0), [old.key]);
   assert.ok(existsSync(starting.path));
   // An unreadable reference keeps every version.
@@ -514,6 +521,87 @@ test(
     rmSync(join(folder, 'generation-1', 'artifact'));
     const ticket = hostSupervisor.recover(folder)!;
     assert.equal(jobArtifact(ticket), undefined);
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+  },
+);
+
+test(
+  'Windows: a pruning keeps the version of the latest job in a directory; the next start runs',
+  { skip: !windows },
+  async (t) => {
+    freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-pruned-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const done = await nativeExecution(folder)(job(folder));
+    assert.equal(done.confirmedEnd, true);
+    const ticket = hostSupervisor.recover(folder)!;
+    const record = jobArtifact(ticket)!;
+    const version = dirname(record.path);
+    const variant = dirname(version);
+    // Another version is current (a compiler update, another installed Temrax): the ended job's
+    // version is old, yet its inspection and the next start's check still run it.
+    const other = 'f'.repeat(64);
+    assert.deepEqual(pruneHelpers(variant, other, 0), []);
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+    const next = await nativeExecution(folder)(job(folder));
+    assert.equal(next.confirmedEnd, true);
+    assert.deepEqual(pruneHelpers(variant, other, 0), []);
+    // Once the job directory is gone, no job references the version and it goes.
+    rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+    assert.deepEqual(pruneHelpers(variant, other, 0), [basename(version)]);
+    assert.equal(existsSync(version), false);
+  },
+);
+
+test(
+  'Windows: a recorded version outside a checked store is never run; the end stays unproven',
+  { skip: !windows },
+  async (t) => {
+    freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-foreign-');
+    const elsewhere = privateTestFolder('temrax-artifact-elsewhere-');
+    t.after(() => {
+      rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
+      rmSync(elsewhere, { recursive: true, force: true, maxRetries: 5 });
+    });
+    const done = await nativeExecution(folder)(job(folder));
+    assert.equal(done.confirmedEnd, true);
+    const ticket = hostSupervisor.recover(folder)!;
+    const record = jobArtifact(ticket)!;
+    const file = join(folder, 'generation-1', 'artifact');
+    const original = readFileSync(file);
+    // The same bytes outside the store's version form, and in that form below a folder others may
+    // write: neither is run, and the job's end stays unproven.
+    const loose = join(elsewhere, 'keeper.exe');
+    copyFileSync(record.path, loose);
+    const open = join(elsewhere, 'open');
+    const placed = join(open, 'win32-x64', basename(dirname(record.path)), 'keeper.exe');
+    mkdirSync(dirname(placed), { recursive: true });
+    copyFileSync(record.path, placed);
+    execFileSync(
+      join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+      [open, '/grant', '*S-1-1-0:(OI)(CI)M', '/T'],
+      { stdio: 'ignore', windowsHide: true },
+    );
+    for (const [path, reason] of [
+      [loose, 'artifact-unavailable'],
+      [placed, 'helper-failed'],
+    ] as const) {
+      writeFileSync(file, JSON.stringify({ path, sha256: record.sha256 }));
+      const state = hostSupervisor.inspect(ticket);
+      assert.equal(state.state, 'unconfirmed');
+      assert.equal(state.state === 'unconfirmed' && state.reason, reason);
+      await assert.rejects(
+        hostSupervisor.start(folder, {
+          executable: process.execPath,
+          cwd: folder,
+          args: ['-e', ''],
+        }),
+        /occupied/,
+      );
+    }
+    // The job's own record: its confirmed end again.
+    writeFileSync(file, original);
     assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
   },
 );
