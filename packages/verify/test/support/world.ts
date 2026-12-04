@@ -79,11 +79,17 @@ export function toyRepository(
   return { repository, git: gitExecutable, run, feed, write, commit };
 }
 
-export function toyFiles(unknown: 'broad' | 'block' = 'broad'): Record<string, string> {
+export function toyFiles(
+  unknown: 'broad' | 'block' = 'broad',
+  verify: Readonly<Record<string, unknown>> = {},
+): Record<string, string> {
   return {
     'temrax.config.json': JSON.stringify({
       schemaVersion: 4,
-      evidence: { verify: { unknown }, git: { approvalRef: 'refs/temrax/approvals' } },
+      evidence: {
+        verify: { unknown, ...verify },
+        git: { approvalRef: 'refs/temrax/approvals' },
+      },
     }),
     '.gitignore': 'toy-build-output/\n',
     'docs/toy.md': '# Toy\n\nThe toy library.\nIt adds two numbers.\n',

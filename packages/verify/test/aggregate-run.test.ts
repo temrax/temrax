@@ -1,0 +1,87 @@
+// An aggregate run end to end (REQ-VERIFY-014): started on the owner's assignment, one verification
+// of the whole window from the marker to the candidate, and the marker moved only by a green run
+// that ran every group. Fixtures are invented.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  aggregateStatus,
+  finishAggregate,
+  gitMarkerStore,
+  readMarker,
+  startAggregate,
+} from '../src/index.ts';
+import { decisions } from './support/approved.ts';
+import { inventoryAnswer, passing, verificationWorld } from './support/verification.ts';
+
+const holder = { pid: 4343, created: '1' + '0'.repeat(17) };
+const host = '3'.repeat(64);
+
+async function aggregateWorld(context: Parameters<typeof verificationWorld>[0]) {
+  const world = await verificationWorld(context);
+  const { toy, base, head } = world.world;
+  const repository = { repository: toy.repository, git: toy.git };
+  const markers = gitMarkerStore({ ...repository, ref: 'refs/temrax/marker' });
+  const start = (run: string) =>
+    startAggregate({
+      repository,
+      markers,
+      candidate: head,
+      assignment: { candidate: head, since: base },
+      run,
+      holder,
+      host,
+    });
+  return { world, repository, markers, start, base, head };
+}
+
+test('a green run over the whole window moves the marker to its candidate', async (t) => {
+  const { world, repository, markers, start, base, head } = await aggregateWorld(t);
+  const answer = inventoryAnswer(world.world.plan);
+  const approval = await world.approveCounted(answer);
+  const run = 'a1'.repeat(16);
+  const started = await start(run);
+  assert.equal(started.outcome, 'started');
+  if (started.outcome !== 'started') return;
+  assert.equal(started.token.since, base);
+  // The plan of the window: base = the marker's start, head = the candidate.
+  const verification = await world.verify(answer, approval.digest, passing(), undefined, run);
+  assert.equal(verification.result.verdict, 'passed');
+  const end = await finishAggregate({
+    markers,
+    store: world.store,
+    approvals: world.world.store,
+    token: started.token,
+    green: verification.green,
+  });
+  assert.deepEqual(end, { outcome: 'advanced', lastGreen: head });
+  const marker = (await readMarker(markers)).marker!;
+  assert.deepEqual([marker.lastGreen, marker.running], [head, null]);
+  const status = await aggregateStatus({ repository, markers, candidate: head, recommendAfter: 1 });
+  assert.deepEqual([status.since, status.merges, status.recommended], [head, [], false]);
+});
+
+test('a green run whose approval excluded a group checked less than the window: the marker stays', async (t) => {
+  const { world, markers, start } = await aggregateWorld(t);
+  const answer = inventoryAnswer(world.world.plan);
+  const { scaffold } = await world.approveCounted(answer);
+  const narrowed = await world.world.approve(
+    { decisions: decisions(scaffold, { 'toy-beta': 'exclude' }) },
+    scaffold,
+  );
+  const run = 'b2'.repeat(16);
+  const started = await start(run);
+  assert.equal(started.outcome, 'started');
+  if (started.outcome !== 'started') return;
+  const verification = await world.verify(answer, narrowed, passing(), undefined, run);
+  assert.equal(verification.result.verdict, 'passed');
+  const end = await finishAggregate({
+    markers,
+    store: world.store,
+    approvals: world.world.store,
+    token: started.token,
+    green: verification.green,
+  });
+  assert.deepEqual(end, { outcome: 'kept', reason: 'narrowed' });
+  const marker = (await readMarker(markers)).marker!;
+  assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
+});

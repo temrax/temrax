@@ -137,3 +137,48 @@ export {
   type ReuseRefusal,
   type RunDispatch,
 } from './reuse.ts';
+export {
+  countCases,
+  growthAfterRun,
+  growthBasis,
+  growthBeforeStart,
+  growthOf,
+  grewPast,
+  inventoryCounts,
+  inventorySteps,
+  runCounts,
+  type BasisRun,
+  type CaseCount,
+  type CaseCounts,
+  type Growth,
+  type GrowthBasis,
+  type GrowthCheck,
+  type RunCases,
+} from './growth.ts';
+export {
+  basisRun,
+  casesOf,
+  greenRunCases,
+  readGreenPointer,
+  readGreenRecord,
+  runVerification,
+  type Verification,
+  type VerificationInput,
+  type VerificationStage,
+} from './verification.ts';
+export { recheck, type Recheck, type RecheckInput, type RecheckReason } from './recheck.ts';
+export { gitMarkerStore, type GitMarkerStoreInput } from './marker-store.ts';
+export {
+  aggregateStatus,
+  finishAggregate,
+  mergesSince,
+  readMarker,
+  releaseAggregate,
+  startAggregate,
+  type AggregateEnd,
+  type AggregateStart,
+  type AggregateStatus,
+  type AggregateToken,
+  type Assignment,
+  type StoredMarker,
+} from './aggregate.ts';

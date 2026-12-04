@@ -3,9 +3,10 @@
 Verification in the Evidence context: the base plan, impact selection over the stack adapter's
 answers and a test graph, the binding of a verification plan, plan approval as a Git object, the
 start rule for an approved plan, checker provenance, the mixed-change guard and the execution of an
-admitted plan with its journal. Dependency table row 8: it depends on `@temrax/schema`,
-`@temrax/core`, `@temrax/supervisor` and `@temrax/slots` (processes and slots only through their
-public entries). Reuse, the recheck, the marker and the `verify` command build on it.
+admitted plan with its journal, reuse, case growth, whole verification runs with their green record
+and result, the recheck, the marker store and the aggregate run. Dependency table row 8: it depends
+on `@temrax/schema`, `@temrax/core`, `@temrax/supervisor` and `@temrax/slots` (processes and slots
+only through their public entries). The `verify` command builds on it.
 
 The records are those of `@temrax/schema/verify` (version 1); see
 [the design note](../../docs/design/verify-contracts.md).
@@ -331,7 +332,8 @@ decides:
 An admitted plan carries the binding, the scaffold and approval digests and the steps of the groups
 the approval runs, sorted by identity. Anything thrown (a failed Git call, a broken store, a forged
 record, a refused configuration) starts nothing either. Case growth against earlier approvals
-(REQ-VERIFY-016) is not judged here; the approval's `growth` field is only bound.
+(REQ-VERIFY-016) is not judged here; the approval's `growth` field is only bound, and
+`runVerification` judges it.
 
 ## Provenance (claim 11)
 
@@ -408,7 +410,10 @@ Then, build steps first, then static steps, then tests, window steps last:
   run stops when an earlier attempt of it ran). A report saved from standard output is checked again
   right before it is written.
 - Every command runs in a slot hold through the slot API, and so through the supervisor: the load
-  slot, or the exclusive window for a step that needs it (the load hold is released first). It
+  slot, or the exclusive window for a step that needs it (the load hold is released first). A step
+  that needs the window (a measurement, REQ-VERIFY-023) is dispatched only under a hold whose entry
+  is the window; any other hold blocks it `window_missing` before anything is removed or started
+  (the other obligations still run), and its command runs inside that hold to its confirmed end. It
   receives exactly the profile's environment and its resources' run environment, nothing of the
   verifier's own environment (`inherit: false` of the slot API). Stale outputs and the report are
   removed and the report's folder created before it.
@@ -430,6 +435,10 @@ Then, build steps first, then static steps, then tests, window steps last:
   journal. A step bound to a risk class or a criterion, and a build or static step, is not retried.
   Red evidence ends the run; the remaining obligations are `not_run`. A helper, supervisor or slot
   failure is never retried.
+- An evidence store that refuses a write (its `put` throws, or answers another digest than the
+  bytes have) blocks the obligation `evidence_unwritable` and stops the run (`interrupted`): a
+  dispatch whose record was not stored never starts, and one whose results were not stored stays an
+  open start without a receipt. Holds are released, or kept, as for any interruption.
 - An unconfirmed end keeps its hold and job directory: the hold is never released and is named in
   `locked`. A hold whose release the slot API refuses is named in `locked` too, with the refusal's
   code and helper failure in `releases`, and makes the run `blocked` (`interrupted`).
@@ -566,8 +575,139 @@ red, and the run is decided by the other obligations.
 SHA-256 below an absolute folder, written under a temporary name and renamed into place, never
 updated; an entry changed on disk is refused on reading (`readEvidence`) and never written over.
 
+## Case growth (REQ-VERIFY-016)
+
+`countCases(plan, answer)` reads the stack adapter's `inventory` answer for the plan's test steps
+(`inventorySteps`, in that order). An answer that is refused, unreadable, names other steps or
+another order, or holds a `failed` step is `missing` (the verify result's `inventory_missing`:
+nothing starts). Otherwise it is `counted`: the scaffold's inventory of the listed cases (a listed
+step counts the cases of its files once in the total and its test kind, and in every group that
+holds it; a `not_listable` step counts 0 there) and the steps whose runner has no list mode.
+
+A count `c` grew past its basis `b` (`grewPast`) when `b = 0 < c`, or `100 · c > (100 + g) · b`
+with `g` = `verify.growthApproval` of the base's configuration, in exact integer arithmetic;
+exactly at the threshold it did not (the approving architect decides there). `growthOf` judges the
+total, each test kind and each group found on either side.
+
+The approval names the basis: `growth.initial` and `growth.previous` (scaffold digests).
+`growthBasis` reads each from the approval store exactly; one equal to the plan's own scaffold is no
+growth and is left out; a missing one is `missing`, one of another package `foreign`. An approval
+whose growth decision is `approved` names its approver (the record reader requires one) and passes
+at both moments; `within` is checked:
+
+1. **Before the start** (`growthBeforeStart`): the scaffold's inventory against each basis
+   scaffold's inventory. A missing basis is `inventory_missing`, a foreign one or any growth
+   `growth_unapproved`: nothing starts.
+2. **After the run, before any green result** (`growthAfterRun`), when the plan has steps without a
+   list mode: in each dimension that holds such a step (the total, their test kinds, the groups
+   holding them), the cases the run's own reports showed (every test step of the dimension, a reused
+   one with its original's count) against the newest green run of each basis plan
+   (`basisRun`: the green records the run folders' pointers name, with the basis scaffold, newest
+   `finishedAt` first). A basis plan without a green run is `inventory_missing`; then only growth
+   `approved` passes. Growth is `growth_unapproved`. Either way no green record is written.
+
+## Verification runs and observing mode (REQ-VERIFY-022)
+
+`runVerification(input)` runs one verification: the base's configuration, read from Git at the
+base plan's base (never from the candidate), gives `verify.growthApproval` and `verify.effectLevel`;
+then `countCases`, `admitPlan` with the counted inventory, growth before the start, `executePlan`
+over the obligations of the admitted steps, growth after the run, the green record and the verify
+result. A configuration that cannot be read blocks as `required` (`unbound_plan`); a missing
+inventory blocks `inventory_missing`; admission refusals block `stale_plan` (a stale plan, a dirty
+tree, a base that is no ancestor), `selection_unknown` or `unbound_plan` (anything else, and a
+refusal thrown while admitting); an execution that refuses blocks `stale_plan` or `unbound_plan`,
+and a refusal thrown while executing `interrupted`. Anything else thrown is a fault of the caller
+and propagates.
+
+The verify result (format version 1, `@temrax/schema/verify-result`) is read back through its
+reader and put into the evidence store in every case (`recorded`). Its counts leave known-failing
+obligations out; `not_run` counts as blocked. Observing and required are the same run with the
+same verdict, reason, counts and dispatches: `observing` records `gateValid` `null` and never
+blocks (`blocks` false); `required` records `gateValid` true exactly for `passed` and blocks
+otherwise.
+
+**Green record.** Written only after a passed run whose growth passed (in either mode): the
+binding, scaffold and approval digests, the run, the mode, and for every passed obligation its step
+record (the reused one for a reuse), sorted by step, in the evidence store; its digest is the one
+canonical line `{"green":"<digest>"}` of `<journal folder>/<run>/green`, written new and flushed.
+`readGreenPointer` reads it exactly (a regular file of exactly that line, else `invalid_journal`;
+`null` without one) and `readGreenRecord` the record (canonical, or `forged_record`).
+
+## Recheck (REQ-VERIFY-009)
+
+`recheck(input)` decides whether a green record applies to a merge commit (`candidate`) on a base
+(`base`) without execution: it takes no slot API, starts nothing and writes nothing; it reads Git,
+the stores and the green run's journal, and asks the trusted stack adapter bound to the merge tree
+only `layout` and `affected`, and only when the base moved. The first failing rule decides
+(`stale` with the reason and the paths, keys or steps it names):
+
+1. `candidate_source` or `unresolvable_source`: `checkProvenance` as at admission;
+   `unsafe_git_configuration`: the repository's own configuration holds a key outside the inert
+   list.
+2. `green_missing`: the evidence store holds no green record of that digest (bytes that are not
+   its canonical text throw `forged_record`).
+3. `unbound_record`: its approval, scaffold, base plan or contract head is not in the approval
+   store, or they are not bound to the green record's binding, or the bound head is no commit with
+   the bound tree.
+4. `uncovered_step`: the green record does not name exactly the steps of the groups the approval
+   runs, each once (a run that left a known-failing step out cannot be rechecked: it runs again).
+5. `receipt_broken`: a step record is not in the evidence store, not of that step and run, or not
+   passed; a fresh one whose dispatch is not of that run, step, binding and approval, or whose
+   dispatch the run's journal (read exactly) does not end with that record; a reused one the run's
+   reuse list does not name, or whose original is not a passed fresh result of the step.
+6. `unbound_candidate`: the candidate or base is no commit (or of another object format).
+7. `base_not_ancestor`: the green run's base is not an ancestor of the base.
+8. `moved_own_path`: a path the base moved by (Git's difference from the green run's base) is a
+   changed path of the plan.
+9. `tree_mismatch`: the merge commit is not the green head with exactly the moved paths taken from
+   the base (it differs from the head outside the moved paths, or from the base outside the plan's
+   changed paths).
+10. Without a moved path the record **holds**.
+11. `rule_path_moved`: a moved path is a rule path (`ruleKindOf`); `configuration_changed`: the
+    base's configuration bytes are not the plan's.
+12. `adapter_refused`: `layout` of the moved paths is refused, unreadable or does not name each
+    once; `test_impact`: a moved path is unmapped; `adapter_refused` again for `affected`;
+    `test_impact` when `affected` names any test, group or unknown path for them. Graph narrowing
+    is not used here: a narrowed group was still affected.
+13. Otherwise the record **holds** (`holds` with the record and the moved paths).
+
+## Marker store (REQ-VCS-007)
+
+`gitMarkerStore({ repository, git, ref })` is the `git-ref` `MarkerStore` at `git.markerRef`. The
+ref names a commit whose tree holds exactly one entry, `marker`: mode `100644`, a blob (checked as
+an object, not only by its mode) with the canonical text of a marker record. `read()` gives that
+text, `null` when the ref does not exist; a symbolic ref, a ref to anything but a commit, any other
+tree, or bytes that are not a canonical marker record is `marker_store_broken`, and so is a ref name
+Git refuses or one outside `refs/`. `compareAndSet(expected, next)` refuses `invalid_marker` for a
+`next` or `expected` that is no canonical marker record; it writes only while the stored text is
+exactly `expected` (`null`: no ref): a new commit on the tip and `update-ref` with the old value, so
+of writers that read the same marker exactly one writes (`true`); a lost race is `false`, never a
+write over it. Every marker stays reachable from the ref. Git runs as everywhere in this package.
+
+## Aggregate run (REQ-VERIFY-014, REQ-VERIFY-015 single-user part)
+
+One aggregate run at a time over every clone of a repository, through the marker store; one
+verification of the whole window from the last green marker to the candidate.
+
+- `aggregateStatus` reads the marker: the start of the next window (`lastGreen`), the merges since
+  it (`mergesSince`: the first-parent commits after it up to the candidate, oldest first) and
+  whether `collection.recommendAfter` recommends a run. It never starts one.
+- `startAggregate` refuses, in this order: `aggregate_running` while the marker names a running
+  run; `unassigned` without the owner's assignment; `unbound_candidate` for a candidate that is no
+  commit; `assignment_mismatch` when the window (from the marker's last green commit, or before the
+  first run the assignment's start, to the candidate) is not exactly the assigned one;
+  `nothing_to_check`; `since_not_ancestor`. Then the marker moves to `running` for this run by
+  compare-and-set; when another writer was first it refuses `aggregate_running` or `marker_moved`.
+- `finishAggregate` ends a started run only from its own `running` marker (else `marker_moved`,
+  nothing written). A green record of this run bound to head = candidate and base = start
+  (admission binds the changed paths to Git's difference of the two: the full breadth of the window)
+  whose approval runs every group moves `lastGreen` to the candidate (`advanced`); otherwise the
+  marker is freed and `lastGreen` stays (`kept`: `not_green`, `green_unbound` or `narrowed`).
+- `releaseAggregate` is the operator's release of a `running` marker of a named run (a run that
+  ended without finishing); `lastGreen` stays. Nothing releases a running marker on its own.
+
 ## Refusals
 
 `VerifyRefusal` codes: `invalid_plan`, `forged_record`, `approval_store_broken`, `store_conflict`,
-`git_failed`, `candidate_source`, `unresolvable_source`. Configuration refusals of the core loader
+`git_failed`, `candidate_source`, `unresolvable_source`, `marker_store_broken`, `invalid_marker`. Configuration refusals of the core loader
 pass through unchanged.
