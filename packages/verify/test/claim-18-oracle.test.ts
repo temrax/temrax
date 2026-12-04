@@ -10,6 +10,7 @@
 //
 // Where the contract is silent or allows two readings, the row says `OPEN READING` and the
 // assertion accepts every reading the contract allows.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
