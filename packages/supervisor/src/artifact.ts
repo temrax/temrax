@@ -139,18 +139,16 @@ export function provisionHelper(builder: HelperBuilder): HelperArtifact {
   const variant = variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
-  let found = readVersion(version, key, builder.executable);
-  if (found === undefined && restoreRetired(variant, key))
-    found = readVersion(version, key, builder.executable);
-  if (found !== undefined) {
-    checkedFolder(version, builder);
-    return found;
-  }
+  // A recorded failed build answers first, even beside a version a concurrent build published.
   const failed = join(variant, 'failed-' + key);
   if (exists(failed)) {
     const record = firstCause(failed);
     throw record === undefined ? new Error('helper-build-failed') : new HelperFailure(record);
   }
+  let found = readVersion(version, key, builder.executable);
+  if (found === undefined && restoreRetired(variant, key))
+    found = readVersion(version, key, builder.executable);
+  if (found !== undefined) return { ...found, path: checkedHelper(found, builder) };
   const temporary = mkdtempSync(join(variant, 'build-'));
   let published = false;
   try {
@@ -172,11 +170,11 @@ export function provisionHelper(builder: HelperBuilder): HelperArtifact {
   if (!published) removeQuietly(temporary);
   // A rename refused while no version exists published nothing (no build failed; nothing recorded).
   const artifact = readVersion(version, key, builder.executable) ?? unpublished();
-  checkedFolder(version, builder);
+  checkedHelper(artifact, builder);
   // A new version makes older ones removable once no live job references them.
   if (published)
     try {
-      pruneHelpers(variant, key);
+      pruneHelpers(variant, key, builder);
     } catch {
       // Pruning keeps what it cannot decide; the new version stands.
     }
@@ -303,25 +301,42 @@ export function recordedArtifact(record: ArtifactRecord): string {
 }
 
 /**
- * The executable of a job's recorded version, before it is run: the record names a version folder
- * of `builder`'s variant in a helper store (`<variant>/<key>/<executable>`), whose variant and
- * version folders pass the store's ownership check, and the file still has the recorded digest. A
- * record of another form, a changed or a missing file throws `artifact-unavailable`; a folder the
- * check refuses throws its refusal. The recorded version is never replaced by another.
+ * The one check before any run of a helper version, wherever it came from (provisioning, a job's
+ * record, a probe that holds it): the path is a version folder's executable of `builder`'s variant
+ * (`<variant>/<key>/<executable>`, normalized); the variant and version folders pass the store's
+ * ownership and redirection check (once per process); the version is complete, its `sha256` file
+ * naming the expected digest; and the file has that digest now. Returns the path to run. A path of
+ * another form, an incomplete version, a changed or missing file throws `artifact-unavailable`; a
+ * folder the check refuses throws its refusal. Nothing is run and nothing is replaced.
  */
-export function recordedHelper(record: ArtifactRecord, builder: HelperBuilder): string {
-  const version = dirname(record.path);
+export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder): string {
+  const { path, sha256 } = artifact;
+  const version = dirname(path);
   const variant = dirname(version);
   if (
-    basename(record.path) !== builder.executable ||
+    basename(path) !== builder.executable ||
     !versionName.test(basename(version)) ||
     basename(variant) !== builder.variant ||
-    resolve(record.path) !== record.path
+    !isAbsolute(path) ||
+    resolve(path) !== path ||
+    !versionName.test(sha256)
   )
     throw new Error('artifact-unavailable');
   checkedFolder(variant, builder);
   checkedFolder(version, builder);
-  return recordedArtifact(record);
+  try {
+    const sum = join(version, SUM);
+    if (!lstatSync(sum).isFile() || readFileSync(sum, 'utf8') !== sha256)
+      throw new Error('incomplete');
+  } catch {
+    throw new Error('artifact-unavailable');
+  }
+  return recordedArtifact(artifact);
+}
+
+/** The executable of a job's recorded version, through the one check before any run. */
+export function recordedHelper(record: ArtifactRecord, builder: HelperBuilder): string {
+  return checkedHelper(record, builder);
 }
 
 const referenceOf = (artifact: HelperArtifact, token: string) =>
@@ -333,16 +348,21 @@ const referenceOf = (artifact: HelperArtifact, token: string) =>
  * still the published one. Called before the reservation; pruning never removes a version a live
  * job references. A start that does not reserve removes its reference with `releaseArtifact`.
  */
-export function useArtifact(artifact: HelperArtifact, job: string, token: string): void {
+export function useArtifact(
+  artifact: HelperArtifact,
+  job: string,
+  token: string,
+  builder: HelperBuilder,
+): void {
   const file = referenceOf(artifact, token);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  storeFolder(dirname(file), builder);
   writeFileSync(file, JSON.stringify({ key: artifact.key, job }), {
     flag: 'wx',
     flush: true,
     mode: 0o600,
   });
   try {
-    recordedArtifact(artifact);
+    checkedHelper(artifact, builder);
   } catch (error) {
     releaseArtifact(artifact, token);
     throw error;
@@ -377,14 +397,23 @@ function referenceEnded(job: string): boolean {
   }
 }
 
-/** What the references of a variant say: the keys live jobs use, or `null` when one is unreadable. */
-function liveKeys(variant: string, removeEnded: boolean): Set<string> | null {
+/**
+ * What the references of a variant say: the keys live jobs use, or `null` when one is unreadable
+ * or their folder fails the store's check.
+ */
+function liveKeys(
+  variant: string,
+  removeEnded: boolean,
+  builder: HelperBuilder,
+): Set<string> | null {
   const references = join(variant, REFERENCES);
   let names: string[];
   try {
+    if (!exists(references)) return new Set();
+    checkedFolder(references, builder);
     names = readdirSync(references);
-  } catch (error) {
-    return absent(error) ? new Set() : null;
+  } catch {
+    return null;
   }
   const keys = new Set<string>();
   for (const name of names) {
@@ -427,10 +456,11 @@ export const PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 export function pruneHelpers(
   variant: string,
   current: string,
+  builder: HelperBuilder,
   minimumAgeMs: number = PRUNE_AGE_MS,
 ): string[] {
   const removed: string[] = [];
-  const before = liveKeys(variant, true);
+  const before = liveKeys(variant, true, builder);
   if (before === null) return removed;
   const now = Date.now();
   const young = (name: string) => {
@@ -451,7 +481,7 @@ export function pruneHelpers(
       } catch {
         continue;
       }
-    const after = liveKeys(variant, false);
+    const after = liveKeys(variant, false, builder);
     if (after === null || after.has(key)) {
       if (aside !== null)
         try {

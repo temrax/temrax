@@ -29,9 +29,13 @@ export function privateTestFolder(prefix: string): string {
   return folder;
 }
 
-if (process.env[VARIABLE] === undefined) {
+// A store this support made, as a parent test process passes it on: kept. A store the environment
+// names otherwise (an operator's setting) is never used by tests.
+const MARK = 'TEMRAX_TEST_HELPER_STORE';
+if (process.env[VARIABLE] === undefined || process.env[MARK] !== process.env[VARIABLE]) {
   const store = privateTestFolder('temrax-helper-store-');
   process.env[VARIABLE] = store;
+  process.env[MARK] = store;
   process.once('exit', () => {
     try {
       rmSync(store, { recursive: true, force: true });
@@ -52,8 +56,10 @@ export function freshHelperStore(t: { after(fn: () => void): void }): string {
   const previous = process.env[VARIABLE];
   const store = privateTestFolder('temrax-helper-store-');
   process.env[VARIABLE] = store;
+  process.env[MARK] = store;
   t.after(() => {
     process.env[VARIABLE] = previous;
+    process.env[MARK] = previous;
     try {
       rmSync(store, { recursive: true, force: true });
     } catch {

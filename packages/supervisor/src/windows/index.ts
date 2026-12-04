@@ -407,7 +407,7 @@ export async function start(
   );
   // The generation records the helper version it starts with; every later answer runs that one.
   writeArtifactRecord(staged, artifact);
-  useArtifact(artifact, folder, ticket.token);
+  useArtifact(artifact, folder, ticket.token, windowsBuilder);
   try {
     renameSync(staged, folder);
   } catch (error) {

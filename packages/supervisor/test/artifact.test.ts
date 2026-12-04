@@ -36,8 +36,8 @@ import {
 import type { HelperBuilder } from '../src/artifact.ts';
 import { nativeExecution } from '../src/execution.ts';
 import { HelperFailure, recordFirstCause } from '../src/helper.ts';
-import { hostSupervisor, jobArtifact, provisionCurrentHelper } from '../src/host.ts';
-import { checkOwnedFolder, createOwnedFolder } from '../src/windows/compiler.ts';
+import { hostSupervisor, identityProbe, jobArtifact, provisionCurrentHelper } from '../src/host.ts';
+import { checkOwnedFolder, createOwnedFolder, windowsBuilder } from '../src/windows/compiler.ts';
 import { checkPrivateFolder, posixBuilder } from '../src/posix/compiler.ts';
 
 const windows = process.platform === 'win32';
@@ -93,6 +93,8 @@ function invented(
 }
 
 const entries = (folder: string) => readdirSync(folder).sort();
+// A builder of the invented variant for the checks of references and pruning.
+const checker = invented().builder;
 
 test(
   'one version per variant and key is built once and reused; another key sits beside it',
@@ -308,7 +310,7 @@ function referencingJob(t: TestContext, artifact: ReturnType<typeof provisionHel
   t.after(() => rmSync(jobs, { recursive: true, force: true }));
   const token = randomUUID();
   const generation = join(jobs, 'generation-1');
-  useArtifact(artifact, generation, token);
+  useArtifact(artifact, generation, token, checker);
   mkdirSync(generation);
   return { jobs, token, generation };
 }
@@ -333,10 +335,10 @@ test('pruning removes only versions no live job references', supported, (t) => {
   const starting = provisionHelper(invented('invented starting').builder);
   const jobs = privateTestFolder('temrax-artifact-job-');
   t.after(() => rmSync(jobs, { recursive: true, force: true }));
-  useArtifact(starting, join(jobs, 'generation-1'), randomUUID());
+  useArtifact(starting, join(jobs, 'generation-1'), randomUUID(), checker);
   // Versions younger than the pruning age stay whatever references them.
-  assert.deepEqual(pruneHelpers(variant, current.key), []);
-  const removed = pruneHelpers(variant, current.key, 0);
+  assert.deepEqual(pruneHelpers(variant, current.key, checker), []);
+  const removed = pruneHelpers(variant, current.key, checker, 0);
   assert.deepEqual(removed.sort(), [ended.key, unused.key].sort());
   assert.deepEqual(
     entries(variant).filter((name) => /^[0-9a-f]{64}$/.test(name)),
@@ -346,12 +348,12 @@ test('pruning removes only versions no live job references', supported, (t) => {
   assert.equal(readdirSync(join(variant, 'refs')).length, 3);
   // Once the live job's directory is gone, its version goes too.
   rmSync(live.jobs, { recursive: true, force: true });
-  assert.deepEqual(pruneHelpers(variant, current.key, 0), [old.key]);
+  assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), [old.key]);
   assert.ok(existsSync(starting.path));
   // An unreadable reference keeps every version.
   writeFileSync(join(variant, 'refs', randomUUID()), 'not json');
   rmSync(join(jobs), { recursive: true, force: true });
-  assert.deepEqual(pruneHelpers(variant, current.key, 0), []);
+  assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), []);
   assert.ok(existsSync(starting.path));
 });
 
@@ -372,7 +374,7 @@ test(
     assert.deepEqual(provisionHelper(builder), artifact);
     assert.equal(counts.build, 1);
     const token = randomUUID();
-    useArtifact(artifact, join(variant, 'no-job', 'generation-1'), token);
+    useArtifact(artifact, join(variant, 'no-job', 'generation-1'), token, checker);
     assert.ok(existsSync(join(variant, 'refs', token)));
     releaseArtifact(artifact, token);
     assert.equal(existsSync(join(variant, 'refs', token)), false);
@@ -380,7 +382,7 @@ test(
     writeFileSync(artifact.path, 'invented other');
     const other = randomUUID();
     assert.throws(
-      () => useArtifact(artifact, join(variant, 'no-job', 'generation-1'), other),
+      () => useArtifact(artifact, join(variant, 'no-job', 'generation-1'), other, checker),
       /artifact-unavailable/,
     );
     assert.equal(existsSync(join(variant, 'refs', other)), false);
@@ -541,14 +543,14 @@ test(
     // Another version is current (a compiler update, another installed Temrax): the ended job's
     // version is old, yet its inspection and the next start's check still run it.
     const other = 'f'.repeat(64);
-    assert.deepEqual(pruneHelpers(variant, other, 0), []);
+    assert.deepEqual(pruneHelpers(variant, other, windowsBuilder, 0), []);
     assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
     const next = await nativeExecution(folder)(job(folder));
     assert.equal(next.confirmedEnd, true);
-    assert.deepEqual(pruneHelpers(variant, other, 0), []);
+    assert.deepEqual(pruneHelpers(variant, other, windowsBuilder, 0), []);
     // Once the job directory is gone, no job references the version and it goes.
     rmSync(folder, { recursive: true, force: true, maxRetries: 5 });
-    assert.deepEqual(pruneHelpers(variant, other, 0), [basename(version)]);
+    assert.deepEqual(pruneHelpers(variant, other, windowsBuilder, 0), [basename(version)]);
     assert.equal(existsSync(version), false);
   },
 );
@@ -602,6 +604,128 @@ test(
     }
     // The job's own record: its confirmed end again.
     writeFileSync(file, original);
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+  },
+);
+
+test(
+  'a recorded failed build answers before a version a concurrent build published',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const { builder, counts } = invented();
+    const artifact = provisionHelper(builder);
+    assert.deepEqual(provisionHelper(builder), artifact);
+    // A concurrent build of the same version failed and recorded it: that failure is the answer.
+    const failed = join(variantFolder(builder), 'failed-' + artifact.key);
+    mkdirSync(failed);
+    recordFirstCause(failed, failure('verify').record);
+    assert.throws(
+      () => provisionHelper(builder),
+      (error) => error instanceof HelperFailure && error.record.cause.call === 'verify',
+    );
+    assert.equal(counts.build, 1);
+    // Once the operator removes the record, the published version answers again; nothing is built.
+    rmSync(failed, { recursive: true });
+    assert.deepEqual(provisionHelper(builder), artifact);
+    assert.equal(counts.build, 1);
+  },
+);
+
+test(
+  'a reference folder others may write refuses the use; a private one takes it',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const artifact = provisionHelper(invented().builder);
+    const references = join(variantFolder(checker), 'refs');
+    mkdirSync(references);
+    if (windows)
+      execFileSync(
+        join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+        [references, '/grant', '*S-1-1-0:(OI)(CI)M'],
+        { stdio: 'ignore', windowsHide: true },
+      );
+    else chmodSync(references, 0o777);
+    const token = randomUUID();
+    assert.throws(() =>
+      useArtifact(artifact, join(references, 'no-job', 'generation-1'), token, checker),
+    );
+    assert.equal(existsSync(join(references, token)), false);
+    // The same store with a private reference folder.
+    freshHelperStore(t);
+    const other = provisionHelper(invented().builder);
+    useArtifact(other, join(helperStore(), 'no-job', 'generation-1'), token, checker);
+    assert.ok(existsSync(join(variantFolder(checker), 'refs', token)));
+  },
+);
+
+test(
+  'test processes never use a store the environment names; a parent test store is kept',
+  supported,
+  (t) => {
+    const operator = privateTestFolder('temrax-operator-store-');
+    t.after(() => rmSync(operator, { recursive: true, force: true }));
+    const support = new URL('./support/helper-store.ts', import.meta.url).href;
+    const storeOf = (environment: NodeJS.ProcessEnv) =>
+      execFileSync(
+        process.execPath,
+        [
+          '--input-type=module',
+          '-e',
+          `await import(${JSON.stringify(support)}); process.stdout.write(process.env.TEMRAX_HELPER_STORE);`,
+        ],
+        { encoding: 'utf8', windowsHide: true, env: environment },
+      );
+    const own = storeOf({
+      ...process.env,
+      TEMRAX_HELPER_STORE: operator,
+      TEMRAX_TEST_HELPER_STORE: '',
+    });
+    assert.notEqual(own, operator);
+    assert.equal(existsSync(own), false);
+    // A store this support made, passed on to a child test process, stays that store.
+    const parent = process.env.TEMRAX_HELPER_STORE!;
+    assert.equal(storeOf({ ...process.env }), parent);
+  },
+);
+
+test(
+  'Windows: the identity probe checks its version before every call; a changed one is never run',
+  { skip: !windows },
+  (t) => {
+    freshHelperStore(t);
+    const probe = identityProbe();
+    const me = probe.current();
+    assert.equal(probe.state(me), 'living');
+    const artifact = provisionCurrentHelper();
+    const bytes = readFileSync(artifact.path);
+    writeFileSync(artifact.path, Buffer.concat([bytes, Buffer.from('invented')]));
+    assert.equal(probe.state(me), 'unknown');
+    assert.throws(() => probe.current());
+    writeFileSync(artifact.path, bytes);
+    assert.equal(probe.state(me), 'living');
+  },
+);
+
+test(
+  'Windows: a recorded version whose folder lost its digest file is never run',
+  { skip: !windows },
+  async (t) => {
+    freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-incomplete-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const done = await nativeExecution(folder)(job(folder));
+    assert.equal(done.confirmedEnd, true);
+    const ticket = hostSupervisor.recover(folder)!;
+    const sum = join(dirname(jobArtifact(ticket)!.path), 'sha256');
+    const recorded = readFileSync(sum);
+    rmSync(sum);
+    assert.deepEqual(hostSupervisor.inspect(ticket), {
+      state: 'unconfirmed',
+      reason: 'artifact-unavailable',
+    });
+    writeFileSync(sum, recorded);
     assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
   },
 );

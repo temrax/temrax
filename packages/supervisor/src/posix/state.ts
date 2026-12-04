@@ -19,6 +19,7 @@ import { decodeNativePath, isPathText } from '@temrax/core';
 import { withFirstCause } from '../helper.ts';
 import { releaseArtifact, useArtifact, writeArtifactRecord } from '../artifact.ts';
 import type { HelperArtifact } from '../artifact.ts';
+import { posixBuilder } from './compiler.ts';
 import type { Ticket, State } from '../windows/index.ts';
 
 export type { Ticket, State };
@@ -297,7 +298,7 @@ export function reserve(
   );
   // The generation records the keeper version it starts with.
   writeArtifactRecord(staged, artifact);
-  useArtifact(artifact, directory(ticket), ticket.token);
+  useArtifact(artifact, directory(ticket), ticket.token, posixBuilder);
   try {
     renameSync(staged, directory(ticket));
   } catch (error) {

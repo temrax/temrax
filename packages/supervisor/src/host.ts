@@ -7,9 +7,14 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
-import { provision } from './windows/compiler.ts';
+import { provision, windowsBuilder } from './windows/compiler.ts';
 import { prepare as preparePosix } from './posix/compiler.ts';
-import { HELPER_STORE_VARIABLE, helperStore, readArtifactRecord } from './artifact.ts';
+import {
+  checkedHelper,
+  HELPER_STORE_VARIABLE,
+  helperStore,
+  readArtifactRecord,
+} from './artifact.ts';
 import type { ArtifactRecord, HelperArtifact } from './artifact.ts';
 import { processIdentity, requirePlatform } from './posix/state.ts';
 import {
@@ -88,7 +93,7 @@ function helperCall(helper: string, args: readonly string[]) {
 }
 
 function windowsProbe(): IdentityProbe {
-  let helper: string | undefined;
+  let helper: HelperArtifact | undefined;
   let failure: HelperFailure | undefined;
   // A failed build stays this probe's answer (and the store's record): it is never rebuilt behind
   // the caller's back.
@@ -97,14 +102,15 @@ function windowsProbe(): IdentityProbe {
     if (unbuilt !== undefined) throw unbuilt;
     if (helper === undefined) {
       try {
-        helper = provision().path;
+        helper = provision();
       } catch (error) {
         if (error instanceof HelperFailure) failure = error;
         unbuilt = error;
         throw error;
       }
     }
-    return helperCall(helper, args);
+    // The held version passes the one check before every call: a changed file is never run.
+    return helperCall(checkedHelper(helper, windowsBuilder), args);
   };
   return {
     current() {

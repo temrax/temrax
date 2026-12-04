@@ -111,10 +111,14 @@ user) and checked like job directories (owned by the user, writable by no one el
 - **Jobs** record the version they start with (`artifact` in the generation folder: path and
   SHA-256; `jobArtifact(ticket)` reads it) and register a reference beside the versions.
   `inspect`, `reap`, `cancel` and the next start's check of the previous job run exactly the
-  recorded version, after checking that it lies in a version folder of a checked helper store
-  and still has its digest; a missing, changed or misplaced one leaves the end `unconfirmed` with
-  reason `artifact-unavailable`. A generation started before versions were recorded is inspected with the
+  recorded version; a missing, changed, incomplete or misplaced one leaves the end `unconfirmed`
+  with reason `artifact-unavailable`. A generation started before versions were recorded is inspected with the
   current version. Keepers, records and the first cause stay per job.
+- **One check before every run.** A job's start, its recovery and the identity probe run a
+  version only after one check: the path is a version folder's executable of the variant, the
+  variant and version folders pass the ownership and redirection check, the version's `sha256`
+  file names the expected digest, and the file has that digest now. The identity probe repeats
+  it before every call. A recorded failed build answers before any version of its key.
 - **Pruning** (after a new version is published) removes a version only when it is not the current
   one, is at least a week old and no job that may still need it references it: a
   job needs its version until its job directory is gone or a later generation was reserved there
