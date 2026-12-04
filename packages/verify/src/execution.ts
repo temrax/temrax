@@ -322,12 +322,13 @@ function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: st
 }
 
 /**
- * Whether an untracked entry is a `.gitignore` file or a folder that holds one at any depth. A
- * folder too large to walk counts as holding one (fail closed).
+ * Whether an untracked entry is a `.gitignore` file or a folder that holds one at any depth, the name
+ * compared without regard to case or Unicode form (a case-insensitive file system opens `.GITIGNORE`
+ * as the folder's `.gitignore`). A folder too large to walk counts as holding one (fail closed).
  */
 function holdsIgnoreFile(checkout: string, entry: string): boolean {
   const name = entry.replace(/\/$/u, '');
-  if (!entry.endsWith('/')) return name.split('/').at(-1) === '.gitignore';
+  if (!entry.endsWith('/')) return folded(name.split('/').at(-1)!) === '.gitignore';
   let budget = 100000;
   const walk = (folder: string): boolean => {
     let names: string[];
@@ -338,7 +339,7 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
     }
     for (const child of names) {
       if ((budget -= 1) < 0) return true;
-      if (child === '.gitignore') return true;
+      if (folded(child) === '.gitignore') return true;
       const path = join(folder, child);
       try {
         const status = lstatSync(path);
@@ -673,14 +674,11 @@ async function boundState(
   const outside = (path: string) =>
     !allowed.some((written) => path === written || path.startsWith(written + '/'));
   if ((await untrackedFiles(checkout, binding.head)).some(outside)) return 'tree_changed';
-  // An ignore file the run did not start with could hide what a step wrote: only the tree's own
-  // `.gitignore` files may make a new untracked file invisible to the check above.
+  // An ignore file the run did not start with could hide what a step wrote: only the ignore files
+  // the run started with may make a new untracked file invisible to the check above. A new one is
+  // foreign wherever it lies, a declared output or report included, since its rules reach beyond it.
   for (const entry of await untrackedEntries(checkout, binding.head))
-    if (
-      !context.baseline.has(entry) &&
-      outside(entry.replace(/\/$/u, '')) &&
-      holdsIgnoreFile(checkout.repository, entry)
-    )
+    if (!context.baseline.has(entry) && holdsIgnoreFile(checkout.repository, entry))
       return 'tree_changed';
   return null;
 }
