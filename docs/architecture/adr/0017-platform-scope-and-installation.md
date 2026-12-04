@@ -2,9 +2,9 @@
 
 ## Status
 
-Proposed. The owner decides the target matrix in decisions 1–4 and decisions 8, 9, 10 and 13. Each
-is written in the form the architect recommends; the options stand under Consequences. Decisions 11
-and 12 restate the owner's product goal. The other decisions establish the platform design.
+Accepted. The owner confirmed the target matrix in decisions 1–4 and decisions 8, 9, 10 and 13, each
+in the form the architect recommended; the options considered stand under Consequences. Decisions
+11 and 12 restate the owner's product goal. The other decisions establish the platform design.
 
 ## Context
 
@@ -155,9 +155,10 @@ package that ships prebuilt helpers. Each release's guarantee table (record 0010
 REQ-DIST-013) names per environment the mechanism, its qualification and its gaps. Evidence from
 earlier milestones stays valid within the environments where it ran.
 
-### Options before the owner
+### Options considered
 
-The first option is the architect's recommendation and is written into the decisions above.
+The first option of each was the architect's recommendation. The owner chose it in every case, and
+the decisions above state it.
 
 - **Decisions 1–4, target matrix.** (a) As in the table: Windows 11 x64; Linux x64 and arm64, arm64
   qualified on a hosted arm64 runner; WSL2 with interop disabled; Linux containers as a Linux
