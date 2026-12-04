@@ -1,9 +1,18 @@
 // The proof's own client of the keeper: start, inspect, cancel, reap and recover for one job
 // directory, with the replacement lock of the shared contract. It mirrors the record reading of the
-// Linux adapter for this proof only; it is not the supervisor package.
+// Linux adapter for this proof only; it is not the supervisor package. Every record is read
+// exactly: a record of another form never counts as proof of an end.
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
+import {
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { info, plist, probe, system } from './facts.ts';
@@ -12,6 +21,7 @@ export type Mode = 'coalition' | 'group';
 export interface Tools {
   readonly helper: string;
   readonly keeper: string;
+  /** The boot session ID in lower case. */
   readonly boot: string;
   /** The resource coalition of this client; a job's coalition must differ from it. */
   readonly coalition: number;
@@ -36,6 +46,8 @@ export type State =
   | { readonly state: 'launch-failed'; readonly reason: string }
   | { readonly state: 'reserved' | 'running' | 'stop-requested' }
   | { readonly state: 'unconfirmed'; readonly reason: string };
+/** A start whose launchd reply is treated as lost: before the keeper bound, or after. */
+export type LostReply = 'before-bind' | 'after-bind';
 
 export const folderOf = (ticket: Pick<Ticket, 'slot' | 'generation'>) =>
   join(ticket.slot, 'generation-' + ticket.generation);
@@ -45,6 +57,11 @@ export const terminal = (state: State) =>
   state.state === 'crash-cleanup' ||
   state.state === 'launch-failed';
 
+const pidText = /^[1-9][0-9]{0,9}$/;
+const counterText = /^(?:0|[1-9][0-9]{0,18})$/;
+const identityText = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[1-9][0-9]{0,19}$/;
+
+/** A record's lines, or `undefined` when it is absent; another token or a link is unreadable. */
 function record(folder: string, name: string, token: string): string[] | undefined {
   const file = join(folder, name);
   try {
@@ -57,21 +74,55 @@ function record(folder: string, name: string, token: string): string[] | undefin
   if (fields[0] !== token) throw new Error('record-unreadable');
   return fields;
 }
+/** A `<token>`, `<pid>`, `<boot>:<unique id>` record of this boot. */
+function identityRecord(fields: string[], tools: Tools): { pid: string; identity: string } {
+  const [, pid, identity] = fields;
+  if (
+    fields.length !== 3 ||
+    !pidText.test(pid!) ||
+    !identityText.test(identity!) ||
+    !identity!.startsWith(tools.boot + ':')
+  )
+    throw new Error('record-unreadable');
+  return { pid: pid!, identity: identity! };
+}
 
-/** `living`, `ended` or `unknown` for a recorded `<pid>` and `<boot session>:<unique id>`. */
+/** `living`, `ended` or `unknown` for a recorded process of this boot. */
 function identityState(
   tools: Tools,
   pid: string,
   identity: string,
 ): 'living' | 'ended' | 'unknown' {
-  const [boot, unique] = identity.split(':');
-  if (boot !== tools.boot) return 'unknown';
+  const unique = identity.slice(tools.boot.length + 1);
   const facts = info(tools.helper, Number(pid));
   if (facts.error === 3) return 'ended';
   if (facts.error !== undefined || facts.uniqueid === undefined) return 'unknown';
   // A zombie has exited; another unique ID means the PID now names another process.
   if (facts.status === 5 || String(facts.uniqueid) !== unique) return 'ended';
   return 'living';
+}
+
+/**
+ * The terminal receipt: token, root PID and identity as recorded, exit status, output state and
+ * the coalition's tasks started and exited. In coalition mode the keeper must have been alone (one
+ * member, at least the keeper and the root started); the baseline writes no counters (zero, zero).
+ */
+function receiptState(receipt: string[], root: { pid: string; identity: string }, mode: Mode) {
+  const [, pid, identity, exit, output, started, exited] = receipt;
+  if (
+    receipt.length !== 7 ||
+    pid !== root.pid ||
+    identity !== root.identity ||
+    !/^(?:0|[1-9][0-9]{0,2})$/.test(exit!) ||
+    Number(exit) > 255 ||
+    (output !== 'complete' && output !== 'incomplete') ||
+    !counterText.test(started!) ||
+    !counterText.test(exited!)
+  )
+    return undefined;
+  const [first, last] = [BigInt(started!), BigInt(exited!)];
+  const alone = mode === 'coalition' ? first >= 2n && first - last === 1n : first + last === 0n;
+  return alone ? { exitCode: Number(exit), output: output! } : undefined;
 }
 
 export function recover(slot: string): Ticket | undefined {
@@ -94,32 +145,55 @@ export function inspect(tools: Tools, ticket: Ticket): State {
     if (record(folder, 'refused', ticket.token))
       return { state: 'launch-failed', reason: 'refused' };
     const keeper = record(folder, 'keeper', ticket.token);
-    if (!keeper) {
-      try {
-        lstatSync(join(folder, 'launch-error'));
-        return { state: 'launch-failed', reason: 'launch-error' };
-      } catch {
-        return { state: 'reserved' };
-      }
-    }
+    if (!keeper) return { state: 'reserved' };
+    // The client won the binding: the keeper can never fork a workload for this request.
+    if (keeper.length === 2 && keeper[1] === 'retired')
+      return { state: 'launch-failed', reason: 'sealed' };
+    const bound = identityRecord(keeper, tools);
     // Liveness first, records second: a keeper that wrote its receipt and exited in between is
     // then read with its receipt, never as lost.
-    const living = identityState(tools, keeper[1]!, keeper[2]!);
+    const living = identityState(tools, bound.pid, bound.identity);
     const receipt = record(folder, 'receipt', ticket.token);
-    const root = record(folder, 'root', ticket.token);
+    const rootRecord = record(folder, 'root', ticket.token);
+    const root = rootRecord ? identityRecord(rootRecord, tools) : undefined;
     if (receipt) {
-      if (receipt.length !== 7 || !root || receipt[1] !== root[1] || receipt[2] !== root[2])
-        return { state: 'unconfirmed', reason: 'record-unreadable' };
-      return { state: 'confirmed-end', exitCode: Number(receipt[3]), output: receipt[4]! };
+      const end = root && receiptState(receipt, root, ticket.mode);
+      if (!end) return { state: 'unconfirmed', reason: 'record-unreadable' };
+      return { state: 'confirmed-end', ...end };
     }
-    if (record(folder, 'cleanup', ticket.token)) return { state: 'crash-cleanup' };
+    const cleanup = record(folder, 'cleanup', ticket.token);
+    if (cleanup) {
+      if (cleanup.length !== 1) return { state: 'unconfirmed', reason: 'record-unreadable' };
+      return { state: 'crash-cleanup' };
+    }
     if (record(folder, 'read-error', ticket.token))
       return { state: 'unconfirmed', reason: 'pipe-read-failed' };
     if (living === 'unknown') return { state: 'unconfirmed', reason: 'identity-unknown' };
     if (living === 'ended') return { state: 'unconfirmed', reason: 'keeper-lost' };
-    return { state: record(folder, 'cancel', ticket.token) ? 'stop-requested' : 'running' };
+    const stop = record(folder, 'cancel', ticket.token);
+    if (stop && stop.length !== 1) return { state: 'unconfirmed', reason: 'record-unreadable' };
+    return { state: stop ? 'stop-requested' : 'running' };
   } catch {
     return { state: 'unconfirmed', reason: 'record-unreadable' };
+  }
+}
+
+/**
+ * Retires an unbound request by winning the keeper's own exclusive binding file: `true` when this
+ * client won (the keeper will refuse to start a workload), `false` when the keeper bound first.
+ */
+export function seal(ticket: Ticket): boolean {
+  const folder = folderOf(ticket);
+  const staged = join(folder, 'seal-' + randomUUID());
+  writeFileSync(staged, ticket.token + '\nretired', { flag: 'wx' });
+  try {
+    linkSync(staged, join(folder, 'keeper'));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+    return false;
+  } finally {
+    unlinkSync(staged);
   }
 }
 
@@ -129,10 +203,14 @@ export async function start(
   slot: string,
   mode: Mode,
   command: Command,
+  lostReply?: LostReply,
 ): Promise<Ticket> {
   mkdirSync(slot, { recursive: true, mode: 0o700 });
   const previous = recover(slot);
-  if (previous && !terminal(inspect(tools, previous))) throw new Error('occupied');
+  if (previous) {
+    const state = inspect(tools, previous);
+    if (!terminal(state)) throw new Error('occupied', { cause: state });
+  }
   const ticket: Ticket = {
     slot,
     generation: (previous?.generation ?? 0) + 1,
@@ -154,22 +232,37 @@ export async function start(
     command.program,
     ...command.args,
   ];
+  // A lost reply before the keeper bound: the client seals first, and launchd starts the keeper
+  // afterwards, which then finds the binding taken.
+  if (lostReply === 'before-bind' && !seal(ticket)) throw new Error('seal-lost');
+  let launched = true;
   if (mode === 'coalition') {
     const file = join(folder, 'job.plist');
-    writeFileSync(
-      file,
-      plist(labelOf(ticket), [tools.keeper, ...args], folder, join(folder, 'keeper.log')),
-    );
+    const log = join(folder, 'keeper.log');
+    writeFileSync(file, plist(labelOf(ticket), [tools.keeper, ...args], folder, log));
     const result = system('/bin/launchctl', ['bootstrap', tools.domain, file]);
     if (result.status !== 0) {
-      writeFileSync(join(folder, 'launch-error'), result.stderr);
-      return ticket;
+      writeFileSync(join(folder, 'launch-error'), String(result.status) + '\n' + result.stderr);
+      launched = false;
     }
   } else {
-    spawn(tools.keeper, args, { detached: true, stdio: 'ignore' }).unref();
+    try {
+      const keeper = spawn(tools.keeper, args, { detached: true, stdio: 'ignore' });
+      // A failed spawn leaves the request unbound; the seal below settles it.
+      keeper.once('error', () => {});
+      keeper.unref();
+    } catch {
+      launched = false;
+    }
   }
+  if (lostReply === 'before-bind') return ticket;
+  // An unknown launch outcome (no reply, an error reply, or no binding in time) is settled by the
+  // binding file: a sealed request is a launch that cannot start; a bound one runs.
   const deadline = Date.now() + 15000;
-  while (inspect(tools, ticket).state === 'reserved' && Date.now() < deadline) await delay(20);
+  while (launched && inspect(tools, ticket).state === 'reserved' && Date.now() < deadline)
+    await delay(20);
+  if (!launched || lostReply === 'after-bind' || inspect(tools, ticket).state === 'reserved')
+    seal(ticket);
   return ticket;
 }
 
@@ -209,8 +302,15 @@ export async function reap(tools: Tools, ticket: Ticket): Promise<State> {
   )
     return state;
   const folder = folderOf(ticket);
-  const coalition = Number(record(folder, 'coalition', ticket.token)?.[1]);
-  if (!Number.isSafeInteger(coalition) || coalition <= 0 || coalition === tools.coalition)
+  const recorded = record(folder, 'coalition', ticket.token);
+  const coalition = Number(recorded?.[1]);
+  if (
+    recorded?.length !== 2 ||
+    !counterText.test(recorded[1]!) ||
+    !Number.isSafeInteger(coalition) ||
+    coalition <= 0 ||
+    coalition === tools.coalition
+  )
     return { state: 'unconfirmed', reason: 'coalition-unknown' };
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
@@ -233,8 +333,20 @@ export async function reap(tools: Tools, ticket: Ticket): Promise<State> {
   return { state: 'unconfirmed', reason: 'cleanup-unconfirmed' };
 }
 
-/** Removes a finished coalition job from launchd; a running keeper is left alone. */
+/** The keeper of a job is sealed out, never bound, or proven ended. */
+export function keeperGone(tools: Tools, ticket: Ticket): boolean {
+  try {
+    const keeper = record(folderOf(ticket), 'keeper', ticket.token);
+    if (!keeper || (keeper.length === 2 && keeper[1] === 'retired')) return true;
+    const bound = identityRecord(keeper, tools);
+    return identityState(tools, bound.pid, bound.identity) === 'ended';
+  } catch {
+    return false;
+  }
+}
+
+/** Removes a coalition job from launchd once its keeper no longer runs; a running keeper stays. */
 export function retire(tools: Tools, ticket: Ticket): void {
-  if (ticket.mode === 'coalition' && terminal(inspect(tools, ticket)))
+  if (ticket.mode === 'coalition' && keeperGone(tools, ticket))
     system('/bin/launchctl', ['bootout', tools.domain + '/' + labelOf(ticket)]);
 }

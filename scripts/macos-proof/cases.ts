@@ -2,7 +2,15 @@
 // (`oracle.json`, written from record 0007, REQ-SUP and claim 9 before the keeper existed).
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  linkSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -12,13 +20,14 @@ import {
   cancel,
   folderOf,
   inspect,
+  keeperGone,
   reap,
   recover,
   retire,
   start,
   terminal,
 } from './supervision.ts';
-import type { Mode, State, Ticket, Tools } from './supervision.ts';
+import type { LostReply, Mode, State, Ticket, Tools } from './supervision.ts';
 
 type Outcome = 'confirmed-end' | 'unconfirmed' | 'not-ended' | 'launch-failed';
 type Replacement = 'refused' | 'permitted' | 'not attempted';
@@ -47,11 +56,14 @@ export interface Row {
   readonly observed: {
     readonly state: string;
     readonly reason?: string;
-    readonly outcome: Outcome | 'refused' | 'permitted';
+    readonly outcome: Outcome | Replacement;
     readonly living: readonly string[];
     readonly replacement: Replacement;
     readonly replacementRuns?: number;
   };
+  /** Whether the replacement rule of the checkpoint was exercised; an untested rule never passes. */
+  readonly replacementTested: boolean;
+  /** The outcome is allowed and required, and a tested replacement rule held. */
   readonly pass: boolean;
   readonly note?: string;
 }
@@ -63,15 +75,10 @@ function outcomeOf(state: State): Outcome {
   return 'not-ended';
 }
 
-function replacementPasses(rule: string, outcome: Outcome, result: Replacement, runs: number) {
-  if (result === 'not attempted') return true;
-  const wanted =
-    rule === 'refused' || rule === 'permitted'
-      ? rule
-      : outcome === 'confirmed-end'
-        ? 'permitted'
-        : 'refused';
-  return result === wanted && runs === (wanted === 'permitted' ? 1 : 0);
+/** The replacement result the oracle's rule demands at an observed outcome. */
+function wantedReplacement(rule: string, outcome: Outcome): 'refused' | 'permitted' {
+  if (rule === 'refused' || rule === 'permitted') return rule;
+  return outcome === 'confirmed-end' ? 'permitted' : 'refused';
 }
 
 class Scenario {
@@ -138,7 +145,7 @@ class Scenario {
     const file = join(this.folder, 'replacement-runs');
     return existsSync(file) ? readFileSync(file, 'utf8').split('\n').length - 1 : 0;
   }
-  async tryReplacement(): Promise<{ result: Replacement; runs: number }> {
+  async tryReplacement(): Promise<{ result: 'refused' | 'permitted'; runs: number }> {
     const before = this.runs();
     let ticket: Ticket;
     try {
@@ -162,12 +169,27 @@ class Scenario {
     options: { attempt: boolean; state?: State; note?: string },
   ) {
     const state = options.state ?? inspect(this.tools, ticket);
-    const living = this.living();
+    // The attempt follows the state read at once; the listing comes after it.
     const replacement = options.attempt
       ? await this.tryReplacement()
       : { result: 'not attempted' as const, runs: 0 };
+    const living = this.living();
     const { id, ...rule } = expected(this.name, checkpoint);
     const outcome = outcomeOf(state);
+    const wanted = wantedReplacement(rule.replacement, outcome);
+    // A replacement is permitted only after the lock read a terminal state. Permitted where the
+    // checkpoint's own state was not terminal means the job ended between the two reads: the rule
+    // at this checkpoint is then untested, not passed.
+    const endedBetween =
+      replacement.result === 'permitted' && wanted === 'refused' && !terminal(state);
+    const replacementTested = replacement.result !== 'not attempted' && !endedBetween;
+    const replacementHeld =
+      !replacementTested ||
+      (replacement.result === wanted && replacement.runs === (wanted === 'permitted' ? 1 : 0));
+    const notes = [
+      ...(options.note ? [options.note] : []),
+      ...(endedBetween ? ['the job ended between the state read and the replacement attempt'] : []),
+    ];
     this.rows.push({
       case: this.name,
       checkpoint: id,
@@ -180,11 +202,12 @@ class Scenario {
         replacement: replacement.result,
         ...(options.attempt ? { replacementRuns: replacement.runs } : {}),
       },
+      replacementTested,
       pass:
         rule.allowed.includes(outcome) &&
         (rule.required === null || rule.required === outcome) &&
-        replacementPasses(rule.replacement, outcome, replacement.result, replacement.runs),
-      ...(options.note ? { note: options.note } : {}),
+        replacementHeld,
+      ...(notes.length > 0 ? { note: notes.join('; ') } : {}),
     });
   }
   async cleanup(): Promise<string[]> {
@@ -202,7 +225,12 @@ class Scenario {
     }
     for (const ticket of this.tickets) {
       const deadline = Date.now() + 10000;
-      while (!terminal(inspect(this.tools, ticket)) && Date.now() < deadline) await delay(50);
+      while (
+        !terminal(inspect(this.tools, ticket)) &&
+        !keeperGone(this.tools, ticket) &&
+        Date.now() < deadline
+      )
+        await delay(50);
       retire(this.tools, ticket);
     }
     return leaks;
@@ -212,11 +240,10 @@ class Scenario {
 /** Tree of every case that needs one: child and grandchild, and an orphan holding the pipe. */
 async function fullTree(scenario: Scenario, timeoutMs?: number) {
   const ticket = await scenario.start('root', timeoutMs);
-  const startedAt = Date.now();
   await scenario.waitLiving(['bridge', 'child', 'grandchild', 'orphan', 'root'], 'Incomplete tree');
   scenario.signal('orphanize');
   await scenario.waitLiving(['child', 'grandchild', 'orphan', 'root'], 'Bridge still present');
-  return { ticket, startedAt };
+  return { ticket };
 }
 
 const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
@@ -271,9 +298,9 @@ const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
     const { ticket } = await fullTree(s);
     const requested = cancel(s.tools, ticket);
     await s.checkpoint(ticket, 'requested', {
-      attempt: false,
+      attempt: true,
       state: requested,
-      note: 'state read right after the cancellation marker, with the whole tree alive just before it; living is the listing after the state read; no replacement attempt here',
+      note: 'state read right after the cancellation marker, with the whole tree listed alive just before it; living is the listing after the replacement attempt',
     });
     const state = await s.watch(ticket, 10000, true);
     const settled = s.living().length === 0;
@@ -282,15 +309,17 @@ const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
   },
   timeout: async (s) => {
     const limit = 5000;
-    const { ticket, startedAt } = await fullTree(s, limit);
-    await delay(Math.max(0, startedAt + limit - Date.now()));
+    const { ticket } = await fullTree(s, limit);
+    // The keeper sets its deadline right after it publishes its binding record.
+    const bound = statSync(join(folderOf(ticket), 'keeper')).mtimeMs;
+    await delay(Math.max(0, bound + limit + 5 - Date.now()));
     const passed = inspect(s.tools, ticket);
-    if (s.living().length === 0) s.unreached.push('timeout/deadline-passed');
+    if (terminal(passed)) s.unreached.push('timeout/deadline-passed');
     else
       await s.checkpoint(ticket, 'deadline-passed', {
-        attempt: false,
+        attempt: true,
         state: passed,
-        note: 'state read at the limit; no replacement attempt here',
+        note: 'state read 5 ms after the keeper deadline, with the whole tree listed alive before it; living is the listing after the replacement attempt',
       });
     const state = await s.watch(ticket, 10000, true);
     await s.checkpoint(ticket, 'settled', {
@@ -376,18 +405,139 @@ function replacementRows(rows: Row[]): Row[] {
       expected: rule,
       observed: {
         state: source?.observed.state ?? 'missing',
-        outcome: result === 'not attempted' ? 'refused' : result,
+        outcome: result,
         living: source?.observed.living ?? [],
         replacement: result,
         replacementRuns: runs,
       },
+      replacementTested: source?.replacementTested ?? false,
       pass:
-        source?.observed.outcome === needed &&
+        source?.replacementTested === true &&
+        source.observed.outcome === needed &&
         rule.allowed.includes(result) &&
         runs === (result === 'permitted' ? 1 : 0),
       note: 'attempt made at ' + caseId + '/' + sourceId,
     };
   });
+}
+
+/** A check outside the oracle; its expectation is stated from the contract text in `basis`. */
+export interface ControlRow {
+  readonly control: string;
+  readonly basis: string;
+  readonly expected: { readonly outcome: Outcome; readonly replacement: 'refused' | 'permitted' };
+  readonly observed: {
+    readonly state: string;
+    readonly reason?: string;
+    readonly outcome: Outcome;
+    readonly living: readonly string[];
+    readonly replacement: 'refused' | 'permitted';
+    readonly replacementRuns: number;
+    readonly detail?: string;
+  };
+  readonly pass: boolean;
+}
+
+function controlRow(
+  control: string,
+  basis: string,
+  expected: ControlRow['expected'],
+  state: State,
+  replacement: { result: 'refused' | 'permitted'; runs: number },
+  living: readonly string[],
+  detail?: string,
+  extra = true,
+): ControlRow {
+  const outcome = outcomeOf(state);
+  return {
+    control,
+    basis,
+    expected,
+    observed: {
+      state: state.state,
+      ...('reason' in state ? { reason: state.reason } : {}),
+      outcome,
+      living,
+      replacement: replacement.result,
+      replacementRuns: replacement.runs,
+      ...(detail ? { detail } : {}),
+    },
+    pass:
+      extra &&
+      outcome === expected.outcome &&
+      replacement.result === expected.replacement &&
+      replacement.runs === (expected.replacement === 'permitted' ? 1 : 0),
+  };
+}
+
+const forgedBasis =
+  'record 0007 decision 3 and claim 9: a record that does not prove the end leaves it unconfirmed, and an unconfirmed end blocks replacement';
+const lostBasis =
+  'record 0007 decision 3 and claim 9: a launch with an unknown outcome blocks replacement until it is proven unable to start or its job runs';
+
+/** A receipt of another form appears while the tree runs: it must not count as the end. */
+async function forgedReceipt(s: Scenario, variant: 'counters' | 'format'): Promise<ControlRow> {
+  const ticket = await s.start('family');
+  await s.waitLiving(['child', 'family', 'grandchild'], 'Incomplete family');
+  const folder = folderOf(ticket);
+  const root = readFileSync(join(folder, 'root'), 'utf8').split('\n');
+  // Six members still counted (any counters at all for the baseline), or a field missing.
+  const fields =
+    variant === 'counters'
+      ? [ticket.token, root[1]!, root[2]!, '0', 'complete', '9', '3']
+      : [ticket.token, root[1]!, root[2]!, '0', 'complete', '2'];
+  const staged = join(folder, '.forged-receipt');
+  writeFileSync(staged, fields.join('\n'), { flag: 'wx' });
+  linkSync(staged, join(folder, 'receipt'));
+  unlinkSync(staged);
+  const state = await s.watch(ticket, 500, false);
+  const replacement = await s.tryReplacement();
+  return controlRow(
+    'forged-receipt-' + variant,
+    forgedBasis,
+    { outcome: 'unconfirmed', replacement: 'refused' },
+    state,
+    replacement,
+    s.living(),
+  );
+}
+
+/** The launchd reply is treated as lost, before or after the keeper bound the request. */
+async function lostReply(s: Scenario, when: LostReply): Promise<ControlRow> {
+  const ticket = await start(s.tools, s.slot, s.mode, s.command('family'), when);
+  s.tickets.push(ticket);
+  const folder = folderOf(ticket);
+  let appeared = false;
+  let detail: string;
+  if (when === 'before-bind') {
+    // launchd still starts the keeper: it publishes its coalition, then finds the binding taken.
+    await until(() => existsSync(join(folder, 'coalition')), 'The keeper never started');
+    const end = Date.now() + 2000;
+    while (Date.now() < end) {
+      if (s.living().length > 0) appeared = true;
+      await delay(100);
+    }
+    detail = appeared
+      ? 'a workload process appeared after the seal'
+      : 'the keeper started, found the binding sealed and started no workload';
+  } else {
+    await s.waitLiving(['child', 'family', 'grandchild'], 'Incomplete family');
+    detail = 'the seal lost to the bound keeper; its workload runs';
+  }
+  const state = inspect(s.tools, ticket);
+  const replacement = await s.tryReplacement();
+  return controlRow(
+    'lost-reply-' + when,
+    lostBasis,
+    when === 'before-bind'
+      ? { outcome: 'launch-failed', replacement: 'permitted' }
+      : { outcome: 'not-ended', replacement: 'refused' },
+    state,
+    replacement,
+    s.living(),
+    detail,
+    !appeared,
+  );
 }
 
 export async function runCases(tools: Tools, mode: Mode, base: string) {
@@ -413,12 +563,43 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
     }
   }
   rows.push(...replacementRows(rows));
+  const controls: ControlRow[] = [];
+  const bodies: [string, (scenario: Scenario) => Promise<ControlRow>][] = [
+    ['forged-receipt-counters', (scenario) => forgedReceipt(scenario, 'counters')],
+    ['forged-receipt-format', (scenario) => forgedReceipt(scenario, 'format')],
+    ...(mode === 'coalition'
+      ? ([
+          ['lost-reply-before-bind', (scenario) => lostReply(scenario, 'before-bind')],
+          ['lost-reply-after-bind', (scenario) => lostReply(scenario, 'after-bind')],
+        ] as [string, (scenario: Scenario) => Promise<ControlRow>][])
+      : []),
+  ];
+  for (const [name, body] of bodies) {
+    const scenario = new Scenario(tools, mode, base, name, []);
+    try {
+      controls.push(await body(scenario));
+    } catch (error) {
+      errors.push(name + ': ' + (error as Error).message);
+    } finally {
+      try {
+        leaks.push(...(await scenario.cleanup()));
+      } catch (error) {
+        errors.push(name + ' cleanup: ' + (error as Error).message);
+      }
+      violations.push(...scenario.violations);
+    }
+  }
   const expectedCount = oracle.cases.reduce((sum, entry) => sum + entry.checkpoints.length, 0);
   return {
     mode,
     rows,
     checkpoints: { expected: expectedCount, observed: rows.length, unreached },
     failed: rows.filter((row) => !row.pass).map((row) => row.case + '/' + row.checkpoint),
+    replacementUntested: rows
+      .filter((row) => !row.replacementTested)
+      .map((row) => row.case + '/' + row.checkpoint),
+    controls,
+    controlsFailed: controls.filter((row) => !row.pass).map((row) => row.control),
     violations,
     errors,
     leaks,
