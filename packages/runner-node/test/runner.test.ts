@@ -159,9 +159,18 @@ test('test files are found as Node finds them, node_modules left out', (t) => {
 });
 
 test('a broken manifest has unknown tests; a project of another tool has none of this runner', (t) => {
-  for (const manifest of ['{', '[]', '{"scripts":[]}', '{"scripts":{"test":7}}']) {
-    const broken = project(t, { 'package.json': manifest });
-    assert.deepEqual(nodeRunner({ root: broken }).tests(), { outcome: 'unknown' }, manifest);
+  for (const [manifest, reason] of [
+    ['{', 'manifest_unread'],
+    ['[]', 'manifest_unread'],
+    ['{"scripts":[]}', 'manifest_unread'],
+    ['{"scripts":{"test":7}}', 'script_unread'],
+  ]) {
+    const broken = project(t, { 'package.json': manifest! });
+    assert.deepEqual(
+      nodeRunner({ root: broken }).tests(),
+      { outcome: 'unknown', reason },
+      manifest,
+    );
   }
   for (const manifest of ['{}', '{"scripts":{}}', '{"scripts":{"test":"vitest run"}}']) {
     const other = project(t, { 'package.json': manifest });
@@ -186,7 +195,10 @@ test('a test file Node would read as an option makes the suite unknown, never a 
     '--import=payload.test.mjs': oneTest,
     'a.test.mjs': oneTest,
   });
-  assert.deepEqual(nodeRunner({ root }).tests(), { outcome: 'unknown' });
+  assert.deepEqual(nodeRunner({ root }).tests(), {
+    outcome: 'unknown',
+    reason: 'option_like_file',
+  });
   const runner = nodeRunner({ root });
   assert.deepEqual(runner.qualify(step(['--import=payload.test.mjs', 'a.test.mjs'])), {
     outcome: 'blocked',

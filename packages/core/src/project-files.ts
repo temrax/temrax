@@ -129,3 +129,28 @@ export function dependsOn(
   }
   return found;
 }
+
+/**
+ * Whether one of the manifest's scripts names the tool `tool` as a word (a name not joined to
+ * letters, digits, `_` or `-` on either side, so a path to the tool counts too); `null` when
+ * `scripts` is not an object of strings, as npm and pnpm refuse it. A runner that finds no
+ * declaration of its tool still cannot answer "no tests" for a folder whose scripts run it.
+ */
+export function scriptsName(
+  manifest: Readonly<Record<string, unknown>>,
+  tool: string,
+): boolean | null {
+  if (!Object.hasOwn(manifest, 'scripts')) return false;
+  const scripts = manifest['scripts'];
+  if (!isRecord(scripts)) return null;
+  const word = new RegExp(
+    `(?<![A-Za-z0-9_-])${tool.replace(/[^A-Za-z0-9]/gu, '[$&]')}(?![A-Za-z0-9_-])`,
+    'u',
+  );
+  let named = false;
+  for (const script of Object.values(scripts)) {
+    if (typeof script !== 'string') return null;
+    if (word.test(script)) named = true;
+  }
+  return named;
+}

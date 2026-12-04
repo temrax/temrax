@@ -21,7 +21,7 @@ import type {
   RunnerPlugin,
   StepDraft,
 } from '@temrax/core/evidence';
-import { findPackageBin } from '@temrax/core/project-files';
+import { findPackageBin, readProjectManifest, scriptsName } from '@temrax/core/project-files';
 import { readDeclarations } from '@temrax/core/workspaces';
 import type { Listing } from '@temrax/schema/stack-protocol';
 import type { StepBody, StepCommand } from '@temrax/schema/verify';
@@ -45,14 +45,23 @@ const playwrightPackage = '@playwright/test';
 /** Playwright's configuration files, its component-testing variant included. */
 const configurationFile = /^playwright(?:-ct)?\.config\.[cm]?[jt]s$/u;
 
-/** Whether the folder (a member, or the root) holds a Playwright configuration file; `null` when unreadable. */
-function holdsConfiguration(root: string, folder: string | undefined): boolean | null {
+/**
+ * Whether the folder (a member, or the root) may run Playwright without declaring it: a Playwright
+ * configuration file, or a script of its manifest that names `playwright`; `null` when the folder
+ * or its scripts are unreadable. A member finds the root's Playwright by Node's resolver and the
+ * package manager's `.bin`, so a declaration at the root does not make it the root's suite.
+ */
+function mayRunPlaywright(root: string, folder: string | undefined): boolean | null {
+  const path = folder === undefined ? root : join(root, ...folder.split('/'));
+  let configured: boolean;
   try {
-    const path = folder === undefined ? root : join(root, ...folder.split('/'));
-    return readdirSync(path).some((name) => configurationFile.test(name));
+    configured = readdirSync(path).some((name) => configurationFile.test(name));
   } catch {
     return null;
   }
+  const manifest = readProjectManifest(path);
+  const scripted = manifest === null ? null : scriptsName(manifest, 'playwright');
+  return scripted === null ? null : configured || scripted;
 }
 
 export type PlaywrightRefusalCode =
@@ -90,7 +99,7 @@ export type PlaywrightUnknownReason =
   | 'member_declaration'
   /** The root and a member declare Playwright. */
   | 'two_declarations'
-  /** A Playwright configuration file in a project or member that does not declare Playwright. */
+  /** A Playwright configuration file, or a script that runs Playwright, in a folder that does not declare it. */
   | 'configuration_without_declaration'
   /** Playwright is declared but not installed inside the checkout. */
   | 'launcher_missing'
@@ -442,13 +451,12 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
       // Only the root's Playwright is read: a member's would run specs of its own configuration.
       if (declaring.length > 0)
         return { outcome: 'unknown', reason: atRoot ? 'two_declarations' : 'member_declaration' };
-      if (!atRoot) {
-        // A configuration file where no manifest declares Playwright may still be run.
-        for (const folder of [undefined, ...members])
-          if (holdsConfiguration(root, folder) !== false)
-            return { outcome: 'unknown', reason: 'configuration_without_declaration' };
-        return { outcome: 'found', files: [], definite: true };
-      }
+      // A configuration file or script where no manifest declares Playwright may still be run, in
+      // a member even when the root declares it.
+      for (const folder of atRoot ? members : [undefined, ...members])
+        if (mayRunPlaywright(root, folder) !== false)
+          return { outcome: 'unknown', reason: 'configuration_without_declaration' };
+      if (!atRoot) return { outcome: 'found', files: [], definite: true };
       if (installed().outcome !== 'found')
         return { outcome: 'unknown', reason: 'launcher_missing' };
       // Intended: a configuration that is code is never evaluated, so its tests stay unknown.

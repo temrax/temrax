@@ -37,7 +37,8 @@ optionally followed by a comment after a space; values plain words on one line o
 without escapes; indentation by spaces only, no control character, no document marker or
 directive; unique plain top-level keys, under which every other key may hold indented lines of
 the same shapes; `packages` with no value of its own and an indented block list of at least one
-pattern, all items at one indentation and nothing below them), or the manifest's `workspaces` field as
+pattern, all items at one indentation and nothing below them, an unquoted item never a word YAML
+reads as no string: null, a boolean, a number, an infinity or a date), or the manifest's `workspaces` field as
 a non-empty array of strings; a pattern is a relative path of literal names and `*` segments only;
 a member is a matched folder holding a regular `package.json`, read without following a link. Both
 declarations, `lerna.json` or `rush.json`, a hidden, ignored or uncarried folder that would lead to a
@@ -46,7 +47,8 @@ member, a literal name that differs only in case, or a link on the way are `unkn
 **`vitest`** (whole suite). Vitest's configuration is code, which the adapter never runs. "No Vitest
 tests" only when the root manifest, the workspace declaration and every member's manifest were read,
 none declares Vitest, and no folder that does not declare it holds a Vitest configuration or
-workspace file (`vitest.config.*`, `vitest.workspace.*`). When only the root declares Vitest, its
+workspace file (`vitest.config.*`, `vitest.workspace.*`) or has a script that names `vitest` as a word
+(a hoisted Vitest may run there). When only the root declares Vitest, its
 suite runs at the root over the candidates below the root. When only members declare it, each
 declaring member is a suite of its own: its candidates below the member, its own Vitest (resolved
 from the member: the package's path inside the member, its real file inside the checkout), its step
@@ -60,8 +62,11 @@ pattern finds (`**/*.{test,spec}.?(c|m)[jt]s?(x)` without `node_modules` and `.g
 suite's folder; a suite that finds no candidate is unknown, since its configuration may select files
 of another pattern that no step would list, and so is one whose candidates all belong to Playwright
 (`stack-node`: a whole-suite runner whose obligation keeps no member). Command: `node node_modules/vitest/vitest.mjs run
---reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
---retry=0 --allowOnly=false`; listing: `vitest list --json=<listing> --allowOnly=false`. So a file
+--root=. --reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
+--retry=0 --allowOnly=false`; listing: `vitest list --root=. --json=<listing> --allowOnly=false`. Both
+bind Vitest's root to the working folder: Vitest resolves the report, results and listing against its
+root, so a configuration naming another `root` would move them out of the folder (with the bound
+root such a configuration finds its files elsewhere, and its listing names no member: refused). So a file
 Vitest's configuration runs outside the candidates (another pattern, or a Playwright spec Vitest
 would also run) is a listed file outside the members: the inventory fails and the start blocks. The
 listing must name at least one case; the report is read with the JUnit reader against it case by
@@ -75,8 +80,11 @@ from them (a file that fails to load). The exit code is 1 exactly when a case fa
 a run without a case is no result.
 
 **`playwright`** (whole suite). It reads the root's Playwright only: a member that declares
-`@playwright/test` (`member_declaration`, or `two_declarations` beside the root), a Playwright
-configuration file (`playwright.config.*`, `playwright-ct.config.*`) where no manifest declares it,
+`@playwright/test` (`member_declaration`, or `two_declarations` beside the root), a folder that does
+not declare it but holds a Playwright configuration file (`playwright.config.*`,
+`playwright-ct.config.*`) or has a script that names `playwright` (`configuration_without_declaration`;
+a member finds the root's Playwright through Node's resolver and the package manager's `.bin`, so
+this holds beside a root declaration too),
 or a declaration the reading cannot complete (`manifest_unread`, `workspace_unread`) is `unknown`;
 "no Playwright tests" only after every manifest was read. Its test files are the spec files below the test folder its
 configuration names, read from the configuration text in a small static subset of JavaScript

@@ -238,3 +238,37 @@ test('declarations are read in every manifest or not at all', (t) => {
   ] as const)
     assert.deepEqual(readDeclarations(project(t, files), 'toy'), { outcome: 'unknown', reason });
 });
+
+test('a plain package item YAML reads as no string is unknown; quoted it is a folder name', (t) => {
+  for (const item of [
+    'null',
+    'Null',
+    '~',
+    'true',
+    'FALSE',
+    'yes',
+    'off',
+    '123',
+    '1st/*',
+    '-1',
+    '.5',
+    '.inf',
+    '-.Inf',
+    '.NaN',
+  ])
+    assert.deepEqual(
+      readWorkspaces(project(t, declaration(`packages:\n  - ${item}\n`))),
+      { outcome: 'unknown', reason: 'declaration_unread' },
+      item,
+    );
+  const root = project(t, {
+    ...declaration('packages:\n  - \'123\'\n  - "null"\n'),
+    '123/package.json': '{}',
+    'null/package.json': '{}',
+  });
+  assert.deepEqual(readWorkspaces(root), {
+    outcome: 'found',
+    source: 'pnpm-workspace.yaml',
+    members: ['123', 'null'],
+  });
+});

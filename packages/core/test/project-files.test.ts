@@ -6,7 +6,12 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { dependsOn, findPackageBin, readProjectManifest } from '@temrax/core/project-files';
+import {
+  dependsOn,
+  findPackageBin,
+  readProjectManifest,
+  scriptsName,
+} from '@temrax/core/project-files';
 
 function project(t: TestContext, files: Readonly<Record<string, string>>): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-project-files-')));
@@ -71,4 +76,15 @@ test('a launcher is the regular file the package names, relative to the root', (
     'node_modules/toy-tool/package.json': manifest(7),
   });
   assert.deepEqual(findPackageBin(unnamed, 'toy-tool', 'toy'), { outcome: 'unreadable' });
+});
+
+test('a script names a tool as a word, through a path too; broken scripts are unknown', () => {
+  const named = (scripts: unknown) => scriptsName({ scripts }, 'vitest');
+  assert.equal(named({ test: 'vitest run' }), true);
+  assert.equal(named({ unit: 'pnpm exec vitest --run' }), true);
+  assert.equal(named({ unit: 'node node_modules/vitest/vitest.mjs run' }), true);
+  assert.equal(named({ test: 'node --test', lint: 'vitestish my-vitest vitest_x' }), false);
+  assert.equal(scriptsName({}, 'vitest'), false);
+  assert.equal(named([]), null);
+  assert.equal(named({ test: 1 }), null);
 });

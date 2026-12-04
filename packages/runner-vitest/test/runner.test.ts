@@ -159,6 +159,7 @@ test('the command and listing run the whole suite as Vitest selects it, no retry
     args: [
       launcher,
       'run',
+      '--root=.',
       '--reporter=junit',
       '--reporter=json',
       `--outputFile.junit=${report}`,
@@ -172,7 +173,13 @@ test('the command and listing run the whole suite as Vitest selects it, no retry
   assert.equal(resultsPath(report), results);
   assert.deepEqual(runner.listing(obligation!, '.temrax/reports/vitest.list.json'), {
     tool: 'node',
-    args: [launcher, 'list', '--json=.temrax/reports/vitest.list.json', '--allowOnly=false'],
+    args: [
+      launcher,
+      'list',
+      '--root=.',
+      '--json=.temrax/reports/vitest.list.json',
+      '--allowOnly=false',
+    ],
     cwd: '.',
     report: '.temrax/reports/vitest.list.json',
     stdout: false,

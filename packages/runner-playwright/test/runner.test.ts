@@ -727,3 +727,38 @@ test('a run that is not its listing, a retried case or a missing baseline is no 
     { name: 'PlaywrightReportRefusal', code: 'capture_unproven' },
   );
 });
+
+test('a member that may run Playwright without declaring it is unknown, also beside the root', (t) => {
+  const workspace = { 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n' };
+  const cases: readonly (readonly [string, Readonly<Record<string, string>>])[] = [
+    ['configuration', { 'apps/web/package.json': '{}', 'apps/web/playwright.config.ts': '' }],
+    [
+      'script',
+      {
+        'apps/web/package.json': JSON.stringify({ scripts: { e2e: 'playwright test' } }),
+      },
+    ],
+  ];
+  for (const [name, member] of cases) {
+    const { root } = world(t, { ...workspace, ...member, 'apps/web/e2e/x.spec.ts': '' });
+    assert.deepEqual(
+      playwrightRunner({ root }).tests(),
+      { outcome: 'unknown', reason: 'configuration_without_declaration' },
+      name,
+    );
+  }
+  // The twin: a member that neither declares nor may run Playwright leaves the root's suite.
+  const { root } = world(t, { ...workspace, 'apps/web/package.json': '{}' });
+  assert.deepEqual(playwrightRunner({ root }).tests(), {
+    outcome: 'found',
+    files: members,
+    definite: true,
+  });
+  const scripted = folder(t, {
+    'package.json': JSON.stringify({ scripts: { e2e: 'playwright test' } }),
+  });
+  assert.deepEqual(playwrightRunner({ root: scripted }).tests(), {
+    outcome: 'unknown',
+    reason: 'configuration_without_declaration',
+  });
+});

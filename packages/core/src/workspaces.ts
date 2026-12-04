@@ -88,6 +88,13 @@ const blankLine = /^ *(?:#.*)?$/u;
 const entryLine = new RegExp(String.raw`^( *)(${scalar}):(?: +(${scalar}))?${comment}$`, 'u');
 const itemLine = new RegExp(String.raw`^( +)- +(${scalar})${comment}$`, 'u');
 const plainKey = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u;
+/**
+ * Plain words YAML reads as no string, in its core schema or in YAML 1.1: null, booleans, numbers,
+ * infinities, dates. pnpm refuses such a package item, so the reading is unknown; a quoted word is a
+ * string.
+ */
+const nonStringWord =
+  /^(?:~|null|true|false|yes|no|on|off|y|n|[-+.]?[0-9].*|[-+]?\.(?:inf|nan))$/iu;
 /** Code points that break a line in some YAML version, besides the control characters, and a byte-order mark. */
 const lineBreakingCodes: ReadonlySet<number> = new Set([0x7f, 0x85, 0x2028, 0x2029, 0xfeff]);
 /** Whether the line holds a control character, a character that breaks a line, or a byte-order mark. */
@@ -142,7 +149,10 @@ function pnpmPatterns(bytes: Uint8Array): readonly string[] {
     if (item === null || (itemIndent !== null && indent !== itemIndent))
       throw new Unread('declaration_unread');
     itemIndent = indent;
-    patterns!.push(unquoted(item[2]!));
+    const value = item[2]!;
+    const quoted = value.startsWith("'") || value.startsWith('"');
+    if (!quoted && nonStringWord.test(value)) throw new Unread('declaration_unread');
+    patterns!.push(unquoted(value));
   }
   if (patterns === null || patterns.length === 0) throw new Unread('declaration_unread');
   return patterns;

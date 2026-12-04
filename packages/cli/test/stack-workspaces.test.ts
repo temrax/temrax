@@ -137,6 +137,7 @@ test('a workspace declaration the runners cannot read leaves no plan, never one 
       ['refused', 'unavailable'],
     );
   assert.deepEqual(composeStack('node', root).diagnose(), [
+    { runner: 'node', reason: 'workspace_unread' },
     { runner: 'playwright', reason: 'workspace_unread' },
     { runner: 'vitest', reason: 'workspace_unread' },
   ]);

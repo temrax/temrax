@@ -229,6 +229,7 @@ test('a member’s step runs its own Vitest in its folder and writes below it', 
     args: [
       launcher,
       'run',
+      '--root=.',
       '--reporter=junit',
       '--reporter=json',
       '--outputFile.junit=.temrax/reports/vitest-w1.xml',
@@ -241,7 +242,13 @@ test('a member’s step runs its own Vitest in its folder and writes below it', 
   assert.deepEqual(runner.outputs(memberReport), [memberResults, memberReport]);
   assert.deepEqual(runner.listing(obligation!, memberListing), {
     tool: 'node',
-    args: [launcher, 'list', '--json=.temrax/reports/vitest-w1.list.json', '--allowOnly=false'],
+    args: [
+      launcher,
+      'list',
+      '--root=.',
+      '--json=.temrax/reports/vitest-w1.list.json',
+      '--allowOnly=false',
+    ],
     cwd: 'packages/alpha',
     report: memberListing,
     stdout: false,
@@ -312,5 +319,44 @@ test('a member’s report names files relative to the member; they are read as t
   assert.throws(
     () => runner.read({ report: rootNamed, outputs: [results], listing, step, exit: 0 }),
     { code: 'foreign_file' },
+  );
+});
+
+test('a script that runs Vitest where no manifest declares it is unknown; its twin is none', (t) => {
+  const undeclared = (scripts: Readonly<Record<string, string>>) =>
+    project(t, {
+      'package.json': JSON.stringify({ scripts }),
+      ...workspace,
+      'packages/beta/package.json': '{}',
+      'packages/beta/src/plain.test.ts': '',
+    });
+  const scriptCases: readonly Readonly<Record<string, string>>[] = [
+    { test: 'vitest run' },
+    { 'test:unit': 'pnpm exec vitest --run' },
+    { check: 'node node_modules/vitest/vitest.mjs run' },
+  ];
+  for (const scripts of scriptCases)
+    assert.deepEqual(
+      vitestRunner({ root: undeclared(scripts) }).tests(),
+      { outcome: 'unknown', reason: 'configuration_without_declaration' },
+      JSON.stringify(scripts),
+    );
+  const member = project(
+    t,
+    membersOnly({
+      'packages/beta/package.json': JSON.stringify({ scripts: { test: 'vitest run' } }),
+    }),
+  );
+  assert.deepEqual(vitestRunner({ root: member }).tests(), {
+    outcome: 'unknown',
+    reason: 'configuration_without_declaration',
+  });
+  assert.deepEqual(
+    vitestRunner({ root: undeclared({ test: 'node --test', lint: 'vitestish' }) }).tests(),
+    {
+      outcome: 'found',
+      files: [],
+      definite: true,
+    },
   );
 });

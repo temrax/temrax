@@ -20,7 +20,7 @@ import type {
   RunnerPlugin,
   StepDraft,
 } from '@temrax/core/evidence';
-import { findPackageBin } from '@temrax/core/project-files';
+import { findPackageBin, readProjectManifest, scriptsName } from '@temrax/core/project-files';
 import { readDeclarations } from '@temrax/core/workspaces';
 import { JUnitRefusal, readJUnit } from '@temrax/schema/junit';
 import type { Listing } from '@temrax/schema/stack-protocol';
@@ -63,7 +63,7 @@ export type VitestUnknownReason =
   | 'workspace_unread'
   /** Vitest is declared at the root and in a member: which suite runs the member's tests is configuration. */
   | 'two_declarations'
-  /** A Vitest configuration or workspace file in a folder that does not declare Vitest. */
+  /** A Vitest configuration or workspace file, or a script that runs Vitest, in a folder that does not declare it. */
   | 'configuration_without_declaration'
   /** A member inside another member, so their suites' files overlap. */
   | 'nested_members'
@@ -112,7 +112,8 @@ export function resultsPath(report: string): string {
 
 /**
  * A path relative to the root as the command running in `folder` names it, `null` when it does not
- * lie below that folder. Vitest resolves its output paths against its own root, the folder.
+ * lie below that folder. Vitest resolves its output paths against its own root, which every command
+ * binds to the folder (`--root=.`).
  */
 export function pathInFolder(folder: string | undefined, path: string): string | null {
   if (folder === undefined) return path;
@@ -120,7 +121,14 @@ export function pathInFolder(folder: string | undefined, path: string): string |
 }
 
 /**
- * `vitest run --reporter=junit --reporter=json --outputFile.junit=<report>
+ * Vitest's root bound to the working folder: a configuration that names another `root` would
+ * otherwise move the report, the results and the listing out of the folder (Vitest resolves them
+ * against its root), where the step does not bind them.
+ */
+const boundRoot = '--root=.';
+
+/**
+ * `vitest run --root=. --reporter=junit --reporter=json --outputFile.junit=<report>
  * --outputFile.json=<results> --retry=0 --allowOnly=false` in `cwd`: the whole suite, the JUnit
  * report and the JSON results, which show a case that passed only on a retry it set itself. The
  * launcher and the report are relative to `cwd`.
@@ -131,6 +139,7 @@ export function vitestTestCommand(launcher: string, report: string, cwd = '.'): 
     args: [
       launcher,
       'run',
+      boundRoot,
       '--reporter=junit',
       '--reporter=json',
       `--outputFile.junit=${report}`,
@@ -143,7 +152,7 @@ export function vitestTestCommand(launcher: string, report: string, cwd = '.'): 
 }
 
 /**
- * `vitest list --json=<listing> --allowOnly=false` in `cwd`: the executable cases, without running
+ * `vitest list --root=. --json=<listing> --allowOnly=false` in `cwd`: the executable cases, without running
  * them. The listing's `report` is relative to the root, its argument relative to `cwd`.
  */
 export function vitestListing(launcher: string, report: string, cwd = '.'): Listing {
@@ -151,7 +160,7 @@ export function vitestListing(launcher: string, report: string, cwd = '.'): List
   if (argument === null) throw new VitestReportRefusal('foreign_step');
   return {
     tool: 'node',
-    args: [launcher, 'list', `--json=${argument}`, '--allowOnly=false'],
+    args: [launcher, 'list', boundRoot, `--json=${argument}`, '--allowOnly=false'],
     cwd,
     report,
     stdout: false,
@@ -388,13 +397,21 @@ const configurationFile = /^vitest\.(?:config|workspace)\.(?:[cm]?[jt]s|json)$/u
 const absolute = (root: string, folder: string | undefined) =>
   folder === undefined ? root : join(root, ...folder.split('/'));
 
-/** Whether the folder holds a Vitest configuration or workspace file; `null` when unreadable. */
-function holdsConfiguration(root: string, folder: string | undefined): boolean | null {
+/**
+ * Whether the folder may run Vitest without declaring it: a Vitest configuration or workspace file,
+ * or a script of its manifest that names `vitest`; `null` when the folder or its scripts are
+ * unreadable.
+ */
+function mayRunVitest(root: string, folder: string | undefined): boolean | null {
+  let configured: boolean;
   try {
-    return readdirSync(absolute(root, folder)).some((name) => configurationFile.test(name));
+    configured = readdirSync(absolute(root, folder)).some((name) => configurationFile.test(name));
   } catch {
     return null;
   }
+  const manifest = readProjectManifest(absolute(root, folder));
+  const scripted = manifest === null ? null : scriptsName(manifest, 'vitest');
+  return scripted === null ? null : configured || scripted;
 }
 
 /** Vitest's default pattern below the folder, relative to the root with `/`, sorted. */
@@ -441,11 +458,10 @@ export function readVitestSuites(root: string): VitestReading {
   ];
   // Which suite runs a member's tests when both declare Vitest is in configuration code.
   if (atRoot && declaring.length > 0) return unknown('two_declarations');
-  // A configuration where no manifest declares Vitest may still be run (a root `projects` list,
-  // a hoisted Vitest): no reading says by which suite.
+  // A configuration or script where no manifest declares Vitest may still be run (a root
+  // `projects` list, a hoisted Vitest): no reading says by which suite.
   for (const folder of undeclared)
-    if (holdsConfiguration(root, folder) !== false)
-      return unknown('configuration_without_declaration');
+    if (mayRunVitest(root, folder) !== false) return unknown('configuration_without_declaration');
   if (!atRoot && declaring.length === 0) return { outcome: 'none' };
   const folders: readonly (string | undefined)[] = atRoot ? [undefined] : declaring;
   if (!atRoot && members.some((outer) => members.some((inner) => encloses(outer, inner))))
