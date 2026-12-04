@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "kind": "verify-result",
+  "run": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "mode": "observing",
+  "gateValid": true,
+  "candidate": "1111111111111111111111111111111111111111",
+  "tree": "2222222222222222222222222222222222222222",
+  "base": "3333333333333333333333333333333333333333",
+  "timing": {
+    "startedAt": "2026-12-04T10:00:00Z",
+    "endedAt": "2026-12-04T10:03:12.500Z"
+  },
+  "verdict": "passed",
+  "reason": null,
+  "counts": {
+    "obligations": 5,
+    "fresh": 3,
+    "reused": 2,
+    "passed": 5,
+    "failed": 0,
+    "blocked": 0,
+    "cases": 240
+  },
+  "plan": {
+    "basePlan": "4444444444444444444444444444444444444444444444444444444444444444",
+    "scaffold": "5555555555555555555555555555555555555555555555555555555555555555",
+    "approval": "6666666666666666666666666666666666666666666666666666666666666666",
+    "bound": true
+  }
+}
