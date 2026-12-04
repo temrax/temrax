@@ -2,7 +2,7 @@
 // error is UNKNOWN and never empty or narrower, and the clean mapped twin runs the narrowed selection.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { StepGroup } from '@temrax/core/evidence';
+import type { StackOutputs, StepGroup } from '@temrax/core/evidence';
 import {
   mandatoryGroups,
   planChange,
@@ -12,6 +12,7 @@ import {
   type ImpactInput,
 } from '../src/index.ts';
 import {
+  answered,
   invalidAnswer,
   refusedAnswer,
   toyAdapter,
@@ -25,7 +26,7 @@ import {
   toyTreePaths,
   type ToyAdapterOptions,
 } from './support/impact.ts';
-import { toyContract } from './support/world.ts';
+import { buildStep, testStep, toyContract } from './support/world.ts';
 
 const found: GraphLookup = { outcome: 'found', graph: toyGraph(), origin: 'produced' };
 const contract = toyContract({ risks: [] });
@@ -481,4 +482,118 @@ test('planChange: the runner of a group comes from its test steps; another runne
   const plan = await planChange(input);
   assert.equal(plan.outcome, 'planned');
   if (plan.outcome === 'planned') assert.deepEqual(plan.selection.whole, ['toy-unit']);
+});
+
+test('claim 4: a whole group without members is planned with its steps; only narrowing empties', () => {
+  const groups: StepGroup[] = [
+    { group: 'toy-static', members: [] },
+    { group: 'toy-unit', members: toyTests },
+  ];
+  const selection = select(['toy/src/shared.ts'], {
+    affected: toyAffected([], groups),
+    whole: ['toy-static'],
+  });
+  assert.equal(selection.outcome, 'selected');
+  if (selection.outcome !== 'selected') return;
+  assert.deepEqual(selection.groups[0], { group: 'toy-static', members: [] });
+  assert.ok(selection.whole.includes('toy-static'));
+  // Without any graph too.
+  const tier1 = select(['toy/src/shared.ts'], { affected: toyAffected([], groups), graphs: [] });
+  assert.equal(tier1.outcome === 'selected' && tier1.groups.length, 2);
+});
+
+test('claim 4: an answer that names an affected test no group holds blocks', () => {
+  const affected = answered<'affected'>({
+    tests: [
+      { path: 'toy/test/alpha.test.ts', testKind: 'unit' },
+      { path: 'toy/test/beta.test.ts', testKind: 'unit' },
+    ],
+    groups: [{ group: 'toy-unit', members: ['toy/test/alpha.test.ts'] }],
+    unknown: [],
+  });
+  assert.deepEqual(select(['toy/test/beta.test.ts'], { affected }), {
+    outcome: 'blocked',
+    reason: 'adapter_refused',
+    unknown: ['toy/test/beta.test.ts'],
+    tests: [],
+  });
+  // Twin: the same answer with the test in its group plans.
+  const held = toyAffected(
+    [],
+    [{ group: 'toy-unit', members: ['toy/test/alpha.test.ts', 'toy/test/beta.test.ts'] }],
+  );
+  assert.equal(select(['toy/test/beta.test.ts'], { affected: held }).outcome, 'selected');
+});
+
+test('planChange: a group with a build or static step is never narrowed', async () => {
+  const { input, stub } = planInput({
+    steps: (groups) =>
+      answered<'steps'>({
+        steps: [
+          ...(toyStepsFor(groups) as { output: StackOutputs['steps'] }).output.steps,
+          ...groups.map(({ group }) => ({
+            group,
+            step: buildStep({ label: 'toy-check', class: 'static', fixed: false }),
+            qualification: { outcome: 'qualified' as const, reason: null },
+            listing: null,
+            report: null,
+          })),
+        ],
+      }),
+  });
+  const plan = await planChange(input);
+  assert.equal(plan.outcome, 'planned');
+  assert.equal(stub.calls.filter((call) => call.operation === 'steps').length, 1);
+  if (plan.outcome === 'planned') {
+    assert.deepEqual(plan.selection.whole, ['toy-unit']);
+    assert.ok(plan.basePlan.steps.some((step) => step.label === 'toy-check'));
+  }
+});
+
+test('planChange: a graph source must match the runner and version the adapter describes', async () => {
+  // Another version of a described runner: foreign, never asked, the selection UNKNOWN.
+  const other = { ...toySource(), runnerVersion: 2 };
+  const { input } = planInput({}, { graphs: { sources: [other], cache: null } });
+  const plan = await planChange(input);
+  assert.deepEqual(other.produced, []);
+  assert.ok(plan.outcome === 'planned' && plan.selection.reason === 'graph_failed');
+  // A runner the adapter does not describe: not asked, nothing narrowed, the selection complete.
+  const stranger = { ...toySource(), runner: 'toy-stranger' };
+  const { input: second } = planInput({}, { graphs: { sources: [stranger], cache: null } });
+  const complete = await planChange(second);
+  assert.deepEqual(stranger.produced, []);
+  assert.ok(complete.outcome === 'planned' && complete.selection.selection === 'complete');
+  assert.ok(complete.outcome === 'planned' && complete.selection.narrowed.length === 0);
+});
+
+test('planChange: the broad run keeps every step of the change answer a broad answer left out', async () => {
+  const contractRisk = toyContract({ risks: ['toy-risk'] });
+  const riskStep = testStep('toy/test/alpha.test.ts', { label: 'toy-risky', risks: ['toy-risk'] });
+  const { input } = planInput(
+    {
+      affected: (asked) =>
+        toyAffected(asked.length === toyTreePaths.length ? [] : ['toy/assets/logo.bin']),
+      // The change's answer holds a risk step; the broad answer (second call) leaves it out.
+      steps: (groups, call) =>
+        call === 1
+          ? answered<'steps'>({
+              steps: [
+                ...(toyStepsFor(groups) as { output: StackOutputs['steps'] }).output.steps,
+                {
+                  group: 'toy-unit',
+                  step: riskStep,
+                  qualification: { outcome: 'qualified', reason: null },
+                  listing: null,
+                  report: null,
+                },
+              ],
+            })
+          : toyStepsFor(groups),
+    },
+    { changed: ['toy/assets/logo.bin', 'toy/src/shared.ts'], contract: contractRisk },
+  );
+  const plan = await planChange(input);
+  assert.equal(plan.outcome, 'planned');
+  if (plan.outcome === 'planned')
+    assert.ok(plan.basePlan.steps.some((step) => step.label === 'toy-risky'));
 });

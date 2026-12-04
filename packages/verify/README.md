@@ -66,19 +66,25 @@ unknown paths. In this order:
    answer is `blocked` `adapter_refused`; so is an answer in which a requested group has no step,
    a step names a group that was not requested, or a group's test steps together do not hold every
    member that was requested for it (an adapter that drops a test cannot plan).
-4. The groups that must stay whole: a group whose steps hold a fixed step, or a step with a risk
-   class the contract head names (REQ-VERIFY-005). And the runner of each group: the one runner
+4. The groups that must stay whole: a group whose steps hold a fixed step, a step with a risk
+   class the contract head names (REQ-VERIFY-005), or a step that is no test step (a build or
+   static check no graph speaks for). And the runner of each group: the one runner
    all its test steps name, or `null` when it has no test step or test steps of several runners.
-5. The test graphs, only when the `affected` answer names no unknown path: `graphFor` for each
-   graph source (below), keyed by the tree, the source's runner and version, the adapter's name and
-   version, the configuration digest and the profile digest.
+5. The test graphs, only when a path changed and the `affected` answer names no unknown path:
+   `graphFor` for each graph source (below), keyed by the tree, the source's runner and version,
+   the adapter's name and version, the configuration digest and the profile digest. A source whose
+   runner `describe` does not name is not asked (it has no group to narrow); a source whose runner
+   `describe` names with another version is not asked and counts as `failed` `foreign_graph`.
 6. `selectImpact` (below). A `blocked` selection is the answer.
 7. On an `unknown` selection, the broad run: `affected` of every path of the tree (every test is
    then itself changed, so the answer names the whole suite). A refused or invalid answer is
    `blocked` `adapter_refused`; then an answer without a group is `blocked` `selection_unknown`;
    then one whose groups do not hold every member that the change's answer named is `blocked`
-   `adapter_refused`; otherwise its groups are planned whole, with their `steps` checked as in
-   step 3, and they replace the selection's groups (`whole` names them all).
+   `adapter_refused`; then its `steps` are asked and checked as in step 3 (a failure is `blocked`
+   `adapter_refused`). The broad run plans both answers whole: every group of either, with the
+   members of both and every step of both (each step once, by identity), so no step of the change's
+   answer (a fixed, risk or other step) is lost to a broad answer that left it out; these groups
+   replace the selection's groups (`whole` names them all).
 8. Else `steps` again, only for the groups the selection narrowed, with their selected members. A
    refused or invalid answer, or one that fails the checks of step 3, keeps those groups whole with
    the steps of step 3: a narrower plan is never forced on the adapter.
@@ -94,8 +100,9 @@ lookups (`graphs`), the contract head, the groups that must stay whole (`whole`)
 each group (`runners`: group name to runner, or `null`; a group it does not name has `null`). The
 first rule that applies decides:
 
-1. **The adapter could not answer** (`affected` refused or invalid): `blocked` `adapter_refused`,
-   every changed path unknown.
+1. **The adapter could not answer** (`affected` refused or invalid), or its answer names an
+   affected test (`tests`) that no group holds: `blocked` `adapter_refused`, every changed path
+   unknown.
 2. **A criterion test no group holds:** a test of a criterion of the contract head that is a
    member of no group of the answer is `blocked` `uncovered` with those tests (`tests`, sorted):
    the mandatory set cannot run.
@@ -120,7 +127,8 @@ first rule that applies decides:
    - reaches an open module, or a module that is not one of the tree's paths (an ignored or built
      file, which a change of its sources would not name).
 
-   A group that loses no member counts as whole; a narrowed group with no member left is not
+   A group that loses no member counts as whole and is planned, even when it has no member (its
+   steps may be build or static checks); only a group that narrowing left without a member is not
    planned. A graph of another runner never narrows a group, even when both runners name the same
    test file.
 

@@ -11,7 +11,7 @@ import type {
   TestGraphSource,
   UnknownPolicy,
 } from '@temrax/core/evidence';
-import type { BasePlan, ContractHead } from '@temrax/schema/verify';
+import { stepIdentity, type BasePlan, type ContractHead } from '@temrax/schema/verify';
 import { graphFor, type GraphCache, type GraphLookup } from './graph-cache.ts';
 import { reachOfTests, type TestGraph } from './graph.ts';
 import { basePlan, type AdapterGroup } from './plan.ts';
@@ -99,6 +99,9 @@ export function selectImpact(input: ImpactInput): ImpactSelection {
     .map(({ group, members }) => ({ group, members: sortedSet(members) }))
     .sort((one, other) => byText(one.group, other.group));
   const held = new Set(groups.flatMap((group) => group.members));
+  // An answer that names an affected test no group holds would plan without it.
+  if (answer.tests.some((test) => !held.has(test.path)))
+    return blocked('adapter_refused', changed, []);
   const criteria = sortedSet(input.contract.criteria.flatMap((criterion) => criterion.tests));
   const uncovered = criteria.filter((test) => !held.has(test));
   if (uncovered.length > 0) return blocked('uncovered', [], uncovered);
@@ -146,7 +149,9 @@ export function selectImpact(input: ImpactInput): ImpactSelection {
         : group.members.filter((member) => mustRun(member, view.reach, changedSet, criteriaSet));
     if (members.length < group.members.length) narrowed.push(group.group);
     else whole.push(group.group);
-    if (members.length > 0) planned.push({ group: group.group, members });
+    // Only a group narrowing emptied is left out; a whole group is planned with its steps.
+    if (members.length > 0 || members.length === group.members.length)
+      planned.push({ group: group.group, members });
   }
   return {
     outcome: 'selected',
@@ -257,15 +262,30 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
     answered.length === 0 ? new Map() : await stepsOf(adapter, answered);
   if (wholeSteps === null) return refused;
   const risks = new Set(contract.risks);
+  // Groups that must stay whole: a fixed step, a step with a contract risk class, or a step that
+  // is no test step (a build or static check no graph speaks for).
   const whole = [...wholeSteps]
     .filter(([, steps]) =>
-      steps.some((step) => step.fixed || step.risks.some((risk) => risks.has(risk))),
+      steps.some(
+        (step) => step.fixed || step.class !== 'test' || step.risks.some((risk) => risks.has(risk)),
+      ),
     )
     .map(([group]) => group);
 
   const graphs: GraphLookup[] = [];
+  const describedRunners = new Map(
+    described.output.runners.map(({ runner, runnerVersion }) => [runner, runnerVersion]),
+  );
   if (affected.output.unknown.length === 0 && changed.length > 0)
-    for (const source of input.graphs.sources)
+    for (const source of input.graphs.sources) {
+      // A source for a runner the adapter does not run has no group to narrow; one for another
+      // version of a runner it runs is foreign, never asked.
+      const version = describedRunners.get(source.runner);
+      if (version === undefined) continue;
+      if (version !== source.runnerVersion) {
+        graphs.push({ outcome: 'failed', reason: 'foreign_graph' });
+        continue;
+      }
       graphs.push(
         await graphFor({
           key: {
@@ -279,6 +299,7 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
           cache: input.graphs.cache,
         }),
       );
+    }
   // The runner of each group's test steps: a graph narrows only the groups of its own runner.
   const runners = new Map(
     [...wholeSteps].map(([group, steps]) => {
@@ -314,8 +335,27 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
       return refused;
     const broadSteps = await stepsOf(adapter, universe);
     if (broadSteps === null) return refused;
-    selection = { ...selected, groups: universe, whole: universe.map((group) => group.group) };
-    planSteps = broadSteps;
+    // The broad run plans both answers: every group and step of the change's whole answer stays,
+    // so no fixed, risk or other step it named is lost to a broad answer that left it out.
+    const union = new Map<string, Map<string, StepDraft>>();
+    const members = new Map<string, Set<string>>();
+    for (const [source, groups] of [
+      [wholeSteps, selected.groups],
+      [broadSteps, universe],
+    ] as const)
+      for (const group of groups) {
+        const steps = union.get(group.group) ?? new Map<string, StepDraft>();
+        for (const step of source.get(group.group) ?? []) steps.set(stepIdentity(step), step);
+        union.set(group.group, steps);
+        members.set(group.group, new Set([...(members.get(group.group) ?? []), ...group.members]));
+      }
+    const names = sortedSet(union.keys());
+    selection = {
+      ...selected,
+      groups: names.map((group) => ({ group, members: sortedSet(members.get(group)!) })),
+      whole: names,
+    };
+    planSteps = new Map(names.map((group) => [group, [...union.get(group)!.values()]]));
   }
 
   const narrowed = selected.groups.filter((group) => selected.narrowed.includes(group.group));
