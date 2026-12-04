@@ -1,0 +1,21 @@
+# @temrax/runner-node
+
+The `node` runner plugin (REQ-STACK-006, REQ-STACK-010): `node --test` read through Node's own
+JUnit reporter (<https://nodejs.org/api/test.html#test-reporters>). It depends on `@temrax/schema`
+and `@temrax/core` only (dependency table row 3) and runs inside a stack adapter's process; the
+entry layer composes it with `@temrax/stack-node`. Design:
+[docs/design/stack-node.md](../../docs/design/stack-node.md).
+
+- **Tests:** the files the project's `test` script `node --test <patterns…>` names, found as Node's
+  test runner finds them; any other script or a broken manifest is unknown; only a project without
+  a `test` script, or whose script plainly runs `vitest` or `playwright`, has none of its tests.
+- **Command:** `node --test` with `--test-reporter=junit`, `--test-reporter-destination=<report>`,
+  `--` and the members; tool `node`, which the core resolves to the project's own Node. A test
+  file whose path starts with `-` makes the suite unknown (Node's child process would read it as
+  an option).
+- **Qualification:** only the exact step it builds; an image obligation is `capture_unproven`.
+- **Inventory:** no list mode; the case inventory is the run's own report.
+- **Evidence:** leaf `<testcase>`s per member; Node's entry for a whole file is never a case, and a
+  failed one counts as one failed case; a case outside the members, a member without an entry, an
+  exit code that contradicts the report, or a missing or unreadable report throws
+  `NodeReportRefusal`, which the adapter answers `tool_failed`.

@@ -57,12 +57,18 @@ importers:
       '@temrax/router':
         specifier: workspace:0.0.0
         version: link:../router
+      '@temrax/runner-node':
+        specifier: workspace:0.0.0
+        version: link:../runner-node
       '@temrax/schema':
         specifier: workspace:0.0.0
         version: link:../schema
       '@temrax/slots':
         specifier: workspace:0.0.0
         version: link:../slots
+      '@temrax/stack-node':
+        specifier: workspace:0.0.0
+        version: link:../stack-node
       '@temrax/supervisor':
         specifier: workspace:0.0.0
         version: link:../supervisor
@@ -114,6 +120,15 @@ importers:
         specifier: workspace:0.0.0
         version: link:../supervisor
 
+  packages/runner-node:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
   packages/schema: {}
 
   packages/slots:
@@ -127,6 +142,15 @@ importers:
       '@temrax/supervisor':
         specifier: workspace:0.0.0
         version: link:../supervisor
+
+  packages/stack-node:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
 
   packages/suite-format: {}
 

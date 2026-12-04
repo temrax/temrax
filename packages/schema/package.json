@@ -38,7 +38,8 @@
     "./stack-request-v1.schema.json": "./stack-request-v1.schema.json",
     "./stack-response-v1.schema.json": "./stack-response-v1.schema.json",
     "./verify-result": "./src/verify-result.ts",
-    "./verify-result-v1.schema.json": "./verify-result-v1.schema.json"
+    "./verify-result-v1.schema.json": "./verify-result-v1.schema.json",
+    "./junit": "./src/junit.ts"
   },
   "files": [
     "dist"
@@ -95,7 +96,11 @@
         "types": "./dist/src/verify-result.d.ts",
         "default": "./dist/src/verify-result.js"
       },
-      "./verify-result-v1.schema.json": "./dist/verify-result-v1.schema.json"
+      "./verify-result-v1.schema.json": "./dist/verify-result-v1.schema.json",
+      "./junit": {
+        "types": "./dist/src/junit.d.ts",
+        "default": "./dist/src/junit.js"
+      }
     }
   }
 }
