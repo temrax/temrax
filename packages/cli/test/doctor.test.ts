@@ -665,7 +665,9 @@ test('doctor runs the helper verbs from the artifact the product builds', async 
   assert.equal(disposable?.place, 'disposable');
   assert.deepEqual(
     disposable?.steps,
-    process.platform === 'win32' ? ['build', 'birth', 'identity', 'cleanup'] : ['build'],
+    process.platform === 'win32'
+      ? ['build', 'birth', 'identity', 'cleanup', 'job']
+      : ['build', 'job'],
   );
 });
 

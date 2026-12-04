@@ -28,6 +28,7 @@ import {
   helperFailureOf,
   helperRecordOf,
   hostSupervisor,
+  settleFailedLaunch,
   runEnvironment,
   identityProbe,
   terminalStates,
@@ -768,30 +769,32 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
             // Retried next round; the reservation keeps every other operation from seeing an end.
           }
         }
+        if (launchFailure !== undefined) {
+          // A launch that failed on its helper: one cancellation decides (`settleFailedLaunch`);
+          // a throw included, anything but an ending state keeps the job with the launch's cause.
+          const reserved = ticket;
+          const settled = settleFailedLaunch(() => supervisor.cancel(reserved), launchFailure);
+          if (!settled.proven)
+            return { outcome: 'unconfirmed', reason: settled.reason, helper: settled.helper };
+          terminal = settled.state;
+          break;
+        }
         const state = stop ? supervisor.cancel(ticket) : supervisor.inspect(ticket);
         if (isTerminal(state)) {
           terminal = state;
           break;
         }
-        // The failure the launch failed on comes first; a later helper call never replaces it.
-        const helper =
-          launchFailure?.record ?? (state.state === 'unconfirmed' ? state.helper : undefined);
-        const unconfirmed = (reason: string): RunOutcome =>
-          helper === undefined
-            ? { outcome: 'unconfirmed', reason }
-            : { outcome: 'unconfirmed', reason, helper };
         if (state.state === 'unconfirmed') {
-          if (!settling.has(state.reason)) return unconfirmed(state.reason);
+          // A helper failure behind an unproven state ends the wait at once, with its cause.
+          if (state.helper !== undefined)
+            return { outcome: 'unconfirmed', reason: state.reason, helper: state.helper };
+          if (!settling.has(state.reason)) return { outcome: 'unconfirmed', reason: state.reason };
           if (state.reason === 'writer-outstanding') {
             stallSince ??= now;
             if (now - Math.max(stallSince, outputAt) >= outputStallMs)
-              return unconfirmed(state.reason);
+              return { outcome: 'unconfirmed', reason: state.reason };
           }
         }
-        // A launch that failed on its helper is not waited out: unless the first cancellation
-        // already proves the reservation retired or the end confirmed, the hold keeps the job.
-        if (launchFailure !== undefined)
-          return unconfirmed(state.state === 'unconfirmed' ? state.reason : state.state);
         if (now >= nextReport) {
           nextReport = now + slots.reportIntervalMs;
           options.report?.(now - started);

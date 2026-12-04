@@ -179,30 +179,77 @@ function helperStep(failure: HelperFailureRecord): string {
 }
 
 // The supervisor's native helper, run from the artifacts the product uses: a fresh build in a
-// disposable folder, as a new job directory gets it, and on Windows every helper already built in
-// the CLI's persistent job directories and the slots' identity folders, which only runs. The
-// application-control state is context, never the cause.
-function helperCheck(
+// disposable folder, as a new job directory gets it, which answers its verbs and then supervises
+// one job to a confirmed end from that same artifact; and on Windows every helper already built in
+// the CLI's persistent job directories and the slots' identity folders, which only answers its
+// verbs. The application-control state is context, never the cause.
+async function helperCheck(
   host: Host,
   work: Work,
   persistent: readonly { readonly place: string; readonly folder: string }[],
   steps: string[],
-): Check {
+): Promise<Check> {
+  const folder = work.slot('helper');
+  const fresh = exerciseHelper(folder, true);
+  let job: { passed: boolean; failure: HelperFailureRecord | null; unconfirmed: boolean } = {
+    passed: false,
+    failure: null,
+    unconfirmed: false,
+  };
+  if (fresh.failure === null && fresh.executable !== null)
+    try {
+      const result = await host.execution(folder)({
+        executable: host.node,
+        cwd: work.folder,
+        args: ['-e', ''],
+        env: hostEnvironment(host),
+        input: '',
+        deadline: Date.now() + PROBE_MS,
+      });
+      job = {
+        passed: result.started && result.confirmedEnd && result.code === 0,
+        failure: null,
+        unconfirmed: false,
+      };
+    } catch (error) {
+      job = {
+        passed: false,
+        failure:
+          error instanceof HelperFailure
+            ? error.record
+            : error instanceof UnconfirmedEnd
+              ? error.helper
+              : null,
+        unconfirmed: error instanceof UnconfirmedEnd,
+      };
+    }
+  const jobRan = job.passed;
   const runs: (HelperExercise & { readonly place: string })[] = [
-    { place: 'disposable', ...exerciseHelper(work.slot('helper'), true) },
+    {
+      place: 'disposable',
+      ...fresh,
+      steps: jobRan ? [...fresh.steps, 'job'] : fresh.steps,
+      failure: fresh.failure ?? job.failure,
+    },
   ];
   if (host.platform === 'win32')
-    for (const { place, folder } of persistent) {
-      const run = exerciseHelper(folder, false);
+    for (const { place, folder: persisted } of persistent) {
+      const run = exerciseHelper(persisted, false);
       if (run.executable !== null || run.failure !== null) runs.push({ place, ...run });
     }
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
   for (const failure of failures) steps.push(helperStep(failure));
-  const reason = failures.some((failure) => failure.outcome === 'policy_blocked')
-    ? 'policy_blocked'
-    : failures.length > 0
-      ? 'helper_start_failed'
-      : null;
+  // The job through the fresh helper did not end confirmed: that is its own reason, and the
+  // disposable folder is kept like any unconfirmed check's.
+  const reason = job.unconfirmed
+    ? 'end_unconfirmed'
+    : failures.some((failure) => failure.outcome === 'policy_blocked')
+      ? 'policy_blocked'
+      : failures.length > 0
+        ? 'helper_start_failed'
+        : fresh.executable !== null && !jobRan
+          ? 'probe_failed'
+          : null;
   return check('native.helper', reason === null ? 'passed' : 'blocked', reason, {
     artifacts: runs,
     ...(host.platform === 'win32' ? { context: policyContext() } : {}),
@@ -382,7 +429,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   try {
     // The supervisor's helper, then the native launcher through it.
     if (host.platform === 'linux') checks.push(keeperCompiler());
-    checks.push(helperCheck(host, work, persistentHelpers(places), steps));
+    checks.push(await helperCheck(host, work, persistentHelpers(places), steps));
     const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
       'native.launcher',

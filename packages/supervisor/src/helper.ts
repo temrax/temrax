@@ -148,6 +148,38 @@ export function helperRecordOf(error: unknown): HelperFailureRecord | null {
   return null;
 }
 
+/** The ending states: the job's tree is proven gone, or its end is confirmed. */
+const ending = new Set(['confirmed-end', 'launch-failed', 'crash-cleanup']);
+
+/** What one cancellation after a launch that failed on its helper proved. */
+export type SettledLaunch<S> =
+  | { readonly proven: true; readonly state: S }
+  | { readonly proven: false; readonly reason: string; readonly helper: HelperFailureRecord };
+
+/**
+ * The one rule for a reserved launch that failed on its helper, shared by every caller: exactly
+ * one cancellation decides. An ending state proves the job not running (or its end confirmed);
+ * anything else, a throw included, leaves the end unconfirmed with the launch's own failure as
+ * the cause. Nothing is waited out, retried or replaced by a later call's failure.
+ */
+export function settleFailedLaunch<S extends { readonly state: string; readonly reason?: string }>(
+  cancel: () => S,
+  failure: HelperFailure,
+): SettledLaunch<S> {
+  let state: S;
+  try {
+    state = cancel();
+  } catch {
+    return { proven: false, reason: 'cancel-failed', helper: failure.record };
+  }
+  if (ending.has(state.state)) return { proven: true, state };
+  return {
+    proven: false,
+    reason: state.state === 'unconfirmed' ? (state.reason ?? 'unconfirmed') : state.state,
+    helper: failure.record,
+  };
+}
+
 /**
  * A start that reserved a generation but could not confirm its launch. `cause` is the reserved
  * ticket, as before; `origin` keeps what made the launch fail, unchanged.

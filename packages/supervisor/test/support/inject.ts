@@ -1,6 +1,7 @@
 // Injected failures of process creation for the helper tests: the replaced functions see the
 // original and the call, and everything is restored when the body ends.
 import childProcess from 'node:child_process';
+import { statSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
 
 type Original = (...args: never[]) => unknown;
@@ -54,13 +55,31 @@ export function refusedSync(file: string, code = 'UNKNOWN', errno = -4094) {
   };
 }
 
-/** One invented 3077 record naming `file` (a drive path) with its whole-file SHA-256. */
+/**
+ * The NT device path of an existing drive path, as Code Integrity records name files: the
+ * `\Device\HarddiskVolume<n>` the operating system shows holding the same file.
+ */
+export function devicePath(file: string): string {
+  const own = statSync(file, { bigint: true });
+  for (let n = 1; n <= 64; n++) {
+    const device = `\\Device\\HarddiskVolume${n}${file.slice(2)}`;
+    try {
+      const named = statSync('\\\\?\\GLOBALROOT' + device, { bigint: true });
+      if (named.dev === own.dev && named.ino === own.ino) return device;
+    } catch {
+      // Another volume, or none with that number.
+    }
+  }
+  throw new Error('no device path found for the test file');
+}
+
+/** One invented 3077 record naming `file` (an existing drive path) with its whole-file SHA-256. */
 export function blockRecord(file: string, flatSha256: string, time: string, record = 9): string {
   return (
     `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>` +
     `<EventID>3077</EventID><TimeCreated SystemTime='${time}'/>` +
     `<EventRecordID>${record}</EventRecordID></System><EventData>` +
-    `<Data Name='File Name'>\\Device\\HarddiskVolume9${file.slice(2)}</Data>` +
+    `<Data Name='File Name'>${devicePath(file)}</Data>` +
     `<Data Name='Status'>0xc0e90002</Data><Data Name='SHA256 Flat Hash'>${flatSha256}</Data>` +
     `<Data Name='PolicyName'>FixturePolicy</Data><Data Name='PolicyGUID'>{fixture-guid}</Data>` +
     `</EventData></Event>`

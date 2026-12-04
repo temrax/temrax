@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { callCause, classifyHelper, HelperFailure, LaunchUnconfirmed } from '../../src/helper.ts';
 import type { CallReport } from '../../src/helper.ts';
 import type { Command, State, Ticket } from '../../src/windows/index.ts';
+import { devicePath } from './inject.ts';
 
 export type OracleClass =
   'policy_blocked' | 'helper_start_failed' | 'end_unconfirmed' | 'job_result' | 'launch_refused';
@@ -63,7 +64,7 @@ const noRecord = () => '';
 const blockRecord = (helper: string, flat: string) =>
   `<Event><System><EventID>3077</EventID><TimeCreated SystemTime='${new Date().toISOString()}'/>` +
   `<EventRecordID>5</EventRecordID></System><EventData>` +
-  `<Data Name='File Name'>\\Device\\HarddiskVolume9${helper.slice(2)}</Data>` +
+  `<Data Name='File Name'>${devicePath(helper)}</Data>` +
   `<Data Name='Status'>0xc0e90002</Data><Data Name='SHA256 Flat Hash'>${flat}</Data>` +
   `<Data Name='PolicyName'>FixturePolicy</Data><Data Name='PolicyGUID'>{fixture}</Data>` +
   `</EventData></Event>`;

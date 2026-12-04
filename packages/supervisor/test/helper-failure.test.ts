@@ -18,6 +18,7 @@ import {
 } from '../src/helper.ts';
 import { blockRecords, codeIntegrityBlock } from '../src/windows/policy.ts';
 import type { Command, State, Ticket } from '../src/windows/index.ts';
+import { devicePath } from './support/inject.ts';
 
 const fixtureCause = {
   call: 'birth',
@@ -68,6 +69,14 @@ test('the Code Integrity reader takes only exactly readable enforced-block recor
       blockEvent({ time, file: '\\Device\\X\\bad&unknown;.exe', flat }),
       blockEvent({ time, file: '\\Device\\X\\short.exe', flat: 'AB' }),
       blockEvent({ time: 'not a time', file: '\\Device\\X\\late.exe', flat }),
+      // Structure: an element that is no `Data` inside the data, a value outside it.
+      blockEvent({ time, file: '\\Device\\X\\other.exe', flat, extra: '<Binary>00</Binary>' }),
+      blockEvent({ time, file: '\\Device\\X\\outside.exe', flat }).replace(
+        '</EventData>',
+        "</EventData><Data Name='PolicyName'>moved</Data>",
+      ),
+      // An event cut off before its end proves nothing, even when every field is there.
+      blockEvent({ time, file: '\\Device\\X\\cut.exe', flat }).replace('</Event>', ''),
     ].join('\r\n'),
   );
   assert.deepEqual(records, [
@@ -157,7 +166,10 @@ test(
     const helper = join(folder, 'keeper.exe');
     writeFileSync(helper, 'fixture helper bytes');
     const flat = createHash('sha256').update('fixture helper bytes').digest('hex').toUpperCase();
-    const device = '\\Device\\HarddiskVolume9' + helper.slice(2);
+    // The device path the operating system shows for the helper, and the same path on a volume
+    // that does not hold it (the same file name and content elsewhere prove nothing).
+    const device = devicePath(helper);
+    const elsewhere = device.replace(/^\\Device\\[^\\]+/u, '\\Device\\HarddiskVolume64');
     const since = Date.now();
     const time = new Date(since + 10).toISOString();
     const never = callCause('birth', helper, {
@@ -171,13 +183,15 @@ test(
       [blockEvent({ record: 41, time, file: device, flat }), 'recorded', 41],
       [blockEvent({ time, file: device.toUpperCase(), flat: flat.toLowerCase() }), 'recorded', 7],
       [
-        blockEvent({ time, file: '\\Device\\HarddiskVolume9\\other\\keeper.exe', flat }),
+        blockEvent({ time, file: device.replace(/keeper\.exe$/u, 'other.exe'), flat }),
         'no_record',
         null,
       ],
+      [blockEvent({ time, file: elsewhere, flat }), 'no_record', null],
       [blockEvent({ time, file: device, flat: 'CD'.repeat(32) }), 'no_record', null],
+      // A record of the same file from just before the call proves nothing about this call.
       [
-        blockEvent({ time: new Date(since - 60000).toISOString(), file: device, flat }),
+        blockEvent({ time: new Date(since - 1).toISOString(), file: device, flat }),
         'no_record',
         null,
       ],
@@ -297,8 +311,8 @@ test('release rule: a reserved launch that may have started stays an unconfirmed
       assert.deepEqual(error.helper, thrown.record);
       return true;
     });
-    // One cancellation in the loop and one requesting the end on the way out; no polling.
-    assert.equal(fake.cancels, 2);
+    // Exactly one cancellation decides; no polling and no second request on the way out.
+    assert.equal(fake.cancels, 1);
   }
 });
 

@@ -149,8 +149,13 @@ export function fileSlotBackend(
       for (const name of others) {
         if (!seen.has(name)) continue;
         const holder = lockOwner(location, name);
-        if (holder !== undefined && identity.state(holder) === 'ended')
-          removeIfPresent(join(location, name));
+        if (holder === undefined) continue;
+        const before = identity.lastFailure?.() ?? null;
+        const life = identity.state(holder);
+        if (life === 'ended') removeIfPresent(join(location, name));
+        const failure = life === 'unknown' ? (identity.lastFailure?.() ?? null) : null;
+        // A helper failure behind the unknown answer ends the wait with its cause; the lock stays.
+        if (failure !== null && failure !== before) throw new SlotRefusal(failure.outcome, failure);
       }
       seen = new Set(others);
       if (Date.now() >= deadline) throw new SlotRefusal('state_busy');

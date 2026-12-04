@@ -16,12 +16,13 @@ import {
   helperFailureOf,
   helperRecordOf,
   LaunchUnconfirmed,
+  settleFailedLaunch,
 } from './helper.ts';
 import type { HelperFailureRecord } from './helper.ts';
 import type { Command, State, Ticket } from './windows/index.ts';
 
 export type { Command, State, Ticket };
-export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed };
+export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed, settleFailedLaunch };
 export { policyContext } from './windows/policy.ts';
 export type { PolicyContext } from './windows/policy.ts';
 export type {

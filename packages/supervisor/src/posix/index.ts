@@ -1,4 +1,4 @@
-import { connectIO } from '../io.ts';
+import { connectIO, firstErrorBytes } from '../io.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
@@ -51,8 +51,13 @@ async function launchReserved(
   const since = Date.now();
   // What made the launch fail, classified with its cause first; then the reservation is sealed.
   // A seal that fails proves nothing and replaces nothing: the caller reads the job's state.
+  // The helper's own first error line before the launch was confirmed (stream launches).
+  let errors = (): Buffer => Buffer.alloc(0);
   const failed = (report: Parameters<typeof callCause>[2]) => {
-    const failure = classifyHelper(callCause('keeper', executable, report), since);
+    const failure = classifyHelper(
+      callCause('keeper', executable, { stderr: errors(), ...report }),
+      since,
+    );
     try {
       seal(folder, ticket.token);
     } catch {
@@ -82,6 +87,11 @@ async function launchReserved(
     throw failed({ error });
   }
   connectIO(child, command);
+  errors = firstErrorBytes(child);
+  let outputClosed = false;
+  child.once('close', () => {
+    outputClosed = true;
+  });
   let spawnError: Error | undefined;
   child.once('error', (error) => {
     spawnError = error;
@@ -95,6 +105,9 @@ async function launchReserved(
     const state = inspect(ticket);
     if (state.state === 'confirmed-end' || ('root' in state && state.root)) return ticket;
     if (child.exitCode !== null || child.signalCode !== null) {
+      // The helper died: its last error output may still be in flight; wait for it, briefly.
+      const until = Date.now() + 1000;
+      while (!outputClosed && Date.now() < until) await delay(10);
       throw failed({ status: child.exitCode, signal: child.signalCode });
     }
     await delay(10);

@@ -4,13 +4,13 @@
 // elevation, and its output is the external boundary: read exactly, anything else proves nothing.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import { join, win32 } from 'node:path';
 
 export const CODE_INTEGRITY_LOG = 'Microsoft-Windows-CodeIntegrity/Operational';
 /** Event 3077: Code Integrity refused to load a file under an enforced policy. */
 const BLOCKED = 3077;
-/** Clock tolerance between the caller's start and the record's time. */
+/** Tolerance after the answer for a record still being written. */
 const SKEW_MS = 2000;
 
 /** The record that proves a policy block of the helper file. */
@@ -72,16 +72,37 @@ interface BlockRecord {
   readonly status: string;
 }
 
+// One complete event: its `System` part, then its `EventData` part, then the end of the event.
+const EVENT =
+  /^<Event(?: xmlns='[^'<>]*')?>\s*<System>([\s\S]*?)<\/System>\s*<EventData>([\s\S]*?)<\/EventData>\s*<\/Event>\s*$/u;
+const DATA = /<Data Name='([^'<>]*)'>([^<]*)<\/Data>/gu;
+
+// The named values of an `EventData` part made of `Data` elements only, each name once; `undefined`
+// for anything else.
+function eventData(part: string): Map<string, string> | undefined {
+  if (part.replace(DATA, '').trim() !== '') return undefined;
+  const values = new Map<string, string>();
+  for (const [, name, raw] of part.matchAll(DATA)) {
+    const value = unescape(raw!);
+    if (values.has(name!) || value === undefined) return undefined;
+    values.set(name!, value);
+  }
+  return values;
+}
+
 /** Every exactly readable 3077 record in `wevtutil qe … /f:xml` output; others are skipped. */
 export function blockRecords(xml: string): BlockRecord[] {
   const records: BlockRecord[] = [];
-  for (const event of xml.split(/(?=<Event[\s>])/u)) {
-    if (!event.startsWith('<Event')) continue;
-    const data = (name: string) =>
-      single(event, new RegExp(`<Data Name='${name}'>([^<]*)</Data>`, 'gu'));
-    const id = single(event, /<EventID(?:\s[^>]*)?>([0-9]{1,5})<\/EventID>/gu);
-    const record = single(event, /<EventRecordID>([0-9]{1,15})<\/EventRecordID>/gu);
-    const systemTime = single(event, /<TimeCreated SystemTime='([^']{1,40})'\/>/gu);
+  for (const chunk of xml.split(/(?=<Event[\s>])/u)) {
+    if (!chunk.startsWith('<Event')) continue;
+    const parts = EVENT.exec(chunk);
+    const values = parts === null ? undefined : eventData(parts[2]!);
+    if (parts === null || values === undefined) continue;
+    const system = parts[1]!;
+    const data = (name: string) => values.get(name);
+    const id = single(system, /<EventID(?:\s[^>]*)?>([0-9]{1,5})<\/EventID>/gu);
+    const record = single(system, /<EventRecordID>([0-9]{1,15})<\/EventRecordID>/gu);
+    const systemTime = single(system, /<TimeCreated SystemTime='([^']{1,40})'\/>/gu);
     const file = data('File Name');
     const flat = data('SHA256 Flat Hash');
     const policyName = data('PolicyName');
@@ -115,14 +136,18 @@ export function blockRecords(xml: string): BlockRecord[] {
   return records;
 }
 
-// The record names a file by its NT device path (`\Device\HarddiskVolume4\Users\…`); a drive path
-// matches when everything after the device equals everything after the drive, without case.
+// The record names a file by its NT device path (`\Device\HarddiskVolume4\Users\…`), which a drive
+// letter does not tell. The operating system answers for both names: the same file only when the
+// device path, opened through `\\?\GLOBALROOT`, has the executable's volume and file identity.
 function sameFile(recorded: string, executable: string): boolean {
-  const drive = /^[A-Za-z]:(\\.*)$/u.exec(win32.resolve(executable))?.[1];
-  const device = /^\\Device\\[^\\]+(\\.*)$/iu.exec(recorded)?.[1];
-  return (
-    drive !== undefined && device !== undefined && drive.toLowerCase() === device.toLowerCase()
-  );
+  if (!/^\\Device\\[^\\]+\\/iu.test(recorded)) return false;
+  try {
+    const own = statSync(executable, { bigint: true });
+    const named = statSync('\\\\?\\GLOBALROOT' + recorded, { bigint: true });
+    return own.isFile() && named.isFile() && own.dev === named.dev && own.ino === named.ino;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -138,7 +163,8 @@ export function codeIntegrityBlock(executable: string, since: number): PolicyAns
   }
   const windows = process.env.SystemRoot;
   if (windows === undefined || !win32.isAbsolute(windows)) return { evidence: 'unreadable' };
-  const from = new Date(since - SKEW_MS).toISOString();
+  // Not before the call: a record of an earlier call of the same file proves nothing about this one.
+  const from = new Date(since).toISOString();
   let xml: string;
   try {
     xml = execFileSync(
@@ -158,7 +184,7 @@ export function codeIntegrityBlock(executable: string, since: number): PolicyAns
   const match = blockRecords(xml)
     .filter(
       (entry) =>
-        entry.time >= since - SKEW_MS &&
+        entry.time >= since &&
         entry.time <= until &&
         entry.flatSha256 === digest &&
         sameFile(entry.file, executable),

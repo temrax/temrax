@@ -4,12 +4,15 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   HelperFailure,
   LaunchUnconfirmed,
   type HelperFailureRecord,
   type State,
 } from '@temrax/supervisor/host';
+import { fileSlotBackend } from '../src/file-backend.ts';
 import { openSlotsWith } from '../src/slots.ts';
 import { SlotRefusal } from '../src/refusal.ts';
 import { realProbe } from './support/probe.ts';
@@ -132,6 +135,82 @@ test('a later helper failure never replaces the one the launch failed on', async
     reason: 'identity-unavailable',
     helper: failure.record,
   });
+});
+
+test('a cancellation that throws after a failed launch keeps the job with the launch cause', async (t) => {
+  const failure = new HelperFailure(record('helper_start_failed'));
+  const supervisor = failingSupervisor(
+    (slot) => new LaunchUnconfirmed(supervisor.reserve(slot), failure),
+    { state: 'unconfirmed', reason: 'starting' },
+  );
+  let cancels = 0;
+  supervisor.cancel = () => {
+    cancels++;
+    throw Object.assign(new Error('fixture: disk full'), { code: 'ENOSPC' });
+  };
+  const api = world(t, supervisor);
+  const hold = await api.acquire({ request: 'load' }, label);
+  assert.deepEqual(await hold.run(run), {
+    outcome: 'unconfirmed',
+    reason: 'cancel-failed',
+    helper: failure.record,
+  });
+  assert.equal(cancels, 1);
+  await assert.rejects(hold.release(), (error) => error instanceof SlotRefusal);
+});
+
+test('a helper failure behind a settling state of a started job ends the wait with its cause', async (t) => {
+  const failure = new HelperFailure(record('helper_start_failed'));
+  const supervisor = failingSupervisor(() => new Error('unused'), {
+    state: 'unconfirmed',
+    reason: 'cleanup-pending',
+    helper: failure.record,
+  });
+  let inspections = 0;
+  const inspect = supervisor.inspect;
+  supervisor.inspect = () => {
+    inspections++;
+    return inspect();
+  };
+  supervisor.start = async (slot: string) => supervisor.reserve(slot) as never;
+  const api = world(t, supervisor);
+  const hold = await api.acquire({ request: 'load' }, label);
+  assert.deepEqual(await hold.run(run), {
+    outcome: 'unconfirmed',
+    reason: 'cleanup-pending',
+    helper: failure.record,
+  });
+  assert.equal(inspections, 1);
+});
+
+test('a lock owner the helper cannot judge ends the lock wait with its cause; the lock stays', async (t) => {
+  const failure = new HelperFailure(record('helper_start_failed'));
+  const root = stateRoot(t);
+  const location = join(root, 'location');
+  mkdirSync(location, { recursive: true });
+  const own = randomUUID();
+  const lock = join(location, `lock-${own}`);
+  writeFileSync(lock, [own, 4194300, '133000000000000000'].join('\n'));
+  let last: HelperFailureRecord | null = null;
+  const backend = fileSlotBackend(
+    location,
+    {
+      current: () => ({ pid: process.pid, created: '133000000000000001' }),
+      state: () => {
+        last = failure.record;
+        return 'unknown';
+      },
+      lastFailure: () => last,
+    },
+    { lockWaitMs: 5000 },
+  );
+  await assert.rejects(backend.read(), (error) => {
+    assert.ok(error instanceof SlotRefusal);
+    assert.equal(error.code, 'helper_start_failed');
+    assert.equal(error.helper, failure.record);
+    return true;
+  });
+  assert.ok(existsSync(lock));
 });
 
 test('a caller whose identity the helper cannot give is refused with the helper class', async (t) => {

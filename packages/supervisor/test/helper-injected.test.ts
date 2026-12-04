@@ -286,7 +286,7 @@ const BIND_AND_DIE = [
   "const stat = fs.readFileSync('/proc/self/stat', 'utf8');",
   "const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];",
   "fs.writeFileSync(folder + '/keeper', [token, process.pid, boot + ':' + start].join('\\n'), { flag: 'wx' });",
-  'process.exit(2);',
+  "process.stderr.write('fixture keeper diagnostic\\n', () => process.exit(2));",
 ].join(' ');
 
 test(
@@ -311,6 +311,8 @@ test(
         assert.equal(error.helper?.outcome, 'helper_start_failed');
         assert.equal(error.helper?.cause.call, 'keeper');
         assert.equal(error.helper?.cause.status, 2);
+        // The helper's own diagnostic before the launch was confirmed is part of the cause.
+        assert.equal(error.helper?.cause.detail, 'fixture keeper diagnostic');
         return true;
       },
     );

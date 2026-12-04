@@ -1,4 +1,4 @@
-import { commandDigest, connectIO, validateIO } from '../io.ts';
+import { commandDigest, connectIO, validateIO, firstErrorBytes } from '../io.ts';
 import type { CommandIO } from '../io.ts';
 import { spawn, spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -151,8 +151,10 @@ function inspectWith(exe: string, t: Ticket): State {
       // The helper binds itself via the same exclusive file before it can create any process.
       const sealed = native(exe, ['seal', folder, t.token]);
       if (sealed.ran && sealed.status === 0) return { state: 'launch-failed' };
-      // A seal that ran and lost found the helper bound; one that never ran proves nothing.
-      if (!sealed.ran) return unknown('identity-unavailable', sealed.failure());
+      // A seal loses its race only to the helper's own binding, which the record then shows;
+      // any other failed or unread answer proves nothing and keeps its cause.
+      if (!fields(folder, 'keeper')) return unknown('seal-failed', sealed.failure());
+      return unknown('starting');
     }
     return isStopRequested(folder, t.token) ? { state: 'stop-requested' } : unknown('starting');
   }
@@ -189,8 +191,8 @@ function inspectWith(exe: string, t: Ticket): State {
     if (!intent) return { state: 'launch-failed' };
     if (!request) return unknown('witness-lost');
     const cleanup = native(exe, ['cleanup', request.token]);
-    if (!cleanup.ran) return unknown('cleanup-pending', cleanup.failure());
-    if (cleanup.status !== 0) return unknown('cleanup-pending');
+    // Only 0 confirms an empty job; any other answer or none keeps its cause.
+    if (!cleanup.ran || cleanup.status !== 0) return unknown('cleanup-pending', cleanup.failure());
     const ended = root ? living(exe, root) : 3;
     if (ended instanceof HelperFailure) return unknown('cleanup-pending', ended);
     if (ended !== 3) return unknown('cleanup-pending');
@@ -255,13 +257,17 @@ export function cancel(ticket: Ticket): State {
     state.state === 'running' ||
     state.state === 'reserved' ||
     (state.state === 'unconfirmed' &&
-      ['starting', 'pipe-read-failed', 'identity-unavailable'].includes(state.reason))
+      ['starting', 'pipe-read-failed', 'identity-unavailable', 'seal-failed'].includes(
+        state.reason,
+      ))
   ) {
     try {
       mkdirSync(join(directory(ticket), 'cancel-' + ticket.token));
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
+    // A helper failure already seen is the answer: a second inspection never hides it.
+    if (state.state === 'unconfirmed' && state.helper !== undefined) return state;
     return inspect(ticket);
   }
   return state;
@@ -365,8 +371,10 @@ async function launchReserved(
   };
   // What made the launch fail, classified with its cause before the seal runs (a seal refused
   // later cannot lend the launch its record); then the reservation is retired if it can be.
+  // The helper's own first error line before the launch was confirmed (stream launches).
+  let errors = (): Buffer => Buffer.alloc(0);
   const failed = (report: Parameters<typeof callCause>[2]) => {
-    const failure = classifyHelper(callCause(verb, exe, report), since);
+    const failure = classifyHelper(callCause(verb, exe, { stderr: errors(), ...report }), since);
     retireUnbound();
     return failure;
   };
@@ -396,6 +404,11 @@ async function launchReserved(
     throw failed({ error });
   }
   connectIO(child, command);
+  errors = firstErrorBytes(child);
+  let outputClosed = false;
+  child.once('close', () => {
+    outputClosed = true;
+  });
   let spawnError: Error | undefined;
   child.once('error', (error) => {
     spawnError = error;
@@ -421,6 +434,9 @@ async function launchReserved(
         retireUnbound();
         throw new Error(reported[0]);
       }
+      // The helper died: its last error output may still be in flight; wait for it, briefly.
+      const until = Date.now() + 1000;
+      while (!outputClosed && Date.now() < until) await delay(10);
       throw failed({ status: child.exitCode, signal: child.signalCode });
     }
     await delay(25);

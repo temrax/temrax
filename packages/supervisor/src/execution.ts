@@ -5,7 +5,7 @@ import { isPathText } from '@temrax/core';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
 import { canonicalPath } from './posix/state.ts';
-import { HelperFailure, helperFailureOf, helperRecordOf } from './helper.ts';
+import { HelperFailure, helperFailureOf, helperRecordOf, settleFailedLaunch } from './helper.ts';
 import type { HelperFailureRecord } from './helper.ts';
 import type { Ticket, State } from './windows/index.ts';
 
@@ -171,33 +171,37 @@ export function executionWith(
         launchFailure = helperFailureOf(error);
       }
       let state: State;
-      for (;;) {
-        aborted ||= command.signal?.aborted === true;
-        expired ||= command.deadline !== undefined && Date.now() >= command.deadline;
-        state =
-          startFailed || aborted || expired || overflow
-            ? supervisor.cancel(ticket)
-            : supervisor.inspect(ticket);
-        if (ending.has(state.state)) break;
-        // The failure the launch failed on comes first; a later helper call never replaces it.
-        const cause = launchFailure?.record ?? helperOfState(state);
-        if (state.state === 'unconfirmed' && state.reason !== 'starting') {
-          if (state.reason !== 'writer-outstanding') throw new UnconfirmedEnd(cause);
-          // Empty containment precedes the final pipe receipt. Keep draining while output moves.
-          outputWaitStarted ??= Date.now();
-          if (Date.now() - Math.max(outputWaitStarted, outputProgressAt) >= OUTPUT_STALL_MS)
-            throw new UnconfirmedEnd(cause);
+      if (launchFailure !== undefined) {
+        // A launch that failed on its helper: one cancellation decides (`settleFailedLaunch`).
+        const reserved = ticket;
+        const settled = settleFailedLaunch(() => supervisor.cancel(reserved), launchFailure);
+        if (!settled.proven) throw new UnconfirmedEnd(settled.helper);
+        // Proven not running: the failure itself, unless the job ran to a confirmed end.
+        if (settled.state.state !== 'confirmed-end') throw launchFailure;
+        state = settled.state;
+      } else
+        for (;;) {
+          aborted ||= command.signal?.aborted === true;
+          expired ||= command.deadline !== undefined && Date.now() >= command.deadline;
+          state =
+            startFailed || aborted || expired || overflow
+              ? supervisor.cancel(ticket)
+              : supervisor.inspect(ticket);
+          if (ending.has(state.state)) break;
+          // A helper failure behind an unproven state ends the wait at once, with its cause.
+          const cause = helperOfState(state);
+          if (cause !== null) throw new UnconfirmedEnd(cause);
+          if (state.state === 'unconfirmed' && state.reason !== 'starting') {
+            if (state.reason !== 'writer-outstanding') throw new UnconfirmedEnd();
+            // Empty containment precedes the final pipe receipt. Keep draining while output moves.
+            outputWaitStarted ??= Date.now();
+            if (Date.now() - Math.max(outputWaitStarted, outputProgressAt) >= OUTPUT_STALL_MS)
+              throw new UnconfirmedEnd();
+          }
+          await delay(20);
         }
-        // A launch that failed on its helper is not waited out: unless the first cancellation
-        // already proves the reservation retired or the end confirmed, the end stays unproven.
-        if (launchFailure !== undefined) throw new UnconfirmedEnd(cause);
-        await delay(20);
-      }
-      if (state.state !== 'confirmed-end') {
-        // The helper failed and the job is proven not running: that failure, with its cause.
-        if (launchFailure !== undefined) throw launchFailure;
+      if (state.state !== 'confirmed-end')
         return { ...refused(command), started: state.state === 'crash-cleanup' };
-      }
       const drainDeadline = Date.now() + OUTPUT_STALL_MS;
       while (!closed && Date.now() < drainDeadline) await delay(10);
       if (!closed || overflow || state.output !== 'complete') throw new Error('output-incomplete');
@@ -227,8 +231,12 @@ export function executionWith(
         // Never cancel a prior reservation when this start was refused as occupied.
         throw new UnconfirmedEnd(helperRecordOf(error));
       }
-      // The launch's own failure after its ending state was read: proven, thrown as it is.
-      if (error === launchFailure) throw error;
+      // A launch that failed on its helper was settled by its one cancellation: no second one.
+      if (
+        launchFailure !== undefined &&
+        (error === launchFailure || error instanceof UnconfirmedEnd)
+      )
+        throw error;
       // Request the end of the tree; what it answers never replaces an earlier answer.
       let state: State | undefined;
       try {
