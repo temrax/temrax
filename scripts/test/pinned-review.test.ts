@@ -1,6 +1,7 @@
 // The pinned review starter against real Git repositories in a temporary folder: a bare repository
 // stands in for `origin`, so no test reaches the network. Commits, tags and configuration are
 // invented for the fixture.
+import '../../packages/supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

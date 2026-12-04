@@ -5,7 +5,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 
-// This fixture only stops the identified helper compiled in the current proof's private slot.
+// This fixture only stops the identified helper running the version the job recorded.
 class CrashWitness
 {
     [DllImport("kernel32", CharSet = CharSet.Unicode, SetLastError = true)]
@@ -20,9 +20,8 @@ class CrashWitness
         if (keeper.Length != 3 || keeper[0] != token.ToString("D")) return 2;
         using (var helper = Process.GetProcessById(Int32.Parse(keeper[1]))) {
             string image = helper.MainModule.FileName;
-            string cache = Path.GetDirectoryName(image);
-            if (!String.Equals(Path.GetDirectoryName(cache), slot, StringComparison.OrdinalIgnoreCase) ||
-                !Path.GetFileName(cache).StartsWith("compiler-") || Path.GetFileName(image) != "keeper.exe" ||
+            if (!String.Equals(image, Path.GetFullPath(args[4]), StringComparison.OrdinalIgnoreCase) ||
+                Path.GetFileName(image) != "keeper.exe" ||
                 helper.StartTime.ToFileTimeUtc() != Int64.Parse(keeper[2], CultureInfo.InvariantCulture)) return 3;
             IntPtr job = IntPtr.Zero;
             try {

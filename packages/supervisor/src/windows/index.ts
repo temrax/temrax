@@ -22,7 +22,15 @@ import {
   withFirstCause,
 } from '../helper.ts';
 import type { HelperFailureRecord } from '../helper.ts';
-import { prepare } from './compiler.ts';
+import type { ArtifactRecord } from '../artifact.ts';
+import {
+  checkedHelper,
+  readArtifactRecord,
+  releaseArtifact,
+  useArtifact,
+  writeArtifactRecord,
+} from '../artifact.ts';
+import { checkOwnedFolder, provision, windowsBuilder } from './compiler.ts';
 
 export interface Ticket {
   readonly slot: string;
@@ -129,25 +137,36 @@ function requestAt(folder: string): RequestRecord | undefined {
 }
 // One helper call, with the classification of its failure. Nothing is retried: a call that gave no
 // usable answer is reported with what Node and the operating system said.
-function native(exe: string, args: string[]) {
+// A helper version with its one check: `checked()` runs the check and gives the path to start.
+interface Helper {
+  readonly path: string;
+  checked(): string;
+}
+const helperOfArtifact = (artifact: ArtifactRecord): Helper => ({
+  path: artifact.path,
+  checked: () => checkedHelper(artifact, windowsBuilder),
+});
+function native(exe: Helper, args: string[]) {
+  // The version passes the one check immediately before every call; a refusal throws, nothing runs.
+  const path = exe.checked();
   const since = Date.now();
-  const result = spawnSync(exe, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+  const result = spawnSync(path, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
   return {
     status: result.status,
     stdout: result.stdout,
     ran: result.error === undefined && result.status !== null,
     failure: (detail: string | null = null) =>
-      classifyHelper(callCause(args[0]!, exe, result, detail), since),
+      classifyHelper(callCause(args[0]!, path, result, detail), since),
   };
 }
 // 0 for the same living process, 3 when it ended; otherwise the failure, its cause kept.
-function living(exe: string, target: Identity): 0 | 3 | HelperFailure {
+function living(exe: Helper, target: Identity): 0 | 3 | HelperFailure {
   const answer = native(exe, ['identity', String(target.pid), target.created]);
   return answer.ran && (answer.status === 0 || answer.status === 3)
     ? answer.status
     : answer.failure();
 }
-function inspectWith(exe: string, t: Ticket): State {
+function inspectWith(exe: Helper, t: Ticket): State {
   if (!Number.isSafeInteger(t.generation) || t.generation < 1 || !nonce.test(t.token))
     return unknown('invalid-ticket');
   const folder = directory(t);
@@ -230,7 +249,8 @@ function inspectWith(exe: string, t: Ticket): State {
       };
     })();
   } catch (error) {
-    if (seen !== undefined) return unknown('record-unreadable', seen);
+    // A version the check refused is its own answer, never hidden behind an earlier failure.
+    if (seen !== undefined && !refusedVersion(error)) return unknown('record-unreadable', seen);
     throw error;
   }
   return seen !== undefined && decided.state === 'unconfirmed' && decided.helper === undefined
@@ -245,10 +265,34 @@ function isStopRequested(folder: string, token: string) {
     return false;
   }
 }
+// The helper a job started with: its generation's artifact record, checked against the recorded
+// digest. A generation reserved before artifacts were recorded is answered, as before, by the
+// helper of the current source.
+function helperOf(t: Ticket): Helper {
+  const record = readArtifactRecord(directory(t));
+  return helperOfArtifact(record === undefined ? provision() : record);
+}
+const refusedVersion = (error: unknown) =>
+  error instanceof Error && error.message === 'artifact-unavailable';
+// A job whose recorded helper is gone, changed or outside a checked store is never inspected with
+// another one: unproven.
+function inspectRecorded(t: Ticket): State {
+  try {
+    return inspectWith(helperOf(t), t);
+  } catch (error) {
+    // The check refused the version before one of the inspection's calls: unproven.
+    if (refusedVersion(error)) return unknown('artifact-unavailable');
+    // A store check or a build that failed answers nothing about the job: unproven, cause kept.
+    if (error instanceof HelperFailure) return unknown('helper-failed', error);
+    throw error;
+  }
+}
 export function reap(ticket: Ticket): State {
   let state: State;
   try {
-    state = inspectWith(prepare(ticket.slot), ticket);
+    // The job directory is checked at every call, as before.
+    checkOwnedFolder(ticket.slot);
+    state = validTicket(ticket) ? inspectRecorded(ticket) : unknown('invalid-ticket');
   } catch (error) {
     // A helper that cannot be built or run answers nothing about the job: unproven, cause kept.
     state =
@@ -283,7 +327,7 @@ function history(slot: string): Ticket[] {
   return tickets;
 }
 export function recover(slot: string): Ticket | undefined {
-  prepare(slot);
+  checkOwnedFolder(slot);
   return history(resolve(slot)).at(-1);
 }
 export function cancel(ticket: Ticket): State {
@@ -313,6 +357,13 @@ export function cancel(ticket: Ticket): State {
   }
   return state;
 }
+/**
+ * Starts a job in the job directory `slot` under the request ID `requestId` (a fresh one when
+ * omitted). One request ID is started by one caller at a time; a retry of a request is sequential
+ * and returns the request's ticket. A `HelperFailure` from `start` proves only that this call
+ * reserved nothing: a caller that reuses an ID concurrently must not infer the request's state from
+ * it.
+ */
 export async function start(
   slot: string,
   command: Command,
@@ -323,7 +374,10 @@ export async function start(
   const timeout = command.timeoutMs ?? 3600000;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
     throw new Error('invalid-deadline');
-  const exe = prepare(slot);
+  // The job directory is checked as before; an earlier start of this request answers with its
+  // ticket before any helper version is provisioned, so a provisioning refusal (a helper failure:
+  // proven not started) can only come from a request that has no reservation.
+  checkOwnedFolder(slot);
   slot = resolve(slot);
   const fingerprint = commandDigest(command, [
     command.executable,
@@ -339,6 +393,8 @@ export async function start(
       return ticket;
     }
   }
+  const artifact = provision();
+  const exe = helperOfArtifact(artifact);
   if (
     !isAbsolute(command.executable) ||
     !isAbsolute(command.cwd) ||
@@ -349,8 +405,9 @@ export async function start(
     throw new Error('invalid-command');
   const previous = prior.at(-1);
   if (previous) {
-    // The earlier job's answer with its first cause, as every other inspection gives it.
-    const state = withFirstCause(directory(previous), inspectWith(exe, previous));
+    // The earlier job's answer with its first cause, as every other inspection gives it, from the
+    // helper that job started with.
+    const state = withFirstCause(directory(previous), inspectRecorded(previous));
     if (!['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(state.state))
       // The earlier job may still run; its kept cause, if any, travels with the refusal.
       throw Object.assign(new Error('occupied'), {
@@ -372,9 +429,13 @@ export async function start(
     [requestId, ticket.token, fingerprint, process.pid, birth.stdout].join('\n'),
     { flag: 'wx', flush: true },
   );
+  // The generation records the helper version it starts with; every later answer runs that one.
+  writeArtifactRecord(staged, artifact);
+  useArtifact(artifact, folder, ticket.token, windowsBuilder);
   try {
     renameSync(staged, folder);
   } catch (error) {
+    releaseArtifact(artifact, ticket.token);
     if (
       !['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
         (error as NodeJS.ErrnoException).code ?? '',
@@ -392,7 +453,7 @@ export async function start(
 }
 
 async function launchReserved(
-  exe: string,
+  exe: Helper,
   ticket: Ticket,
   attempt: string,
   command: Command,
@@ -416,16 +477,22 @@ async function launchReserved(
   // The helper's own first error line before the launch was confirmed (stream launches).
   let errors = (): Buffer => Buffer.alloc(0);
   const failed = (report: Parameters<typeof callCause>[2]) => {
-    const failure = classifyHelper(callCause(verb, exe, { stderr: errors(), ...report }), since);
+    const failure = classifyHelper(
+      callCause(verb, exe.path, { stderr: errors(), ...report }),
+      since,
+    );
     // The launch's failure is the job's first cause, recorded before anything else can fail.
     recordFirstCause(folder, failure.record);
     retireUnbound();
     return failure;
   };
+  // The version passes the one check immediately before the launch; a refusal leaves the
+  // reservation to the job's state.
+  const path = exe.checked();
   let child;
   try {
     child = spawn(
-      exe,
+      path,
       [
         verb,
         folder,

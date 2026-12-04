@@ -28,7 +28,10 @@ The first argument is the supervisor's job directory (parameter `slot` in the co
 that holds the records of the jobs started there. It is no slot of the slots package.
 
 Retain the request UUID before starting. A retry returns its original generation; changed
-command or deadline data refuses. Each job directory admits one active generation. Unknown
+command or deadline data refuses. One request ID is started by one caller at a time: a retry is
+sequential. A `HelperFailure` from `start` proves only that this call reserved nothing; a caller
+that reuses an ID concurrently must not infer the request's state from it. The slots and the
+streaming execution give every start a fresh ID. Each job directory admits one active generation. Unknown
 completion blocks a new request. A restarted client calls `recover(jobDirectory)` and then
 `inspect`, `cancel` or `reap`. Cancellation requests do not themselves mean completion.
 The POSIX default deadline is one hour; positive integer milliseconds up to 2147483647 are
@@ -50,12 +53,12 @@ retains the existing per-job ownership model.
 
 The `./host` entry exports `hostSupervisor` (`start`, `inspect`, `cancel`, `recover` of this
 platform: Windows, or Linux including WSL 2), `terminalStates` (`confirmed-end`, `launch-failed`,
-`crash-cleanup`) and `identityProbe(helperDirectory)`. The probe gives the calling process's
+`crash-cleanup`) and `identityProbe()`. The probe gives the calling process's
 identity as the supervisor records it (Windows: creation time; Linux: `<boot id>:<start ticks>`)
 and answers for a recorded identity `living`, `ended` (the operating system proves the process
 gone, its PID free or held by another start) or `unknown` (anything not proven, an identity of the
-other platform's form included). On Windows the supervisor's native helper is built once into
-`helperDirectory`, an absolute folder the user owns, apart from every job directory.
+other platform's form included). On Windows the probe runs the current helper version from the
+helper store (below).
 `runEnvironment(extra)` gives a job's environment: `extra` over the caller's, one entry per name as
 the platform compares names (Windows without case), leaving out inherited entries a supervised
 command cannot receive. The slots package uses this entry and never branches on the platform.
@@ -65,7 +68,8 @@ command cannot receive. The slots package uses this entry and never branches on 
 Each platform runs a native helper (Windows `keeper.exe`, built with the inbox .NET compiler;
 Linux the keeper built with `cc`). A helper call that does not start or gives no usable answer
 keeps what Node and the operating system reported, unchanged: the call (`birth`, `identity`,
-`seal`, `cleanup`, `stream`, `file`, `keeper`, or a build step `owner`, `owner-check`, `compile`),
+`seal`, `cleanup`, `stream`, `file`, `keeper`, or a provisioning step `owner`, `owner-check`,
+`compiler`, `compile`, `verify`),
 the executable, Node's error code and number, the exit status or signal, and the first line of the
 helper's error output.
 
@@ -85,10 +89,51 @@ state then shows the reservation retired (`launch-failed`) or the tree cleaned u
 (`crash-cleanup`). A launch that failed on its helper is not waited out: when the first
 cancellation proves neither, the end stays unconfirmed and blocks the job directory. An
 `unconfirmed` state carries `helper` when a helper failure left it unproven. Nothing is retried; a
-failed identity-helper build stays the probe's answer. `identityProbe(...).lastFailure()` names
-the failure behind an `unknown` answer. `exerciseHelper(folder, build)` runs the helper verbs from
-the artifact a job directory there uses, and `policyContext()` reads the Smart App Control state
+failed helper build stays recorded and is the answer to every later provisioning of its version.
+`identityProbe().lastFailure()` names the failure behind an `unknown` answer. `exerciseHelper()`
+runs the helper verbs from the current version in the helper store, and `policyContext()` reads the Smart App Control state
 as context only.
+
+## Helper store
+
+The native helper is one versioned artifact per user and platform variant. The helper store is
+the folder `TEMRAX_HELPER_STORE` names (an absolute, normalized path) or `.temrax/helpers` in the
+user's home folder; tests give each test process a store of its own. Below it one folder per
+variant (`win32-x64`, `linux-x64`, `linux-arm64`) holds one folder per version, named by the
+SHA-256 of the variant, the embedded source, the compiler's identity (Windows: path, digest and
+time of `csc.exe`; Linux: `cc -v`) and the flags: the executable, its `sha256` and, on Windows, the
+source it was built from. Store folders are created with an access of their own (Windows: only the
+user) and checked like job directories (owned by the user, writable by no one else, not redirected).
+
+- **Elevated shells (Windows).** An elevated process gives new folders to the Administrators
+  group. Store folders the supervisor creates get the user as owner, so the store works from an
+  elevated shell. A job directory created there belongs to the Administrators group and is refused
+  before any reservation: the cause names the folder (`owner-check`), `temrax doctor` names the
+  elevated shell as the likely reason and reports `elevation` as context; it never becomes an
+  unconfirmed end.
+- **Provisioning** builds a missing version in a temporary folder, runs it once without effect and
+  publishes it by renaming the folder to its key; of concurrent provisions one rename wins and all
+  get that version. A version is never rewritten in place: a folder that is not a complete version
+  (a link, a missing or changed file) refuses `invalid-helper-artifact`. A failed build is
+  recorded as `failed-<key>` and answers every later provisioning of that version; remove that
+  folder to allow one new build. Every refusal while provisioning or registering a version comes
+  before any reservation and is a `HelperFailure` of the call `provision` (its reason, with the
+  folder, as detail): the job is proven not started, never an unconfirmed end.
+- **Jobs** record the version they start with (`artifact` in the generation folder: path and
+  SHA-256; `jobArtifact(ticket)` reads it) and register a reference beside the versions.
+  `inspect`, `reap`, `cancel` and the next start's check of the previous job run exactly the
+  recorded version; a missing, changed, incomplete or misplaced one leaves the end `unconfirmed`
+  with reason `artifact-unavailable`. A generation started before versions were recorded is inspected with the
+  current version. Keepers, records and the first cause stay per job.
+- **One check before every run.** A job's start, its recovery and the identity probe run a
+  version only after one check: the path is a version folder's executable of the variant, the
+  variant and version folders pass the ownership and redirection check, the version's `sha256`
+  file names the expected digest, and the file has that digest now. The identity probe repeats
+  it before every call. A recorded failed build answers before any version of its key.
+- **Pruning** (after a new version is published) removes a version only when it is not the current
+  one, is at least a week old and no job that may still need it references it: a
+  job needs its version until its job directory is gone or a later generation was reserved there
+  (inspecting even an ended job runs its version).
 
 ## Streaming execution
 

@@ -243,6 +243,12 @@ importers:
       '@temrax/schema':
         specifier: workspace:0.0.0
         version: link:../schema
+      '@temrax/slots':
+        specifier: workspace:0.0.0
+        version: link:../slots
+      '@temrax/supervisor':
+        specifier: workspace:0.0.0
+        version: link:../supervisor
 
 packages:
 

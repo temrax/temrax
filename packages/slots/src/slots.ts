@@ -102,6 +102,11 @@ export interface RunCommand {
   readonly args: readonly string[];
   /** Added to the inherited environment and the resources' run environment. */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * `false`: the command receives exactly `env` and the resources' run environment, nothing of this
+   * process's own environment. Inherited when absent.
+   */
+  readonly inherit?: boolean;
 }
 export interface RunOptions {
   readonly output?: (channel: 'stdout' | 'stderr', bytes: Buffer) => void;
@@ -271,7 +276,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
   const slots = settings.slots;
   const location = slotStateLocation(stateRoot, slots.stateDir);
   const jobRoot = slotJobRoot(stateRoot, slots.stateDir);
-  const identity = seams.identity ?? identityProbe(join(jobRoot, 'identity'));
+  const identity = seams.identity ?? identityProbe();
   const supervisor = seams.supervisor ?? hostSupervisor;
   const pollMs = seams.pollMs ?? 250;
   const resources = options.resources ?? new Map<string, BoundResource>();
@@ -704,7 +709,11 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           executable: command.executable,
           cwd: command.cwd,
           args: command.args,
-          ...(Object.keys(extra).length > 0 ? { env: runEnvironment(extra) } : {}),
+          ...(command.inherit === false
+            ? { env: extra }
+            : Object.keys(extra).length > 0
+              ? { env: runEnvironment(extra) }
+              : {}),
           timeoutMs: Math.min(2147483647, remaining),
           capture: {
             output(channel, bytes) {

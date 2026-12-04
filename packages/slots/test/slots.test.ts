@@ -1,3 +1,4 @@
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
@@ -28,14 +29,15 @@ function open(t: TestContext, slots: Parameters<typeof settings>[0] = {}, extra 
   return { api, root, location, effective };
 }
 /**
- * A second API on the same state root whose acquisition deadline is 60 s: for the acquisitions a
- * test expects to be admitted at once, so a short deadline under test never races a slow host's
- * first round. The 60 s only end a wait that a defect would leave hanging.
+ * A second API on the same state root whose acquisition deadline and lock wait are 60 s: for the
+ * operations a test expects to proceed at once, so a short deadline or lock wait under test never
+ * races a slow host's first round or its helper. The 60 s only end a wait a defect would leave
+ * hanging.
  */
 function beside(root: string, slots: Parameters<typeof settings>[0] = {}) {
   return openSlotsWith(
     { stateRoot: root, settings: settings({ ...slots, acquisitionDeadlineMs: 60000 }) },
-    { identity: realProbe(), pollMs: 20, lockWaitMs: 300 },
+    { identity: realProbe(), pollMs: 20, lockWaitMs: 60000 },
   );
 }
 async function refused(promise: Promise<unknown>, code: string) {
@@ -466,12 +468,14 @@ test('a lock file goes only when its owner is proven ended', async (t) => {
   mkdirSync(named.location, { recursive: true });
   writeFileSync(join(named.location, 'lock-toy'), lockText('toy', deadHolder()));
   await refused(named.api.status(), 'state_busy');
-  // The twin: a lock left by an ended owner is removed and the operation proceeds.
-  const { api, location } = open(t);
+  // The twin: a lock left by an ended owner is removed and the operation proceeds. Asking the
+  // supervisor whether the owner ended may take a slow host longer than the short lock wait of
+  // the refusals above, so the twin waits up to 60 s for the lock.
+  const { root, location } = open(t);
   mkdirSync(location, { recursive: true });
   const token = randomUUID();
   writeFileSync(join(location, `lock-${token}`), lockText(token, deadHolder()));
-  const hold = await api.acquire(load, label);
+  const hold = await beside(root).acquire(load, label);
   assert.deepEqual(
     readdirSync(location).filter((name) => name.startsWith('lock-')),
     [],

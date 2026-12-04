@@ -4,10 +4,18 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
-import { builtHelper, prepare } from './windows/compiler.ts';
+import { provision, windowsBuilder } from './windows/compiler.ts';
 import { prepare as preparePosix } from './posix/compiler.ts';
+import {
+  checkedHelper,
+  HELPER_STORE_VARIABLE,
+  helperStore,
+  readArtifactRecord,
+} from './artifact.ts';
+import type { ArtifactRecord, HelperArtifact } from './artifact.ts';
 import { processIdentity, requirePlatform } from './posix/state.ts';
 import {
   callCause,
@@ -22,8 +30,11 @@ import type { HelperFailureRecord } from './helper.ts';
 import type { Command, State, Ticket } from './windows/index.ts';
 
 export type { Command, State, Ticket };
+export type { ArtifactRecord, HelperArtifact };
+export { HELPER_STORE_VARIABLE, helperStore };
 export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed, settleFailedLaunch };
 export { policyContext } from './windows/policy.ts';
+export { processElevation } from './windows/compiler.ts';
 export type { PolicyContext } from './windows/policy.ts';
 export type {
   HelperCause,
@@ -52,6 +63,11 @@ export interface IdentityProbe {
   lastFailure?(): HelperFailureRecord | null;
 }
 export interface HostSupervisor {
+  /**
+   * Starts a job under `requestId` (a fresh one when omitted). One request ID is started by one
+   * caller at a time; a retry is sequential. A `HelperFailure` proves only that this call reserved
+   * nothing; a caller that reuses an ID concurrently must not infer the request's state from it.
+   */
   start(jobDirectory: string, command: Command, requestId?: string): Promise<Ticket>;
   inspect(ticket: Ticket): State;
   cancel(ticket: Ticket): State;
@@ -82,24 +98,25 @@ function helperCall(helper: string, args: readonly string[]) {
   };
 }
 
-function windowsProbe(helperDirectory: string): IdentityProbe {
-  let helper: string | undefined;
+function windowsProbe(): IdentityProbe {
+  let helper: HelperArtifact | undefined;
   let failure: HelperFailure | undefined;
-  // A failed build stays this probe's answer: it is never rebuilt behind the caller's back.
+  // A failed build stays this probe's answer (and the store's record): it is never rebuilt behind
+  // the caller's back.
   let unbuilt: unknown;
   const run = (args: readonly string[]) => {
     if (unbuilt !== undefined) throw unbuilt;
     if (helper === undefined) {
       try {
-        mkdirSync(helperDirectory, { recursive: true, mode: 0o700 });
-        helper = prepare(helperDirectory);
+        helper = provision();
       } catch (error) {
         if (error instanceof HelperFailure) failure = error;
         unbuilt = error;
         throw error;
       }
     }
-    return helperCall(helper, args);
+    // The held version passes the one check before every call: a changed file is never run.
+    return helperCall(checkedHelper(helper, windowsBuilder), args);
   };
   return {
     current() {
@@ -148,47 +165,67 @@ const linuxProbe: IdentityProbe = {
 
 /** One run of the helper's verbs: the steps that answered as required, and the failure. */
 export interface HelperExercise {
-  /** The helper that ran; `null` when none was built or found. */
+  /** The helper that ran; `null` when none was provisioned. */
   readonly executable: string | null;
-  /** The steps that answered as required, in order: `build`, then the verbs. */
+  /** The SHA-256 of the helper that ran; `null` when none was provisioned. */
+  readonly sha256: string | null;
+  /** The steps that answered as required, in order: `provision`, then the verbs. */
   readonly steps: readonly string[];
   /** The first step that did not, classified with its cause; `null` when all did. */
   readonly failure: HelperFailureRecord | null;
 }
 
-// A refusal of the folder itself (redirected, owned by another user, a damaged build) is no
+// A refusal of the store itself (redirected, owned by another user, a damaged version) is no
 // process failure; it is reported with its own message as the helper's cause.
 function buildFailure(error: unknown, folder: string): HelperFailureRecord {
   if (error instanceof HelperFailure) return error.record;
   const message = error instanceof Error ? error.message : null;
-  return classifyHelper(callCause('build', folder, {}, message), Date.now()).record;
+  return classifyHelper(callCause('provision', folder, {}, message), Date.now()).record;
+}
+
+/** The current helper version of this user and platform, provisioned in the helper store. */
+export function provisionCurrentHelper(): HelperArtifact {
+  return process.platform === 'win32' ? provision() : preparePosix();
 }
 
 /**
- * Runs the helper verbs the supervisor needs, from the helper of `helperDirectory`, the artifact a
- * job directory there uses. Windows: `birth` and `identity` of the calling process and `cleanup` of
- * a job that does not exist, all without effect. Linux: the keeper's build; running it starts a
- * job. With `build` false only a helper already built there runs, and nothing is written.
+ * Runs the helper verbs the supervisor needs from the current version in the helper store, the
+ * artifact every new job uses; provisioning builds it when the store has none. Windows: `birth`
+ * and `identity` of the calling process and `cleanup` of a job that does not exist, all without
+ * effect. Linux: provisioning ran the keeper once; running it again starts a job.
  */
-export function exerciseHelper(helperDirectory: string, build: boolean): HelperExercise {
+export function exerciseHelper(): HelperExercise {
   const steps: string[] = [];
-  let executable: string | undefined;
+  let artifact: HelperArtifact;
   try {
-    if (build) {
-      mkdirSync(helperDirectory, { recursive: true, mode: 0o700 });
-      executable =
-        process.platform === 'win32' ? prepare(helperDirectory) : preparePosix(helperDirectory);
-      steps.push('build');
-    } else if (process.platform === 'win32') executable = builtHelper(helperDirectory);
+    artifact = provisionCurrentHelper();
+    steps.push('provision');
   } catch (error) {
-    return { executable: null, steps, failure: buildFailure(error, helperDirectory) };
+    let store: string;
+    try {
+      store = helperStore();
+    } catch {
+      store = HELPER_STORE_VARIABLE;
+    }
+    return { executable: null, sha256: null, steps, failure: buildFailure(error, store) };
   }
-  if (executable === undefined) return { executable: null, steps, failure: null };
-  if (process.platform !== 'win32') return { executable, steps, failure: null };
-  const birth = helperCall(executable, ['birth', String(process.pid)]);
+  const executable = artifact.path;
+  const ran = { executable, sha256: artifact.sha256 };
+  if (process.platform !== 'win32') return { ...ran, steps, failure: null };
+  // The version passes the one check immediately before every verb.
+  const checked = (): string | HelperFailureRecord => {
+    try {
+      return checkedHelper(artifact, windowsBuilder);
+    } catch (error) {
+      return buildFailure(error, executable);
+    }
+  };
+  const first = checked();
+  if (typeof first !== 'string') return { ...ran, steps, failure: first };
+  const birth = helperCall(first, ['birth', String(process.pid)]);
   if (birth.status !== 0 || !windowsCreated.test(birth.stdout))
     return {
-      executable,
+      ...ran,
       steps,
       failure: birth.failure(birth.status === 0 ? 'unreadable-answer' : null).record,
     };
@@ -197,20 +234,30 @@ export function exerciseHelper(helperDirectory: string, build: boolean): HelperE
     ['identity', [String(process.pid), birth.stdout]],
     ['cleanup', [randomUUID()]],
   ] as const) {
-    const answer = helperCall(executable, [verb, ...args]);
-    if (answer.status !== 0) return { executable, steps, failure: answer.failure().record };
+    const path = checked();
+    if (typeof path !== 'string') return { ...ran, steps, failure: path };
+    const answer = helperCall(path, [verb, ...args]);
+    if (answer.status !== 0) return { ...ran, steps, failure: answer.failure().record };
     steps.push(verb);
   }
-  return { executable, steps, failure: null };
+  return { ...ran, steps, failure: null };
 }
 
 /**
- * The identity probe of this host. On Windows the supervisor's native helper is built once into
- * `helperDirectory` (an absolute folder the user owns, apart from every job directory); Linux reads
- * procfs.
+ * The identity probe of this host. On Windows it runs the current version of the supervisor's
+ * native helper from the helper store, provisioned once per probe; Linux reads procfs.
  */
-export function identityProbe(helperDirectory: string): IdentityProbe {
-  return process.platform === 'win32' ? windowsProbe(helperDirectory) : linuxProbe;
+export function identityProbe(): IdentityProbe {
+  return process.platform === 'win32' ? windowsProbe() : linuxProbe;
+}
+
+/**
+ * The helper version a job started with, from its generation's artifact record: the executable's
+ * path and SHA-256. `undefined` for a generation reserved before artifacts were recorded; a record
+ * of another form throws `record-unreadable`.
+ */
+export function jobArtifact(ticket: Ticket): ArtifactRecord | undefined {
+  return readArtifactRecord(join(ticket.slot, 'generation-' + ticket.generation));
 }
 
 const environmentName = /^[A-Za-z_][A-Za-z0-9_]*$/;

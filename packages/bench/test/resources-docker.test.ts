@@ -5,6 +5,7 @@
 // skips it and names the gap. With the variable set, a missing Docker fails the run.
 // TEMRAX_EVIDENCE_ROOT names the folder for the supervisor's job directories when the temporary
 // folder does not pass the supervisor's storage check (on Windows: owner and write access).
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
