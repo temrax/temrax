@@ -32,7 +32,7 @@ that finds the job already ended leaves the rule untested at that checkpoint.
 
 | Runner           | macOS           | Architecture | Node    | Run                                                                      |
 | ---------------- | --------------- | ------------ | ------- | ------------------------------------------------------------------------ |
-| `macos-26`       | 26.7.2 (25G332) | arm64        | 26.13.1 | [47363545499](https://github.com/temrax/temrax/actions/runs/47363545499) |
+| `macos-26`       | 26.7.2 (25G332) | arm64        | 26.13.1 | [47368369276](https://github.com/temrax/temrax/actions/runs/47368369276) |
 | `macos-26-intel` | 26.6.1 (25G76)  | x86_64       | 26.13.1 | same run                                                                 |
 
 Both hosted images run with system integrity protection disabled, and the runner account belongs
@@ -92,8 +92,9 @@ right after the request and right after the limit are therefore read with the ke
 (`SIGSTOP`, then `SIGCONT`). For the cancellation it is stopped before the request. For the deadline
 it is stopped before the deadline it publishes in wall-clock time, and read 100 ms after it. Such a
 checkpoint counts only when the kernel reported the keeper stopped in time (for the deadline, at
-least 50 ms before it) and the independent listing at the checkpoint shows the whole tree. The
-continuous check found no confirmed end while a job process lived.
+least 50 ms before it) and the independent listing at the checkpoint shows the whole tree.
+Self-checks of that rule show that a late hold or a missing process does not count. The continuous
+check found no confirmed end while a job process lived.
 
 Controls outside the oracle, with the expectation from record 0007 decision 3 and claim 9:
 
@@ -104,6 +105,8 @@ Controls outside the oracle, with the expectation from record 0007 decision 3 an
 | A refusal record with no field appears while the tree runs           | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
 | A well-formed refusal record appears after the keeper bound          | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
 | A read error and an otherwise matching receipt appear together       | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
+| A read error appears beside the keeper's own receipt of an ended job | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
+| Twin: the keeper's own receipt alone                                 | confirmed end; replacement runs  | confirmed end; ran once                               | same           |
 | launchd's reply lost before the keeper bound: the client seals       | launch failed; replacement runs  | keeper started, found the seal, no workload; ran once | not applicable |
 | launchd's reply lost after the keeper bound                          | job runs; replacement refused    | running; refused                                      | not applicable |
 
