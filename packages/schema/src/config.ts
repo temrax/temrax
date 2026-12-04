@@ -128,6 +128,8 @@ function checkSectionSemantics(layer: ConfigLayer): void {
       throw new ConfigRefusal('invalid_document');
   }
   checkEvidenceRefs(layer);
+  // A required check kind is named once.
+  if (layer.schemaVersion === 4) checkUnique(layer.evidence?.stack?.checks ?? []);
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
 }
 

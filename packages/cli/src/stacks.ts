@@ -1,8 +1,10 @@
 // The installed stack adapters (record 0004 decision 10, REQ-STACK-005): the entry layer composes
 // each adapter with its runner plugins, because adapters and runners never depend on each other
 // (dependency table row 3). The adapter runs out of process from this installation, never from
-// configuration text or a candidate: a fixed argument vector naming the program beside this file
-// and the adapter, one request on stdin, one response on stdout, through the supervisor.
+// configuration text or a candidate: a fixed argument vector naming the program beside this file,
+// the adapter and, when the trusted configuration requires check kinds (`evidence.stack.checks` of
+// the base, claim 11), one argument naming them; one request on stdin, one response on stdout,
+// through the supervisor.
 import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StackTransport } from '@temrax/core/evidence';
@@ -10,7 +12,13 @@ import { nodeRunner } from '@temrax/runner-node';
 import { playwrightRunner } from '@temrax/runner-playwright';
 import { pytestRunner } from '@temrax/runner-pytest';
 import { vitestRunner } from '@temrax/runner-vitest';
-import { nodeStack, serveStackRequest, type NodeStack } from '@temrax/stack-node';
+import {
+  checkKinds,
+  nodeStack,
+  serveStackRequest,
+  type CheckKind,
+  type NodeStack,
+} from '@temrax/stack-node';
 import { pythonStack, servePythonRequest, type PythonStack } from '@temrax/stack-python';
 import type { Execution } from '@temrax/supervisor/execution';
 
@@ -21,15 +29,23 @@ export function isInstalledStack(name: unknown): name is InstalledStack {
   return typeof name === 'string' && (installedStacks as readonly string[]).includes(name);
 }
 
-/** The adapter `name` with its runners, answering for the checkout at `root`. */
-export function composeStack(name: 'node', root: string): NodeStack;
+/**
+ * The adapter `name` with its runners, answering for the checkout at `root`; `checks` are the
+ * kinds the trusted configuration requires (only the `node` adapter has build and static parts).
+ */
+export function composeStack(name: 'node', root: string, checks?: readonly CheckKind[]): NodeStack;
 export function composeStack(name: 'python', root: string): PythonStack;
-export function composeStack(name: InstalledStack, root: string): NodeStack | PythonStack {
+export function composeStack(
+  name: InstalledStack,
+  root: string,
+  checks: readonly CheckKind[] = [],
+): NodeStack | PythonStack {
   switch (name) {
     case 'node':
       return nodeStack({
         root,
         runners: [nodeRunner({ root }), vitestRunner({ root }), playwrightRunner({ root })],
+        checks,
       });
     case 'python':
       return pythonStack({ root, runners: [pytestRunner({ root })] });
@@ -37,13 +53,54 @@ export function composeStack(name: InstalledStack, root: string): NodeStack | Py
 }
 
 /** Answers one request text with the installed adapter `name` for the checkout at `root`. */
-export function serveStack(name: InstalledStack, root: string, text: string): string {
+export function serveStack(
+  name: InstalledStack,
+  root: string,
+  text: string,
+  checks: readonly CheckKind[] = [],
+): string {
   switch (name) {
     case 'node':
-      return serveStackRequest(text, composeStack(name, root));
+      return serveStackRequest(text, composeStack(name, root, checks));
     case 'python':
       return servePythonRequest(text, composeStack(name, root));
   }
+}
+
+const checksPrefix = '--checks=';
+
+/**
+ * The argument that names required check kinds: the kinds sorted, each once, joined by commas;
+ * `null` when none are required, so the argument vector stays `<program> <adapter>`.
+ */
+export function checksArgument(checks: readonly CheckKind[]): string | null {
+  if (checks.length === 0) return null;
+  if (!checks.every((kind) => checkKinds.includes(kind)) || new Set(checks).size !== checks.length)
+    throw new Error('invalid check kinds');
+  return checksPrefix + [...checks].sort().join(',');
+}
+
+/**
+ * The adapter and the required check kinds an adapter program was started with, or `null` for any
+ * argument vector outside the fixed form: `<adapter>`, or `node` and one `--checks=` argument
+ * exactly as `checksArgument` writes it.
+ */
+export function readAdapterArguments(
+  args: readonly string[],
+): { readonly adapter: InstalledStack; readonly checks: readonly CheckKind[] } | null {
+  const [name, extra, ...rest] = args;
+  if (!isInstalledStack(name) || rest.length > 0) return null;
+  if (extra === undefined) return { adapter: name, checks: [] };
+  if (name !== 'node' || !extra.startsWith(checksPrefix)) return null;
+  const checks = extra.slice(checksPrefix.length).split(',');
+  if (
+    !checks.every((kind) => checkKinds.includes(kind as CheckKind)) ||
+    new Set(checks).size !== checks.length
+  )
+    return null;
+  const typed = checks as CheckKind[];
+  // Exactly the form `checksArgument` writes: sorted, so one set of kinds has one argument.
+  return checksArgument(typed) === extra ? { adapter: name, checks: typed } : null;
 }
 
 /** The absolute path of the adapter program of this installation (source or built). */
@@ -58,6 +115,11 @@ export interface StackTransportOptions {
   /** The Node executable of this installation; the adapter is Temrax code, not a project tool. */
   readonly node: string;
   readonly adapter: InstalledStack;
+  /**
+   * The check kinds the trusted configuration requires (`evidence.stack.checks` of the base's
+   * configuration, claim 11); none by default. Never a value from the candidate or a request.
+   */
+  readonly checks?: readonly CheckKind[];
   /** Absolute path of the bound tree's checkout, the adapter's working folder. */
   readonly cwd: string;
   /** The explicit environment of the adapter process. */
@@ -70,12 +132,14 @@ export interface StackTransportOptions {
  * its standard output only after a confirmed end with exit code 0; anything else throws.
  */
 export function supervisedStackTransport(options: StackTransportOptions): StackTransport {
+  const required = checksArgument(options.checks ?? []);
+  const args = [stackAdapterProgram(), options.adapter, ...(required === null ? [] : [required])];
   return {
     async exchange(request: string): Promise<string> {
       const result = await options.execution({
         executable: options.node,
         cwd: options.cwd,
-        args: [stackAdapterProgram(), options.adapter],
+        args,
         env: options.environment,
         input: request,
         deadline: options.deadline,

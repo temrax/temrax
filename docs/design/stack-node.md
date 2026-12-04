@@ -32,19 +32,92 @@ Tier 2 (runner-aware selection) and tier 3 (reuse, after bench evidence) are lat
 `.npmrc`, `.nvmrc`, `tsconfig*.json` and `*.config.*` files; `source` for JavaScript, TypeScript and
 JSON; `documentation` for Markdown; anything else unmapped.
 
-**Fixed steps (REQ-STACK-004, -007).** With a `tsconfig.json`, the static step `tsc --noEmit
---incremental false --composite false --pretty false -p tsconfig.json`: the `bin.tsc` launcher of
-the `typescript` package that Node's resolver finds from the project root, through the tool
-`node`. The flags keep the compiler's build information out of the run (`--noEmit` alone still
-writes it for an incremental project, and a composite one writes it even when the check fails).
-The manifest and the launcher must really lie inside the checkout (a package folder linked inside
-it, as pnpm links it, is inside; another drive or share is outside), the launcher must be a regular
-file and fit the argument grammar; otherwise `describe` is `unavailable`, never a project without
-its check. The project's build is not proposed in this package: where it writes is in the
-project's TypeScript configuration, which the adapter does not evaluate, and no script text reaches
-a command. Project tools, the check and the tests alike, run the project's configuration and code
-with the run's permissions (record 0004 decision 10: no sandbox); what they write is not the
-adapter's to bound.
+**Fixed steps (REQ-STACK-004, -007).** The build and static parts are fixed steps of `describe`:
+the core puts them in the group `fixed`, which no approval may exclude (REQ-VERIFY-005), runs build
+steps first and static steps next, and passes one only on exit code 0. Each runs the launcher of
+the project's own tool that Node's resolver finds from the project root, through the tool `node`,
+from the root (`cwd` `.`), with the whole tree as input; a workspace's type check and build run the
+workspace's own compiler (`findPackageBin` with `folder`), or the root's where Node's resolver
+finds that one from the workspace too (a hoisted compiler), else `compiler_unavailable`. The manifest and the launcher must really
+lie inside the checkout (a package folder linked inside it, as pnpm links it, is inside; another
+drive or share is outside), the launcher must be a regular file and fit the argument grammar.
+Project tools, the checks and the tests alike, run the project's configuration and code with the
+run's permissions (record 0004 decision 10: no sandbox).
+
+**Which checks run (claim 11, REQ-PROD-013, REQ-STACK-005).** The checker and its arguments are this
+adapter's code; which kinds run beyond the type check is the trusted configuration's choice:
+`evidence.stack.checks` of configuration version 4 (`build`, `format`, `lint`, `typecheck`), read
+from the base commit through Git like every planning setting, never from the working tree. The
+entry layer passes the kinds to the installed adapter program in one argument of fixed form
+(`<program> node --checks=<kinds sorted, each once>`; without required kinds the vector stays
+`<program> node`); any other vector, kinds for the `python` adapter included, starts no adapter.
+The type check runs wherever the project has a TypeScript configuration, as before; `build`,
+`format` and `lint` run only when required. A required kind must be planned completely: if it
+cannot be, `describe` is `unavailable` and the plan blocks. The candidate's files decide only the
+targets (which TypeScript configurations exist in the root and the workspaces) and are input the
+tools read (`tsconfig` files, Prettier and ESLint configuration and ignore files); no script and no
+tool configuration names a command, and an installed tool selects nothing.
+
+| Kind        | Steps (labels)                                                | Command after the launcher                                                                      | Outputs            |
+| ----------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------ |
+| `typecheck` | `typecheck` for the root, `typecheck-<folder>` per workspace  | `--noEmit --incremental false --composite false --pretty false -p <tsconfig>`                   | none               |
+| `build`     | `build-<folder>` per workspace, or `build` without workspaces | `--incremental false --composite false --pretty false --noEmitOnError -p <build configuration>` | its output folders |
+| `format`    | `format`                                                      | Prettier `--check .`                                                                            | none               |
+| `lint`      | `lint`                                                        | ESLint `--max-warnings 0 .`                                                                     | none               |
+
+The flags keep the compiler's build information out of the run (`--noEmit` alone still writes it for
+an incremental project, and a composite one writes it even when the check fails); a build with them
+writes only its output folders (probed with TypeScript 7.0.2). `--noEmitOnError` makes a build that
+reports any error write nothing: without it TypeScript still emits an input that lies outside
+`rootDir`, next to its source and over a tracked file there (probed with TypeScript 7.0.2 and 5.9.3;
+a test runs both). Warnings fail the lint: a gate does not pass a finding the linter reports. The
+targets are the root and each workspace folder of the workspace declaration (`readWorkspaces` of
+`@temrax/core/workspaces`: its members, none without a declaration); a declaration not read
+completely leaves the type check unknown, so `describe` is `unavailable`, never a check without
+those workspaces. A project with workspaces builds them and not its root, which is then their shared
+base.
+
+**The build configuration.** Per target `tsconfig.build.json`, else `tsconfig.json`, read in a fixed
+form: plain JSON (UTF-8, at most 1 MiB, no comments or trailing commas); top-level keys only
+`compilerOptions`, `exclude`, `extends`, `files`, `include` (lists of strings), `references`
+(objects with `path` and optionally the booleans `prepend` and `circular`); `compilerOptions` only
+options of TypeScript 5.9's own table, each with a value of the type and, for an enumeration, one of
+the values that table names (compared without case), without `outFile`, `out`, `generateTrace`,
+`generateCpuProfile` (they write outside the output folders) and `noCheck` (a build that skips its
+errors); `outDir` and `declarationDir` relative paths without `${configDir}` or a backslash;
+`extends` one relative `.json` file inside the checkout, read the same way, at most 8 files in a
+chain and no cycle. As TypeScript reads it, the nearest file decides an option and a path is
+relative to the file that names it. Every file is a regular file reached without a link. A
+configuration with `noEmit` has no build (the type check covers it). An emitting one names its
+outputs: `outDir`, and `declarationDir` where set. Each output folder lies inside the checkout below
+the root, fits the path grammar, is not and is not inside a folder named `.git`, `node_modules` or
+`.temrax` (compared without case and trailing dots or spaces) and holds neither the configuration
+files it was read from nor any target folder (so never a workspace); no two build steps share or
+nest a folder (names compared without case), since the core removes a step's outputs before it runs.
+The core refuses to write where a tracked entry lies (`output_unsafe`) and stops the run when any
+step changes a tracked file, so build output never lands in tracked files.
+
+**Refusals.** `describe` answers `unavailable`; `checkSteps` names the reason for the operator:
+`workspaces_unknown`, `configuration_unreadable` (a `tsconfig` that is a link, a folder or
+unreadable), `compiler_unavailable`, `typecheck_missing` (required, no TypeScript configuration),
+`typecheck_incomplete` (required, no root configuration, and a workspace with TypeScript files but
+no configuration of its own, or one whose files cannot be walked), `build_configuration_unread`
+(with the gap: `unreadable`, `not_json`, `unknown_key`, `unknown_option`, `writes_elsewhere`,
+`invalid_value`, `extends_unsupported`, `extends_cycle`), `build_output_missing` (emits without
+`outDir`), `build_output_unsafe`, `build_output_shared`, `build_missing` (required, nothing emits),
+`format_tool_unavailable`, `lint_tool_unavailable` and `target_not_carried` (a folder the argument
+grammar cannot carry).
+
+**Limits.** Build steps run in the core's order (by identity), not in the order of workspace
+dependencies: a workspace whose build needs another one's output may fail, never pass. One formatter
+(Prettier) and one linter (ESLint); they run after the build and see what it wrote wherever the
+project's ignore files do not leave it out. The tools are the project's installed packages, like the
+compiler and the test runners (REQ-STACK-007); their configuration and ignore files are the
+project's. With a required type check and no root configuration, a workspace that holds TypeScript
+files (outside `node_modules` and hidden folders) must have its own configuration; a root
+configuration is taken to cover the workspaces without one, so with it a candidate that deletes a
+workspace's `tsconfig.json` removes that workspace's own check (the deletion is a changed path of
+the plan).
 
 **The `node` runner.** It runs `node --test` with `--test-reporter=junit`,
 `--test-reporter-destination=<report>` and `--` before the step's members, and reads that report: Node's own JUnit reporter
