@@ -882,3 +882,38 @@ test(
     assert.equal(done.code, 0);
   },
 );
+
+test(
+  'a retried start of a reserved request answers with its ticket even when provisioning would refuse',
+  supported,
+  async (t) => {
+    const store = freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-replay-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const command = { executable: process.execPath, cwd: folder, args: ['-e', ''] };
+    const request = randomUUID();
+    const ticket = await hostSupervisor.start(folder, command, request);
+    const until = Date.now() + 10000;
+    while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+    // The store now refuses (others may write it).
+    const open = join(store, 'open');
+    mkdirSync(open);
+    if (windows)
+      execFileSync(
+        join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+        [open, '/grant', '*S-1-1-0:(OI)(CI)M'],
+        { stdio: 'ignore', windowsHide: true },
+      );
+    else chmodSync(open, 0o777);
+    process.env.TEMRAX_HELPER_STORE = open;
+    // The same request: its reservation exists, so it answers with its ticket and provisions
+    // nothing; a provisioning refusal never reports a reserved job as not started.
+    assert.deepEqual(await hostSupervisor.start(folder, command, request), ticket);
+    assert.deepEqual(readdirSync(open), []);
+    // A new request has no reservation: refused before any, as a helper failure.
+    await assert.rejects(hostSupervisor.start(folder, command, randomUUID()), HelperFailure);
+    assert.equal(hostSupervisor.recover(folder)?.generation, 1);
+  },
+);

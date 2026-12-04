@@ -261,6 +261,32 @@ export function validateCommand(command: Command): number {
     throw new Error('invalid-deadline');
   return timeout;
 }
+/**
+ * The ticket of an earlier start of `requestId` in `slot`, or `undefined` when there is none; the
+ * same request with another command or deadline refuses `request-conflict`.
+ */
+export function replayed(
+  slot: string,
+  command: Command,
+  requestId: string,
+  timeout: number,
+): Ticket | undefined {
+  if (!uuid.test(requestId)) throw new Error('invalid-request-id');
+  const fingerprint = commandDigest(command, [
+    command.executable,
+    command.cwd,
+    command.args,
+    timeout,
+  ]);
+  for (const ticket of history(slot)) {
+    const request = requestAt(directory(ticket));
+    if (request.id === requestId) {
+      if (request.command !== fingerprint) throw new Error('request-conflict');
+      return ticket;
+    }
+  }
+  return undefined;
+}
 export function reserve(
   slot: string,
   command: Command,

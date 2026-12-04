@@ -30,7 +30,7 @@ import {
   useArtifact,
   writeArtifactRecord,
 } from '../artifact.ts';
-import { checkOwnedFolder, prepareArtifact, provision, windowsBuilder } from './compiler.ts';
+import { checkOwnedFolder, provision, windowsBuilder } from './compiler.ts';
 
 export interface Ticket {
   readonly slot: string;
@@ -367,8 +367,10 @@ export async function start(
   const timeout = command.timeoutMs ?? 3600000;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
     throw new Error('invalid-deadline');
-  const artifact = prepareArtifact(slot);
-  const exe = helperOfArtifact(artifact);
+  // The job directory is checked as before; an earlier start of this request answers with its
+  // ticket before any helper version is provisioned, so a provisioning refusal (a helper failure:
+  // proven not started) can only come from a request that has no reservation.
+  checkOwnedFolder(slot);
   slot = resolve(slot);
   const fingerprint = commandDigest(command, [
     command.executable,
@@ -384,6 +386,8 @@ export async function start(
       return ticket;
     }
   }
+  const artifact = provision();
+  const exe = helperOfArtifact(artifact);
   if (
     !isAbsolute(command.executable) ||
     !isAbsolute(command.cwd) ||

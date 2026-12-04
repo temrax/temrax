@@ -14,6 +14,7 @@ import {
   directory,
   inspect,
   requirePlatform,
+  replayed,
   reserve,
   seal,
   validateCommand,
@@ -32,7 +33,11 @@ export async function start(
   const timeout = validateCommand(command);
   mkdirSync(slot, { recursive: true, mode: 0o700 });
   slot = canonicalPath(resolve(slot));
-  // Before the reservation exists: a helper failure proves the job never started.
+  // An earlier start of this request answers with its ticket before any keeper version is
+  // provisioned: a provisioning refusal (a helper failure, proving the job never started) can
+  // only come from a request that has no reservation.
+  const earlier = replayed(slot, command, requestId, timeout);
+  if (earlier !== undefined) return earlier;
   const artifact = prepare();
   const { ticket, launch } = reserve(slot, command, requestId, timeout, artifact);
   if (!launch) return ticket;
