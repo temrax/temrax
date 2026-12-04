@@ -1,7 +1,7 @@
 // Injected helper failures through the real supervisor, per class and both sides of the release
 // rule (claim 9): a job proven not started leaves its job directory free for the next job; a job
 // that may have started stays an unconfirmed end and blocks it. Paths are the test's own.
-import './support/helper-store.ts';
+import { freshHelperStore, testHelperStore } from './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
@@ -258,36 +258,51 @@ test(
   onLinux,
   async (t) => {
     const folder = jobDirectory(t);
+    // A store of the test's own: the failed build is recorded there, not in the file's store.
+    freshHelperStore(t);
+    const refused = {
+      record: {
+        outcome: 'helper_start_failed',
+        cause: {
+          call: 'compile',
+          executable: 'cc',
+          code: 'ENOENT',
+          errno: -2,
+          status: null,
+          signal: null,
+          detail: null,
+        },
+        evidence: 'not_offered',
+        policy: null,
+      },
+    };
     await assert.rejects(
       injected(
         {
-          spawnSync: (original, file, ...rest) =>
-            file === 'cc'
+          spawnSync: (original, file, args, ...rest) =>
+            file === 'cc' && (args as string[])[0] !== '-v'
               ? refusedSync('cc', 'ENOENT', -2)
-              : (original as Call)(file, ...(rest as [string[]])),
+              : (original as Call)(file, args as string[], ...rest),
         },
         () => nativeExecution(folder)(job(folder)),
       ),
       (error) => {
         assert.ok(error instanceof HelperFailure);
-        assert.deepEqual(error.record, {
-          outcome: 'helper_start_failed',
-          cause: {
-            call: 'compile',
-            executable: 'cc',
-            code: 'ENOENT',
-            errno: -2,
-            status: null,
-            signal: null,
-            detail: null,
-          },
-          evidence: 'not_offered',
-          policy: null,
-        });
+        assert.deepEqual(error.record, refused.record);
         return true;
       },
     );
     assert.equal(posix.recover(folder), undefined);
+    // Not rebuilt behind the caller's back: the recorded failure answers the next start, which
+    // reserves nothing either.
+    await assert.rejects(nativeExecution(folder)(job(folder)), (error) => {
+      assert.ok(error instanceof HelperFailure);
+      assert.deepEqual(error.record, refused.record);
+      return true;
+    });
+    assert.equal(posix.recover(folder), undefined);
+    // With a store that holds a working version the job directory is free.
+    process.env.TEMRAX_HELPER_STORE = testHelperStore;
     await nextJobRuns(folder);
   },
 );

@@ -14,7 +14,12 @@ let compiler: string | undefined;
 function compilerIdentity(): string {
   if (compiler !== undefined) return compiler;
   const since = Date.now();
-  const result = spawnSync('cc', ['-v'], { encoding: 'utf8', timeout: 30000 });
+  // In the C locale, so the statement does not change with the user's language.
+  const result = spawnSync('cc', ['-v'], {
+    encoding: 'utf8',
+    timeout: 30000,
+    env: { ...process.env, LC_ALL: 'C' },
+  });
   if (result.error !== undefined || result.status !== 0)
     throw classifyHelper(callCause('compiler', 'cc', result), since);
   return (compiler = result.stderr);

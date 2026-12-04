@@ -16,7 +16,13 @@ import type { ProviderAdapter } from '@temrax/router';
 import { parseSlotState } from '@temrax/schema/slot-state';
 import type { SlotState } from '@temrax/schema/slot-state';
 import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
-import { exerciseHelper, identityProbe, policyContext } from '@temrax/supervisor/host';
+import {
+  exerciseHelper,
+  HELPER_STORE_VARIABLE,
+  helperStore,
+  identityProbe,
+  policyContext,
+} from '@temrax/supervisor/host';
 import type { HelperExercise } from '@temrax/supervisor/host';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
@@ -178,6 +184,16 @@ function helperStep(failure: HelperFailureRecord): string {
     : `The supervisor's helper ${cause.executable} failed at ${cause.call}: ${reported}${cause.detail === null ? '' : ` (${cause.detail})`}. Supervised work cannot start until it runs; no process was started.`;
 }
 
+// The build steps of the helper whose failure the helper store records.
+const provisioningSteps = new Set(['compile', 'verify']);
+const storeName = () => {
+  try {
+    return helperStore();
+  } catch {
+    return HELPER_STORE_VARIABLE;
+  }
+};
+
 // The supervisor's native helper, run from the artifact the product uses: the current version in
 // the user's helper store (provisioning builds it when the store has none), which answers its verbs
 // and then supervises one job in a disposable job directory to a confirmed end. The
@@ -228,6 +244,11 @@ async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Che
   ];
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
   for (const failure of failures) steps.push(helperStep(failure));
+  // A build that failed stays recorded in the helper store and is not repeated on its own.
+  if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
+    steps.push(
+      `A failed helper build is recorded in the helper store ${storeName()} as a folder named failed- followed by the version; Temrax does not build that version again by itself. Remove that folder once the cause is fixed to allow one new build.`,
+    );
   // The job through the helper did not end confirmed: that is its own reason, and the disposable
   // folder is kept like any unconfirmed check's.
   const reason = job.unconfirmed

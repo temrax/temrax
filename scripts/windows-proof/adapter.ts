@@ -18,7 +18,7 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { cancel, inspect, recover, start } from '../../packages/supervisor/src/windows/index.ts';
 import type { Command, Ticket } from '../../packages/supervisor/src/windows/index.ts';
-import { jobArtifact } from '../../packages/supervisor/src/host.ts';
+import { readArtifactRecord } from '../../packages/supervisor/src/artifact.ts';
 import { fixture, observe, sameProcess, systemTool } from './process-table.ts';
 
 const exec = promisify(execFile);
@@ -281,7 +281,7 @@ async function proof() {
       const observed = observe(crashRun);
       assert(observed.has('orphan') && observed.has('grandchild'));
       // The witness stops only the helper running the version this job recorded.
-      const recorded = jobArtifact(crashTree)!.path;
+      const recorded = readArtifactRecord(folder(crashTree))!.path;
       witness = exec(
         crashWitness,
         [slot, String(crashTree.generation), crashTree.token, mode, recorded],

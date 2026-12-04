@@ -17,7 +17,6 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
-import { isPathText } from '@temrax/core';
 import { firstCause, HelperFailure, recordFirstCause } from './helper.ts';
 
 /** The environment variable that places the helper store; without it, `~/.temrax/helpers`. */
@@ -66,7 +65,7 @@ export function helperStore(): string {
   // The home folder under its own path name, so the store's folders pass the redirection check.
   if (configured === undefined) return join(realpathSync.native(homedir()), '.temrax', 'helpers');
   if (
-    !isPathText(configured) ||
+    !configured.isWellFormed() ||
     configured.includes('\0') ||
     !isAbsolute(configured) ||
     resolve(configured) !== configured
@@ -81,8 +80,8 @@ const checked = new Set<string>();
 
 // A folder of the store, created private when missing, and checked like a job directory.
 function storeFolder(path: string, builder: HelperBuilder): string {
-  if (checked.has(path)) return path;
   mkdirSync(path, { recursive: true, mode: 0o700 });
+  if (checked.has(path)) return path;
   builder.checkFolder(path);
   checked.add(path);
   return path;
@@ -161,7 +160,8 @@ export function provisionHelper(builder: HelperBuilder): HelperArtifact {
     throw error;
   }
   if (!published) removeQuietly(temporary);
-  const artifact = readVersion(version, key, builder.executable) ?? missing();
+  // A rename refused while no version exists published nothing (no build failed; nothing recorded).
+  const artifact = readVersion(version, key, builder.executable) ?? unpublished();
   // A new version makes older ones removable once no live job references them.
   if (published)
     try {
@@ -172,8 +172,8 @@ export function provisionHelper(builder: HelperBuilder): HelperArtifact {
   return artifact;
 }
 
-const missing = (): never => {
-  throw new Error('invalid-helper-artifact');
+const unpublished = (): never => {
+  throw new Error('helper-publish-failed');
 };
 
 function exists(path: string): boolean {
