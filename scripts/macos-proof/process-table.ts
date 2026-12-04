@@ -1,5 +1,7 @@
 // The independent observer: the system's `ps`, read by a per-run marker in the command line. It
-// shares no code with the helper or the keeper under test.
+// shares no code with the helper or the keeper under test. A fixture process is a Node process whose
+// arguments start with the fixture: the keeper's own arguments end with the same words and are not
+// a fixture process.
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
@@ -21,11 +23,12 @@ export function observe(run: string): Map<string, Observed> {
     timeout: 10000,
   });
   const processes = new Map<string, Observed>();
+  const prefix = process.execPath + ' ' + fixture + ' ';
   const suffix = new RegExp(' ' + run + ' ([a-z-]+)$');
   for (const line of rows.split('\n')) {
     const fields =
       /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\w{3} \w{3} [ \d]\d \d\d:\d\d:\d\d \d{4})\s+(.*)$/.exec(line);
-    const role = fields && suffix.exec(fields[5]!)?.[1];
+    const role = fields?.[5]!.startsWith(prefix) && suffix.exec(fields[5]!)?.[1];
     if (!fields || !role) continue;
     if (processes.has(role)) throw new Error('Ambiguous process table');
     processes.set(role, {

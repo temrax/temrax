@@ -19,7 +19,7 @@ try {
   const tools: Tools = {
     helper,
     keeper,
-    boot: String((facts.environment.boot as { bootSession?: string }).bootSession),
+    boot: String((facts.environment.boot as { bootSession?: string }).bootSession).toLowerCase(),
     coalition: Number(facts.launchd.self?.coalition?.[0]),
     domain: launchd.domain ?? 'none',
   };

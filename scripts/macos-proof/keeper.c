@@ -228,6 +228,9 @@ int main(int argc, char **argv) {
   size_t size = sizeof boot - 1;
   checked(sysctlbyname("kern.bootsessionuuid", boot, &size, NULL, 0) == 0);
   boot[sizeof boot - 1] = 0;
+  // Lower case: the identity then has the POSIX form <boot id>:<counter> the slots already read.
+  for (char *c = boot; *c; c++)
+    if (*c >= 'A' && *c <= 'Z') *c = (char)(*c - 'A' + 'a');
   // Explicitly prevent auto-reaping inherited through an ignored SIGCHLD disposition.
   struct sigaction action;
   memset(&action, 0, sizeof action);

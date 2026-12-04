@@ -396,7 +396,11 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
     } catch (error) {
       errors.push(name + ': ' + (error as Error).message);
     } finally {
-      leaks.push(...(await scenario.cleanup()));
+      try {
+        leaks.push(...(await scenario.cleanup()));
+      } catch (error) {
+        errors.push(name + ' cleanup: ' + (error as Error).message);
+      }
       violations.push(...scenario.violations);
     }
   }
