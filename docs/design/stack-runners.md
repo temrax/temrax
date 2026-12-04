@@ -21,16 +21,57 @@ which must be a member. The listing of a step lies next to its report (`<label>.
 `<label>.list.json`), and both inventory and evidence find it from the report path, which the step
 identity binds, never from the label, which it does not. `@temrax/core/project-files` holds what
 stack and runner adapters share without importing each other: `isInside`, `findPackageBin`,
-`readProjectManifest`, `dependsOn` (a dependency entry must be a version string, else unknown).
+`readProjectManifest`, `dependsOn` (a dependency entry must be a version string, else unknown);
+`findPackageBin`'s option `folder` resolves a workspace member's own tool. An obligation may name a
+`folder` (a workspace member): its commands run there, and its report and listing lie below
+`<folder>/.temrax/reports/`.
 
-**`vitest`** (whole suite). Vitest's configuration is code, which the adapter never runs. The
-runner offers the files Vitest's default pattern finds (`**/*.{test,spec}.?(c|m)[jt]s?(x)` without
-`node_modules` and `.git`) as candidates; a Vitest that applies but finds no candidate is unknown,
-since its configuration may select files of another pattern that no step would list, and so is one
-whose candidates all belong to Playwright (`stack-node`: a whole-suite runner that offers files but
-keeps none). Command: `node node_modules/vitest/vitest.mjs run
---reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
---retry=0 --allowOnly=false`; listing: `vitest list --json=<listing> --allowOnly=false`. So a file
+**Where a runner is declared (claims 4 and 18).** A runner that answers "no tests" lets every test
+file it would run count as source, so a changed test would run nowhere: that answer needs the
+complete reading. `@temrax/core/workspaces` reads it: `readDeclarations(root, package)` reads the
+root manifest, the workspace declaration (`readWorkspaces`) and every member's manifest, and answers
+`unknown` for a broken manifest, a package named as a peer or optional dependency, or a declaration
+outside its fixed form. The fixed form: `pnpm-workspace.yaml` read line by line in a small YAML
+subset (every line blank, a comment, a `key: value` entry or a `- value` item, an entry or item
+optionally followed by a comment after a space; values plain words on one line or quoted strings
+without escapes; indentation by spaces only, no control character, no document marker or
+directive; unique plain top-level keys, under which every other key may hold indented lines of
+the same shapes; `packages` with no value of its own and an indented block list of at least one
+pattern, all items at one indentation and nothing below them, an unquoted item never a word YAML
+reads as no string: null, a boolean, a number, an infinity or a date), or the manifest's `workspaces` field as
+a non-empty array of strings; a pattern is a relative path of literal names and `*` segments only;
+a member is a matched folder holding a regular `package.json`, read without following a link. Both
+declarations, `lerna.json` or `rush.json`, a hidden, ignored or uncarried folder that would lead to a
+member, a literal name that differs only in case, or a link on the way are `unknown`.
+
+**`vitest`** (whole suite). Vitest's configuration is code, which the adapter never runs. "No Vitest
+tests" only when the root manifest, the workspace declaration and every member's manifest were read,
+none declares Vitest, and no folder that does not declare it holds a Vitest configuration or
+workspace file (`vitest.config.*`, `vitest.workspace.*`) or has a script that names `vitest` as a word
+(a hoisted Vitest may run there). When only the root declares Vitest, its
+suite runs at the root over the candidates below the root. When only members declare it, each
+declaring member is a suite of its own: its candidates below the member, its own Vitest (resolved
+from the member: the package's path inside the member, its real file inside the checkout; a Vitest
+the resolver finds only outside the member, hoisted to the root, is `launcher_missing`), its step
+run with the member as working folder, report, results and listing below
+`<member>/.temrax/reports/` (obligation `w<n>`, step `vitest-w<n>`, members sorted), and the report's
+file names, which Vitest writes relative to its root, read below the member. Anything else is
+`unknown` with a reason: `manifest_unread`, `workspace_unread`, `two_declarations` (root and a member:
+which suite runs the member's tests is configuration code), `configuration_without_declaration`,
+`nested_members`, `launcher_missing`, `no_candidate`. Candidates are the files Vitest's default
+pattern finds (`**/*.{test,spec}.?(c|m)[jt]s?(x)` without `node_modules` and `.git`) below the
+suite's folder; a suite that finds no candidate is unknown, since its configuration may select files
+of another pattern that no step would list, and so is one whose candidates all belong to Playwright
+(`stack-node`: a whole-suite runner whose obligation keeps no member). Command: `node node_modules/vitest/vitest.mjs run
+--root=. --reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
+--retry=0 --allowOnly=false`; listing: `vitest list --json --allowOnly=false`, its JSON on stdout,
+which the core saves at `<label>.list.json` next to the report. The test command binds Vitest's root
+to the working folder: Vitest resolves the report and results against its root, so a configuration
+naming another `root` would move them out of the folder. The listing keeps the configuration's own
+root and writes no file: it shows every file the configuration selects, wherever its root lies,
+and the report, run under the bound root, must equal it case by case; a configuration whose root
+lies elsewhere lists files outside the members (refused) or a suite the bound run does not match (no
+result), never a narrower green run. So a file
 Vitest's configuration runs outside the candidates (another pattern, or a Playwright spec Vitest
 would also run) is a listed file outside the members: the inventory fails and the start blocks. The
 listing must name at least one case; the report is read with the JUnit reader against it case by
@@ -43,14 +84,25 @@ JSON results must end every case as the report does, case by case (file, `ancest
 from them (a file that fails to load). The exit code is 1 exactly when a case failed;
 a run without a case is no result.
 
-**`playwright`** (whole suite). Its test files are the spec files below the test folder its
+**`playwright`** (whole suite). It reads the root's Playwright only: a member that declares
+`@playwright/test` (`member_declaration`, or `two_declarations` beside the root), a folder that does
+not declare it but holds a Playwright configuration file (`playwright.config.*`,
+`playwright-ct.config.*`) or has a script that names `playwright` (`configuration_without_declaration`;
+a member finds the root's Playwright through Node's resolver and the package manager's `.bin`, so
+this holds beside a root declaration too),
+or a declaration the reading cannot complete (`manifest_unread`, `workspace_unread`) is `unknown`;
+"no Playwright tests" only after every manifest was read. Its test files are the spec files below the test folder its
 configuration names, read from the configuration text in a small static subset of JavaScript
 (strings without escapes; no template literal, regular expression, arithmetic or comparison
 operator, and no escape or character beyond ASCII outside strings and comments): the
 configuration takes nothing from another module than `@playwright/test`, has no `require`, dynamic
 import or re-export, no spread but Playwright's own `devices[…]`, no computed key, no `testMatch`
 or `testIgnore`, and names `testDir` at most once, in its top-level object, as a plain string;
-anything else is unknown. The text reading proposes; the listing proves: every project in it must
+anything else is unknown (`configuration_code`). This is intended product behaviour: a
+configuration that is code is never evaluated, so the adapter answers such a project `unavailable`
+and the plan blocks `adapter_refused`; `stack-node`'s `diagnose()` names the runner and the reason
+for the operator (`playwright: configuration_code`, the Playwright configuration is code the
+adapter does not evaluate). The text reading proposes; the listing proves: every project in it must
 show that test folder and Playwright's default `testMatch` and empty `testIgnore`, else the
 listing is refused and the start blocks. Playwright's launcher lies below a scoped package, a path
 the step argument grammar does not carry, so the command names the tool `playwright`, which the
@@ -101,5 +153,9 @@ folder).
 for another; a case run by Vitest or Playwright that the listing did not name, or a listed case
 that did not run, counted as a result; a case that passed on a retry; a listing found through the
 label; image evidence for a functional step or under unproven capture conditions; a baseline
-written during the run. Out of scope: whether a tagged case really compares an image (test quality
-of the project), engines other than Chromium (unproven, never qualified).
+written during the run; "no tests" or a narrower suite while a declaration, the workspace
+declaration or a configuration file was not read completely; a changed test file classified as
+source; configuration code evaluated; a workspace outside the fixed form treated as known. Out of
+scope: whether a tagged case really compares an image (test quality of the project), engines other
+than Chromium (unproven, never qualified), further configuration or workspace forms, and the
+`node` runner's reading of members' `test` scripts (it reads the root's).

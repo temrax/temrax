@@ -18,6 +18,7 @@ import test, { type TestContext } from 'node:test';
 import { identifyStep, stackAdapter, type StackAdapter } from '@temrax/core/evidence';
 import { nativeExecution } from '@temrax/supervisor/execution';
 import { createPrivateFolder } from '../src/places.ts';
+import type { CheckKind } from '@temrax/stack-node';
 import { supervisedStackTransport, type InstalledStack } from '../src/stacks.ts';
 
 const tree = 'b'.repeat(40);
@@ -155,6 +156,76 @@ test('an adapter the installation does not have gives no answer', async (t) => {
     reason: 'transport_failed',
   });
   assert.equal((await through('node').describe()).outcome, 'answered');
+});
+
+test('required check kinds reach the installed adapter in one fixed argument', async (t) => {
+  const { project, execution, environment } = world(t, {
+    ...toyFiles,
+    'tsconfig.json': '{}',
+    'node_modules/typescript/package.json': JSON.stringify({
+      name: 'typescript',
+      version: '7.0.2',
+      bin: { tsc: './bin/tsc' },
+    }),
+    'node_modules/typescript/bin/tsc': '',
+    'node_modules/prettier/package.json': JSON.stringify({
+      name: 'prettier',
+      version: '3.10.1',
+      bin: './bin/prettier.cjs',
+    }),
+    'node_modules/prettier/bin/prettier.cjs': '',
+  });
+  // One lane: the positive control and the refusals share it, so a launcher the host blocks cannot
+  // make a refusal pass.
+  const lane = execution();
+  const through = (name: InstalledStack, checks: readonly CheckKind[]) =>
+    stackAdapter(
+      {
+        exchange: (request) =>
+          supervisedStackTransport({
+            execution: lane,
+            node: process.execPath,
+            adapter: name,
+            checks,
+            cwd: project,
+            environment,
+          }).exchange(request),
+      },
+      tree,
+    );
+  const formatted = await through('node', ['format']);
+  const described = await formatted.describe();
+  assert.deepEqual(
+    described.outcome === 'answered' &&
+      described.output.fixed.map((step) => [step.label, step.command.args.slice(1)]),
+    [
+      [
+        'typecheck',
+        [
+          '--noEmit',
+          '--incremental',
+          'false',
+          '--composite',
+          'false',
+          '--pretty',
+          'false',
+          '-p',
+          'tsconfig.json',
+        ],
+      ],
+      ['format', ['--check', '.']],
+    ],
+  );
+  // A required kind the project cannot run is no plan, and an adapter without build and static
+  // parts refuses to start with one.
+  assert.deepEqual(await (await through('node', ['lint'])).describe(), {
+    outcome: 'refused',
+    reason: 'unavailable',
+  });
+  assert.deepEqual(await through('python', ['format']).describe(), {
+    outcome: 'invalid',
+    reason: 'transport_failed',
+  });
 });
 
 // An invented Python project; its pytest step runs only where TEMRAX_PYTHON names a Python with
