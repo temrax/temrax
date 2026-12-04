@@ -191,13 +191,19 @@ jobs:
         run: node --test "packages/resources/test/**/*.test.ts" packages/bench/test/resources-docker.test.ts
 
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
-  # on this platform. Hook and script tests stay on Linux, where gitleaks is installed.
-  windows-test:
-    name: windows-test
+  # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The test
+  # files run in four parts on four runners; Node's own `--test-shard` sorts the matched files and
+  # gives each to exactly one part. The required check is the job `windows-test` below.
+  windows-test-part:
+    name: windows-test (part ${{ matrix.part }} of 4)
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -246,7 +252,25 @@ jobs:
           $folder = node -e "process.stdout.write(require('node:fs').realpathSync.native(require('node:os').tmpdir()))"
           $env:TEMP = $folder
           $env:TMP = $folder
-          node --test "packages/*/test/**/*.test.ts"
+          node --test --test-shard=${{ matrix.part }}/4 "packages/*/test/**/*.test.ts"
+
+  # The required check of the Windows package tests: green only when all four parts succeeded. It
+  # runs whatever the parts' result, so a part that failed, was cancelled or was skipped fails it.
+  windows-test:
+    name: windows-test
+    needs: windows-test-part
+    if: ${{ always() }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require every part to succeed
+        shell: bash
+        env:
+          PARTS: ${{ needs.windows-test-part.result }}
+        run: |
+          echo "windows-test parts: $PARTS"
+          test "$PARTS" = success
 
   windows-proof:
     name: windows-proof

@@ -10,10 +10,14 @@ import {
   slotStateLocation,
   type BoundResource,
   type ResourceAdapter,
+  type SlotBackend,
 } from '@temrax/core/execution';
 import type { State } from '@temrax/supervisor/host';
+import { fileSlotBackend } from '../src/file-backend.ts';
+import { SlotRefusal } from '../src/refusal.ts';
 import {
   openSlotsWith,
+  type AcquireRequest,
   type OperatorReleaseEntry,
   type QueuedWait,
   type SlotSeams,
@@ -198,7 +202,7 @@ test('a helper the supervisor proved ended lets the operator release the hold', 
 
 test('a hold reap keeps forever is released by the operator, logged first', async (t) => {
   const job = { generation: 1, token: randomUUID() };
-  const { api, location, logged, log } = world(t, [{ ...holdOf(1, deadHolder()), job }], {
+  const { api, root, location, logged, log } = world(t, [{ ...holdOf(1, deadHolder()), job }], {
     supervisor: supervisorIn({ state: 'unconfirmed', reason: 'keeper-lost' }, job),
   });
   // Reap cannot end it: the job's end is not confirmed.
@@ -231,8 +235,13 @@ test('a hold reap keeps forever is released by the operator, logged first', asyn
   );
   // The supervisor's records of the unconfirmed job stay.
   assert.equal(existsSync(join(location + '.jobs', acquisition(1))), true);
-  // The slot is free again: a newcomer within capacity is admitted.
-  const hold = await api.acquire({ request: 'load' }, { label: 'toy' });
+  // The slot is free again: a newcomer within capacity is admitted, through an API whose long
+  // deadline keeps a slow host's first round out of it.
+  const newcomer = openSlotsWith(
+    { stateRoot: root, settings: settings({ load: 3, acquisitionDeadlineMs: 60000 }) },
+    { identity: realProbe(), pollMs: 20 },
+  );
+  const hold = await newcomer.acquire({ request: 'load' }, { label: 'toy' });
   assert.deepEqual(hold.slots, [1]);
   await hold.release();
 });
@@ -376,48 +385,96 @@ test('the operator release of an acquisition that is not held refuses and change
   assert.equal((await api.status()).holds.length, 1);
 });
 
-test('acquire tells its caller once when it queues, and what it waits behind', async (t) => {
-  const root = stateRoot(t);
-  const api = openSlotsWith(
-    { stateRoot: root, settings: settings({ load: 1, acquisitionDeadlineMs: 300 }) },
-    { identity: realProbe(), pollMs: 20, lockWaitMs: 300 },
-  );
-  const notices: QueuedWait[] = [];
-  const queued = (wait: QueuedWait) => void notices.push(wait);
-  // Admitted at once: no notice.
-  const first = await api.acquire({ request: 'load' }, { label: 'toy', queued });
-  assert.equal(notices.length, 0);
-  // Behind a load hold: a load request waits for a load slot, the window for the host.
-  await assert.rejects(api.acquire({ request: 'load' }, { label: 'toy', queued }));
-  await assert.rejects(api.acquire({ request: 'exclusive' }, { label: 'toy', queued }));
-  assert.deepEqual(
-    notices.map((notice) => notice.window),
-    [false, true],
-  );
-  assert.ok(notices.every((notice) => /^[0-9a-f]{32}$/u.test(notice.acquisition)));
-  await first.release();
-  // Behind the held window, a load request waits for the host too.
-  notices.length = 0;
-  const window = await api.acquire({ request: 'exclusive' }, { label: 'toy', queued });
-  await assert.rejects(api.acquire({ request: 'load' }, { label: 'toy', queued }));
-  assert.deepEqual(
-    notices.map((notice) => notice.window),
-    [true],
-  );
-  await window.release();
-  // A notice that throws changes nothing in the queue.
-  const again = await api.acquire({ request: 'load' }, { label: 'toy' });
-  await assert.rejects(
-    api.acquire(
-      { request: 'load' },
-      {
-        label: 'toy',
-        queued() {
-          throw new Error('toy-notice');
-        },
+test(
+  'acquire tells its caller once when it queues, and what it waits behind',
+  { timeout: 120000 },
+  async (t) => {
+    // Each waiting round of `acquire` reads the slot state once. The test counts those reads, so
+    // "once" holds over several rounds of waiting however slow the host is, and every wait ends
+    // through its signal after those rounds, never through a deadline racing the clock.
+    const root = stateRoot(t);
+    // The deadline only bounds a wait whose notice never comes, so that it fails instead of hanging.
+    const effective = settings({ load: 1, acquisitionDeadlineMs: 60000 });
+    const file = fileSlotBackend(slotStateLocation(root, effective.slots.stateDir), realProbe());
+    let reads = 0;
+    const readers: (() => void)[] = [];
+    const backend: SlotBackend = {
+      kind: file.kind,
+      read() {
+        reads += 1;
+        for (const wake of readers.splice(0)) wake();
+        return file.read();
       },
-    ),
-    (error: Error) => error.message === 'deadline_passed',
-  );
-  await again.release();
-});
+      compareAndSet: (expected, next) => file.compareAndSet(expected, next),
+    };
+    const readsReach = async (count: number) => {
+      while (reads < count) await new Promise<void>((wake) => readers.push(wake));
+    };
+    const api = openSlotsWith(
+      { stateRoot: root, settings: effective, backend },
+      { identity: realProbe(), pollMs: 20 },
+    );
+    const notices: QueuedWait[] = [];
+    const queued = (wait: QueuedWait) => void notices.push(wait);
+    /** Asks, waits for the notice and five more waiting rounds, checks the queue, then aborts. */
+    const waitBehind = async (request: AcquireRequest, notice: (wait: QueuedWait) => void) => {
+      const controller = new AbortController();
+      let noticed: { wait: QueuedWait; reads: number } | undefined;
+      let heard!: () => void;
+      const joined = new Promise<void>((resolve) => (heard = resolve));
+      const pending = api.acquire(request, {
+        label: 'toy',
+        signal: controller.signal,
+        queued(wait) {
+          noticed = { wait, reads };
+          heard();
+          notice(wait);
+        },
+      });
+      // Settling before the abort is a failure: admitted past the holder, or out of the queue early.
+      const early = pending.then(
+        () => assert.fail('admitted past the holder'),
+        (error) => assert.fail(`settled before its abort: ${String(error)}`),
+      );
+      await Promise.race([joined, early]);
+      await Promise.race([readsReach(noticed!.reads + 5), early]);
+      assert.deepEqual(
+        (await api.status()).waiting.map((waiting) => waiting.acquisition),
+        [noticed!.wait.acquisition],
+      );
+      controller.abort();
+      await assert.rejects(
+        pending,
+        (error) => error instanceof SlotRefusal && error.code === 'cancelled',
+      );
+      assert.deepEqual((await api.status()).waiting, []);
+    };
+    // Admitted at once: no notice.
+    const first = await api.acquire({ request: 'load' }, { label: 'toy', queued });
+    assert.equal(notices.length, 0);
+    // Behind a load hold: a load request waits for a load slot, the window for the host.
+    await waitBehind({ request: 'load' }, queued);
+    await waitBehind({ request: 'exclusive' }, queued);
+    assert.deepEqual(
+      notices.map((notice) => notice.window),
+      [false, true],
+    );
+    assert.ok(notices.every((notice) => /^[0-9a-f]{32}$/u.test(notice.acquisition)));
+    await first.release();
+    // Behind the held window, a load request waits for the host too.
+    notices.length = 0;
+    const window = await api.acquire({ request: 'exclusive' }, { label: 'toy', queued });
+    await waitBehind({ request: 'load' }, queued);
+    assert.deepEqual(
+      notices.map((notice) => notice.window),
+      [true],
+    );
+    await window.release();
+    // A notice that throws changes nothing in the queue: the request stays queued for its rounds.
+    const again = await api.acquire({ request: 'load' }, { label: 'toy' });
+    await waitBehind({ request: 'load' }, () => {
+      throw new Error('toy-notice');
+    });
+    await again.release();
+  },
+);

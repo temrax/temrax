@@ -784,7 +784,9 @@ test('twin: a slot the operator release freed is taken within capacity', async (
   );
   const result = await attempt(slots, held, () => {});
   assert.equal(result.kind, 'released', show(result));
-  const hold = await slots.acquire({ request: 'load', lanes: 1 }, { label: 'twin' });
+  // The freed slot is taken at once; a long deadline keeps a slow host's first round out of it.
+  const { slots: twin } = open(root, { load: 1, deadlineMs: 60000 });
+  const hold = await twin.acquire({ request: 'load', lanes: 1 }, { label: 'twin' });
   assert.deepEqual([...hold.slots], [1]);
   await hold.release();
 });
@@ -845,7 +847,8 @@ function assertOneNotice(calls: readonly Notice[], window: boolean): void {
 
 test('queued: not called when admitted at once', async (t) => {
   const root = stateRoot(t);
-  const { slots } = open(root);
+  // A long deadline: an admission at once never races a slow host's first round.
+  const { slots } = open(root, { deadlineMs: 60000 });
   const notice = spy(root);
   const hold = await slots.acquire(
     { request: 'load', lanes: 1 },
@@ -948,8 +951,11 @@ const waitCases: readonly WaitCase[] = [
 for (const item of waitCases)
   test(`queued: ${item.name} gives window ${item.window}, once, until the deadline`, async (t) => {
     const root = stateRoot(t);
-    const { slots } = open(root, { load: 2, deadlineMs: 500 });
-    const end = await item.block(slots, root);
+    // The blocker is admitted at once through a world with a long deadline; the waiting request
+    // joins the queue in its first round, well inside its own 2 s, and is refused at that deadline.
+    const { slots: blockers } = open(root, { load: 2, deadlineMs: 60000 });
+    const { slots } = open(root, { load: 2, deadlineMs: 2000 });
+    const end = await item.block(blockers, root);
     const notice = spy(root);
     await assert.rejects(
       slots.acquire(item.request, { label: 'second', queued: notice.queued }),
