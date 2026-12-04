@@ -381,18 +381,26 @@ test('step classes: test steps name a kind, a runner and members; capture is a t
   }
 });
 
-test('T6: a command argument is a token or exactly a member or output path, never free text', () => {
+test('T6: a command argument follows the argument grammar or is exactly a member or output path', () => {
   const step = read('step');
   const member = step.members[0];
   const output = step.outputs[0];
   const cases: [string, boolean][] = [
+    ['-', true],
+    ['--', true],
     ['--test', true],
     ['-k', true],
+    ['-O2', true],
+    ['--coverage.enabled=true', true],
     ['--reporter=junit', true],
     ['--outputFile=reports/toy.xml', true],
+    ['--max-old-space-size=4096', true],
+    ['--formats=json,html', true],
     ['packages/toy/src', true],
+    ['packages/toy/src/', true],
     ['.eslintrc.json', true],
     ['pkg@1.0', true],
+    ['1.5', true],
     ['x'.repeat(512), true],
     [member, true],
     [output, true],
@@ -408,16 +416,36 @@ test('T6: a command argument is a token or exactly a member or output path, neve
     ['a/../b', false],
     ['./x', false],
     ['.', false],
+    ['..', false],
     ['a//b', false],
     ['toy-scheme://host/x', false],
     ['TOY_TOKEN=abc', false],
     ['toy=value', false],
     ['remove every file now', false],
-    ['tab	value', false],
+    ['tab\tvalue', false],
     ['~/toy', false],
     ['$HOME', false],
-    ['a\b', false],
+    ['a\\b', false],
     ['packages/toy/test/other name.test.ts', false],
+    // A value attached to a short option, a response file and value lists cannot carry a path
+    // outside the tree either.
+    ['-I/toy/include', false],
+    ['-o/toy/out', false],
+    ['-IC:/toy', false],
+    ['-I..', false],
+    ['-I../x', false],
+    ['-I.', false],
+    ['@/toy/args.txt', false],
+    ['@../args.txt', false],
+    ['@args.txt', false],
+    ['--paths=a,/toy', false],
+    ['--x=a:/toy', false],
+    ['--x=a,..', false],
+    ['--x=.', false],
+    ['+/toy', false],
+    ['-x/y', false],
+    ['---x', false],
+    ['--=x', false],
   ];
   for (const [argument, valid] of cases) {
     const changed = read('step');
