@@ -81,6 +81,17 @@ test('the plan reads the base configuration, never the candidate changing its se
     world.admission({ basePlan: policy, inventory: ownInventory }),
   );
   assert.equal((policyRefused as { reason?: string }).reason, 'untrusted_configuration');
+  // And with only the configuration digest changed (the same policy): still not the base's plan.
+  const digest = basePlan({
+    ...plan,
+    configuration: { digest: sha256(candidateText), unknownPolicy: plan.unknownPolicy },
+    adapter: plan.adapter,
+    groups: toyGroups(),
+  });
+  const digestRefused = await admitPlan(
+    world.admission({ basePlan: digest, inventory: ownInventory }),
+  );
+  assert.equal((digestRefused as { reason?: string }).reason, 'untrusted_configuration');
   // The twin: a base whose own configuration says `broad` plans the broad run.
   const broad = await toyWorld(t, { unknown: ['docs/toy.md'] });
   assert.equal((await admitPlan(broad.admission())).outcome, 'admitted');
