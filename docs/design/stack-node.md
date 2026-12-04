@@ -14,8 +14,9 @@ other. The entry layer composes them: `temrax`'s `stacks.ts` names the installed
 `supervisedStackTransport` runs that program with a fixed argument vector (`<program> node`)
 through the supervisor and returns stdout only after a confirmed end with exit code 0. The adapter
 starts no process. `stack-node` asks a runner for more than `RunnerPlugin` (its `StackRunner`
-contract: test kind, test files, command, listing, listing reader); runners implement it
-structurally. The JUnit reader is shared in `@temrax/schema/junit`.
+contract, extended for the `vitest` and `playwright` runners in
+[the runner note](stack-runners.md)); runners implement it structurally. The JUnit reader is shared
+in `@temrax/schema/junit`.
 
 **Tier 1 (REQ-STACK-003).** Every change affects every runner's whole suite: `affected` answers all
 test files, one group per runner, and names the changed paths no layout rule maps as `unknown`.

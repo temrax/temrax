@@ -7,6 +7,8 @@ import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StackTransport } from '@temrax/core/evidence';
 import { nodeRunner } from '@temrax/runner-node';
+import { playwrightRunner } from '@temrax/runner-playwright';
+import { vitestRunner } from '@temrax/runner-vitest';
 import { nodeStack, type NodeStack } from '@temrax/stack-node';
 import type { Execution } from '@temrax/supervisor/execution';
 
@@ -21,7 +23,10 @@ export function isInstalledStack(name: unknown): name is InstalledStack {
 export function composeStack(name: InstalledStack, root: string): NodeStack {
   switch (name) {
     case 'node':
-      return nodeStack({ root, runners: [nodeRunner({ root })] });
+      return nodeStack({
+        root,
+        runners: [nodeRunner({ root }), vitestRunner({ root }), playwrightRunner({ root })],
+      });
   }
 }
 
