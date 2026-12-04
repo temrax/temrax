@@ -104,17 +104,42 @@ function output(): unknown {
             risks: [],
             criteria: [],
           };
-          return { group, step, qualification: toyRunner.qualify(step), listing: null };
+          // The toy runner lists cases through a command the core runs, never by itself.
+          const listing = {
+            tool: 'toy-list',
+            args: ['--list', ...members],
+            cwd: '.',
+            report: 'reports/' + group + '-list.txt',
+          };
+          return { group, step, qualification: toyRunner.qualify(step), listing };
         }),
       };
-    case 'inventory':
+    case 'inventory': {
+      // Listed only from the report of a listing the core ran; without one, not listable.
+      const reports = new Map(request.input.reports.map((entry) => [entry.step, entry.report]));
       return {
-        steps: request.input.steps.map((step) => ({
-          step: step.id,
-          outcome: 'listed',
-          files: step.members.map((path) => ({ path, testKind: 'unit', cases: 2 })),
-        })),
+        steps: request.input.steps.map((step) => {
+          const report = reports.get(step.id);
+          if (report === undefined) return { step: step.id, outcome: 'not_listable', files: null };
+          try {
+            const counts = new Map(
+              readFileSync(report, 'utf8')
+                .split('\n')
+                .filter((line) => line.trim() !== '')
+                .map((line) => line.trim().split(' ') as [string, string]),
+            );
+            const files = step.members.map((path) => ({
+              path,
+              testKind: 'unit',
+              cases: Number(counts.get(path) ?? 0),
+            }));
+            return { step: step.id, outcome: 'listed', files };
+          } catch {
+            return { step: step.id, outcome: 'failed', files: null };
+          }
+        }),
       };
+    }
     case 'evidence':
       return {
         step: request.input.step.id,

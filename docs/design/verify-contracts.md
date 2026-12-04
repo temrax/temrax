@@ -113,7 +113,7 @@ the exact request bytes), `outcome` and either `output` (closed per operation) o
 (`unsupported_operation`, `invalid_request`, `unreadable_tree`, `tool_failed`, `unavailable`).
 `parseStackResponse(response, request)` reads the response exactly in the record order above (at
 most 16 MiB), takes `version` by its exact token, and refuses a different operation or request
-digest with `mismatched_answer`; answers refer only to paths and steps of their request. Step bodies
+digest with `mismatched_answer`; answers refer only to paths and steps of their request (members of the requested group, files of the requested step of its test kind, listed cases only from a listing report). Step bodies
 in the protocol carry no `id`; the core computes it.
 
 | Operation   | Input                         | Output (part of REQ-STACK-001)                                                                                                                                                 |

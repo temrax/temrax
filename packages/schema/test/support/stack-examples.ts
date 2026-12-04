@@ -16,8 +16,8 @@ export const inputs: { [K in StackOperation]: Json } = {
   describe: {},
   layout: { paths: ['src/alpha.ts', 'test/alpha.test.ts'] },
   affected: { changed: ['README.md', 'src/alpha.ts'] },
-  steps: { groups: [{ group: 'toy-unit', members: ['test/alpha.test.ts'] }] },
-  inventory: { steps: [body], reports: [] },
+  steps: { groups: [{ group: 'toy-unit', members: draft.members }] },
+  inventory: { steps: [body], reports: [{ step: body.id, report: 'reports/toy-list.json' }] },
   evidence: { step: body, report: 'reports/toy-unit.xml', exit: 0 },
 };
 export const outputs: { [K in StackOperation]: Json } = {

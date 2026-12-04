@@ -38,6 +38,14 @@ function unique(values: readonly unknown[]): boolean {
 }
 const sum = (values: readonly number[]) =>
   values.reduce((total, value) => total + BigInt(value), 0n);
+/** Files of a step's cases: each one of its members, of its test kind. */
+function filesOfStep(
+  files: readonly { readonly path: string; readonly testKind: string }[],
+  step: StepBody,
+): boolean {
+  const members = new Set(step.members);
+  return files.every((file) => members.has(file.path) && file.testKind === step.testKind);
+}
 const sameList = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
@@ -153,10 +161,15 @@ const checks: {
     invalidUnless(output.unknown.every((path) => changed.has(path)));
   },
   steps(output, request) {
-    const groups = new Set(request.input.groups.map((group) => group.group));
+    const groups = new Map(
+      request.input.groups.map((group) => [group.group, new Set(group.members)] as const),
+    );
     for (const entry of output.steps) {
-      invalidUnless(groups.has(entry.group));
+      const members = groups.get(entry.group);
+      invalidUnless(members !== undefined);
       checkDraft(entry.step);
+      // A proposed step runs only members of the group it was asked for.
+      invalidUnless(entry.step.members.every((member) => members!.has(member)));
       // A listing command follows the argument rule of its step's own command.
       if (entry.listing !== null) {
         const { report: _report, ...command } = entry.listing;
@@ -174,9 +187,14 @@ const checks: {
         request.input.steps.map((step) => step.id),
       ),
     );
-    for (const entry of output.steps) {
+    const reported = new Set(request.input.reports.map((entry) => entry.step));
+    for (const [index, entry] of output.steps.entries()) {
       invalidUnless((entry.files !== null) === (entry.outcome === 'listed'));
-      if (entry.files !== null) invalidUnless(sortedUnique(entry.files.map((file) => file.path)));
+      if (entry.files === null) continue;
+      // Listed cases come from the report of a listing the core ran for this step.
+      invalidUnless(reported.has(entry.step));
+      invalidUnless(sortedUnique(entry.files.map((file) => file.path)));
+      invalidUnless(filesOfStep(entry.files, request.input.steps[index]!));
     }
   },
   evidence(output, request) {
@@ -184,6 +202,7 @@ const checks: {
     invalidUnless(output.step === request.input.step.id);
     invalidUnless(sum([cases.passed, cases.failed, cases.skipped]) === BigInt(cases.total));
     invalidUnless(sortedUnique(files.map((file) => file.path)));
+    invalidUnless(filesOfStep(files, request.input.step));
     invalidUnless(files.every((file) => file.failed <= file.cases));
     invalidUnless(sum(files.map((file) => file.cases)) === BigInt(cases.total));
     invalidUnless(sum(files.map((file) => file.failed)) === BigInt(cases.failed));

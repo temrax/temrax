@@ -341,6 +341,51 @@ test('a listing is command data under the argument rule; inventory takes its rep
   );
 });
 
+test('T1: an answer stays within its request: group members, step members and test kinds', () => {
+  const twins: [StackOperation, (m: Json) => void, boolean][] = [
+    // A proposed step runs only members of the group it was asked for.
+    [
+      'steps',
+      (m) => (m.output.steps[0].step.members = [...draft.members, 'zz/other.test.ts']),
+      false,
+    ],
+    ['steps', (m) => (m.output.steps[0].step.members = [draft.members[0]]), true],
+    // Listed files and evidence files are members of the requested step, of its test kind.
+    [
+      'inventory',
+      (m) => (m.output.steps[0].files[0].path = 'packages/toy/test/other.test.ts'),
+      false,
+    ],
+    ['inventory', (m) => (m.output.steps[0].files[0].testKind = 'integration'), false],
+    ['inventory', (m) => m.output.steps[0].files.pop(), true],
+    ['evidence', (m) => (m.output.files[0].path = 'packages/toy/test/other.test.ts'), false],
+    ['evidence', (m) => (m.output.files[0].testKind = 'integration'), false],
+  ];
+  for (const [operation, change, valid] of twins) {
+    const text = response(operation, change);
+    if (valid) assert.doesNotThrow(() => answer(operation, text), `${operation} ${change}`);
+    else refused(() => answer(operation, text), 'invalid_document', `${operation} ${change}`);
+  }
+  // Listed cases need the report of a listing the core ran for that step.
+  const unreported = stackRequestText('inventory', tree, { steps: [body], reports: [] } as never);
+  const reply = (entry: Json) =>
+    json({
+      protocol: 'temrax-stack',
+      version: 1,
+      operation: 'inventory',
+      request: stackRequestDigest(unreported),
+      outcome: 'answered',
+      output: { steps: [{ step: body.id, ...entry }] },
+    });
+  refused(
+    () => parseStackResponse(reply({ outcome: 'listed', files: [] }), unreported),
+    'invalid_document',
+    'listed without a report',
+  );
+  for (const outcome of ['not_listable', 'failed'])
+    assert.doesNotThrow(() => parseStackResponse(reply({ outcome, files: null }), unreported));
+});
+
 test('image evidence needs capture conditions and covers only an image obligation', () => {
   const imageStep = { ...draft, needs: { window: false, capture: true } };
   const imageBody = { id: stepIdentity(imageStep as never), ...imageStep };

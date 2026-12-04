@@ -213,6 +213,7 @@ const answerRow = (
 });
 const testSteps = (count: number) =>
   Array.from({ length: count }, (_, i) => identify({ ...body, members: [`t/${pad(i)}.test.ts`] }));
+const [M1, M2] = body.members as [string, string];
 const imageStep = identify({ ...body, needs: { window: false, capture: true } });
 const casesOf = (total: number, passed: number, failed: number, skipped: number) => ({
   total,
@@ -234,7 +235,10 @@ const bounds: Bound<Kind>[] = [
   requestRow('steps', 'input.groups[].members', 0, 4096, (input, n) => {
     input.groups[0].members = paths(n);
   }),
-  requestRow('inventory', 'input.steps', 1, 4096, (input, n) => (input.steps = testSteps(n))),
+  requestRow('inventory', 'input.steps', 1, 4096, (input, n) => {
+    input.steps = testSteps(n);
+    input.reports = [];
+  }),
   requestRow(
     'inventory',
     'input.reports',
@@ -256,6 +260,7 @@ const bounds: Bound<Kind>[] = [
     const step = structuredClone(body);
     change(step);
     request.input.steps = [identify(step)];
+    request.input.reports = [];
     return request;
   }),
   ...draftRows('request evidence', 'input.step.', (change) => {
@@ -379,11 +384,21 @@ const bounds: Bound<Kind>[] = [
       report: 'r.json',
     };
   }),
-  ...draftRows('answer steps', 'output.steps[].step.', (change) => {
-    const pair = { request: requestOf('steps'), output: structuredClone(outputs.steps) };
-    change(pair.output.steps[0].step);
-    return pair;
-  }),
+  ...draftRows(
+    'answer steps',
+    'output.steps[].step.',
+    (change) => {
+      const pair = { request: requestOf('steps'), output: structuredClone(outputs.steps) };
+      change(pair.output.steps[0].step);
+      pair.request.input.groups[0].members = pair.output.steps[0].step.members;
+      return pair;
+    },
+    {
+      members: {
+        impliedAbove: "a proposed step's members are members of the requested group, at most 4096",
+      },
+    },
+  ),
   answerRow(
     'inventory',
     'output.steps',
@@ -391,10 +406,11 @@ const bounds: Bound<Kind>[] = [
     4096,
     (p, n) => {
       p.request.input.steps = testSteps(n);
+      p.request.input.reports = [];
       p.output.steps = p.request.input.steps.map((step: Json) => ({
         step: step.id,
-        outcome: 'listed',
-        files: [],
+        outcome: 'not_listable',
+        files: null,
       }));
     },
     {
@@ -402,9 +418,25 @@ const bounds: Bound<Kind>[] = [
       impliedBelow: 'one entry per requested step in order, and a request names at least one',
     },
   ),
-  answerRow('inventory', 'output.steps[].files', 0, 4096, (p, n) => {
-    p.output.steps[0].files = paths(n).map((path) => ({ path, testKind: 'unit', cases: 0 }));
-  }),
+  answerRow(
+    'inventory',
+    'output.steps[].files',
+    0,
+    4096,
+    (p, n) => {
+      const step = identify({ ...body, members: paths(4096) });
+      p.request.input.steps = [step];
+      p.request.input.reports = [{ step: step.id, report: 'r.json' }];
+      p.output.steps = [
+        {
+          step: step.id,
+          outcome: 'listed',
+          files: paths(n).map((path) => ({ path, testKind: 'unit', cases: 0 })),
+        },
+      ];
+    },
+    { impliedAbove: "a listed file is one of the step's members, which are at most 4096" },
+  ),
   answerRow('inventory', 'output.steps[].files[].cases', 0, B, (p, n) => {
     p.output.steps[0].files[0].cases = n;
   }),
@@ -418,10 +450,10 @@ const bounds: Bound<Kind>[] = [
       p.output.cases = n <= B ? casesOf(n, n, 0, 0) : casesOf(n, B, 0, n - B);
       p.output.files =
         n <= B
-          ? [{ path: 'a.ts', testKind: 'unit', cases: n, failed: 0 }]
+          ? [{ path: M1, testKind: 'unit', cases: n, failed: 0 }]
           : [
-              { path: 'a.ts', testKind: 'unit', cases: B, failed: 0 },
-              { path: 'b.ts', testKind: 'unit', cases: n - B, failed: 0 },
+              { path: M1, testKind: 'unit', cases: B, failed: 0 },
+              { path: M2, testKind: 'unit', cases: n - B, failed: 0 },
             ];
     },
     {
@@ -443,7 +475,7 @@ const bounds: Bound<Kind>[] = [
           [field]: n,
           ...(n < 0 ? { [partner]: -n } : {}),
         };
-        p.output.files = [{ path: 'a.ts', testKind: 'unit', cases: Math.max(n, 0), failed: 0 }];
+        p.output.files = [{ path: M1, testKind: 'unit', cases: Math.max(n, 0), failed: 0 }];
       },
       {
         partners: [
@@ -462,7 +494,7 @@ const bounds: Bound<Kind>[] = [
     B,
     (p, n) => {
       p.output.cases = casesOf(n, 0, n, 0);
-      p.output.files = [{ path: 'a.ts', testKind: 'unit', cases: n, failed: n }];
+      p.output.files = [{ path: M1, testKind: 'unit', cases: n, failed: n }];
     },
     {
       partners: ['output.cases.total', 'output.files'],
@@ -470,10 +502,20 @@ const bounds: Bound<Kind>[] = [
       impliedBelow: "the files' failed counts, each at least 0, add up to the failed cases",
     },
   ),
-  answerRow('evidence', 'output.files', 0, 4096, (p, n) => {
-    p.output.cases = casesOf(0, 0, 0, 0);
-    p.output.files = paths(n).map((path) => ({ path, testKind: 'unit', cases: 0, failed: 0 }));
-  }),
+  answerRow(
+    'evidence',
+    'output.files',
+    0,
+    4096,
+    (p, n) => {
+      const step = identify({ ...body, members: paths(4096) });
+      p.request.input.step = step;
+      p.output.step = step.id;
+      p.output.cases = casesOf(0, 0, 0, 0);
+      p.output.files = paths(n).map((path) => ({ path, testKind: 'unit', cases: 0, failed: 0 }));
+    },
+    { impliedAbove: "a file is one of the step's members, which are at most 4096" },
+  ),
   answerRow(
     'evidence',
     'output.files[].cases',
@@ -484,10 +526,10 @@ const bounds: Bound<Kind>[] = [
       p.output.cases = casesOf(Math.max(n, 0), Math.max(n, 0), 0, 0);
       p.output.files =
         n >= 0
-          ? [{ path: 'a.ts', testKind: 'unit', cases: n, failed: 0 }]
+          ? [{ path: M1, testKind: 'unit', cases: n, failed: 0 }]
           : [
-              { path: 'a.ts', testKind: 'unit', cases: n, failed: 0 },
-              { path: 'b.ts', testKind: 'unit', cases: -n, failed: 0 },
+              { path: M1, testKind: 'unit', cases: n, failed: 0 },
+              { path: M2, testKind: 'unit', cases: -n, failed: 0 },
             ];
     },
     {
@@ -505,10 +547,10 @@ const bounds: Bound<Kind>[] = [
       p.output.cases = n >= 0 ? casesOf(n, 0, n, 0) : casesOf(1, 0, 0, 1);
       p.output.files =
         n >= 0
-          ? [{ path: 'a.ts', testKind: 'unit', cases: n, failed: n }]
+          ? [{ path: M1, testKind: 'unit', cases: n, failed: n }]
           : [
-              { path: 'a.ts', testKind: 'unit', cases: 0, failed: n },
-              { path: 'b.ts', testKind: 'unit', cases: 1, failed: -n },
+              { path: M1, testKind: 'unit', cases: 0, failed: n },
+              { path: M2, testKind: 'unit', cases: 1, failed: -n },
             ];
     },
     {
@@ -625,7 +667,7 @@ test('claim 8 bounds of the protocol and the result: each limit refused in isola
   );
   assert.ok(implied.every((text) => text.length > 20));
   assert.ok(
-    implied.length <= 20 && isolated >= 69,
+    implied.length <= 23 && isolated >= 66,
     `${implied.length} implied, ${isolated} isolated`,
   );
 });

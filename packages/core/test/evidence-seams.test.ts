@@ -95,10 +95,24 @@ test('REQ-STACK-001: the stub adapter answers all five parts over stdio', async 
   assert.doesNotThrow(() =>
     parseVerifyRecord(JSON.stringify({ schemaVersion: 1, kind: 'step', ...step }), 'step'),
   );
-  const inventory = await adapter.inventory([step]);
+  // Without the report of a listing, the step's cases are not listable before the run.
+  const unlisted = await adapter.inventory([step]);
+  assert.deepEqual(unlisted.outcome === 'answered' && unlisted.output.steps[0], {
+    step: step.id,
+    outcome: 'not_listable',
+    files: null,
+  });
+  // The core runs the listing command as data and passes its report; then the cases are listed.
+  const listing = proposed!.listing!;
+  assert.deepEqual(listing.args, ['--list', 'test/alpha.test.ts']);
+  writeFileSync(join(root, listing.report), 'test/alpha.test.ts 2\n');
+  const inventory = await adapter.inventory([step], [{ step: step.id, report: listing.report }]);
   assert.deepEqual(inventory.outcome === 'answered' && inventory.output.steps[0]!.files, [
     { path: 'test/alpha.test.ts', testKind: 'unit', cases: 2 },
   ]);
+  // An unreadable report is a failed listing, never an empty one.
+  const failed = await adapter.inventory([step], [{ step: step.id, report: 'reports/none.txt' }]);
+  assert.equal(failed.outcome === 'answered' && failed.output.steps[0]!.outcome, 'failed');
   writeFileSync(join(root, 'reports', 'toy-unit.txt'), 'test/alpha.test.ts 2 0\n');
   const evidence = await adapter.evidence(step, 'reports/toy-unit.txt', 0);
   assert.equal(evidence.outcome, 'answered');
