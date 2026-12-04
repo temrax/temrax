@@ -99,10 +99,11 @@ forged tree can point a file entry at a tag), or a ref name Git refuses is `appr
 
 Git runs from the full path the caller gives, with an argument vector built here from an allow-list
 of plumbing subcommands, without user or system configuration, hooks, a file-system monitor,
-replace objects, grafts, lazy fetch or any transport, with literal pathspecs, and with
-`core.ignorecase` set to how the platform's file system compares names (without case on Windows
-and macOS); the approval commits name an invented identity and are not signed. A file read at a
-commit must be a blob object itself, never a tag that leads to one.
+replace objects, grafts, commit-graph files, lazy fetch or any transport, with literal pathspecs,
+and with `core.ignorecase` false on every platform; the hooks folder and the graft file it names
+lie below this module's own file, so they can never exist. The approval commits name an invented
+identity and are not signed. A file read at a commit must be a blob object itself, never a tag that
+leads to one.
 
 ## Starting a plan (claims 2 and 11)
 
@@ -135,10 +136,14 @@ decides:
    counts as changed), a link that is not a link to the same target, a file that is not a regular
    file with exactly the bytes of its blob (Git hashes it without any conversion: no attribute,
    line-end, encoding or filter applies, so a checkout that converts line ends is not the bound
-   tree) or, except on Windows, which records none, without the executable bit its mode says; or an
-   untracked file is there that the `.gitignore` files in the working tree do not ignore (named
-   against a fresh index read from the head's tree; the repository's exclude file and configured
-   exclude files are not read). The repository's own index is not trusted for the working tree:
+   tree) or, except on Windows, which records none, whose owner executable bit differs from its mode
+   (`100644` allows no execute bit at all); a path with a line feed or carriage return cannot be
+   named to Git exactly and counts as changed; or a folder of the tree holds an entry that is not a
+   file, folder or link (a FIFO, a socket, a device); or an untracked file or folder, an empty one
+   included, is there that the `.gitignore` files in the working tree do not ignore (named against a
+   fresh index read from the head's tree; the repository's exclude file and configured exclude files
+   are not read). Names compare with their case: a name whose case differs from the tree is
+   another file. The repository's own index is not trusted for the working tree:
    its assume-unchanged and skip-worktree bits and its stat data play no part. Ignored files are
    not part of the bound tree, and a `.gitignore` file that is itself untracked can ignore itself;
    what execution reads from them is the execution's concern.

@@ -5,9 +5,10 @@
 // read before anything else and must hold only keys that start no program and move no path.
 import { execFile } from 'node:child_process';
 import type { Stats } from 'node:fs';
-import { lstat, mkdtemp, readlink, rm } from 'node:fs/promises';
+import { lstat, mkdtemp, readdir, readlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { VerifyRefusal } from './refusal.ts';
 
 /** A repository and the Git executable (a full path, never searched for) that reads it. */
@@ -34,10 +35,13 @@ const subcommands: ReadonlySet<string> = new Set([
   'commit-tree',
   'update-ref',
 ]);
-// Windows and macOS file systems compare names without case by default.
-const foldsNames = process.platform === 'win32' || process.platform === 'darwin';
-// A hooks folder that never exists: `update-ref` never starts the repository's own hooks.
-const noHooks = '/dev/null/temrax-no-hooks';
+// Paths that can never exist, on every platform: their parent is this module's own file in the
+// trusted installation (on Windows `/dev/null/...` would be an ordinary path on the current drive).
+const moduleFile = fileURLToPath(import.meta.url);
+/** A hooks folder that never exists: `update-ref` never starts the repository's own hooks. */
+export const noHooksPath = join(moduleFile, 'no-hooks');
+/** A graft file that never exists: `info/grafts` cannot add parents to a commit. */
+export const noGraftsPath = join(moduleFile, 'no-grafts');
 // A fixed, visibly invented identity: an approval commit names no person.
 const identity = {
   GIT_AUTHOR_NAME: 'Temrax verify',
@@ -56,8 +60,7 @@ function environment(): NodeJS.ProcessEnv {
     GIT_CONFIG_SYSTEM: '/dev/null',
     GIT_CONFIG_GLOBAL: '/dev/null',
     GIT_NO_REPLACE_OBJECTS: '1',
-    // A graft file that never exists: `info/grafts` cannot add parents to a commit.
-    GIT_GRAFT_FILE: '/dev/null/temrax-no-grafts',
+    GIT_GRAFT_FILE: noGraftsPath,
     GIT_NO_LAZY_FETCH: '1',
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',
@@ -94,13 +97,17 @@ export function runGit(
         '-c',
         'protocol.allow=never',
         '-c',
-        `core.hooksPath=${noHooks}`,
+        `core.hooksPath=${noHooksPath}`,
         '-c',
         'core.fsmonitor=false',
-        // Names compare as the file system compares them: on a case-sensitive one, a case variant
-        // of a tracked path is another, untracked file.
+        // Names compare with their case on every file system: a name whose case differs from the
+        // tree is another, untracked file (on a file system without case this fails closed).
         '-c',
-        `core.ignorecase=${foldsNames}`,
+        'core.ignorecase=false',
+        // Commits are read from their objects, never from a commit-graph file that could name
+        // other parents.
+        '-c',
+        'core.commitGraph=false',
         ...args,
       ],
       {
@@ -215,8 +222,9 @@ async function isTreeOnDisk(target: GitRepository, entries: readonly TreeEntry[]
   const files: TreeEntry[] = [];
   const links: { readonly object: string; readonly bytes: Buffer }[] = [];
   for (const entry of entries) {
-    // A path holding a line feed cannot be named on a line to Git.
-    if (entry.path.includes('\n')) return false;
+    // A path is named to Git on a line of its own, which Git reads with a trailing carriage return
+    // dropped: a path with a line feed or carriage return cannot be named exactly.
+    if (/[\n\r]/u.test(entry.path)) return false;
     const path = join(target.repository, ...entry.path.split('/'));
     let status: Stats;
     try {
@@ -231,8 +239,10 @@ async function isTreeOnDisk(target: GitRepository, entries: readonly TreeEntry[]
       links.push({ object: entry.object, bytes: await readlink(path, { encoding: 'buffer' }) });
     } else if (entry.mode === '100644' || entry.mode === '100755') {
       if (!status.isFile()) return false;
-      const executable = (status.mode & 0o111) !== 0;
-      if (recordsExecutableBit && executable !== (entry.mode === '100755')) return false;
+      // Git calls a file executable by its owner bit; a plain file has no execute bit at all.
+      const matchesMode =
+        entry.mode === '100755' ? (status.mode & 0o100) !== 0 : (status.mode & 0o111) === 0;
+      if (recordsExecutableBit && !matchesMode) return false;
       files.push(entry);
     } else return false;
   }
@@ -241,7 +251,8 @@ async function isTreeOnDisk(target: GitRepository, entries: readonly TreeEntry[]
       await gitText(
         target,
         ['hash-object', '--no-filters', '--stdin-paths'],
-        Buffer.from(files.map((file) => file.path).join('\n') + '\n', 'utf8'),
+        // `./` first: Git would unquote a line that starts with a quote.
+        Buffer.from(files.map((file) => './' + file.path).join('\n') + '\n', 'utf8'),
       )
     )
       .split('\n')
@@ -270,15 +281,18 @@ export async function isWorkingTreeClean(target: GitRepository, commit: string) 
   const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
   if (staged.code === 1) return false;
   if (staged.code !== 0) throw new VerifyRefusal('git_failed');
-  if (!(await isTreeOnDisk(target, await treeEntries(target, commit)))) return false;
-  // Untracked files are named against a fresh index read from the commit's tree.
+  const entries = await treeEntries(target, commit);
+  if (!(await isTreeOnDisk(target, entries))) return false;
+  if (await holdsSpecialEntry(target, entries)) return false;
+  // Untracked files and folders (empty ones too) are named against a fresh index read from the
+  // commit's tree.
   const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
   try {
     const index = join(folder, 'index');
     await gitText(target, ['read-tree', commit], undefined, index);
     const others = await gitText(
       target,
-      ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z'],
+      ['ls-files', '--others', '--directory', '--exclude-per-directory=.gitignore', '-z'],
       undefined,
       index,
     );
@@ -286,6 +300,27 @@ export async function isWorkingTreeClean(target: GitRepository, commit: string) 
   } finally {
     await rm(folder, { recursive: true, force: true });
   }
+}
+
+/**
+ * Whether a folder of the tree holds an entry Git does not list at all: anything but a file, a
+ * folder or a link (a FIFO, a socket, a device). The repository's own `.git` at the root is skipped.
+ */
+async function holdsSpecialEntry(target: GitRepository, entries: readonly TreeEntry[]) {
+  const folders = [
+    '',
+    ...entries.filter((entry) => entry.mode === '040000').map((entry) => entry.path),
+  ];
+  for (const folder of folders) {
+    const listing = await readdir(join(target.repository, ...folder.split('/').filter(Boolean)), {
+      withFileTypes: true,
+    });
+    for (const entry of listing) {
+      if (folder === '' && entry.name === '.git') continue;
+      if (!entry.isFile() && !entry.isDirectory() && !entry.isSymbolicLink()) return true;
+    }
+  }
+  return false;
 }
 
 /** Whether the commit's tree holds a gitlink (a submodule) anywhere. */
