@@ -393,8 +393,14 @@ test('stale outputs and reports of an earlier attempt are removed before the nex
   const beta = result(run, world, 'beta');
   assert.ok(beta.outcome === 'blocked' && beta.reason === 'no_results');
   // A report path naming a tracked file, or the same file in another case, blocks the obligation
-  // before any dispatch.
-  for (const path of ['docs/toy.md', 'DOCS/toy.md', 'Docs/new-report.json']) {
+  // before any dispatch. A new file in a folder that differs from a tracked one only in case is that
+  // folder only where the file system folds case (Windows, macOS); elsewhere it is a folder of its own.
+  const foldsCase = existsSync(join(checkout, 'DOCS'));
+  for (const path of [
+    'docs/toy.md',
+    'DOCS/toy.md',
+    ...(foldsCase ? ['Docs/new-report.json'] : []),
+  ]) {
     const tracked = await executionWorld(t);
     const obligations = tracked.obligations((step) =>
       step.class === 'test' ? { report: { path, stdout: true } } : {},
