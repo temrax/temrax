@@ -41,6 +41,8 @@ function readDirections(register: string) {
             'runner-node',
             'runner-vitest',
             'runner-playwright',
+            'stack-python',
+            'runner-pytest',
           ]
         : number === 15
           ? ['temrax', 'mcp']
