@@ -363,6 +363,31 @@ export async function untrackedFiles(
   }
 }
 
+/**
+ * Every untracked entry of the working tree with no ignore rule applied, against a fresh index read
+ * from the commit's tree: files by path, and a folder that holds nothing tracked as one entry ending
+ * in `/` (so an ignored dependency folder is one entry).
+ */
+export async function untrackedEntries(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly string[]> {
+  const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+  try {
+    const index = join(folder, 'index');
+    await gitText(target, ['read-tree', commit], undefined, index);
+    const others = await gitText(
+      target,
+      ['ls-files', '--others', '--directory', '-z'],
+      undefined,
+      index,
+    );
+    return others.split('\0').filter((path) => path.length > 0);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
 /** Every file, link and folder of the commit's tree with its mode and object, as Git lists it. */
 export async function trackedEntries(
   target: GitRepository,

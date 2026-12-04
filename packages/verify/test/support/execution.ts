@@ -97,6 +97,8 @@ export interface ExecutionWorld {
   readonly released: string[];
   /** Set to make every later hold release throw it. */
   refuseRelease: { error: unknown };
+  /** Called while a hold is acquired (the wait), with the request; and the holds' runtime limit. */
+  onAcquire: { run: (request: string) => void; deadline: number | null };
   readonly acquired: { readonly request: string; readonly acquisition: string }[];
   /** Obligations for every admitted step: qualified, with a toy report for test steps. */
   obligations(
@@ -185,6 +187,7 @@ export async function executionWorld(
   const witnessed: Witnessed[] = [];
   const released: string[] = [];
   const refuseRelease: { error: unknown } = { error: undefined };
+  const onAcquire: ExecutionWorld['onAcquire'] = { run: () => {}, deadline: null };
   const acquired: { request: string; acquisition: string }[] = [];
   const checkout = world.toy.repository;
   const obligations: ExecutionWorld['obligations'] = (change = () => ({})) =>
@@ -210,11 +213,12 @@ export async function executionWorld(
       async acquire(request) {
         const acquisition = (++holds).toString(16).padStart(32, '0');
         acquired.push({ request: request.request, acquisition });
+        onAcquire.run(request.request);
         const hold: Hold = {
           acquisition,
           entry: request.request === 'exclusive' ? 'window' : 'load',
           slots: request.request === 'exclusive' ? [] : [1],
-          deadline: Date.now() + 60000,
+          deadline: onAcquire.deadline ?? Date.now() + 60000,
           environment: {},
           async run(command: RunCommand, _options?: RunOptions) {
             const member = command.args
@@ -292,6 +296,7 @@ export async function executionWorld(
     witnessed,
     released,
     refuseRelease,
+    onAcquire,
     acquired,
     obligations,
     input,
