@@ -6,15 +6,33 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StepDraft } from '@temrax/core/evidence';
+import type { StepBody } from '@temrax/schema/verify';
 import { findProjectCompiler } from './compiler.ts';
-import type { StackRunner } from './runners.ts';
+import type { RunnerObligation, StackRunner } from './runners.ts';
 
-/** Where a test step's report goes: below the checkout's own `.temrax/reports/` folder. */
-export function reportPath(group: string): string {
-  return `.temrax/reports/${group}.xml`;
+/**
+ * Where a test step's report goes: below the checkout's own `.temrax/reports/` folder, named after
+ * the step's label with the runner's report extension (`xml` or `json`).
+ */
+export function reportPath(label: string, extension = 'xml'): string {
+  return `.temrax/reports/${label}.${extension}`;
 }
-export function listingPath(group: string): string {
-  return `.temrax/reports/${group}.list.json`;
+const reportPattern = /^\.temrax\/reports\/([a-z][a-z0-9_-]{0,63})\.(?:xml|json)$/u;
+
+/**
+ * Where the listing of the step whose report is `report` goes, `null` for a path that is not a
+ * report path. It derives from the report path, which the step's identity binds, never from the
+ * label, which it does not.
+ */
+export function listingPath(report: string): string | null {
+  const label = reportPattern.exec(report)?.[1];
+  return label === undefined ? null : `.temrax/reports/${label}.list.json`;
+}
+
+/** The step's report: its one output in report form, `null` without exactly one. */
+export function reportOf(step: Pick<StepBody, 'outputs'>): string | null {
+  const reports = step.outputs.filter((output) => reportPattern.test(output));
+  return reports.length === 1 ? reports[0]! : null;
 }
 
 export type FixedSteps =
@@ -72,24 +90,24 @@ export function fixedSteps(root: string): FixedSteps {
   };
 }
 
-/** The test step of one group, run by `runner` over `members`. */
+/** The test step of one obligation, labelled `label`, run by `runner`. */
 export function testStep(
   runner: StackRunner,
-  group: string,
-  members: readonly string[],
+  label: string,
+  obligation: RunnerObligation,
 ): StepDraft {
-  const report = reportPath(group);
+  const report = reportPath(label, runner.reportExtension);
   return {
-    label: group,
+    label,
     class: 'test',
     testKind: runner.testKind,
     runner: runner.runner,
-    members: [...members],
-    command: runner.command(members, report),
+    members: [...obligation.members],
+    command: runner.command(obligation, report),
     inputs: 'repository',
-    outputs: [report],
+    outputs: [...runner.outputs(report)],
     resources: [],
-    needs: { window: false, capture: false },
+    needs: { window: false, capture: obligation.capture },
     fixed: false,
     risks: [],
     criteria: [],

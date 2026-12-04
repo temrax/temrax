@@ -21,7 +21,7 @@ test('top', () => {});
 
 function project(t: TestContext, files: Readonly<Record<string, string>>): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-runner-node-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
@@ -66,24 +66,23 @@ test('a file without tests is no case though Node reports it as passed; a test i
     'sub/empty.test.mjs': '',
     'sub/one.test.mjs': "import test from 'node:test';\ntest('one', () => {});\n",
   });
-  const empty = readNodeEvidence(run(root, ['sub/empty.test.mjs']));
-  assert.equal(empty.outcome, 'read');
-  assert.deepEqual(empty.outcome === 'read' && empty.cases, {
-    total: 0,
-    passed: 0,
-    failed: 0,
-    skipped: 0,
+  // A run without a single case is no result (claim 18).
+  assert.deepEqual(readNodeEvidence(run(root, ['sub/empty.test.mjs'])), {
+    outcome: 'refused',
+    reason: 'empty_run',
   });
-  const one = readNodeEvidence(run(root, ['sub/one.test.mjs']));
-  assert.equal(one.outcome === 'read' && one.cases.passed, 1);
+  const both = readNodeEvidence(run(root, ['sub/empty.test.mjs', 'sub/one.test.mjs']));
+  assert.deepEqual(both.outcome === 'read' && [both.cases.total, both.files[0]!.cases], [1, 0]);
 });
 
 test('a file that ends its process early loses its cases and never counts them as passed', (t) => {
   const root = project(t, {
     'early.test.mjs': "import test from 'node:test';\ntest('a', () => {});\nprocess.exit(0);\n",
   });
-  const evidence = readNodeEvidence(run(root, ['early.test.mjs']));
-  assert.equal(evidence.outcome === 'read' && evidence.cases.total, 0);
+  assert.deepEqual(readNodeEvidence(run(root, ['early.test.mjs'])), {
+    outcome: 'refused',
+    reason: 'empty_run',
+  });
 });
 
 test('a file whose process fails after passing cases fails the step', (t) => {
@@ -155,8 +154,10 @@ test('a top-level case named after its own file counts as the file entry, nested
     'y.test.mjs':
       "import test, { describe } from 'node:test';\ndescribe('s', () => { test('y.test.mjs', () => {}); });\n",
   });
-  const top = readNodeEvidence(run(root, ['x.test.mjs']));
-  assert.equal(top.outcome === 'read' && top.cases.total, 0);
+  assert.deepEqual(readNodeEvidence(run(root, ['x.test.mjs'])), {
+    outcome: 'refused',
+    reason: 'empty_run',
+  });
   const nested = readNodeEvidence(run(root, ['y.test.mjs']));
   assert.equal(nested.outcome === 'read' && nested.cases.total, 1);
 });

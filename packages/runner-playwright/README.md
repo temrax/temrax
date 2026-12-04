@@ -1,0 +1,31 @@
+# @temrax/runner-playwright
+
+The `playwright` runner plugin (REQ-STACK-006, REQ-STACK-010): `playwright test` read through
+Playwright's own JUnit reporter on stdout, its cases listed before the run with `--list
+--reporter=json`, and image evidence only for an image obligation under proven capture conditions.
+It depends on `@temrax/schema` and `@temrax/core` only (dependency table row 3) and runs inside a
+stack adapter's process. Design: [docs/design/stack-runners.md](../../docs/design/stack-runners.md).
+
+- **Tests:** for a project that lists `@playwright/test` (as a version string), the spec files
+  below the configuration's `testDir`, read from the text in a static subset
+  (`readConfiguration`; the root without a configuration); unknown when the configuration is
+  outside it or changes which files are tests, or Playwright is not installed inside the checkout.
+  The listing must show the same folder and Playwright's default patterns for every project.
+- **Obligations (whole suite):** a project without a `<spec>-snapshots/` folder runs all its cases
+  in one step; a project with one gets a functional step (`--grep-invert=.@image`) and an image
+  step (`--grep=.@image`, `needs.capture`).
+- **Command:** tool `playwright` (the core resolves it to the project's Node and launcher) with
+  `test --reporter=json --retries=0 --forbid-only --update-snapshots=none` and the selection (report
+  `<label>.json`); listing `test --list --reporter=json --forbid-only` and the selection; report
+  and listing on stdout.
+- **Qualification:** only the step of the project's own obligations; an image step also needs
+  `captureConditions` proven (installed Playwright, its headless shell as a folder in the browser
+  store, headless, a literal configuration of allowed settings `keepsCapture` accepts), else
+  `capture_unproven`.
+- **Evidence:** the report (Playwright's JSON, every attempt) must equal the listing case by case
+  (file, titles, project); a listing or report with errors, a listing with no case, a case passed
+  only on a retry (also next to a real failure), a run without a case or an exit code that
+  contradicts the report refuses; image entries (case and capture digests) and the capture
+  fingerprint only for an
+  image step, each case with a baseline for the platform; anything else throws
+  `PlaywrightReportRefusal`, which the adapter answers `tool_failed`.
