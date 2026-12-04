@@ -1,0 +1,219 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import { CiRefusal } from '@temrax/core/ci';
+import { actionsApi, ghCommand, ghEnvironment, type GhAnswer } from '@temrax/ci-github-actions';
+import { GitHubStub, head, repository } from './support/github-stub.ts';
+
+const refusal = (code: string) => (error: unknown) =>
+  error instanceof CiRefusal && error.code === code;
+const encode = (text: string) => new TextEncoder().encode(text);
+const answer = (text: string): GhAnswer => ({ exit: 0, stdout: encode(text) });
+const run = {
+  id: 47000000001,
+  head_sha: head,
+  path: '.github/workflows/temrax-verify.yml',
+  display_title: 'temrax verify ' + '0'.repeat(32),
+  event: 'workflow_dispatch',
+  status: 'completed',
+  conclusion: 'success',
+  run_attempt: 1,
+  repository: { full_name: repository },
+};
+const runs = (entries: unknown[], total = entries.length) =>
+  JSON.stringify({ total_count: total, workflow_runs: entries });
+
+async function listed(text: string | GhAnswer) {
+  const stub = new GitHubStub();
+  stub.answers.push({ match: /\/runs\?/, answer: typeof text === 'string' ? answer(text) : text });
+  return actionsApi(repository, stub).workflowRuns('temrax-verify.yml', head);
+}
+
+test('claim 8: a run answer reads its used fields exactly and ignores the rest', async () => {
+  const [read] = await listed(runs([{ ...run, extra: { nested: [1, 'x'] } }]));
+  assert.deepEqual(read, {
+    id: '47000000001',
+    repository,
+    path: run.path,
+    event: 'workflow_dispatch',
+    head,
+    title: run.display_title,
+    attempt: 1,
+    status: 'completed',
+    conclusion: 'success',
+  });
+  const [waiting] = await listed(runs([{ ...run, status: 'queued', conclusion: null }]));
+  assert.equal(waiting!.conclusion, null);
+});
+
+test('claim 8: malformed, unknown or contradicting run answers refuse', async () => {
+  const token = 'gh' + 'o_' + 'Z'.repeat(36);
+  const bad: [string, string][] = [
+    ['not JSON', '{'],
+    ['an array', '[]'],
+    ['duplicate key', runs([run]).replace('{', '{"total_count":0,')],
+    ['prototype key', runs([run]).replace('{', '{"__proto__":{},')],
+    ['byte order mark', '﻿' + runs([run])],
+    ['secret shape', runs([{ ...run, display_title: token }])],
+    ['unknown status', runs([{ ...run, status: 'done' }])],
+    ['unknown conclusion', runs([{ ...run, conclusion: 'green' }])],
+    ['completed without conclusion', runs([{ ...run, conclusion: null }])],
+    ['running with conclusion', runs([{ ...run, status: 'in_progress' }])],
+    ['id as text', runs([{ ...run, id: '47000000001' }])],
+    ['fractional id', runs([{ ...run, id: 1.5 }])],
+    ['id beyond 2^53 - 1', runs([run]).replace('47000000001', '9007199254740993')],
+    ['zero id', runs([{ ...run, id: 0 }])],
+    ['short head', runs([{ ...run, head_sha: head.slice(1) }])],
+    ['attempt zero', runs([{ ...run, run_attempt: 0 }])],
+    ['missing title', runs([{ ...run, display_title: undefined }])],
+    ['repository as text', runs([{ ...run, repository: repository }])],
+    ['bad repository name', runs([{ ...run, repository: { full_name: 'x' } }])],
+    ['fewer than counted', runs([run], 0)],
+    ['list as object', JSON.stringify({ total_count: 1, workflow_runs: { 0: run } })],
+  ];
+  for (const [label, text] of bad)
+    await assert.rejects(listed(text), refusal('invalid_response'), label);
+  // A list longer than one page is refused rather than read in part.
+  await assert.rejects(listed(runs([run], 101)), refusal('too_many_entries'));
+  const page = Array.from({ length: 101 }, (_, index) => ({ ...run, id: index + 1 }));
+  await assert.rejects(listed(runs(page)), refusal('invalid_response'));
+  // A failed or stopped call is a refusal with a fixed code; its output is never read.
+  await assert.rejects(listed({ exit: 1, stdout: encode(runs([run])) }), refusal('call_failed'));
+  await assert.rejects(listed({ exit: null, stdout: encode(runs([run])) }), refusal('call_failed'));
+});
+
+test('claim 8: artifact, branch and dispatch answers are read exactly', async () => {
+  const stub = new GitHubStub();
+  const api = actionsApi(repository, stub);
+  const artifact = {
+    id: 5,
+    name: 'temrax-x-1',
+    size_in_bytes: 10,
+    expired: false,
+    workflow_run: { id: 7, head_sha: head },
+  };
+  const list = (entries: unknown[]) =>
+    answer(JSON.stringify({ total_count: entries.length, artifacts: entries }));
+  stub.answers.push({ match: /artifacts\?/, answer: list([artifact]) });
+  assert.deepEqual(await api.runArtifacts('7'), [
+    { id: '5', name: 'temrax-x-1', size: 10, expired: false, run: '7', head },
+  ]);
+  stub.answers.push({ match: /artifacts\?/, answer: list([{ ...artifact, workflow_run: null }]) });
+  assert.deepEqual((await api.runArtifacts('7'))[0]!.run, null);
+  for (const broken of [
+    { ...artifact, expired: 'false' },
+    { ...artifact, size_in_bytes: -1 },
+    { ...artifact, workflow_run: { id: 7 } },
+    { ...artifact, name: 5 },
+  ]) {
+    stub.answers.push({ match: /artifacts\?/, answer: list([broken]) });
+    await assert.rejects(api.runArtifacts('7'), refusal('invalid_response'));
+  }
+  const ref = (fields: object) =>
+    answer(
+      JSON.stringify({ ref: 'refs/heads/main', object: { sha: head, type: 'commit' }, ...fields }),
+    );
+  stub.answers.push({ match: /git\/ref/, answer: ref({}) });
+  assert.equal(await api.branchHead('main'), head);
+  for (const fields of [
+    { ref: 'refs/heads/main-2' },
+    { object: { sha: head, type: 'tag' } },
+    { object: { sha: head.toUpperCase(), type: 'commit' } },
+  ]) {
+    stub.answers.push({ match: /git\/ref/, answer: ref(fields) });
+    await assert.rejects(api.branchHead('main'), refusal('invalid_response'));
+  }
+  stub.answers.push({ match: /dispatches/, answer: answer('{"workflow_run_id":1}') });
+  await assert.rejects(
+    api.dispatchWorkflow('temrax-verify.yml', 'main', {}),
+    refusal('invalid_response'),
+  );
+  stub.answers.push({ match: /zip$/, answer: answer('') });
+  await assert.rejects(api.artifactArchive('5', 100), refusal('invalid_response'));
+  stub.answers.push({ match: /zip$/, answer: answer('x'.repeat(101)) });
+  await assert.rejects(api.artifactArchive('5', 100), refusal('call_failed'));
+});
+
+test('token: calls carry only checked values; anything else refuses before a process starts', async () => {
+  const stub = new GitHubStub();
+  const api = actionsApi(repository, stub);
+  const token = 'gh' + 'p_' + 'Y'.repeat(36);
+  await assert.rejects(api.branchHead(token), refusal('invalid_request'));
+  await assert.rejects(api.branchHead('main --jq .'), refusal('invalid_request'));
+  await assert.rejects(api.workflowRuns('x.yml --paginate', head), refusal('invalid_request'));
+  await assert.rejects(api.runArtifacts('7 -F x=1'), refusal('invalid_request'));
+  await assert.rejects(api.artifactArchive('07', 10), refusal('invalid_request'));
+  await assert.rejects(api.dispatchWorkflow('x.yml', '-X', {}), refusal('invalid_request'));
+  assert.deepEqual(stub.calls, []);
+});
+
+test('token: the gh child gets no host or repository override and prompts for nothing', () => {
+  const environment = ghEnvironment({
+    PATH: '/toy/bin',
+    GH_HOST: 'other.example',
+    gh_repo: 'other/repo',
+    GH_DEBUG: 'api',
+    DEBUG: '1',
+    GH_CONFIG_DIR: '/toy/gh',
+  });
+  assert.deepEqual(Object.keys(environment).sort(), [
+    'GH_CONFIG_DIR',
+    'GH_NO_UPDATE_NOTIFIER',
+    'GH_PROMPT_DISABLED',
+    'NO_COLOR',
+    'PATH',
+  ]);
+});
+
+const folder = mkdtempSync(join(tmpdir(), 'temrax-gh-'));
+after(() => rmSync(folder, { recursive: true, force: true }));
+const standIn = join(folder, 'gh-stand-in.mjs');
+writeFileSync(
+  standIn,
+  [
+    "import { readFileSync } from 'node:fs';",
+    'const [mode] = process.argv.slice(2);',
+    "const input = readFileSync(0, 'utf8');",
+    "process.stderr.write('gh' + 'p_' + 'X'.repeat(36) + ' diagnostic\\n');",
+    "if (mode === 'echo') process.stdout.write(JSON.stringify({ args: process.argv.slice(3), input, host: process.env.GH_HOST ?? null, prompt: process.env.GH_PROMPT_DISABLED }));",
+    "if (mode === 'big') process.stdout.write('x'.repeat(5000));",
+    "if (mode === 'fail') process.exitCode = 4;",
+    "if (mode === 'hang') setTimeout(() => {}, 60000);",
+  ].join('\n'),
+);
+const command = (mode: string, timeout = 30_000) =>
+  ghCommand({ program: process.execPath, prefix: [standIn, mode], timeout });
+
+test('gh: the program gets the argument vector and stdin as given, without a shell', async () => {
+  process.env.GH_HOST = 'other.example';
+  try {
+    const args = ['api', '--method', 'GET', 'repos/a/b;echo x', '$(x)', '`y`'];
+    const result = await command('echo').run(args, encode('{"k":"v"}'), 4096);
+    assert.equal(result.exit, 0);
+    assert.deepEqual(JSON.parse(new TextDecoder().decode(result.stdout)), {
+      args,
+      input: '{"k":"v"}',
+      host: null,
+      prompt: '1',
+    });
+  } finally {
+    delete process.env.GH_HOST;
+  }
+});
+
+test('gh: a failure, a stop, too much output or a missing program is no answer', async () => {
+  assert.equal((await command('fail').run([], null, 10)).exit, 4);
+  assert.equal((await command('big').run([], null, 4096)).exit, null);
+  assert.equal((await command('hang', 300).run([], null, 4096)).exit, null);
+  const missing = ghCommand({ program: join(folder, 'no-such-program') });
+  assert.equal((await missing.run([], null, 10)).exit, null);
+  // The refusal a caller sees names only the fixed code, never the program's stderr.
+  const api = actionsApi(repository, command('fail'));
+  await assert.rejects(api.branchHead('main'), (error: unknown) => {
+    assert.ok(error instanceof CiRefusal);
+    assert.equal(error.message, 'call_failed');
+    return true;
+  });
+});

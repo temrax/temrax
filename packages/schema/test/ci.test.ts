@@ -1,0 +1,197 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import {
+  CiRecordRefusal,
+  ciRecordLimits,
+  parseCiRecord,
+  type CiRecordKind,
+} from '@temrax/schema/ci';
+import dispatchSchema from '@temrax/schema/ci-dispatch-v1.schema.json' with { type: 'json' };
+import resultSchema from '@temrax/schema/ci-shard-result-v1.schema.json' with { type: 'json' };
+
+// Invented records; values in the form of a secret are assembled at run time.
+type Json = Record<string, any>;
+const hex = (digit: string, length: number) => digit.repeat(length);
+const step = (digit: string) => hex(digit, 64);
+const dispatch = (): Json => ({
+  schemaVersion: 1,
+  kind: 'ci-dispatch',
+  provider: 'github-actions',
+  repository: 'toy-owner/toy-repo',
+  workflow: 'temrax-verify.yml',
+  ref: 'main',
+  head: hex('a', 40),
+  nonce: hex('b', 32),
+  shards: [[step('1'), step('3')], [step('2')]],
+});
+const shardResult = (): Json => ({
+  schemaVersion: 1,
+  kind: 'ci-shard-result',
+  repository: 'toy-owner/toy-repo',
+  head: hex('a', 40),
+  nonce: hex('b', 32),
+  run: '4711',
+  shard: 1,
+  shards: 2,
+  obligations: [
+    { step: step('1'), outcome: 'passed', evidence: [step('d')] },
+    { step: step('3'), outcome: 'blocked', evidence: [] },
+  ],
+});
+const examples: Record<CiRecordKind, () => Json> = {
+  'ci-dispatch': dispatch,
+  'ci-shard-result': shardResult,
+};
+function refused(text: string, kind: CiRecordKind, code: string, label = text): void {
+  assert.throws(
+    () => parseCiRecord(text, kind),
+    (error) => error instanceof CiRecordRefusal && error.code === code,
+    label.slice(0, 200),
+  );
+}
+const variant = (kind: CiRecordKind, change: (record: Json) => void) => {
+  const record = examples[kind]();
+  change(record);
+  return JSON.stringify(record);
+};
+
+test('claim 8: each record reads; version, kind, fields and structure are read exactly', () => {
+  for (const kind of Object.keys(examples) as CiRecordKind[]) {
+    const text = JSON.stringify(examples[kind]());
+    assert.deepEqual(parseCiRecord(text, kind), JSON.parse(text));
+    refused(text.replace('"schemaVersion":1', '"schemaVersion":2'), kind, 'unsupported_version');
+    for (const token of ['1.5', '0', '"1"', 'null'])
+      refused(
+        text.replace('"schemaVersion":1', '"schemaVersion":' + token),
+        kind,
+        'invalid_document',
+      );
+    const other = kind === 'ci-dispatch' ? 'ci-shard-result' : 'ci-dispatch';
+    refused(text, other, 'invalid_document', 'kind ' + kind);
+    for (const field of Object.keys(examples[kind]()))
+      refused(
+        variant(kind, (record) => delete record[field]),
+        kind,
+        'invalid_document',
+        field,
+      );
+    refused(
+      variant(kind, (record) => (record.extra = null)),
+      kind,
+      'invalid_document',
+    );
+    refused(text.slice(0, -1), kind, 'invalid_json');
+    refused(text.replace('{', '{"kind":"x",'), kind, 'invalid_document', 'duplicate key');
+    refused(text.replace('{', '{"__proto__":{},'), kind, 'invalid_document', 'prototype key');
+    const token = 'gh' + 'p_' + 'A'.repeat(36);
+    refused(
+      variant(kind, (record) => (record.nonce = token)),
+      kind,
+      'secret_value',
+    );
+    refused(' '.repeat(ciRecordLimits[kind] + 1), kind, 'invalid_document', 'size');
+  }
+  assert.equal(dispatchSchema.properties.kind.const, 'ci-dispatch');
+  assert.equal(resultSchema.properties.kind.const, 'ci-shard-result');
+});
+
+test('claim 8: identifiers of the bound target are read in their fixed forms', () => {
+  const accepted: [string, string][] = [
+    ['repository', 'a/b'],
+    ['repository', 'o-w-n/x.y_z-1'],
+    ['workflow', 'ci.yaml'],
+    ['ref', 'release/v1.2'],
+    ['ref', 'feature_x'],
+  ];
+  for (const [field, value] of accepted)
+    parseCiRecord(
+      variant('ci-dispatch', (record) => (record[field] = value)),
+      'ci-dispatch',
+    );
+  const refusedValues: [string, string][] = [
+    ['repository', 'owner'],
+    ['repository', 'owner/..'],
+    ['repository', 'owner/.'],
+    ['repository', '-owner/repo'],
+    ['repository', 'own--er/repo'],
+    ['repository', 'owner/re po'],
+    ['repository', 'owner/repo/extra'],
+    ['repository', 'owner/repo?x=1'],
+    ['workflow', '../ci.yml'],
+    ['workflow', 'ci.yml/x'],
+    ['workflow', 'ci.json'],
+    ['workflow', 'dir/ci.yml'],
+    ['ref', 'refs/heads/main'.replace('refs/heads/', '/')],
+    ['ref', 'a..b'],
+    ['ref', 'a/'],
+    ['ref', 'a.lock'],
+    ['ref', 'a.lock/b'],
+    ['ref', 'a.'],
+    ['ref', '-x'],
+    ['ref', 'a b'],
+    ['ref', 'a?b'],
+    ['ref', 'a%2fb'],
+    ['head', hex('a', 64)],
+    ['head', hex('A', 40)],
+    ['nonce', hex('b', 31)],
+    ['provider', 'gitlab-ci'],
+  ];
+  for (const [field, value] of refusedValues)
+    refused(
+      variant('ci-dispatch', (record) => (record[field] = value)),
+      'ci-dispatch',
+      'invalid_document',
+      field + ' ' + value,
+    );
+});
+
+test('claim 8: a dispatch deals each step once, in order, onto 1 to 32 shards', () => {
+  const cases: [string, (record: Json) => void][] = [
+    ['unsorted shard', (record) => (record.shards[0] = [step('3'), step('1')])],
+    ['step twice in a shard', (record) => (record.shards[0] = [step('1'), step('1')])],
+    ['step in two shards', (record) => (record.shards[1] = [step('1')])],
+    ['empty shard', (record) => record.shards.push([])],
+    ['no shard', (record) => (record.shards = [])],
+    ['33 shards', (record) => (record.shards = Array.from({ length: 33 }, () => [step('1')]))],
+    ['short step', (record) => (record.shards[1] = ['2'.repeat(63)])],
+  ];
+  for (const [label, change] of cases)
+    refused(variant('ci-dispatch', change), 'ci-dispatch', 'invalid_document', label);
+});
+
+test('claim 8: a shard result binds shard, run and evidence exactly', () => {
+  const cases: [string, (record: Json) => void][] = [
+    ['shard beyond shards', (record) => (record.shard = 3)],
+    ['shard zero', (record) => (record.shard = 0)],
+    ['fractional shard', (record) => (record.shard = 1.5)],
+    ['run with a leading zero', (record) => (record.run = '04711')],
+    ['run as a number', (record) => (record.run = 4711)],
+    ['run beyond 2^53 - 1', (record) => (record.run = '9007199254740993')],
+    ['unsorted obligations', (record) => record.obligations.reverse()],
+    ['step twice', (record) => (record.obligations[1].step = step('1'))],
+    ['passed without evidence', (record) => (record.obligations[0].evidence = [])],
+    [
+      'failed without evidence',
+      (record) => Object.assign(record.obligations[0], { outcome: 'failed', evidence: [] }),
+    ],
+    ['evidence twice', (record) => (record.obligations[0].evidence = [step('d'), step('d')])],
+    ['unknown outcome', (record) => (record.obligations[0].outcome = 'skipped')],
+    ['no obligations', (record) => (record.obligations = [])],
+    ['evidence path', (record) => (record.obligations[0].evidence = ['../' + step('d')])],
+  ];
+  for (const [label, change] of cases)
+    refused(variant('ci-shard-result', change), 'ci-shard-result', 'invalid_document', label);
+  // The twins: the same shapes inside the rules read.
+  parseCiRecord(
+    variant('ci-shard-result', (record) => (record.run = '9007199254740991')),
+    'ci-shard-result',
+  );
+  parseCiRecord(
+    variant('ci-shard-result', (record) => (record.obligations[1].evidence = [step('e')])),
+    'ci-shard-result',
+  );
+  parseCiRecord(
+    variant('ci-shard-result', (record) => (record.shard = 2)),
+    'ci-shard-result',
+  );
+});

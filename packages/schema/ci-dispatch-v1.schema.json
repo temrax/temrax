@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CI record: Dispatch, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "ci-dispatch" },
+    "provider": { "enum": ["github-actions"] },
+    "repository": { "$ref": "#/$defs/repository" },
+    "workflow": { "$ref": "#/$defs/workflow" },
+    "ref": { "$ref": "#/$defs/branch" },
+    "head": { "$ref": "#/$defs/commit" },
+    "nonce": { "$ref": "#/$defs/nonce" },
+    "shards": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "type": "array",
+        "minItems": 1,
+        "maxItems": 4096,
+        "items": { "$ref": "#/$defs/step" }
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "provider",
+    "repository",
+    "workflow",
+    "ref",
+    "head",
+    "nonce",
+    "shards"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.\\.?$)[A-Za-z0-9._-]{1,100}$"
+    },
+    "workflow": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\\.ya?ml$" },
+    "branch": {
+      "type": "string",
+      "pattern": "^(?=.{1,200}$)(?!.*\\.\\.)(?!.*(?:\\.lock|\\.)(?:/|$))[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*$"
+    },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "nonce": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "step": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

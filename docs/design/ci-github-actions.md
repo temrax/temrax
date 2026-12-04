@@ -18,8 +18,8 @@ adapters do not depend on each other, so the GitHub calls this needs live in the
 
 **GitHub access.** Only through the `gh` CLI with an argument vector the adapter builds, never a
 shell: `gh api --hostname github.com --method <GET|POST> <endpoint>`, with a fixed allow-list of
-six endpoints of the one bound repository (branch head, workflow dispatch, workflow runs, one run,
-its artifacts, one artifact archive). Every value in an endpoint is checked first (repository
+five endpoints of the one bound repository (branch head, workflow dispatch, workflow runs of a head,
+run artifacts, one artifact archive). Every value in an endpoint is checked first (repository
 `owner/name`, workflow file name, branch name, 40-hex head, decimal IDs); a request body goes on
 stdin. The child gets the caller's environment without `GH_HOST`, `GH_REPO` and `GH_DEBUG`; its
 stderr is never read; a failed call refuses with a fixed code. Answers are read exactly: size
