@@ -21,7 +21,11 @@ in `@temrax/schema/junit`.
 **Tier 1 (REQ-STACK-003).** Every change affects every runner's whole suite: `affected` answers all
 test files, one group per runner, and names the changed paths no layout rule maps as `unknown`.
 A runner that cannot read the project, an empty suite or a file two runners claim is `unavailable`,
-never an empty selection. Test steps take the whole tree as input; the adapter offers no reuse.
+never an empty selection; so is a whole-suite runner whose obligation keeps no member. A runner
+that cannot read the project names its reason: `nodeStack(...).diagnose()` lists each such runner
+with it, for the operator, since the protocol answers only `unavailable`. Test steps take the whole
+tree as input; the adapter offers no reuse. An obligation that names a workspace member `folder`
+runs there, with its report and listing below `<folder>/.temrax/reports/`.
 Tier 2 (runner-aware selection) and tier 3 (reuse, after bench evidence) are later packages.
 
 **Layout.** `test` for a file a composed runner runs; `configuration` for manifests, lock files,
@@ -52,7 +56,12 @@ starts with `-` (Node hands each file to a child process, which would read it as
 script of another shape, any other script or a broken manifest is unknown; only a project without
 a `test` script, or whose script plainly runs the tool of another shipped runner (`vitest …`,
 `playwright …`), has no tests of this runner, so a runner that does not apply never blocks the
-others. It qualifies only the exact step it builds (`runner_unqualified` otherwise,
+others. In a workspace (`@temrax/core/workspaces`) the root's script alone says nothing about a
+member: a declaration outside the fixed form is unknown (`workspace_unread`), and so is a member
+whose own `test` script is anything but absent or plainly another shipped runner's tool
+(`member_tests`: `node --test`, a wrapper or another tool); members' scripts are not run as steps of
+their own. Unknown answers name their reason (`manifest_unread`, `script_unread`,
+`option_like_file`, `workspace_unread`, `member_tests`). It qualifies only the exact step it builds (`runner_unqualified` otherwise,
 `capture_unproven` for an image obligation) and has no list mode, so its inventory is
 `not_listable` and the core compares case growth on the run's own report. Reading the report
 (claim 18):
