@@ -119,3 +119,21 @@ Every event has `schemaVersion` 1, `kind`, `eventId` (64 lowercase hex digits: S
 | `gap`                  | `dimension` (`usage`, `cost`, `time`, `attribution`, `source`), `reason`, `records` of at least 1                                                                                           |
 
 Rules beyond the JSON Schema: timestamps must exist in the calendar; a `usage` event carries at least one count, so missing usage is a `gap` and never zero; only a `gap` may have a `null` format version. No field holds a prompt, answer, path or transcript: every string is an enum, timestamp, digest, commit, version, model name or identifier, and no identifier, version or model name contains a space, slash, backslash, colon or at sign (model names may also contain `[` and `]`, at most 128 characters). The only free text is the optional single-line `note` of at most 256 characters on `intervention` and `amendment`; the reader refuses it with `free_text_refused` unless the caller passes `{ freeText: true }` from the observation settings. Within an admitted note the reader refuses fixed secret shapes; shortening or pseudonymizing paths in it is the privacy filter's work before the record is written. A journal entry has its own `schemaVersion` 1 and wraps one `event` with `sequence`, `recordedAt` and `previous` (SHA-256 of the previous entry line, `null` exactly at sequence 0); an unknown inner event version is `unsupported_version`. Version 1 of the event is frozen on merge like the other contracts.
+
+# JUnit XML reports
+
+`@temrax/schema/junit` exports `readJUnit(bytes)`, `JUnitRefusal` and the types (REQ-STACK-002):
+the minimum test result format, read from a runner's exact report bytes. It accepts the subset
+Node's, Vitest's and Playwright's JUnit reporters write: UTF-8 of at most 32 MiB
+(`maximumJUnitBytes`), an optional XML 1.0 declaration (encoding UTF-8), comments, the elements
+`testsuites` (the root), `testsuite`, `testcase`, `failure`, `error`, `skipped`, `system-out`,
+`system-err`, `properties` and `property` with their allowed children, attributes, text, CDATA
+sections and the five predefined and numeric character references. It refuses `invalid_xml` for
+text that is not well-formed in that subset (a document type, a processing instruction, a
+namespace prefix, a repeated attribute, an unknown or unterminated reference, a control character,
+a byte order mark) and `invalid_report` for a well-formed document of another shape (an unknown
+element or root, text or CDATA in a structural element, a case or suite without a name, a case
+with two outcomes, nesting deeper than 64, more than 32 MiB). The result lists every `testcase`
+with the names of its enclosing suites, `classname`, `file`, its outcome (`passed`, `failed`,
+`errored`, `skipped`), its properties and its `system-out` text, and counts the suites. What a case
+means is each runner's reading.

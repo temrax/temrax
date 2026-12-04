@@ -1,0 +1,205 @@
+// Claim 18 at the runner boundary: the evidence of `node --test` read from real reports of Node's
+// own JUnit reporter, produced in the test's own folder from invented test files.
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { nodeTestCommand } from '../src/command.ts';
+import { readNodeEvidence } from '../src/evidence.ts';
+
+const toyTests = `import test, { describe } from 'node:test';
+describe('toy suite', () => {
+  test('adds', () => {});
+  test('skipped', { skip: true }, () => {});
+  describe('inner', () => { test('deep', () => {}); });
+});
+test('top', () => {});
+`;
+
+function project(t: TestContext, files: Readonly<Record<string, string>>): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-runner-node-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+
+/** Runs the runner's own command in `root` the way the core would, with a clean environment. */
+function run(
+  root: string,
+  members: readonly string[],
+  environment: Record<string, string> = {},
+  report = 'reports/node.xml',
+) {
+  // Node does not create the report's folder; the core prepares a step's output folders.
+  mkdirSync(join(root, 'reports'), { recursive: true });
+  const command = nodeTestCommand(members, report);
+  const env: Record<string, string | undefined> = { ...process.env, ...environment };
+  if (!('NODE_TEST_CONTEXT' in environment)) delete env['NODE_TEST_CONTEXT'];
+  const result = spawnSync(process.execPath, [...command.args], { cwd: root, env });
+  let bytes: Uint8Array;
+  try {
+    bytes = readFileSync(join(root, report));
+  } catch {
+    bytes = new Uint8Array();
+  }
+  return { members, report: bytes, exit: result.status, root };
+}
+
+test('a passing suite reads as its leaf cases, per file', (t) => {
+  const root = project(t, { 'a.test.mjs': toyTests });
+  const evidence = readNodeEvidence(run(root, ['a.test.mjs']));
+  assert.deepEqual(evidence, {
+    outcome: 'read',
+    cases: { total: 4, passed: 3, failed: 0, skipped: 1 },
+    files: [{ path: 'a.test.mjs', cases: 4, passed: 3, failed: 0, skipped: 1, fileFailed: false }],
+  });
+});
+
+test('a file without tests is no case though Node reports it as passed; a test is one', (t) => {
+  const root = project(t, {
+    'sub/empty.test.mjs': '',
+    'sub/one.test.mjs': "import test from 'node:test';\ntest('one', () => {});\n",
+  });
+  const empty = readNodeEvidence(run(root, ['sub/empty.test.mjs']));
+  assert.equal(empty.outcome, 'read');
+  assert.deepEqual(empty.outcome === 'read' && empty.cases, {
+    total: 0,
+    passed: 0,
+    failed: 0,
+    skipped: 0,
+  });
+  const one = readNodeEvidence(run(root, ['sub/one.test.mjs']));
+  assert.equal(one.outcome === 'read' && one.cases.passed, 1);
+});
+
+test('a file that ends its process early loses its cases and never counts them as passed', (t) => {
+  const root = project(t, {
+    'early.test.mjs': "import test from 'node:test';\ntest('a', () => {});\nprocess.exit(0);\n",
+  });
+  const evidence = readNodeEvidence(run(root, ['early.test.mjs']));
+  assert.equal(evidence.outcome === 'read' && evidence.cases.total, 0);
+});
+
+test('a file whose process fails after passing cases fails the step', (t) => {
+  const root = project(t, {
+    'late.test.mjs': "import test from 'node:test';\ntest('a', () => {});\nprocess.exitCode = 1;\n",
+    'broken.test.mjs': 'this is not a module\n',
+  });
+  const late = readNodeEvidence(run(root, ['late.test.mjs']));
+  assert.deepEqual(late.outcome === 'read' && late.cases, {
+    total: 2,
+    passed: 1,
+    failed: 1,
+    skipped: 0,
+  });
+  const broken = readNodeEvidence(run(root, ['broken.test.mjs']));
+  assert.equal(broken.outcome === 'read' && broken.files[0]!.fileFailed, true);
+});
+
+test('a nested test context writes no report: no result, never green', (t) => {
+  const root = project(t, { 'a.test.mjs': toyTests });
+  const nested = run(root, ['a.test.mjs'], { NODE_TEST_CONTEXT: 'child-v8' });
+  assert.equal(nested.exit, 0);
+  assert.deepEqual(readNodeEvidence(nested), { outcome: 'refused', reason: 'unreadable_report' });
+  assert.equal(readNodeEvidence(run(root, ['a.test.mjs'])).outcome, 'read');
+});
+
+test('a case from a file outside the members refuses; the same report with it reads', (t) => {
+  const root = project(t, { 'a.test.mjs': toyTests, 'b.test.mjs': toyTests });
+  const both = run(root, ['a.test.mjs', 'b.test.mjs']);
+  assert.deepEqual(readNodeEvidence({ ...both, members: ['a.test.mjs'] }), {
+    outcome: 'refused',
+    reason: 'foreign_file',
+  });
+  assert.equal(readNodeEvidence(both).outcome, 'read');
+});
+
+test('a member the report does not account for refuses', (t) => {
+  const root = project(t, { 'a.test.mjs': toyTests, 'b.test.mjs': toyTests });
+  const one = run(root, ['a.test.mjs']);
+  assert.deepEqual(readNodeEvidence({ ...one, members: ['a.test.mjs', 'b.test.mjs'] }), {
+    outcome: 'refused',
+    reason: 'missing_member',
+  });
+});
+
+test('an exit code that contradicts the report refuses', (t) => {
+  const root = project(t, {
+    'a.test.mjs': toyTests,
+    'f.test.mjs': "import test from 'node:test';\ntest('f', () => { throw new Error('toy'); });\n",
+  });
+  const passing = run(root, ['a.test.mjs']);
+  const failing = run(root, ['f.test.mjs']);
+  assert.equal(failing.exit, 1);
+  for (const [input, exit] of [
+    [passing, 1],
+    [passing, null],
+    [failing, 0],
+  ] as const)
+    assert.deepEqual(readNodeEvidence({ ...input, exit }), {
+      outcome: 'refused',
+      reason: 'inconsistent_exit',
+    });
+  assert.equal(readNodeEvidence(failing).outcome, 'read');
+});
+
+test('a top-level case named after its own file counts as the file entry, nested it is a case', (t) => {
+  const root = project(t, {
+    'x.test.mjs': "import test from 'node:test';\ntest('x.test.mjs', () => {});\n",
+    'y.test.mjs':
+      "import test, { describe } from 'node:test';\ndescribe('s', () => { test('y.test.mjs', () => {}); });\n",
+  });
+  const top = readNodeEvidence(run(root, ['x.test.mjs']));
+  assert.equal(top.outcome === 'read' && top.cases.total, 0);
+  const nested = readNodeEvidence(run(root, ['y.test.mjs']));
+  assert.equal(nested.outcome === 'read' && nested.cases.total, 1);
+});
+
+test('a report Node could not write is no result', (t) => {
+  const root = project(t, { 'a.test.mjs': toyTests });
+  const unwritten = run(root, ['a.test.mjs'], {}, 'missing/node.xml');
+  assert.notEqual(unwritten.exit, 0);
+  assert.deepEqual(readNodeEvidence(unwritten), {
+    outcome: 'refused',
+    reason: 'unreadable_report',
+  });
+});
+
+test('a failing todo test counts as skipped, as Node counts it', (t) => {
+  const root = project(t, {
+    'todo.test.mjs': [
+      "import test from 'node:test';",
+      "test('later', { todo: true }, () => { throw new Error('toy'); });",
+      "test('now', () => {});",
+      '',
+    ].join('\n'),
+  });
+  const result = run(root, ['todo.test.mjs']);
+  assert.equal(result.exit, 0);
+  assert.deepEqual(readNodeEvidence(result), {
+    outcome: 'read',
+    cases: { total: 2, passed: 1, failed: 0, skipped: 1 },
+    files: [
+      { path: 'todo.test.mjs', cases: 2, passed: 1, failed: 0, skipped: 1, fileFailed: false },
+    ],
+  });
+});
+
+test('a report in a foreign namespace is no result', (t) => {
+  const root = project(t, { 'a.test.mjs': toyTests });
+  const real = run(root, ['a.test.mjs']);
+  const text = Buffer.from(real.report)
+    .toString('utf8')
+    .replace('<testsuites>', '<testsuites xmlns="urn:toy">');
+  assert.deepEqual(readNodeEvidence({ ...real, report: Buffer.from(text, 'utf8') }), {
+    outcome: 'refused',
+    reason: 'unreadable_report',
+  });
+  assert.equal(readNodeEvidence(real).outcome, 'read');
+});

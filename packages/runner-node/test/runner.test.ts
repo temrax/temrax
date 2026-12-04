@@ -1,0 +1,174 @@
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, relative, sep } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { StepDraft } from '@temrax/core/evidence';
+import { readJUnit } from '@temrax/schema/junit';
+import { stepDraftIsCanonical } from '@temrax/schema/verify';
+import {
+  findNodeTestFiles,
+  nodeRunner,
+  nodeTestCommand,
+  readNodeTestScript,
+} from '@temrax/runner-node';
+
+function project(t: TestContext, files: Readonly<Record<string, string>>): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-runner-node-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+const oneTest = "import test from 'node:test';\ntest('one', () => {});\n";
+function step(members: readonly string[], overrides: Partial<StepDraft> = {}): StepDraft {
+  const report = '.temrax/reports/node.xml';
+  return {
+    label: 'node',
+    class: 'test',
+    testKind: 'node',
+    runner: 'node',
+    members: [...members],
+    command: nodeTestCommand(members, report),
+    inputs: 'repository',
+    outputs: [report],
+    resources: [],
+    needs: { window: false, capture: false },
+    fixed: false,
+    risks: [],
+    criteria: [],
+    ...overrides,
+  };
+}
+
+test('the command is node --test with the JUnit reporter and a canonical step', () => {
+  const draft = step(['a.test.mjs', 'sub/b.test.ts']);
+  assert.deepEqual(draft.command, {
+    tool: 'node',
+    args: [
+      '--test',
+      '--test-reporter=junit',
+      '--test-reporter-destination=.temrax/reports/node.xml',
+      'a.test.mjs',
+      'sub/b.test.ts',
+    ],
+    cwd: '.',
+  });
+  assert.equal(stepDraftIsCanonical(draft), true);
+});
+
+test('the runner qualifies only the step it builds', () => {
+  const runner = nodeRunner({ root: tmpdir() });
+  const own = step(['a.test.mjs']);
+  assert.deepEqual(runner.qualify(own), { outcome: 'qualified', reason: null });
+  const passedThrough = {
+    ...own,
+    command: { ...own.command, args: [...own.command.args, '--import=./evil.mjs'] },
+  };
+  const otherTool = { ...own, command: { ...own.command, tool: 'npx' } };
+  const otherRunner = { ...own, runner: 'vitest' };
+  const twoReports = { ...own, outputs: [...own.outputs, 'more.xml'] };
+  const window = { ...own, needs: { window: true, capture: false } };
+  for (const draft of [passedThrough, otherTool, otherRunner, twoReports, window])
+    assert.deepEqual(runner.qualify(draft), { outcome: 'blocked', reason: 'runner_unqualified' });
+  assert.deepEqual(runner.qualify({ ...own, needs: { window: false, capture: true } }), {
+    outcome: 'blocked',
+    reason: 'capture_unproven',
+  });
+});
+
+test('the runner has no list mode: its inventory comes from the run', () => {
+  const runner = nodeRunner({ root: tmpdir() });
+  assert.equal(runner.listing(['a.test.mjs'], '.temrax/reports/node.list.json'), null);
+});
+
+test('the test script is read by its grammar; any other shape is unknown, never empty', () => {
+  assert.deepEqual(readNodeTestScript('node --test "test/*.test.mjs" src/**/*.test.ts'), {
+    outcome: 'read',
+    patterns: ['test/*.test.mjs', 'src/**/*.test.ts'],
+  });
+  for (const script of [
+    'node --test',
+    'node  --test "test/*.test.mjs"',
+    'node --enable-source-maps --test "test/*.test.mjs"',
+    'node --test --import=./setup.mjs "test/*.test.mjs"',
+    'node --test "test/*.test.mjs" && echo done',
+    'node --test ../outside/*.test.mjs',
+    'node --test /abs/*.test.mjs',
+    'node --test  "a.test.mjs"',
+    'node --test "C:/x/*.test.mjs"',
+    'pnpm run test:node',
+    'npm test --workspaces',
+    'vitest run && node --test "a.test.mjs"',
+    'vitest run; node --test',
+    'vitest --test',
+    'playwright test node',
+    'tsx --test a.test.ts',
+    '',
+    42,
+    null,
+  ])
+    assert.deepEqual(readNodeTestScript(script), { outcome: 'unknown' }, String(script));
+  // No script, or one that plainly runs another shipped runner's tool, has no tests of this runner.
+  for (const script of [undefined, 'vitest run', 'vitest', 'playwright test --project=chromium'])
+    assert.deepEqual(readNodeTestScript(script), { outcome: 'other' }, String(script));
+});
+
+test('test files are found as Node finds them, node_modules left out', (t) => {
+  const root = project(t, {
+    'package.json': JSON.stringify({
+      scripts: { test: 'node --test "test/**/*.test.mjs" "src/*.test.ts"' },
+    }),
+    'test/a.test.mjs': oneTest,
+    'test/deep/b.test.mjs': oneTest,
+    'test/node_modules/c.test.mjs': oneTest,
+    'test/support.mjs': '',
+    'src/d.test.ts': "import test from 'node:test';\ntest('d', () => {});\n",
+  });
+  const found = findNodeTestFiles(root, ['test/**/*.test.mjs', 'src/*.test.ts']);
+  assert.deepEqual(found, ['src/d.test.ts', 'test/a.test.mjs', 'test/deep/b.test.mjs']);
+  // Ask the authority: the files Node itself runs for the same patterns.
+  const env = { ...process.env };
+  delete env['NODE_TEST_CONTEXT'];
+  spawnSync(
+    process.execPath,
+    [
+      '--test',
+      '--test-reporter=junit',
+      '--test-reporter-destination=ran.xml',
+      'test/**/*.test.mjs',
+      'src/*.test.ts',
+    ],
+    { cwd: root, env },
+  );
+  const ran = readJUnit(readFileSync(join(root, 'ran.xml'))).cases.map((entry) =>
+    relative(root, entry.file!).split(sep).join('/'),
+  );
+  assert.deepEqual([...new Set(ran)].sort(), found);
+  assert.deepEqual(nodeRunner({ root }).tests(), { outcome: 'found', files: found });
+});
+
+test('a broken manifest has unknown tests; a project of another tool has none of this runner', (t) => {
+  for (const manifest of ['{', '[]', '{"scripts":[]}', '{"scripts":{"test":7}}']) {
+    const broken = project(t, { 'package.json': manifest });
+    assert.deepEqual(nodeRunner({ root: broken }).tests(), { outcome: 'unknown' }, manifest);
+  }
+  for (const manifest of ['{}', '{"scripts":{}}', '{"scripts":{"test":"vitest run"}}']) {
+    const other = project(t, { 'package.json': manifest });
+    assert.deepEqual(
+      nodeRunner({ root: other }).tests(),
+      { outcome: 'found', files: [] },
+      manifest,
+    );
+  }
+});
+
+test('evidence of a step the runner did not build refuses', (t) => {
+  const root = project(t, { 'a.test.mjs': oneTest });
+  const runner = nodeRunner({ root });
+  const foreign = { id: 'f'.repeat(64), ...step(['a.test.mjs'], { runner: 'vitest' }) };
+  assert.throws(() => runner.evidence(new Uint8Array(), foreign, 0), { name: 'NodeReportRefusal' });
+});
