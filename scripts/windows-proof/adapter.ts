@@ -285,7 +285,11 @@ async function proof() {
       if (mode === 'hold')
         assert(sameProcess(observed.get('orphan')!, observe(crashRun).get('orphan')));
       if (mode === 'wrong-type') {
-        assert.deepEqual(inspect(crashTree), { state: 'unconfirmed', reason: 'cleanup-pending' });
+        const pending = inspect(crashTree);
+        assert.equal(pending.state === 'unconfirmed' && pending.reason, 'cleanup-pending');
+        // The cleanup ran and could not confirm an empty job: its answer is the kept cause.
+        assert.equal(pending.state === 'unconfirmed' && pending.helper?.cause.call, 'cleanup');
+        assert.equal(pending.state === 'unconfirmed' && pending.helper?.cause.status, 4);
         await blocked();
         writeFileSync(join(work, 'release.job'), '');
         await witness;

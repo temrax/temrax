@@ -80,7 +80,9 @@ leases, never persisted).
   reason `runtime_limit`: the hold stays, `cancelRequested()` is then true and a further run
   refuses `cancel_requested`. The outcome is `ended` (exit code, output `complete` or
   `incomplete`, the cancel reason or `null`), `launch_failed`, `crash_cleanup`, or `unconfirmed`
-  with the supervisor's reason; an unconfirmed run keeps the hold.
+  with the supervisor's reason; an unconfirmed run keeps the hold. When the supervisor's helper
+  failed, `launch_failed` and `unconfirmed` carry `helper`, the failure with its cause; a helper
+  failure before anything was reserved refuses the run `helper_start_failed` or `policy_blocked`.
 - `release()` ends the leases and frees the hold. It refuses `run_active` while a run of the hold
   is under way or its latest run has no confirmed end, `end_unconfirmed` while a lease does not
   report `ended` (the hold stays), `not_held` once released, and `not_holder` when the record names
@@ -173,7 +175,9 @@ state root must be such a folder (as the CLI's state folder below the user's hom
 
 `SlotRefusal` carries one code: `deadline_passed`, `cancelled`, `window_not_offered`,
 `invalid_request`, `state_unreadable`, `state_busy`, `state_conflict`, `identity_unavailable`,
-`not_held`, `not_holder`, `run_active`, `cancel_requested`, `resource_refused`, `end_unconfirmed`.
+`helper_start_failed`, `policy_blocked`, `not_held`, `not_holder`, `run_active`, `cancel_requested`,
+`resource_refused`, `end_unconfirmed`. A refusal the supervisor's helper caused carries `helper`,
+the failure with its cause.
 
 ## Boundaries
 

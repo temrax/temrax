@@ -141,6 +141,7 @@ plus `errors` the number of those that failed, `skipped` at least its skipped ca
 declaration takes lowercase names and XML white space only. The result lists every `testcase`
 with the names of its enclosing suites, `classname`, `file`, its outcome (`passed`, `failed`,
 `errored`, `skipped`, or `skipped_failure` for a skip with a failure, as Node writes a failing
-`todo` test), the `type` of its skip, its properties and its `system-out` text, and counts the
-suites. What a case
+`todo` test), the `type` of its skip, its properties and its `system-out` text, counts the
+suites and gives each suite's written counts (`suiteCounts`, in document order) for a runner whose
+reporter writes them more exactly. What a case
 means is each runner's reading.

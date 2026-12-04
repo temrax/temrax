@@ -63,6 +63,9 @@ importers:
       '@temrax/runner-playwright':
         specifier: workspace:0.0.0
         version: link:../runner-playwright
+      '@temrax/runner-pytest':
+        specifier: workspace:0.0.0
+        version: link:../runner-pytest
       '@temrax/runner-vitest':
         specifier: workspace:0.0.0
         version: link:../runner-vitest
@@ -75,6 +78,9 @@ importers:
       '@temrax/stack-node':
         specifier: workspace:0.0.0
         version: link:../stack-node
+      '@temrax/stack-python':
+        specifier: workspace:0.0.0
+        version: link:../stack-python
       '@temrax/supervisor':
         specifier: workspace:0.0.0
         version: link:../supervisor
@@ -144,6 +150,15 @@ importers:
         specifier: workspace:0.0.0
         version: link:../schema
 
+  packages/runner-pytest:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
   packages/runner-vitest:
     dependencies:
       '@temrax/core':
@@ -168,6 +183,15 @@ importers:
         version: link:../supervisor
 
   packages/stack-node:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
+  packages/stack-python:
     dependencies:
       '@temrax/core':
         specifier: workspace:0.0.0

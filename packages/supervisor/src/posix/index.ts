@@ -1,10 +1,11 @@
-import { connectIO } from '../io.ts';
+import { connectIO, firstErrorBytes } from '../io.ts';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPathText } from '@temrax/core';
+import { callCause, classifyHelper, LaunchUnconfirmed, recordFirstCause } from '../helper.ts';
 import { prepare } from './compiler.ts';
 import {
   canonicalPath,
@@ -29,13 +30,14 @@ export async function start(
   const timeout = validateCommand(command);
   mkdirSync(slot, { recursive: true, mode: 0o700 });
   slot = canonicalPath(resolve(slot));
+  // Before the reservation exists: a build failure proves the job never started.
   const executable = prepare(slot);
   const { ticket, launch } = reserve(slot, command, requestId, timeout);
   if (!launch) return ticket;
   try {
     return await launchReserved(executable, ticket, command, timeout);
-  } catch {
-    throw new Error('launch-unconfirmed', { cause: ticket });
+  } catch (error) {
+    throw new LaunchUnconfirmed(ticket, error);
   }
 }
 
@@ -46,6 +48,25 @@ async function launchReserved(
   timeout: number,
 ): Promise<Ticket> {
   const folder = directory(ticket);
+  const since = Date.now();
+  // What made the launch fail, classified with its cause first; then the reservation is sealed.
+  // A seal that fails proves nothing and replaces nothing: the caller reads the job's state.
+  // The helper's own first error line before the launch was confirmed (stream launches).
+  let errors = (): Buffer => Buffer.alloc(0);
+  const failed = (report: Parameters<typeof callCause>[2]) => {
+    const failure = classifyHelper(
+      callCause('keeper', executable, { stderr: errors(), ...report }),
+      since,
+    );
+    // The launch's failure is the job's first cause, recorded before anything else can fail.
+    recordFirstCause(folder, failure.record);
+    try {
+      seal(folder, ticket.token);
+    } catch {
+      // The reservation stays unsealed; its state stays unconfirmed.
+    }
+    return failure;
+  };
   let child;
   try {
     child = spawn(
@@ -65,10 +86,14 @@ async function launchReserved(
       },
     );
   } catch (error) {
-    seal(folder, ticket.token);
-    throw error;
+    throw failed({ error });
   }
   connectIO(child, command);
+  errors = firstErrorBytes(child);
+  let outputClosed = false;
+  child.once('close', () => {
+    outputClosed = true;
+  });
   let spawnError: Error | undefined;
   child.once('error', (error) => {
     spawnError = error;
@@ -77,16 +102,17 @@ async function launchReserved(
   const deadline = Date.now() + 15000;
   do {
     if (spawnError) {
-      seal(folder, ticket.token);
-      throw spawnError;
+      throw failed({ error: spawnError });
     }
     const state = inspect(ticket);
     if (state.state === 'confirmed-end' || ('root' in state && state.root)) return ticket;
     if (child.exitCode !== null || child.signalCode !== null) {
-      seal(folder, ticket.token);
-      throw new Error('launch-unconfirmed', { cause: ticket });
+      // The helper died: its last error output may still be in flight; wait for it, briefly.
+      const until = Date.now() + 1000;
+      while (!outputClosed && Date.now() < until) await delay(10);
+      throw failed({ status: child.exitCode, signal: child.signalCode });
     }
     await delay(10);
   } while (Date.now() < deadline);
-  throw new Error('launch-unconfirmed', { cause: ticket });
+  throw new Error('launch-timeout');
 }
