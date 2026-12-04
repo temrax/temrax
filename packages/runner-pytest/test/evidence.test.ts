@@ -5,6 +5,7 @@ import test from 'node:test';
 import {
   junitIdentity,
   maximumListingBytes,
+  membersCollide,
   readPytestEvidence,
   readPytestListing,
 } from '@temrax/runner-pytest';
@@ -145,9 +146,87 @@ test('pytest entries for whole files are never cases', () => {
     reason(read({ report: pytestReport([...kettleCases, kettleCases[0]!]) })),
     'repeated_case',
   );
-  // A skipped module whose cases were listed leaves them missing.
+  // A module skipped at collection whose cases were listed contradicts the listing, even when
+  // the report also writes those cases as passed.
   const listed = listingWith([...kettleIds, 'tests/test_skipped_module.py::test_hidden']);
-  assert.equal(reason(read({ listing: listed })), 'missing_case');
+  assert.equal(reason(read({ listing: listed })), 'inconsistent_report');
+  const alsoPassed = [
+    ...kettleCases,
+    '<testcase classname="tests.test_skipped_module" name="test_hidden" time="0.001" />',
+  ];
+  assert.equal(
+    reason(read({ listing: listed, report: pytestReport(alsoPassed) })),
+    'inconsistent_report',
+  );
+});
+
+test('the suite counts must be pytest\u2019s own tally of the written entries', () => {
+  // A passing case counted as skipped, a skip not counted, a failure counted as an error: no
+  // result (the shared reader already refuses counts below the written marks).
+  const counted = (from: string, to: string) =>
+    reason(read({ report: kettleReport.replace(from, to) }));
+  assert.equal(counted('skipped="3"', 'skipped="4"'), 'inconsistent_report');
+  assert.equal(counted('skipped="3"', 'skipped="2"'), 'unreadable_report');
+  assert.equal(
+    counted('errors="3" failures="3"', 'errors="2" failures="4"'),
+    'inconsistent_report',
+  );
+  // Counts a reporter may leave out are pytest's to write.
+  assert.equal(counted(' skipped="3"', ''), 'inconsistent_report');
+  const green = ['<testcase classname="tests.sub.test_deep" name="test_one" time="0.001" />'];
+  const one = (counts: string) =>
+    '<?xml version="1.0" encoding="utf-8"?><testsuites name="pytest tests">' +
+    `<testsuite name="pytest" ${counts} time="0.001">` +
+    green.join('') +
+    '</testsuite></testsuites>';
+  const members = ['tests/sub/test_deep.py'];
+  const listing = bytes(listingWith(['tests/sub/test_deep.py::test_one']));
+  const evidence = (counts: string) =>
+    readPytestEvidence({ members, report: bytes(one(counts)), listing, exit: 0 });
+  assert.equal(evidence('errors="0" failures="0" skipped="0" tests="1"').outcome, 'read');
+  const contradicting = evidence('errors="0" failures="0" skipped="1" tests="1"');
+  assert.equal(contradicting.outcome === 'refused' && contradicting.reason, 'inconsistent_report');
+});
+
+test('a file attribute, where pytest writes one, must name the case\u2019s own member', () => {
+  // Family xunit1: cases with the platform's separator, a file entry with `/`.
+  const withFiles = (separator: string, override?: [string, string]) =>
+    pytestReport(
+      kettleCases.map((entry) => {
+        const match = /classname="([^"]*)" name="([^"]*)"/u.exec(entry)!;
+        const member =
+          match[1] === ''
+            ? 'tests/test_skipped_module.py'
+            : kettleMembers.find((path) =>
+                match[1]!.startsWith(path.slice(0, -3).replaceAll('/', '.')),
+              )!;
+        const written =
+          override !== undefined && match[2] === override[0]
+            ? override[1]
+            : match[1] === ''
+              ? member
+              : member.replaceAll('/', separator);
+        return entry.replace(' time=', ` file="${written}" line="1" time=`);
+      }),
+    );
+  const at = (report: string, separator: string) =>
+    reason(
+      readPytestEvidence({
+        members: kettleMembers,
+        report: bytes(report),
+        listing: bytes(kettleListing),
+        exit: 1,
+        separator,
+      }),
+    );
+  assert.equal(at(withFiles('\\'), '\\'), 'read');
+  assert.equal(at(withFiles('/'), '/'), 'read');
+  assert.equal(at(withFiles('\\', ['test_boils', 'tests\\test_errors.py']), '\\'), 'foreign_case');
+  assert.equal(at(withFiles('\\', ['test_boils', 'tests/not_a_member.py']), '\\'), 'foreign_case');
+  assert.equal(
+    at(withFiles('/', ['tests.test_skipped_module', 'tests/test_kettle.py']), '/'),
+    'foreign_case',
+  );
 });
 
 test('marks pytest does not write for a case refuse the report', () => {
@@ -163,7 +242,8 @@ test('marks pytest does not write for a case refuse the report', () => {
       '<skipped type="pytest.xfail" message="lid sticks" /><failure message="x">y</failure>',
     ),
   );
-  assert.equal(reason(read({ report: pytestReport(skippedFailure) })), 'unreadable_report');
+  // A skip with a failure is no mark pytest writes; its counts cannot be pytest's either.
+  assert.equal(reason(read({ report: pytestReport(skippedFailure) })), 'inconsistent_report');
 });
 
 test('an unreadable report or a second suite is no result', () => {
@@ -182,6 +262,41 @@ test('an unreadable report or a second suite is no result', () => {
     '</testsuite><testsuite name="pytest" tests="11"><testcase classname="tests.test_kettle" name="test_boils"',
   );
   assert.equal(reason(read({ report: split })), 'unreadable_report');
+});
+
+test('members pytest names alike are refused before any case is attributed', () => {
+  // A dotted file name and a folder give one dotted name; a file and a folder of its name too.
+  for (const members of [
+    ['tests/test_a.test_b.py', 'tests/test_a/test_b.py'],
+    ['tests/test_a.py', 'tests/test_a/test_b.py'],
+  ]) {
+    const listing = listingWith([`${members[0]}::test_ok`]);
+    const report = pytestReport([
+      '<testcase classname="tests.test_a.test_b" name="test_ok" time="0.001" />',
+    ]);
+    const evidence = readPytestEvidence({
+      members,
+      report: bytes(report),
+      listing: bytes(listing),
+      exit: 0,
+    });
+    assert.equal(evidence.outcome === 'refused' && evidence.reason, 'ambiguous_case');
+    assert.equal(membersCollide(members), true);
+  }
+  // The valid twin: one member alone reads.
+  const alone = readPytestEvidence({
+    members: ['tests/test_a.test_b.py'],
+    report: bytes(
+      pytestReport(['<testcase classname="tests.test_a.test_b" name="test_ok" time="0.001" />']),
+    ),
+    listing: bytes(listingWith(['tests/test_a.test_b.py::test_ok'])),
+    exit: 0,
+  });
+  assert.equal(alone.outcome, 'read');
+  assert.equal(
+    membersCollide(['tests/test_a.py', 'tests/test_ab/test_b.py', 'tests/test_a-b.py']),
+    false,
+  );
 });
 
 test('two listed cases with one written pair are ambiguous', () => {

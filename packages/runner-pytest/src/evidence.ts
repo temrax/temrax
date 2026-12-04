@@ -3,8 +3,10 @@
 // (`mangle_test_address`: the path with `/` as `.` and `.py` dropped, then the class names, the
 // last name with its parameters), so every listed case has one expected pair, and the report must
 // account for exactly the listed cases. A file pytest could not collect is an entry with an empty
-// `classname` named after the file: never a case.
-import { JUnitRefusal, readJUnit, type JUnitCase } from '@temrax/schema/junit';
+// `classname` named after the file: never a case. Members whose dotted names pytest could write
+// alike are refused before any case is attributed.
+import { sep } from 'node:path';
+import { JUnitRefusal, readJUnit, type JUnitCase, type JUnitReport } from '@temrax/schema/junit';
 import { readPytestListing } from './listing.ts';
 
 export interface PytestFileEvidence {
@@ -18,6 +20,7 @@ export type PytestEvidenceRefusal =
   | 'missing_listing'
   | 'unreadable_listing'
   | 'unreadable_report'
+  | 'inconsistent_report'
   | 'ambiguous_case'
   | 'foreign_case'
   | 'missing_case'
@@ -48,6 +51,8 @@ export interface PytestReport {
   readonly listing: Uint8Array | null;
   /** The step's exit code, `null` when it has none. */
   readonly exit: number | null;
+  /** The platform separator pytest wrote in `file` attributes; the adapter's own platform. */
+  readonly separator?: string;
 }
 
 /** The `classname` and `name` pytest writes for a node ID (pytest 9's `mangle_test_address`). */
@@ -65,6 +70,23 @@ export function junitIdentity(nodeId: string): { classname: string; name: string
     }
   }
   return { classname: names.slice(0, -1).join('.'), name: names.at(-1)! };
+}
+
+/**
+ * Whether pytest could write a case of one member like a case of another: their dotted names are
+ * equal, or one continues the other after a `.` (a case's classname is its file's dotted name,
+ * followed by its class names). Such members cannot be told apart in a report.
+ */
+export function membersCollide(members: readonly string[]): boolean {
+  const dotted = members.map((member) => junitIdentity(member).name);
+  const names = new Set(dotted);
+  if (names.size !== dotted.length) return true;
+  return dotted.some((name) => {
+    const parts = name.split('.');
+    for (let end = 1; end < parts.length; end += 1)
+      if (names.has(parts.slice(0, end).join('.'))) return true;
+    return false;
+  });
 }
 
 const keyOf = (classname: string, name: string) => JSON.stringify([classname, name]);
@@ -101,6 +123,25 @@ function caseCount(entries: readonly JUnitCase[]): Count | PytestEvidenceRefusal
   return countOf(entries[0]!) ?? 'unreadable_report';
 }
 
+/**
+ * pytest writes one suite holding every case, with its counts exactly: `tests` the written
+ * entries, `failures`, `errors` and `skipped` the entries with each mark (pytest's own tally).
+ */
+function countsAgree(report: JUnitReport): boolean {
+  if (report.suites !== 1 || report.cases.some((testcase) => testcase.suites.length !== 1))
+    return false;
+  const [counts] = report.suiteCounts;
+  const marked = (outcome: JUnitCase['outcome']) =>
+    report.cases.filter((testcase) => testcase.outcome === outcome).length;
+  return (
+    counts !== undefined &&
+    counts.tests === report.cases.length &&
+    counts.failures === marked('failed') &&
+    counts.errors === marked('errored') &&
+    counts.skipped === marked('skipped')
+  );
+}
+
 function refused(reason: PytestEvidenceRefusal): PytestEvidence {
   return { outcome: 'refused', reason };
 }
@@ -108,19 +149,24 @@ function refused(reason: PytestEvidenceRefusal): PytestEvidence {
 /** Reads the evidence of one finished pytest step against its listing. */
 export function readPytestEvidence(input: PytestReport): PytestEvidence {
   if (input.listing === null) return refused('missing_listing');
+  if (membersCollide(input.members)) return refused('ambiguous_case');
   const listing = readPytestListing(input.listing, input.members);
   if (listing.outcome === 'refused') return refused('unreadable_listing');
-  let written: readonly JUnitCase[];
+  let report: JUnitReport;
   try {
-    const report = readJUnit(input.report);
-    // pytest writes one suite holding every case.
-    if (report.suites !== 1 || report.cases.some((testcase) => testcase.suites.length !== 1))
-      return refused('unreadable_report');
-    written = report.cases;
+    report = readJUnit(input.report);
   } catch (error) {
     if (error instanceof JUnitRefusal) return refused('unreadable_report');
     throw error;
   }
+  if (!countsAgree(report)) return refused('inconsistent_report');
+  const separator = input.separator ?? sep;
+  // Where pytest names a case's file (family xunit1), it must be the member the case belongs to;
+  // pytest writes it with the platform's separator, a file entry's with `/`.
+  const fileAgrees = (testcase: JUnitCase, member: string) =>
+    testcase.file === null ||
+    testcase.file === member ||
+    testcase.file === member.split('/').join(separator);
   // Each listed case's expected pair, and each member's file entry, must name one thing.
   const listed = new Map<string, string>();
   for (const nodeId of listing.cases) {
@@ -129,30 +175,30 @@ export function readPytestEvidence(input: PytestReport): PytestEvidence {
     if (listed.has(key)) return refused('ambiguous_case');
     listed.set(key, nodeId);
   }
-  const entries = new Map<string, string[]>();
-  for (const member of input.members) {
-    const key = keyOf('', junitIdentity(member).name);
-    entries.set(key, [...(entries.get(key) ?? []), member]);
-  }
+  const entries = new Map(
+    input.members.map((member) => [keyOf('', junitIdentity(member).name), member] as const),
+  );
   const reported = new Map<string, JUnitCase[]>(listing.cases.map((nodeId) => [nodeId, []]));
   const entered = new Set<string>();
-  for (const testcase of written) {
+  for (const testcase of report.cases) {
     const key = keyOf(testcase.classname ?? '', testcase.name);
     const nodeId = listed.get(key);
     if (nodeId !== undefined) {
+      if (!fileAgrees(testcase, nodeId.slice(0, nodeId.indexOf('::'))))
+        return refused('foreign_case');
       reported.get(nodeId)!.push(testcase);
       continue;
     }
     // Not a listed case: only pytest's entry for a member's file, once, may stand here.
-    const owners = testcase.classname === '' ? entries.get(key) : undefined;
-    if (owners === undefined) return refused('foreign_case');
-    if (owners.length !== 1) return refused('ambiguous_case');
-    if (entered.has(owners[0]!)) return refused('repeated_case');
-    entered.add(owners[0]!);
+    const member = testcase.classname === '' ? entries.get(key) : undefined;
+    if (member === undefined || !fileAgrees(testcase, member)) return refused('foreign_case');
+    if (entered.has(member)) return refused('repeated_case');
+    entered.add(member);
     if (testcase.outcome === 'errored') return refused('collection_error');
-    // A module skipped while being collected: its file has no case.
+    // A module skipped while being collected: its file has no case, so none of it may be listed.
     if (testcase.outcome !== 'skipped' || testcase.skipType !== null)
       return refused('unreadable_report');
+    if (listing.files.get(member)!.length > 0) return refused('inconsistent_report');
   }
   const files: PytestFileEvidence[] = [];
   for (const [path, nodeIds] of listing.files) {

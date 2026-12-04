@@ -30,8 +30,9 @@ case; directories that pytest's default `norecursedirs` names (`*.egg`, `.*`, `_
 `conda-meta/history` file) and `__pycache__` are skipped; links are not followed. The project's
 configuration and `conftest.py` are code and settings the adapter does not evaluate: a candidate
 pytest does not collect has no cases, and a file pytest collects that is not a candidate fails the
-listing, so the start blocks. More than 4,096 files, or a path the records cannot carry or that holds
-`[`, makes the suite unknown.
+listing, so the start blocks. More than 4,096 files, a path the records cannot carry or that holds
+`[`, or two candidates pytest would name alike (one's dotted path equal to the other's or followed
+by a `.` in it, as `tests/test_a.py` and `tests/test_a/test_b.py`) make the suite unknown.
 
 **Layout.** `test` for a candidate; `configuration` for `pyproject.toml`, `setup.cfg`, `setup.py`,
 `tox.ini`, `pytest.ini`, `.pytest.ini`, `conftest.py`, `noxfile.py`, `requirements*.txt`, Pipenv,
@@ -60,12 +61,16 @@ blocks. The inventory is the number of listed cases per candidate.
 **Evidence (REQ-STACK-002, claim 18).** The step's JUnit report, read with `@temrax/schema/junit`,
 must account for exactly the listed cases: pytest writes each case as `classname` and `name` derived
 from its node ID (the path with `/` as `.` and `.py` dropped, the class names, the last name with
-its parameters), so each listed node ID has one expected pair; two listed IDs with one pair refuse.
-One suite only. A case is passed without a mark, failed with a failure or an error, skipped with a
+its parameters), so each listed node ID has one expected pair; members pytest would name alike, or
+two listed IDs with one pair, refuse before any case is attributed. One suite only, with pytest's
+own counts exactly: `tests` the written entries, `failures`, `errors` and `skipped` the entries
+with each mark. Where pytest writes a case's `file` (family `xunit1`), it must be the case's own
+member (with the platform's separator, a file entry's with `/`). A case is passed without a mark, failed with a failure or an error, skipped with a
 `pytest.skip` or `pytest.xfail` skip; any other mark refuses. A test whose call failed and whose
 teardown failed is written twice (failure, then error) and counts once as failed; any other repeat
 refuses. pytest's entry for a whole file (an empty `classname` and the file's dotted path) is no
-case: a module skipped at collection gives its file no cases, a collection error refuses. A listed
+case: a module skipped at collection gives its file no cases, and none of its cases may be listed;
+a collection error refuses. A listed
 case missing from the report, a case not listed, no case at all, a missing listing or report, or an
 exit code other than 1 with a failure and 0 without one gives no result (`tool_failed`). Edge cases
 that also refuse rather than count: a test whose setup and teardown both fail (pytest's counts then

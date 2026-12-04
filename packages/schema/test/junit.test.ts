@@ -103,8 +103,8 @@ test('a skipped case with a failure, as Node writes a failing todo test, is told
 });
 
 test('an empty report reads as no case, never as an error or a pass', () => {
-  assert.deepEqual(readJUnit(bytes(wrap(''))), { suites: 0, cases: [] });
-  assert.deepEqual(readJUnit(bytes('<testsuites/>')), { suites: 0, cases: [] });
+  assert.deepEqual(readJUnit(bytes(wrap(''))), { suites: 0, cases: [], suiteCounts: [] });
+  assert.deepEqual(readJUnit(bytes('<testsuites/>')), { suites: 0, cases: [], suiteCounts: [] });
 });
 
 // Each refusal next to its permitted twin.
@@ -407,4 +407,20 @@ test('refuses a report beyond 32 MiB of UTF-8 and reads one just within', () => 
     frame.replace('<system-out>', '<system-out>' + 'x'.repeat(size - frame.length));
   assert.equal(readJUnit(bytes(fill(maximumJUnitBytes))).cases.length, 1);
   assert.throws(() => readJUnit(bytes(fill(maximumJUnitBytes + 1))), refusal('invalid_report'));
+});
+
+test('each suite’s written counts are given in document order, null where absent', () => {
+  const report = readJUnit(
+    bytes(
+      '<testsuites name="pytest tests">' +
+        '<testsuite name="pytest" errors="0" failures="1" skipped="0" tests="2">' +
+        '<testcase classname="a" name="one"/>' +
+        '<testcase classname="a" name="two"><failure message="x"/></testcase>' +
+        '</testsuite><testsuite name="other"><testcase name="three"/></testsuite></testsuites>',
+    ),
+  );
+  assert.deepEqual(report.suiteCounts, [
+    { tests: 2, failures: 1, errors: 0, skipped: 0 },
+    { tests: null, failures: null, errors: null, skipped: null },
+  ]);
 });
