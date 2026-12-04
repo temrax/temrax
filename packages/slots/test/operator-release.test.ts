@@ -388,7 +388,8 @@ test(
     // "once" holds over several rounds of waiting however slow the host is, and every wait ends
     // through its signal after those rounds, never through a deadline racing the clock.
     const root = stateRoot(t);
-    const effective = settings({ load: 1, acquisitionDeadlineMs: 600000 });
+    // The deadline only bounds a wait whose notice never comes, so that it fails instead of hanging.
+    const effective = settings({ load: 1, acquisitionDeadlineMs: 60000 });
     const file = fileSlotBackend(slotStateLocation(root, effective.slots.stateDir), realProbe());
     let reads = 0;
     const readers: (() => void)[] = [];

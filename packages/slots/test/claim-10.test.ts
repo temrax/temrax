@@ -5,7 +5,7 @@
 // taken by exclusive folder creation and never derived from the slot state.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test, { type TestContext } from 'node:test';
@@ -204,10 +204,17 @@ test('after a holder dies during its run, reap waits for the run to end', async 
   const { contender, api, root } = world(t, { load: 1 });
   const holder = contender('load');
   await holder.waitFor('held');
-  // The run ends when the test creates its gate file, never by the clock.
+  // The run ends when the test creates its gate file, never by the clock. The holder dies only
+  // once the protected process itself shows that it runs: before the launch a reserved start whose
+  // marker is still there is no run, and reap may release it.
   const gate = join(root, 'gate');
   holder.send(`run-until ${gate}`);
   await holder.waitFor('running');
+  const until = Date.now() + 60000;
+  while (!existsSync(`${gate}.started`)) {
+    assert.ok(Date.now() < until, 'the protected process did not start within 60 s');
+    await quiet(25);
+  }
   holder.child.kill('SIGKILL');
   await holder.exited;
   // The supervisor still runs the job: no replacement before its confirmed end.
@@ -279,12 +286,14 @@ test(
   async (t) => {
     // The run lasts until its third report has arrived: the third report asks the slot API to
     // cancel it. So the count of reports is an event of the run, not a guess about the host's speed.
+    // The runtime limit only bounds a run whose reports never come, so that such a run fails
+    // through the assertions below rather than hanging.
     const root = stateRoot(t);
     const intervalMs = 300;
     const api = openSlotsWith(
       {
         stateRoot: root,
-        settings: settings({ load: 1, runtimeLimitMs: 600000, reportIntervalMs: intervalMs }),
+        settings: settings({ load: 1, runtimeLimitMs: 60000, reportIntervalMs: intervalMs }),
       },
       { pollMs: 25 },
     );
@@ -302,10 +311,10 @@ test(
       },
     );
     const endedAt = Date.now();
+    assert.ok(reports.length >= 3, `reports before the run ended: ${reports}`);
     assert.deepEqual(await cancelled, { outcome: 'ended' });
     assert.equal(outcome.outcome, 'ended', JSON.stringify(outcome));
     assert.equal(outcome.outcome === 'ended' && outcome.cancel, 'requested');
-    assert.ok(reports.length >= 3, String(reports));
     assertReportSpacing(reports, intervalMs, endedAt - calledAt);
     await hold.release();
   },
