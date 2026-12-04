@@ -3,6 +3,7 @@
 // assignment, one run at a time, and the marker moved only by its own run. Fixtures are invented.
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
+import type { StackAdapter } from '@temrax/core/evidence';
 import type { GreenRecord } from '@temrax/schema/verify';
 import {
   aggregateStatus,
@@ -18,6 +19,10 @@ import {
 } from '../src/index.ts';
 import { temporaryFolder, toyFiles, toyRepository } from './support/world.ts';
 
+/** An adapter these marker cases never reach: no green record here is bound to its window. */
+const unused = new Proxy({} as StackAdapter, {
+  get: () => () => Promise.reject(new Error('the breadth is not asked here')),
+});
 const holder = { pid: 4242, created: '1' + '0'.repeat(17) };
 const host = '2'.repeat(64);
 const run = (n: number) => n.toString(16).padStart(32, '0');
@@ -230,15 +235,34 @@ test('only the run itself ends its marker; without a bound green record the mark
   if (started.outcome !== 'started') return;
   const { token } = started;
   // A red or stopped run frees the marker and keeps the last green commit.
-  const red = await finishAggregate({ markers, store, approvals, token, green: null });
+  const red = await finishAggregate({
+    markers,
+    store,
+    approvals,
+    repository,
+    adapter: unused,
+    token,
+    green: null,
+  });
   assert.deepEqual(red, { outcome: 'kept', reason: 'not_green' });
   let marker = (await readMarker(markers)).marker!;
   assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
   // Finishing twice: the marker moved since this run's start.
-  assert.deepEqual(await finishAggregate({ markers, store, approvals, token, green: null }), {
-    outcome: 'refused',
-    reason: 'marker_moved',
-  });
+  assert.deepEqual(
+    await finishAggregate({
+      markers,
+      store,
+      approvals,
+      repository,
+      adapter: unused,
+      token,
+      green: null,
+    }),
+    {
+      outcome: 'refused',
+      reason: 'marker_moved',
+    },
+  );
 
   // A green record of another window, or of another run, moves nothing.
   for (const other of [
@@ -263,7 +287,15 @@ test('only the run itself ends its marker; without a bound green record the mark
         'utf8',
       ),
     );
-    const end = await finishAggregate({ markers, store, approvals, token: again.token, green });
+    const end = await finishAggregate({
+      markers,
+      store,
+      approvals,
+      repository,
+      adapter: unused,
+      token: again.token,
+      green,
+    });
     assert.deepEqual(end, { outcome: 'kept', reason: 'green_unbound' });
     marker = (await readMarker(markers)).marker!;
     assert.equal(marker.lastGreen, null);
@@ -285,7 +317,15 @@ test('only the run itself ends its marker; without a bound green record the mark
   assert.equal(await releaseAggregate({ markers, run: run(12) }), 'released');
   const green = await store.put(Buffer.from(canonicalText(greenOf(stuck.token)), 'utf8'));
   assert.deepEqual(
-    await finishAggregate({ markers, store, approvals, token: stuck.token, green }),
+    await finishAggregate({
+      markers,
+      store,
+      approvals,
+      repository,
+      adapter: unused,
+      token: stuck.token,
+      green,
+    }),
     { outcome: 'refused', reason: 'marker_moved' },
   );
   marker = (await readMarker(markers)).marker!;

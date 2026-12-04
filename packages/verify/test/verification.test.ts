@@ -6,7 +6,13 @@ import { join } from 'node:path';
 import test from 'node:test';
 import type { EvidenceStore } from '@temrax/core/evidence';
 import { parseVerifyResult } from '@temrax/schema/verify-result';
-import { loadJournal, readGreenPointer, readGreenRecord, type Verification } from '../src/index.ts';
+import {
+  loadJournal,
+  readGreenPointer,
+  readGreenRecord,
+  runVerification,
+  type Verification,
+} from '../src/index.ts';
 import { ends, toyReport } from './support/execution.ts';
 import {
   inventoryAnswer,
@@ -21,6 +27,7 @@ const architect = { role: 'architect', profile: 'toy-architect' };
 const started = (world: VerificationWorld) => world.witnessed.length;
 
 async function recorded(world: VerificationWorld, verification: Verification) {
+  assert.ok(verification.recorded !== null);
   const bytes = await world.store.get(verification.recorded);
   assert.ok(bytes !== null, 'the result is recorded');
   return parseVerifyResult(Buffer.from(bytes).toString('utf8'));
@@ -171,7 +178,6 @@ test('a store that refuses a write blocks the run as interrupted instead of thro
       if (!refused && text.includes(`"kind":"${kind}"`)) return (refused = true);
       return false;
     });
-    const { runVerification } = await import('../src/index.ts');
     const verification = await runVerification({
       admission: admit,
       inventory: answer,
@@ -230,4 +236,35 @@ test('the local store refuses to write over a damaged entry and the run blocks',
   assert.ok(existsSync(file));
   const repaired = await world.verify(answer, approval.digest, passing());
   assert.equal(repaired.result.verdict, 'passed');
+});
+
+test('a store that refuses the green record or the result leaves no green evidence', async (t) => {
+  for (const kind of ['green-record', 'verify-result']) {
+    const world = await verificationWorld(t);
+    const answer = inventoryAnswer(world.world.plan);
+    const approval = await world.approveCounted(answer);
+    const run = newRun();
+    const { admission: _a, ...input } = world.input(passing(), { run });
+    const { inventory: _i, ...admit } = world.world.admission({ approval: approval.digest });
+    let refused = false;
+    const store = refusing(world.store, (bytes) => {
+      const text = Buffer.from(bytes).toString('utf8');
+      // The first write of the kind is refused (for a result: the passed one).
+      if (!refused && text.includes(`"kind":"${kind}"`)) return (refused = true);
+      return false;
+    });
+    const verification = await runVerification({
+      admission: admit,
+      inventory: answer,
+      execution: { ...input, store, obligations: world.obligations() },
+    });
+    assert.equal(verification.result.verdict, 'blocked', kind);
+    assert.equal(verification.result.reason, 'interrupted', kind);
+    assert.equal(verification.stopped, 'recording', kind);
+    assert.equal(verification.green, null, kind);
+    assert.equal(readGreenPointer(world.journalRoot, run), null, kind);
+    // The blocked result itself is recorded.
+    assert.ok(verification.recorded !== null, kind);
+    assert.equal((await recorded(world, verification)).verdict, 'blocked', kind);
+  }
 });

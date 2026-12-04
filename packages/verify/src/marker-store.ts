@@ -2,6 +2,8 @@
 // chain of commits; each commit's tree holds exactly the entry `marker`, a blob with the canonical
 // text of a marker record. A write adds a commit on the tip and moves the ref with a compare-and-set
 // on the old value, so of two writers that read the same marker exactly one writes.
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { MarkerStore } from '@temrax/core/evidence';
 import { readCanonicalRecord } from './canonical.ts';
 import {
@@ -54,6 +56,10 @@ async function readTip(store: GitMarkerStoreInput): Promise<string | null> {
     if (target || type !== 'commit' || !objectIdPattern.test(object ?? '')) throw broken();
     return object!;
   }
+  // Git skips a loose ref it cannot read (a file of another content) as if it were absent: a ref
+  // file where the listing names none is broken, never an absent marker.
+  const file = (await gitText(store, ['rev-parse', '--git-path', store.ref])).trim();
+  if (file.length === 0 || existsSync(resolve(store.repository, file))) throw broken();
   return null;
 }
 

@@ -9,6 +9,7 @@ import {
   openSync,
   readdirSync,
   readFileSync,
+  rmSync,
   writeSync,
   type Stats,
   lstatSync,
@@ -72,11 +73,11 @@ export interface VerificationInput {
 }
 /** Where the run stopped when it did not reach a verdict of its own. */
 export type VerificationStage =
-  'configuration' | 'inventory' | 'admission' | 'growth' | 'execution';
+  'configuration' | 'inventory' | 'admission' | 'growth' | 'execution' | 'recording';
 export interface Verification {
   readonly result: VerifyResult;
-  /** SHA-256 of the result's canonical text in the evidence store. */
-  readonly recorded: string;
+  /** SHA-256 of the result's canonical text in the evidence store; `null` when it refused it. */
+  readonly recorded: string | null;
   /** Whether the result stops the delivery: only a required run that did not pass. */
   readonly blocks: boolean;
   /** The green record's digest, written only for a passed run whose growth passed. */
@@ -115,6 +116,17 @@ export function casesOf(results: readonly ObligationResult[]): Map<string, numbe
   return cases;
 }
 
+/** Stores `text`; `null` when the store refuses it or answers another digest than its own. */
+async function storeText(store: EvidenceStore, text: string): Promise<string | null> {
+  const bytes = Buffer.from(text, 'utf8');
+  try {
+    const digest = await store.put(bytes);
+    return digest === sha256(bytes) ? digest : null;
+  } catch {
+    return null;
+  }
+}
+
 const runFolder = /^[0-9a-f]{32}$/u;
 const pointerForm = /^\{"green":"([0-9a-f]{64})"\}\n$/u;
 
@@ -123,12 +135,17 @@ function writeGreenPointer(journal: string, run: string, digest: string): void {
   const folder = join(journal, run);
   mkdirSync(folder, { recursive: true });
   const line = Buffer.from(canonicalJson({ green: digest }) + '\n', 'utf8');
-  const descriptor = openSync(join(folder, 'green'), 'wx');
+  const file = join(folder, 'green');
+  const descriptor = openSync(file, 'wx');
+  let whole = false;
   try {
     if (writeSync(descriptor, line) !== line.length) throw new JournalRefusal('invalid_journal');
     fsyncSync(descriptor);
+    whole = true;
   } finally {
     closeSync(descriptor);
+    // A pointer this call created but could not write whole goes again: it is no pointer.
+    if (!whole) rmSync(file, { force: true });
   }
 }
 
@@ -263,7 +280,7 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     if (!isRefusal(error)) throw error;
   }
 
-  const finish = async (): Promise<Verification> => {
+  const resultOf = (): VerifyResult => {
     const results = run?.outcome === 'executed' ? run.obligations : [];
     const counted = results.filter((result) => result.outcome !== 'known_failing');
     const passed = counted.filter((result) => result.outcome === 'passed').length;
@@ -302,7 +319,18 @@ export async function runVerification(input: VerificationInput): Promise<Verific
         bound: outcome.bound,
       },
     } as VerifyResult);
-    const recorded = await execution.store.put(Buffer.from(canonicalJson(result), 'utf8'));
+    return result;
+  };
+  const finish = async (): Promise<Verification> => {
+    let result = resultOf();
+    let recorded = await storeText(execution.store, canonicalJson(result));
+    if (recorded === null && outcome.verdict !== 'blocked') {
+      // A result that cannot be recorded is no result: the run is interrupted.
+      stopped = 'recording';
+      outcome = { verdict: 'blocked', reason: 'interrupted', bound: outcome.bound };
+      result = resultOf();
+      recorded = await storeText(execution.store, canonicalJson(result));
+    }
     return {
       result,
       recorded,
@@ -377,10 +405,14 @@ export async function runVerification(input: VerificationInput): Promise<Verific
     if (count.notListable.length > 0 && approval.growth.decision === 'within')
       for (const digest of new Set(
         [approval.growth.initial, approval.growth.previous].filter(
-          (entry): entry is string => entry !== null && entry !== admission.scaffold,
+          (entry): entry is string => entry !== null,
         ),
-      ))
-        basis.push(await basisRun(execution.journal, execution.store, admit.store, digest));
+      )) {
+        // The plan's own scaffold is compared with its own earlier green run; only its first run
+        // has none (it sets the basis). Any other basis plan must have one.
+        const found = await basisRun(execution.journal, execution.store, admit.store, digest);
+        if (found !== null || digest !== admission.scaffold) basis.push(found);
+      }
     growth = growthAfterRun(approval, admit.basePlan, count.notListable, ran, basis, threshold);
   } catch (error) {
     if (!isRefusal(error)) throw error;
@@ -406,12 +438,32 @@ export async function runVerification(input: VerificationInput): Promise<Verific
       .sort((one, other) => (one.step < other.step ? -1 : 1)),
     finishedAt: now().toISOString(),
   };
-  const text = canonicalJson(checkedRecord(record, 'green-record'));
-  green = await execution.store.put(Buffer.from(text, 'utf8'));
-  if (green !== sha256(text)) throw new EvidenceRefusal('digest_mismatch');
-  writeGreenPointer(execution.journal, execution.run, green);
+  const written = await storeText(
+    execution.store,
+    canonicalJson(checkedRecord(record, 'green-record')),
+  );
+  if (written === null) return block('recording', 'interrupted', true);
   outcome = { verdict: 'passed', reason: null, bound: true };
-  return finish();
+  const passed = resultOf();
+  const recorded = await storeText(execution.store, canonicalJson(passed));
+  if (recorded === null) return block('recording', 'interrupted', true);
+  // The pointer last: only a green run whose record and result are stored is a basis.
+  try {
+    writeGreenPointer(execution.journal, execution.run, written);
+  } catch {
+    return block('recording', 'interrupted', true);
+  }
+  green = written;
+  return {
+    result: passed,
+    recorded,
+    blocks: false,
+    green,
+    admission,
+    execution: run,
+    growth,
+    stopped,
+  };
 }
 
 function checkedResult(result: VerifyResult): VerifyResult {

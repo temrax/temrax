@@ -14,6 +14,7 @@ import {
   planScaffold,
   recordDigest,
   runVerification,
+  type ExecutionInput,
   type Verification,
 } from '../../src/index.ts';
 import type { WorldOptions } from './approved.ts';
@@ -78,6 +79,8 @@ export interface VerificationWorld extends ExecutionWorld {
     scripts: Readonly<Record<string, Script | readonly Script[]>>,
     plan?: BasePlan,
     run?: string,
+    /** More execution input: reuse, records. */
+    extra?: Partial<ExecutionInput>,
   ): Promise<Verification>;
 }
 
@@ -114,10 +117,11 @@ export async function verificationWorld(
     scripts,
     plan = world.plan,
     run = newRun(),
+    extra = {},
   ) => {
     // Each run starts on a clean checkout: the reports of the run before go.
     rmSync(join(world.toy.repository, '.toy-reports'), { recursive: true, force: true });
-    const { admission: _admission, ...input } = execution.input(scripts, { run });
+    const { admission: _admission, ...input } = execution.input(scripts, { run, ...extra });
     const { inventory: _inventory, ...admit } = world.admission({
       approval,
       basePlan: plan,

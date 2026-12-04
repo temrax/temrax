@@ -3,6 +3,7 @@
 // that ran every group. Fixtures are invented.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { StackAdapter, StackResult } from '@temrax/core/evidence';
 import {
   aggregateStatus,
   finishAggregate,
@@ -12,6 +13,42 @@ import {
 } from '../src/index.ts';
 import { decisions } from './support/approved.ts';
 import { inventoryAnswer, passing, verificationWorld } from './support/verification.ts';
+
+/**
+ * The trusted adapter asked for the breadth: its answer for every path of the tree names the toy
+ * groups with their tests, and `extra` groups beside them; `refused` answers nothing.
+ */
+function broadAdapter(
+  extra: readonly { group: string; members: string[] }[] = [],
+  refused = false,
+): StackAdapter {
+  const unused = () => Promise.reject(new Error('only affected is asked'));
+  return {
+    describe: unused,
+    layout: unused,
+    steps: unused,
+    inventory: unused,
+    evidence: unused,
+    async affected(): Promise<StackResult<'affected'>> {
+      if (refused) return { outcome: 'refused', reason: 'unavailable' };
+      const groups = [
+        { group: 'toy-alpha', members: ['toy/test/alpha.test.ts'] },
+        { group: 'toy-beta', members: ['toy/test/beta.test.ts'] },
+        ...extra,
+      ];
+      return {
+        outcome: 'answered',
+        output: {
+          tests: groups.flatMap((group) =>
+            group.members.map((path) => ({ path, testKind: 'unit' })),
+          ),
+          groups,
+          unknown: [],
+        },
+      };
+    },
+  };
+}
 
 const holder = { pid: 4343, created: '1' + '0'.repeat(17) };
 const host = '3'.repeat(64);
@@ -50,6 +87,8 @@ test('a green run over the whole window moves the marker to its candidate', asyn
     markers,
     store: world.store,
     approvals: world.world.store,
+    repository: { repository: world.world.toy.repository, git: world.world.toy.git },
+    adapter: broadAdapter(),
     token: started.token,
     green: verification.green,
   });
@@ -78,10 +117,47 @@ test('a green run whose approval excluded a group checked less than the window: 
     markers,
     store: world.store,
     approvals: world.world.store,
+    repository: { repository: world.world.toy.repository, git: world.world.toy.git },
+    adapter: broadAdapter(),
     token: started.token,
     green: verification.green,
   });
   assert.deepEqual(end, { outcome: 'kept', reason: 'narrowed' });
   const marker = (await readMarker(markers)).marker!;
   assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
+});
+
+test('a green run whose plan misses part of the breadth of the whole tree leaves the marker', async (t) => {
+  for (const [adapter, reason] of [
+    [broadAdapter([{ group: 'toy-gamma', members: ['toy/test/gamma.test.ts'] }]), 'narrowed'],
+    [
+      broadAdapter([
+        { group: 'toy-delta', members: ['toy/test/beta.test.ts', 'toy/test/delta.test.ts'] },
+      ]),
+      'narrowed',
+    ],
+    [broadAdapter([], true), 'breadth_unknown'],
+  ] as const) {
+    const { world, markers, start } = await aggregateWorld(t);
+    const answer = inventoryAnswer(world.world.plan);
+    const approval = await world.approveCounted(answer);
+    const run = 'c3'.repeat(16);
+    const started = await start(run);
+    assert.equal(started.outcome, 'started');
+    if (started.outcome !== 'started') return;
+    const verification = await world.verify(answer, approval.digest, passing(), undefined, run);
+    assert.equal(verification.result.verdict, 'passed');
+    const end = await finishAggregate({
+      markers,
+      store: world.store,
+      approvals: world.world.store,
+      repository: { repository: world.world.toy.repository, git: world.world.toy.git },
+      adapter,
+      token: started.token,
+      green: verification.green,
+    });
+    assert.deepEqual(end, { outcome: 'kept', reason });
+    const marker = (await readMarker(markers)).marker!;
+    assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
+  }
 });

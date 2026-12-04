@@ -3,9 +3,9 @@
 // marker in one plan from the marker to the candidate. It starts only on the owner's assignment;
 // `collection.recommendAfter` only recommends. Only a green run bound to exactly its window moves
 // the marker, and only from its own `running` state.
-import type { EvidenceStore, MarkerStore } from '@temrax/core/evidence';
-import type { Marker, MarkerHolder } from '@temrax/schema/verify';
-import { readApproval, type ApprovalStore } from './approval-store.ts';
+import type { EvidenceStore, MarkerStore, StackAdapter } from '@temrax/core/evidence';
+import type { BasePlan, Marker, MarkerHolder } from '@temrax/schema/verify';
+import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
 import { canonicalText, checkedRecord, readCanonicalRecord } from './canonical.ts';
 import { gitText, isAncestor, resolveCommit, type GitRepository } from './git.ts';
 import { readGreenRecord } from './verification.ts';
@@ -178,20 +178,65 @@ export type AggregateEnd =
   | { readonly outcome: 'advanced'; readonly lastGreen: string }
   | {
       readonly outcome: 'kept';
-      readonly reason: 'not_green' | 'green_unbound' | 'narrowed';
+      readonly reason: 'not_green' | 'green_unbound' | 'narrowed' | 'breadth_unknown';
     }
   | { readonly outcome: 'refused'; readonly reason: 'marker_moved' };
 
 /**
+ * Whether the plan covers the full breadth of the candidate's tree: every group and test the stack
+ * adapter names for every path of the tree (the broad answer, as a broad plan asks it) is planned
+ * whole. A plan narrowed by the change of the window (a merge reverted later leaves no trace in the
+ * window's difference) is `narrowed`; an adapter that cannot answer is `breadth_unknown`.
+ */
+async function breadth(
+  repository: GitRepository,
+  adapter: StackAdapter,
+  candidate: string,
+  plan: BasePlan,
+): Promise<'narrowed' | 'breadth_unknown' | null> {
+  const listing = await gitText(repository, [
+    'ls-tree',
+    '-r',
+    '-z',
+    '--name-only',
+    '--full-tree',
+    candidate,
+  ]);
+  const paths = listing
+    .split('\0')
+    .filter((path) => path.length > 0)
+    .sort();
+  const answer = await adapter.affected(paths);
+  if (answer.outcome !== 'answered') return 'breadth_unknown';
+  const members = new Map<string, Set<string>>();
+  const steps = new Map(plan.steps.map((step) => [step.id, step]));
+  for (const group of plan.groups)
+    members.set(
+      group.group,
+      new Set(group.steps.flatMap((step) => steps.get(step)?.members ?? [])),
+    );
+  const planned = new Set([...members.values()].flatMap((set) => [...set]));
+  const whole = answer.output.groups.every((group) =>
+    group.members.every((member) => members.get(group.group)?.has(member) === true),
+  );
+  const tests = answer.output.tests.every((test) => planned.has(test.path));
+  return whole && tests ? null : 'narrowed';
+}
+
+/**
  * Ends a started run. Only from this run's own `running` marker: a green record of this run, bound
  * to head = candidate and base = start (admission binds the changed paths to Git's difference of
- * the two), whose approval runs every group, moves `lastGreen` to the candidate; anything else frees
+ * the two), whose approval runs every group and whose plan holds every group and test the stack
+ * adapter names for the whole tree, moves `lastGreen` to the candidate; anything else frees
  * the marker and keeps `lastGreen`.
  */
 export async function finishAggregate(input: {
   readonly markers: MarkerStore;
   readonly store: EvidenceStore;
   readonly approvals: ApprovalStore;
+  /** The repository and the trusted stack adapter bound to the candidate's tree. */
+  readonly repository: GitRepository;
+  readonly adapter: StackAdapter;
   readonly token: AggregateToken;
   /** The green record's digest of the run, or `null` when it did not pass. */
   readonly green: string | null;
@@ -215,8 +260,14 @@ export async function finishAggregate(input: {
       kept = 'green_unbound';
     else {
       const approval = await readApproval(input.approvals, record.approval).catch(() => null);
-      if (approval === null) kept = 'green_unbound';
+      const plan = await readStoredRecord(
+        input.approvals,
+        record.binding.basePlan,
+        'base-plan',
+      ).catch(() => null);
+      if (approval === null || plan === null) kept = 'green_unbound';
       else if (approval.decisions.some((entry) => entry.decision !== 'run')) kept = 'narrowed';
+      else kept = await breadth(input.repository, input.adapter, token.candidate, plan);
     }
   }
   const at = now().toISOString();

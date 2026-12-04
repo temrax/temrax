@@ -25,8 +25,10 @@ configuration, and the known-failing refresh of REQ-VERIFY-012.
 - **Before the start** (listable runners): the scaffold's inventory against each basis scaffold's.
 - **After the run, before any green result** (`not_listable` runners): in every dimension that holds
   a `not_listable` step, the cases the run's own reports show (every test step of the dimension)
-  against the newest green run of each basis plan. A basis plan without a green run is
-  `inventory_missing`; then only growth `approved` passes. Unapproved growth at either moment is
+  against the newest green run of each basis plan, the plan's own scaffold included (a rerun under
+  the same approval is compared with its own earlier green run; only the first run sets the basis).
+  Any other basis plan without a green run is `inventory_missing`; then only growth `approved`
+  passes. Unapproved growth at either moment is
   `blocked` `growth_unapproved` and writes no green record.
 
 ## Verification run and observing mode (REQ-VERIFY-022)
@@ -39,31 +41,33 @@ verdict and counts; observing records `mode` `observing`, `gateValid` `null` and
 required records `gateValid` true only for `passed` and blocks otherwise. Both record their result.
 
 **Green record.** Only after a passed run whose growth passed: binding, scaffold, approval, run,
-mode and every obligation's step record, in the evidence store; its digest is the one canonical line
-of `<journal folder>/<run>/green`.
+mode and every obligation's step record, in the evidence store; then the passed result, then the
+pointer `<journal folder>/<run>/green` (one canonical line). Every write is checked; a refused one
+blocks the run `interrupted` and leaves no pointer.
 
 ## Recheck (REQ-VERIFY-009)
 
-`recheck` decides whether a green record applies to a merge commit without execution: it has no
-slot API, starts no step and writes nothing; it reads Git, the stores, the green run's journal and
-asks the stack adapter (bound to the merge tree) `layout` and `affected`. In order: provenance and
-inert repository configuration as at admission; the green record, its approval, scaffold, base plan
-and contract head exactly from the stores; every obligation the approval runs has one step record of
-the green run, passed, fresh with its dispatch journalled as an `end` of that run or reused as the
-run's reuse list names it; the old base an ancestor of the new base; the moved paths (old to new
-base) disjoint from the plan's changed paths; the merge tree equal to the head's tree with the moved
-paths taken from the new base. Without movement it holds. With movement it holds only when no moved
-path is a rule path, the new base's configuration bytes are the plan's, every moved path has a path
-class, and `affected` names no test, group or unknown path for them; any of these is test impact
-(`stale`). Graph narrowing is not used here: a narrowed group was still affected.
+`recheck` decides whether a green record applies to a merge commit without execution: it has no slot
+API, starts no step and writes nothing; it reads Git, the stores, the green run's journal and asks
+the stack adapter (bound to the merge tree) `layout` and `affected`. In order: provenance and inert
+repository configuration as at admission; the green record, its approval, scaffold, base plan and
+contract head exactly from the stores; every obligation the approval runs has one step record of the
+green run, passed, and a complete receipt as reuse requires one (dispatch, journal end, execution
+record, report and outputs in the store; a reused one through the reuse list to a complete
+original); a torn journal breaks them all; the old base an ancestor of the new base; the moved paths
+(old to new base) disjoint from the plan's changed paths; the merge tree equal to the head's tree
+with the moved paths taken from the new base. Without movement it holds. With movement it holds only
+when no moved path is a rule path, the new base's configuration bytes are the plan's, every moved
+path has a path class, and `affected` names no test, group or unknown path for them; any of these is
+test impact (`stale`). Graph narrowing is not used here: a narrowed group was still affected.
 
 ## Marker store (REQ-VCS-007) and aggregate run (REQ-VERIFY-014, -015)
 
 - `gitMarkerStore`: `git.markerRef` names a commit chain whose tree has exactly the entry `marker`
   (mode `100644`, a blob with the canonical marker record). `read` reads it exactly; anything else
-  is `marker_store_broken`. `compareAndSet` writes only while the stored text equals `expected`
-  (absent for `null`): a new commit on the tip and `update-ref` with the old value; a lost race is
-  `false`.
+  (a ref file Git skips included) is `marker_store_broken`. `compareAndSet` writes only while the
+  stored text equals `expected` (absent for `null`): a new commit on the tip and `update-ref` with
+  the old value; a lost race is `false`.
 - `aggregateStatus`: the merges since the marker are the first-parent commits after `lastGreen` up
   to the candidate; `collection.recommendAfter` only recommends, it never starts.
 - `startAggregate`: needs the owner's assignment (candidate and start); a window other than the
@@ -71,8 +75,10 @@ class, and `affected` names no test, group or unknown path for them; any of thes
   `running` by compare-and-set, so of two starts exactly one runs.
 - `finishAggregate`: only from this run's own `running` marker. A green record bound to head =
   candidate and base = start (admission binds the changed paths to Git's difference of the two, the
-  full breadth of the window) moves `lastGreen` to the candidate; anything else frees `running` and
-  keeps `lastGreen`. A marker that moved meanwhile refuses `marker_moved`.
+  window's difference), whose approval runs every group and whose plan holds every group and test
+  the adapter names for the whole tree (a merge reverted later leaves no trace in that difference)
+  moves `lastGreen` to the candidate; anything else frees `running` and keeps `lastGreen`. A
+  marker that moved meanwhile refuses `marker_moved`.
 - `releaseAggregate`: the operator frees a `running` marker of a named run; `lastGreen` stays.
 
 ## Measurement window and store failures (REQ-VERIFY-023)

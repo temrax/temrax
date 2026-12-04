@@ -601,10 +601,12 @@ at both moments; `within` is checked:
 2. **After the run, before any green result** (`growthAfterRun`), when the plan has steps without a
    list mode: in each dimension that holds such a step (the total, their test kinds, the groups
    holding them), the cases the run's own reports showed (every test step of the dimension, a reused
-   one with its original's count) against the newest green run of each basis plan
-   (`basisRun`: the green records the run folders' pointers name, with the basis scaffold, newest
-   `finishedAt` first). A basis plan without a green run is `inventory_missing`; then only growth
-   `approved` passes. Growth is `growth_unapproved`. Either way no green record is written.
+   one with its original's count) against the newest green run of each basis plan (`basisRun`:
+   the green records the run folders' pointers name, with the basis scaffold, newest `finishedAt`
+   first). The plan's own scaffold is a basis too: a rerun under the same approval is
+   compared with its own earlier green run; only its first run, which has none, sets the basis. Any
+   other basis plan without a green run is `inventory_missing`; then only growth `approved` passes.
+   Growth is `growth_unapproved`. Either way no green record is written.
 
 ## Verification runs and observing mode (REQ-VERIFY-022)
 
@@ -628,8 +630,12 @@ otherwise.
 
 **Green record.** Written only after a passed run whose growth passed (in either mode): the
 binding, scaffold and approval digests, the run, the mode, and for every passed obligation its step
-record (the reused one for a reuse), sorted by step, in the evidence store; its digest is the one
-canonical line `{"green":"<digest>"}` of `<journal folder>/<run>/green`, written new and flushed.
+record (the reused one for a reuse), sorted by step, in the evidence store. Then the passed result,
+then the pointer: the one canonical line `{"green":"<digest>"}` of `<journal folder>/<run>/green`,
+written new and flushed, so only a run whose record and result are stored is a basis. Every write
+is checked (the store's digest must be the bytes' own); a refused write of the record, the passed
+result or the pointer blocks the run `interrupted` at stage `recording`, leaves no pointer, and
+records the blocked result instead when the store takes it (`recorded` is `null` when it does not).
 `readGreenPointer` reads it exactly (a regular file of exactly that line, else `invalid_journal`;
 `null` without one) and `readGreenRecord` the record (canonical, or `forged_record`).
 
@@ -651,10 +657,15 @@ only `layout` and `affected`, and only when the base moved. The first failing ru
    the bound tree.
 4. `uncovered_step`: the green record does not name exactly the steps of the groups the approval
    runs, each once (a run that left a known-failing step out cannot be rechecked: it runs again).
-5. `receipt_broken`: a step record is not in the evidence store, not of that step and run, or not
-   passed; a fresh one whose dispatch is not of that run, step, binding and approval, or whose
-   dispatch the run's journal (read exactly) does not end with that record; a reused one the run's
-   reuse list does not name, or whose original is not a passed fresh result of the step.
+5. `receipt_broken`: the run's journal is not read exactly or ends in a torn line (every step);
+   or a step record is not in the evidence store, not of that step and run, or not passed; a fresh
+   one that is no complete receipt of the run: its dispatch of that run, step, attempt, binding and
+   approval, ended in the journal with exactly that record and an execution record (version 2) that
+   confirms the end with exit code 0, unstopped, the tree intact, the job directory free and the
+   inputs before and after the command equal to the dispatch's, the report (always for a test) and
+   the outputs manifest it names still in the store; a reused one whose original is no complete
+   receipt of its own run (the same rules, without the green binding) or that the run's reuse list
+   does not name with the original's dispatch.
 6. `unbound_candidate`: the candidate or base is no commit (or of another object format).
 7. `base_not_ancestor`: the green run's base is not an ancestor of the base.
 8. `moved_own_path`: a path the base moved by (Git's difference from the green run's base) is a
@@ -676,9 +687,10 @@ only `layout` and `affected`, and only when the base moved. The first failing ru
 `gitMarkerStore({ repository, git, ref })` is the `git-ref` `MarkerStore` at `git.markerRef`. The
 ref names a commit whose tree holds exactly one entry, `marker`: mode `100644`, a blob (checked as
 an object, not only by its mode) with the canonical text of a marker record. `read()` gives that
-text, `null` when the ref does not exist; a symbolic ref, a ref to anything but a commit, any other
-tree, or bytes that are not a canonical marker record is `marker_store_broken`, and so is a ref name
-Git refuses or one outside `refs/`. `compareAndSet(expected, next)` refuses `invalid_marker` for a
+text, `null` when the ref does not exist; a symbolic ref, a ref to anything but a commit, a ref file
+Git does not list (it skips a loose ref it cannot read), any other tree, or bytes that are not a
+canonical marker record is `marker_store_broken`, and so is a ref name Git refuses or one outside
+`refs/`. `compareAndSet(expected, next)` refuses `invalid_marker` for a
 `next` or `expected` that is no canonical marker record; it writes only while the stored text is
 exactly `expected` (`null`: no ref): a new commit on the tip and `update-ref` with the old value, so
 of writers that read the same marker exactly one writes (`true`); a lost race is `false`, never a
@@ -701,13 +713,17 @@ verification of the whole window from the last green marker to the candidate.
 - `finishAggregate` ends a started run only from its own `running` marker (else `marker_moved`,
   nothing written). A green record of this run bound to head = candidate and base = start
   (admission binds the changed paths to Git's difference of the two: the full breadth of the window)
-  whose approval runs every group moves `lastGreen` to the candidate (`advanced`); otherwise the
-  marker is freed and `lastGreen` stays (`kept`: `not_green`, `green_unbound` or `narrowed`).
+  whose approval runs every group, and whose plan holds whole every group and test the trusted stack
+  adapter bound to the candidate's tree names for every path of that tree (the broad answer: a merge
+  that a later one reverted leaves no trace in the window's difference, so the breadth is the whole
+  tree), moves `lastGreen` to the candidate (`advanced`); otherwise the marker is freed and
+  `lastGreen` stays (`kept`: `not_green`, `green_unbound`, `narrowed`, or `breadth_unknown` when
+  the adapter cannot answer).
 - `releaseAggregate` is the operator's release of a `running` marker of a named run (a run that
   ended without finishing); `lastGreen` stays. Nothing releases a running marker on its own.
 
 ## Refusals
 
 `VerifyRefusal` codes: `invalid_plan`, `forged_record`, `approval_store_broken`, `store_conflict`,
-`git_failed`, `candidate_source`, `unresolvable_source`, `marker_store_broken`, `invalid_marker`. Configuration refusals of the core loader
-pass through unchanged.
+`git_failed`, `candidate_source`, `unresolvable_source`, `marker_store_broken`, `invalid_marker`.
+Configuration refusals of the core loader pass through unchanged.

@@ -162,3 +162,18 @@ test('the marker ref is read exactly: anything but one canonical marker blob is 
     await assert.rejects(store.read(), { code: 'marker_store_broken' }, bad);
   }
 });
+
+test('a loose marker ref Git cannot read is broken, never an absent marker', async (t) => {
+  const { toy, markers } = repository(t);
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const file = join(toy.repository, '.git', ...ref.split('/'));
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, 'not an object id\n');
+  await assert.rejects(markers.read(), { code: 'marker_store_broken' });
+  await assert.rejects(markers.compareAndSet(null, markerOf()), { code: 'marker_store_broken' });
+  // The twin: without the file the marker is absent.
+  const { rmSync } = await import('node:fs');
+  rmSync(file);
+  assert.equal(await markers.read(), null);
+});

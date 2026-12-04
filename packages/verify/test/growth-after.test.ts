@@ -166,3 +166,23 @@ test('a green pointer that cannot be read exactly hides no basis run (claim 8)',
     await import('node:fs').then((fs) => fs.rmSync(folder, { recursive: true }));
   }
 });
+
+test('the plan run again under its own approval is compared with its own earlier green run', async (t) => {
+  const world = await verificationWorld(t, { verify: { growthApproval: 20 } });
+  const unlisted = inventoryAnswer(world.world.plan, {
+    alpha: 'not_listable',
+    beta: 'not_listable',
+  });
+  // The first approval of the package: its own scaffold is its basis.
+  const own = await world.approveCounted(unlisted);
+  const first = await world.verify(unlisted, own.digest, passing({ alpha: 5, beta: 5 }));
+  assert.equal(first.result.verdict, 'passed');
+  // The same head and approval again, with many more cases in the reports.
+  const grown = await world.verify(unlisted, own.digest, passing({ alpha: 50, beta: 5 }));
+  assert.equal(grown.result.verdict, 'blocked');
+  assert.equal(grown.result.reason, 'growth_unapproved');
+  assert.equal(grown.green, null);
+  // The twin: the same cases again pass.
+  const same = await world.verify(unlisted, own.digest, passing({ alpha: 5, beta: 5 }));
+  assert.equal(same.result.verdict, 'passed');
+});
