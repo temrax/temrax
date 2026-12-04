@@ -1,0 +1,284 @@
+// The build and static parts of `stack-node` (REQ-STACK-001, -004, -007, record 0004 decision 11):
+// the type check, the build, the format check and the lint as fixed steps the core runs through the
+// supervisor. Which checkers run and with which arguments is this adapter's code and the trusted
+// selection it is composed with (claim 11, REQ-PROD-013, REQ-STACK-005): the candidate's files only
+// decide the targets (which TypeScript configurations exist, in which workspaces) and are input the
+// tools read. No script text and no tool configuration ever names a command.
+import { lstatSync } from 'node:fs';
+import { join, posix } from 'node:path';
+import type { StepDraft } from '@temrax/core/evidence';
+import type { CheckKind } from '@temrax/schema/config';
+import { findPackageBin } from '@temrax/core/project-files';
+import { stepDraftIsCanonical } from '@temrax/schema/verify';
+import { readBuildConfiguration, type BuildConfigurationGap } from './build-configuration.ts';
+import { findProjectCompiler } from './compiler.ts';
+
+/** The check kinds a trusted configuration may require (`evidence.stack.checks`), sorted. */
+export const checkKinds: readonly CheckKind[] = Object.freeze([
+  'build',
+  'format',
+  'lint',
+  'typecheck',
+]);
+export type { CheckKind };
+
+export function isCheckKind(value: unknown): value is CheckKind {
+  return typeof value === 'string' && (checkKinds as readonly string[]).includes(value);
+}
+
+/**
+ * The project's workspace folders as the workspace declaration reader found them: repository-
+ * relative and sorted, none for a project without a declaration; `unknown` when the declaration
+ * was not read completely.
+ */
+export type WorkspaceFolders =
+  | { readonly outcome: 'found'; readonly folders: readonly string[] }
+  | { readonly outcome: 'unknown' };
+
+/** Why the adapter cannot name its build and static steps; `describe` then refuses. */
+export type CheckRefusalReason =
+  | 'workspaces_unknown'
+  | 'configuration_unreadable'
+  | 'compiler_unavailable'
+  | 'typecheck_missing'
+  | 'build_configuration_unread'
+  | 'build_output_missing'
+  | 'build_output_unsafe'
+  | 'build_output_shared'
+  | 'build_missing'
+  | 'format_tool_unavailable'
+  | 'lint_tool_unavailable'
+  | 'target_not_carried';
+
+export type CheckSteps =
+  | { readonly outcome: 'found'; readonly steps: readonly StepDraft[] }
+  | {
+      readonly outcome: 'refused';
+      readonly reason: CheckRefusalReason;
+      /** The target folder or configuration file the reason is about, `null` for the project. */
+      readonly target: string | null;
+      /** The build configuration's gap, for `build_configuration_unread`. */
+      readonly gap: BuildConfigurationGap | null;
+    };
+
+export interface CheckInput {
+  /** Absolute path of the checkout. */
+  readonly root: string;
+  /** The kinds the trusted configuration requires (claim 11); each must be planned completely. */
+  readonly required: readonly CheckKind[];
+  readonly workspaces: WorkspaceFolders;
+}
+
+/** Flags that keep the compiler's build information out of the run, for the check and the build. */
+const noBuildInformation = ['--incremental', 'false', '--composite', 'false', '--pretty', 'false'];
+/** Folder names a build output may never be or lie in: Git's, the installation's, Temrax's own. */
+const reservedSegments = new Set(['.git', 'node_modules', '.temrax']);
+/** A repository-relative folder as the step schema's `path` carries it. */
+const pathPattern =
+  /^(?=.{1,1000}$)(?!\.\.?(?:\/|$))[^\u0000-\u001f\u007f/\\:*?"<>|]+(?:\/(?!\.\.?(?:\/|$))[^\u0000-\u001f\u007f/\\:*?"<>|]+)*$/u;
+
+class Refused extends Error {
+  readonly reason: CheckRefusalReason;
+  readonly target: string | null;
+  readonly gap: BuildConfigurationGap | null;
+
+  constructor(
+    reason: CheckRefusalReason,
+    target: string | null,
+    gap: BuildConfigurationGap | null = null,
+  ) {
+    super(reason);
+    this.reason = reason;
+    this.target = target;
+    this.gap = gap;
+  }
+}
+
+/** A configuration file of the checkout: `true` for a regular file, `false` when absent. */
+function hasFile(root: string, path: string): boolean {
+  try {
+    const entry = lstatSync(join(root, ...path.split('/')));
+    if (entry.isFile()) return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+  }
+  // A link, a folder or an entry that cannot be read is no configuration the adapter can name.
+  throw new Refused('configuration_unreadable', path);
+}
+
+const inFolder = (folder: string, name: string) => (folder === '.' ? name : `${folder}/${name}`);
+
+/** The label of a target's step: the kind alone for the root, else with the folder's name. */
+function labelFor(kind: string, folder: string, taken: Set<string>): string {
+  const slug = folder
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/gu, '-')
+    .replace(/^-+|-+$/gu, '');
+  const base = folder === '.' ? kind : `${kind}-${slug}`.slice(0, 58).replace(/-+$/u, '');
+  let label = base;
+  for (let suffix = 2; taken.has(label); suffix += 1) label = `${base}-${suffix}`;
+  taken.add(label);
+  return label;
+}
+
+function staticStep(
+  label: string,
+  stepClass: 'build' | 'static',
+  args: readonly string[],
+  outputs: readonly string[],
+  target: string,
+): StepDraft {
+  const draft: StepDraft = {
+    label,
+    class: stepClass,
+    testKind: null,
+    runner: null,
+    members: [],
+    command: { tool: 'node', args: [...args], cwd: '.' },
+    inputs: 'repository',
+    outputs: [...outputs].sort(),
+    resources: [],
+    needs: { window: false, capture: false },
+    fixed: true,
+    risks: [],
+    criteria: [],
+  };
+  // Every argument must be one the step grammar carries; a target it cannot carry has no step.
+  if (!stepDraftIsCanonical(draft)) throw new Refused('target_not_carried', target);
+  return draft;
+}
+
+/** Whether one folder is the other or holds it. */
+const nested = (one: string, other: string) =>
+  one === other || other.startsWith(one + '/') || one.startsWith(other + '/');
+
+/**
+ * The output folder `folder` of the build configuration `file` read with `files`, or a refusal:
+ * inside the checkout, below the root, carried by the path grammar, outside Git's, the
+ * installation's and Temrax's folders (names compared as a case-insensitive file system that drops
+ * trailing dots and spaces would), and holding none of the configuration files it was read from,
+ * so never the folder of its own workspace.
+ */
+function outputFolder(folder: string, file: string, files: readonly string[]): string {
+  const unsafe =
+    folder === '.' ||
+    folder === '..' ||
+    folder.startsWith('../') ||
+    !pathPattern.test(folder) ||
+    folder
+      .split('/')
+      .some((segment) => reservedSegments.has(segment.toLowerCase().replace(/[. ]+$/u, ''))) ||
+    files.some((read) => read.startsWith(folder + '/'));
+  if (unsafe) throw new Refused('build_output_unsafe', file);
+  return folder + '/';
+}
+
+function compilerLauncher(root: string): string {
+  const compiler = findProjectCompiler(root);
+  if (compiler.outcome !== 'found') throw new Refused('compiler_unavailable', null);
+  return compiler.launcher;
+}
+
+function typecheckSteps(root: string, targets: readonly string[], taken: Set<string>): StepDraft[] {
+  const configured = targets.filter((folder) => hasFile(root, inFolder(folder, 'tsconfig.json')));
+  if (configured.length === 0) return [];
+  const launcher = compilerLauncher(root);
+  return configured.map((folder) =>
+    staticStep(
+      labelFor('typecheck', folder, taken),
+      'static',
+      [launcher, '--noEmit', ...noBuildInformation, '-p', inFolder(folder, 'tsconfig.json')],
+      [],
+      folder,
+    ),
+  );
+}
+
+/**
+ * One build step per target whose build configuration (`tsconfig.build.json`, else
+ * `tsconfig.json`) emits, with the configuration's output folders as its outputs.
+ */
+function buildSteps(root: string, targets: readonly string[], taken: Set<string>): StepDraft[] {
+  const steps: StepDraft[] = [];
+  const outputs: string[] = [];
+  for (const folder of targets) {
+    const file = [inFolder(folder, 'tsconfig.build.json'), inFolder(folder, 'tsconfig.json')].find(
+      (candidate) => hasFile(root, candidate),
+    );
+    if (file === undefined) continue;
+    const read = readBuildConfiguration(root, file);
+    if (read.outcome !== 'read')
+      throw new Refused('build_configuration_unread', read.file, read.gap);
+    if (!read.emits) continue;
+    if (read.outDir === null) throw new Refused('build_output_missing', file);
+    const own = [
+      ...new Set(
+        [read.outDir, read.declarationDir]
+          .filter((value) => value !== null)
+          .map((value) => outputFolder(value, file, read.files)),
+      ),
+    ];
+    // The core removes a step's outputs before it runs: no two steps may share or nest a folder.
+    if (own.some((output) => outputs.some((other) => nested(other, output.slice(0, -1)))))
+      throw new Refused('build_output_shared', file);
+    outputs.push(...own.map((output) => output.slice(0, -1)));
+    steps.push(
+      staticStep(
+        labelFor('build', folder, taken),
+        'build',
+        [compilerLauncher(root), ...noBuildInformation, '-p', file],
+        own,
+        folder,
+      ),
+    );
+  }
+  return steps;
+}
+
+/** The format check or the lint with the project's own tool, run once over the whole checkout. */
+function toolStep(root: string, kind: 'format' | 'lint', taken: Set<string>): StepDraft {
+  const [name, bin, args] =
+    kind === 'format'
+      ? (['prettier', 'prettier', ['--check', '.']] as const)
+      : (['eslint', 'eslint', ['--max-warnings', '0', '.']] as const);
+  const tool = findPackageBin(root, name, bin);
+  if (tool.outcome !== 'found')
+    throw new Refused(
+      kind === 'format' ? 'format_tool_unavailable' : 'lint_tool_unavailable',
+      null,
+    );
+  return staticStep(labelFor(kind, '.', taken), 'static', [tool.launcher, ...args], [], '.');
+}
+
+/**
+ * The fixed build and static steps of the project in `root`. The type check runs for every
+ * TypeScript configuration of the root and of each workspace, as it did for the root alone; the
+ * build, the format check and the lint run only when the trusted configuration requires them. A
+ * required kind the adapter cannot plan completely refuses, as does a workspace declaration that
+ * was not read completely: never a plan that lacks a check it presents as covered.
+ */
+export function checkSteps(input: CheckInput): CheckSteps {
+  const { root } = input;
+  const required = new Set(input.required);
+  try {
+    if (input.workspaces.outcome !== 'found') throw new Refused('workspaces_unknown', null);
+    const folders = input.workspaces.folders;
+    const taken = new Set<string>();
+    const typecheck = typecheckSteps(root, ['.', ...folders], taken);
+    if (required.has('typecheck') && typecheck.length === 0)
+      throw new Refused('typecheck_missing', null);
+    const steps = [...typecheck];
+    if (required.has('build')) {
+      // A project with workspaces builds them; the root of such a project is their shared base.
+      const build = buildSteps(root, folders.length > 0 ? folders : ['.'], taken);
+      if (build.length === 0) throw new Refused('build_missing', null);
+      steps.push(...build);
+    }
+    if (required.has('format')) steps.push(toolStep(root, 'format', taken));
+    if (required.has('lint')) steps.push(toolStep(root, 'lint', taken));
+    return { outcome: 'found', steps };
+  } catch (error) {
+    if (!(error instanceof Refused)) throw error;
+    return { outcome: 'refused', reason: error.reason, target: error.target, gap: error.gap };
+  }
+}

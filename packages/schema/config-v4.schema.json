@@ -323,6 +323,14 @@
       "properties": {
         "adapter": {
           "$ref": "#/$defs/identifier"
+        },
+        "checks": {
+          "type": "array",
+          "items": {
+            "enum": ["build", "format", "lint", "typecheck"]
+          },
+          "minItems": 0,
+          "maxItems": 4
         }
       },
       "required": [],

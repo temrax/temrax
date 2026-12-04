@@ -7,7 +7,7 @@ no process: static and test commands are data the core runs through the supervis
 project's own Node and compiler. Design:
 [docs/design/stack-node.md](../../docs/design/stack-node.md).
 
-`nodeStack({ root, runners })` takes the runner plugins the entry layer composes (`node`, `vitest`,
+`nodeStack({ root, runners, checks, workspaces })` takes the runner plugins the entry layer composes (`node`, `vitest`,
 `playwright`). A runner meets `StackRunner`: the core's `RunnerPlugin` (`qualify`, `evidence`) plus
 its test kind, the project's test files (`tests()`, definite or candidates its listing confirms),
 whether it runs its whole suite (`wholeSuite`), its obligations per group, its command, outputs and
@@ -17,9 +17,14 @@ definite claims or two candidates refuse.
 `serveStackRequest(text, stack)` answers one request text with one response text; a request the
 protocol reader refuses is answered `invalid_request`.
 
+`checks` are the kinds the trusted configuration requires (`evidence.stack.checks` of the base,
+none by default) and `workspaces` reads the project's workspace folders. `checkSteps({ root,
+required, workspaces })` gives the build and static steps or the reason they cannot be planned;
+`readBuildConfiguration(root, file)` reads a build configuration in its fixed form.
+
 | Operation   | Answer                                                                                                                                                                                                                                                                                                                  |
 | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `describe`  | adapter `node` version 1, path classes, the runners and their test kinds, no risk classes, the fixed type check with the project's compiler and no build information (`unavailable` without the compiler)                                                                                                               |
+| `describe`  | adapter `node` version 1, path classes, the runners and their test kinds, no risk classes, the fixed build and static steps (`checkSteps`: the type check per TypeScript configuration, and the build, format check and lint the trusted configuration requires; `unavailable` when they cannot be planned completely)  |
 | `layout`    | `test`, `configuration`, `source`, `documentation` or unmapped per path                                                                                                                                                                                                                                                 |
 | `affected`  | tier 1: every runner's whole suite as one group per runner, unmapped changed paths as `unknown`; an unreadable or empty suite is `unavailable`                                                                                                                                                                          |
 | `steps`     | one test step per obligation (at most 1,000 members per step for a runner that names them; a whole-suite runner only for all of its files) with the runner's command, its report source (`.temrax/reports/<step>.xml`, written by the command or saved from its stdout), qualification and listing (`<step>.list.json`) |

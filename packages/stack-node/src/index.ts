@@ -5,6 +5,8 @@
 //
 // Tier 1 (generic execution, REQ-STACK-003): every change affects the whole suite of every runner,
 // so the plan is the whole suite; the adapter offers no reuse. Unmapped changed paths are named.
+// The build and static steps are fixed steps: the type check wherever the project has a TypeScript
+// configuration, and the build, format check and lint the trusted configuration requires.
 import { lstatSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { InventoryFile, StepDraft } from '@temrax/core/evidence';
@@ -19,15 +21,26 @@ import {
   type StepInventory,
 } from '@temrax/schema/stack-protocol';
 import type { StepBody } from '@temrax/schema/verify';
+import { checkSteps, type CheckKind, type WorkspaceFolders } from './checks.ts';
 import { classifyPath, pathClasses } from './layout.ts';
 import { obligationOf, type StackRunner } from './runners.ts';
-import { fixedSteps, listingPath, reportOf, reportPath, testStep } from './steps.ts';
+import { listingPath, reportOf, reportPath, testStep } from './steps.ts';
 
 export { classifyPath, pathClasses } from './layout.ts';
 export type { PathClass } from './layout.ts';
 export { findProjectCompiler, isInside } from './compiler.ts';
 export type { ProjectCompiler } from './compiler.ts';
-export { fixedSteps, listingPath, reportOf, reportPath, testStep } from './steps.ts';
+export { listingPath, reportOf, reportPath, testStep } from './steps.ts';
+export { checkKinds, checkSteps, isCheckKind } from './checks.ts';
+export type {
+  CheckInput,
+  CheckKind,
+  CheckRefusalReason,
+  CheckSteps,
+  WorkspaceFolders,
+} from './checks.ts';
+export { readBuildConfiguration } from './build-configuration.ts';
+export type { BuildConfiguration, BuildConfigurationGap } from './build-configuration.ts';
 export { obligationOf } from './runners.ts';
 export type { RunnerObligation, RunnerReport, RunnerTests, StackRunner } from './runners.ts';
 
@@ -46,6 +59,13 @@ export interface NodeStackOptions {
   /** Absolute path of the checkout the adapter answers for (its working folder). */
   readonly root: string;
   readonly runners: readonly StackRunner[];
+  /**
+   * The check kinds the trusted configuration requires (`evidence.stack.checks`, read from the
+   * base, claim 11), none by default. The candidate never adds or removes one.
+   */
+  readonly checks?: readonly CheckKind[];
+  /** The project's workspace folders; read from the checkout by the workspace declaration reader. */
+  readonly workspaces: (root: string) => WorkspaceFolders;
 }
 
 export interface NodeStack {
@@ -107,7 +127,11 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
   const ordered = [...runners.values()].sort((a, b) => (a.runner < b.runner ? -1 : 1));
 
   function describe(): NodeStackAnswer<'describe'> {
-    const fixed = fixedSteps(root);
+    const fixed = checkSteps({
+      root,
+      required: options.checks ?? [],
+      workspaces: options.workspaces(root),
+    });
     if (fixed.outcome !== 'found') return refused('unavailable');
     return answered<'describe'>({
       adapter: nodeStackName,

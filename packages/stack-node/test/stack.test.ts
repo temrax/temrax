@@ -18,6 +18,8 @@ import { stepDraftIsCanonical, stepIdentity } from '@temrax/schema/verify';
 import { isInside, nodeStack, serveStackRequest, type StackRunner } from '@temrax/stack-node';
 
 const tree = 'a'.repeat(40);
+/** A project without a workspace declaration. */
+const noWorkspaces = () => ({ outcome: 'found', folders: [] }) as const;
 
 function project(t: TestContext, files: Readonly<Record<string, string>>): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-stack-node-')));
@@ -92,7 +94,10 @@ function ask<K extends StackOperation>(
   input: Extract<StackRequest, { operation: K }>['input'],
 ) {
   const request = stackRequestText<K>(operation, tree, input as never);
-  const response = serveStackRequest(request, nodeStack({ root, runners: [runner] }));
+  const response = serveStackRequest(
+    request,
+    nodeStack({ root, runners: [runner], workspaces: noWorkspaces }),
+  );
   const answer = parseStackResponse<K>(response, request);
   return answer.outcome === 'answered'
     ? { outcome: answer.outcome, output: answer.output }
@@ -366,7 +371,7 @@ test('a request the reader refuses is answered invalid_request', (t) => {
   const root = project(t, toyProject);
   const response = serveStackRequest(
     '{"protocol":"temrax-stack","version":2}',
-    nodeStack({ root, runners: [] }),
+    nodeStack({ root, runners: [], workspaces: noWorkspaces }),
   );
   assert.equal(JSON.parse(response).reason, 'invalid_request');
 });
@@ -434,7 +439,7 @@ test('a definite claim takes a candidate; two candidates or two definite claims 
   const stack = (runners: readonly StackRunner[]) => {
     const request = stackRequestText('affected', tree, { changed: [] });
     return parseStackResponse<'affected'>(
-      serveStackRequest(request, nodeStack({ root, runners })),
+      serveStackRequest(request, nodeStack({ root, runners, workspaces: noWorkspaces })),
       request,
     );
   };
@@ -625,7 +630,7 @@ test('a whole-suite runner that offers files but keeps none leaves the suite unk
   const request = stackRequestText('affected', tree, { changed: [] });
   const stack = (runners: readonly StackRunner[]) =>
     parseStackResponse<'affected'>(
-      serveStackRequest(request, nodeStack({ root, runners })),
+      serveStackRequest(request, nodeStack({ root, runners, workspaces: noWorkspaces })),
       request,
     );
   // Its candidates are all another runner's for sure: its configuration may select other files.

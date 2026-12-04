@@ -85,6 +85,11 @@ export interface ExecutionSettings {
 }
 export type UnknownPolicy = 'broad' | 'block';
 export type EvidenceDestination = 'local' | 'ci-artifact';
+/**
+ * A build or static check kind the trusted configuration requires of the stack adapter (claim 11):
+ * each named kind must be planned completely, or the adapter refuses.
+ */
+export type CheckKind = 'build' | 'format' | 'lint' | 'typecheck';
 /** The evidence section of version 4; the register names its fields relative to it. */
 export interface EvidenceConfig {
   readonly verify?: {
@@ -96,7 +101,7 @@ export interface EvidenceConfig {
   readonly git?: { readonly approvalRef?: string; readonly markerRef?: string };
   readonly collection?: { readonly recommendAfter?: number };
   readonly store?: { readonly destination?: EvidenceDestination };
-  readonly stack?: { readonly adapter?: string };
+  readonly stack?: { readonly adapter?: string; readonly checks?: readonly CheckKind[] };
 }
 export interface EvidenceSettings {
   readonly verify: {
@@ -107,7 +112,7 @@ export interface EvidenceSettings {
   readonly git: { readonly approvalRef: string; readonly markerRef: string };
   readonly collection: { readonly recommendAfter: number };
   readonly store: { readonly destination: EvidenceDestination };
-  readonly stack: { readonly adapter: string };
+  readonly stack: { readonly adapter: string; readonly checks: readonly CheckKind[] };
 }
 interface SharedSections {
   readonly router?: Partial<RouterConfig>;

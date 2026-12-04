@@ -157,6 +157,17 @@ test('claim 8: each evidence field accepts its values and refuses an invalid twi
     ['stack', 'adapter', '"node --inspect"', false],
     ['stack', 'adapter', '""', false],
     ['stack', 'command', '["node"]', false],
+    ['stack', 'checks', '[]', true],
+    ['stack', 'checks', '["typecheck"]', true],
+    ['stack', 'checks', '["build","format","lint","typecheck"]', true],
+    ['stack', 'checks', '["lint","build"]', true],
+    ['stack', 'checks', '["test"]', false],
+    ['stack', 'checks', '["Build"]', false],
+    ['stack', 'checks', '["prettier --check ."]', false],
+    ['stack', 'checks', '[{"tool":"eslint"}]', false],
+    ['stack', 'checks', '"build"', false],
+    ['stack', 'checks', '["build","format","lint","typecheck","build"]', false],
+    ['stack', 'checks', '["lint","lint"]', false],
     ['git', 'extra', '"refs/toy/x"', false],
     ['collection', 'extra', '1', false],
     ['store', 'extra', '"local"', false],
@@ -233,7 +244,7 @@ test('the evidence defaults are complete, frozen and valid in version 4', () => 
     git: { approvalRef: 'refs/temrax/approvals', markerRef: 'refs/temrax/marker' },
     collection: { recommendAfter: 10 },
     store: { destination: 'local' },
-    stack: { adapter: 'node' },
+    stack: { adapter: 'node', checks: [] },
   });
   assert.ok(Object.isFrozen(evidenceDefaults));
   for (const part of Object.values(evidenceDefaults)) assert.ok(Object.isFrozen(part));
