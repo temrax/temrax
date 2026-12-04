@@ -121,6 +121,19 @@ export {
   type Obligation,
   type ObligationResult,
   type ReleaseFailure,
+  type ReuseSummary,
   type RunVerdict,
   type ToolCommand,
 } from './execution.ts';
+export {
+  chooseOriginal,
+  grantCovers,
+  indexJournals,
+  overlaps,
+  type CurrentDispatch,
+  type IndexedDispatch,
+  type OriginalChoice,
+  type ReuseGrant,
+  type ReuseRefusal,
+  type RunDispatch,
+} from './reuse.ts';

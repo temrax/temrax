@@ -25,8 +25,11 @@ import type {
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type {
+  BasePlan,
   CaseCounts,
+  ContractHead,
   Dispatch,
+  PlanApproval,
   PlanBinding,
   StepBody,
   StepRecord,
@@ -34,6 +37,7 @@ import type {
 import { SlotRefusal, type Hold, type RunOutcome, type Slots } from '@temrax/slots';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Admission } from './admission.ts';
+import { readApproval, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, checkedRecord, recordDigest, sha256 } from './canonical.ts';
 import {
   executionRecordText,
@@ -52,6 +56,15 @@ import {
   type TrackedEntry,
 } from './git.ts';
 import { createJournal, type JournalWriter } from './journal.ts';
+import {
+  chooseOriginal,
+  grantCovers,
+  indexJournals,
+  type IndexedDispatch,
+  type ReuseGrant,
+  type ReuseRefusal,
+  type RunDispatch,
+} from './reuse.ts';
 
 /** How the core starts a step's `tool`: an absolute executable and its leading arguments. */
 export interface ToolCommand {
@@ -98,6 +111,23 @@ export interface ExecutionInput {
   readonly journal: string;
   readonly host: ExecutionHost;
   readonly signal?: AbortSignal;
+  /**
+   * The admitted plan's records, read from the approval store by the binding's digests; reuse and
+   * known-failing steps need them, and their digests must be the binding's.
+   */
+  readonly records?: {
+    readonly basePlan: BasePlan;
+    readonly contract: ContractHead;
+    readonly approvals: ApprovalStore;
+  };
+  /**
+   * Reuse of original results (claim 3): only with a tier-3 `grant` from the installation's
+   * protected configuration that covers the base plan's stack adapter; `resume` limits the
+   * originals to that earlier run. Absent, or without a covering grant, every obligation runs fresh.
+   */
+  readonly reuse?: { readonly grant: ReuseGrant | null; readonly resume: string | null };
+  /** Identities of the known-failing steps, from the trusted store the aggregate run refreshes. */
+  readonly knownFailing?: readonly string[];
   /** The clock; the system clock by default. */
   readonly now?: () => Date;
 }
@@ -129,6 +159,12 @@ export type ObligationResult =
       readonly step: string;
       readonly outcome: 'passed';
       readonly attempts: readonly Attempt[];
+      /** The reused step record and the original it names, when the result was taken over. */
+      readonly reused: {
+        readonly record: string;
+        readonly original: string;
+        readonly run: string;
+      } | null;
       readonly cases: CaseCounts | null;
       readonly evidence: RunnerEvidence | null;
     }
@@ -145,7 +181,17 @@ export type ObligationResult =
       readonly reason: BlockReason;
       readonly attempts: readonly Attempt[];
     }
-  | { readonly step: string; readonly outcome: 'not_run' };
+  | { readonly step: string; readonly outcome: 'not_run' }
+  /** A known-failing step no criterion, risk, changed test or affected group protects: not run. */
+  | { readonly step: string; readonly outcome: 'known_failing' };
+/**
+ * Whether reuse was considered: `granted` (a covering tier-3 grant and a readable journal folder),
+ * else why every obligation ran fresh; `fresh` names each obligation's reason when it was.
+ */
+export interface ReuseSummary {
+  readonly state: 'granted' | 'not_requested' | 'tier_unqualified' | 'journal_unreadable';
+  readonly fresh: readonly { readonly step: string; readonly reason: ReuseRefusal }[];
+}
 /** The run's verdict in the reasons of the verify result format (REQ-VERIFY-021). */
 export type RunVerdict =
   | { readonly verdict: 'passed'; readonly reason: null }
@@ -173,11 +219,16 @@ export type ExecutionRun =
       readonly locked: readonly string[];
       /** Releases the slot API refused; any makes the run `blocked` (`interrupted`). */
       readonly releases: readonly ReleaseFailure[];
+      readonly reuse: ReuseSummary;
     } & RunVerdict)
   | {
       readonly outcome: 'refused';
       readonly reason:
-        'unbound_obligations' | 'profile_mismatch' | 'tree_changed' | 'journal_inside_checkout';
+        | 'unbound_obligations'
+        | 'unbound_records'
+        | 'profile_mismatch'
+        | 'tree_changed'
+        | 'journal_inside_checkout';
     };
 
 const runPattern = /^[0-9a-f]{32}$/u;
@@ -441,6 +492,19 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
   if (seen.size !== admitted.size) return { outcome: 'refused', reason: 'unbound_obligations' };
   if (Object.keys(input.environment).length === 0)
     return { outcome: 'refused', reason: 'profile_mismatch' };
+  // Reuse and known-failing steps need the plan's records, exactly those the binding names.
+  const records = input.records ?? null;
+  let approval: PlanApproval | null = null;
+  if (input.reuse !== undefined || input.knownFailing !== undefined) {
+    if (
+      records === null ||
+      recordDigest(records.basePlan) !== binding.basePlan ||
+      recordDigest(records.contract) !== binding.contract
+    )
+      return { outcome: 'refused', reason: 'unbound_records' };
+    approval = await readApproval(records.approvals, admission.approval).catch(() => null);
+    if (approval === null) return { outcome: 'refused', reason: 'unbound_records' };
+  }
   const context: RunContext = {
     input,
     binding,
@@ -454,6 +518,12 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     locked: [],
     releases: [],
     stop: false,
+    records,
+    approval,
+    reuseState: 'not_requested',
+    index: [],
+    runDispatches: [],
+    fresh: [],
   };
   // Before anything starts: the working tree exactly clean, as at admission.
   const start = await boundState(context, 'start');
@@ -464,6 +534,18 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     };
 
   context.tracked = await trackedEntries(checkout, binding.head);
+  // Reuse only under a covering tier-3 grant (REQ-STACK-003) and a journal folder read exactly.
+  if (input.reuse !== undefined && records !== null) {
+    if (!grantCovers(input.reuse.grant, records.basePlan)) context.reuseState = 'tier_unqualified';
+    else {
+      const index = await indexJournals(input.journal, input.run, input.store, records.approvals);
+      if (index === null) context.reuseState = 'journal_unreadable';
+      else {
+        context.reuseState = 'granted';
+        context.index = index;
+      }
+    }
+  }
   context.journal = createJournal(input.journal, input.run);
   context.policy = input.host.policy();
   const obligations = [...input.obligations].sort(
@@ -492,6 +574,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     obligations: results,
     locked: context.locked,
     releases: context.releases,
+    reuse: { state: context.reuseState, fresh: context.fresh },
     ...verdictOf(results, released && context.releases.length === 0),
   };
 }
@@ -510,6 +593,13 @@ interface RunContext {
   readonly locked: string[];
   readonly releases: ReleaseFailure[];
   stop: boolean;
+  readonly records: ExecutionInput['records'] | null;
+  readonly approval: PlanApproval | null;
+  reuseState: ReuseSummary['state'];
+  index: readonly IndexedDispatch[];
+  /** The fresh dispatches of this run so far, for the overlap rule of reuse. */
+  readonly runDispatches: RunDispatch[];
+  readonly fresh: { readonly step: string; readonly reason: ReuseRefusal }[];
 }
 
 /**
@@ -609,6 +699,13 @@ async function runObligation(
   const tool = context.input.tools.get(step.command.tool);
   if (tool === undefined) return blocked('tool_unresolved');
   if (step.class === 'test' && report === null) return blocked('no_results');
+  // A known-failing step runs before merge only when something protects it (REQ-VERIFY-012).
+  if (context.input.knownFailing?.includes(step.id) && !isProtected(context, step))
+    return { step: step.id, outcome: 'known_failing' };
+  if (context.reuseState === 'granted') {
+    const reused = await reuseOriginal(context, obligation, tool);
+    if (reused !== null) return reused;
+  }
 
   const attempts: Attempt[] = [];
   for (const attempt of [1, 2] as const) {
@@ -620,6 +717,7 @@ async function runObligation(
           step: step.id,
           outcome: 'passed',
           attempts,
+          reused: null,
           cases: done.cases,
           evidence: done.evidence,
         };
@@ -732,6 +830,8 @@ async function dispatchOnce(
     thrown = true;
   }
   const classified = classifyRun(result, thrown);
+  const started = Date.parse(dispatch.startedAt);
+  const ran = (passed: boolean) => context.runDispatches.push({ step, started, passed });
   const ended = classified.outcome === 'ended';
   if (classified.outcome === 'end_unconfirmed') {
     // The job may still run: its hold and job directory stay; nothing more runs in this run.
@@ -780,6 +880,7 @@ async function dispatchOnce(
       dispatch: dispatchDigest,
       execution: executionDigest,
     });
+    ran(false);
     return { kind: 'blocked', attempt: attemptOf(null), reason: 'interrupted', stop: true };
   }
   const exit = classified.exit;
@@ -847,6 +948,7 @@ async function dispatchOnce(
     execution: executionDigest,
   });
   const done = attemptOf(recordDigestValue);
+  ran(passed && tree === 'intact');
   // A command that changed the bound tree leaves nothing to trust after it.
   if (tree !== 'intact')
     return { kind: 'blocked', attempt: done, reason: 'tree_changed', stop: true };
@@ -871,4 +973,113 @@ function inputsDigest(tree: string, step: StepBody, tracked: readonly TrackedEnt
     .filter((entry) => entry.mode !== '040000' && within(entry.path))
     .map((entry) => [entry.path, entry.mode, entry.object]);
   return sha256(canonicalJson({ tree, inputs: step.inputs, entries }));
+}
+
+// Approval reasons that protect a known-failing step: a consumer of the change (`affected`), a
+// risk class, a criterion or a changed test. `fixed` and `broad` do not.
+const protectingReasons: ReadonlySet<string> = new Set([
+  'affected',
+  'risk',
+  'criterion',
+  'changed_test',
+]);
+
+/**
+ * Whether a known-failing step is protected (REQ-VERIFY-012): it is bound to a criterion or a risk
+ * class the contract names, a member is a criterion test of the contract or a changed path of the
+ * plan, or a group holding it runs for a consumer, risk, criterion or changed-test reason.
+ */
+function isProtected(context: RunContext, step: StepBody): boolean {
+  const records = context.records!;
+  const { contract, basePlan } = records;
+  if (step.criteria.length > 0) return true;
+  if (step.risks.some((risk) => contract.risks.includes(risk))) return true;
+  if (
+    step.members.some((member) => contract.criteria.some((entry) => entry.tests.includes(member)))
+  )
+    return true;
+  if (step.members.some((member) => basePlan.changed.includes(member))) return true;
+  const groups = new Set(
+    basePlan.groups.filter((group) => group.steps.includes(step.id)).map((group) => group.group),
+  );
+  return context.approval!.decisions.some(
+    (decision) =>
+      groups.has(decision.group) &&
+      decision.decision === 'run' &&
+      protectingReasons.has(decision.reason),
+  );
+}
+
+/**
+ * Takes over an original result for the obligation when one may stand for it now (claim 3): the
+ * bound state is checked first, a step with resources never reuses (its data comes from a lease),
+ * and the reused step record names the original. `null` when the obligation must run fresh; the
+ * reason is kept in the run's reuse summary.
+ */
+async function reuseOriginal(
+  context: RunContext,
+  obligation: Obligation,
+  tool: ToolCommand,
+): Promise<ObligationResult | null> {
+  const { input, binding } = context;
+  const { step, report } = obligation;
+  const fresh = (reason: ReuseRefusal) => {
+    context.fresh.push({ step: step.id, reason });
+    return null;
+  };
+  if (step.resources.length > 0) return fresh('inputs_changed');
+  if ((await boundState(context, 'before')) !== null) return null;
+  const checkout = input.checkout.repository;
+  const choice = await chooseOriginal({
+    step,
+    index: context.index,
+    runDispatches: context.runDispatches,
+    resume: input.reuse?.resume ?? null,
+    current: {
+      binding,
+      effective: {
+        inputs: inputsDigest(binding.tree, step, context.tracked),
+        environment: sha256(canonicalJson(sortedEntries(input.environment))),
+        tool: toolDigest(tool),
+      },
+      host: input.host.host,
+      platform: input.host.platform,
+      arch: input.host.arch,
+      outputs: step.outputs.length === 0 ? null : outputManifest(checkout, step.outputs),
+    },
+    store: input.store,
+    checkout: input.checkout,
+  });
+  if (choice.outcome === 'refused') return fresh(choice.reason);
+  const original = choice.original;
+  const record: StepRecord = {
+    schemaVersion: 1,
+    kind: 'step-record',
+    run: input.run,
+    step: step.id,
+    class: step.class,
+    attempt: 1,
+    outcome: 'passed',
+    origin: 'reused',
+    receipt: null,
+    original: {
+      record: original.terminal.recordDigest,
+      run: original.run,
+      head: original.dispatch.binding.head,
+      tree: original.dispatch.binding.tree,
+      base: original.dispatch.binding.base,
+    },
+  };
+  const digest = await store(context, canonicalJson(checkedRecord(record, 'step-record')));
+  // The original's outputs stay as they are; later checks allow them like dispatched ones.
+  for (const path of [...step.outputs, ...(report === null ? [] : [report.path])])
+    context.written.add(trimmed(path));
+  return {
+    step: step.id,
+    outcome: 'passed',
+    attempts: [],
+    reused: { record: digest, original: original.terminal.recordDigest, run: original.run },
+    cases: original.terminal.record.receipt!.cases,
+    evidence: null,
+  };
 }
