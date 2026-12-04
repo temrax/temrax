@@ -752,3 +752,37 @@ test('a reuse list entry counts only with its own reused record; a substituted e
   assert.equal(reasonOf(resumed, world, 'alpha'), 'no_original');
   assert.equal(callsOf(world, 'alpha'), before + 1);
 });
+
+test('an original without stored report bytes is not taken over; with them its report goes back', async (t) => {
+  const reportFile = 'toy-build-output/build-report.json';
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { group: group.group, steps: [buildStep({ outputs: [reportFile] })] }
+      : group,
+  );
+  const run = async (size: number, first: number) => {
+    const world = await executionWorld(t, { groups });
+    const obligations = world.obligations((step) =>
+      step.class === 'build' ? { report: { path: reportFile, stdout: false } } : {},
+    );
+    const bytes = Buffer.alloc(size, 0x7b);
+    const build = ends(0, undefined, (checkout) => {
+      mkdirSync(join(checkout, 'toy-build-output'), { recursive: true });
+      writeFileSync(join(checkout, reportFile), bytes);
+    });
+    const scripts = { ...allGreen, build };
+    executed(await executePlan(withReuse(world, scripts, first, { obligations })));
+    const second = executed(
+      await executePlan(withReuse(world, scripts, first + 1, { obligations })),
+    );
+    return { world, second, bytes };
+  };
+  // A report too large to keep (over 64 MiB): the original's receipt names none, so it does not stand.
+  const large = await run(64 * 1024 * 1024 + 1, 1);
+  assert.equal(reasonOf(large.second, large.world, 'build'), 'incomplete_receipt');
+  assert.equal(reusedOf(large.second, large.world, 'build'), null);
+  // Twin: a small report is stored, the build is taken over, and its report is back on disk.
+  const small = await run(64, 1);
+  assert.ok(reusedOf(small.second, small.world, 'build'));
+  assert.deepEqual(readFileSync(join(small.world.world.toy.repository, reportFile)), small.bytes);
+});

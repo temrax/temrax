@@ -517,9 +517,10 @@ in earlier runs, newest first. A candidate stands for the obligation only when, 
    (`adapter_changed`);
 3. its receipt is complete: its execution record (version 2) says `ended` with exit code 0, no stop,
    the tree intact, the job directory free, and the effective inputs right before and right after
-   the command both equal to those its dispatch recorded; for a test a report and case counts; an
-   outputs manifest exactly when the step has outputs; and every artifact it names is in the store
-   with its digest (`incomplete_receipt`);
+   the command both equal to those its dispatch recorded; for a test a report and case counts; the
+   report's bytes in the store whenever the obligation has a report, of any class; an outputs
+   manifest exactly when the step has outputs; and every artifact it names is in the store with its
+   digest (`incomplete_receipt`);
 4. it ran on the same host, platform and architecture (`other_host`; results of another host need
    separate evidence of equivalence);
 5. its binding names the same package, contract head and environment profile (`binding_changed`);
@@ -537,10 +538,11 @@ The first candidate that stands is taken over: a `step-record` with origin `reus
 `passed`, attempt 1, no receipt and the original (its record digest, run, head, tree and base) is
 stored, the obligation passes with the original's case counts, and nothing runs and nothing is
 journalled (only fresh dispatches are). The original's report is put back at the report path from
-the store (its path checked as before a dispatch; no report: the path is cleared), so later steps
-find on disk, and bind, what the original left there. The run's **reuse list** `<journal folder>/<run>/reused`
-gets one canonical JSON line for it (the original's dispatch, the reused record, the step), written
-whole and flushed. Otherwise the obligation runs fresh and `reuse.fresh` names its reason
+the store (its path checked as before a dispatch), so later steps find on disk, and bind, what the
+original left there; an original without stored report bytes (none written, or one too large to
+keep) is not taken over (`incomplete_receipt`). The run's **reuse list**
+`<journal folder>/<run>/reused` gets one canonical JSON line for it (the original's dispatch, the
+reused record, the step), written whole and flushed. Otherwise the obligation runs fresh and `reuse.fresh` names its reason
 (`no_original` when there was no candidate, else the newest candidate's refusal). A `resume` is a new
 run whose originals come from the named run only: its own fresh results and the originals its reuse
 list names. An entry of that list counts only when its reused step record is in the store, canonical,

@@ -1237,15 +1237,17 @@ async function reuseOriginal(
   if (choice.outcome === 'refused') return fresh(choice.reason);
   const original = choice.original;
   // The original's report goes back on disk from the store, where later steps may read it: what
-  // they find there is what the original left (no report: nothing).
+  // they find there is what the original left. An original whose report was not stored (none
+  // written, or one too large to keep) cannot put it back and is not taken over.
   if (report !== null) {
     const path = trimmed(report.path);
     const digest = original.terminal.record.receipt!.report;
-    const bytes = digest === null ? null : await readEvidence(input.store, digest);
-    if ((digest !== null && bytes === null) || !pathIsSafe(checkout, context.tracked, path))
+    if (digest === null) return fresh('incomplete_receipt');
+    const bytes = await readEvidence(input.store, digest);
+    if (bytes === null || !pathIsSafe(checkout, context.tracked, path))
       return fresh('outputs_changed');
     prepareOutputs(checkout, [], path);
-    if (bytes !== null) writeFileSync(local(checkout, path), bytes, { flag: 'wx' });
+    writeFileSync(local(checkout, path), bytes, { flag: 'wx' });
   }
   const record: StepRecord = {
     schemaVersion: 1,
