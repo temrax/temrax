@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Verify result, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "verify-result" },
+    "run": { "$ref": "#/$defs/digest" },
+    "verdict": { "enum": ["passed", "failed", "blocked"] },
+    "reason": {
+      "anyOf": [
+        { "type": "null" },
+        {
+          "enum": [
+            "red_evidence",
+            "unbound_plan",
+            "stale_plan",
+            "uncovered",
+            "selection_unknown",
+            "runner_unqualified",
+            "no_results",
+            "inventory_missing",
+            "growth_unapproved",
+            "window_missing",
+            "interrupted",
+            "adapter_refused"
+          ]
+        }
+      ]
+    },
+    "mode": { "enum": ["observing", "required"] },
+    "gateValid": { "anyOf": [{ "type": "null" }, { "type": "boolean" }] },
+    "candidate": { "$ref": "#/$defs/objectId" },
+    "tree": { "$ref": "#/$defs/objectId" },
+    "base": { "$ref": "#/$defs/objectId" },
+    "timing": {
+      "type": "object",
+      "properties": {
+        "startedAt": { "$ref": "#/$defs/timestamp" },
+        "endedAt": { "$ref": "#/$defs/timestamp" }
+      },
+      "required": ["startedAt", "endedAt"],
+      "additionalProperties": false
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "obligations": { "$ref": "#/$defs/count" },
+        "fresh": { "$ref": "#/$defs/count" },
+        "reused": { "$ref": "#/$defs/count" },
+        "passed": { "$ref": "#/$defs/count" },
+        "failed": { "$ref": "#/$defs/count" },
+        "blocked": { "$ref": "#/$defs/count" },
+        "cases": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/count" }] }
+      },
+      "required": ["obligations", "fresh", "reused", "passed", "failed", "blocked", "cases"],
+      "additionalProperties": false
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "basePlan": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/digest" }] },
+        "scaffold": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/digest" }] },
+        "approval": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/digest" }] },
+        "bound": { "type": "boolean" }
+      },
+      "required": ["basePlan", "scaffold", "approval", "bound"],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "run",
+    "verdict",
+    "reason",
+    "mode",
+    "gateValid",
+    "candidate",
+    "tree",
+    "base",
+    "timing",
+    "counts",
+    "plan"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "objectId": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$"
+    },
+    "identifier": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+    "path": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*$"
+    },
+    "pathPrefix": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*/?$"
+    }
+  }
+}

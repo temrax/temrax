@@ -71,6 +71,9 @@ test('configuration works from packed JavaScript and schemas across the installe
         'verify-step-record-v1.schema.json',
         'verify-green-record-v1.schema.json',
         'verify-marker-v1.schema.json',
+        'stack-request-v1.schema.json',
+        'stack-response-v1.schema.json',
+        'verify-result-v1.schema.json',
       ])
         cpSync(join(original, file), join(copy, file));
     }

@@ -1,0 +1,31 @@
+{
+  "schemaVersion": 1,
+  "kind": "verify-result",
+  "run": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+  "mode": "observing",
+  "gateValid": null,
+  "candidate": "1111111111111111111111111111111111111111",
+  "tree": "2222222222222222222222222222222222222222",
+  "base": "3333333333333333333333333333333333333333",
+  "timing": {
+    "startedAt": "2026-12-04T10:00:00Z",
+    "endedAt": "2026-12-04T10:03:12.500Z"
+  },
+  "verdict": "blocked",
+  "reason": "unbound_plan",
+  "counts": {
+    "obligations": 0,
+    "fresh": 0,
+    "reused": 0,
+    "passed": 0,
+    "failed": 0,
+    "blocked": 0,
+    "cases": null
+  },
+  "plan": {
+    "basePlan": "4444444444444444444444444444444444444444444444444444444444444444",
+    "scaffold": null,
+    "approval": null,
+    "bound": false
+  }
+}

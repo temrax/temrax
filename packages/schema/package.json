@@ -33,7 +33,12 @@
     "./verify-dispatch-v1.schema.json": "./verify-dispatch-v1.schema.json",
     "./verify-step-record-v1.schema.json": "./verify-step-record-v1.schema.json",
     "./verify-green-record-v1.schema.json": "./verify-green-record-v1.schema.json",
-    "./verify-marker-v1.schema.json": "./verify-marker-v1.schema.json"
+    "./verify-marker-v1.schema.json": "./verify-marker-v1.schema.json",
+    "./stack-protocol": "./src/stack-protocol.ts",
+    "./stack-request-v1.schema.json": "./stack-request-v1.schema.json",
+    "./stack-response-v1.schema.json": "./stack-response-v1.schema.json",
+    "./verify-result": "./src/verify-result.ts",
+    "./verify-result-v1.schema.json": "./verify-result-v1.schema.json"
   },
   "files": [
     "dist"
@@ -79,7 +84,18 @@
       "./verify-dispatch-v1.schema.json": "./dist/verify-dispatch-v1.schema.json",
       "./verify-step-record-v1.schema.json": "./dist/verify-step-record-v1.schema.json",
       "./verify-green-record-v1.schema.json": "./dist/verify-green-record-v1.schema.json",
-      "./verify-marker-v1.schema.json": "./dist/verify-marker-v1.schema.json"
+      "./verify-marker-v1.schema.json": "./dist/verify-marker-v1.schema.json",
+      "./stack-protocol": {
+        "types": "./dist/src/stack-protocol.d.ts",
+        "default": "./dist/src/stack-protocol.js"
+      },
+      "./stack-request-v1.schema.json": "./dist/stack-request-v1.schema.json",
+      "./stack-response-v1.schema.json": "./dist/stack-response-v1.schema.json",
+      "./verify-result": {
+        "types": "./dist/src/verify-result.d.ts",
+        "default": "./dist/src/verify-result.js"
+      },
+      "./verify-result-v1.schema.json": "./dist/verify-result-v1.schema.json"
     }
   }
 }

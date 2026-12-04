@@ -113,28 +113,28 @@ the exact request bytes), `outcome` and either `output` (closed per operation) o
 (`unsupported_operation`, `invalid_request`, `unreadable_tree`, `tool_failed`, `unavailable`).
 `parseStackResponse(response, request)` reads the response exactly in the record order above (at
 most 16 MiB), takes `version` by its exact token, and refuses a different operation or request
-digest with `mismatched_answer`; answers refer only to paths and steps of their request. Step bodies
-in the protocol carry no `id`; the core computes it.
+digest with `mismatched_answer`; answers refer only to paths and steps of their request (members of the requested group, files of the requested step of its test kind, listed cases only from a listing report). Step drafts in
+answers carry no `id`, the core computes it; steps in requests carry their `id`.
 
-| Operation   | Input                         | Output (part of REQ-STACK-001)                                                                                             |
-| ----------- | ----------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `describe`  | –                             | `adapter`, `adapterVersion`, `pathClasses`, `testKinds`, `runners` (`runner`, `runnerVersion`), `riskClasses`, fixed steps |
-| `layout`    | `paths`                       | `classes`: each path once with a path class or `null` (unmapped)                                                           |
-| `affected`  | `changed` paths               | `tests` (`path`, `testKind`), `groups` (`group`, `members`), `unknown` (within `changed`)                                  |
-| `steps`     | `groups` (`group`, `members`) | per group the step bodies with build, static and test commands as data and the runner's `qualification`                    |
-| `inventory` | step bodies                   | per step `files` (`path`, `testKind`, `cases`) or `null` with a reason: executable cases before dispatch                   |
-| `evidence`  | a step body, `report`, `exit` | `cases`, `files` (`path`, `testKind`, `cases`, `failed`), capture `fingerprint` or `null`, `images` (`case`, `capture`)    |
+| Operation   | Input                         | Output (part of REQ-STACK-001)                                                                                                                                                                                                        |
+| ----------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `describe`  | –                             | `adapter`, `adapterVersion`, `pathClasses`, `testKinds`, `runners` (`runner`, `runnerVersion`), `riskClasses`, fixed steps                                                                                                            |
+| `layout`    | `paths`                       | `classes`: each path once with a path class or `null` (unmapped)                                                                                                                                                                      |
+| `affected`  | `changed` paths               | `tests` (`path`, `testKind`), `groups` (`group`, `members`), `unknown` (within `changed`)                                                                                                                                             |
+| `steps`     | `groups` (`group`, `members`) | per group the step bodies with build, static and test commands as data, the runner's `qualification`, an optional `listing` command and where the step's `report` comes from (a file among its outputs, or its stdout the core saves) |
+| `inventory` | steps, listing `reports`      | per step `listed` with `files` (`path`, `testKind`, `cases`), `not_listable` or `failed`: executable cases before dispatch, read from the reports of the listings the core ran                                                        |
+| `evidence`  | a step body, `report`, `exit` | `cases`, `files` (`path`, `testKind`, `cases`, `failed`), capture `fingerprint` or `null`, `images` (`case`, `capture`)                                                                                                               |
 
 A qualification is `qualified` or `blocked` with `runner_unqualified`, `capture_unproven` or
 `window_required`. Any refusal of the reader, a refused answer or a `blocked` qualification blocks:
-selection becomes `UNKNOWN`, the obligation `blocked`, a missing inventory blocks the start; never
+selection becomes `UNKNOWN`, the obligation `blocked`, a `failed` inventory blocks the start, and for a `not_listable` step the core compares case growth on the run's own report (the `evidence` files) before any green result; never
 success, zero or empty.
 
 ## Interfaces (`@temrax/core/evidence`)
 
-`StackTransport` (`exchange(request) → response` text) and `stackAdapter(transport)`, the six
+`StackTransport` (`exchange(request) → response` text) and `stackAdapter(transport, tree)`, the six
 operations as typed calls that encode requests and decode answers with `parseStackResponse`;
-`RunnerPlugin` (`runner`, `runnerVersion`, `qualify(step)` → qualification, `evidence(report, step)`
+`RunnerPlugin` (`runner`, `runnerVersion`, `qualify(step)` → qualification, `evidence(report, step, exit)`
 → the `evidence` output) for adapter authors (REQ-STACK-006); `MarkerStore` (`kind`, `read()` text or
 `null` when never written, `compareAndSet(expected, next)`) holding a `marker` record; `EvidenceStore`
 (`destination`, `put(bytes) → digest`, `get(digest) → bytes` or `null`) with `readEvidence`, which

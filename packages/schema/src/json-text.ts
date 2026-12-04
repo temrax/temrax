@@ -68,9 +68,18 @@ export function readSchemaVersion<V extends number>(
   supported: readonly V[],
   refuse: Refuse,
 ): V {
-  if (!isRecord(document) || !Object.hasOwn(document, 'schemaVersion'))
-    throw refuse('invalid_document');
-  const version = document.schemaVersion;
+  return readVersionToken(document, 'schemaVersion', supported, refuse);
+}
+
+/** Reads the exact integer version token of `field` by the rules of `readSchemaVersion`. */
+export function readVersionToken<V extends number>(
+  document: unknown,
+  field: string,
+  supported: readonly V[],
+  refuse: Refuse,
+): V {
+  if (!isRecord(document) || !Object.hasOwn(document, field)) throw refuse('invalid_document');
+  const version = document[field];
   if (!(version instanceof JsonDecimal) || !version.isInteger() || version.compareTo(1) < 0)
     throw refuse('invalid_document');
   const known = supported.find((candidate) => version.compareTo(candidate) === 0);
