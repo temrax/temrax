@@ -11,7 +11,8 @@ import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nativeExecution, UnconfirmedEnd } from '../src/execution.ts';
-import { HelperFailure } from '../src/helper.ts';
+import { HelperFailure, recordFirstCause } from '../src/helper.ts';
+import { terminalStates } from '../src/host.ts';
 import * as windows from '../src/windows/index.ts';
 import * as posix from '../src/posix/index.ts';
 import { prepare } from '../src/windows/compiler.ts';
@@ -176,6 +177,78 @@ test(
     // A later inspection, with the helper answering again, reads the first cause from the record.
     assert.equal('helper' in state ? state.helper?.cause.call : undefined, 'stream');
     await nextJobBlocked(folder);
+  },
+);
+
+test(
+  'Windows: a running job keeps its recorded cause in a refused start and a failed cancellation marker',
+  onWindows,
+  async (t) => {
+    const folder = jobDirectory(t);
+    const sleeper = {
+      executable: process.execPath,
+      cwd: folder,
+      args: ['-e', 'setTimeout(() => {}, 60000)'],
+    };
+    const ticket = await windows.start(folder, sleeper);
+    const markerFails = <T>(body: () => T): T => {
+      const original = fs.mkdirSync;
+      fs.mkdirSync = ((path: fs.PathLike, options?: fs.MakeDirectoryOptions) => {
+        if (String(path).includes('cancel-'))
+          throw Object.assign(new Error('fixture: access denied'), { code: 'EACCES' });
+        return original(path, options);
+      }) as typeof original;
+      syncBuiltinESMExports();
+      try {
+        return body();
+      } finally {
+        fs.mkdirSync = original;
+        syncBuiltinESMExports();
+      }
+    };
+    try {
+      // Twins first, while the job has no recorded cause: the refusal names none, and a marker
+      // that cannot be written is an error of its own.
+      await assert.rejects(windows.start(folder, sleeper), (error) => {
+        assert.equal((error as Error).message, 'occupied');
+        assert.equal((error as { helper: unknown }).helper, null);
+        return true;
+      });
+      assert.throws(() => markerFails(() => windows.cancel(ticket)), /fixture: access denied/u);
+      // The job's first helper failure, recorded once in its generation folder.
+      const kept = new HelperFailure({
+        outcome: 'helper_start_failed',
+        cause: {
+          call: 'identity',
+          executable: 'fixture-helper.exe',
+          code: 'UNKNOWN',
+          errno: -4094,
+          status: null,
+          signal: null,
+          detail: null,
+        },
+        evidence: 'no_record',
+        policy: null,
+      }).record;
+      recordFirstCause(join(folder, `generation-${ticket.generation}`), kept);
+      const running = windows.inspect(ticket);
+      assert.equal(running.state, 'running');
+      assert.deepEqual('helper' in running && running.helper, kept);
+      await assert.rejects(windows.start(folder, sleeper), (error) => {
+        assert.equal((error as Error).message, 'occupied');
+        assert.deepEqual((error as { helper: unknown }).helper, kept);
+        return true;
+      });
+      const answered = markerFails(() => windows.cancel(ticket));
+      assert.equal(answered.state, 'running');
+      assert.deepEqual('helper' in answered && answered.helper, kept);
+    } finally {
+      windows.cancel(ticket);
+      const until = Date.now() + 20000;
+      while (Date.now() < until && !terminalStates.includes(windows.inspect(ticket).state))
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(terminalStates.includes(windows.inspect(ticket).state));
   },
 );
 

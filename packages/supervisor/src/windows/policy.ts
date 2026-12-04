@@ -134,12 +134,16 @@ interface SystemElement {
   readonly text: string | undefined;
 }
 
-// The elements of a `System` part read in its fixed form, or `undefined` for anything else.
+// The elements of a `System` part read in its fixed form, or `undefined` for anything else: an
+// element is either empty with attributes, each named once, or plain text without attributes.
 function systemPart(part: string): Map<string, SystemElement> | undefined {
   if (part.replace(SYSTEM_ELEMENT, '').trim() !== '') return undefined;
   const elements = new Map<string, SystemElement>();
   for (const [, name, attributes, text] of part.matchAll(SYSTEM_ELEMENT)) {
     if (!SYSTEM_ELEMENTS.has(name!) || elements.has(name!)) return undefined;
+    const names = [...(attributes ?? '').matchAll(/\s+([A-Za-z]+)=/gu)].map(([, key]) => key!);
+    if (new Set(names).size !== names.length) return undefined;
+    if (text !== undefined && names.length > 0) return undefined;
     elements.set(name!, { attributes: attributes ?? '', text });
   }
   return elements;
@@ -168,11 +172,11 @@ function eventData(part: string): Map<string, string> | undefined {
 /** Every exactly readable 3077 record in `wevtutil qe … /f:xml` output; others are skipped. */
 export function blockRecords(xml: string): BlockRecord[] {
   const records: BlockRecord[] = [];
+  // Comments, character data sections and processing instructions are no part of what the log
+  // writes: output holding one anywhere proves nothing, so no event is ever taken out of one.
+  if (/<!|<\?/u.test(xml)) return records;
   for (const chunk of xml.split(/(?=<Event[\s>])/u)) {
     if (!chunk.startsWith('<Event')) continue;
-    // Comments, character data sections and processing instructions are no part of an event the
-    // log writes; an event holding one proves nothing.
-    if (/<!|<\?/u.test(chunk)) continue;
     const parts = EVENT.exec(chunk);
     const values = parts === null ? undefined : eventData(parts[2]!);
     if (parts === null || values === undefined) continue;

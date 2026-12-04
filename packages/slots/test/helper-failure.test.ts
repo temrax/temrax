@@ -203,6 +203,47 @@ test('a state write refused for a helper failure ends the wait with that cause; 
   });
 });
 
+test('a failed launch is settled by its cancellation even when the state access fails for a helper too', async (t) => {
+  const launch = new HelperFailure(record('helper_start_failed'));
+  const access = new HelperFailure(record('policy_blocked'));
+  let started = false;
+  const supervisor = failingSupervisor(
+    (slot) => {
+      started = true;
+      return new LaunchUnconfirmed(supervisor.reserve(slot), launch);
+    },
+    { state: 'unconfirmed', reason: 'starting' },
+  );
+  let cancels = 0;
+  const cancel = supervisor.cancel;
+  supervisor.cancel = () => {
+    cancels++;
+    return cancel();
+  };
+  const root = stateRoot(t);
+  const inner = fileSlotBackend(join(root, 'location'), realProbe());
+  const backend = {
+    kind: 'file' as const,
+    read: inner.read,
+    compareAndSet: (expected: string | null, next: string) =>
+      started
+        ? Promise.reject(new SlotRefusal('policy_blocked', access.record))
+        : inner.compareAndSet(expected, next),
+  };
+  const api = openSlotsWith(
+    { stateRoot: root, settings: settings({ load: 1 }), backend },
+    { identity: realProbe(), supervisor, pollMs: 20, lockWaitMs: 300 },
+  );
+  const hold = await api.acquire({ request: 'load' }, label);
+  // The launch's own failure and its one cancellation, never the later state-access failure.
+  assert.deepEqual(await hold.run(run), {
+    outcome: 'unconfirmed',
+    reason: 'starting',
+    helper: launch.record,
+  });
+  assert.equal(cancels, 1);
+});
+
 test('a cancellation that throws after a failed launch keeps the job with the launch cause', async (t) => {
   const failure = new HelperFailure(record('helper_start_failed'));
   const supervisor = failingSupervisor(

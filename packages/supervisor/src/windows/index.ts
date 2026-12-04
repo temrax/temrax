@@ -296,13 +296,17 @@ export function cancel(ticket: Ticket): State {
         state.reason,
       ))
   ) {
-    // A helper failure already seen is the answer: neither a second inspection nor a marker that
-    // cannot be written replaces it.
+    // A helper failure already seen is the answer: a second inspection never replaces it. A
+    // marker that cannot be written never replaces the state's kept cause either.
     const seen = state.state === 'unconfirmed' && state.helper !== undefined;
+    const kept = 'helper' in state && state.helper !== undefined;
     try {
       mkdirSync(join(directory(ticket), 'cancel-' + ticket.token));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' && !seen) throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+        if (kept) return state;
+        throw error;
+      }
     }
     if (seen) return state;
     return inspect(ticket);
@@ -345,11 +349,12 @@ export async function start(
     throw new Error('invalid-command');
   const previous = prior.at(-1);
   if (previous) {
-    const state = inspectWith(exe, previous);
+    // The earlier job's answer with its first cause, as every other inspection gives it.
+    const state = withFirstCause(directory(previous), inspectWith(exe, previous));
     if (!['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(state.state))
-      // The earlier job may still run; its helper's cause, if any, travels with the refusal.
+      // The earlier job may still run; its kept cause, if any, travels with the refusal.
       throw Object.assign(new Error('occupied'), {
-        helper: state.state === 'unconfirmed' ? (state.helper ?? null) : null,
+        helper: 'helper' in state ? (state.helper ?? null) : null,
       });
   }
   const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };

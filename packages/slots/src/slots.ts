@@ -773,7 +773,13 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           } catch (error) {
             // A helper failure behind the refused state read is not retried away: the wait ends
             // with its cause and the hold keeps the job (the job's own time limit still applies).
-            if (error instanceof SlotRefusal && error.helper !== null)
+            // A launch that failed on its helper comes first: its one cancellation settles it
+            // below, with its own cause.
+            if (
+              error instanceof SlotRefusal &&
+              error.helper !== null &&
+              launchFailure === undefined
+            )
               return { outcome: 'unconfirmed', reason: error.code, helper: error.helper };
             // Otherwise retried next round; the reservation keeps every other operation from
             // seeing an end.

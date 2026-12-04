@@ -88,10 +88,6 @@ test('the Code Integrity reader takes only exactly readable enforced-block recor
         flat,
         extra: `<Data Name='Policy&#78;ame'>x</Data>`,
       }),
-      blockEvent({ time, file: '\\Device\\X\\comment.exe', flat }).replace(
-        '<System>',
-        '<System><!-- <EventID>3077</EventID> -->',
-      ),
       // Only the fixed form proves: another provider, another field name, a nested element.
       blockEvent({ time, file: '\\Device\\X\\provider.exe', flat }).replace(
         "Name='Microsoft-Windows-CodeIntegrity'",
@@ -122,6 +118,29 @@ test('the Code Integrity reader takes only exactly readable enforced-block recor
     },
   ]);
   assert.deepEqual(blockRecords(''), []);
+  // Two matching events inside a comment prove nothing; the same two outside it are read (twin).
+  const two = good + good;
+  assert.equal(blockRecords(two).length, 2);
+  assert.deepEqual(blockRecords(`<!-- ${two} -->`), []);
+  assert.deepEqual(blockRecords(`${good}<!-- note -->`), []);
+  assert.deepEqual(
+    blockRecords(good.replace('<System>', '<System><!-- <EventID>3077</EventID> -->')),
+    [],
+  );
+  // A duplicated attribute or an attribute on a text element is no fixed form.
+  assert.deepEqual(
+    blockRecords(
+      good.replace(
+        "<Provider Name='Microsoft-Windows-CodeIntegrity'/>",
+        "<Provider Name='Microsoft-Windows-CodeIntegrity' Name='Fixture'/>",
+      ),
+    ),
+    [],
+  );
+  assert.deepEqual(
+    blockRecords(good.replace('<EventID>3077</EventID>', "<EventID Qualifiers='0'>3077</EventID>")),
+    [],
+  );
 });
 
 test('a helper that ran is never a policy block; its status is the cause', () => {
