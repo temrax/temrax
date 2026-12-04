@@ -77,17 +77,20 @@ unknown paths. In this order:
    `describe` names with another version is not asked and counts as `failed` `foreign_graph`.
 6. `selectImpact` (below). A `blocked` selection is the answer.
 7. On an `unknown` selection, the broad run: `affected` of every path of the tree (every test is
-   then itself changed, so the answer names the whole suite). A refused or invalid answer is
-   `blocked` `adapter_refused`; then an answer without a group is `blocked` `selection_unknown`;
-   then one whose groups do not hold every member that the change's answer named is `blocked`
-   `adapter_refused`; then its `steps` are asked and checked as in step 3 (a failure is `blocked`
-   `adapter_refused`). The broad run plans both answers whole: every group of either, with the
-   members of both and every step of both (each step once, by identity), so no step of the change's
-   answer (a fixed, risk or other step) is lost to a broad answer that left it out; these groups
-   replace the selection's groups (`whole` names them all).
+   then itself changed, so the answer names the whole suite). A refused or invalid answer, or one
+   that names an affected test no group holds, is `blocked` `adapter_refused`; then an answer
+   without a group is `blocked` `selection_unknown`; then one whose groups do not hold every member
+   that the change's answer named is `blocked` `adapter_refused`; then its `steps` are asked and
+   checked as in step 3 (a failure is `blocked` `adapter_refused`). The broad run plans both
+   answers whole: every group of either, with the members of both and every step of both (each step
+   once, by identity; where both name one identity the broad answer's draft is kept, and two drafts
+   of one identity that differ in anything but the display label are `blocked` `adapter_refused`),
+   so no step of the change's answer (a fixed, risk or other step) is lost or weakened by a broad
+   answer; these groups replace the selection's groups (`whole` names them all).
 8. Else `steps` again, only for the groups the selection narrowed, with their selected members. A
-   refused or invalid answer, or one that fails the checks of step 3, keeps those groups whole with
-   the steps of step 3: a narrower plan is never forced on the adapter.
+   refused or invalid answer, one that fails the checks of step 3, or one in which a narrowed group's
+   test steps name another runner than the one whose graph narrowed it, keeps those groups whole
+   with the steps of step 3: a narrower plan is never forced on the adapter.
 9. `basePlan` of the base, the configuration, the adapter's name and version, the changed paths,
    the selection's unknown paths and the groups (`fixed` first, then the selected groups with
    their steps).

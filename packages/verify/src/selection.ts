@@ -5,6 +5,7 @@
 // graphs cannot speak for always run.
 import type {
   StackAdapter,
+  StackOutputs,
   StackResult,
   StepDraft,
   StepGroup,
@@ -14,6 +15,7 @@ import type {
 import { stepIdentity, type BasePlan, type ContractHead } from '@temrax/schema/verify';
 import { graphFor, type GraphCache, type GraphLookup } from './graph-cache.ts';
 import { reachOfTests, type TestGraph } from './graph.ts';
+import { canonicalJson } from './canonical.ts';
 import { basePlan, type AdapterGroup } from './plan.ts';
 
 export type ImpactBlockReason = 'adapter_refused' | 'uncovered' | 'selection_unknown';
@@ -93,15 +95,11 @@ function mustRun(
  */
 export function selectImpact(input: ImpactInput): ImpactSelection {
   const changed = sortedSet(input.changed);
-  if (input.affected.outcome !== 'answered') return blocked('adapter_refused', changed, []);
-  const answer = input.affected.output;
-  const groups: StepGroup[] = answer.groups
-    .map(({ group, members }) => ({ group, members: sortedSet(members) }))
-    .sort((one, other) => byText(one.group, other.group));
+  const read = affectedGroups(input.affected);
+  if (read === null) return blocked('adapter_refused', changed, []);
+  const answer = read.answer;
+  const groups = read.groups;
   const held = new Set(groups.flatMap((group) => group.members));
-  // An answer that names an affected test no group holds would plan without it.
-  if (answer.tests.some((test) => !held.has(test.path)))
-    return blocked('adapter_refused', changed, []);
   const criteria = sortedSet(input.contract.criteria.flatMap((criterion) => criterion.tests));
   const uncovered = criteria.filter((test) => !held.has(test));
   if (uncovered.length > 0) return blocked('uncovered', [], uncovered);
@@ -164,6 +162,22 @@ export function selectImpact(input: ImpactInput): ImpactSelection {
   };
 }
 
+/**
+ * The groups of an `affected` result, sorted with sorted members, or `null` when it is no answer
+ * or names an affected test no group holds (it would plan without that test).
+ */
+function affectedGroups(
+  result: StackResult<'affected'>,
+): { readonly answer: StackOutputs['affected']; readonly groups: StepGroup[] } | null {
+  if (result.outcome !== 'answered') return null;
+  const groups = result.output.groups
+    .map(({ group, members }) => ({ group, members: sortedSet(members) }))
+    .sort((one, other) => byText(one.group, other.group));
+  const held = new Set(groups.flatMap((group) => group.members));
+  if (result.output.tests.some((test) => !held.has(test.path))) return null;
+  return { answer: result.output, groups };
+}
+
 interface RunnerView {
   readonly reach: ReturnType<typeof reachOfTests>;
 }
@@ -216,12 +230,14 @@ export type ChangePlan =
 
 /**
  * The step drafts per requested group, or `null` when the adapter refused or its answer does not
- * plan every requested member: a step for a group not asked for, a group without a step, or a member
- * no test step of its group holds.
+ * plan every requested member: a step for a group not asked for, a group without a step, a member no
+ * test step of its group holds, or, for a group whose runner `runners` names, a test step of
+ * another runner (the graph of that runner is what narrowed the group).
  */
 async function stepsOf(
   adapter: StackAdapter,
   groups: readonly StepGroup[],
+  runners: ReadonlyMap<string, string | null> = new Map(),
 ): Promise<ReadonlyMap<string, readonly StepDraft[]> | null> {
   const answer = await adapter.steps(groups);
   if (answer.outcome !== 'answered') return null;
@@ -238,6 +254,12 @@ async function stepsOf(
       drafts.filter((step) => step.class === 'test').flatMap((step) => step.members),
     );
     if (members.some((member) => !planned.has(member))) return null;
+    const runner = runners.get(group);
+    if (
+      typeof runner === 'string' &&
+      drafts.some((step) => step.class === 'test' && step.runner !== runner)
+    )
+      return null;
   }
   return steps;
 }
@@ -324,11 +346,9 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
   if (selected.selection === 'unknown') {
     // The broad run is the adapter's answer for every path of the tree: every test is changed
     // there, so every test is affected. It must hold every member the change's answer named.
-    const broad = await adapter.affected(sortedSet(input.treePaths));
-    if (broad.outcome !== 'answered') return refused;
-    const universe = broad.output.groups
-      .map(({ group, members }) => ({ group, members: sortedSet(members) }))
-      .sort((one, other) => byText(one.group, other.group));
+    const broad = affectedGroups(await adapter.affected(sortedSet(input.treePaths)));
+    if (broad === null) return refused;
+    const universe = broad.groups;
     if (universe.length === 0) return blocked('selection_unknown', selected.unknown, []);
     const held = new Set(universe.flatMap((group) => group.members));
     if (selected.groups.some((group) => group.members.some((member) => !held.has(member))))
@@ -345,7 +365,19 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
     ] as const)
       for (const group of groups) {
         const steps = union.get(group.group) ?? new Map<string, StepDraft>();
-        for (const step of source.get(group.group) ?? []) steps.set(stepIdentity(step), step);
+        for (const step of source.get(group.group) ?? []) {
+          // Two answers that give one step identity two drafts differing beyond the display label
+          // (a flag, risk, criterion or need dropped) cannot plan: one would silently win. Equal
+          // drafts are one step; the broad answer's label is kept.
+          const identity = stepIdentity(step);
+          const known = steps.get(identity);
+          if (
+            known !== undefined &&
+            canonicalJson({ ...known, label: '' }) !== canonicalJson({ ...step, label: '' })
+          )
+            return refused;
+          steps.set(identity, step);
+        }
         union.set(group.group, steps);
         members.set(group.group, new Set([...(members.get(group.group) ?? []), ...group.members]));
       }
@@ -360,7 +392,7 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
 
   const narrowed = selected.groups.filter((group) => selected.narrowed.includes(group.group));
   const narrowSteps: ReadonlyMap<string, readonly StepDraft[]> | null =
-    narrowed.length === 0 ? new Map() : await stepsOf(adapter, narrowed);
+    narrowed.length === 0 ? new Map() : await stepsOf(adapter, narrowed, runners);
   if (narrowSteps === null) {
     // The adapter cannot plan the narrower groups: they run whole, never less.
     const reverted = new Set(narrowed.map((group) => group.group));

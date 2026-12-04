@@ -597,3 +597,74 @@ test('planChange: the broad run keeps every step of the change answer a broad an
   if (plan.outcome === 'planned')
     assert.ok(plan.basePlan.steps.some((step) => step.label === 'toy-risky'));
 });
+
+test('planChange: a broad answer that names a test no group holds blocks; its twin plans', async () => {
+  const changed = ['toy/assets/logo.bin', 'toy/src/shared.ts'];
+  const unheld = answered<'affected'>({
+    tests: [...toyTests, 'toy/test/extra.test.ts'].map((path) => ({ path, testKind: 'unit' })),
+    groups: [{ group: 'toy-unit', members: toyTests }],
+    unknown: [],
+  });
+  for (const [broad, outcome] of [
+    [unheld, 'blocked'],
+    [toyAffected(), 'planned'],
+  ] as const) {
+    const { input } = planInput(
+      {
+        affected: (asked) =>
+          asked.length === toyTreePaths.length ? broad : toyAffected(['toy/assets/logo.bin']),
+      },
+      { changed },
+    );
+    const plan = await planChange(input);
+    assert.equal(plan.outcome, outcome);
+    if (plan.outcome === 'blocked') assert.equal(plan.reason, 'adapter_refused');
+  }
+});
+
+test('planChange: narrowed steps of another runner keep the group whole; the same runner narrows', async () => {
+  for (const [runner, narrowed] of [
+    ['toy-other-runner', false],
+    ['toy-runner', true],
+  ] as const) {
+    const { input } = planInput({
+      steps: (groups, call) => (call === 1 ? toyStepsFor(groups) : toyStepsFor(groups, { runner })),
+    });
+    const plan = await planChange(input);
+    assert.equal(plan.outcome, 'planned');
+    if (plan.outcome !== 'planned') return;
+    const unit = plan.basePlan.steps.find((step) => step.class === 'test')!;
+    assert.equal(unit.members.length, narrowed ? 4 : toyTests.length, runner);
+    assert.deepEqual(plan.selection.narrowed, narrowed ? ['toy-unit'] : [], runner);
+  }
+});
+
+test('planChange: a broad answer that repeats a step without its risk blocks; a new label does not', async () => {
+  const changed = ['toy/assets/logo.bin', 'toy/src/shared.ts'];
+  const affected = (asked: readonly string[]) =>
+    toyAffected(asked.length === toyTreePaths.length ? [] : ['toy/assets/logo.bin']);
+  for (const [broad, outcome] of [
+    [{ risks: [] as string[] }, 'blocked'],
+    [{ label: 'toy-broad' }, 'planned'],
+  ] as const) {
+    const { input } = planInput(
+      {
+        affected,
+        steps: (groups, call) =>
+          call === 1
+            ? toyStepsFor(groups, { risks: ['toy-risk'] })
+            : toyStepsFor(groups, { risks: ['toy-risk'], ...broad }),
+      },
+      { changed, contract: toyContract({ risks: ['toy-risk'] }) },
+    );
+    const plan = await planChange(input);
+    assert.equal(plan.outcome, outcome);
+    if (plan.outcome === 'blocked') assert.equal(plan.reason, 'adapter_refused');
+    if (plan.outcome === 'planned')
+      assert.ok(
+        plan.basePlan.steps.every(
+          (step) => step.class !== 'test' || step.risks.includes('toy-risk'),
+        ),
+      );
+  }
+});
