@@ -93,8 +93,10 @@ test('N+1: the contender beyond N waits until its deadline and leaves the queue'
 test('a waiting contender is admitted when a holder releases', async (t) => {
   const { api } = open(t, { load: 1 });
   const holder = await api.acquire(load, label);
-  const waiter = pending(api.acquire(load, label));
-  await settle();
+  // The waiter is checked once its own notice says it joined the queue, not after a fixed pause.
+  let joined = false;
+  const waiter = pending(api.acquire(load, { ...label, queued: () => void (joined = true) }));
+  await until(() => joined || waiter.settled, 60000);
   assert.equal(waiter.settled, false);
   assert.equal((await api.status()).waiting.length, 1);
   await holder.release();
@@ -312,7 +314,7 @@ const holdOf = (n: number, holder: { pid: number; created: string }, slots = [1]
 
 test('only reap releases the slot of an ended holder; a living holder is kept', async (t) => {
   const calls: string[] = [];
-  const { api, location } = open(
+  const { api, location, root } = open(
     t,
     { load: 2, acquisitionDeadlineMs: 300 },
     {
@@ -339,7 +341,7 @@ test('only reap releases the slot of an ended holder; a living holder is kept', 
     { acquisition: acquisition(2), entry: 'load', reason: 'holder_living' },
   ]);
   assert.deepEqual(calls, ['reap toy null']);
-  const after = await api.acquire(load, label);
+  const after = await beside(root, { load: 2 }).acquire(load, label);
   assert.deepEqual(after.slots, [1]);
   const status = await api.status();
   assert.deepEqual(

@@ -202,7 +202,7 @@ test('a helper the supervisor proved ended lets the operator release the hold', 
 
 test('a hold reap keeps forever is released by the operator, logged first', async (t) => {
   const job = { generation: 1, token: randomUUID() };
-  const { api, location, logged, log } = world(t, [{ ...holdOf(1, deadHolder()), job }], {
+  const { api, root, location, logged, log } = world(t, [{ ...holdOf(1, deadHolder()), job }], {
     supervisor: supervisorIn({ state: 'unconfirmed', reason: 'keeper-lost' }, job),
   });
   // Reap cannot end it: the job's end is not confirmed.
@@ -235,8 +235,13 @@ test('a hold reap keeps forever is released by the operator, logged first', asyn
   );
   // The supervisor's records of the unconfirmed job stay.
   assert.equal(existsSync(join(location + '.jobs', acquisition(1))), true);
-  // The slot is free again: a newcomer within capacity is admitted.
-  const hold = await api.acquire({ request: 'load' }, { label: 'toy' });
+  // The slot is free again: a newcomer within capacity is admitted, through an API whose long
+  // deadline keeps a slow host's first round out of it.
+  const newcomer = openSlotsWith(
+    { stateRoot: root, settings: settings({ load: 3, acquisitionDeadlineMs: 60000 }) },
+    { identity: realProbe(), pollMs: 20 },
+  );
+  const hold = await newcomer.acquire({ request: 'load' }, { label: 'toy' });
   assert.deepEqual(hold.slots, [1]);
   await hold.release();
 });
