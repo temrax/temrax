@@ -248,6 +248,12 @@ export default defineConfig({ expect: { toHaveScreenshot: { maxDiffPixelRatio: 0
     // `__proto__` sets the prototype, so the reading would not see what Playwright inherits.
     'export default { __proto__: { use: { headless: false } } };',
     'export default { use: { __proto__: { headless: false } } };',
+    // Every key outside the fixed form refuses, whatever its name.
+    'export default { constructor: {} };',
+    "export default { use: { prototype: 'x' } };",
+    'export default { unknownSetting: 1 };',
+    "export default { projects: [{ name: 'a', toString: 'x' }] };",
+    'export default { expect: { toHaveScreenshot: { hasOwnProperty: 1 } } };',
   ])
     assert.equal(keeps(text), false, text);
 });
@@ -583,6 +589,19 @@ test('a run that is not its listing, a retried case or a missing baseline is no 
           },
         ] as const,
     ),
+    // A skipped summary over an attempt status Playwright does not write is no skip.
+    [
+      'unreadable_report',
+      {
+        report: report(root, [['a.spec.ts', 'toy', 'shows', 'skipped']], (document) => {
+          const [test] = suitesOf(document)[0]!.suites[0]!.specs[0]!.tests as Record<
+            string,
+            unknown
+          >[];
+          test!['results'] = [{ retry: 0, status: 'unknown' }];
+        }),
+      },
+    ],
     // A case of a project whose settings the report does not prove, in listing and report alike.
     [
       'unreadable_listing',
