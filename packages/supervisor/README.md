@@ -60,6 +60,36 @@ other platform's form included). On Windows the supervisor's native helper is bu
 the platform compares names (Windows without case), leaving out inherited entries a supervised
 command cannot receive. The slots package uses this entry and never branches on the platform.
 
+## Helper failures
+
+Each platform runs a native helper (Windows `keeper.exe`, built with the inbox .NET compiler;
+Linux the keeper built with `cc`). A helper call that does not start or gives no usable answer
+keeps what Node and the operating system reported, unchanged: the call (`birth`, `identity`,
+`seal`, `cleanup`, `stream`, `file`, `keeper`, or a build step `owner`, `owner-check`, `compile`),
+the executable, Node's error code and number, the exit status or signal, and the first line of the
+helper's error output.
+
+- `policy_blocked`: the call never started and the operating system recorded that its
+  application-control policy refused exactly this file. Node reports such a refusal only as
+  `UNKNOWN` (libuv has no code for it), so the proof is the Code Integrity log's enforced-block
+  record (event 3077) whose file is the helper's path, whose whole-file SHA-256 is the helper's,
+  and whose time is not before the call. The log is read with the inbox `wevtutil.exe`, without
+  elevation. Linux keeps no such record: there this class never occurs.
+- `helper_start_failed`: any other or unproven cause, an unreadable log included.
+- `end_unconfirmed`: a job may have started and its end is not proven (`UnconfirmedEnd`, its
+  `helper` names the failure when one caused it).
+
+`HelperFailure` (from `./host` and `./execution`) is thrown only while the job is proven not
+running: the helper failed before the generation was reserved, or the launch failed and the job's
+state then shows the reservation retired (`launch-failed`) or the tree cleaned up
+(`crash-cleanup`). A launch that failed on its helper is not waited out: when the first
+cancellation proves neither, the end stays unconfirmed and blocks the job directory. An
+`unconfirmed` state carries `helper` when a helper failure left it unproven. Nothing is retried; a
+failed identity-helper build stays the probe's answer. `identityProbe(...).lastFailure()` names
+the failure behind an `unknown` answer. `exerciseHelper(folder, build)` runs the helper verbs from
+the artifact a job directory there uses, and `policyContext()` reads the Smart App Control state
+as context only.
+
 ## Streaming execution
 
 The `./execution` entry exports `nativeExecution`, `wslExecution`, `isSupervised`

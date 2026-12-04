@@ -15,9 +15,11 @@ import {
 import type { ProviderAdapter } from '@temrax/router';
 import { parseSlotState } from '@temrax/schema/slot-state';
 import type { SlotState } from '@temrax/schema/slot-state';
-import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
-import { identityProbe } from '@temrax/supervisor/host';
-import { UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { fileSlotBackend, slotJobRoot, SlotRefusal } from '@temrax/slots';
+import { exerciseHelper, identityProbe, policyContext } from '@temrax/supervisor/host';
+import type { HelperExercise } from '@temrax/supervisor/host';
+import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import type { Host } from './host.ts';
 import { parseOptions } from './options.ts';
@@ -126,6 +128,26 @@ async function runTree(
   return treePassed(result, marker);
 }
 
+// The blocked check for an execution error: a helper failure by its class (the job never ran), an
+// unconfirmed end as its own reason; either keeps the helper's cause in the detail.
+function failedCheck(
+  id: string,
+  error: unknown,
+  failed: string,
+  detail: Record<string, unknown> = {},
+): Check {
+  if (error instanceof HelperFailure)
+    return check(id, 'blocked', error.record.outcome, { ...detail, helper: error.record });
+  if (error instanceof UnconfirmedEnd)
+    return check(
+      id,
+      'blocked',
+      'end_unconfirmed',
+      error.helper === null ? detail : { ...detail, helper: error.helper },
+    );
+  return check(id, 'blocked', failed, detail);
+}
+
 // Runs one probe; an unconfirmed end is its own blocked reason, every other failure a refusal.
 async function probe(
   id: string,
@@ -136,13 +158,131 @@ async function probe(
   try {
     return (await run()) ? check(id, 'passed', null, detail) : check(id, 'blocked', failed, detail);
   } catch (error) {
-    return check(
-      id,
-      'blocked',
-      error instanceof UnconfirmedEnd ? 'end_unconfirmed' : failed,
-      detail,
-    );
+    return failedCheck(id, error, failed, detail);
   }
+}
+
+// What the operator reads for a failed helper; Temrax never changes an application-control setting.
+function helperStep(failure: HelperFailureRecord): string {
+  const { cause } = failure;
+  const reported =
+    cause.code !== null
+      ? `Node reported ${cause.code}`
+      : cause.status !== null
+        ? `it exited with ${cause.status}`
+        : cause.signal !== null
+          ? `it was stopped by ${cause.signal}`
+          : 'it gave no usable answer';
+  return failure.outcome === 'policy_blocked'
+    ? `The operating system's application-control policy ${failure.policy!.policyName} refused the supervisor's helper ${cause.executable} (${failure.policy!.log}, record ${failure.policy!.record}). Supervised work cannot start on this host while the policy refuses it; Temrax changes no protection setting.`
+    : `The supervisor's helper ${cause.executable} failed at ${cause.call}: ${reported}${cause.detail === null ? '' : ` (${cause.detail})`}. Supervised work cannot start until it runs; no process was started.`;
+}
+
+// The supervisor's native helper, run from the artifacts the product uses: a fresh build in a
+// disposable folder, as a new job directory gets it, which answers its verbs and then supervises
+// one job to a confirmed end from that same artifact; and on Windows every helper already built in
+// the CLI's persistent job directories and the slots' identity folders, which only answers its
+// verbs. The application-control state is context, never the cause.
+async function helperCheck(
+  host: Host,
+  work: Work,
+  persistent: readonly { readonly place: string; readonly folder: string }[],
+  steps: string[],
+): Promise<Check> {
+  const folder = work.slot('helper');
+  const fresh = exerciseHelper(folder, true);
+  let job: { passed: boolean; failure: HelperFailureRecord | null; unconfirmed: boolean } = {
+    passed: false,
+    failure: null,
+    unconfirmed: false,
+  };
+  if (fresh.failure === null && fresh.executable !== null)
+    try {
+      const result = await host.execution(folder)({
+        executable: host.node,
+        cwd: work.folder,
+        args: ['-e', ''],
+        env: hostEnvironment(host),
+        input: '',
+        deadline: Date.now() + PROBE_MS,
+      });
+      job = {
+        passed: result.started && result.confirmedEnd && result.code === 0,
+        failure: null,
+        unconfirmed: false,
+      };
+    } catch (error) {
+      job = {
+        passed: false,
+        failure:
+          error instanceof HelperFailure
+            ? error.record
+            : error instanceof UnconfirmedEnd
+              ? error.helper
+              : null,
+        unconfirmed: error instanceof UnconfirmedEnd,
+      };
+    }
+  const jobRan = job.passed;
+  const runs: (HelperExercise & { readonly place: string })[] = [
+    {
+      place: 'disposable',
+      ...fresh,
+      steps: jobRan ? [...fresh.steps, 'job'] : fresh.steps,
+      failure: fresh.failure ?? job.failure,
+    },
+  ];
+  if (host.platform === 'win32')
+    for (const { place, folder: persisted } of persistent) {
+      const run = exerciseHelper(persisted, false);
+      if (run.executable !== null || run.failure !== null) runs.push({ place, ...run });
+    }
+  const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
+  for (const failure of failures) steps.push(helperStep(failure));
+  // The job through the fresh helper did not end confirmed: that is its own reason, and the
+  // disposable folder is kept like any unconfirmed check's.
+  const reason = job.unconfirmed
+    ? 'end_unconfirmed'
+    : failures.some((failure) => failure.outcome === 'policy_blocked')
+      ? 'policy_blocked'
+      : failures.length > 0
+        ? 'helper_start_failed'
+        : fresh.executable !== null && !jobRan
+          ? 'probe_failed'
+          : null;
+  return check('native.helper', reason === null ? 'passed' : 'blocked', reason, {
+    artifacts: runs,
+    ...(host.platform === 'win32' ? { context: policyContext() } : {}),
+  });
+}
+
+// The folders whose helpers the product reuses: the CLI's job directories and each slot state's
+// identity folder.
+function persistentHelpers(
+  places: ReturnType<typeof placesOf>,
+): { place: string; folder: string }[] {
+  const folders = [
+    { place: 'jobs.git', folder: places.gitJobDirectory },
+    { place: 'jobs.native', folder: places.nativeJobDirectory },
+  ];
+  let names: string[];
+  try {
+    names = readdirSync(join(places.state, 'execution')).sort();
+  } catch {
+    return folders;
+  }
+  for (const name of names) {
+    try {
+      slotStateLocation(places.state, name);
+    } catch {
+      continue;
+    }
+    folders.push({
+      place: `slots.${name}`,
+      folder: join(slotJobRoot(places.state, name), 'identity'),
+    });
+  }
+  return folders;
 }
 
 function hostEnvironment(host: Host): Record<string, string> {
@@ -287,8 +427,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   const env = hostEnvironment(host);
   const work = disposableWork(host);
   try {
-    // Native launcher.
+    // The supervisor's helper, then the native launcher through it.
     if (host.platform === 'linux') checks.push(keeperCompiler());
+    checks.push(await helperCheck(host, work, persistentHelpers(places), steps));
     const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
       'native.launcher',
@@ -458,7 +599,8 @@ async function versionCheck(
   try {
     version = await observeVersion(execution, executable, cwd, env);
   } catch (error) {
-    if (error instanceof UnconfirmedEnd) return check(id, 'blocked', 'end_unconfirmed');
+    if (error instanceof UnconfirmedEnd || error instanceof HelperFailure)
+      return failedCheck(id, error, 'version_observation_failed');
   }
   return version === null
     ? check(id, 'blocked', 'version_observation_failed', { executable })
@@ -591,11 +733,14 @@ export async function slotStateChecks(
       text = await fileSlotBackend(location, identity, { lockWaitMs: SLOT_LOCK_WAIT_MS }).read();
     } catch (error) {
       const code = error instanceof SlotRefusal ? error.code : 'state_unreadable';
+      const helper = error instanceof SlotRefusal ? error.helper : null;
       if (code === 'state_busy')
         steps.push(
           `The state lock of the slot state ${location} stayed taken. A lock file of a living process or one that names no process keeps it; find its owner before removing a lock file.`,
         );
-      checks.push(check(id, 'blocked', code, { location }));
+      checks.push(
+        check(id, 'blocked', code, helper === null ? { location } : { location, helper }),
+      );
       continue;
     }
     if (text === null) {
@@ -612,8 +757,16 @@ export async function slotStateChecks(
       checks.push(check(id, 'blocked', 'state_unreadable', { location }));
       continue;
     }
-    const ask = (holder: { readonly pid: number; readonly created: string }): HolderState =>
-      identity.state(holder);
+    // Each answer with the helper failure behind it, when one caused an unknown answer.
+    const ask = (holder: {
+      readonly pid: number;
+      readonly created: string;
+    }): { holderState: HolderState; helper?: HelperFailureRecord } => {
+      const before = identity.lastFailure?.() ?? null;
+      const holderState = identity.state(holder);
+      const after = holderState === 'unknown' ? (identity.lastFailure?.() ?? null) : null;
+      return after !== null && after !== before ? { holderState, helper: after } : { holderState };
+    };
     const holds = [
       ...state.load.map((hold) => ({ hold, entry: 'load' as const })),
       ...(state.window === null ? [] : [{ hold: state.window, entry: 'window' as const }]),
@@ -622,7 +775,7 @@ export async function slotStateChecks(
       entry,
       label: hold.label,
       slots: entry === 'load' ? (hold as { slots: readonly number[] }).slots : [],
-      holderState: ask(hold.holder),
+      ...ask(hold.holder),
       cancelRequested: hold.cancel !== null,
     }));
     const now = Date.now();
@@ -630,7 +783,7 @@ export async function slotStateChecks(
       acquisition: contender.acquisition,
       label: contender.label,
       request: contender.request,
-      holderState: ask(contender.holder),
+      ...ask(contender.holder),
       deadlinePassed: Date.parse(contender.deadline) <= now,
     }));
     const states = [...holds, ...waiting].map((entry) => entry.holderState);

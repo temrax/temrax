@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { callCause, classifyHelper } from '../helper.ts';
 import { keeperSource } from './keeper-source.ts';
 
 export function prepare(slot: string): string {
@@ -10,6 +11,7 @@ export function prepare(slot: string): string {
   const temporary = mkdtempSync(join(slot, 'compile-'));
   try {
     const output = join(temporary, 'keeper');
+    const since = Date.now();
     const result = spawnSync(
       'cc',
       ['-x', 'c', '-', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-o', output],
@@ -19,10 +21,19 @@ export function prepare(slot: string): string {
         timeout: 30000,
       },
     );
-    if (result.status !== 0) throw new Error('compiler-unavailable', { cause: result.stderr });
+    // The compiler's own report travels with the failure: missing, refused, stopped or failing.
+    if (result.error !== undefined || result.status !== 0)
+      throw classifyHelper(callCause('compile', 'cc', result), since);
     renameSync(output, target);
-    return target;
-  } finally {
     rmSync(temporary, { recursive: true, force: true });
+    return target;
+  } catch (error) {
+    // A cleanup that fails too never replaces the build's own failure.
+    try {
+      rmSync(temporary, { recursive: true, force: true });
+    } catch {
+      // The temporary folder stays; the build's failure is the cause.
+    }
+    throw error;
   }
 }
