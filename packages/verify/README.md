@@ -126,8 +126,9 @@ first rule that applies decides:
 
 A selection answers `selected` with `selection` (`complete` or `unknown`), `reason` (`null`,
 `unmapped` or `graph_failed`), `unknown` (sorted, within the changed paths), `groups` (each with
-its members, sorted by group, members sorted), `narrowed` (the names of the narrowed groups, sorted)
-and `whole` (the names of the groups planned whole, sorted). A blocked one answers `blocked` with
+its members, sorted by group, members sorted), `narrowed` (the names of the groups that lost a
+member, sorted, a group narrowed to no member included although it is not planned) and `whole`
+(the names of the groups planned whole, sorted). A blocked one answers `blocked` with
 `reason`, `unknown` (every changed path for `adapter_refused`, the unknown paths for
 `selection_unknown`, none for `uncovered`) and `tests` (the uncovered criterion tests, else none),
 and `planChange` passes it on unchanged. An `unknown` selection never narrows: under
