@@ -18,7 +18,8 @@
     "./observation": "./src/observation.ts",
     "./execution": "./src/execution.ts",
     "./evidence": "./src/evidence.ts",
-    "./project-files": "./src/project-files.ts"
+    "./project-files": "./src/project-files.ts",
+    "./workspaces": "./src/workspaces.ts"
   },
   "files": [
     "dist"
@@ -55,6 +56,10 @@
       "./project-files": {
         "types": "./dist/src/project-files.d.ts",
         "default": "./dist/src/project-files.js"
+      },
+      "./workspaces": {
+        "types": "./dist/src/workspaces.d.ts",
+        "default": "./dist/src/workspaces.js"
       }
     }
   }

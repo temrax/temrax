@@ -11,22 +11,25 @@ import { findProjectCompiler } from './compiler.ts';
 import type { RunnerObligation, StackRunner } from './runners.ts';
 
 /**
- * Where a test step's report goes: below the checkout's own `.temrax/reports/` folder, named after
- * the step's label with the runner's report extension (`xml` or `json`).
+ * Where a test step's report goes: below the `.temrax/reports/` folder of the folder its command
+ * runs in (the checkout, or a workspace member `folder`), named after the step's label with the
+ * runner's report extension (`xml` or `json`).
  */
-export function reportPath(label: string, extension = 'xml'): string {
-  return `.temrax/reports/${label}.${extension}`;
+export function reportPath(label: string, extension = 'xml', folder?: string): string {
+  const report = `.temrax/reports/${label}.${extension}`;
+  return folder === undefined ? report : `${folder}/${report}`;
 }
-const reportPattern = /^\.temrax\/reports\/([a-z][a-z0-9_-]{0,63})\.(?:xml|json)$/u;
+const reportPattern =
+  /^(?:(?![-+])(?!\.\.?\/)[A-Za-z0-9._+-]+\/)*\.temrax\/reports\/[a-z][a-z0-9_-]{0,63}\.(?:xml|json)$/u;
 
 /**
  * Where the listing of the step whose report is `report` goes, `null` for a path that is not a
- * report path. It derives from the report path, which the step's identity binds, never from the
- * label, which it does not.
+ * report path: next to the report, `<label>.list.json`. It derives from the report path, which
+ * the step's identity binds, never from the label, which it does not.
  */
 export function listingPath(report: string): string | null {
-  const label = reportPattern.exec(report)?.[1];
-  return label === undefined ? null : `.temrax/reports/${label}.list.json`;
+  if (!reportPattern.test(report)) return null;
+  return `${report.slice(0, report.lastIndexOf('.'))}.list.json`;
 }
 
 /** The step's report: its one output in report form, `null` without exactly one. */
@@ -96,7 +99,7 @@ export function testStep(
   label: string,
   obligation: RunnerObligation,
 ): StepDraft {
-  const report = reportPath(label, runner.reportExtension);
+  const report = reportPath(label, runner.reportExtension, obligation.folder);
   return {
     label,
     class: 'test',

@@ -268,13 +268,83 @@ test('the spec files below the test folder are the runner’s for sure', (t) => 
     files: [],
     definite: true,
   });
-  for (const manifest of [
-    { devDependencies: { '@playwright/test': '1.61.1' } },
-    { devDependencies: { '@playwright/test': null } },
-  ]) {
+  for (const [manifest, reason] of [
+    [{ devDependencies: { '@playwright/test': '1.61.1' } }, 'launcher_missing'],
+    [{ devDependencies: { '@playwright/test': null } }, 'manifest_unread'],
+  ] as const) {
     const unread = folder(t, { 'package.json': JSON.stringify(manifest) });
-    assert.deepEqual(playwrightRunner({ root: unread }).tests(), { outcome: 'unknown' });
+    assert.deepEqual(playwrightRunner({ root: unread }).tests(), { outcome: 'unknown', reason });
   }
+});
+
+test('Playwright declared nowhere the runner read completely is unknown, never no tests', (t) => {
+  const declared = JSON.stringify({ devDependencies: { '@playwright/test': '1.61.1' } });
+  const workspace = { 'pnpm-workspace.yaml': 'packages:\n  - apps/*\n' };
+  const cases: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
+    // A member declares Playwright while the root does not: only the root's is read.
+    [
+      {
+        'package.json': '{}',
+        ...workspace,
+        'apps/web/package.json': declared,
+        'apps/web/e2e/a.spec.ts': '',
+      },
+      'member_declaration',
+    ],
+    [
+      { 'package.json': declared, ...workspace, 'apps/web/package.json': declared },
+      'two_declarations',
+    ],
+    // A configuration file without a declaration may still be run.
+    [
+      { 'package.json': '{}', 'playwright.config.ts': 'export default {};' },
+      'configuration_without_declaration',
+    ],
+    [
+      {
+        'package.json': '{}',
+        ...workspace,
+        'apps/web/package.json': '{}',
+        'apps/web/playwright-ct.config.mjs': 'export default {};',
+      },
+      'configuration_without_declaration',
+    ],
+    // A workspace declaration outside its fixed form, or a broken member manifest.
+    [{ 'package.json': '{}', 'pnpm-workspace.yaml': 'packages: [apps/*]\n' }, 'workspace_unread'],
+    [{ 'package.json': '{}', ...workspace, 'apps/web/package.json': '{' }, 'manifest_unread'],
+    [
+      { 'package.json': JSON.stringify({ peerDependencies: { '@playwright/test': '1.61.1' } }) },
+      'manifest_unread',
+    ],
+  ];
+  for (const [files, reason] of cases)
+    assert.deepEqual(
+      playwrightRunner({ root: folder(t, files) }).tests(),
+      { outcome: 'unknown', reason },
+      reason,
+    );
+  // The twin: a workspace whose every manifest was read and none declares Playwright.
+  const none = folder(t, {
+    'package.json': '{}',
+    ...workspace,
+    'apps/web/package.json': '{}',
+    'apps/web/e2e/a.spec.ts': '',
+  });
+  assert.deepEqual(playwrightRunner({ root: none }).tests(), {
+    outcome: 'found',
+    files: [],
+    definite: true,
+  });
+});
+
+test('a configuration that is code stays unknown: it is never evaluated', (t) => {
+  const { root } = world(t, {
+    'playwright.config.ts': "import base from './base.ts';\nexport default { ...base };\n",
+  });
+  assert.deepEqual(playwrightRunner({ root }).tests(), {
+    outcome: 'unknown',
+    reason: 'configuration_code',
+  });
 });
 
 test('a project with baselines gets a functional and an image step over the whole suite', (t) => {

@@ -43,15 +43,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * package folder linked inside it, as pnpm links it, is inside) and the launcher must be a regular
  * file; else `outside` or `unreadable`, never a launcher. With `carried` (the default) the path
  * must also be one the step argument grammar carries; the core, which resolves a tool name to a
- * launcher itself, asks without it.
+ * launcher itself, asks without it. With `folder` (a workspace member, relative to the root with
+ * `/`) the resolver starts in that folder, the package's lexical path and the launcher must lie
+ * inside it and the launcher is relative to it, while the real files must lie inside the checkout.
  */
 export function findPackageBin(
   root: string,
   name: string,
   bin: string,
-  options: { readonly carried?: boolean } = {},
+  options: { readonly carried?: boolean; readonly folder?: string } = {},
 ): PackageBin {
-  const resolver = createRequire(join(root, 'package.json'));
+  const from = options.folder === undefined ? root : join(root, ...options.folder.split('/'));
+  if (from !== root && !isInside(root, from)) return { outcome: 'outside' };
+  const resolver = createRequire(join(from, 'package.json'));
   let resolved: string;
   try {
     resolved = resolver.resolve(`${name}/package.json`);
@@ -60,16 +64,16 @@ export function findPackageBin(
   }
   // Node answers the real path; the lexical path is the first lookup folder that holds the
   // package, and both must name the same file inside the checkout.
-  const folder = (resolver.resolve.paths(name) ?? []).find((candidate) =>
+  const lookup = (resolver.resolve.paths(name) ?? []).find((candidate) =>
     existsSync(join(candidate, name, 'package.json')),
   );
-  if (folder === undefined) return { outcome: 'unreadable' };
-  const lexical = join(folder, name, 'package.json');
+  if (lookup === undefined) return { outcome: 'unreadable' };
+  const lexical = join(lookup, name, 'package.json');
   const realRoot = realpathSync(root);
   let manifest: unknown;
   try {
     if (realpathSync(lexical) !== realpathSync(resolved)) return { outcome: 'unreadable' };
-    if (!isInside(root, lexical) || !isInside(realRoot, realpathSync(resolved)))
+    if (!isInside(from, lexical) || !isInside(realRoot, realpathSync(resolved)))
       return { outcome: 'outside' };
     manifest = JSON.parse(readFileSync(resolved, 'utf8'));
   } catch {
@@ -81,8 +85,8 @@ export function findPackageBin(
   const entry = typeof bins === 'string' ? bins : isRecord(bins) ? bins[bin] : undefined;
   if (typeof version !== 'string' || typeof entry !== 'string') return { outcome: 'unreadable' };
   const lexicalLauncher = join(dirname(lexical), entry);
-  const launcher = relative(root, lexicalLauncher).split(sep).join('/');
-  if (!isInside(root, lexicalLauncher)) return { outcome: 'outside' };
+  const launcher = relative(from, lexicalLauncher).split(sep).join('/');
+  if (!isInside(from, lexicalLauncher)) return { outcome: 'outside' };
   if ((options.carried ?? true) && !carriedPath.test(launcher)) return { outcome: 'outside' };
   // What runs is the file the launcher really is: a regular file inside the checkout.
   try {

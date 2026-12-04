@@ -48,16 +48,33 @@ export interface NodeStackOptions {
   readonly runners: readonly StackRunner[];
 }
 
+/** A runner that cannot read the project, with the reason it names (`null` when it names none). */
+export interface RunnerDiagnosis {
+  readonly runner: string;
+  readonly reason: string | null;
+}
+
 export interface NodeStack {
   answer<K extends StackOperation>(
     request: Extract<StackRequest, { operation: K }>,
   ): NodeStackAnswer<K>;
+  /**
+   * The runners that cannot read the project and why, sorted by runner: the operator's view of an
+   * `unavailable` answer, which the protocol itself carries without a reason.
+   */
+  diagnose(): readonly RunnerDiagnosis[];
 }
 
 const refused = (reason: StackRefusalReason) => ({ outcome: 'refused', reason }) as const;
 const answered = <K extends StackOperation>(output: StackOutputs[K]) =>
   ({ outcome: 'answered', output }) as const;
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
+
+/** Whether the runner's obligations over `members` are some, each with a member. */
+function coversEveryObligation(runner: StackRunner, members: readonly string[]): boolean {
+  const obligations = runner.obligations(members);
+  return obligations.length > 0 && obligations.every((part) => part.members.length > 0);
+}
 
 /**
  * The test files each runner owns, or `null` when a runner cannot read the project or a file has
@@ -87,10 +104,14 @@ function ownedTests(
     if (offered.length !== 1) return null;
     owned.get(offered[0]!)!.push(file);
   }
-  // A whole-suite runner that offered files but keeps none would run a suite no step lists: its
-  // own configuration may still select files of its own, so the suite is unknown.
-  for (const [runner, offered] of offeredBy)
-    if (offered > 0 && owned.get(runner)!.length === 0) return null;
+  // A whole-suite runner that offered files but keeps none, or keeps none for one of its
+  // obligations (a workspace member's suite), would run a suite no step lists: its own
+  // configuration may still select files of its own, so the suite is unknown.
+  for (const runner of runners) {
+    const offered = offeredBy.get(runner.runner) ?? 0;
+    const kept = owned.get(runner.runner)!;
+    if (offered > 0 && (kept.length === 0 || !coversEveryObligation(runner, kept))) return null;
+  }
   return new Map([...owned].map(([runner, files]) => [runner, [...files].sort()]));
 }
 
@@ -163,6 +184,7 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
       if (runner.wholeSuite) {
         if (members.length !== owned!.size) return refused('invalid_request');
         if (members.length > maximumMembers) return refused('unavailable');
+        if (!coversEveryObligation(runner, members)) return refused('unavailable');
       }
       for (const obligation of runner.obligations(members)) {
         const base = obligation.name === '' ? group : `${group}-${obligation.name}`;
@@ -171,7 +193,7 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
           const label = parts.length === 1 ? base : `${base}-${index + 1}`;
           const share = { ...obligation, members: part };
           const step: StepDraft = testStep(runner, label, share);
-          const report = reportPath(label, runner.reportExtension);
+          const report = reportPath(label, runner.reportExtension, obligation.folder);
           answers.push({
             group,
             step,
@@ -293,6 +315,14 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
         case 'evidence':
           return evidence(any.input.step, any.input.report, any.input.exit) as NodeStackAnswer<K>;
       }
+    },
+    diagnose(): readonly RunnerDiagnosis[] {
+      return ordered.flatMap((runner) => {
+        const found = runner.tests();
+        return found.outcome === 'unknown'
+          ? [{ runner: runner.runner, reason: found.reason ?? null }]
+          : [];
+      });
     },
   });
 }
