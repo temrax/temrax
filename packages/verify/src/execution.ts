@@ -43,7 +43,7 @@ import { canonicalJson, checkedRecord, recordDigest, sha256 } from './canonical.
 import {
   executionRecordText,
   type ExecutionOutcome,
-  type ExecutionRecord,
+  type ExecutionRecordV2,
   type HelperIdentity,
   type PolicyState,
 } from './execution-record.ts';
@@ -52,7 +52,6 @@ import {
   isWorkingTreeClean,
   resolveCommit,
   trackedEntries,
-  ignoredEntries,
   untrackedEntries,
   untrackedFiles,
   type GitRepository,
@@ -60,9 +59,11 @@ import {
 } from './git.ts';
 import { createJournal, type JournalWriter } from './journal.ts';
 import {
+  appendReuseList,
   chooseOriginal,
   grantCovers,
   indexJournals,
+  readReuseList,
   type IndexedDispatch,
   type ReuseGrant,
   type ReuseRefusal,
@@ -356,32 +357,48 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
 }
 
 /**
- * The digest of every file the tree's `.gitignore` files ignore (dependency folders, build outputs,
- * caches), each by path with the SHA-256 of its bytes, a link by its target, except the step's own
- * outputs and report: what the step itself writes is its result, not its input. Ignored files are
- * read by steps although the tree does not hold them (record 0004 decision 5: no input unbound).
+ * The digest of every untracked file in the checkout, ignored or not (dependency folders, caches,
+ * build outputs, the outputs of steps that ran before), each by path with the SHA-256 of its bytes, a
+ * link by its target, except the step's own outputs and report and the reports of every obligation:
+ * what a step writes as its result is not its input, and reports are evidence the receipts bind.
+ * Steps read untracked files although the tree does not hold them (record 0004 decision 5: no input
+ * unbound).
  */
-async function ignoredState(
-  checkout: GitRepository,
-  commit: string,
+async function untrackedState(
+  context: RunContext,
   own: readonly string[],
-): Promise<string> {
+): Promise<{ readonly digest: string; readonly unbound: boolean }> {
+  const checkout = context.input.checkout;
   const items: [string, string][] = [];
+  let unbound = false;
   const skipped = (path: string) =>
-    own.some((mine) => path === mine || path.startsWith(mine + '/'));
+    [...own, ...context.reports].some((mine) => path === mine || path.startsWith(mine + '/'));
+  const root = realpathSync.native(checkout.repository);
   const visit = (path: string) => {
     if (skipped(path)) return;
     const file = local(checkout.repository, path);
     const status = lstatSync(file);
-    if (status.isSymbolicLink()) items.push([path, 'link:' + readlinkSync(file)]);
-    else if (status.isFile()) items.push([path, sha256(readFileSync(file))]);
+    if (status.isSymbolicLink()) {
+      items.push([path, 'link:' + readlinkSync(file)]);
+      // A link out of the checkout leads to files nothing here binds: such inputs are unbound.
+      try {
+        if (!isInside(root, realpathSync.native(file))) unbound = true;
+      } catch {
+        unbound = true;
+      }
+    } else if (status.isFile()) items.push([path, sha256(readFileSync(file))]);
     else if (status.isDirectory())
       for (const name of readdirSync(file).sort()) visit(path + '/' + name);
     else items.push([path, 'special']);
   };
-  for (const entry of await ignoredEntries(checkout, commit)) visit(entry.replace(/\/$/u, ''));
+  for (const entry of await untrackedEntries(checkout, context.binding.head))
+    visit(entry.replace(/\/$/u, ''));
+  // Reports are evidence: each counts by the digest its obligation recorded in this run, whether it
+  // ran fresh or was taken over, never by what lies on disk.
+  for (const [path, digest] of context.reportDigests)
+    if (!own.includes(path)) items.push(['report:' + path, digest ?? 'none']);
   items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
-  return sha256(canonicalJson(items));
+  return { digest: sha256(canonicalJson(items)), unbound };
 }
 
 /** Removes stale outputs and the report, and creates the report's folder. */
@@ -415,8 +432,19 @@ function outputManifest(
     } catch {
       return;
     }
-    if (status.isSymbolicLink()) files.push([path, 'link']);
-    else if (status.isFile()) files.push([path, sha256(readFileSync(local(checkout, path)))]);
+    if (status.isSymbolicLink()) {
+      const target = readlinkSync(local(checkout, path));
+      let inside = false;
+      try {
+        inside = isInside(
+          realpathSync.native(checkout),
+          realpathSync.native(local(checkout, path)),
+        );
+      } catch {
+        inside = false;
+      }
+      files.push([path, (inside ? 'link:' : 'outside:') + target]);
+    } else if (status.isFile()) files.push([path, sha256(readFileSync(local(checkout, path)))]);
     else if (status.isDirectory())
       for (const name of readdirSync(local(checkout, path)).sort()) walk(path + '/' + name);
   };
@@ -588,6 +616,10 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     sequence: 0,
     hold: null,
     written: new Set(),
+    reportDigests: new Map(),
+    reports: input.obligations.flatMap((entry) =>
+      entry.report === null ? [] : [trimmed(entry.report.path)],
+    ),
     baseline: new Set(),
     locked: [],
     releases: [],
@@ -665,6 +697,10 @@ interface RunContext {
   hold: { readonly hold: Hold; readonly window: boolean } | null;
   /** Output and report paths of the obligations dispatched so far: the only untracked files allowed. */
   readonly written: Set<string>;
+  /** The report paths of every obligation of the run. */
+  readonly reports: readonly string[];
+  /** The report digest each obligation of this run recorded so far, fresh or taken over. */
+  readonly reportDigests: Map<string, string | null>;
   /** Every untracked entry at the start, without ignore rules, wholly untracked folders as one. */
   baseline: ReadonlySet<string>;
   readonly locked: string[];
@@ -875,6 +911,7 @@ async function dispatchOnce(
   for (const path of writable) context.written.add(path);
 
   const environment = { ...hold.environment, ...input.environment };
+  const inputsBefore = await untrackedState(context, writable);
   const dispatch: Dispatch = {
     schemaVersion: 1,
     kind: 'dispatch',
@@ -885,12 +922,7 @@ async function dispatchOnce(
     binding,
     approval: input.admission.approval,
     effective: {
-      inputs: inputsDigest(
-        binding.tree,
-        step,
-        context.tracked,
-        await ignoredState(input.checkout, binding.head, writable),
-      ),
+      inputs: inputsDigest(binding.tree, step, context.tracked, inputsBefore.digest),
       environment: sha256(canonicalJson(sortedEntries(environment))),
       tool: toolDigest(tool),
     },
@@ -951,8 +983,18 @@ async function dispatchOnce(
       ? 'intact'
       : 'changed'
     : 'unknown';
-  const execution: ExecutionRecord = {
-    schemaVersion: 1,
+  // The inputs right after the command, beside those right before it: an original whose inputs
+  // moved while it ran is never taken over.
+  const after = ended ? await untrackedState(context, writable) : null;
+  const execution: ExecutionRecordV2 = {
+    schemaVersion: 2,
+    inputs:
+      after === null
+        ? null
+        : {
+            before: dispatch.effective.inputs,
+            after: inputsDigest(binding.tree, step, context.tracked, after.digest),
+          },
     kind: 'verify-execution',
     dispatch: dispatchDigest,
     outcome: classified.outcome,
@@ -1009,6 +1051,7 @@ async function dispatchOnce(
     } else reportData = reportBytes(checkout, report.path);
   }
   const reportDigest = reportData === null ? null : await store(context, reportData);
+  if (report !== null) context.reportDigests.set(trimmed(report.path), reportDigest);
   let evidence: RunnerEvidence | null = null;
   if (step.class === 'test' && report !== null && reportDigest !== null) {
     const answer = await input.adapter.evidence(step, report.path, exit);
@@ -1073,10 +1116,11 @@ async function dispatchOnce(
  * The digest of a step's effective inputs (REQ-VERIFY-007): the bound tree's object ID (a step may
  * read any tracked file, shared configuration, lock files and the runner's configuration included,
  * whatever its declared scope, so the scope never narrows what is bound), the step's input scope with
- * every tracked file and link within it by path, mode and object, and the state of every ignored file
- * (`ignoredState`). Untracked files that are not ignored cannot be among them: the run starts only on a
- * clean checkout and stops at any such file. The environment and the tool are bound by their own
- * digests.
+ * every tracked file and link within it by path, mode and object, and the state of every untracked
+ * file (`untrackedState`). The run starts only on a
+ * clean checkout, so every untracked file a step can read was written during the run (by an earlier
+ * step) or is ignored; both are in the untracked state. The environment and the tool are bound by
+ * their own digests.
  */
 function inputsDigest(
   tree: string,
@@ -1151,30 +1195,45 @@ async function reuseOriginal(
   if ((await boundState(context, 'before')) !== null) return null;
   const checkout = input.checkout.repository;
   const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
+  // The journal folder is read again for every decision: another run may have added to it.
+  const index = await indexJournals(
+    input.journal,
+    input.run,
+    input.store,
+    context.records!.approvals,
+  );
+  if (index === null) return fresh('journal_unreadable');
+  const state = await untrackedState(context, writable);
+  if (state.unbound) return fresh('inputs_unbound');
+  const outputs =
+    step.outputs.length === 0 ? null : outputManifest(checkout, step.outputs, report?.path ?? null);
+  if (outputs !== null && outputs.includes('"outside:')) return fresh('outputs_changed');
+  const resume = input.reuse?.resume ?? null;
+  const resumed =
+    resume === null
+      ? []
+      : (readReuseList(input.journal, resume) ?? []).map((entry) => entry.dispatch);
   const choice = await chooseOriginal({
     step,
-    index: context.index,
+    index,
     runDispatches: context.runDispatches,
-    resume: input.reuse?.resume ?? null,
+    resume,
+    resumed: new Set(resumed),
     current: {
       binding,
+      adapter: {
+        name: context.records!.basePlan.adapter.name,
+        version: context.records!.basePlan.adapter.version,
+      },
       effective: {
-        inputs: inputsDigest(
-          binding.tree,
-          step,
-          context.tracked,
-          await ignoredState(input.checkout, binding.head, writable),
-        ),
+        inputs: inputsDigest(binding.tree, step, context.tracked, state.digest),
         environment: sha256(canonicalJson(sortedEntries(input.environment))),
         tool: toolDigest(tool),
       },
       host: input.host.host,
       platform: input.host.platform,
       arch: input.host.arch,
-      outputs:
-        step.outputs.length === 0
-          ? null
-          : outputManifest(checkout, step.outputs, report?.path ?? null),
+      outputs,
     },
     store: input.store,
     checkout: input.checkout,
@@ -1200,6 +1259,14 @@ async function reuseOriginal(
     },
   };
   const digest = await store(context, canonicalJson(checkedRecord(record, 'step-record')));
+  // The run's reuse list: what it took over, for a later resume of this run.
+  appendReuseList(input.journal, input.run, {
+    dispatch: original.digest,
+    record: digest,
+    step: step.id,
+  });
+  if (report !== null)
+    context.reportDigests.set(trimmed(report.path), original.terminal.record.receipt!.report);
   // The original's outputs stay as they are; later checks allow them like dispatched ones.
   for (const path of [...step.outputs, ...(report === null ? [] : [report.path])])
     context.written.add(trimmed(path));

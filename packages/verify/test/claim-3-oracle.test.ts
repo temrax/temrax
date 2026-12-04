@@ -12,8 +12,10 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  rmdirSync,
   rmSync,
   statSync,
+  symlinkSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -28,6 +30,7 @@ import {
   planBinding,
   planScaffold,
   readCanonicalRecord,
+  readExecutionRecord,
   type AdapterGroup,
   type StepDraft,
 } from '../src/index.ts';
@@ -66,17 +69,33 @@ type Scaffold = ToyWorld['scaffold'];
 // `renamed` (beta under another display name: same identity) and `scopeless` (a unit test of the
 // alpha member with an empty input list).
 //
-// Rule 4 as the README now states it: the effective inputs bind the bound tree's object ID, the
-// step's scope entries and every ignored file by content (a link by its target) except the step's
-// own outputs and report; a step without a declared scope binds the same.
+// The contract as the README states it after review round 1. The effective inputs bind the bound
+// tree's object ID (a step without a declared scope binds the same), the scope's tracked entries,
+// and every untracked file, ignored or not, by content (a link by its target) except the step's own
+// outputs and the run's reports; a report counts by the digest its obligation recorded in this run,
+// and a link out of the checkout leaves the inputs unbound (`inputs_unbound`). The refusal order is
+// `step_changed`, `adapter_changed`, `incomplete_receipt` (execution record version 2 with the inputs
+// before and after the command equal to the dispatch's), `other_host`, `binding_changed`,
+// `inputs_changed`, `not_ancestor`, `outputs_changed`, `newer_failure`. Journals are read again for
+// every decision; anything unreadable, a torn last line included, runs the obligation fresh with
+// `journal_unreadable`. Each run writes a reuse list; a resume takes the named run's own fresh
+// results and the originals its reuse list names.
+//
+// Reports of the run are inputs of later steps, so a test report here depends only on the step and
+// its outcome (the same bytes in every run): which test ran first then changes no input digest, as
+// long as the same tests passed before it. Where a scenario needs one report to differ from every
+// earlier one, the run gives a salt, and the scenario holds a single test so no other step reads it.
 //
 //   reused(X)    taken over from run X of the same scenario, no command start for it
-//   fresh(r)     runs fresh; under `granted`, `reuse.fresh` names reason r (the newest candidate's
-//                refusal, or `no_original`)
+//   fresh(r)     runs fresh; under `granted` or `journal_unreadable`, `reuse.fresh` names reason r
+//                (the newest candidate's refusal, `no_original`, or `journal_unreadable`)
 //   fresh()      runs fresh; the contract names no reason outside a grant
 //   blocked      never dispatched (runner unqualified)
 //   starts       real command starts the witness records in that run (a retry is a second start)
+//   moved        obligations whose command changes their own inputs while it runs
 //
+// Every fresh attempt that ended must have an execution record of version 2 whose inputs before
+// the command equal its dispatch's effective inputs, and after it equal them too unless moved.
 // Runs without a covering grant (`not_requested`, `tier_unqualified`) prepare later runs or are the
 // refusals of the grant pairs. A run that excludes a group by approval lists only what it runs.
 // ---------------------------------------------------------------------------------------------
@@ -89,6 +108,7 @@ interface Row {
   readonly obligations: Readonly<Record<string, Expected>>;
   readonly starts: number;
   readonly verdict: Executed['verdict'] | null;
+  readonly moved: readonly string[];
 }
 const reused = (from: string): Expected => ({ kind: 'reused', from });
 const fresh = (reason: ReuseReason | null = null): Expected => ({ kind: 'fresh', reason });
@@ -100,7 +120,8 @@ const row = (
   obligations: Row['obligations'],
   starts: number,
   verdict: Row['verdict'],
-): Row => ({ state, obligations, starts, verdict });
+  moved: readonly string[] = [],
+): Row => ({ state, obligations, starts, verdict, moved });
 const refused: Row = row('unbound_records', {}, 0, null);
 
 const table: Readonly<Record<string, Row>> = {
@@ -136,11 +157,12 @@ const table: Readonly<Record<string, Row>> = {
     'failed',
   ),
 
-  // Ignored files are inputs of every step but the one whose own outputs they are. The build's own
-  // output, absent at its first dispatch and written by its run, refuses nothing; a fresh build that
-  // rewrites it identically leaves the tests' originals standing. A changed ignored file nobody
-  // wrote refuses every original; the build's output changed while the build cannot run (runner
-  // unqualified, so nothing rewrites it) refuses the tests.
+  // Untracked files (here ignored ones) are inputs of every step but the one whose own outputs they
+  // are. The build's own output, absent at its first dispatch and written by its run, refuses
+  // nothing; a fresh build that rewrites it identically leaves the tests' originals standing. A
+  // changed ignored file nobody wrote refuses every original; the build's output changed while the
+  // build cannot run (runner unqualified, so nothing rewrites it) refuses the tests. Last, an ignored
+  // link that leads out of the checkout leaves every step's inputs unbound.
   'ignored/A': row('not_requested', all(fresh()), 3, 'passed'),
   'ignored/own-output': row('granted', all(reused('A')), 0, 'passed'),
   'ignored/rewritten': row(
@@ -157,6 +179,20 @@ const table: Readonly<Record<string, Row>> = {
     2,
     'blocked',
   ),
+  'ignored/link-out': row('granted', all(fresh('inputs_unbound')), 3, 'passed'),
+
+  // Inputs that move while the command runs (build and alpha only): alpha writes an ignored cache
+  // file during its run, so its execution record's inputs after the command differ from before and
+  // it is never an original; the cache also appeared after the build's dispatch. The rerun writes
+  // the same bytes again, its inputs stay put, and the twin takes both over.
+  'during/A': row('not_requested', { build: fresh(), alpha: fresh() }, 2, 'passed', ['alpha']),
+  'during/after': row(
+    'granted',
+    { build: fresh('inputs_changed'), alpha: fresh('incomplete_receipt') },
+    2,
+    'passed',
+  ),
+  'during/twin': row('granted', { build: reused('after'), alpha: reused('after') }, 0, 'passed'),
 
   // A newer failure (red, then a launch failure) of the same obligation, and a newer pass.
   'same/A': row('not_requested', all(fresh()), 3, 'passed'),
@@ -177,9 +213,28 @@ const table: Readonly<Record<string, Row>> = {
   'same/pass': row('not_requested', all(fresh()), 3, 'passed'),
   'same/after-pass': row('granted', all(reused('pass')), 0, 'passed'),
 
-  // A newer failure of another obligation over the same test (same runner and test kind), and a
-  // newer pass of it.
+  // A newer pass, then a newer failure, of another obligation over the same test (same runner and
+  // test kind). The newer pass: `only` alone runs fresh (its stored report removed) in a full run
+  // that takes beta over, so beta's original stays the first run's while a newer overlapping
+  // dispatch passed. Every run is a full run, so each test sees the same reports before it.
   'overlap/A': row('not_requested', { ...all(fresh()), only: fresh() }, 4, 'passed'),
+  'overlap/pass': row(
+    'granted',
+    {
+      build: reused('A'),
+      alpha: reused('A'),
+      beta: reused('A'),
+      only: fresh('incomplete_receipt'),
+    },
+    1,
+    'passed',
+  ),
+  'overlap/after-pass': row(
+    'granted',
+    { build: reused('A'), alpha: reused('A'), beta: reused('A'), only: reused('pass') },
+    0,
+    'passed',
+  ),
   'overlap/red': row('not_requested', { build: fresh(), only: fresh() }, 3, 'failed'),
   'overlap/after-red': row(
     'granted',
@@ -190,13 +245,6 @@ const table: Readonly<Record<string, Row>> = {
       only: fresh('newer_failure'),
     },
     2,
-    'passed',
-  ),
-  'overlap/pass': row('not_requested', { build: fresh(), only: fresh() }, 2, 'passed'),
-  'overlap/after-pass': row(
-    'granted',
-    { build: reused('pass'), alpha: reused('A'), beta: reused('after-red'), only: reused('pass') },
-    0,
     'passed',
   ),
 
@@ -238,56 +286,67 @@ const table: Readonly<Record<string, Row>> = {
     'passed',
   ),
 
-  // An incomplete receipt: a stored report removed or altered, the outputs manifest removed; then
+  // An incomplete receipt (build and beta only, alpha excluded by approval): beta's stored report
+  // removed (the fresh rerun stores the same bytes again), then altered (the store never writes
+  // over it, so the rerun gives a salted report), then the build's outputs manifest removed; then
   // a record a journal names removed (the journals cannot be read).
-  'receipt/A': row('not_requested', all(fresh()), 3, 'passed'),
+  'receipt/A': row('not_requested', { build: fresh(), beta: fresh() }, 2, 'passed'),
   'receipt/report-removed': row(
     'granted',
-    { build: reused('A'), alpha: reused('A'), beta: fresh('incomplete_receipt') },
+    { build: reused('A'), beta: fresh('incomplete_receipt') },
     1,
     'passed',
   ),
   'receipt/report-altered': row(
     'granted',
-    { build: reused('A'), alpha: fresh('incomplete_receipt'), beta: reused('report-removed') },
+    { build: reused('A'), beta: fresh('incomplete_receipt') },
     1,
     'passed',
   ),
   'receipt/manifest-removed': row(
     'granted',
-    {
-      build: fresh('incomplete_receipt'),
-      alpha: reused('report-altered'),
-      beta: reused('report-removed'),
-    },
+    { build: fresh('incomplete_receipt'), beta: reused('report-altered') },
     1,
     'passed',
   ),
   'receipt/twin': row(
     'granted',
-    {
-      build: reused('manifest-removed'),
-      alpha: reused('report-altered'),
-      beta: reused('report-removed'),
-    },
+    { build: reused('manifest-removed'), beta: reused('report-altered') },
     0,
     'passed',
   ),
-  'receipt/record-removed': row('journal_unreadable', all(fresh()), 3, 'passed'),
+  'receipt/record-removed': row(
+    'journal_unreadable',
+    { build: fresh('journal_unreadable'), beta: fresh('journal_unreadable') },
+    2,
+    'passed',
+  ),
 
-  // Same-name obligations: beta's name and command with other members is another obligation; beta
-  // under another name is the same one.
-  'name/A': row('not_requested', all(fresh()), 3, 'passed'),
-  'name/members': row(
+  // Plan changes on one head (build and the beta group only, alpha excluded by approval). Beta's
+  // name and command with other members is another obligation (`no_original`); beta under another
+  // label is the same one and is taken over. The same plan under adapter version 2, with a grant of
+  // version 2, refuses originals of version 1 (`adapter_changed`); its twin takes them over. Beta
+  // with the same identity but a risk class differs in a field other than the label
+  // (`step_changed`).
+  'name/A': row('not_requested', { build: fresh(), beta: fresh() }, 2, 'passed'),
+  'name/members': row('granted', { build: reused('A'), pair: fresh('no_original') }, 1, 'passed'),
+  'name/label': row('granted', { build: reused('A'), renamed: reused('A') }, 0, 'passed'),
+  'name/adapter': row(
     'granted',
-    { build: reused('A'), alpha: reused('A'), pair: fresh('no_original') },
-    1,
+    { build: fresh('adapter_changed'), beta: fresh('adapter_changed') },
+    2,
     'passed',
   ),
-  'name/label': row(
+  'name/adapter-twin': row(
     'granted',
-    { build: reused('A'), alpha: reused('A'), renamed: reused('A') },
+    { build: reused('adapter'), beta: reused('adapter') },
     0,
+    'passed',
+  ),
+  'name/risk': row(
+    'granted',
+    { build: reused('adapter'), risky: fresh('step_changed') },
+    1,
     'passed',
   ),
 
@@ -299,11 +358,12 @@ const table: Readonly<Record<string, Row>> = {
   'host/arch': row('granted', all(fresh('other_host')), 3, 'passed'),
 
   // The build's outputs on disk: altered, removed, a file added; the twin leaves them.
-  // OPEN READING: the build's outputs are ignored files and so inputs of alpha and beta. The
-  // contract judges each obligation after "the bound state is checked", which happens before each
-  // dispatch; I read the judgement as made at the obligation's turn, after the fresh build (build
-  // steps first) has rewritten its outputs identically, so the tests' originals stand. A judgement
-  // of every obligation before the first dispatch would refuse them with `inputs_changed`.
+  // OPEN READING: the build's outputs are untracked files and so inputs of alpha and beta. The
+  // contract judges each obligation after "the bound state is checked" and reads the journals
+  // "again for every decision"; I read the judgement as made at the obligation's turn, after the
+  // fresh build (build steps first) has rewritten its outputs identically, so the tests' originals
+  // stand. A judgement of every obligation before the first dispatch would refuse them with
+  // `inputs_changed`.
   'outputs/A': row('not_requested', all(fresh()), 3, 'passed'),
   'outputs/altered': row(
     'granted',
@@ -330,26 +390,28 @@ const table: Readonly<Record<string, Row>> = {
     'passed',
   ),
 
-  // A resume limited to a named run: the run that never dispatched beta has no original for it,
-  // although an earlier run has one; a resume of that earlier run takes everything from it.
-  'resume/A': row('not_requested', all(fresh()), 3, 'passed'),
-  'resume/blocked': row(
-    'not_requested',
-    { build: fresh(), alpha: fresh(), beta: blocked },
-    2,
-    'blocked',
-  ),
+  // A resume limited to a named run (build and beta only, alpha excluded by approval): the run that
+  // never dispatched beta has no original for it, although an earlier run has one; a resume of that
+  // earlier run takes everything from it; a resume of a run that only took results over finds them
+  // through its reuse list (the originals keep their own run); without a resume the newest fresh
+  // results stand. Last, that reuse list made unreadable gives the resume none of its originals.
+  // OPEN READING: the README says an unreadable reuse list "gives it none of those originals", not
+  // that it makes anything `journal_unreadable`; with no other candidate the reason is `no_original`.
+  'resume/A': row('not_requested', { build: fresh(), beta: fresh() }, 2, 'passed'),
+  'resume/blocked': row('not_requested', { build: fresh(), beta: blocked }, 1, 'blocked'),
   'resume/named': row(
     'granted',
-    { build: reused('blocked'), alpha: reused('blocked'), beta: fresh('no_original') },
+    { build: reused('blocked'), beta: fresh('no_original') },
     1,
     'passed',
   ),
-  'resume/first': row('granted', all(reused('A')), 0, 'passed'),
-  'resume/open': row(
+  'resume/first': row('granted', { build: reused('A'), beta: reused('A') }, 0, 'passed'),
+  'resume/of-reuser': row('granted', { build: reused('A'), beta: reused('A') }, 0, 'passed'),
+  'resume/open': row('granted', { build: reused('blocked'), beta: reused('named') }, 0, 'passed'),
+  'resume/broken-list': row(
     'granted',
-    { build: reused('blocked'), alpha: reused('blocked'), beta: reused('named') },
-    0,
+    { build: fresh('no_original'), beta: fresh('no_original') },
+    2,
     'passed',
   ),
 
@@ -374,18 +436,21 @@ const table: Readonly<Record<string, Row>> = {
   'profile/twin': row('granted', all(reused('other')), 0, 'passed'),
   'profile/moved': row('granted', all(fresh('inputs_changed')), 3, 'passed'),
 
-  // Journals: a torn last line is no entry; a whole line that is no entry makes them unreadable.
-  // OPEN READING: the README says a last line without its line end is a write the run did not
-  // finish, not an entry, and that its command never started; I read such a journal as readable.
+  // Journals: intact, the twin takes everything over; a last line without its line end ("it may
+  // have been a start") and then a whole line that is no entry each make every obligation run fresh
+  // with `journal_unreadable`, which `reuse.state` reports since it holds at the start.
   'journal/A': row('not_requested', all(fresh()), 3, 'passed'),
-  'journal/torn': row('granted', all(reused('A')), 0, 'passed'),
-  'journal/broken': row('journal_unreadable', all(fresh()), 3, 'passed'),
+  'journal/intact': row('granted', all(reused('A')), 0, 'passed'),
+  'journal/torn': row('journal_unreadable', all(fresh('journal_unreadable')), 3, 'passed'),
+  'journal/broken': row('journal_unreadable', all(fresh('journal_unreadable')), 3, 'passed'),
 };
 // OPEN READING (order): the contract orders build, static, test and window steps but not the steps
-// of one class; every scenario that ends a run on red evidence excludes the other test groups by
-// approval, so no row depends on the order within a class.
-// OPEN READING (fresh list): outside a grant the contract names no `reuse.fresh` content; the rows
-// assert it only under `granted`, where it names exactly the fresh obligations with their reasons.
+// of one class. No row depends on it: a run that ends on red evidence excludes the other test
+// groups by approval, and test reports are the same bytes in every run (see above), so a test sees
+// the same reports before it in its original run and in the run that takes it over.
+// OPEN READING (fresh list): outside a grant or unreadable journals the contract names no
+// `reuse.fresh` content; the rows assert it only there, where it names exactly the fresh
+// obligations with their reasons.
 
 // ---------------------------------------------------------------------------------------------
 // The toy obligations.
@@ -417,6 +482,8 @@ const drafts: Readonly<Record<string, StepDraft>> = {
     command: { tool: 'node', args: ['--test', '--test-reporter=tap', alphaMember], cwd: '.' },
     inputs: [],
   }),
+  // Beta's identity with a risk class: the same obligation by identity, another in its fields.
+  risky: testStep(betaMember, { inputs: betaInputs, risks: ['toy-risk'] }),
 };
 const identityOf = (step: StepDraft | StepBody) =>
   JSON.stringify([
@@ -448,7 +515,12 @@ function groupsOf(beta: string, ...extra: string[]): AdapterGroup[] {
 // ---------------------------------------------------------------------------------------------
 // Witness, fake slots, fake adapter, clock.
 // ---------------------------------------------------------------------------------------------
-type Action = 'pass' | 'fail' | 'launch_failed';
+/** `touch`: the command writes an ignored cache file while it runs, then passes. */
+type Action = 'pass' | 'fail' | 'launch_failed' | 'touch';
+/** The first draft of an identity names its report, so a relabelled step writes the same path. */
+const reportName = (step: StepBody) =>
+  Object.keys(drafts).find((name) => identityOf(draft(name)) === identityOf(step)) ?? 'unknown';
+const cacheFile = 'toy-build-output/cache/state.json';
 interface Start {
   readonly run: string;
   readonly name: string;
@@ -487,6 +559,8 @@ interface RunOptions {
   readonly unqualified?: readonly string[];
   readonly host?: keyof typeof hosts;
   readonly environment?: keyof typeof environments;
+  /** Makes this run's test reports differ from every other run's. */
+  readonly salt?: string;
 }
 
 interface Scenario {
@@ -535,7 +609,12 @@ async function scenario(
   let tick = Date.parse('2026-12-04T10:00:00Z');
   const now = () => new Date((tick += 1000));
   const starts: Start[] = [];
-  let live: { run: string; steps: readonly StepBody[]; script: RunOptions['script'] } | null = null;
+  let live: {
+    run: string;
+    steps: readonly StepBody[];
+    script: RunOptions['script'];
+    salt: string | undefined;
+  } | null = null;
 
   const nameOf = (step: StepBody) =>
     s.names.find((name) => identityOf(draft(name)) === identityOf(step)) ?? 'unknown';
@@ -577,13 +656,18 @@ async function scenario(
         );
         return ended(0);
       }
+      if (action === 'touch') {
+        mkdirSync(join(repository, 'toy-build-output', 'cache'), { recursive: true });
+        writeFileSync(join(repository, cacheFile), '{"warm":true}\n');
+      }
       const files = step.members.map((member) => ({
         path: member,
         cases: 1,
         failed: action === 'fail' || broken(member) ? 1 : 0,
       }));
-      // The run's own report: its bytes differ per run, so each receipt names its own artifact.
-      options?.output?.('stdout', Buffer.from(JSON.stringify({ run: live.run, files }) + '\n'));
+      // The report depends on the step and its outcome only, unless the run gives a salt.
+      const report = live.salt === undefined ? { files } : { files, salt: live.salt };
+      options?.output?.('stdout', Buffer.from(JSON.stringify(report) + '\n'));
       return ended(files.some((file) => file.failed > 0) ? 1 : 0);
     },
     cancelRequested: async () => false,
@@ -703,7 +787,7 @@ async function scenario(
         options.records === 'none'
           ? undefined
           : (options.records ?? (options.reuse === undefined ? undefined : records));
-      live = { run: id, steps: admission.steps, script: options.script };
+      live = { run: id, steps: admission.steps, script: options.script, salt: options.salt };
       try {
         entry.result = await executePlan({
           run: id,
@@ -714,7 +798,9 @@ async function scenario(
               ? { outcome: 'blocked', reason: 'runner_unqualified' }
               : { outcome: 'qualified', reason: null },
             report:
-              step.class === 'test' ? { path: `reports/${nameOf(step)}.json`, stdout: true } : null,
+              step.class === 'test'
+                ? { path: `reports/${reportName(step)}.json`, stdout: true }
+                : null,
           })),
           checkout: { repository, git: world.toy.git },
           adapter,
@@ -757,6 +843,40 @@ function stepOf(admission: Admitted, name: string): StepBody {
   );
   assert.ok(step, `the admitted plan has no step ${name}`);
   return step;
+}
+/** Canonical JSON as the README defines it: keys sorted by UTF-16 code units, no white space. */
+function canonicalJsonText(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJsonText).join(',')}]`;
+  if (value !== null && typeof value === 'object') {
+    const record = value as Record<string, unknown>;
+    const keys = Object.keys(record).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const fields = keys.map((name) => `${JSON.stringify(name)}:${canonicalJsonText(record[name])}`);
+    return `{${fields.join(',')}}`;
+  }
+  return JSON.stringify(value);
+}
+type Attempt = Extract<Executed['obligations'][number], { outcome: 'passed' }>['attempts'][number];
+/**
+ * A fresh attempt that ended has an execution record of version 2 whose inputs before the command
+ * equal its dispatch's effective inputs, and after it equal them too unless the command moved them.
+ */
+async function checkExecutionRecord(
+  s: Scenario,
+  attempt: Attempt,
+  label: string,
+  options: { readonly moved: boolean },
+): Promise<void> {
+  const recordBytes = await s.store.get(attempt.execution);
+  assert.ok(recordBytes, `${label}: the store holds no execution record`);
+  const record = readExecutionRecord(decoder.decode(recordBytes));
+  assert.equal(record.schemaVersion, 2, `${label}: execution record version`);
+  assert.ok(record.schemaVersion === 2 && record.inputs, `${label}: execution record inputs`);
+  const dispatchBytes = await s.store.get(attempt.dispatch);
+  assert.ok(dispatchBytes, `${label}: the store holds no dispatch`);
+  const dispatch = readCanonicalRecord(decoder.decode(dispatchBytes), 'dispatch');
+  assert.equal(record.inputs.before, dispatch.effective.inputs, `${label}: inputs before`);
+  if (options.moved) assert.notEqual(record.inputs.after, record.inputs.before, `${label}: moved`);
+  else assert.equal(record.inputs.after, record.inputs.before, `${label}: inputs after`);
 }
 function executed(result: ExecutionResult | null | undefined): Executed {
   assert.ok(result, 'the run gave no result');
@@ -805,6 +925,7 @@ async function check(s: Scenario, key: string): Promise<void> {
     `${key}: admitted obligations`,
   );
   const freshReasons: { step: string; reason: ReuseReason }[] = [];
+  const reusedLines: { step: string; record: string }[] = [];
   for (const [name, want] of Object.entries(expected.obligations)) {
     const step = stepOf(run.admission, name);
     const outcome = result.obligations.find((candidate) => candidate.step === step.id);
@@ -819,6 +940,14 @@ async function check(s: Scenario, key: string): Promise<void> {
       assert.ok(mine >= 1, `${key}: ${name} must run fresh (witness)`);
       if (outcome.outcome === 'passed') assert.equal(outcome.reused, null, `${key}: ${name}`);
       if (want.reason !== null) freshReasons.push({ step: step.id, reason: want.reason });
+      if (outcome.outcome === 'passed' || outcome.outcome === 'failed') {
+        for (const attempt of outcome.attempts) {
+          if (attempt.outcome !== 'ended') continue;
+          await checkExecutionRecord(s, attempt, `${key}: ${name} attempt ${attempt.attempt}`, {
+            moved: expected.moved.includes(name),
+          });
+        }
+      }
       continue;
     }
     // Reused: no start, passed, the original named, a reused step record stored.
@@ -867,8 +996,28 @@ async function check(s: Scenario, key: string): Promise<void> {
       },
       `${key}: ${name} reused step record`,
     );
+    reusedLines.push({ step: step.id, record: outcome.reused.record });
   }
-  if (expected.state === 'granted') {
+  // The reuse list: one canonical line per obligation taken over, naming its record and step.
+  const listPath = join(s.journalRoot, run.id, 'reused');
+  const lines = existsSync(listPath)
+    ? readFileSync(listPath, 'utf8')
+        .split('\n')
+        .filter((line) => line !== '')
+    : [];
+  assert.equal(lines.length, reusedLines.length, `${key}: reuse list lines`);
+  const values = lines.map((line) => {
+    const parsed = JSON.parse(line) as Record<string, unknown>;
+    assert.equal(canonicalJsonText(parsed), line, `${key}: reuse list line is canonical`);
+    return Object.values(parsed);
+  });
+  for (const { step, record } of reusedLines) {
+    assert.ok(
+      values.some((entry) => entry.includes(step) && entry.includes(record)),
+      `${key}: the reuse list names the reused record of ${step}`,
+    );
+  }
+  if (expected.state === 'granted' || expected.state === 'journal_unreadable') {
     const byStep = (a: { step: string }, b: { step: string }) => (a.step < b.step ? -1 : 1);
     assert.deepEqual(
       [...result.reuse.fresh].map(({ step, reason }) => ({ step, reason })).sort(byStep),
@@ -1029,6 +1178,29 @@ test('claim 3 oracle: ignored files and a step own outputs', async (t) => {
     appendFileSync(join(repository, outputsFolder, 'main.js'), '// changed\n');
     return s.execute('other-output', full, { ...reuse, unqualified: ['build'] });
   });
+  // An ignored link (a junction on Windows) to a folder outside the checkout.
+  const outside = temporaryFolder(t, 'outside');
+  const link = join(repository, 'toy-build-output', 'outside');
+  await step(t, s, 'ignored/link-out', async () => {
+    symlinkSync(outside, link, 'junction');
+    try {
+      return await s.execute('link-out', full, reuse);
+    } finally {
+      // Removes the link itself, never what it leads to.
+      if (process.platform === 'win32') rmdirSync(link);
+      else unlinkSync(link);
+    }
+  });
+});
+
+test('claim 3 oracle: inputs that move while the command runs', async (t) => {
+  const s = await scenario(t, ['build', 'alpha']);
+  const reuse = { reuse: { grant: s.grant, resume: null } };
+  const alphaRun = await s.admit(['toy-beta']);
+  const touch = { script: { alpha: ['touch'] as Action[] } };
+  await step(t, s, 'during/A', () => s.execute('A', alphaRun, touch));
+  await step(t, s, 'during/after', () => s.execute('after', alphaRun, { ...reuse, ...touch }));
+  await step(t, s, 'during/twin', () => s.execute('twin', alphaRun, { ...reuse, ...touch }));
 });
 
 test('claim 3 oracle: newer failure of the same obligation versus a newer pass', async (t) => {
@@ -1055,12 +1227,17 @@ test('claim 3 oracle: newer failure of an overlapping obligation versus a newer 
   const full = await s.admit();
   const onlyRun = await s.admit(['toy-alpha', 'toy-beta']);
   await step(t, s, 'overlap/A', () => s.execute('A', full));
+  await step(t, s, 'overlap/pass', async () => {
+    const { receipt } = await receiptOf(s, 'A', 'only');
+    assert.ok(receipt.report);
+    removeArtifact(s, receipt.report);
+    return s.execute('pass', full, reuse);
+  });
+  await step(t, s, 'overlap/after-pass', () => s.execute('after-pass', full, reuse));
   await step(t, s, 'overlap/red', () =>
     s.execute('red', onlyRun, { script: { only: ['fail', 'fail'] } }),
   );
   await step(t, s, 'overlap/after-red', () => s.execute('after-red', full, reuse));
-  await step(t, s, 'overlap/pass', () => s.execute('pass', onlyRun));
-  await step(t, s, 'overlap/after-pass', () => s.execute('after-pass', full, reuse));
 });
 
 test('claim 3 oracle: a failure of another test kind over the same member', async (t) => {
@@ -1094,9 +1271,9 @@ test('claim 3 oracle: a retried original', async (t) => {
 });
 
 test('claim 3 oracle: an incomplete receipt', async (t) => {
-  const s = await scenario(t, ['build', 'alpha', 'beta']);
+  const s = await scenario(t, ['build', 'beta']);
   const reuse = { reuse: { grant: s.grant, resume: null } };
-  const full = await s.admit();
+  const full = await s.admit(['toy-alpha']);
   await step(t, s, 'receipt/A', () => s.execute('A', full));
   await step(t, s, 'receipt/report-removed', async () => {
     const { receipt } = await receiptOf(s, 'A', 'beta');
@@ -1105,10 +1282,10 @@ test('claim 3 oracle: an incomplete receipt', async (t) => {
     return s.execute('report-removed', full, reuse);
   });
   await step(t, s, 'receipt/report-altered', async () => {
-    const { receipt } = await receiptOf(s, 'A', 'alpha');
+    const { receipt } = await receiptOf(s, 'report-removed', 'beta');
     assert.ok(receipt.report);
     alterArtifact(s, receipt.report);
-    return s.execute('report-altered', full, reuse);
+    return s.execute('report-altered', full, { ...reuse, salt: 'altered' });
   });
   await step(t, s, 'receipt/manifest-removed', async () => {
     const { receipt } = await receiptOf(s, 'A', 'build');
@@ -1124,19 +1301,27 @@ test('claim 3 oracle: an incomplete receipt', async (t) => {
   });
 });
 
-test('claim 3 oracle: same-name obligations with different members', async (t) => {
-  const s = await scenario(t, ['build', 'alpha', 'beta']);
+test('claim 3 oracle: same-name obligations, labels, adapter and step fields', async (t) => {
+  const s = await scenario(t, ['build', 'beta']);
   const reuse = { reuse: { grant: s.grant, resume: null } };
-  await step(t, s, 'name/A', async () => s.execute('A', await s.admit()));
-  const replan = async (beta: string) => {
-    s.names = ['build', 'alpha', beta];
-    const { plan, inventory } = await s.world.planNow({ groups: groupsOf(beta) });
+  const second = { reuse: { grant: { ...s.grant, version: 2 }, resume: null } };
+  await step(t, s, 'name/A', async () => s.execute('A', await s.admit(['toy-alpha'])));
+  const replan = async (beta: string, adapterVersion = 1) => {
+    s.names = ['build', beta];
+    const { plan, inventory } = await s.world.planNow({ groups: groupsOf(beta), adapterVersion });
     s.current = { ...s.current, plan, inventory };
     s.rebind(s.current.profile);
-    return s.admit();
+    return s.admit(['toy-alpha']);
   };
   await step(t, s, 'name/members', async () => s.execute('members', await replan('pair'), reuse));
   await step(t, s, 'name/label', async () => s.execute('label', await replan('renamed'), reuse));
+  let versionTwo: Admitted | null = null;
+  await step(t, s, 'name/adapter', async () => {
+    versionTwo = await replan('beta', 2);
+    return s.execute('adapter', versionTwo, second);
+  });
+  await step(t, s, 'name/adapter-twin', () => s.execute('adapter-twin', versionTwo!, second));
+  await step(t, s, 'name/risk', async () => s.execute('risk', await replan('risky', 2), second));
 });
 
 test('claim 3 oracle: another host', async (t) => {
@@ -1171,8 +1356,8 @@ test('claim 3 oracle: changed outputs on disk', async (t) => {
 });
 
 test('claim 3 oracle: a resume limited to a named run', async (t) => {
-  const s = await scenario(t, ['build', 'alpha', 'beta']);
-  const full = await s.admit();
+  const s = await scenario(t, ['build', 'beta']);
+  const full = await s.admit(['toy-alpha']);
   const resume = (label: string | null) => ({
     reuse: { grant: s.grant, resume: label === null ? null : s.runs.get(label)!.id },
   });
@@ -1180,7 +1365,12 @@ test('claim 3 oracle: a resume limited to a named run', async (t) => {
   await step(t, s, 'resume/blocked', () => s.execute('blocked', full, { unqualified: ['beta'] }));
   await step(t, s, 'resume/named', () => s.execute('named', full, resume('blocked')));
   await step(t, s, 'resume/first', () => s.execute('first', full, resume('A')));
+  await step(t, s, 'resume/of-reuser', () => s.execute('of-reuser', full, resume('first')));
   await step(t, s, 'resume/open', () => s.execute('open', full, resume(null)));
+  await step(t, s, 'resume/broken-list', () => {
+    appendFileSync(join(s.journalRoot, s.runs.get('first')!.id, 'reused'), 'not a record\n');
+    return s.execute('broken-list', full, resume('first'));
+  });
 });
 
 test('claim 3 oracle: records whose digests are not the binding', async (t) => {
@@ -1251,6 +1441,7 @@ test('claim 3 oracle: journals that are torn or broken', async (t) => {
   const reuse = { reuse: { grant: s.grant, resume: null } };
   const full = await s.admit();
   await step(t, s, 'journal/A', () => s.execute('A', full));
+  await step(t, s, 'journal/intact', () => s.execute('intact', full, reuse));
   const journalOfA = () => join(s.journalRoot, s.runs.get('A')!.id, 'journal');
   await step(t, s, 'journal/torn', () => {
     appendFileSync(journalOfA(), '{"entry":"st');

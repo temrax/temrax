@@ -113,7 +113,24 @@ test('each outcome class reads with its own failure, lock and tree state', () =>
 });
 
 test('an unknown version is refused; the supported twin reads', () => {
-  refuses({ ...ended, schemaVersion: 2 }, 'unsupported_version');
+  refuses({ ...ended, schemaVersion: 3 }, 'unsupported_version');
+  assert.equal(
+    readExecutionRecord(
+      text({
+        ...ended,
+        schemaVersion: 2,
+        inputs: { before: 'd'.repeat(64), after: 'd'.repeat(64) },
+      }),
+    ).schemaVersion,
+    2,
+  );
+  refuses({ ...ended, schemaVersion: 2 });
+  refuses({ ...ended, schemaVersion: 2, inputs: { before: 'd'.repeat(64) } });
+  refuses({
+    ...refused,
+    schemaVersion: 2,
+    inputs: { before: 'd'.repeat(64), after: 'd'.repeat(64) },
+  });
   refuses(text(ended).replace('"schemaVersion":1', '"schemaVersion":1.0'));
   refuses({ ...ended, schemaVersion: 0 });
   assert.equal(readExecutionRecord(text(ended)).schemaVersion, 1);

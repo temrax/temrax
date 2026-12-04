@@ -65,6 +65,15 @@ export interface ExecutionRecord {
   readonly environment: ExecutionEnvironment;
   readonly endedAt: string;
 }
+/**
+ * Version 2 adds the digest of the step's effective inputs right before and right after the command
+ * (`null` without a confirmed end): an original whose inputs moved while it ran is never taken over.
+ */
+export interface ExecutionRecordV2 extends Omit<ExecutionRecord, 'schemaVersion'> {
+  readonly schemaVersion: 2;
+  readonly inputs: { readonly before: string; readonly after: string } | null;
+}
+export type AnyExecutionRecord = ExecutionRecord | ExecutionRecordV2;
 
 export type ExecutionRecordRefusalCode = 'invalid_document' | 'unsupported_version';
 export class ExecutionRecordRefusal extends Error {
@@ -193,8 +202,10 @@ function isEnvironment(value: unknown): boolean {
 }
 
 function checkRecord(value: Value): void {
+  const inputs = value.schemaVersion === 2 ? ['inputs'] : [];
   if (
     !hasKeys(value, [
+      ...inputs,
       'schemaVersion',
       'kind',
       'dispatch',
@@ -230,13 +241,25 @@ function checkRecord(value: Value): void {
   } else if (outcome !== 'end_unconfirmed' && failure !== null) throw invalid();
   // An unconfirmed end keeps its job directory locked; every other outcome proved the end.
   if ((value.jobDirectory === 'locked') !== (outcome === 'end_unconfirmed')) throw invalid();
+  if (value.schemaVersion === 2) {
+    const moved = value.inputs;
+    if (moved === null) return;
+    if (
+      !isObject(moved) ||
+      !hasKeys(moved, ['before', 'after']) ||
+      !isDigest(moved.before) ||
+      !isDigest(moved.after) ||
+      outcome !== 'ended'
+    )
+      throw invalid();
+  }
 }
 
 /**
  * Reads an execution record exactly: size, JSON, no reserved key, canonical bytes, the version
  * (`unsupported_version` for any integer but 1), then the closed structure and its rules.
  */
-export function readExecutionRecord(text: string): ExecutionRecord {
+export function readExecutionRecord(text: string): AnyExecutionRecord {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > maximumExecutionRecordBytes)
     throw invalid();
   let value: unknown;
@@ -247,18 +270,19 @@ export function readExecutionRecord(text: string): ExecutionRecord {
   }
   if (!isObject(value) || hasReservedKey(value) || !isCanonical(value, text)) throw invalid();
   if (!isInteger(value.schemaVersion) || value.schemaVersion < 1) throw invalid();
-  if (value.schemaVersion !== 1) throw new ExecutionRecordRefusal('unsupported_version');
+  if (value.schemaVersion !== 1 && value.schemaVersion !== 2)
+    throw new ExecutionRecordRefusal('unsupported_version');
   checkRecord(value);
-  return value as unknown as ExecutionRecord;
+  return value as unknown as AnyExecutionRecord;
 }
 
 /** The canonical text of an execution record, read back through the reader. */
-export function executionRecordText(record: ExecutionRecord): string {
+export function executionRecordText(record: AnyExecutionRecord): string {
   const text = canonicalJson(record);
   readExecutionRecord(text);
   return text;
 }
 
-export function executionRecordDigest(record: ExecutionRecord): string {
+export function executionRecordDigest(record: AnyExecutionRecord): string {
   return sha256(executionRecordText(record));
 }

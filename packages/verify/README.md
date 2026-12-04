@@ -463,9 +463,11 @@ status, signal, detail, proof state and the policy block record); `jobDirectory`
 for an unconfirmed end); `cancel` (`requested`, `runtime_limit` or `null`: why the slot API stopped
 the job); `tree` (`intact`, `changed` or `unknown` after the command); the environment
 (platform, architecture, host pseudonym, helper path and SHA-256, application-control state and log
-readability); the end time. `readExecutionRecord(text)` reads it exactly: a policy block only with a
-recorded block record, a helper class only with its own failure, no exit code without an end. It
-stays on the host: it holds the helper's path and the cause as the operating system gave it, unlike
+readability); the end time. Version 2, which runs write, adds `inputs`: the digest of the step's
+effective inputs right before and right after the command (`null` without a confirmed end), so an
+original whose inputs moved while it ran is never taken over. `readExecutionRecord(text)` reads both
+versions exactly: a policy block only with a recorded block record, a helper class only with its own
+failure, no exit code without an end, `inputs` only for an end. It stays on the host: it holds the helper's path and the cause as the operating system gave it, unlike
 the shared records.
 
 ### Reuse of original results (REQ-VERIFY-007, REQ-VERIFY-008, REQ-VERIFY-010, claim 3)
@@ -482,33 +484,46 @@ grant, a reuse request runs every obligation fresh (`reuse.state` `tier_unqualif
 when none was asked), a resume included: tiers 1 and 2 take over no evidence.
 
 Under a grant, the journals of every earlier run in the journal folder are read exactly, with every
-dispatch, step and execution record they name from the evidence store and every obligation from the
-base plan its dispatch's binding names in the approval store. Anything that cannot be read makes
-`reuse.state` `journal_unreadable` and every obligation runs fresh. For each qualified obligation
-without resources, the bound state is checked, then the candidates are the passed first-attempt
-fresh results of the same obligation (by identity) in earlier runs (only of `resume` when it names
-a run), newest first. A candidate stands for the obligation only when, in this order:
+dispatch, step and execution record they name from the evidence store and every obligation and
+adapter from the base plan its dispatch's binding names in the approval store. They are read again
+for every decision, since another run may have added to them. Anything that cannot be read, a last
+line without its line end included (it may have been a start), makes the obligation run fresh with
+`journal_unreadable` (`reuse.state` says so when it holds at the start). For each qualified
+obligation without resources, the bound state is checked, then the step's **effective inputs** are
+taken:
 
-1. its receipt is complete: its execution record says `ended` with exit code 0, no stop, the tree
-   intact and the job directory free; for a test a report and case counts; an outputs manifest
-   exactly when the step has outputs; and every artifact it names is in the store with its digest
-   (`incomplete_receipt`);
-2. it ran on the same host, platform and architecture (`other_host`; results of another host need
+- the bound tree's object ID: a step may read any tracked file whatever its declared scope (shared
+  configuration, lock files, the runner's configuration), so the scope never narrows what is bound,
+  and one byte anywhere in the tree refuses the original. A step without a declared scope binds the
+  same;
+- the step's input scope, with every tracked file and link within it by path, mode and object;
+- every untracked file of the checkout, ignored or not (a dependency folder, a cache, another step's
+  output), each by path with the SHA-256 of its bytes and a link by its target, except the step's
+  own outputs and the reports of the run. A report counts by the digest its obligation recorded in
+  this run, fresh or taken over, never by what lies on disk. A link among them that leads out of the
+  checkout leaves the inputs unbound: the obligation runs fresh (`inputs_unbound`).
+
+The candidates are then the passed first-attempt fresh results of the same obligation (by identity)
+in earlier runs, newest first. A candidate stands for the obligation only when, in this order:
+
+1. its obligation is the same in every field but the label (`step_changed`): its needs, risks and
+   criteria decide what its evidence must show;
+2. its base plan names the same stack adapter and version, the ones the grant covers
+   (`adapter_changed`);
+3. its receipt is complete: its execution record (version 2) says `ended` with exit code 0, no stop,
+   the tree intact, the job directory free, and the effective inputs right before and right after
+   the command both equal to those its dispatch recorded; for a test a report and case counts; an
+   outputs manifest exactly when the step has outputs; and every artifact it names is in the store
+   with its digest (`incomplete_receipt`);
+4. it ran on the same host, platform and architecture (`other_host`; results of another host need
    separate evidence of equivalence);
-3. its binding names the same package, contract head and environment profile (`binding_changed`);
-4. its effective inputs, environment and tool are identical (`inputs_changed`). The inputs are the
-   bound tree's object ID, the step's input scope with every tracked file and link within it by
-   path, mode and object, and the state of every ignored file (each by path with the SHA-256 of its
-   bytes, a link by its target), except the step's own outputs and report. A step may read any
-   tracked file whatever its declared scope (shared configuration, lock files, the runner's
-   configuration), so the scope never narrows what is bound: one byte anywhere in the tree, or in an
-   ignored file such as a dependency folder or another step's output, refuses the original. Untracked
-   files that are not ignored cannot be inputs: the run starts only on a clean checkout and stops at
-   any such file. A step without a declared scope binds the same;
-5. its head and base are ancestors of the current ones (`not_ancestor`);
-6. the step's outputs on disk equal its outputs manifest, its report aside (the receipt binds the
-   report's bytes, and a report folder is cleared between runs) (`outputs_changed`);
-7. no dispatch of an overlapping obligation started at or after it (in any run, this one included)
+5. its binding names the same package, contract head and environment profile (`binding_changed`);
+6. its effective inputs, environment and tool are identical (`inputs_changed`);
+7. its head and base are ancestors of the current ones (`not_ancestor`);
+8. the step's outputs on disk equal its outputs manifest, its report aside (the receipt binds the
+   report's bytes): every file by its SHA-256 and every link by its target; a link among them that
+   leads out of the checkout refuses (`outputs_changed`);
+9. no dispatch of an overlapping obligation started at or after it (in any run, this one included)
    without a passed recorded completion with the tree intact: no failure, stop, interruption, retry
    or open start (`newer_failure`). Obligations overlap when they are the same, or test steps of the
    same runner and test kind that share a member.
@@ -516,11 +531,14 @@ a run), newest first. A candidate stands for the obligation only when, in this o
 The first candidate that stands is taken over: a `step-record` with origin `reused`, outcome
 `passed`, attempt 1, no receipt and the original (its record digest, run, head, tree and base) is
 stored, the obligation passes with the original's case counts, and nothing runs and nothing is
-journalled (only fresh dispatches are). Otherwise the obligation runs fresh and `reuse.fresh` names
-its reason (`no_original` when there was no candidate, else the newest candidate's refusal). A
-`resume` is a new run whose originals come from the named run only: it reruns exactly the
-obligations without a usable original there (REQ-VERIFY-010; deviations from the bound plan cannot
-start, since every run starts from an admitted plan).
+journalled (only fresh dispatches are). The run's **reuse list** `<journal folder>/<run>/reused`
+gets one canonical JSON line for it (the original's dispatch, the reused record, the step), written
+whole and flushed. Otherwise the obligation runs fresh and `reuse.fresh` names its reason
+(`no_original` when there was no candidate, else the newest candidate's refusal). A `resume` is a new
+run whose originals come from the named run only: its own fresh results and the originals its reuse
+list names. It reruns exactly the obligations without a usable original there (REQ-VERIFY-010;
+deviations from the bound plan cannot start, since every run starts from an admitted plan); a reuse
+list that cannot be read exactly gives it none of those originals.
 
 ### Known-failing steps (REQ-VERIFY-012)
 

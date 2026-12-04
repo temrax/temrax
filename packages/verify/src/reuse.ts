@@ -5,8 +5,16 @@
 // tool are identical, it ran for the same obligation, contract and profile on the same host, its
 // head and base are ancestors of the current ones, its outputs are unchanged on disk, and no newer
 // dispatch of an overlapping obligation failed, stopped or stayed open.
-import { existsSync, readdirSync } from 'node:fs';
-import { isAbsolute } from 'node:path';
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  writeSync,
+} from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import { readEvidence, type EvidenceStore } from '@temrax/core/evidence';
 import {
   parseVerifyRecord,
@@ -18,7 +26,7 @@ import {
 } from '@temrax/schema/verify';
 import { readStoredRecord, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson } from './canonical.ts';
-import { readExecutionRecord, type ExecutionRecord } from './execution-record.ts';
+import { readExecutionRecord, type AnyExecutionRecord } from './execution-record.ts';
 import { isAncestor, type GitRepository } from './git.ts';
 import { loadJournal } from './journal.ts';
 
@@ -38,6 +46,9 @@ export type ReuseRefusal =
   | 'tier_unqualified'
   | 'journal_unreadable'
   | 'no_original'
+  | 'step_changed'
+  | 'adapter_changed'
+  | 'inputs_unbound'
   | 'incomplete_receipt'
   | 'other_host'
   | 'binding_changed'
@@ -55,12 +66,14 @@ export interface IndexedDispatch {
   readonly started: number;
   /** The obligation the dispatch ran, from the base plan its binding names; `null` when unknown. */
   readonly step: StepBody | null;
+  /** The stack adapter and version of that base plan: the grant must cover them too. */
+  readonly adapter: { readonly name: string; readonly version: number };
   readonly terminal:
     | {
         readonly entry: 'end';
         readonly record: StepRecord;
         readonly recordDigest: string;
-        readonly execution: ExecutionRecord;
+        readonly execution: AnyExecutionRecord;
       }
     | { readonly entry: 'interrupted' }
     | null;
@@ -122,6 +135,8 @@ export async function indexJournals(
       need(runPattern.test(name) ? name : null);
       if (name === current) continue;
       const journal = loadJournal(root, name);
+      // A last line without its line end may have been a start: what it said is not known.
+      need(journal.torn ? null : journal);
       for (const entry of journal.dispatches) {
         const text = need(await storedText(store, entry.dispatch));
         const dispatch = parseVerifyRecord(text, 'dispatch');
@@ -151,6 +166,7 @@ export async function indexJournals(
           dispatch,
           started: Date.parse(dispatch.startedAt),
           step: { ...step },
+          adapter: { name: plan.adapter.name, version: plan.adapter.version },
           terminal,
         });
       }
@@ -176,6 +192,8 @@ export function overlaps(one: StepBody, two: StepBody): boolean {
 /** What a dispatch in this run would bind, to compare with an original's dispatch. */
 export interface CurrentDispatch {
   readonly binding: PlanBinding;
+  /** The stack adapter and version of the current base plan, which the grant covers. */
+  readonly adapter: { readonly name: string; readonly version: number };
   readonly effective: Dispatch['effective'];
   readonly host: string;
   readonly platform: string;
@@ -212,6 +230,8 @@ export async function chooseOriginal(input: {
   readonly index: readonly IndexedDispatch[];
   readonly runDispatches: readonly RunDispatch[];
   readonly resume: string | null;
+  /** The dispatches of originals the resumed run took over (its reuse list). */
+  readonly resumed: ReadonlySet<string>;
   readonly current: CurrentDispatch;
   readonly store: EvidenceStore;
   readonly checkout: GitRepository;
@@ -221,7 +241,7 @@ export async function chooseOriginal(input: {
     .filter(
       (entry) =>
         entry.dispatch.step === step.id &&
-        (input.resume === null || entry.run === input.resume) &&
+        (input.resume === null || entry.run === input.resume || input.resumed.has(entry.digest)) &&
         entry.terminal?.entry === 'end' &&
         entry.terminal.record.outcome === 'passed' &&
         entry.terminal.record.attempt === 1 &&
@@ -242,6 +262,17 @@ async function refusalOf(
   input: Parameters<typeof chooseOriginal>[0],
 ): Promise<ReuseRefusal | null> {
   const { step, current, store } = input;
+  // The same obligation in every field, not only its identity: its needs (a capture), risks and
+  // criteria decide what its evidence must show and how a failure counts.
+  // The label is a display name only.
+  const body = ({ label: _label, ...rest }: StepBody) => canonicalJson(rest);
+  if (candidate.step === null || body(candidate.step) !== body(step)) return 'step_changed';
+  // The grant covers the current adapter: the original must come from that same adapter.
+  if (
+    candidate.adapter.name !== current.adapter.name ||
+    candidate.adapter.version !== current.adapter.version
+  )
+    return 'adapter_changed';
   const terminal = candidate.terminal as Extract<IndexedDispatch['terminal'], { entry: 'end' }>;
   const { record, execution } = terminal;
   const receipt = record.receipt!;
@@ -255,6 +286,11 @@ async function refusalOf(
     execution.cancel !== null ||
     execution.tree !== 'intact' ||
     execution.jobDirectory !== 'free' ||
+    // Its inputs were the same right before and right after the command (version 2 only).
+    execution.schemaVersion !== 2 ||
+    execution.inputs === null ||
+    execution.inputs.before !== execution.inputs.after ||
+    execution.inputs.before !== candidate.dispatch.effective.inputs ||
     (step.class === 'test' && (receipt.report === null || receipt.cases === null)) ||
     step.outputs.length > 0 !== (receipt.outputs !== null)
   )
@@ -305,4 +341,71 @@ async function refusalOf(
     if (later.started >= candidate.started && overlaps(step, later.step) && !later.passed)
       return 'newer_failure';
   return null;
+}
+
+const reusedKeys = ['dispatch', 'record', 'step'];
+/**
+ * The reuse list of a run: one canonical JSON line per obligation it took over, naming the original's
+ * dispatch, the reused step record and the step. `[]` without a list; `null` when it cannot be read
+ * exactly (then a resume of that run takes over nothing it took over).
+ */
+export function readReuseList(
+  root: string,
+  run: string,
+): readonly { readonly dispatch: string; readonly record: string; readonly step: string }[] | null {
+  if (!isAbsolute(root) || !runPattern.test(run)) return null;
+  const file = join(root, run, 'reused');
+  if (!existsSync(file)) return [];
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch {
+    return null;
+  }
+  if (text.length > 0 && !text.endsWith('\n')) return null;
+  const entries = [];
+  for (const line of text.split('\n').slice(0, -1)) {
+    let value: unknown;
+    try {
+      value = JSON.parse(line);
+    } catch {
+      return null;
+    }
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+    const entry = value as Record<string, unknown>;
+    if (
+      Object.keys(entry).length !== reusedKeys.length ||
+      !reusedKeys.every(
+        (key) =>
+          Object.hasOwn(entry, key) &&
+          typeof entry[key] === 'string' &&
+          digestPattern.test(entry[key] as string),
+      ) ||
+      canonicalJson(entry) !== line
+    )
+      return null;
+    entries.push(entry as { dispatch: string; record: string; step: string });
+  }
+  return entries;
+}
+
+/** Appends one entry to the reuse list of `run` below `root`, whole and flushed. */
+export function appendReuseList(
+  root: string,
+  run: string,
+  entry: { readonly dispatch: string; readonly record: string; readonly step: string },
+): void {
+  const bytes = Buffer.from(canonicalJson(entry) + '\n', 'utf8');
+  const descriptor = openSync(join(root, run, 'reused'), 'a', 0o600);
+  try {
+    let written = 0;
+    while (written < bytes.length) {
+      const count = writeSync(descriptor, bytes, written, bytes.length - written);
+      if (count <= 0) throw new Error('reuse-list-write-incomplete');
+      written += count;
+    }
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
 }
