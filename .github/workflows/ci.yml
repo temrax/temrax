@@ -275,11 +275,11 @@ jobs:
 
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
   # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The test
-  # files run in six parts on six runners; Node's own `--test-shard` sorts the matched files and
+  # files run in eight parts on eight runners; Node's own `--test-shard` sorts the matched files and
   # gives each to exactly one part. The required check is the job `windows-test` below. The part
-  # list and the `/6` of the shard option change together.
+  # list and the `/8` of the shard option change together.
   windows-test-part:
-    name: windows-test (part ${{ matrix.part }} of 6)
+    name: windows-test (part ${{ matrix.part }} of 8)
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -287,7 +287,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4, 5, 6]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -336,9 +336,9 @@ jobs:
           $folder = node -e "process.stdout.write(require('node:fs').realpathSync.native(require('node:os').tmpdir()))"
           $env:TEMP = $folder
           $env:TMP = $folder
-          node --test --test-shard=${{ matrix.part }}/6 "packages/*/test/**/*.test.ts"
+          node --test --test-shard=${{ matrix.part }}/8 "packages/*/test/**/*.test.ts"
 
-  # The required check of the Windows package tests: green only when all six parts succeeded. It
+  # The required check of the Windows package tests: green only when all eight parts succeeded. It
   # runs whatever the parts' result, so a part that failed, was cancelled or was skipped fails it.
   windows-test:
     name: windows-test
