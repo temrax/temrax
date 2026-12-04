@@ -86,6 +86,6 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M4
 
-| ID   | Title                     | Requirements                                                                                            | Status      | PR  |
-| ---- | ------------------------- | ------------------------------------------------------------------------------------------------------- | ----------- | --- |
-| M4.0 | Register and terms for M4 | REQ-STACK-009, REQ-STACK-010, REQ-BENCH-001, REQ-BENCH-004, REQ-BENCH-006, REQ-BENCH-007, REQ-BENCH-011 | in_progress | –   |
+| ID   | Title                     | Requirements                                                                                            | Status      | PR                                              |
+| ---- | ------------------------- | ------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------- |
+| M4.0 | Register and terms for M4 | REQ-STACK-009, REQ-STACK-010, REQ-BENCH-001, REQ-BENCH-004, REQ-BENCH-006, REQ-BENCH-007, REQ-BENCH-011 | in_progress | [#60](https://github.com/temrax/temrax/pull/60) |
