@@ -6,18 +6,26 @@ import {
   type ConfigLayer,
   type ConfigLayerName,
   type EffectiveConfig,
+  evidenceDefaults,
   executionDefaults,
   observationDefaults,
 } from '@temrax/schema/config';
 import { readConfigSource, validateConfigSource, type ConfigSource } from './config-source.ts';
 
-export { ConfigRefusal, executionDefaults, observationDefaults } from '@temrax/schema/config';
+export {
+  ConfigRefusal,
+  evidenceDefaults,
+  executionDefaults,
+  observationDefaults,
+} from '@temrax/schema/config';
 export type {
   ConfigLayer,
   EffectiveConfig,
   EffectiveConfigV1,
   EffectiveConfigV2,
   EffectiveConfigV3,
+  EffectiveConfigV4,
+  EvidenceSettings,
   ExecutionSettings,
   ObservationSettings,
 } from '@temrax/schema/config';
@@ -129,10 +137,11 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
   const version = project?.schemaVersion ?? 1;
   let merged: Record<string, unknown> = { ...defaults };
   if (version !== 1) merged = mergeObjects(merged, { observation: { ...observationDefaults } });
-  if (version === 3)
+  if (version >= 3)
     merged = mergeObjects(merged, {
       execution: { slots: { ...executionDefaults.slots }, resources: [] },
     });
+  if (version === 4) merged = mergeObjects(merged, { evidence: structuredClone(evidenceDefaults) });
   if (project) merged = mergeObjects(merged, { ...project });
   if (override) merged = mergeObjects(merged, { ...override });
   merged.schemaVersion = version;

@@ -139,7 +139,7 @@ test('slot is a command of this phase; its operations and options are allow-list
   assert.ok(!world.lines.join('\n').includes('TEMRAX_EXAMPLE_SECRET_VALUE'));
 });
 
-test('configuration: version 3 gives its execution section, versions 1 and 2 the defaults', async (t) => {
+test('configuration: versions 3 and 4 give their execution section, versions 1 and 2 the defaults', async (t) => {
   const world = makeWorld(t);
   const none = await slot(world, 'status');
   assert.deepEqual(none.line.configuration, { version: null, execution: 'defaults' });
@@ -157,12 +157,20 @@ test('configuration: version 3 gives its execution section, versions 1 and 2 the
   assert.equal(v3.exit, EXIT.passed);
   assert.deepEqual(v3.line.configuration, { version: 3, execution: 'configured' });
   assert.equal(v3.line.stateDir, 'toy-pool');
+  const v4 = await slot(
+    world,
+    'status',
+    '--config-dir',
+    project(world, { ...V3({ load: 1, stateDir: 'toy-pool-4' }), schemaVersion: 4 }),
+  );
+  assert.deepEqual(v4.line.configuration, { version: 4, execution: 'configured' });
+  assert.equal(v4.line.stateDir, 'toy-pool-4');
   // Claim 8: an invalid example and an unknown version refuse; the valid twin above passes.
   for (const config of [
     V3({ load: 0 }),
     V3({ load: 1, lanes: 2 }),
     V3({ stateDir: '../escape' }),
-    { schemaVersion: 4 },
+    { schemaVersion: 5 },
     { schemaVersion: 2, execution: { slots: {} } },
   ]) {
     const refused = await slot(world, 'status', '--config-dir', project(world, config));

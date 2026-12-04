@@ -1,0 +1,277 @@
+/** The record kinds of verification, each with its own schema and version. */
+export type VerifyRecordKind =
+  | 'contract-head'
+  | 'step'
+  | 'base-plan'
+  | 'plan-scaffold'
+  | 'plan-approval'
+  | 'dispatch'
+  | 'step-record'
+  | 'green-record'
+  | 'marker';
+/** `repository` stands for the whole tree; otherwise sorted, unique path prefixes. */
+export type PathScope = 'repository' | readonly string[];
+export type StepClass = 'build' | 'static' | 'test';
+
+/** What a verification plan is bound to (REQ-VERIFY-004); digests name exact bytes. */
+export interface PlanBinding {
+  readonly head: string;
+  readonly tree: string;
+  readonly base: string;
+  readonly package: string;
+  /** SHA-256 of the contract head record. */
+  readonly contract: string;
+  /** SHA-256 of the environment profile. */
+  readonly profile: string;
+  /** SHA-256 of the base plan record. */
+  readonly basePlan: string;
+}
+export interface Criterion {
+  readonly id: string;
+  readonly tests: readonly string[];
+}
+export interface ContractHead {
+  readonly schemaVersion: 1;
+  readonly kind: 'contract-head';
+  readonly package: string;
+  readonly scope: PathScope;
+  readonly risks: readonly string[];
+  readonly criteria: readonly Criterion[];
+  readonly protective: boolean;
+}
+/** A command as data; `tool` names an executable the core resolves from trusted settings. */
+export interface StepCommand {
+  readonly tool: string;
+  readonly args: readonly string[];
+  /** `.` or a repository-relative folder. */
+  readonly cwd: string;
+}
+/** One obligation as data (record 0004 decisions 4, 5 and 11). */
+export interface StepBody {
+  /** SHA-256 of the identity fields; see `stepIdentity`. */
+  readonly id: string;
+  /** Display name only; it never makes identity. */
+  readonly label: string;
+  readonly class: StepClass;
+  readonly testKind: string | null;
+  readonly runner: string | null;
+  readonly members: readonly string[];
+  readonly command: StepCommand;
+  readonly inputs: PathScope;
+  readonly outputs: readonly string[];
+  readonly resources: readonly string[];
+  readonly needs: { readonly window: boolean; readonly capture: boolean };
+  readonly fixed: boolean;
+  readonly risks: readonly string[];
+  readonly criteria: readonly string[];
+}
+export interface Step extends StepBody {
+  readonly schemaVersion: 1;
+  readonly kind: 'step';
+}
+export interface PlanGroup {
+  readonly group: string;
+  readonly steps: readonly string[];
+  readonly fixed: boolean;
+}
+export interface BasePlan {
+  readonly schemaVersion: 1;
+  readonly kind: 'base-plan';
+  readonly base: string;
+  /** SHA-256 of the configuration text the plan was computed from. */
+  readonly configuration: string;
+  readonly adapter: { readonly name: string; readonly version: number };
+  readonly changed: readonly string[];
+  readonly unknown: readonly string[];
+  readonly selection: 'complete' | 'unknown';
+  readonly unknownPolicy: 'broad' | 'block';
+  readonly groups: readonly PlanGroup[];
+  readonly steps: readonly StepBody[];
+}
+export interface ScaffoldGroup extends PlanGroup {
+  readonly members: readonly string[];
+}
+/** Executable cases counted before any dispatch (REQ-VERIFY-016). */
+export interface CaseInventory {
+  readonly total: number;
+  readonly kinds: readonly { readonly testKind: string; readonly cases: number }[];
+  readonly groups: readonly { readonly group: string; readonly cases: number }[];
+}
+export interface PlanScaffold {
+  readonly schemaVersion: 1;
+  readonly kind: 'plan-scaffold';
+  readonly binding: PlanBinding;
+  readonly groups: readonly ScaffoldGroup[];
+  readonly inventory: CaseInventory;
+}
+export type RunReason = 'fixed' | 'affected' | 'risk' | 'criterion' | 'changed_test' | 'broad';
+export type ExcludeReason = 'unaffected' | 'covered';
+/** A line of a versioned file at the bound head that supports a decision. */
+export interface DecisionEvidence {
+  readonly path: string;
+  readonly line: number;
+}
+export type GroupDecision =
+  | {
+      readonly group: string;
+      readonly decision: 'run';
+      readonly reason: RunReason;
+      readonly evidence: readonly DecisionEvidence[];
+    }
+  | {
+      readonly group: string;
+      readonly decision: 'exclude';
+      readonly reason: ExcludeReason;
+      readonly evidence: readonly DecisionEvidence[];
+    };
+export interface Approver {
+  readonly role: string;
+  /** The model profile of an agent approver; a team approval always names one. */
+  readonly profile: string | null;
+}
+/** The comparison basis of case growth and whether growth needed and got an approver. */
+export type CaseGrowth =
+  | {
+      /** SHA-256 of the package's initial plan scaffold. */
+      readonly initial: string;
+      /** SHA-256 of the scaffold of the last comparable approval, or `null`. */
+      readonly previous: string | null;
+      readonly decision: 'within';
+      readonly approver: null;
+    }
+  | {
+      readonly initial: string;
+      readonly previous: string | null;
+      readonly decision: 'approved';
+      readonly approver: Approver;
+    };
+export interface PlanApproval {
+  readonly schemaVersion: 1;
+  readonly kind: 'plan-approval';
+  readonly binding: PlanBinding;
+  /** SHA-256 of the plan scaffold record. */
+  readonly scaffold: string;
+  readonly mode: 'single-user' | 'team';
+  readonly approver: Approver;
+  readonly decisions: readonly GroupDecision[];
+  readonly growth: CaseGrowth;
+  readonly approvedAt: string;
+}
+export interface Dispatch {
+  readonly schemaVersion: 1;
+  readonly kind: 'dispatch';
+  readonly run: string;
+  readonly sequence: number;
+  /** The step's identity digest. */
+  readonly step: string;
+  readonly attempt: 1 | 2;
+  readonly binding: PlanBinding;
+  /** SHA-256 of the plan approval record, or `null` without one. */
+  readonly approval: string | null;
+  readonly effective: {
+    readonly inputs: string;
+    readonly environment: string;
+    readonly tool: string;
+  };
+  /** The slot hold the step ran under, or `null`. */
+  readonly acquisition: string | null;
+  readonly startedAt: string;
+}
+export interface CaseCounts {
+  readonly total: number;
+  readonly passed: number;
+  readonly failed: number;
+  readonly skipped: number;
+}
+/** What a fresh dispatch recorded on completion; an interrupted dispatch has none. */
+export interface Receipt {
+  /** SHA-256 of the dispatch record. */
+  readonly dispatch: string;
+  readonly endedAt: string;
+  readonly exit: number | null;
+  readonly report: string | null;
+  readonly cases: CaseCounts | null;
+  readonly outputs: string | null;
+}
+export interface OriginalResult {
+  /** SHA-256 of the original step record. */
+  readonly record: string;
+  readonly run: string;
+  readonly head: string;
+  readonly tree: string;
+  readonly base: string;
+}
+interface StepRecordBase {
+  readonly schemaVersion: 1;
+  readonly kind: 'step-record';
+  readonly run: string;
+  readonly step: string;
+  readonly class: StepClass;
+  readonly attempt: 1 | 2;
+}
+export type StepRecord =
+  | (StepRecordBase & {
+      readonly outcome: 'passed' | 'failed';
+      readonly origin: 'fresh';
+      readonly receipt: Receipt;
+      readonly original: null;
+    })
+  | (StepRecordBase & {
+      readonly outcome: 'passed';
+      readonly origin: 'reused';
+      readonly receipt: null;
+      readonly original: OriginalResult;
+    });
+export interface GreenRecord {
+  readonly schemaVersion: 1;
+  readonly kind: 'green-record';
+  readonly binding: PlanBinding;
+  readonly scaffold: string;
+  readonly approval: string;
+  readonly run: string;
+  readonly mode: 'observing' | 'required';
+  readonly steps: readonly { readonly step: string; readonly record: string }[];
+  readonly finishedAt: string;
+}
+export interface MarkerHolder {
+  readonly pid: number;
+  readonly created: string;
+}
+export interface Marker {
+  readonly schemaVersion: 1;
+  readonly kind: 'marker';
+  readonly revision: number;
+  readonly lastGreen: string | null;
+  readonly running: {
+    readonly run: string;
+    readonly candidate: string;
+    readonly since: string;
+    readonly holder: MarkerHolder;
+    /** SHA-256 pseudonym of the host. */
+    readonly host: string;
+  } | null;
+  readonly updatedAt: string;
+}
+export interface VerifyRecords {
+  readonly 'contract-head': ContractHead;
+  readonly step: Step;
+  readonly 'base-plan': BasePlan;
+  readonly 'plan-scaffold': PlanScaffold;
+  readonly 'plan-approval': PlanApproval;
+  readonly dispatch: Dispatch;
+  readonly 'step-record': StepRecord;
+  readonly 'green-record': GreenRecord;
+  readonly marker: Marker;
+}
+export type VerifyRecordRefusalCode =
+  'invalid_json' | 'invalid_document' | 'unsupported_version' | 'secret_value';
+
+export class VerifyRecordRefusal extends Error {
+  readonly code: VerifyRecordRefusalCode;
+
+  constructor(code: VerifyRecordRefusalCode) {
+    super(code);
+    this.name = 'VerifyRecordRefusal';
+    this.code = code;
+  }
+}

@@ -1,0 +1,90 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Verify record: Dispatch, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "dispatch" },
+    "run": { "$ref": "#/$defs/runId" },
+    "sequence": { "$ref": "#/$defs/count" },
+    "step": { "$ref": "#/$defs/digest" },
+    "attempt": { "type": "integer", "minimum": 1, "maximum": 2 },
+    "binding": { "$ref": "#/$defs/binding" },
+    "approval": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/digest" }] },
+    "effective": {
+      "type": "object",
+      "properties": {
+        "inputs": { "$ref": "#/$defs/digest" },
+        "environment": { "$ref": "#/$defs/digest" },
+        "tool": { "$ref": "#/$defs/digest" }
+      },
+      "required": ["inputs", "environment", "tool"],
+      "additionalProperties": false
+    },
+    "acquisition": {
+      "anyOf": [{ "type": "null" }, { "type": "string", "pattern": "^[0-9a-f]{32}$" }]
+    },
+    "startedAt": { "$ref": "#/$defs/timestamp" }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "run",
+    "sequence",
+    "step",
+    "attempt",
+    "binding",
+    "approval",
+    "effective",
+    "acquisition",
+    "startedAt"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 },
+    "objectId": { "type": "string", "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "runId": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$"
+    },
+    "identifier": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,63}$" },
+    "package": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+    "path": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*$"
+    },
+    "pathPrefix": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*/?$"
+    },
+    "argumentToken": {
+      "type": "string",
+      "pattern": "^(?=.{1,512}$)(?:--?|-[A-Za-z0-9][A-Za-z0-9_-]*|--[A-Za-z0-9][A-Za-z0-9._-]*|--[A-Za-z0-9][A-Za-z0-9._-]*=(?:(?!\\.\\.?(?:,|$))(?!.*,\\.\\.?(?:,|$))[A-Za-z0-9._+][A-Za-z0-9._,+@-]*|(?:\\.|(?:\\./)?(?![-+])(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._+-]+/)*(?!\\.\\.?(?:/|$))[A-Za-z0-9._+-]+/?))|(?!\\.\\.?(?:,|$))(?!.*,\\.\\.?(?:,|$))[A-Za-z0-9._+][A-Za-z0-9._,+@-]*|(?:\\.|(?:\\./)?(?![-+])(?:(?!\\.\\.?(?:/|$))[A-Za-z0-9._+-]+/)*(?!\\.\\.?(?:/|$))[A-Za-z0-9._+-]+/?))$"
+    },
+    "approver": {
+      "type": "object",
+      "properties": {
+        "role": { "$ref": "#/$defs/identifier" },
+        "profile": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/identifier" }] }
+      },
+      "required": ["role", "profile"],
+      "additionalProperties": false
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "head": { "$ref": "#/$defs/objectId" },
+        "tree": { "$ref": "#/$defs/objectId" },
+        "base": { "$ref": "#/$defs/objectId" },
+        "package": { "$ref": "#/$defs/package" },
+        "contract": { "$ref": "#/$defs/digest" },
+        "profile": { "$ref": "#/$defs/digest" },
+        "basePlan": { "$ref": "#/$defs/digest" }
+      },
+      "required": ["head", "tree", "base", "package", "contract", "profile", "basePlan"],
+      "additionalProperties": false
+    }
+  }
+}

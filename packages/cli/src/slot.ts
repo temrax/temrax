@@ -124,7 +124,7 @@ async function configuration(host: Host, options: ParsedOptions): Promise<Config
     config,
     view: {
       version: config.schemaVersion,
-      execution: config.schemaVersion === 3 ? 'configured' : 'defaults',
+      execution: config.schemaVersion >= 3 ? 'configured' : 'defaults',
     },
   };
 }

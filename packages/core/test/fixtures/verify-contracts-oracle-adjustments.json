@@ -1,0 +1,22 @@
+{
+  "about": "Changes to the rows of the counter-test oracle in ../support/verify-contracts-oracle.mjs made after its first comparison with the readers, the loader and the step identity. The oracle was written from requirement, architecture record and contract texts only, without the implementation, its tests or its schema files; its ambiguity list is in the module.",
+  "adjustments": [
+    "The first comparison of 315 configuration, 63 layer, 1072 record and 15 identity rows found five disagreements; none of them changed the implementation.",
+    "Four argument rows (an empty argument, one with space, quote and backslash, one with U+2028, one of 4096 characters) were written against the contract before review round 1, which allowed any single-line string of at most 4096 characters. Round 1 replaced it: an argument is a token of 1 to 512 characters without space, absolute or parent path, drive or variable assignment, or exactly one of the step's own member or output paths. The four rows now expect invalid_document.",
+    "The row \"scope prefix of a 1024-character path plus slash\" read the 1024-character limit as applying to the path before the slash. The contract text now says a path prefix has at most 1024 characters in all; the row expects invalid_document.",
+    "Ambiguity 13 named a gap: a version 2 or 3 project whose observation namespace is approvals or marker reads as before, but the default evidence refs would lie in its ref root (REQ-VERIFY-021). evidenceSettings now refuses invalid_reference for layer effective in that case; the two rows that expected the defaults now expect that refusal, and the layer itself is still accepted.",
+    "From the ambiguity list the contract texts now also say that criteria are unique by id, inventory kinds unique by test kind and green-record steps unique by step, that a ref has at most 16 segments, and that a test step has at least one member.",
+    "The oracle module returns its rows instead of writing them to a file of 1.7 MB; the rows are unchanged."
+  ],
+  "records": {
+    "step: args with space, quote and backslash": "invalid_document",
+    "step: args empty string": "invalid_document",
+    "step: args with line separator U+2028": "invalid_document",
+    "step: args 4096-character entry": "invalid_document",
+    "contract-head: scope prefix of a 1024-character path plus slash": "invalid_document"
+  },
+  "layerEvidence": {
+    "version 3 project with namespace approvals keeps its meaning": "invalid_reference",
+    "version 2 project with namespace marker keeps its meaning": "invalid_reference"
+  }
+}

@@ -59,8 +59,18 @@ test('configuration works from packed JavaScript and schemas across the installe
         'config-v1.schema.json',
         'config-v2.schema.json',
         'config-v3.schema.json',
+        'config-v4.schema.json',
         'observer-event-v1.schema.json',
         'slot-state-v1.schema.json',
+        'verify-contract-head-v1.schema.json',
+        'verify-step-v1.schema.json',
+        'verify-base-plan-v1.schema.json',
+        'verify-plan-scaffold-v1.schema.json',
+        'verify-plan-approval-v1.schema.json',
+        'verify-dispatch-v1.schema.json',
+        'verify-step-record-v1.schema.json',
+        'verify-green-record-v1.schema.json',
+        'verify-marker-v1.schema.json',
       ])
         cpSync(join(original, file), join(copy, file));
     }
