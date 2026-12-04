@@ -60,6 +60,12 @@ importers:
       '@temrax/runner-node':
         specifier: workspace:0.0.0
         version: link:../runner-node
+      '@temrax/runner-playwright':
+        specifier: workspace:0.0.0
+        version: link:../runner-playwright
+      '@temrax/runner-vitest':
+        specifier: workspace:0.0.0
+        version: link:../runner-vitest
       '@temrax/schema':
         specifier: workspace:0.0.0
         version: link:../schema
@@ -121,6 +127,24 @@ importers:
         version: link:../supervisor
 
   packages/runner-node:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
+  packages/runner-playwright:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
+  packages/runner-vitest:
     dependencies:
       '@temrax/core':
         specifier: workspace:0.0.0
