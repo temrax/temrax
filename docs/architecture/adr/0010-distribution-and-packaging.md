@@ -2,7 +2,7 @@
 
 ## Status
 
-The owner confirmed decisions 1, 2, 4–8 and 12–21. Decisions 3 and 9–11 establish the distribution design. Decision 20 is a recommendation to P1. The npm package boundaries remain open.
+The owner confirmed decisions 1, 2, 4–8 and 12–21. Decisions 3 and 9–11 establish the distribution design. Decision 20 is a recommendation to P1. The npm package boundaries remain open. Record 0017 amends decision 5 and the platform sentence of the consequences.
 
 ## Context
 
@@ -14,7 +14,7 @@ A public repository needs its own history, checked handovers and a release proce
 2. Publication is an immediate project goal.
 3. Identify the export by its full cut-off commit SHA. A tag is optional. Use an export list, redact and check before each commit, and transfer files without history. Separate project rules in the private export workspace.
 4. Use Apache-2.0, the project name Temrax, brand TEMRAX and CLI `temrax`. The repository is public from its first commit. Keep provenance private.
-5. Distribute npm packages with JavaScript and declarations. Build only for distribution and run the suite against the built package before each release.
+5. Distribute npm packages with JavaScript and declarations, and the native helpers as prebuilt packages per platform (record 0017). Build only for distribution and run the suite against the built packages before each release.
 6. Pin every new dependency, check its license and justify it. Keep TypeScript in `stack-node` and Playwright in `runner-playwright`, outside the core.
 7. Defer the MCP SDK, Codex SDK and single-file distribution beyond version 1.
 8. Version 1 ships neither a custom VS Code extension nor a `.mcpb` extension for desktop chat.
@@ -36,6 +36,6 @@ A public repository needs its own history, checked handovers and a release proce
 
 The owner sets the cut-off at the start of M1 after a trial extraction. Use a main commit with green CI and no source tag. The commit determines the resolved paths, while the path rules remain stable. The private export and suite are separate local repositories without remotes, backed up locally. Public CI uses the general list. The complete search runs locally. Keep the deferred core patch in the raw extraction. SPEC belongs to the procedure package.
 
-The GitHub and npm organizations are named `temrax`. Publish no placeholder before the trademark search. Complete the search before the first npm package. Use the existing account with a protected noreply address. The rights holder is The Temrax Authors. Support Windows with WSL and Linux, with best-effort macOS support, subject to final confirmation at 1.0. Releases name the qualified versions and platforms.
+The GitHub and npm organizations are named `temrax`. Publish no placeholder before the trademark search. Complete the search before the first npm package. Use the existing account with a protected noreply address. The rights holder is The Temrax Authors. Record 0017 sets the target platforms. Releases name the qualified versions and platforms.
 
 Temrax development uses pnpm workspaces and Prettier. User projects have no pnpm requirement. Delivery packages settle export tooling, cross-package exports, release tooling, changelog format and CI publication. The startup procedure applies until the procedure package can be used.
