@@ -8,8 +8,8 @@ with `@temrax/stack-python`. Design: [docs/design/stack-python.md](../../docs/de
 
 - **Tests:** the candidates pytest finds by default (`test_*.py`, `*_test.py`, doctest
   `test*.txt`), outside pytest's default `norecursedirs`, virtual environments and `__pycache__`,
-  links not followed; more than 4,096, or a path the records cannot carry or that holds `[`, is
-  unknown.
+  links not followed; more than 4,096, a path the records cannot carry or that holds `[`, or two
+  candidates pytest would name alike, is unknown.
 - **Command:** `python -m pytest --rootdir=. --junitxml=<report>`, the whole suite as the
   project's configuration selects it; tool `python`, which the core resolves to the project's own
   Python.
@@ -18,8 +18,9 @@ with `@temrax/stack-python`. Design: [docs/design/stack-python.md](../../docs/de
   members, unique, then `N test(s) collected in …` counting them); a deselection, a collection
   error, no case or other text refuses.
 - **Qualification:** only the exact step it builds; an image obligation is `capture_unproven`.
-- **Evidence:** the report must account for exactly the listed cases, each found by the
-  `classname` and `name` pytest derives from its node ID; a failed call with a failed teardown
+- **Evidence:** one suite with pytest's own counts; the report must account for exactly the
+  listed cases, each found by the `classname` and `name` pytest derives from its node ID (members
+  pytest would name alike refuse first; a `file` attribute must name the case's own member); a failed call with a failed teardown
   counts once; a module skipped at collection has no case; a collection error, a case not listed,
   a listed case missing, an unknown mark, no case, a missing listing or an exit code other than 1
   with a failure and 0 without one throws `PytestRefusal`, which the adapter answers `tool_failed`.

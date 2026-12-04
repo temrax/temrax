@@ -8,6 +8,7 @@
 import { lstatSync, readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import stepV1 from '@temrax/schema/verify-step-v1.schema.json' with { type: 'json' };
+import { membersCollide } from './evidence.ts';
 
 /** The project's candidate test files, sorted; `unknown` when they cannot be named. */
 export type PytestFiles =
@@ -97,5 +98,7 @@ export function findPytestFiles(root: string): PytestFiles {
     return { outcome: 'unknown' };
   }
   if (!visit('', '')) return { outcome: 'unknown' };
+  // Candidates whose cases pytest could write alike cannot be told apart in its report.
+  if (membersCollide(files)) return { outcome: 'unknown' };
   return { outcome: 'found', files: [...new Set(files)].sort() };
 }

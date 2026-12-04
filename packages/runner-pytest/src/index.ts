@@ -32,7 +32,7 @@ export {
   pytestRunnerVersion,
   pytestTestKind,
 } from './command.ts';
-export { junitIdentity, readPytestEvidence } from './evidence.ts';
+export { junitIdentity, membersCollide, readPytestEvidence } from './evidence.ts';
 export type {
   PytestEvidence,
   PytestEvidenceRefusal,

@@ -111,6 +111,26 @@ test('a clean suite is green only with its exit code', { skip }, (t) => {
 });
 
 test(
+  'a project writing the xunit1 family names each case’s file and still reads',
+  { skip },
+  (t) => {
+    const root = project(t, {
+      ...kettleProject,
+      'pyproject.toml': '[tool.pytest.ini_options]\njunit_family = "xunit1"\n',
+    });
+    const { runner, step, ran } = run(root);
+    assert.match(readFileSync(join(root, report), 'utf8'), / file="tests/u);
+    const evidence = runner.read({
+      report: readFileSync(join(root, report)),
+      listing: readFileSync(join(root, listingReport)),
+      step,
+      exit: ran.status,
+    });
+    assert.deepEqual(evidence.cases, { total: 15, passed: 8, failed: 5, skipped: 2 });
+  },
+);
+
+test(
   'a deselecting configuration, a collection error or no case fails the listing',
   { skip },
   (t) => {

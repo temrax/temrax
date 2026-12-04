@@ -181,6 +181,19 @@ test('links are not followed and unnamable candidates make the suite unknown', (
   assert.deepEqual(findPytestFiles(join(root, 'tests', 'test_a.py')), { outcome: 'unknown' });
 });
 
+test('candidates pytest would name alike make the suite unknown', (t) => {
+  const alike: Readonly<Record<string, string>>[] = [
+    { 'tests/test_a.test_b.py': '', 'tests/test_a/test_b.py': '' },
+    { 'tests/test_a.py': '', 'tests/test_a/test_b.py': '' },
+  ];
+  for (const files of alike)
+    assert.deepEqual(findPytestFiles(project(t, files)), { outcome: 'unknown' });
+  assert.equal(
+    findPytestFiles(project(t, { 'tests/test_a.py': '', 'tests/test_ab/test_b.py': '' })).outcome,
+    'found',
+  );
+});
+
 test('more candidates than one step carries make the suite unknown', (t) => {
   const root = project(t, {});
   mkdirSync(join(root, 'tests'));
