@@ -9,6 +9,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   realpathSync,
   rmSync,
   symlinkSync,
@@ -107,6 +108,7 @@ const buildArgs = (config: string) => [
   'false',
   '--pretty',
   'false',
+  '--noEmitOnError',
   '-p',
   config,
 ];
@@ -430,6 +432,51 @@ test('build: every configuration form outside the fixed one is unread, its twin 
     ['outDir empty', { 'tsconfig.json': emitting({ outDir: '' }) }, 'invalid_value'],
     ['noEmit text', { 'tsconfig.json': emitting({ noEmit: 'yes' }) }, 'invalid_value'],
     ['compilerOptions array', { 'tsconfig.json': json({ compilerOptions: [] }) }, 'invalid_value'],
+    // Every value as TypeScript's table allows it, not only the ones that decide the outputs.
+    [
+      'include number',
+      { 'tsconfig.json': json({ ...JSON.parse(emitting()), include: 42 }) },
+      'invalid_value',
+    ],
+    [
+      'exclude object',
+      { 'tsconfig.json': json({ ...JSON.parse(emitting()), exclude: {} }) },
+      'invalid_value',
+    ],
+    [
+      'files of numbers',
+      { 'tsconfig.json': json({ ...JSON.parse(emitting()), files: [1] }) },
+      'invalid_value',
+    ],
+    [
+      'reference without path',
+      { 'tsconfig.json': json({ ...JSON.parse(emitting()), references: [{ prepend: true }] }) },
+      'invalid_value',
+    ],
+    [
+      'reference with another key',
+      { 'tsconfig.json': json({ ...JSON.parse(emitting()), references: [{ path: '.', x: 1 }] }) },
+      'invalid_value',
+    ],
+    ['strict text', { 'tsconfig.json': emitting({ strict: 'true' }) }, 'invalid_value'],
+    ['target unknown', { 'tsconfig.json': emitting({ target: 'es1999' }) }, 'invalid_value'],
+    ['module number', { 'tsconfig.json': emitting({ module: 1 }) }, 'invalid_value'],
+    ['lib unknown', { 'tsconfig.json': emitting({ lib: ['es2023', 'toy'] }) }, 'invalid_value'],
+    ['lib text', { 'tsconfig.json': emitting({ lib: 'es2023' }) }, 'invalid_value'],
+    ['types of numbers', { 'tsconfig.json': emitting({ types: [1] }) }, 'invalid_value'],
+    [
+      'paths to text',
+      { 'tsconfig.json': emitting({ paths: { '@/*': './src/*' } }) },
+      'invalid_value',
+    ],
+    ['plugin without name', { 'tsconfig.json': emitting({ plugins: [{}] }) }, 'invalid_value'],
+    [
+      'depth negative',
+      { 'tsconfig.json': emitting({ maxNodeModuleJsDepth: -1 }) },
+      'invalid_value',
+    ],
+    ['rootDir null', { 'tsconfig.json': emitting({ rootDir: null }) }, 'invalid_value'],
+    ['noCheck', { 'tsconfig.json': emitting({ noCheck: true }) }, 'unknown_option'],
     [
       'extends package',
       { 'tsconfig.json': json({ extends: '@toy/tsconfig/base.json' }) },
@@ -483,6 +530,47 @@ test('build: every configuration form outside the fixed one is unread, its twin 
   assert.equal(readBuildConfiguration(project(t, chain(7)), 'tsconfig.json').outcome, 'read');
   const deep = readBuildConfiguration(project(t, chain(8)), 'tsconfig.json');
   assert.deepEqual(deep.outcome === 'unread' && deep.gap, 'extends_unsupported');
+});
+
+test('build: the forms TypeScript writes and the private trees use read; a non-emitting target with an invalid value refuses', (t) => {
+  const root = project(t, {
+    'base.json': json({
+      compilerOptions: {
+        target: 'ES2023',
+        module: 'NodeNext',
+        moduleResolution: 'NodeNext',
+        lib: ['ES2023', 'DOM', 'DOM.Iterable'],
+        jsx: 'react-jsx',
+        moduleDetection: 'force',
+        types: ['node', 'vitest/globals'],
+        paths: { '@/*': ['./src/*'] },
+        plugins: [{ name: 'toy-plugin', option: 1 }],
+        maxNodeModuleJsDepth: 0,
+        strict: true,
+      },
+    }),
+    'tsconfig.json': json({
+      extends: './base.json',
+      compilerOptions: { outDir: 'dist' },
+      include: ['src'],
+      exclude: ['src/**/*.test.ts'],
+      references: [{ path: './other', prepend: false }],
+    }),
+    ...compiler,
+  });
+  assert.equal(readBuildConfiguration(root, 'tsconfig.json').outcome, 'read');
+  // A separate build configuration TypeScript would refuse is never skipped as "not emitting",
+  // even beside a workspace that builds.
+  const two = project(t, {
+    'packages/a/tsconfig.json': emitting(),
+    'packages/b/tsconfig.json': emitting(),
+    'packages/b/tsconfig.build.json': json({ compilerOptions: { noEmit: true }, include: 42 }),
+    ...compiler,
+  });
+  assert.deepEqual(
+    steps(two, ['build'], { outcome: 'found', folders: ['packages/a', 'packages/b'] }),
+    refusal('build_configuration_unread', 'packages/b/tsconfig.build.json', 'invalid_value'),
+  );
 });
 
 test('build: the nearest file decides an option, and a later noEmit: false emits again', (t) => {
@@ -590,4 +678,42 @@ test('the installed compiler writes a build step only below its declared outputs
     );
   assert.ok(written.length > 0);
   for (const entry of written) assert.ok(entry.startsWith('packages/a/dist'), entry);
+});
+
+test('the installed compilers write nothing outside the outputs when an input lies outside rootDir', (t) => {
+  // Without --noEmitOnError TypeScript reports the input outside rootDir and still emits it next to
+  // its source, over a tracked file; the build step's flags keep that from happening.
+  const resolve = createRequire(import.meta.url).resolve;
+  for (const name of ['typescript', 'typescript-5.9']) {
+    const launcher = join(dirname(resolve(`${name}/package.json`)), 'bin', 'tsc');
+    const root = project(t, {
+      'packages/a/tsconfig.json': json({
+        compilerOptions: {
+          outDir: 'dist',
+          rootDir: 'src',
+          noEmitOnError: false,
+          module: 'nodenext',
+          target: 'esnext',
+          types: [],
+        },
+        include: ['src/**/*.ts', 'shared/**/*.ts'],
+      }),
+      'packages/a/src/index.ts': 'export const one = 1;\n',
+      'packages/a/shared/x.ts': 'export const two = 2;\n',
+      'packages/a/shared/x.js': 'tracked\n',
+      ...compiler,
+    });
+    const answer = steps(root, ['build'], { outcome: 'found', folders: ['packages/a'] });
+    assert.equal(answer.outcome, 'found', name);
+    if (answer.outcome !== 'found') continue;
+    const build = answer.steps.find((step) => step.class === 'build')!;
+    const before = readdirSync(root, { recursive: true }).map(String).sort();
+    const result = spawnSync(process.execPath, [launcher, ...build.command.args.slice(1)], {
+      cwd: root,
+      encoding: 'utf8',
+    });
+    assert.notEqual(result.status, 0, name);
+    assert.equal(readFileSync(join(root, 'packages/a/shared/x.js'), 'utf8'), 'tracked\n', name);
+    assert.deepEqual(readdirSync(root, { recursive: true }).map(String).sort(), before, name);
+  }
 });

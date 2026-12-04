@@ -6,6 +6,7 @@
 import { lstatSync, readFileSync, realpathSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { isInside } from '@temrax/core/project-files';
+import { compilerOptionTypes, type OptionType } from './typescript-options.ts';
 
 /** Why a build configuration could not be read in the fixed form. */
 export type BuildConfigurationGap =
@@ -44,125 +45,6 @@ const topLevelKeys = new Set([
   'references',
 ]);
 
-// The `compilerOptions` a configuration may hold: the options TypeScript 5.9 accepts in a
-// configuration file (its own option table), without the ones that write outside the output
-// folders (`outFile`, `out`, `generateTrace`, `generateCpuProfile`) or only make sense on a command
-// line. An option outside this list is unknown, so the build is refused.
-const knownOptions = new Set([
-  'allowArbitraryExtensions',
-  'allowImportingTsExtensions',
-  'allowJs',
-  'allowSyntheticDefaultImports',
-  'allowUmdGlobalAccess',
-  'allowUnreachableCode',
-  'allowUnusedLabels',
-  'alwaysStrict',
-  'assumeChangesOnlyAffectDirectDependencies',
-  'baseUrl',
-  'charset',
-  'checkJs',
-  'composite',
-  'customConditions',
-  'declaration',
-  'declarationDir',
-  'declarationMap',
-  'diagnostics',
-  'disableReferencedProjectLoad',
-  'disableSizeLimit',
-  'disableSolutionSearching',
-  'disableSourceOfProjectReferenceRedirect',
-  'downlevelIteration',
-  'emitBOM',
-  'emitDeclarationOnly',
-  'emitDecoratorMetadata',
-  'erasableSyntaxOnly',
-  'esModuleInterop',
-  'exactOptionalPropertyTypes',
-  'experimentalDecorators',
-  'explainFiles',
-  'extendedDiagnostics',
-  'forceConsistentCasingInFileNames',
-  'ignoreDeprecations',
-  'importHelpers',
-  'importsNotUsedAsValues',
-  'incremental',
-  'inlineSourceMap',
-  'inlineSources',
-  'isolatedDeclarations',
-  'isolatedModules',
-  'jsx',
-  'jsxFactory',
-  'jsxFragmentFactory',
-  'jsxImportSource',
-  'keyofStringsOnly',
-  'lib',
-  'libReplacement',
-  'listEmittedFiles',
-  'listFiles',
-  'mapRoot',
-  'maxNodeModuleJsDepth',
-  'module',
-  'moduleDetection',
-  'moduleResolution',
-  'moduleSuffixes',
-  'newLine',
-  'noCheck',
-  'noEmit',
-  'noEmitHelpers',
-  'noEmitOnError',
-  'noErrorTruncation',
-  'noFallthroughCasesInSwitch',
-  'noImplicitAny',
-  'noImplicitOverride',
-  'noImplicitReturns',
-  'noImplicitThis',
-  'noImplicitUseStrict',
-  'noLib',
-  'noPropertyAccessFromIndexSignature',
-  'noResolve',
-  'noStrictGenericChecks',
-  'noUncheckedIndexedAccess',
-  'noUncheckedSideEffectImports',
-  'noUnusedLocals',
-  'noUnusedParameters',
-  'outDir',
-  'paths',
-  'plugins',
-  'preserveConstEnums',
-  'preserveSymlinks',
-  'preserveValueImports',
-  'preserveWatchOutput',
-  'pretty',
-  'reactNamespace',
-  'removeComments',
-  'resolveJsonModule',
-  'resolvePackageJsonExports',
-  'resolvePackageJsonImports',
-  'rewriteRelativeImportExtensions',
-  'rootDir',
-  'rootDirs',
-  'skipDefaultLibCheck',
-  'skipLibCheck',
-  'sourceMap',
-  'sourceRoot',
-  'stripInternal',
-  'strict',
-  'strictBindCallApply',
-  'strictBuiltinIteratorReturn',
-  'strictFunctionTypes',
-  'strictNullChecks',
-  'strictPropertyInitialization',
-  'suppressExcessPropertyErrors',
-  'suppressImplicitAnyIndexErrors',
-  'target',
-  'traceResolution',
-  'tsBuildInfoFile',
-  'typeRoots',
-  'types',
-  'useDefineForClassFields',
-  'useUnknownInCatchVariables',
-  'verbatimModuleSyntax',
-]);
 /** Options that write outside the output folders; named so the refusal says why. */
 const writesElsewhere = new Set(['generateCpuProfile', 'generateTrace', 'out', 'outFile']);
 const booleanOptions = ['composite', 'declaration', 'emitDeclarationOnly', 'incremental', 'noEmit'];
@@ -173,6 +55,55 @@ const gap = (kind: BuildConfigurationGap, file: string): Gap => ({ gap: kind, fi
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+const isStrings = (value: unknown) =>
+  Array.isArray(value) && value.every((item) => typeof item === 'string');
+
+/** Whether `value` is one TypeScript's option table allows for an option of type `type`. */
+function fitsType(type: OptionType, value: unknown): boolean {
+  if (typeof type !== 'string') {
+    const allowed = 'enum' in type ? type.enum : type.list;
+    const fits = (item: unknown) =>
+      typeof item === 'string' && allowed.includes(item.toLowerCase());
+    return 'enum' in type ? fits(value) : Array.isArray(value) && value.every(fits);
+  }
+  switch (type) {
+    case 'boolean':
+      return typeof value === 'boolean';
+    case 'string':
+      return typeof value === 'string';
+    case 'number':
+      return typeof value === 'number' && Number.isInteger(value) && value >= 0;
+    case 'strings':
+      return isStrings(value);
+    case 'objects':
+      // `plugins`: each entry names its plugin.
+      return (
+        Array.isArray(value) &&
+        value.every((item) => isRecord(item) && typeof item['name'] === 'string')
+      );
+    case 'object':
+      // `paths`: each pattern maps to a list of substitutions.
+      return isRecord(value) && Object.values(value).every(isStrings);
+  }
+}
+
+/** Whether a top-level key other than `compilerOptions` and `extends` has its own form. */
+function fitsTopLevel(key: string, value: unknown): boolean {
+  if (key !== 'references') return isStrings(value);
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (reference) =>
+        isRecord(reference) &&
+        typeof reference['path'] === 'string' &&
+        Object.keys(reference).every(
+          (name) =>
+            name === 'path' ||
+            ((name === 'prepend' || name === 'circular') && typeof reference[name] === 'boolean'),
+        ),
+    )
+  );
 }
 
 /** A relative configuration path as `extends` may name it: `./` or `../`, a `.json` file. */
@@ -219,15 +150,21 @@ function readChain(root: string, file: string, seen: string[], effective: Effect
     return gap('not_json', file);
   }
   if (!isRecord(document)) return gap('not_json', file);
-  for (const key of Object.keys(document))
+  for (const key of Object.keys(document)) {
     if (!topLevelKeys.has(key)) return gap('unknown_key', file);
+    if (key !== 'compilerOptions' && key !== 'extends' && !fitsTopLevel(key, document[key]))
+      return gap('invalid_value', file);
+  }
   const folder = posix.dirname(file);
   if (Object.hasOwn(document, 'compilerOptions')) {
     const options = document['compilerOptions'];
     if (!isRecord(options)) return gap('invalid_value', file);
-    for (const key of Object.keys(options)) {
+    for (const [key, value] of Object.entries(options)) {
       if (writesElsewhere.has(key)) return gap('writes_elsewhere', file);
-      if (!knownOptions.has(key)) return gap('unknown_option', file);
+      const type = compilerOptionTypes.get(key);
+      if (type === undefined) return gap('unknown_option', file);
+      // Every value as TypeScript's table allows it, not only the ones that decide the outputs.
+      if (!fitsType(type, value)) return gap('invalid_value', file);
     }
     for (const key of booleanOptions) {
       if (!Object.hasOwn(options, key)) continue;

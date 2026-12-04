@@ -52,16 +52,19 @@ targets (which TypeScript configurations exist in the root and the workspaces) a
 tools read (`tsconfig` files, Prettier and ESLint configuration and ignore files); no script and no
 tool configuration names a command, and an installed tool selects nothing.
 
-| Kind        | Steps (labels)                                                | Command after the launcher                                                      | Outputs            |
-| ----------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------- | ------------------ |
-| `typecheck` | `typecheck` for the root, `typecheck-<folder>` per workspace  | `--noEmit --incremental false --composite false --pretty false -p <tsconfig>`   | none               |
-| `build`     | `build-<folder>` per workspace, or `build` without workspaces | `--incremental false --composite false --pretty false -p <build configuration>` | its output folders |
-| `format`    | `format`                                                      | Prettier `--check .`                                                            | none               |
-| `lint`      | `lint`                                                        | ESLint `--max-warnings 0 .`                                                     | none               |
+| Kind        | Steps (labels)                                                | Command after the launcher                                                                      | Outputs            |
+| ----------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- | ------------------ |
+| `typecheck` | `typecheck` for the root, `typecheck-<folder>` per workspace  | `--noEmit --incremental false --composite false --pretty false -p <tsconfig>`                   | none               |
+| `build`     | `build-<folder>` per workspace, or `build` without workspaces | `--incremental false --composite false --pretty false --noEmitOnError -p <build configuration>` | its output folders |
+| `format`    | `format`                                                      | Prettier `--check .`                                                                            | none               |
+| `lint`      | `lint`                                                        | ESLint `--max-warnings 0 .`                                                                     | none               |
 
 The flags keep the compiler's build information out of the run (`--noEmit` alone still writes it
 for an incremental project, and a composite one writes it even when the check fails); a build with
-them writes only its output folders (probed with TypeScript 7.0.2). Warnings fail the lint: a gate
+them writes only its output folders (probed with TypeScript 7.0.2). `--noEmitOnError` makes a build
+that reports any error write nothing: without it TypeScript still emits an input that lies outside
+`rootDir`, next to its source and over a tracked file there (probed with TypeScript 7.0.2 and
+5.9.3; a test runs both). Warnings fail the lint: a gate
 does not pass a finding the linter reports. The targets are the root and each workspace folder of
 the workspace declaration; a declaration not read completely leaves the type check unknown, so
 `describe` is `unavailable`, never a check without those workspaces. A project with workspaces
@@ -69,10 +72,12 @@ builds them and not its root, which is then their shared base.
 
 **The build configuration.** Per target `tsconfig.build.json`, else `tsconfig.json`, read in a fixed
 form: plain JSON (UTF-8, at most 1 MiB, no comments or trailing commas); top-level keys only
-`compilerOptions`, `exclude`, `extends`, `files`, `include`, `references`; `compilerOptions` only
-options of TypeScript 5.9's own table, without `outFile`, `out`, `generateTrace` and
-`generateCpuProfile` (they write outside the output folders); `noEmit` and the other emit flags
-booleans; `outDir` and `declarationDir` relative paths without `${configDir}` or a backslash;
+`compilerOptions`, `exclude`, `extends`, `files`, `include` (lists of strings), `references`
+(objects with `path` and optionally the booleans `prepend` and `circular`); `compilerOptions` only
+options of TypeScript 5.9's own table, each with a value of the type and, for an enumeration, one of
+the values that table names (compared without case), without `outFile`, `out`, `generateTrace`,
+`generateCpuProfile` (they write outside the output folders) and `noCheck` (a build that skips its
+errors); `outDir` and `declarationDir` relative paths without `${configDir}` or a backslash;
 `extends` one relative `.json` file inside the checkout, read the same way, at most 8 files in a
 chain and no cycle. As TypeScript reads it, the nearest file decides an option and a path is
 relative to the file that names it. Every file is a regular file reached without a link. A

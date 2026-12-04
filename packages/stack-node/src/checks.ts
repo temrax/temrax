@@ -70,7 +70,12 @@ export interface CheckInput {
   readonly workspaces: WorkspaceFolders;
 }
 
-/** Flags that keep the compiler's build information out of the run, for the check and the build. */
+/**
+ * Flags that keep the compiler's build information out of the run, for the check and the build. The
+ * build adds `--noEmitOnError`: a compiler that reports an error (an input outside `rootDir`, an
+ * output that would overwrite an input) writes nothing, where it would otherwise still emit, and
+ * possibly outside the output folders.
+ */
 const noBuildInformation = ['--incremental', 'false', '--composite', 'false', '--pretty', 'false'];
 /** Folder names a build output may never be or lie in: Git's, the installation's, Temrax's own. */
 const reservedSegments = new Set(['.git', 'node_modules', '.temrax']);
@@ -232,7 +237,7 @@ function buildSteps(root: string, targets: readonly string[], taken: Set<string>
       staticStep(
         labelFor('build', folder, taken),
         'build',
-        [compilerLauncher(root), ...noBuildInformation, '-p', file],
+        [compilerLauncher(root), ...noBuildInformation, '--noEmitOnError', '-p', file],
         own,
         folder,
       ),
@@ -244,7 +249,7 @@ function buildSteps(root: string, targets: readonly string[], taken: Set<string>
 /** At most this many entries are looked at in one workspace for a TypeScript file. */
 const maximumEntries = 200_000;
 /** A TypeScript source or declaration file, as the compiler reads them. */
-const typeScriptFile = /.(?:[cm]?ts|tsx)$/iu;
+const typeScriptFile = /\.(?:[cm]?ts|tsx)$/iu;
 
 /**
  * Whether the workspace `folder` holds a TypeScript file outside `node_modules` and hidden folders.
