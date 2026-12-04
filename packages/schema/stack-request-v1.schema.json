@@ -385,9 +385,16 @@
           "maxItems": 1024
         },
         "cwd": { "anyOf": [{ "const": "." }, { "$ref": "#/$defs/path" }] },
-        "report": { "$ref": "#/$defs/path" }
+        "report": { "$ref": "#/$defs/path" },
+        "stdout": { "type": "boolean" }
       },
-      "required": ["tool", "args", "cwd", "report"],
+      "required": ["tool", "args", "cwd", "report", "stdout"],
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": { "path": { "$ref": "#/$defs/path" }, "stdout": { "type": "boolean" } },
+      "required": ["path", "stdout"],
       "additionalProperties": false
     },
     "cases": {

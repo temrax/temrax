@@ -36,8 +36,19 @@ export interface Listing {
   readonly tool: string;
   readonly args: readonly string[];
   readonly cwd: string;
-  /** Repository-relative path the listing writes its report to. */
+  /** Repository-relative path of the listing's report. */
   readonly report: string;
+  /** `true` when the listing writes to stdout and the core saves that output at `report`. */
+  readonly stdout: boolean;
+}
+/**
+ * Where a step's report comes from: a file its command writes (`stdout` `false`, a path within the
+ * step's outputs), or its captured stdout, which the core saves at `path` (`stdout` `true`). The
+ * core passes `path` to `evidence`.
+ */
+export interface StepReport {
+  readonly path: string;
+  readonly stdout: boolean;
 }
 export interface InventoryFile {
   readonly path: string;
@@ -91,6 +102,7 @@ export interface StackOutputs {
       readonly step: StepDraft;
       readonly qualification: Qualification;
       readonly listing: Listing | null;
+      readonly report: StepReport | null;
     }[];
   };
   readonly inventory: { readonly steps: readonly StepInventory[] };

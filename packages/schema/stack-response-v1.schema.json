@@ -192,9 +192,10 @@
                     "required": ["outcome", "reason"],
                     "additionalProperties": false
                   },
-                  "listing": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/listing" }] }
+                  "listing": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/listing" }] },
+                  "report": { "anyOf": [{ "type": "null" }, { "$ref": "#/$defs/report" }] }
                 },
-                "required": ["group", "step", "qualification", "listing"],
+                "required": ["group", "step", "qualification", "listing", "report"],
                 "additionalProperties": false
               },
               "minItems": 0,
@@ -553,9 +554,16 @@
           "maxItems": 1024
         },
         "cwd": { "anyOf": [{ "const": "." }, { "$ref": "#/$defs/path" }] },
-        "report": { "$ref": "#/$defs/path" }
+        "report": { "$ref": "#/$defs/path" },
+        "stdout": { "type": "boolean" }
       },
-      "required": ["tool", "args", "cwd", "report"],
+      "required": ["tool", "args", "cwd", "report", "stdout"],
+      "additionalProperties": false
+    },
+    "report": {
+      "type": "object",
+      "properties": { "path": { "$ref": "#/$defs/path" }, "stdout": { "type": "boolean" } },
+      "required": ["path", "stdout"],
       "additionalProperties": false
     },
     "cases": {

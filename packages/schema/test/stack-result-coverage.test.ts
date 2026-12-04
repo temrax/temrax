@@ -382,6 +382,7 @@ const bounds: Bound<Kind>[] = [
       args: Array.from({ length: n }, (_, i) => `--a${i}`),
       cwd: '.',
       report: 'r.json',
+      stdout: false,
     };
   }),
   ...draftRows(
@@ -391,6 +392,8 @@ const bounds: Bound<Kind>[] = [
       const pair = { request: requestOf('steps'), output: structuredClone(outputs.steps) };
       change(pair.output.steps[0].step);
       pair.request.input.groups[0].members = pair.output.steps[0].step.members;
+      // A stdout report needs no output, so every list of the step may change on its own.
+      pair.output.steps[0].report = { path: 'reports/toy.xml', stdout: true };
       return pair;
     },
     {

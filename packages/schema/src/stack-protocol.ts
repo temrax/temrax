@@ -46,6 +46,12 @@ function filesOfStep(
   const members = new Set(step.members);
   return files.every((file) => members.has(file.path) && file.testKind === step.testKind);
 }
+/** Whether `path` is one of `outputs` or lies in an output folder. */
+function withinOutputs(path: string, outputs: readonly string[]): boolean {
+  return outputs.some(
+    (output) => output === path || (output.endsWith('/') && path.startsWith(output)),
+  );
+}
 const sameList = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
@@ -172,9 +178,13 @@ const checks: {
       invalidUnless(entry.step.members.every((member) => members!.has(member)));
       // A listing command follows the argument rule of its step's own command.
       if (entry.listing !== null) {
-        const { report: _report, ...command } = entry.listing;
+        const { report: _report, stdout: _stdout, ...command } = entry.listing;
         checkDraft({ ...entry.step, command });
       }
+      // A test step names where its report comes from; a file report is one of its outputs.
+      invalidUnless(entry.step.class !== 'test' || entry.report !== null);
+      if (entry.report !== null && !entry.report.stdout)
+        invalidUnless(withinOutputs(entry.report.path, entry.step.outputs));
       invalidUnless(
         (entry.qualification.reason === null) === (entry.qualification.outcome === 'qualified'),
       );

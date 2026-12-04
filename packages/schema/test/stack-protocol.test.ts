@@ -291,6 +291,7 @@ test('a listing is command data under the argument rule; inventory takes its rep
     args: ['--list', '--reporter=json', 'packages/toy/test/alpha.test.ts'],
     cwd: '.',
     report: 'reports/toy-list.json',
+    stdout: false,
   };
   const withListing = (change: (entry: Json) => void = () => {}) =>
     response('steps', (m) => {
@@ -384,6 +385,58 @@ test('T1: an answer stays within its request: group members, step members and te
   );
   for (const outcome of ['not_listable', 'failed'])
     assert.doesNotThrow(() => parseStackResponse(reply({ outcome, files: null }), unreported));
+});
+
+test("a step's report is a file among its outputs, or its stdout the core saves", () => {
+  const twins: [(entry: Json) => void, boolean][] = [
+    [(e) => (e.report = null), false],
+    [(e) => (e.report = { path: 'reports/elsewhere.xml', stdout: false }), false],
+    [(e) => (e.report = { path: 'reports/elsewhere.xml', stdout: true }), true],
+    [(e) => (e.report = { path: '/toy/report.xml', stdout: true }), false],
+    [(e) => (e.report = { path: e.step.outputs[0], stdout: 'yes' }), false],
+    [
+      (e) => (
+        (e.step.outputs = ['reports/']),
+        (e.report = { path: 'reports/a/b.xml', stdout: false })
+      ),
+      true,
+    ],
+    [
+      (e) =>
+        Object.assign(e, {
+          step: {
+            ...e.step,
+            class: 'build',
+            testKind: null,
+            runner: null,
+            members: [],
+            command: { ...e.step.command, args: [] },
+          },
+          report: null,
+        }),
+      true,
+    ],
+    [
+      (e) =>
+        (e.listing = {
+          tool: 'toy-list',
+          args: ['--list'],
+          cwd: '.',
+          report: 'r.json',
+          stdout: true,
+        }),
+      true,
+    ],
+    [
+      (e) => (e.listing = { tool: 'toy-list', args: ['--list'], cwd: '.', report: 'r.json' }),
+      false,
+    ],
+  ];
+  for (const [change, valid] of twins) {
+    const text = response('steps', (m) => change(m.output.steps[0]));
+    if (valid) assert.doesNotThrow(() => answer('steps', text), String(change));
+    else refused(() => answer('steps', text), 'invalid_document', String(change));
+  }
 });
 
 test('image evidence needs capture conditions and covers only an image obligation', () => {

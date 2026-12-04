@@ -110,8 +110,10 @@ function output(): unknown {
             args: ['--list', ...members],
             cwd: '.',
             report: 'reports/' + group + '-list.txt',
+            stdout: false,
           };
-          return { group, step, qualification: toyRunner.qualify(step), listing };
+          const report = { path: 'reports/' + group + '.txt', stdout: false };
+          return { group, step, qualification: toyRunner.qualify(step), listing, report };
         }),
       };
     case 'inventory': {

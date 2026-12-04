@@ -48,6 +48,7 @@ export const outputs: { [K in StackOperation]: Json } = {
         step: draft,
         qualification: { outcome: 'qualified', reason: null },
         listing: null,
+        report: { path: draft.outputs[0], stdout: false },
       },
     ],
   },
