@@ -5,7 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPathText } from '@temrax/core';
-import { callCause, classifyHelper, LaunchUnconfirmed } from '../helper.ts';
+import { callCause, classifyHelper, LaunchUnconfirmed, recordFirstCause } from '../helper.ts';
 import { prepare } from './compiler.ts';
 import {
   canonicalPath,
@@ -58,6 +58,8 @@ async function launchReserved(
       callCause('keeper', executable, { stderr: errors(), ...report }),
       since,
     );
+    // The launch's failure is the job's first cause, recorded before anything else can fail.
+    recordFirstCause(folder, failure.record);
     try {
       seal(folder, ticket.token);
     } catch {

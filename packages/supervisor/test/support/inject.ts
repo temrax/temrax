@@ -77,8 +77,9 @@ export function devicePath(file: string): string {
 export function blockRecord(file: string, flatSha256: string, time: string, record = 9): string {
   return (
     `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>` +
-    `<EventID>3077</EventID><TimeCreated SystemTime='${time}'/>` +
-    `<EventRecordID>${record}</EventRecordID></System><EventData>` +
+    `<Provider Name='Microsoft-Windows-CodeIntegrity'/><EventID>3077</EventID>` +
+    `<TimeCreated SystemTime='${time}'/><EventRecordID>${record}</EventRecordID>` +
+    `<Channel>Microsoft-Windows-CodeIntegrity/Operational</Channel></System><EventData>` +
     `<Data Name='File Name'>${devicePath(file)}</Data>` +
     `<Data Name='Status'>0xc0e90002</Data><Data Name='SHA256 Flat Hash'>${flatSha256}</Data>` +
     `<Data Name='PolicyName'>FixturePolicy</Data><Data Name='PolicyGUID'>{fixture-guid}</Data>` +

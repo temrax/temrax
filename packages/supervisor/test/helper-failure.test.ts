@@ -13,7 +13,10 @@ import {
   callCause,
   classifyHelper,
   HelperFailure,
+  firstCause,
   LaunchUnconfirmed,
+  recordFirstCause,
+  withFirstCause,
   type HelperFailureRecord,
 } from '../src/helper.ts';
 import { blockRecords, codeIntegrityBlock } from '../src/windows/policy.ts';
@@ -45,6 +48,7 @@ function blockEvent(fields: {
     `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>` +
     `<Provider Name='Microsoft-Windows-CodeIntegrity'/><EventID>${fields.id ?? 3077}</EventID>` +
     `<TimeCreated SystemTime='${fields.time}'/><EventRecordID>${fields.record ?? 7}</EventRecordID>` +
+    `<Channel>Microsoft-Windows-CodeIntegrity/Operational</Channel>` +
     `</System><EventData><Data Name='File Name'>${fields.file}</Data>` +
     `<Data Name='Status'>0xc0e90002</Data><Data Name='SHA256 Flat Hash'>${fields.flat}</Data>` +
     `<Data Name='PolicyName'>FixturePolicy</Data><Data Name='PolicyGUID'>{fixture-guid}</Data>` +
@@ -87,6 +91,21 @@ test('the Code Integrity reader takes only exactly readable enforced-block recor
       blockEvent({ time, file: '\\Device\\X\\comment.exe', flat }).replace(
         '<System>',
         '<System><!-- <EventID>3077</EventID> -->',
+      ),
+      // Only the fixed form proves: another provider, another field name, a nested element.
+      blockEvent({ time, file: '\\Device\\X\\provider.exe', flat }).replace(
+        "Name='Microsoft-Windows-CodeIntegrity'",
+        "Name='Fixture-Provider'",
+      ),
+      blockEvent({
+        time,
+        file: '\\Device\\X\\field.exe',
+        flat,
+        extra: `<Data Name='Surprise'>x</Data>`,
+      }),
+      blockEvent({ time, file: '\\Device\\X\\nested.exe', flat }).replace(
+        '<EventID>3077</EventID>',
+        '<EventID><EventID>3077</EventID></EventID>',
       ),
     ].join('\r\n'),
   );
@@ -134,6 +153,40 @@ test('a helper that ran is never a policy block; its status is the cause', () =>
     stderr: 'Fehler: Datei „C:\\Prüfung\\ä.cs“ nicht gefunden\n',
   });
   assert.equal(localized.detail, 'Fehler: Datei „C:\\Prüfung\\ä.cs“ nicht gefunden');
+  // Control characters stay as escaped text, never drop the line.
+  assert.equal(
+    callCause('compile', 'fixture-cc', { status: 1, stderr: 'a\tb\u0007c' }).detail,
+    'a\\u0009b\\u0007c',
+  );
+});
+
+test('a job keeps its first helper failure in one record; later ones never replace it', (t) => {
+  const folder = mkdtempSync(join(tmpdir(), 'temrax-first-cause-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const first = failure().record;
+  const later = failure('policy_blocked').record;
+  assert.equal(firstCause(folder), undefined);
+  recordFirstCause(folder, first);
+  recordFirstCause(folder, later);
+  assert.deepEqual(firstCause(folder), first);
+  // An unproven answer carries the recorded first failure, whatever failed in it.
+  const unproven = withFirstCause(folder, {
+    state: 'unconfirmed',
+    reason: 'identity-unavailable',
+    helper: later,
+  } as State);
+  assert.deepEqual(unproven.state === 'unconfirmed' && unproven.helper, first);
+  // An ending answer stays as it is; the record never decides a release.
+  assert.deepEqual(withFirstCause(folder, { state: 'launch-failed' } as State), {
+    state: 'launch-failed',
+  });
+  // A record not in its exact form proves nothing.
+  const other = mkdtempSync(join(tmpdir(), 'temrax-first-cause-'));
+  t.after(() => rmSync(other, { recursive: true, force: true }));
+  writeFileSync(join(other, 'helper-failure'), JSON.stringify({ ...first, extra: 1 }));
+  assert.equal(firstCause(other), undefined);
+  const fresh = withFirstCause(other, { state: 'unconfirmed', reason: 'starting' } as State);
+  assert.deepEqual(fresh, { state: 'unconfirmed', reason: 'starting' });
 });
 
 test(
@@ -389,6 +442,42 @@ test('release rule: an unconfirmed state the helper caused carries its cause', a
   assert.equal(occupied.cancels, 0);
 });
 
+test('a confirmed end stays confirmed: an output fault after it cancels nothing; without it the end is requested', async (t) => {
+  const slot = slotFolder(t);
+  const ticket = { slot, generation: 1, token: randomUUID() };
+  const incomplete: State = {
+    state: 'confirmed-end',
+    root: { pid: 17, created: 'fixture-birth' },
+    exitCode: 0,
+    output: 'incomplete',
+    lostBytes: 3,
+  };
+  const confirmed = fakeSupervisor(
+    async (_slot, input) => {
+      input.capture!.closed();
+      return ticket;
+    },
+    [incomplete, { state: 'unconfirmed', reason: 'identity-unavailable' }],
+  );
+  await assert.rejects(
+    executionWith(confirmed.supervisor, slot)(command(slot)),
+    (error) =>
+      !(error instanceof UnconfirmedEnd) && (error as Error).message === 'output-incomplete',
+  );
+  assert.equal(confirmed.cancels, 0);
+  // Twin: the state read fails before any end was confirmed: the end is requested once and stays
+  // unconfirmed.
+  const unread = fakeSupervisor(
+    async () => ticket,
+    [{ state: 'unconfirmed', reason: 'identity-unavailable' }],
+  );
+  unread.supervisor.inspect = () => {
+    throw new Error('fixture: record read failed');
+  };
+  await assert.rejects(executionWith(unread.supervisor, slot)(command(slot)), UnconfirmedEnd);
+  assert.equal(unread.cancels, 1);
+});
+
 test('release rule: an output failure after a settled launch never cancels again', async (t) => {
   const slot = slotFolder(t);
   const ticket = { slot, generation: 1, token: randomUUID() };
@@ -409,8 +498,7 @@ test('release rule: an output failure after a settled launch never cancels again
   await assert.rejects(
     executionWith(fake.supervisor, slot)(command(slot)),
     (error) =>
-      !(error instanceof UnconfirmedEnd) &&
-      (error as Error).message === 'supervisor-execution-failed',
+      !(error instanceof UnconfirmedEnd) && (error as Error).message === 'output-incomplete',
   );
   assert.equal(fake.cancels, 1);
 });

@@ -55,12 +55,6 @@ function unescape(text: string): string | undefined {
   return failed ? undefined : value;
 }
 
-// The one value of a pattern in an event, or `undefined` when it occurs not exactly once.
-function single(event: string, pattern: RegExp): string | undefined {
-  const found = [...event.matchAll(pattern)];
-  return found.length === 1 ? unescape(found[0]![1]!) : undefined;
-}
-
 interface BlockRecord {
   readonly record: number;
   readonly time: number;
@@ -76,6 +70,86 @@ interface BlockRecord {
 const EVENT =
   /^<Event(?: xmlns='[^'<>]*')?>\s*<System>([\s\S]*?)<\/System>\s*<EventData>([\s\S]*?)<\/EventData>\s*<\/Event>\s*$/u;
 const DATA = /<Data Name='([^'<>]*)'>([^<]*)<\/Data>/gu;
+// The fields of an enforced-block event as the log writes them; any other name proves nothing.
+const BLOCK_FIELDS = new Set([
+  'FileNameLength',
+  'File Name',
+  'ProcessNameLength',
+  'Process Name',
+  'Requested Signing Level',
+  'Validated Signing Level',
+  'Status',
+  'SHA1 Hash Size',
+  'SHA1 Hash',
+  'SHA256 Hash Size',
+  'SHA256 Hash',
+  'SHA1 Flat Hash Size',
+  'SHA1 Flat Hash',
+  'SHA256 Flat Hash Size',
+  'SHA256 Flat Hash',
+  'USN',
+  'SI Signing Scenario',
+  'PolicyNameLength',
+  'PolicyName',
+  'PolicyIDLength',
+  'PolicyID',
+  'PolicyHashSize',
+  'PolicyHash',
+  'OriginalFileNameLength',
+  'OriginalFileName',
+  'InternalNameLength',
+  'InternalName',
+  'FileDescriptionLength',
+  'FileDescription',
+  'ProductNameLength',
+  'ProductName',
+  'FileVersion',
+  'PolicyGUID',
+  'UserWriteable',
+  'PackageFamilyNameLength',
+  'PackageFamilyName',
+]);
+// The `System` part: these elements only, each at most once, empty with attributes or holding
+// plain text; no nesting, no other markup.
+const SYSTEM_ELEMENTS = new Set([
+  'Provider',
+  'EventID',
+  'Version',
+  'Level',
+  'Task',
+  'Opcode',
+  'Keywords',
+  'TimeCreated',
+  'EventRecordID',
+  'Correlation',
+  'Execution',
+  'Channel',
+  'Computer',
+  'Security',
+]);
+const SYSTEM_ELEMENT = /<([A-Za-z]+)((?:\s+[A-Za-z]+='[^'<>&]*')*)\s*(?:\/>|>([^<&]*)<\/\1>)/gu;
+
+interface SystemElement {
+  readonly attributes: string;
+  readonly text: string | undefined;
+}
+
+// The elements of a `System` part read in its fixed form, or `undefined` for anything else.
+function systemPart(part: string): Map<string, SystemElement> | undefined {
+  if (part.replace(SYSTEM_ELEMENT, '').trim() !== '') return undefined;
+  const elements = new Map<string, SystemElement>();
+  for (const [, name, attributes, text] of part.matchAll(SYSTEM_ELEMENT)) {
+    if (!SYSTEM_ELEMENTS.has(name!) || elements.has(name!)) return undefined;
+    elements.set(name!, { attributes: attributes ?? '', text });
+  }
+  return elements;
+}
+const attribute = (element: SystemElement | undefined, name: string) =>
+  element === undefined
+    ? undefined
+    : [...element.attributes.matchAll(/\s+([A-Za-z]+)='([^'<>&]*)'/gu)].find(
+        ([, key]) => key === name,
+      )?.[2];
 
 // The named values of an `EventData` part made of `Data` elements only, each name once; `undefined`
 // for anything else.
@@ -85,8 +159,7 @@ function eventData(part: string): Map<string, string> | undefined {
   for (const [, name, raw] of part.matchAll(DATA)) {
     const value = unescape(raw!);
     // Field names are plain words as the log writes them: no reference can spell a name twice.
-    if (!/^[A-Za-z0-9 ]{1,64}$/u.test(name!) || values.has(name!) || value === undefined)
-      return undefined;
+    if (!BLOCK_FIELDS.has(name!) || values.has(name!) || value === undefined) return undefined;
     values.set(name!, value);
   }
   return values;
@@ -103,11 +176,21 @@ export function blockRecords(xml: string): BlockRecord[] {
     const parts = EVENT.exec(chunk);
     const values = parts === null ? undefined : eventData(parts[2]!);
     if (parts === null || values === undefined) continue;
-    const system = parts[1]!;
+    const system = systemPart(parts[1]!);
+    if (system === undefined) continue;
+    // The event comes from Code Integrity, in its operational log.
+    if (
+      attribute(system.get('Provider'), 'Name') !== 'Microsoft-Windows-CodeIntegrity' ||
+      system.get('Channel')?.text !== CODE_INTEGRITY_LOG
+    )
+      continue;
     const data = (name: string) => values.get(name);
-    const id = single(system, /<EventID(?:\s[^>]*)?>([0-9]{1,5})<\/EventID>/gu);
-    const record = single(system, /<EventRecordID>([0-9]{1,15})<\/EventRecordID>/gu);
-    const systemTime = single(system, /<TimeCreated SystemTime='([^']{1,40})'\/>/gu);
+    const idText = system.get('EventID')?.text;
+    const id = idText !== undefined && /^[0-9]{1,5}$/u.test(idText) ? idText : undefined;
+    const recordText = system.get('EventRecordID')?.text;
+    const record =
+      recordText !== undefined && /^[0-9]{1,15}$/u.test(recordText) ? recordText : undefined;
+    const systemTime = attribute(system.get('TimeCreated'), 'SystemTime');
     const file = data('File Name');
     const flat = data('SHA256 Flat Hash');
     const policyName = data('PolicyName');

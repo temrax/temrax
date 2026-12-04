@@ -165,12 +165,16 @@ test(
         assert.ok(error instanceof UnconfirmedEnd);
         assert.equal(error.helper?.outcome, 'helper_start_failed');
         assert.equal(error.helper?.cause.executable, keeper);
-        assert.ok(['seal', 'identity', 'stream'].includes(error.helper!.cause.call));
+        // The launch's own failure is the first cause; the later seal and identity failures
+        // never replace it.
+        assert.equal(error.helper!.cause.call, 'stream');
         return true;
       },
     );
     const state = windows.inspect(windows.recover(folder)!);
     assert.ok(!['confirmed-end', 'launch-failed', 'crash-cleanup'].includes(state.state));
+    // A later inspection, with the helper answering again, reads the first cause from the record.
+    assert.equal('helper' in state ? state.helper?.cause.call : undefined, 'stream');
     await nextJobBlocked(folder);
   },
 );
@@ -316,7 +320,10 @@ test(
         return true;
       },
     );
-    assert.equal(supervisor.inspect(supervisor.recover(folder)!).state, 'unconfirmed');
+    const state = supervisor.inspect(supervisor.recover(folder)!);
+    assert.equal(state.state, 'unconfirmed');
+    // The keeper's failure is the job's recorded first cause.
+    assert.equal(state.state === 'unconfirmed' && state.helper?.cause.status, 2);
     await nextJobBlocked(folder);
   },
 );

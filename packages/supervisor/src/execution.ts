@@ -135,6 +135,8 @@ export function executionWith(
       startFailed = false;
     // The helper failure a reserved launch failed on: decisive only once the job's state is read.
     let launchFailure: HelperFailure | undefined;
+    // Set once the job's end is confirmed: from then on nothing cancels or revises that proof.
+    let endConfirmed = false;
     try {
       mkdirSync(slot, { recursive: true, mode: 0o700 });
       const executionSlot =
@@ -202,6 +204,7 @@ export function executionWith(
         }
       if (state.state !== 'confirmed-end')
         return { ...refused(command), started: state.state === 'crash-cleanup' };
+      endConfirmed = true;
       const drainDeadline = Date.now() + OUTPUT_STALL_MS;
       while (!closed && Date.now() < drainDeadline) await delay(10);
       if (!closed || overflow || state.output !== 'complete') throw new Error('output-incomplete');
@@ -231,6 +234,9 @@ export function executionWith(
         // Never cancel a prior reservation when this start was refused as occupied.
         throw new UnconfirmedEnd(helperRecordOf(error));
       }
+      // A confirmed end stays confirmed: an output fault after it is that fault, and nothing
+      // cancels again.
+      if (endConfirmed) throw error;
       // A launch that failed on its helper was settled by its one cancellation: no second one,
       // and nothing after it revises its proof (a confirmed end stays confirmed).
       if (launchFailure !== undefined) {

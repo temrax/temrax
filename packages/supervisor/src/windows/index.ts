@@ -13,7 +13,14 @@ import {
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { callCause, classifyHelper, HelperFailure, LaunchUnconfirmed } from '../helper.ts';
+import {
+  callCause,
+  classifyHelper,
+  HelperFailure,
+  LaunchUnconfirmed,
+  recordFirstCause,
+  withFirstCause,
+} from '../helper.ts';
 import type { HelperFailureRecord } from '../helper.ts';
 import { prepare } from './compiler.ts';
 
@@ -39,7 +46,12 @@ export type State =
       /** The helper failure that left the end unproven, when one did; its cause unchanged. */
       readonly helper?: HelperFailureRecord;
     }
-  | { readonly state: 'reserved' | 'running' | 'stop-requested'; readonly root?: Identity }
+  | {
+      readonly state: 'reserved' | 'running' | 'stop-requested';
+      readonly root?: Identity;
+      /** The job's recorded first helper failure, for diagnosis; the job has not ended. */
+      readonly helper?: HelperFailureRecord;
+    }
   | { readonly state: 'launch-failed' | 'crash-cleanup' }
   | {
       readonly state: 'confirmed-end';
@@ -234,15 +246,24 @@ function isStopRequested(folder: string, token: string) {
   }
 }
 export function reap(ticket: Ticket): State {
+  let state: State;
   try {
-    return inspectWith(prepare(ticket.slot), ticket);
+    state = inspectWith(prepare(ticket.slot), ticket);
   } catch (error) {
     // A helper that cannot be built or run answers nothing about the job: unproven, cause kept.
-    return error instanceof HelperFailure
-      ? unknown('helper-failed', error)
-      : unknown('record-unreadable');
+    state =
+      error instanceof HelperFailure
+        ? unknown('helper-failed', error)
+        : unknown('record-unreadable');
   }
+  // The job's first helper failure, recorded once in its generation folder, is the cause.
+  return validTicket(ticket) ? withFirstCause(directory(ticket), state) : state;
 }
+const validTicket = (t: Ticket) =>
+  typeof t.slot === 'string' &&
+  Number.isSafeInteger(t.generation) &&
+  t.generation >= 1 &&
+  nonce.test(t.token);
 export const inspect = reap;
 
 function history(slot: string): Ticket[] {
@@ -391,6 +412,8 @@ async function launchReserved(
   let errors = (): Buffer => Buffer.alloc(0);
   const failed = (report: Parameters<typeof callCause>[2]) => {
     const failure = classifyHelper(callCause(verb, exe, { stderr: errors(), ...report }), since);
+    // The launch's failure is the job's first cause, recorded before anything else can fail.
+    recordFirstCause(folder, failure.record);
     retireUnbound();
     return failure;
   };

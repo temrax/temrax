@@ -1,7 +1,9 @@
 // Failures of the supervisor's native helper (record 0007 decision 3). Every failure keeps what
 // Node and the operating system reported, unchanged; a policy block is named only when the
 // operating system recorded that its application-control policy refused exactly this helper.
-import { codeIntegrityBlock } from './windows/policy.ts';
+import { lstatSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { CODE_INTEGRITY_LOG, codeIntegrityBlock } from './windows/policy.ts';
 import type { PolicyRecord } from './windows/policy.ts';
 
 export type { PolicyRecord };
@@ -73,7 +75,16 @@ function firstLine(value: unknown): string | null {
   const text = Buffer.isBuffer(value) ? value.toString('utf8') : value;
   if (typeof text !== 'string') return null;
   const line = text.split(/\r?\n/u).find((entry) => entry.trim() !== '');
-  return line === undefined ? null : line.trim().slice(0, 4096).toWellFormed();
+  if (line === undefined) return null;
+  // Kept as escaped text: control characters as `\uXXXX`, broken surrogates replaced.
+  return line
+    .trim()
+    .slice(0, 4096)
+    .toWellFormed()
+    .replace(
+      /[\u0000-\u001f\u007f-\u009f]/gu,
+      (character) => '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'),
+    );
 }
 
 /** The cause of one call, read exactly from what Node returned or threw. */
@@ -145,6 +156,100 @@ export function helperRecordOf(error: unknown): HelperFailureRecord | null {
   if (error instanceof Error && 'helper' in error && error.helper !== null)
     return (error.helper as HelperFailureRecord | undefined) ?? null;
   return null;
+}
+
+// The first helper failure of a job lives in one place: a record in the job's generation folder,
+// written once (the first write wins, an existing record is never replaced). Every later answer
+// about the job reads its cause from there. The record is diagnostic: it never decides a release.
+const FIRST_CAUSE = 'helper-failure';
+const MAX_FIRST_CAUSE_BYTES = 64 * 1024;
+
+/** Records `record` as the job's first helper failure unless one is recorded already. */
+export function recordFirstCause(folder: string, record: HelperFailureRecord): void {
+  try {
+    writeFileSync(join(folder, FIRST_CAUSE), JSON.stringify(record), {
+      flag: 'wx',
+      flush: true,
+      mode: 0o600,
+    });
+  } catch {
+    // Recorded before (the first write won), or the folder takes no record: the failure still
+    // travels with the answer that saw it.
+  }
+}
+
+const OUTCOMES = new Set(['policy_blocked', 'helper_start_failed']);
+const EVIDENCE = new Set(['recorded', 'no_record', 'unreadable', 'not_queried', 'not_offered']);
+const keysAre = (value: object, keys: readonly string[]) => {
+  const own = Object.keys(value);
+  return own.length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+};
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const textOrNull = (value: unknown) => value === null || typeof value === 'string';
+const integerOrNull = (value: unknown) => value === null || Number.isSafeInteger(value);
+
+// A recorded failure read exactly: every field of the record's form and nothing else.
+function readFailureRecord(value: unknown): HelperFailureRecord | undefined {
+  if (!isObject(value) || !keysAre(value, ['outcome', 'cause', 'evidence', 'policy'])) return;
+  const { outcome, cause, evidence, policy } = value;
+  if (
+    !OUTCOMES.has(outcome as string) ||
+    !EVIDENCE.has(evidence as string) ||
+    !isObject(cause) ||
+    !keysAre(cause, ['call', 'executable', 'code', 'errno', 'status', 'signal', 'detail']) ||
+    typeof cause.call !== 'string' ||
+    typeof cause.executable !== 'string' ||
+    !textOrNull(cause.code) ||
+    !integerOrNull(cause.errno) ||
+    !integerOrNull(cause.status) ||
+    !textOrNull(cause.signal) ||
+    !textOrNull(cause.detail)
+  )
+    return;
+  const blocked = outcome === 'policy_blocked';
+  if (blocked !== (evidence === 'recorded') || blocked !== (policy !== null)) return;
+  if (
+    policy !== null &&
+    (!isObject(policy) ||
+      !keysAre(policy, ['log', 'event', 'record', 'time', 'policyName', 'policyId', 'status']) ||
+      policy.log !== CODE_INTEGRITY_LOG ||
+      policy.event !== 3077 ||
+      !Number.isSafeInteger(policy.record) ||
+      typeof policy.time !== 'string' ||
+      typeof policy.policyName !== 'string' ||
+      typeof policy.policyId !== 'string' ||
+      typeof policy.status !== 'string')
+  )
+    return;
+  return value as unknown as HelperFailureRecord;
+}
+
+/** The job's recorded first helper failure, or `undefined` when none is recorded exactly. */
+export function firstCause(folder: string): HelperFailureRecord | undefined {
+  try {
+    const path = join(folder, FIRST_CAUSE);
+    if (!lstatSync(path).isFile()) return undefined;
+    const bytes = readFileSync(path);
+    if (bytes.length > MAX_FIRST_CAUSE_BYTES) return undefined;
+    return readFailureRecord(JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * An answer about the job in `folder` with its first cause: an unproven answer's own helper
+ * failure is recorded if none is, and every answer short of an ending one carries the recorded
+ * first failure. Ending answers are returned as they are; the record never turns an answer into
+ * another.
+ */
+export function withFirstCause<S extends { readonly state: string }>(folder: string, state: S): S {
+  if (ending.has(state.state)) return state;
+  const own = (state as { readonly helper?: HelperFailureRecord }).helper;
+  if (own !== undefined) recordFirstCause(folder, own);
+  const first = firstCause(folder);
+  return first === undefined ? state : { ...state, helper: first };
 }
 
 /** The ending states: the job's tree is proven gone, or its end is confirmed. */
