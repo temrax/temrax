@@ -1,0 +1,418 @@
+// The `vitest` runner against an invented project and reports in the shapes Vitest 4 writes
+// (probed against Vitest 4.1.10; names and paths invented). Claim 18 at the runner boundary.
+import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { identifyStep, type StepDraft } from '@temrax/core/evidence';
+import { stepDraftIsCanonical } from '@temrax/schema/verify';
+import { resultsPath, vitestRunner, vitestTestCommand } from '@temrax/runner-vitest';
+
+const launcher = 'node_modules/vitest/vitest.mjs';
+const vitestPackage = {
+  'node_modules/vitest/package.json': JSON.stringify({
+    name: 'vitest',
+    version: '4.1.10',
+    bin: { vitest: './vitest.mjs' },
+  }),
+  [launcher]: '',
+};
+const manifest = JSON.stringify({ devDependencies: { vitest: '4.1.10' } });
+const report = '.temrax/reports/vitest.xml';
+const results = '.temrax/reports/vitest.results.json';
+
+function project(t: TestContext, files: Readonly<Record<string, string>>): string {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-runner-vitest-')));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(root, path)), { recursive: true });
+    writeFileSync(join(root, path), text);
+  }
+  return root;
+}
+const toy = (extra: Readonly<Record<string, string>> = {}) => ({
+  'package.json': manifest,
+  ...vitestPackage,
+  'src/a.test.ts': '',
+  'src/b.spec.mts': '',
+  'node_modules/x/c.test.ts': '',
+  'src/helper.ts': '',
+  ...extra,
+});
+
+function step(members: readonly string[], overrides: Partial<StepDraft> = {}) {
+  const draft: StepDraft = {
+    label: 'vitest',
+    class: 'test',
+    testKind: 'vitest',
+    runner: 'vitest',
+    members: [...members],
+    command: vitestTestCommand(launcher, report),
+    inputs: 'repository',
+    outputs: [results, report],
+    resources: [],
+    needs: { window: false, capture: false },
+    fixed: false,
+    risks: [],
+    criteria: [],
+    ...overrides,
+  };
+  return identifyStep(draft);
+}
+
+type Outcome = 'passed' | 'failed' | 'skipped';
+/** A Vitest JUnit report: one suite per file, cases as `[name, outcome]`. */
+function junit(files: Readonly<Record<string, readonly (readonly [string, Outcome])[]>>): Buffer {
+  const suites = Object.entries(files).map(([file, cases]) => {
+    const failures = cases.filter(([, outcome]) => outcome === 'failed').length;
+    const skipped = cases.filter(([, outcome]) => outcome === 'skipped').length;
+    const body = cases
+      .map(([name, outcome]) =>
+        outcome === 'failed'
+          ? `<testcase classname="${file}" name="${name}"><failure message="toy">toy</failure></testcase>`
+          : outcome === 'skipped'
+            ? `<testcase classname="${file}" name="${name}"><skipped/></testcase>`
+            : `<testcase classname="${file}" name="${name}"></testcase>`,
+      )
+      .join('');
+    return `<testsuite name="${file}" hostname="toy-host" tests="${cases.length}" failures="${failures}" errors="0" skipped="${skipped}">${body}</testsuite>`;
+  });
+  return Buffer.from(
+    `<?xml version="1.0" encoding="UTF-8" ?><testsuites>${suites.join('')}</testsuites>`,
+  );
+}
+const absolute = (root: string, file: string) => join(root, file).split('\\').join('/');
+/** A `vitest list --json` answer: one entry per executable case, absolute files. */
+const listing = (root: string, entries: readonly (readonly [string, string])[]) =>
+  Buffer.from(
+    JSON.stringify(entries.map(([file, name]) => ({ name, file: absolute(root, file) }))),
+  );
+/** A case of Vitest's JSON results: title, status and, where it has any, its failure messages. */
+type ResultCase =
+  | readonly [title: string, status: string]
+  | readonly [title: string, status: string, failureMessages: readonly string[]];
+/** Vitest's JSON results: per file its cases. */
+function jsonResults(root: string, files: Readonly<Record<string, readonly ResultCase[]>>): Buffer {
+  return Buffer.from(
+    JSON.stringify({
+      numTotalTests: 0,
+      success: true,
+      testResults: Object.entries(files).map(([file, cases]) => ({
+        name: absolute(root, file),
+        status: 'passed',
+        // A case's name as the report writes it: its describe titles and title joined by ` > `.
+        assertionResults: cases.map(([name, status, failureMessages = []]) => ({
+          ancestorTitles: name.split(' > ').slice(0, -1),
+          fullName: name.split(' > ').join(' '),
+          title: name.split(' > ').at(-1),
+          status,
+          failureMessages,
+        })),
+      })),
+    }),
+  );
+}
+
+test('candidates are the files of Vitest’s default pattern, confirmed later by its listing', (t) => {
+  const root = project(t, toy());
+  const runner = vitestRunner({ root });
+  assert.deepEqual(runner.tests(), {
+    outcome: 'found',
+    files: ['src/a.test.ts', 'src/b.spec.mts'],
+    definite: false,
+  });
+  assert.equal(runner.wholeSuite, true);
+});
+
+test('a project without Vitest has none of its tests; a broken or uninstalled one is unknown', (t) => {
+  const other = project(t, { 'package.json': '{}', 'src/a.test.ts': '' });
+  assert.deepEqual(vitestRunner({ root: other }).tests(), {
+    outcome: 'found',
+    files: [],
+    definite: true,
+  });
+  const broken: readonly Readonly<Record<string, string>>[] = [
+    { 'package.json': '{' },
+    { 'package.json': '{"devDependencies":[]}' },
+    // A dependency entry that is no version string is a manifest npm and pnpm refuse.
+    toy({ 'package.json': '{"devDependencies":{"vitest":null}}' }),
+    toy({ 'package.json': '{"dependencies":{"vitest":4}}' }),
+    // Vitest applies but its default pattern finds nothing: its configuration may run other files.
+    { 'package.json': manifest, ...vitestPackage, 'src/a.check.ts': '' },
+    { 'package.json': manifest, 'src/a.test.ts': '' },
+  ];
+  for (const files of broken)
+    assert.deepEqual(vitestRunner({ root: project(t, files) }).tests(), { outcome: 'unknown' });
+});
+
+test('the command and listing run the whole suite as Vitest selects it, no retry, no focus', (t) => {
+  const root = project(t, toy());
+  const runner = vitestRunner({ root });
+  const [obligation] = runner.obligations(['src/a.test.ts']);
+  assert.deepEqual(runner.command(obligation!, report), {
+    tool: 'node',
+    args: [
+      launcher,
+      'run',
+      '--reporter=junit',
+      '--reporter=json',
+      `--outputFile.junit=${report}`,
+      `--outputFile.json=${results}`,
+      '--retry=0',
+      '--allowOnly=false',
+    ],
+    cwd: '.',
+  });
+  assert.deepEqual(runner.outputs(report), [results, report]);
+  assert.equal(resultsPath(report), results);
+  assert.deepEqual(runner.listing(obligation!, '.temrax/reports/vitest.list.json'), {
+    tool: 'node',
+    args: [launcher, 'list', '--json=.temrax/reports/vitest.list.json', '--allowOnly=false'],
+    cwd: '.',
+    report: '.temrax/reports/vitest.list.json',
+    stdout: false,
+  });
+  assert.equal(runner.reportsOnStdout, false);
+  assert.equal(stepDraftIsCanonical(step(['src/a.test.ts'])), true);
+});
+
+test('the runner qualifies only the step it builds', (t) => {
+  const root = project(t, toy());
+  const runner = vitestRunner({ root });
+  const own = step(['src/a.test.ts']);
+  assert.deepEqual(runner.qualify(own), { outcome: 'qualified', reason: null });
+  const passedThrough = {
+    ...own,
+    command: { ...own.command, args: [...own.command.args, '--globals'] },
+  };
+  for (const draft of [
+    passedThrough,
+    { ...own, runner: 'node' },
+    { ...own, outputs: [report] },
+    { ...own, outputs: ['.temrax/reports/other.json', report] },
+  ])
+    assert.deepEqual(runner.qualify(draft), { outcome: 'blocked', reason: 'runner_unqualified' });
+  assert.deepEqual(runner.qualify({ ...own, needs: { window: false, capture: true } }), {
+    outcome: 'blocked',
+    reason: 'capture_unproven',
+  });
+});
+
+test('the inventory counts listed cases per member; anything else refuses', (t) => {
+  const root = project(t, toy());
+  const runner = vitestRunner({ root });
+  const own = step(['src/a.test.ts', 'src/b.spec.mts']);
+  const listed = listing(root, [
+    ['src/a.test.ts', 'a > one'],
+    ['src/a.test.ts', 'a > two'],
+    ['src/b.spec.mts', 'b'],
+  ]);
+  assert.deepEqual(runner.inventory(listed, own), [
+    { path: 'src/a.test.ts', testKind: 'vitest', cases: 2 },
+    { path: 'src/b.spec.mts', testKind: 'vitest', cases: 1 },
+  ]);
+  for (const bytes of [
+    // A file Vitest's configuration runs that the runner does not own blocks the start.
+    listing(root, [['src/other.check.ts', 'x']]),
+    Buffer.from('{}'),
+    Buffer.from('[]'),
+    Buffer.from(
+      JSON.stringify([{ name: 'a', file: absolute(root, 'src/a.test.ts'), projectName: 1 }]),
+    ),
+    Buffer.from(JSON.stringify([{ name: 'a', file: absolute(root, 'src/a.test.ts'), extra: 1 }])),
+  ])
+    assert.throws(() => runner.inventory(bytes, own), { name: 'VitestReportRefusal' });
+});
+
+const read = (
+  root: string,
+  input: Partial<Parameters<ReturnType<typeof vitestRunner>['read']>[0]>,
+) =>
+  vitestRunner({ root }).read({
+    report: junit({}),
+    outputs: [jsonResults(root, {})],
+    listing: null,
+    step: step(['src/a.test.ts', 'src/b.spec.mts']),
+    exit: 0,
+    ...input,
+  });
+
+test('a report that agrees with the listing case by case reads; counts follow the report', (t) => {
+  const root = project(t, toy());
+  const evidence = read(root, {
+    report: junit({
+      'src/a.test.ts': [
+        ['a &gt; one', 'passed'],
+        ['a &gt; two', 'failed'],
+        ['a &gt; later', 'skipped'],
+      ],
+    }),
+    outputs: [
+      jsonResults(root, {
+        'src/a.test.ts': [
+          ['a > one', 'passed'],
+          ['a > two', 'failed', ['toy']],
+          ['a > later', 'skipped'],
+        ],
+      }),
+    ],
+    listing: listing(root, [
+      ['src/a.test.ts', 'a > one'],
+      ['src/a.test.ts', 'a > two'],
+    ]),
+    exit: 1,
+  });
+  assert.deepEqual(evidence, {
+    cases: { total: 3, passed: 1, failed: 1, skipped: 1 },
+    files: [{ path: 'src/a.test.ts', testKind: 'vitest', cases: 3, failed: 1 }],
+    fingerprint: null,
+    images: [],
+  });
+});
+
+test('a report that is not its listing, a retried pass or an empty run is no result', (t) => {
+  const root = project(t, toy());
+  const passingA = junit({ 'src/a.test.ts': [['a', 'passed']] });
+  const aResults = jsonResults(root, { 'src/a.test.ts': [['a', 'passed']] });
+  const aListed = listing(root, [['src/a.test.ts', 'a']]);
+  const refusals: readonly [string, string, Parameters<typeof read>[1]][] = [
+    ['no listing', 'missing_listing', { report: passingA, outputs: [aResults] }],
+    [
+      'an empty listing',
+      'empty_listing',
+      { report: passingA, outputs: [aResults], listing: Buffer.from('[]') },
+    ],
+    [
+      'a listed case that did not run',
+      'listing_mismatch',
+      {
+        report: passingA,
+        outputs: [aResults],
+        listing: listing(root, [
+          ['src/a.test.ts', 'a'],
+          ['src/b.spec.mts', 'b'],
+        ]),
+      },
+    ],
+    [
+      'a passed case in place of the listed one',
+      'listing_mismatch',
+      {
+        report: junit({ 'src/a.test.ts': [['substitute', 'passed']] }),
+        outputs: [jsonResults(root, { 'src/a.test.ts': [['substitute', 'passed']] })],
+        listing: aListed,
+      },
+    ],
+    [
+      'a listed case passed twice',
+      'listing_mismatch',
+      {
+        report: junit({
+          'src/a.test.ts': [
+            ['a', 'passed'],
+            ['a', 'passed'],
+          ],
+        }),
+        outputs: [
+          jsonResults(root, {
+            'src/a.test.ts': [
+              ['a', 'passed'],
+              ['a', 'passed'],
+            ],
+          }),
+        ],
+        listing: aListed,
+      },
+    ],
+    [
+      'a case that passed only on a retry',
+      'retried_case',
+      {
+        report: passingA,
+        outputs: [jsonResults(root, { 'src/a.test.ts': [['a', 'passed', ['first attempt']]] })],
+        listing: aListed,
+      },
+    ],
+    [
+      'results that pass other cases than the report',
+      'results_mismatch',
+      { report: passingA, outputs: [jsonResults(root, {})], listing: aListed },
+    ],
+    [
+      'unreadable results',
+      'unreadable_results',
+      { report: passingA, outputs: [Buffer.from('[]')], listing: aListed },
+    ],
+    ['no results', 'foreign_step', { report: passingA, outputs: [], listing: aListed }],
+    [
+      'results that fail the passed case and pass another of the same file',
+      'results_mismatch',
+      {
+        report: passingA,
+        outputs: [
+          jsonResults(root, {
+            'src/a.test.ts': [
+              ['a', 'failed', ['toy']],
+              ['b', 'passed'],
+            ],
+          }),
+        ],
+        listing: aListed,
+      },
+    ],
+    [
+      'results that name only another case of the same file',
+      'results_mismatch',
+      {
+        report: passingA,
+        outputs: [jsonResults(root, { 'src/a.test.ts': [['other', 'passed']] })],
+        listing: aListed,
+      },
+    ],
+    [
+      'an exit code that contradicts the report',
+      'inconsistent_exit',
+      { report: passingA, outputs: [aResults], listing: aListed, exit: 1 },
+    ],
+    [
+      'a file outside the members',
+      'foreign_file',
+      {
+        report: junit({ 'src/other.test.ts': [['a', 'passed']] }),
+        outputs: [aResults],
+        listing: aListed,
+      },
+    ],
+    [
+      'a case outside a file suite',
+      'unreadable_report',
+      {
+        report: Buffer.from('<testsuites><testcase name="a"/></testsuites>'),
+        outputs: [aResults],
+        listing: aListed,
+      },
+    ],
+  ];
+  for (const [reason, code, input] of refusals)
+    assert.throws(() => read(root, input), { name: 'VitestReportRefusal', code }, reason);
+  assert.equal(
+    read(root, { report: passingA, outputs: [aResults], listing: aListed }).cases.passed,
+    1,
+  );
+});
+
+test('a file that fails to load is a failing case outside the listing: red, never refused', (t) => {
+  const root = project(t, toy());
+  const evidence = read(root, {
+    report: junit({
+      'src/a.test.ts': [['src/a.test.ts', 'failed']],
+      'src/b.spec.mts': [['b', 'passed']],
+    }),
+    outputs: [jsonResults(root, { 'src/b.spec.mts': [['b', 'passed']] })],
+    listing: listing(root, [['src/b.spec.mts', 'b']]),
+    exit: 1,
+  });
+  assert.deepEqual(evidence.cases, { total: 2, passed: 1, failed: 1, skipped: 0 });
+});
