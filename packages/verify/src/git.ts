@@ -190,7 +190,7 @@ export async function isAncestor(target: GitRepository, older: string, newer: st
   throw new VerifyRefusal('git_failed');
 }
 
-interface TreeEntry {
+export interface TreeEntry {
   readonly mode: string;
   readonly object: string;
   readonly path: string;
@@ -322,6 +322,29 @@ async function holdsSpecialEntry(target: GitRepository, entries: readonly TreeEn
   }
   return false;
 }
+
+/**
+ * Whether the commit's tree is still on disk exactly, as `isWorkingTreeClean` checks it, without
+ * the check for untracked files: the outputs and reports of verification's own steps are untracked
+ * and may be there. Verification checks it right before and after each dispatch.
+ */
+export async function isTreeIntact(target: GitRepository, commit: string) {
+  const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
+  if (staged.code === 1) return false;
+  if (staged.code !== 0) throw new VerifyRefusal('git_failed');
+  const entries = await treeEntries(target, commit);
+  if (!(await isTreeOnDisk(target, entries))) return false;
+  return !(await holdsSpecialEntry(target, entries));
+}
+
+/** Every file, link and folder of the commit's tree with its mode and object, as Git lists it. */
+export async function trackedEntries(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly TrackedEntry[]> {
+  return treeEntries(target, commit);
+}
+export type TrackedEntry = TreeEntry;
 
 /** Whether the commit's tree holds a gitlink (a submodule) anywhere. */
 export async function hasGitlink(target: GitRepository, commit: string): Promise<boolean> {

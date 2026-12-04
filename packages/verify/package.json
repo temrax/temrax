@@ -32,6 +32,8 @@
   },
   "dependencies": {
     "@temrax/core": "workspace:0.0.0",
-    "@temrax/schema": "workspace:0.0.0"
+    "@temrax/schema": "workspace:0.0.0",
+    "@temrax/slots": "workspace:0.0.0",
+    "@temrax/supervisor": "workspace:0.0.0"
   }
 }
