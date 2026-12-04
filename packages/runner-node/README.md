@@ -9,8 +9,10 @@ entry layer composes it with `@temrax/stack-node`. Design:
 - **Tests:** the files the project's `test` script `node --test <patterns…>` names, found as Node's
   test runner finds them; any other script or a broken manifest is unknown; only a project without
   a `test` script, or whose script plainly runs `vitest` or `playwright`, has none of its tests.
-- **Command:** `node --test` with `--test-reporter=junit`, `--test-reporter-destination=<report>`
-  and the members; tool `node`, which the core resolves to the project's own Node.
+- **Command:** `node --test` with `--test-reporter=junit`, `--test-reporter-destination=<report>`,
+  `--` and the members; tool `node`, which the core resolves to the project's own Node. A test
+  file whose path starts with `-` makes the suite unknown (Node's child process would read it as
+  an option).
 - **Qualification:** only the exact step it builds; an image obligation is `capture_unproven`.
 - **Inventory:** no list mode; the case inventory is the run's own report.
 - **Evidence:** leaf `<testcase>`s per member; Node's entry for a whole file is never a case, and a

@@ -52,6 +52,7 @@ test('the command is node --test with the JUnit reporter and a canonical step', 
       '--test',
       '--test-reporter=junit',
       '--test-reporter-destination=.temrax/reports/node.xml',
+      '--',
       'a.test.mjs',
       'sub/b.test.ts',
     ],
@@ -171,4 +172,26 @@ test('evidence of a step the runner did not build refuses', (t) => {
   const runner = nodeRunner({ root });
   const foreign = { id: 'f'.repeat(64), ...step(['a.test.mjs'], { runner: 'vitest' }) };
   assert.throws(() => runner.evidence(new Uint8Array(), foreign, 0), { name: 'NodeReportRefusal' });
+});
+
+test('a test file Node would read as an option makes the suite unknown, never a command', (t) => {
+  const root = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "*.test.mjs"' } }),
+    '--import=payload.test.mjs': oneTest,
+    'a.test.mjs': oneTest,
+  });
+  assert.deepEqual(nodeRunner({ root }).tests(), { outcome: 'unknown' });
+  const runner = nodeRunner({ root });
+  assert.deepEqual(runner.qualify(step(['--import=payload.test.mjs', 'a.test.mjs'])), {
+    outcome: 'blocked',
+    reason: 'runner_unqualified',
+  });
+  const nested = project(t, {
+    'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
+    'test/--x.test.mjs': oneTest,
+  });
+  assert.deepEqual(nodeRunner({ root: nested }).tests(), {
+    outcome: 'found',
+    files: ['test/--x.test.mjs'],
+  });
 });

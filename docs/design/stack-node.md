@@ -41,11 +41,13 @@ a command. Project tools, the check and the tests alike, run the project's confi
 with the run's permissions (record 0004 decision 10: no sandbox); what they write is not the
 adapter's to bound.
 
-**The `node` runner.** It runs `node --test` over the step's members with `--test-reporter=junit`
-and `--test-reporter-destination=<report>` and reads that report: Node's own JUnit reporter
+**The `node` runner.** It runs `node --test` with `--test-reporter=junit`,
+`--test-reporter-destination=<report>` and `--` before the step's members, and reads that report: Node's own JUnit reporter
 (<https://nodejs.org/api/test.html#test-reporters>), so a project on `node --test` needs no other
 test runner. Its test files are the ones its `test` script `node --test <patterns…>` names, found
-as Node's test runner finds them (the same glob with `node_modules` excluded); a `node --test`
+as Node's test runner finds them (the same glob with `node_modules` excluded); a file whose path
+starts with `-` (Node hands each file to a child process, which would read it as an option), a
+`node --test`
 script of another shape, any other script or a broken manifest is unknown; only a project without
 a `test` script, or whose script plainly runs the tool of another shipped runner (`vitest …`,
 `playwright …`), has no tests of this runner, so a runner that does not apply never blocks the
@@ -61,18 +63,23 @@ others. It qualifies only the exact step it builds (`runner_unqualified` otherwi
   it; a skipped case with a failure of any other kind is no result.
 - Every case must come from a member and every member must appear; the exit code must be 1 exactly
   when a case failed and 0 otherwise; anything else, or a missing or unreadable report, is no
-  result (`tool_failed`).
+  result (`tool_failed`). Node's report drops the failure of a test that fails after its passing
+  subtests; the exit code then contradicts the report and the step is no result, never green.
 - A `node --test` started with `NODE_TEST_CONTEXT` set, or with a report folder that does not
   exist, writes no report and exits without failure: no result, never green.
 - The adapter reads a report only as a regular file reached without a link from the checkout
   root.
 
 **JUnit reader (REQ-STACK-002).** `readJUnit(bytes)` accepts the subset Node, Vitest and Playwright
-write: UTF-8 up to 32 MiB, an optional XML 1.0 declaration, comments, the ten JUnit elements with
-their allowed children, attributes, text, CDATA and the five predefined and numeric references. A
-document type, processing instruction, namespace, unknown element or reference, mixed content in a
-structural element, a case without a name, two skip marks or two outcomes other than a skip with a
-failure (`skipped_failure`, the runner's reading) refuses the whole report.
+write: UTF-8 up to 32 MiB, an optional XML 1.0 declaration (lowercase names, XML white space),
+comments, the ten JUnit elements with their allowed children, attributes, text, CDATA and the five
+predefined and numeric references. A document type, processing instruction, namespace, unknown
+element or reference, mixed content in a structural element, a case without a name, two skip marks
+or two outcomes other than a skip with a failure (`skipped_failure`, the runner's reading) refuses
+the whole report. So do counts that contradict the cases, as all three reporters write them: a
+suite's `tests` is its number of direct cases and suites, its `failures` plus `errors` the
+number of those that failed, its `skipped` at least its skipped cases; the root's counts, where
+written, are totals; `disabled` is 0.
 
 **What the core does with it (later packages).** Resolve the tool `node` to the project's own Node
 from trusted settings, never Temrax's; create each step's output folders and remove stale outputs

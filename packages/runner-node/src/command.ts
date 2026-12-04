@@ -10,13 +10,29 @@ export const nodeRunnerName = 'node';
 export const nodeRunnerVersion = 1;
 export const nodeTestKind = 'node';
 
-/** `node --test --test-reporter=junit --test-reporter-destination=<report> <members…>`. */
+/**
+ * `node --test --test-reporter=junit --test-reporter-destination=<report> -- <members…>`: `--` ends
+ * Node's options, so a member is always a file. Node hands each file to a child process as its
+ * argument, where a path that starts with `-` would still be read as an option: such a member is
+ * never proposed (see `isLiteralMember`).
+ */
 export function nodeTestCommand(members: readonly string[], report: string): StepCommand {
   return {
     tool: 'node',
-    args: ['--test', '--test-reporter=junit', `--test-reporter-destination=${report}`, ...members],
+    args: [
+      '--test',
+      '--test-reporter=junit',
+      `--test-reporter-destination=${report}`,
+      '--',
+      ...members,
+    ],
     cwd: '.',
   };
+}
+
+/** Whether Node's child process reads `member` as a file, not as an option. */
+export function isLiteralMember(member: string): boolean {
+  return !member.startsWith('-');
 }
 
 /** Whether `step` is exactly a test step this runner builds; it vouches for nothing else. */
@@ -24,6 +40,7 @@ export function isNodeTestStep(step: StepDraft): boolean {
   if (step.class !== 'test' || step.runner !== nodeRunnerName || step.testKind !== nodeTestKind)
     return false;
   if (step.members.length === 0 || step.outputs.length !== 1 || step.needs.window) return false;
+  if (!step.members.every(isLiteralMember)) return false;
   const expected = nodeTestCommand(step.members, step.outputs[0]!);
   return (
     step.command.tool === expected.tool &&

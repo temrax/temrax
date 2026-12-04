@@ -13,6 +13,7 @@ import type {
 import type { Listing } from '@temrax/schema/stack-protocol';
 import type { StepBody, StepCommand } from '@temrax/schema/verify';
 import {
+  isLiteralMember,
   isNodeTestStep,
   nodeRunnerName,
   nodeRunnerVersion,
@@ -90,7 +91,10 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
       const script = readNodeTestScript(lookup.script);
       if (script.outcome === 'other') return { outcome: 'found', files: [] };
       if (script.outcome === 'unknown') return { outcome: 'unknown' };
-      return { outcome: 'found', files: findNodeTestFiles(root, script.patterns) };
+      const files = findNodeTestFiles(root, script.patterns);
+      // A test file Node's child would read as an option cannot be run as a file: unknown.
+      if (!files.every(isLiteralMember)) return { outcome: 'unknown' };
+      return { outcome: 'found', files };
     },
     command: nodeTestCommand,
     reportsOnStdout: false,

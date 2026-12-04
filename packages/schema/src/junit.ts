@@ -273,15 +273,16 @@ function decodeUtf8(bytes: Uint8Array): string {
   return text;
 }
 
+/**
+ * The XML declaration as XML 1.0 defines it: lowercase names in their order, XML white space only,
+ * version `1.0`, encoding UTF-8 (the encoding name is the one part matched without regard to case).
+ */
+const declarationPattern =
+  /^<\?xml[ \t\r\n]+version[ \t\r\n]*=[ \t\r\n]*(["'])1\.0\1(?:[ \t\r\n]+encoding[ \t\r\n]*=[ \t\r\n]*(["'])[Uu][Tt][Ff]-8\2)?(?:[ \t\r\n]+standalone[ \t\r\n]*=[ \t\r\n]*(["'])(?:yes|no)\3)?[ \t\r\n]*$/u;
+
 function readDeclaration(cursor: Cursor): void {
   if (!cursor.startsWith('<?xml')) return;
-  const declaration = cursor.until('?>');
-  if (
-    !/^<\?xml\s+version\s*=\s*(["'])1\.0\1(?:\s+encoding\s*=\s*(["'])utf-8\2)?(?:\s+standalone\s*=\s*(["'])(?:yes|no)\3)?\s*$/iu.test(
-      declaration,
-    )
-  )
-    refuse('invalid_xml');
+  if (!declarationPattern.test(cursor.until('?>'))) refuse('invalid_xml');
 }
 
 function attribute(element: Element, name: string): string | null {
@@ -328,6 +329,83 @@ function caseOf(testcase: Element, suites: readonly string[]): JUnitCase {
   };
 }
 
+type CounterName = 'tests' | 'failures' | 'errors' | 'skipped' | 'disabled';
+const counterPattern = /^(?:0|[1-9][0-9]{0,15})$/u;
+
+/** A count the reporter wrote, `null` when absent; anything but a decimal count refuses. */
+function counter(element: Element, name: CounterName): number | null {
+  const value = attribute(element, name);
+  if (value === null) return null;
+  if (!counterPattern.test(value)) refuse('invalid_report');
+  return Number(value);
+}
+const failingOutcomes: ReadonlySet<JUnitOutcome> = new Set<JUnitOutcome>([
+  'failed',
+  'errored',
+  'skipped_failure',
+]);
+const skippedOutcomes: ReadonlySet<JUnitOutcome> = new Set<JUnitOutcome>([
+  'skipped',
+  'skipped_failure',
+]);
+function isFailingSuite(suite: Element): boolean {
+  return (counter(suite, 'failures') ?? 0) + (counter(suite, 'errors') ?? 0) > 0;
+}
+
+/**
+ * A suite's counts must agree with its own children, as Node, Vitest and Playwright write them:
+ * `tests` is the number of its direct cases and suites; `failures` plus `errors` the number of those
+ * that failed (a case with a failure, a suite with failures of its own); `skipped` at least its
+ * skipped cases and at most `tests`; `disabled` 0. A report whose counts contradict its cases is no
+ * report.
+ */
+function checkSuiteCounters(parent: Element): void {
+  for (const suite of parent.children.filter((child) => child.name === 'testsuite')) {
+    checkSuiteCounters(suite);
+    const children = suite.children.filter(
+      (child) => child.name === 'testcase' || child.name === 'testsuite',
+    );
+    const cases = children.filter((child) => child.name === 'testcase').map(outcomeOf);
+    const failing =
+      cases.filter((outcome) => failingOutcomes.has(outcome)).length +
+      children.filter((child) => child.name === 'testsuite' && isFailingSuite(child)).length;
+    const skipped = cases.filter((outcome) => skippedOutcomes.has(outcome)).length;
+    const tests = counter(suite, 'tests');
+    const failures = counter(suite, 'failures');
+    const errors = counter(suite, 'errors');
+    const skips = counter(suite, 'skipped');
+    const disabled = counter(suite, 'disabled');
+    if (tests !== null && tests !== children.length) refuse('invalid_report');
+    if ((failures !== null || errors !== null) && (failures ?? 0) + (errors ?? 0) !== failing)
+      refuse('invalid_report');
+    if (skips !== null && (skips < skipped || skips > children.length)) refuse('invalid_report');
+    if (disabled !== null && disabled !== 0) refuse('invalid_report');
+  }
+}
+
+/** The root's counts, where a reporter writes them, are totals over every case of the report. */
+function checkRootCounters(root: Element): void {
+  const outcomes: JUnitOutcome[] = [];
+  const collect = (parent: Element): void => {
+    for (const child of parent.children)
+      if (child.name === 'testcase') outcomes.push(outcomeOf(child));
+      else if (child.name === 'testsuite') collect(child);
+  };
+  collect(root);
+  const tests = counter(root, 'tests');
+  const failures = counter(root, 'failures');
+  const errors = counter(root, 'errors');
+  const skipped = counter(root, 'skipped');
+  const disabled = counter(root, 'disabled');
+  const failing = outcomes.filter((outcome) => failingOutcomes.has(outcome)).length;
+  const skips = outcomes.filter((outcome) => skippedOutcomes.has(outcome)).length;
+  if (tests !== null && tests !== outcomes.length) refuse('invalid_report');
+  if ((failures !== null || errors !== null) && (failures ?? 0) + (errors ?? 0) !== failing)
+    refuse('invalid_report');
+  if (skipped !== null && skipped !== skips) refuse('invalid_report');
+  if (disabled !== null && disabled !== 0) refuse('invalid_report');
+}
+
 /**
  * Reads a JUnit XML report from its exact bytes. Refuses `invalid_xml` for text that is not
  * well-formed in the accepted subset, `invalid_report` for a well-formed document that is not a
@@ -342,6 +420,8 @@ export function readJUnit(bytes: Uint8Array): JUnitReport {
   if (!empty) readContent(cursor, root, 1);
   skipMisc(cursor);
   if (!cursor.done()) refuse('invalid_xml');
+  checkRootCounters(root);
+  checkSuiteCounters(root);
   const cases: JUnitCase[] = [];
   let suites = 0;
   const visit = (parent: Element, names: readonly string[]): void => {

@@ -133,7 +133,14 @@ text that is not well-formed in that subset (a document type, a processing instr
 namespace prefix, a repeated attribute, an unknown or unterminated reference, a control character,
 a byte order mark) and `invalid_report` for a well-formed document of another shape (an unknown
 element or root, text or CDATA in a structural element, a case or suite without a name, a case
-with two outcomes, nesting deeper than 64, more than 32 MiB). The result lists every `testcase`
+with two outcomes other than a skip with a failure, two skip marks, counts that contradict the
+cases, nesting deeper than 64, more than 32 MiB). Counts are checked as Node, Vitest and
+Playwright write them: a suite's `tests` is its number of direct cases and suites, `failures`
+plus `errors` the number of those that failed, `skipped` at least its skipped cases and at most
+`tests`; the root's counts, where written, are totals over every case; `disabled` is 0. The
+declaration takes lowercase names and XML white space only. The result lists every `testcase`
 with the names of its enclosing suites, `classname`, `file`, its outcome (`passed`, `failed`,
-`errored`, `skipped`), its properties and its `system-out` text, and counts the suites. What a case
+`errored`, `skipped`, or `skipped_failure` for a skip with a failure, as Node writes a failing
+`todo` test), the `type` of its skip, its properties and its `system-out` text, and counts the
+suites. What a case
 means is each runner's reading.

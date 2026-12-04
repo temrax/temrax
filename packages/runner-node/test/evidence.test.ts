@@ -203,3 +203,31 @@ test('a report in a foreign namespace is no result', (t) => {
   });
   assert.equal(readNodeEvidence(real).outcome, 'read');
 });
+
+test('a report whose suite counts contradict its cases is no result', (t) => {
+  const root = project(t, { 'a.test.mjs': toyTests });
+  const real = run(root, ['a.test.mjs']);
+  const text = Buffer.from(real.report).toString('utf8');
+  const forged = text.replace(
+    /(<testsuite name="toy suite"[^>]*?) failures="0"/u,
+    '$1 failures="1"',
+  );
+  assert.notEqual(forged, text);
+  assert.deepEqual(readNodeEvidence({ ...real, report: Buffer.from(forged, 'utf8') }), {
+    outcome: 'refused',
+    reason: 'unreadable_report',
+  });
+});
+
+test('a parent test that fails after passing subtests is lost in the report: no result', (t) => {
+  const root = project(t, {
+    'parent.test.mjs': [
+      "import test from 'node:test';",
+      "test('parent', async (t) => { await t.test('child', () => {}); throw new Error('toy'); });",
+      '',
+    ].join('\n'),
+  });
+  const result = run(root, ['parent.test.mjs']);
+  assert.equal(result.exit, 1);
+  assert.deepEqual(readNodeEvidence(result), { outcome: 'refused', reason: 'inconsistent_exit' });
+});

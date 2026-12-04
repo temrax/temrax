@@ -12,7 +12,7 @@ const passing = '<testcase name="toy adds" classname="test" file="toy.test.ts"/>
 
 // Shapes as Node 24, Vitest 4 and Playwright 1.61 write them (names and paths invented).
 const nodeShape =
-  wrap(`\t<testsuite name="toy suite" time="0.1" tests="3" failures="1" skipped="1" hostname="toy-host">
+  wrap(`\t<testsuite name="toy suite" time="0.1" tests="4" failures="1" skipped="1" hostname="toy-host">
 \t\t<testcase name="adds" time="0.1" classname="test" file="toy.test.ts"/>
 \t\t<testcase name="fails" classname="test" file="toy.test.ts" failure="toy &lt;&amp;&gt; &amp;quot;q&amp;quot;">
 \t\t\t<failure type="testCodeFailure" message="toy">Error: toy &lt;&amp;&gt; "q"</failure>
@@ -108,7 +108,102 @@ test('an empty report reads as no case, never as an error or a pass', () => {
 });
 
 // Each refusal next to its permitted twin.
+const suite = (counts: string, body: string) =>
+  wrap(`<testsuite name="s" ${counts}>${body}</testsuite>`);
+const passingCase = '<testcase name="a"/>';
+const failingCase = '<testcase name="a"><failure/></testcase>';
+const skippedCase = '<testcase name="a"><skipped/></testcase>';
 const pairs: readonly (readonly [string, string, string, string])[] = [
+  [
+    'uppercase version name in the declaration',
+    '<?xml VERSION="1.0"?><testsuites/>',
+    '<?xml version="1.0"?><testsuites/>',
+    'invalid_xml',
+  ],
+  [
+    'uppercase encoding name in the declaration',
+    '<?xml version="1.0" ENCODING="UTF-8"?><testsuites/>',
+    '<?xml version="1.0" encoding="UTF-8"?><testsuites/>',
+    'invalid_xml',
+  ],
+  [
+    'white space other than XML in the declaration',
+    '<?xml version="1.0"?><testsuites/>',
+    '<?xml\tversion="1.0"?><testsuites/>',
+    'invalid_xml',
+  ],
+  [
+    'suite failures without a failing case',
+    suite('tests="1" failures="1"', passingCase),
+    suite('tests="1" failures="0"', passingCase),
+    'invalid_report',
+  ],
+  [
+    'suite without failures holding a failing case',
+    suite('tests="1" failures="0" errors="0"', failingCase),
+    suite('tests="1" failures="1" errors="0"', failingCase),
+    'invalid_report',
+  ],
+  [
+    'nested failing suite not counted by its parent',
+    suite(
+      'tests="1" failures="0"',
+      `<testsuite name="n" tests="1" failures="1">${failingCase}</testsuite>`,
+    ),
+    suite(
+      'tests="1" failures="1"',
+      `<testsuite name="n" tests="1" failures="1">${failingCase}</testsuite>`,
+    ),
+    'invalid_report',
+  ],
+  [
+    'suite test count other than its children',
+    suite('tests="2"', passingCase),
+    suite('tests="1"', passingCase),
+    'invalid_report',
+  ],
+  [
+    'suite skip count below its skipped cases',
+    suite('tests="1" skipped="0"', skippedCase),
+    suite('tests="1" skipped="1"', skippedCase),
+    'invalid_report',
+  ],
+  [
+    'disabled cases',
+    suite('disabled="1"', passingCase),
+    suite('disabled="0"', passingCase),
+    'invalid_report',
+  ],
+  [
+    'count with a leading zero',
+    suite('tests="01"', passingCase),
+    suite('tests="1"', passingCase),
+    'invalid_report',
+  ],
+  [
+    'negative count',
+    suite('failures="-1"', passingCase),
+    suite('failures="0"', passingCase),
+    'invalid_report',
+  ],
+  [
+    'root total other than its cases',
+    `<testsuites tests="2" failures="0">${passingCase}</testsuites>`,
+    `<testsuites tests="1" failures="0">${passingCase}</testsuites>`,
+    'invalid_report',
+  ],
+  [
+    'root failures without a failing case',
+    `<testsuites tests="1" failures="1" errors="0">${passingCase}</testsuites>`,
+    `<testsuites tests="1" failures="1" errors="0">${failingCase}</testsuites>`,
+    'invalid_report',
+  ],
+  [
+    'root skip total other than its skipped cases',
+    `<testsuites tests="1" skipped="0">${skippedCase}</testsuites>`,
+    `<testsuites tests="1" skipped="1">${skippedCase}</testsuites>`,
+    'invalid_report',
+  ],
   [
     'XML version other than 1.0',
     '<?xml version="1.1"?><testsuites/>',
