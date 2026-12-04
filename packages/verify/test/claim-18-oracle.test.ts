@@ -1,9 +1,9 @@
 // Counter-test of claim 18 and the execution rules of `executePlan` (REQ-VERIFY-007, REQ-VERIFY-011,
 // REQ-VERIFY-013). The oracle is the hand-written table of expected states below. It was written
-// from the contract texts alone: packages/verify/README.md ("Starting a plan", "Execution",
-// "Journal", "Execution record", "Local evidence store"), docs/requirements/verify.md, claims.md and
-// stack.md, docs/design/verify-contracts.md, record 0004, packages/schema/README.md and
-// packages/core/README.md. Signatures come from those texts and from compiler messages only.
+// from the contract texts alone: the README of this package ("Starting a plan", "Execution",
+// "Journal", "Execution record", "Local evidence store"), the verify, claims and stack
+// requirements, the verify contracts design note, record 0004, and the READMEs of the schema and
+// core packages. Signatures come from those texts and from compiler messages only.
 //
 // The execution witness is our own fake `Slots`: every `run` of a hold is counted per command,
 // independently of the journal, the records and the result the implementation reports.
