@@ -4,7 +4,8 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/replay.ts"
+    ".": "./src/replay.ts",
+    "./synthetic": "./src/synthetic.ts"
   },
   "files": [
     "dist"
@@ -17,6 +18,10 @@
       ".": {
         "types": "./dist/src/replay.d.ts",
         "default": "./dist/src/replay.js"
+      },
+      "./synthetic": {
+        "types": "./dist/src/synthetic.d.ts",
+        "default": "./dist/src/synthetic.js"
       }
     }
   },
@@ -27,6 +32,10 @@
   "devDependencies": {
     "@temrax/core": "workspace:0.0.0",
     "@temrax/resources": "workspace:0.0.0",
-    "@temrax/supervisor": "workspace:0.0.0"
+    "@temrax/runner-pytest": "workspace:0.0.0",
+    "@temrax/schema": "workspace:0.0.0",
+    "@temrax/stack-python": "workspace:0.0.0",
+    "@temrax/supervisor": "workspace:0.0.0",
+    "@temrax/verify": "workspace:0.0.0"
   }
 }

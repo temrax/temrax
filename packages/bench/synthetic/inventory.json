@@ -1,0 +1,84 @@
+{
+  "schemaVersion": 1,
+  "suite": "synthetic",
+  "stack": "python",
+  "runner": "pytest",
+  "assets": {
+    "pantry-ledger-initial": "pantry-ledger/initial",
+    "pantry-ledger-reference": "pantry-ledger/reference",
+    "pantry-ledger-oracle": "pantry-ledger/oracle",
+    "tea-timer-initial": "tea-timer/initial",
+    "tea-timer-reference": "tea-timer/reference",
+    "tea-timer-oracle": "tea-timer/oracle",
+    "trail-slug-initial": "trail-slug/initial",
+    "trail-slug-reference": "trail-slug/reference",
+    "trail-slug-oracle": "trail-slug/oracle"
+  },
+  "tasks": [
+    {
+      "id": "pantry-ledger",
+      "oracle": "pantry-ledger/oracle/test_pantry_ledger.py",
+      "cases": [
+        "test_add_counts_up",
+        "test_names_ignore_case_and_spaces",
+        "test_unknown_item_counts_zero",
+        "test_take_counts_down_and_clears",
+        "test_take_refuses_more_than_there_is",
+        "test_quantities_are_positive[zero]",
+        "test_quantities_are_positive[negative]",
+        "test_quantities_are_integers[float]",
+        "test_quantities_are_integers[text]",
+        "test_quantities_are_integers[bool]",
+        "test_items_have_names[empty]",
+        "test_items_have_names[spaces]",
+        "test_items_have_names[none]",
+        "test_items_are_sorted"
+      ]
+    },
+    {
+      "id": "tea-timer",
+      "oracle": "tea-timer/oracle/test_tea_timer.py",
+      "cases": [
+        "test_parse_reads_minutes_and_seconds[seconds]",
+        "test_parse_reads_minutes_and_seconds[minutes]",
+        "test_parse_reads_minutes_and_seconds[both]",
+        "test_parse_reads_minutes_and_seconds[zero-minutes]",
+        "test_parse_reads_minutes_and_seconds[long-seconds]",
+        "test_parse_refuses_what_is_no_steeping_time[empty]",
+        "test_parse_refuses_what_is_no_steeping_time[no-unit]",
+        "test_parse_refuses_what_is_no_steeping_time[space]",
+        "test_parse_refuses_what_is_no_steeping_time[order]",
+        "test_parse_refuses_what_is_no_steeping_time[negative]",
+        "test_parse_refuses_what_is_no_steeping_time[sixty]",
+        "test_parse_refuses_what_is_no_steeping_time[zero-seconds]",
+        "test_parse_refuses_what_is_no_steeping_time[zero-minutes]",
+        "test_parse_refuses_a_number",
+        "TestFormat::test_writes_the_shortest_time[seconds]",
+        "TestFormat::test_writes_the_shortest_time[minutes]",
+        "TestFormat::test_writes_the_shortest_time[both]",
+        "TestFormat::test_round_trip",
+        "TestFormat::test_refuses_no_time[zero]",
+        "TestFormat::test_refuses_no_time[negative]"
+      ]
+    },
+    {
+      "id": "trail-slug",
+      "oracle": "trail-slug/oracle/test_trail_slug.py",
+      "cases": [
+        "test_slug_of_a_title[words]",
+        "test_slug_of_a_title[spaces]",
+        "test_slug_of_a_title[accents]",
+        "test_slug_of_a_title[punctuation]",
+        "test_slug_of_a_title[capitals]",
+        "test_long_titles_stop_at_a_whole_word",
+        "test_a_first_word_longer_than_the_limit_is_cut",
+        "test_no_slug_without_letters_or_digits[empty]",
+        "test_no_slug_without_letters_or_digits[spaces]",
+        "test_no_slug_without_letters_or_digits[marks]",
+        "test_no_slug_without_letters_or_digits[dash]",
+        "test_titles_are_text",
+        "test_limit_is_positive"
+      ]
+    }
+  ]
+}

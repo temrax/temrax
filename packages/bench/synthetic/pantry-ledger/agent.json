@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "pantry-ledger",
+  "kind": "SHIP",
+  "initialState": "pantry-ledger-initial",
+  "input": "Implement the class Pantry in pantry_ledger.py, a ledger of the items on a shelf. add(item, quantity=1) puts items on the shelf and returns the new count. take(item, quantity=1) takes items off and returns the count left; it refuses with ValueError, changing nothing, to take more than there is. count(item) gives the count, 0 for an item never added. items() lists the names of the items with a count above 0, sorted. Item names are compared without case and without surrounding spaces and listed in lower case; a name that is not a string or is empty after stripping raises ValueError. Quantities are integers above 0 (a bool is no integer here): another type raises TypeError, zero or less raises ValueError."
+}
