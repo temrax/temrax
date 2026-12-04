@@ -64,10 +64,14 @@ suite's folder; a suite that finds no candidate is unknown, since its configurat
 of another pattern that no step would list, and so is one whose candidates all belong to Playwright
 (`stack-node`: a whole-suite runner whose obligation keeps no member). Command: `node node_modules/vitest/vitest.mjs run
 --root=. --reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
---retry=0 --allowOnly=false`; listing: `vitest list --root=. --json=<listing> --allowOnly=false`. Both
-bind Vitest's root to the working folder: Vitest resolves the report, results and listing against its
-root, so a configuration naming another `root` would move them out of the folder (with the bound
-root such a configuration finds its files elsewhere, and its listing names no member: refused). So a file
+--retry=0 --allowOnly=false`; listing: `vitest list --json --allowOnly=false`, its JSON on stdout,
+which the core saves at `<label>.list.json` next to the report. The test command binds Vitest's root
+to the working folder: Vitest resolves the report and results against its root, so a configuration
+naming another `root` would move them out of the folder. The listing keeps the configuration's own
+root and writes no file: it shows every file the configuration selects, wherever its root lies,
+and the report, run under the bound root, must equal it case by case; a configuration whose root
+lies elsewhere lists files outside the members (refused) or a suite the bound run does not match (no
+result), never a narrower green run. So a file
 Vitest's configuration runs outside the candidates (another pattern, or a Playwright spec Vitest
 would also run) is a listed file outside the members: the inventory fails and the start blocks. The
 listing must name at least one case; the report is read with the JUnit reader against it case by

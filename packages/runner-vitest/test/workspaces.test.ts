@@ -242,17 +242,12 @@ test('a member’s step runs its own Vitest in its folder and writes below it', 
   assert.deepEqual(runner.outputs(memberReport), [memberResults, memberReport]);
   assert.deepEqual(runner.listing(obligation!, memberListing), {
     tool: 'node',
-    args: [
-      launcher,
-      'list',
-      '--root=.',
-      '--json=.temrax/reports/vitest-w1.list.json',
-      '--allowOnly=false',
-    ],
+    args: [launcher, 'list', '--json', '--allowOnly=false'],
     cwd: 'packages/alpha',
     report: memberListing,
-    stdout: false,
+    stdout: true,
   });
+  assert.throws(() => runner.listing(obligation!, '.temrax/reports/vitest-w1.list.json'));
   // A report path outside the member's folder is no command of this member.
   assert.throws(() => runner.command(obligation!, '.temrax/reports/vitest-w1.xml'));
   const own = memberStep(root);
@@ -359,4 +354,52 @@ test('a script that runs Vitest where no manifest declares it is unknown; its tw
       definite: true,
     },
   );
+});
+
+test('a member configuration that moves the root: its listing shows the foreign file and refuses', (t) => {
+  // Probed with Vitest 4.1.10: under a configuration naming the checkout as its root, the listing
+  // (the configuration's own root) names the checkout's own test beside the member's, while a run
+  // under the bound root runs the member's only. The listing decides: a file outside the members
+  // refuses the inventory, and a report narrower than the listing is no result.
+  const root = project(t, membersOnly({ 'src/outside.test.ts': '' }));
+  const runner = vitestRunner({ root });
+  const step = memberStep(root);
+  const absolute = (file: string) => join(root, file).split('\\').join('/');
+  const moved = Buffer.from(
+    JSON.stringify([
+      { name: 'outside fails', file: absolute('src/outside.test.ts') },
+      { name: 'one > adds', file: absolute(alphaMembers[0]!) },
+    ]),
+  );
+  assert.throws(() => runner.inventory(moved, step), { code: 'foreign_file' });
+  const report = Buffer.from(
+    '<?xml version="1.0" encoding="UTF-8" ?><testsuites>' +
+      '<testsuite name="src/one.test.ts" tests="1" failures="0" errors="0" skipped="0">' +
+      '<testcase classname="src/one.test.ts" name="one &gt; adds"></testcase></testsuite></testsuites>',
+  );
+  const results = Buffer.from(
+    JSON.stringify({
+      testResults: [
+        {
+          name: absolute(alphaMembers[0]!),
+          assertionResults: [
+            { ancestorTitles: ['one'], title: 'adds', status: 'passed', failureMessages: [] },
+          ],
+        },
+      ],
+    }),
+  );
+  assert.throws(() => runner.read({ report, outputs: [results], listing: moved, step, exit: 0 }), {
+    code: 'foreign_file',
+  });
+  // A listing of the member's files that the bound run does not match case by case is no result.
+  const wider = Buffer.from(
+    JSON.stringify([
+      { name: 'one > adds', file: absolute(alphaMembers[0]!) },
+      { name: 'two', file: absolute(alphaMembers[1]!) },
+    ]),
+  );
+  assert.throws(() => runner.read({ report, outputs: [results], listing: wider, step, exit: 0 }), {
+    code: 'listing_mismatch',
+  });
 });

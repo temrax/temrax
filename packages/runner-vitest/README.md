@@ -15,10 +15,12 @@ process; the entry layer composes it with `@temrax/stack-node`. Design:
   (`readVitestSuites`): a broken manifest, an unread workspace declaration, Vitest at the root and
   in a member, a configuration file without a declaration, nested members, a Vitest not installed
   where it is declared, or a suite that finds no candidate.
-- **Command (whole suite, in the suite's folder):** `node node_modules/vitest/vitest.mjs run --reporter=junit
---reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json --retry=0
---allowOnly=false`; listing `… list --json=<listing> --allowOnly=false`. Vitest's configuration
-  selects the files; each listed file must be a member, else the inventory fails.
+- **Command (whole suite, in the suite's folder):** `node node_modules/vitest/vitest.mjs run --root=.
+--reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
+--retry=0 --allowOnly=false` (root bound to the folder, so its outputs stay there); listing `… list
+--json --allowOnly=false` on stdout under the configuration's own root. Vitest's configuration
+  selects the files; each listed file must be a member, else the inventory fails, and the report
+  must equal the listing case by case.
 - **Qualification:** only the exact step it builds; an image obligation is `capture_unproven`.
 - **Evidence:** read against the listing case by case; a missing or empty listing, a listed case
   that did not run, a passed case that was not listed, a case that passed on a retry or JSON results

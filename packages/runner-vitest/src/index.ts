@@ -112,8 +112,8 @@ export function resultsPath(report: string): string {
 
 /**
  * A path relative to the root as the command running in `folder` names it, `null` when it does not
- * lie below that folder. Vitest resolves its output paths against its own root, which every command
- * binds to the folder (`--root=.`).
+ * lie below that folder. Vitest resolves its output paths against its own root, which the test
+ * command binds to the folder (`--root=.`).
  */
 export function pathInFolder(folder: string | undefined, path: string): string | null {
   if (folder === undefined) return path;
@@ -121,9 +121,12 @@ export function pathInFolder(folder: string | undefined, path: string): string |
 }
 
 /**
- * Vitest's root bound to the working folder: a configuration that names another `root` would
- * otherwise move the report, the results and the listing out of the folder (Vitest resolves them
- * against its root), where the step does not bind them.
+ * The test command binds Vitest's root to the working folder: a configuration that names another
+ * `root` would otherwise move the report and the results out of the folder (Vitest resolves them
+ * against its root), where the step does not bind them. The listing keeps the configuration's own
+ * root, so it shows every file the configuration selects (a file outside the members refuses the
+ * inventory), writes no file, and the report, run under the bound root, must equal it case by case:
+ * a run the bound root narrows or moves is no result.
  */
 const boundRoot = '--root=.';
 
@@ -152,18 +155,19 @@ export function vitestTestCommand(launcher: string, report: string, cwd = '.'): 
 }
 
 /**
- * `vitest list --root=. --json=<listing> --allowOnly=false` in `cwd`: the executable cases, without running
- * them. The listing's `report` is relative to the root, its argument relative to `cwd`.
+ * `vitest list --json --allowOnly=false` in `cwd`, under the configuration's own root: the
+ * executable cases as JSON on stdout, without running them; the core saves stdout at `report`,
+ * relative to the root and below the folder.
  */
 export function vitestListing(launcher: string, report: string, cwd = '.'): Listing {
-  const argument = pathInFolder(cwd === '.' ? undefined : cwd, report);
-  if (argument === null) throw new VitestReportRefusal('foreign_step');
+  if (pathInFolder(cwd === '.' ? undefined : cwd, report) === null)
+    throw new VitestReportRefusal('foreign_step');
   return {
     tool: 'node',
-    args: [launcher, 'list', boundRoot, `--json=${argument}`, '--allowOnly=false'],
+    args: [launcher, 'list', '--json', '--allowOnly=false'],
     cwd,
     report,
-    stdout: false,
+    stdout: true,
   };
 }
 
