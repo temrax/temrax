@@ -75,7 +75,15 @@ export function runGit(
   return new Promise((resolve, reject) => {
     const child = execFile(
       target.git,
-      ['-c', 'protocol.allow=never', '-c', `core.hooksPath=${noHooks}`, ...args],
+      [
+        '-c',
+        'protocol.allow=never',
+        '-c',
+        `core.hooksPath=${noHooks}`,
+        '-c',
+        'core.fsmonitor=false',
+        ...args,
+      ],
       {
         cwd: target.repository,
         env: environment(),

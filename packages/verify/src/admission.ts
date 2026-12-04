@@ -78,6 +78,7 @@ function provenanceRefusal(input: AdmissionInput): Admission | null {
     checkProvenance(input.candidate.repository, [
       { role: 'verifier', location: verifierLocation },
       { role: 'git', location: input.candidate.git },
+      { role: 'git', location: input.store.git },
       ...(input.checkers ?? []),
     ]);
     return null;

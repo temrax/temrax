@@ -96,8 +96,9 @@ symbolic approval ref (even to a missing target), a ref to anything but a commit
 another mode, type or name form, or a ref name Git refuses is `approval_store_broken`.
 
 Git runs from the full path the caller gives, with an argument vector built here from an allow-list
-of plumbing subcommands, without user or system configuration, hooks, replace objects, lazy fetch
-or any transport, with literal pathspecs; the approval commits name an invented identity.
+of plumbing subcommands, without user or system configuration, hooks, a file-system monitor,
+replace objects, lazy fetch or any transport, with literal pathspecs; the approval commits name an
+invented identity.
 
 ## Starting a plan (claims 2 and 11)
 
@@ -109,7 +110,8 @@ will take part (`checkers`: the stack adapter and runner plugins; none by defaul
 failing rule decides:
 
 1. `candidate_source` or `unresolvable_source`: `checkProvenance` over this verifier
-   (`verifierLocation`), the Git executable and the further checkers, before Git runs at all.
+   (`verifierLocation`), the Git executables of the candidate and the store and the further
+   checkers, before Git runs at all.
 2. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
    commit of the repository.
 3. `dirty_tree`: the working tree or the index differs from the head (untracked files included).

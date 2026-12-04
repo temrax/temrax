@@ -206,6 +206,8 @@ test('the start refuses a Git executable or a checker from the candidate before 
   const candidate = { repository: world.toy.repository, git: ownGit };
   const viaOwnGit = await admitPlan(world.admission({ candidate }));
   assert.equal((viaOwnGit as { reason?: string }).reason, 'candidate_source');
+  const viaStoreGit = await admitPlan(world.admission({ store: { ...world.store, git: ownGit } }));
+  assert.equal((viaStoreGit as { reason?: string }).reason, 'candidate_source');
   const adapter = join(world.toy.repository, 'tools', 'adapter.mjs');
   mkdirSync(dirname(adapter), { recursive: true });
   writeFileSync(adapter, '// a candidate adapter\n');
