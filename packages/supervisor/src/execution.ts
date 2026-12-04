@@ -179,7 +179,8 @@ export function executionWith(
             ? supervisor.cancel(ticket)
             : supervisor.inspect(ticket);
         if (ending.has(state.state)) break;
-        const cause = helperOfState(state) ?? launchFailure?.record ?? null;
+        // The failure the launch failed on comes first; a later helper call never replaces it.
+        const cause = launchFailure?.record ?? helperOfState(state);
         if (state.state === 'unconfirmed' && state.reason !== 'starting') {
           if (state.reason !== 'writer-outstanding') throw new UnconfirmedEnd(cause);
           // Empty containment precedes the final pipe receipt. Keep draining while output moves.
@@ -226,15 +227,20 @@ export function executionWith(
         // Never cancel a prior reservation when this start was refused as occupied.
         throw new UnconfirmedEnd(helperRecordOf(error));
       }
-      let state: State;
+      // The launch's own failure after its ending state was read: proven, thrown as it is.
+      if (error === launchFailure) throw error;
+      // Request the end of the tree; what it answers never replaces an earlier answer.
+      let state: State | undefined;
       try {
         state = supervisor.cancel(ticket);
       } catch {
-        throw new UnconfirmedEnd(helperRecordOf(error));
+        state = undefined;
       }
-      if (!ending.has(state.state))
-        throw new UnconfirmedEnd(helperOfState(state) ?? helperRecordOf(error));
-      if (error instanceof UnconfirmedEnd || error instanceof HelperFailure) throw error;
+      if (error instanceof UnconfirmedEnd) throw error;
+      if (state === undefined || !ending.has(state.state))
+        throw new UnconfirmedEnd(
+          launchFailure?.record ?? (state && helperOfState(state)) ?? helperRecordOf(error),
+        );
       throw new Error('supervisor-execution-failed');
     } finally {
       busy = false;

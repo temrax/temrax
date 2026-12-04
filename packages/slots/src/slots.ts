@@ -773,8 +773,9 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           terminal = state;
           break;
         }
+        // The failure the launch failed on comes first; a later helper call never replaces it.
         const helper =
-          (state.state === 'unconfirmed' ? state.helper : undefined) ?? launchFailure?.record;
+          launchFailure?.record ?? (state.state === 'unconfirmed' ? state.helper : undefined);
         const unconfirmed = (reason: string): RunOutcome =>
           helper === undefined
             ? { outcome: 'unconfirmed', reason }

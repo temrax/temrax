@@ -6,7 +6,8 @@ import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import fs, { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { nativeExecution, UnconfirmedEnd } from '../src/execution.ts';
@@ -237,6 +238,43 @@ test(
     );
     assert.equal(posix.inspect(posix.recover(folder)!).state, 'launch-failed');
     await nextJobRuns(folder);
+  },
+);
+
+test(
+  'Linux: a keeper that never started and a seal that fails stay unconfirmed, never waited out',
+  onLinux,
+  async (t) => {
+    const folder = jobDirectory(t);
+    const original = fs.linkSync;
+    // The seal's exclusive link fails as it would right after the process table ran out of files.
+    fs.linkSync = ((from: string, to: string) => {
+      if (String(to).endsWith('/keeper'))
+        throw Object.assign(new Error('fixture EMFILE'), { code: 'EMFILE', errno: -24 });
+      return original(from, to);
+    }) as typeof original;
+    syncBuiltinESMExports();
+    try {
+      await assert.rejects(
+        injected(
+          {
+            spawn: (original, _file, args, ...rest) =>
+              (original as Call)(join(folder, 'no-such-keeper'), args as string[], ...rest),
+          },
+          () => nativeExecution(folder)(job(folder)),
+        ),
+        (error) => {
+          assert.ok(error instanceof UnconfirmedEnd);
+          assert.equal(error.helper?.cause.call, 'keeper');
+          assert.equal(error.helper?.cause.code, 'ENOENT');
+          return true;
+        },
+      );
+    } finally {
+      fs.linkSync = original;
+      syncBuiltinESMExports();
+    }
+    await nextJobBlocked(folder);
   },
 );
 

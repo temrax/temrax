@@ -276,22 +276,63 @@ test('release rule: a reserved launch that may have started stays an unconfirmed
   const slot = slotFolder(t);
   const ticket = { slot, generation: 1, token: randomUUID() };
   const thrown = failure('policy_blocked');
+  // A later call of the same helper failing too (for example its identity question).
+  const later = new HelperFailure({
+    ...thrown.record,
+    outcome: 'helper_start_failed',
+    cause: { ...fixtureCause, call: 'identity' },
+  }).record;
   for (const pending of [
     { state: 'unconfirmed', reason: 'starting' },
     { state: 'stop-requested' },
     { state: 'reserved' },
+    { state: 'unconfirmed', reason: 'identity-unavailable', helper: later },
   ] as State[]) {
     const fake = fakeSupervisor(async () => {
       throw new LaunchUnconfirmed(ticket, thrown);
     }, [pending, pending, pending]);
     await assert.rejects(executionWith(fake.supervisor, slot)(command(slot)), (error) => {
       assert.ok(error instanceof UnconfirmedEnd);
+      // The launch's own failure, never the later call's.
       assert.deepEqual(error.helper, thrown.record);
       return true;
     });
-    // One cancellation in the loop and one confirming it on the way out; no polling.
+    // One cancellation in the loop and one requesting the end on the way out; no polling.
     assert.equal(fake.cancels, 2);
   }
+});
+
+test('release rule: a proven helper failure or an unconfirmed end is never replaced on the way out', async (t) => {
+  const slot = slotFolder(t);
+  const ticket = { slot, generation: 1, token: randomUUID() };
+  const thrown = failure();
+  const other = failure('policy_blocked').record;
+  // The first cancellation proves the job cleaned up; a second one would answer otherwise.
+  const proven = fakeSupervisor(async () => {
+    throw new LaunchUnconfirmed(ticket, thrown);
+  }, [
+    { state: 'crash-cleanup' },
+    { state: 'unconfirmed', reason: 'cleanup-pending', helper: other },
+  ]);
+  await assert.rejects(
+    executionWith(proven.supervisor, slot)(command(slot)),
+    (error) => error === thrown,
+  );
+  assert.equal(proven.cancels, 1);
+  // An unconfirmed end keeps the cause it was raised with, whatever the closing cancel answers.
+  const first = failure().record;
+  const unproven = fakeSupervisor(
+    async () => ticket,
+    [
+      { state: 'unconfirmed', reason: 'identity-unavailable', helper: first },
+      { state: 'unconfirmed', reason: 'cleanup-pending', helper: other },
+    ],
+  );
+  await assert.rejects(executionWith(unproven.supervisor, slot)(command(slot)), (error) => {
+    assert.ok(error instanceof UnconfirmedEnd);
+    assert.equal(error.helper, first);
+    return true;
+  });
 });
 
 test('release rule: an unconfirmed state the helper caused carries its cause', async (t) => {

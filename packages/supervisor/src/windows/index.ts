@@ -353,13 +353,22 @@ async function launchReserved(
   const folder = directory(ticket);
   const verb = command.capture ? 'stream' : 'file';
   const since = Date.now();
-  // What made the launch fail, classified with its cause; the caller reads the job's state.
-  const failed = (report: Parameters<typeof callCause>[2]) =>
-    classifyHelper(callCause(verb, exe, report), since);
   // A child that never bound the exclusive keeper file cannot have created a root. Whether the
-  // seal held is read from the job's state afterwards, never assumed.
+  // seal held is read from the job's state afterwards, never assumed; a seal that fails proves
+  // nothing and replaces nothing.
   const retireUnbound = () => {
-    if (!fields(folder, 'keeper')) native(exe, ['seal', folder, ticket.token]);
+    try {
+      if (!fields(folder, 'keeper')) native(exe, ['seal', folder, ticket.token]);
+    } catch {
+      // An unreadable binding record leaves the reservation to the job's state.
+    }
+  };
+  // What made the launch fail, classified with its cause before the seal runs (a seal refused
+  // later cannot lend the launch its record); then the reservation is retired if it can be.
+  const failed = (report: Parameters<typeof callCause>[2]) => {
+    const failure = classifyHelper(callCause(verb, exe, report), since);
+    retireUnbound();
+    return failure;
   };
   let child;
   try {
@@ -384,7 +393,6 @@ async function launchReserved(
     );
   } catch (error) {
     // Node throws here when process creation failed (an application-control refusal is `UNKNOWN`).
-    retireUnbound();
     throw failed({ error });
   }
   connectIO(child, command);
@@ -396,7 +404,6 @@ async function launchReserved(
   const deadline = Date.now() + 15000;
   do {
     if (spawnError) {
-      retireUnbound();
       throw failed({ error: spawnError });
     }
     // The helper ran and reported a setup failure (the workload's own start included): no helper
@@ -409,9 +416,11 @@ async function launchReserved(
     }
     if (fields(folder, 'root')?.[0] === ticket.token) return ticket;
     if (child.exitCode !== null || child.signalCode !== null) {
-      retireUnbound();
       const reported = setup();
-      if (reported) throw new Error(reported[0]);
+      if (reported) {
+        retireUnbound();
+        throw new Error(reported[0]);
+      }
       throw failed({ status: child.exitCode, signal: child.signalCode });
     }
     await delay(25);

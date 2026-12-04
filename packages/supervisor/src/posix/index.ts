@@ -49,9 +49,17 @@ async function launchReserved(
 ): Promise<Ticket> {
   const folder = directory(ticket);
   const since = Date.now();
-  // What made the launch fail, classified with its cause; the caller reads the job's state.
-  const failed = (report: Parameters<typeof callCause>[2]) =>
-    classifyHelper(callCause('keeper', executable, report), since);
+  // What made the launch fail, classified with its cause first; then the reservation is sealed.
+  // A seal that fails proves nothing and replaces nothing: the caller reads the job's state.
+  const failed = (report: Parameters<typeof callCause>[2]) => {
+    const failure = classifyHelper(callCause('keeper', executable, report), since);
+    try {
+      seal(folder, ticket.token);
+    } catch {
+      // The reservation stays unsealed; its state stays unconfirmed.
+    }
+    return failure;
+  };
   let child;
   try {
     child = spawn(
@@ -71,7 +79,6 @@ async function launchReserved(
       },
     );
   } catch (error) {
-    seal(folder, ticket.token);
     throw failed({ error });
   }
   connectIO(child, command);
@@ -83,13 +90,11 @@ async function launchReserved(
   const deadline = Date.now() + 15000;
   do {
     if (spawnError) {
-      seal(folder, ticket.token);
       throw failed({ error: spawnError });
     }
     const state = inspect(ticket);
     if (state.state === 'confirmed-end' || ('root' in state && state.root)) return ticket;
     if (child.exitCode !== null || child.signalCode !== null) {
-      seal(folder, ticket.token);
       throw failed({ status: child.exitCode, signal: child.signalCode });
     }
     await delay(10);

@@ -115,6 +115,25 @@ test('a reserved launch that may have started stays unconfirmed with the cause a
   assert.equal((await api.status()).holds.length, 1);
 });
 
+test('a later helper failure never replaces the one the launch failed on', async (t) => {
+  const failure = new HelperFailure(record('policy_blocked'));
+  const later = {
+    ...record('helper_start_failed'),
+    cause: { ...record('helper_start_failed').cause, call: 'identity' },
+  };
+  const supervisor = failingSupervisor(
+    (slot) => new LaunchUnconfirmed(supervisor.reserve(slot), failure),
+    { state: 'unconfirmed', reason: 'identity-unavailable', helper: later },
+  );
+  const api = world(t, supervisor);
+  const hold = await api.acquire({ request: 'load' }, label);
+  assert.deepEqual(await hold.run(run), {
+    outcome: 'unconfirmed',
+    reason: 'identity-unavailable',
+    helper: failure.record,
+  });
+});
+
 test('a caller whose identity the helper cannot give is refused with the helper class', async (t) => {
   const failure = new HelperFailure(record('policy_blocked'));
   const api = openSlotsWith(
