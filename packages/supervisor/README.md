@@ -102,6 +102,12 @@ time of `csc.exe`; Linux: `cc -v`) and the flags: the executable, its `sha256` a
 source it was built from. Store folders are created with an access of their own (Windows: only the
 user) and checked like job directories (owned by the user, writable by no one else, not redirected).
 
+- **Elevated shells (Windows).** An elevated process gives new folders to the Administrators
+  group. Store folders the supervisor creates get the user as owner, so the store works from an
+  elevated shell. A job directory created there belongs to the Administrators group and is refused
+  before any reservation: the cause names the folder (`owner-check`), `temrax doctor` names the
+  elevated shell as the likely reason and reports `elevation` as context; it never becomes an
+  unconfirmed end.
 - **Provisioning** builds a missing version in a temporary folder, runs it once without effect and
   publishes it by renaming the folder to its key; of concurrent provisions one rename wins and all
   get that version. A version is never rewritten in place: a folder that is not a complete version

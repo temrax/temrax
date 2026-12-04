@@ -22,6 +22,7 @@ import {
   helperStore,
   identityProbe,
   policyContext,
+  processElevation,
 } from '@temrax/supervisor/host';
 import type { HelperExercise } from '@temrax/supervisor/host';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
@@ -179,6 +180,10 @@ function helperStep(failure: HelperFailureRecord): string {
         : cause.signal !== null
           ? `it was stopped by ${cause.signal}`
           : 'it gave no usable answer';
+  // A folder the ownership check refused: the cause is the folder's owner or access list, and an
+  // elevated shell is the usual way to get a folder owned by the administrators group.
+  if (cause.call === 'owner-check')
+    return `Temrax uses a helper-store or job folder only when you own it and no one else may write it; the check refused ${cause.detail ?? 'a folder'}. A folder created from an elevated shell belongs to the Administrators group: run Temrax from a normal shell, or make yourself the owner of that folder. No process was started.`;
   return failure.outcome === 'policy_blocked'
     ? `The operating system's application-control policy ${failure.policy!.policyName} refused the supervisor's helper ${cause.executable} (${failure.policy!.log}, record ${failure.policy!.record}). Supervised work cannot start on this host while the policy refuses it; Temrax changes no protection setting.`
     : `The supervisor's helper ${cause.executable} failed at ${cause.call}: ${reported}${cause.detail === null ? '' : ` (${cause.detail})`}. Supervised work cannot start until it runs; no process was started.`;
@@ -262,7 +267,9 @@ async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Che
           : null;
   return check('native.helper', reason === null ? 'passed' : 'blocked', reason, {
     artifacts: runs,
-    ...(host.platform === 'win32' ? { context: policyContext() } : {}),
+    ...(host.platform === 'win32'
+      ? { context: { ...policyContext(), elevation: processElevation() } }
+      : {}),
   });
 }
 

@@ -23,12 +23,14 @@ const flags = [
 ];
 const quiet = { windowsHide: true, timeout: 15000 } as const;
 
-// One build step. A failure keeps what Node reported and is classified as a helper failure.
+// One build step. A failure keeps what Node reported and is classified as a helper failure; a
+// step that failed without a word of its own is described by `silent`, when given.
 function step(
   call: string,
   executable: string,
   args: readonly string[],
   options: ExecFileSyncOptions,
+  silent: string | null = null,
 ): string {
   const since = Date.now();
   try {
@@ -42,13 +44,15 @@ function step(
     };
     // The step's own message, from its error output or else its output.
     const message = callCause(call, executable, { stderr: report.stderr }).detail;
+    const output = message === null ? report.stdout : report.stderr;
+    const said = callCause(call, executable, { stderr: output }).detail;
     throw classifyHelper(
-      callCause(call, executable, {
-        error,
-        status: report.status,
-        signal: report.signal,
-        stderr: message === null ? report.stdout : report.stderr,
-      }),
+      callCause(
+        call,
+        executable,
+        { error, status: report.status, signal: report.signal, stderr: output },
+        said === null ? silent : null,
+      ),
       since,
     );
   }
@@ -119,12 +123,36 @@ export function checkOwnedFolder(folder: string): void {
   folder = resolve(folder);
   if (realpathSync.native(folder).toLowerCase() !== folder.toLowerCase())
     throw new Error('redirected-slot');
+  // The check answers only with its exit status; a refusal names the folder it refused.
   step(
     'owner-check',
     join(windows, 'System32', 'cscript.exe'),
     ['//nologo', '//E:JScript', directoryCheck, folder, currentUser(windows)],
     quiet,
+    'not owned by the user alone, or writable by others: ' + folder,
   );
+}
+
+/**
+ * Whether this process runs elevated, from the mandatory label `whoami` reports: `elevated`
+ * (high or system integrity), `not_elevated` (medium or low) or `unknown`. Read only.
+ */
+export function processElevation(): 'elevated' | 'not_elevated' | 'unknown' {
+  try {
+    const groups = execFileSync(
+      join(systemRoot(), 'System32', 'whoami.exe'),
+      ['/groups', '/fo', 'csv', '/nh'],
+      { encoding: 'utf8', windowsHide: true, timeout: 15000 },
+    );
+    const labels = new Set(groups.match(/S-1-16-[0-9]+/gu) ?? []);
+    if (labels.size !== 1) return 'unknown';
+    const [label] = labels;
+    if (label === 'S-1-16-12288' || label === 'S-1-16-16384') return 'elevated';
+    if (label === 'S-1-16-8192' || label === 'S-1-16-4096') return 'not_elevated';
+    return 'unknown';
+  } catch {
+    return 'unknown';
+  }
 }
 
 // The compiler's identity: its path, the digest of its bytes and its modification time. The digest

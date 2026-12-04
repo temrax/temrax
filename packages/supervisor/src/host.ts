@@ -34,6 +34,7 @@ export type { ArtifactRecord, HelperArtifact };
 export { HELPER_STORE_VARIABLE, helperStore };
 export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed, settleFailedLaunch };
 export { policyContext } from './windows/policy.ts';
+export { processElevation } from './windows/compiler.ts';
 export type { PolicyContext } from './windows/policy.ts';
 export type {
   HelperCause,

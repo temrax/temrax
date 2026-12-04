@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -656,6 +657,40 @@ test('without --probe-profiles no model is called and the client is not qualifie
   assert.equal(find(result, 'client.claude')?.status, 'passed');
   assert.ok(stub.calls().length > 0);
   assert.ok(stub.calls().every((call) => call.args.includes('--version')));
+});
+
+test('a helper store others may write is refused and named, never an unconfirmed end', async (t) => {
+  const world = makeWorld(t);
+  const open = join(freshHelperStore(t), 'open');
+  mkdirSync(open);
+  if (process.platform === 'win32')
+    childProcess.execFileSync(
+      join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+      [open, '/grant', '*S-1-1-0:(OI)(CI)M'],
+      { stdio: 'ignore', windowsHide: true },
+    );
+  else chmodSync(open, 0o777);
+  process.env.TEMRAX_HELPER_STORE = open;
+  await run(['doctor'], world.host);
+  const result = report(world);
+  const helper = find(result, 'native.helper');
+  assert.equal(helper?.status, 'blocked');
+  assert.equal(helper?.reason, 'helper_start_failed');
+  const [store] = helper!.detail.artifacts as {
+    failure: { cause: { call: string; detail: string | null } };
+  }[];
+  if (process.platform === 'win32') {
+    // The refusal names the folder, and the operator step names an elevated shell as a cause.
+    assert.equal(store?.failure.cause.call, 'owner-check');
+    assert.ok(store?.failure.cause.detail?.endsWith(open));
+    assert.ok(
+      result.operatorSteps.some((step) => step.includes(open) && step.includes('elevated shell')),
+    );
+    const context = helper!.detail.context as { elevation: string };
+    assert.ok(['elevated', 'not_elevated', 'unknown'].includes(context.elevation));
+  } else assert.equal(store?.failure.cause.detail, 'unowned-helper-folder');
+  // The supervised checks were refused before any reservation: no end was left unconfirmed.
+  assert.notEqual(find(result, 'native.launcher')?.reason, 'end_unconfirmed');
 });
 
 test('doctor runs the helper verbs from the artifact the product uses', async (t) => {
