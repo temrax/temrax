@@ -99,23 +99,31 @@ Git runs from the full path the caller gives, with an argument vector built here
 of plumbing subcommands, without user or system configuration, hooks, replace objects, lazy fetch
 or any transport, with literal pathspecs; the approval commits name an invented identity.
 
-## Starting a plan (claim 2)
+## Starting a plan (claims 2 and 11)
 
-`admitPlan(input)` is the one way a plan starts. Its input is the candidate repository, the approval
-store, the digest of the approval the caller names (or `null`), the expected base, the contract
-head, the environment profile digest, the base plan computed for this candidate and base, and the
-case inventory. The first failing rule decides:
+`admitPlan(input)` is the one way a plan starts. Its input is the candidate repository (its working
+tree and the full path of the Git executable), the approval store, the digest of the approval the
+caller names (or `null`), the expected base, the contract head, the environment profile digest, the
+base plan computed for this candidate and base, the case inventory, and the further checkers that
+will take part (`checkers`: the stack adapter and runner plugins; none by default). The first
+failing rule decides:
 
-1. `unbound_plan`: the head does not resolve or the base is no commit of the repository.
-2. `dirty_tree`: the working tree or the index differs from the head (untracked files included).
-3. `base_not_ancestor`: the base is not an ancestor of the head.
-4. `selection_unknown`: the selection is `unknown` and the unknown policy is `block`.
-5. `unbound_plan`: no approval is named, or the store does not hold it.
-6. Any refusal of `checkApproval`, with its fields.
+1. `candidate_source` or `unresolvable_source`: `checkProvenance` over this verifier
+   (`verifierLocation`), the Git executable and the further checkers, before Git runs at all.
+2. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
+   commit of the repository.
+3. `dirty_tree`: the working tree or the index differs from the head (untracked files included).
+4. `base_not_ancestor`: the base is not an ancestor of the head.
+5. `untrusted_configuration`: the base plan's configuration digest or unknown policy is not the
+   base's (`baseConfiguration`), or the store's ref is not the base's `git.approvalRef`.
+6. `selection_unknown`: the selection is `unknown` and the unknown policy is `block`.
+7. `unbound_plan`: no approval is named, or the store does not hold it.
+8. Any refusal of `checkApproval`, with its fields.
 
 An admitted plan carries the binding, the scaffold and approval digests and the steps of the groups
 the approval runs, sorted by identity. Anything thrown (a failed Git call, a broken store, a forged
-record) starts nothing either.
+record, a refused configuration) starts nothing either. Case growth against earlier approvals
+(REQ-VERIFY-016) is not judged here; the approval's `growth` field is only bound.
 
 ## Provenance (claim 11)
 

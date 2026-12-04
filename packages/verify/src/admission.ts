@@ -1,6 +1,8 @@
-// The one way a verification plan starts (REQ-VERIFY-004, claim 2): the plan is bound again to the
-// candidate as it is now and checked against the stored approval. A stale or unbound plan, an
-// invalid approval or an unknown selection under the `block` policy starts nothing.
+// The one way a verification plan starts (REQ-VERIFY-004, claims 2 and 11): the checkers are
+// checked to come from outside the candidate, the plan is bound again to the candidate as it is now,
+// its configuration must be the base's, and the stored approval is checked against it. A stale or
+// unbound plan, an invalid approval, a checker or configuration not from outside the candidate or an
+// unknown selection under the `block` policy starts nothing.
 import type {
   BasePlan,
   CaseInventory,
@@ -21,9 +23,16 @@ import {
   type GitRepository,
 } from './git.ts';
 import { planScaffold } from './plan.ts';
+import {
+  baseConfiguration,
+  checkProvenance,
+  verifierLocation,
+  type CheckerSource,
+} from './provenance.ts';
+import { VerifyRefusal } from './refusal.ts';
 
 export interface AdmissionInput {
-  /** The candidate's working tree. */
+  /** The candidate's working tree and the Git executable that reads it. */
   readonly candidate: GitRepository;
   /** The approval store of the same repository. */
   readonly store: ApprovalStore;
@@ -37,6 +46,8 @@ export interface AdmissionInput {
   readonly basePlan: BasePlan;
   /** The case inventory counted for this base plan. */
   readonly inventory: CaseInventory;
+  /** The stack adapter and runner plugins that will take part, beside the verifier and Git. */
+  readonly checkers?: readonly CheckerSource[];
 }
 
 type Invalid = Extract<ApprovalVerdict, { valid: false }>;
@@ -50,17 +61,54 @@ export type Admission =
       /** The obligations of the groups the approval runs, sorted by identity. */
       readonly steps: readonly StepBody[];
     }
-  | Refused<'dirty_tree' | 'base_not_ancestor' | 'selection_unknown' | 'unbound_plan'>
+  | Refused<
+      | 'candidate_source'
+      | 'unresolvable_source'
+      | 'dirty_tree'
+      | 'base_not_ancestor'
+      | 'untrusted_configuration'
+      | 'selection_unknown'
+      | 'unbound_plan'
+    >
   | (Refused<Invalid['reason']> & Omit<Invalid, 'valid'>);
+
+/** Checks the checkers before Git runs at all: the Git executable is one of them. */
+function provenanceRefusal(input: AdmissionInput): Admission | null {
+  try {
+    checkProvenance(input.candidate.repository, [
+      { role: 'verifier', location: verifierLocation },
+      { role: 'git', location: input.candidate.git },
+      ...(input.checkers ?? []),
+    ]);
+    return null;
+  } catch (error) {
+    if (
+      error instanceof VerifyRefusal &&
+      (error.code === 'candidate_source' || error.code === 'unresolvable_source')
+    )
+      return { outcome: 'refused', reason: error.code };
+    throw error;
+  }
+}
 
 export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   const { candidate, basePlan } = input;
+  const untrusted = provenanceRefusal(input);
+  if (untrusted !== null) return untrusted;
   const head = await resolveCommit(candidate, 'HEAD');
   const base = await resolveCommit(candidate, input.base);
   if (head === null || base !== input.base) return { outcome: 'refused', reason: 'unbound_plan' };
   if (!(await isWorkingTreeClean(candidate))) return { outcome: 'refused', reason: 'dirty_tree' };
   if (!(await isAncestor(candidate, base, head)))
     return { outcome: 'refused', reason: 'base_not_ancestor' };
+  // The plan and the approval ref must come from the base's configuration, not the candidate's.
+  const configuration = await baseConfiguration(candidate, base);
+  if (
+    basePlan.configuration !== configuration.digest ||
+    basePlan.unknownPolicy !== configuration.settings.verify.unknown ||
+    input.store.ref !== configuration.settings.git.approvalRef
+  )
+    return { outcome: 'refused', reason: 'untrusted_configuration' };
   // An unmapped change under `block` stops before any approval is read (REQ-VERIFY-003).
   if (basePlan.selection === 'unknown' && basePlan.unknownPolicy === 'block')
     return { outcome: 'refused', reason: 'selection_unknown' };

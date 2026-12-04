@@ -2,19 +2,27 @@
 // its selection rules, its approval ref or a plugin location cannot qualify itself; only the base's
 // configuration and checkers outside the candidate's working tree take part.
 import assert from 'node:assert/strict';
-import { copyFileSync, mkdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
   admitPlan,
   baseConfiguration,
+  basePlan,
   checkProvenance,
   sha256,
   VerifyRefusal,
   verifierLocation,
 } from '../src/index.ts';
 import { toyWorld } from './support/approved.ts';
-import { gitExecutable, temporaryFolder, toyFiles, toyRepository } from './support/world.ts';
+import {
+  gitExecutable,
+  temporaryFolder,
+  toyFiles,
+  toyGroups,
+  toyInventory,
+  toyRepository,
+} from './support/world.ts';
 
 const refusedWith = (code: string) => (error: unknown) =>
   error instanceof VerifyRefusal && error.code === code;
@@ -45,6 +53,27 @@ test('the plan reads the base configuration, never the candidate changing its se
   assert.equal(plan.unknownPolicy, 'block');
   const refused = await admitPlan(world.admission({ basePlan: plan, inventory }));
   assert.equal((refused as { reason?: string }).reason, 'selection_unknown');
+  // A plan computed from the candidate's own configuration text is refused at the start.
+  const own = basePlan({
+    ...plan,
+    configuration: { digest: sha256(candidateText), unknownPolicy: 'broad' },
+    adapter: plan.adapter,
+    groups: toyGroups(),
+  });
+  const ownInventory = toyInventory(own.groups.map((group) => group.group));
+  const untrusted = await admitPlan(world.admission({ basePlan: own, inventory: ownInventory }));
+  assert.equal((untrusted as { reason?: string }).reason, 'untrusted_configuration');
+  // The same with only the policy changed: still not the base's plan.
+  const policy = basePlan({
+    ...plan,
+    configuration: { digest: plan.configuration, unknownPolicy: 'broad' },
+    adapter: plan.adapter,
+    groups: toyGroups(),
+  });
+  const policyRefused = await admitPlan(
+    world.admission({ basePlan: policy, inventory: ownInventory }),
+  );
+  assert.equal((policyRefused as { reason?: string }).reason, 'untrusted_configuration');
   // The twin: a base whose own configuration says `broad` plans the broad run.
   const broad = await toyWorld(t, { unknown: ['docs/toy.md'] });
   assert.equal((await admitPlan(broad.admission())).outcome, 'admitted');
@@ -74,9 +103,11 @@ test('an approval the candidate writes under its own ref is never read', async (
   const refused = await admitPlan(world.admission({ store, approval: digest }));
   assert.equal(refused.outcome, 'refused');
   assert.equal((refused as { reason: string }).reason, 'unbound_plan');
-  // Read where the candidate put it, it would still not start: the fixed build is excluded.
+  // Named with the candidate's ref, the store is refused before anything is read from it.
   const there = await admitPlan(world.admission({ store: own, approval: digest }));
-  assert.equal((there as { reason: string }).reason, 'deselected_mandatory');
+  assert.equal((there as { reason: string }).reason, 'untrusted_configuration');
+  // The twin: the base's ref with the base's approval starts.
+  assert.equal((await admitPlan(world.admission({ store }))).outcome, 'admitted');
 });
 
 test('a checker inside the candidate is refused; the installation outside it passes', (t) => {
@@ -161,4 +192,37 @@ test('the configuration that plans is the base blob even when the working tree d
     ),
     (error: unknown) => (error as { code?: string }).code === 'unsupported_source',
   );
+});
+
+test('the start refuses a Git executable or a checker from the candidate before Git runs', async (t) => {
+  const world = await toyWorld(t);
+  const ownGit = join(
+    world.toy.repository,
+    'bin',
+    'git' + (process.platform === 'win32' ? '.exe' : ''),
+  );
+  mkdirSync(dirname(ownGit), { recursive: true });
+  copyFileSync(gitExecutable, ownGit);
+  const candidate = { repository: world.toy.repository, git: ownGit };
+  const viaOwnGit = await admitPlan(world.admission({ candidate }));
+  assert.equal((viaOwnGit as { reason?: string }).reason, 'candidate_source');
+  const adapter = join(world.toy.repository, 'tools', 'adapter.mjs');
+  mkdirSync(dirname(adapter), { recursive: true });
+  writeFileSync(adapter, '// a candidate adapter\n');
+  const viaAdapter = await admitPlan(
+    world.admission({ checkers: [{ role: 'adapter', location: adapter }] }),
+  );
+  assert.equal((viaAdapter as { reason?: string }).reason, 'candidate_source');
+  const missing = await admitPlan(
+    world.admission({ checkers: [{ role: 'plugin', location: join(adapter, 'missing') }] }),
+  );
+  assert.equal((missing as { reason?: string }).reason, 'unresolvable_source');
+  // The twin: the copies gone, the system's Git and a checker outside the candidate start.
+  rmSync(dirname(ownGit), { recursive: true });
+  rmSync(dirname(adapter), { recursive: true });
+  const outside = temporaryFolder(t, 'checker');
+  const admitted = await admitPlan(
+    world.admission({ checkers: [{ role: 'adapter', location: outside }] }),
+  );
+  assert.equal(admitted.outcome, 'admitted');
 });

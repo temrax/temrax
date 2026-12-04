@@ -46,7 +46,8 @@ function sortedWithoutDuplicates(values: readonly string[]): string[] {
 }
 
 function identified(draft: StepDraft): StepBody {
-  return { id: stepIdentity(draft), ...draft };
+  // The identity is computed here, whatever the draft carries.
+  return { ...draft, id: stepIdentity(draft) };
 }
 
 /**

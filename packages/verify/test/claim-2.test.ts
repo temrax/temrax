@@ -106,9 +106,6 @@ test('an unbound plan starts nothing: no approval, an approval the store does no
   assertRefused(await admitPlan(world.admission({ approval: null })), 'unbound_plan');
   assertRefused(await admitPlan(world.admission({ approval: '0'.repeat(64) })), 'unbound_plan');
   assertRefused(await admitPlan(world.admission({ approval: 'not-a-digest' })), 'unbound_plan');
-  // The approval exists, but under another ref: this store does not hold it.
-  const elsewhere = { ...world.store, ref: 'refs/temrax/elsewhere' };
-  assertRefused(await admitPlan(world.admission({ store: elsewhere })), 'unbound_plan');
   // A base the repository does not have binds nothing.
   assertRefused(await admitPlan(world.admission({ base: '1'.repeat(40) })), 'unbound_plan');
 });
