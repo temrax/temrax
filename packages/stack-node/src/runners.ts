@@ -26,6 +26,8 @@ export interface RunnerObligation {
 export interface RunnerReport {
   /** The bytes of the step's report. */
   readonly report: Uint8Array;
+  /** The bytes of the step's other outputs, in the order of `outputs` (sorted), report left out. */
+  readonly outputs: readonly Uint8Array[];
   /** The bytes of the step's listing report, `null` when there is none. */
   readonly listing: Uint8Array | null;
   readonly step: StepBody;
@@ -35,10 +37,18 @@ export interface RunnerReport {
 export interface StackRunner extends RunnerPlugin {
   readonly testKind: string;
   tests(): RunnerTests;
+  /**
+   * Whether the runner's commands run its whole suite as the tool's own configuration selects it,
+   * naming no member: a group of such a runner is all of its files, never split, and its listing
+   * says which files run (each must be a member).
+   */
+  readonly wholeSuite: boolean;
   /** The obligations of a group of the runner's test files. */
   obligations(members: readonly string[]): readonly RunnerObligation[];
   /** The runner's own test command for an obligation, its report going to `report`. */
   command(obligation: RunnerObligation, report: string): StepCommand;
+  /** Every file the command writes, the report among them, sorted. */
+  outputs(report: string): readonly string[];
   /**
    * Whether the command writes its report to stdout, which the core then saves at the report path,
    * instead of writing the file itself.

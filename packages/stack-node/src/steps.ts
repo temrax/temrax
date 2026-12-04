@@ -6,15 +6,30 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StepDraft } from '@temrax/core/evidence';
+import type { StepBody } from '@temrax/schema/verify';
 import { findProjectCompiler } from './compiler.ts';
 import type { RunnerObligation, StackRunner } from './runners.ts';
 
 /** Where a test step's report goes: below the checkout's own `.temrax/reports/` folder. */
-export function reportPath(group: string): string {
-  return `.temrax/reports/${group}.xml`;
+export function reportPath(label: string): string {
+  return `.temrax/reports/${label}.xml`;
 }
-export function listingPath(group: string): string {
-  return `.temrax/reports/${group}.list.json`;
+const reportPattern = /^\.temrax\/reports\/([a-z][a-z0-9_-]{0,63})\.xml$/u;
+
+/**
+ * Where the listing of the step whose report is `report` goes, `null` for a path that is not a
+ * report path. It derives from the report path, which the step's identity binds, never from the
+ * label, which it does not.
+ */
+export function listingPath(report: string): string | null {
+  const label = reportPattern.exec(report)?.[1];
+  return label === undefined ? null : `.temrax/reports/${label}.list.json`;
+}
+
+/** The step's report: its one output in report form, `null` without exactly one. */
+export function reportOf(step: Pick<StepBody, 'outputs'>): string | null {
+  const reports = step.outputs.filter((output) => reportPattern.test(output));
+  return reports.length === 1 ? reports[0]! : null;
 }
 
 export type FixedSteps =
@@ -87,7 +102,7 @@ export function testStep(
     members: [...obligation.members],
     command: runner.command(obligation, report),
     inputs: 'repository',
-    outputs: [report],
+    outputs: [...runner.outputs(report)],
     resources: [],
     needs: { window: false, capture: obligation.capture },
     fixed: false,

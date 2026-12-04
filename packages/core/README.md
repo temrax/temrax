@@ -49,7 +49,8 @@ platform's path relation; another drive or share and any climb are outside),
 from the project's root: manifest and launcher really inside the checkout, the launcher a regular
 file, and with `carried`, the default, a path the step argument grammar carries),
 `readProjectManifest(root)` (`package.json` as npm and pnpm read it, `null` when broken) and
-`dependsOn(manifest, name)` (`null` for a dependency field that is not an object). The core's
+`dependsOn(manifest, name)` (`null` for a dependency field that is not an object or an entry
+that is not a version string). The core's
 tool resolution can use `findPackageBin` without `carried` for a launcher below a scoped package.
 
 ## Acceptance map

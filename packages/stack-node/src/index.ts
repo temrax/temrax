@@ -21,20 +21,22 @@ import {
 import type { StepBody } from '@temrax/schema/verify';
 import { classifyPath, pathClasses } from './layout.ts';
 import { obligationOf, type StackRunner } from './runners.ts';
-import { fixedSteps, listingPath, reportPath, testStep } from './steps.ts';
+import { fixedSteps, listingPath, reportOf, reportPath, testStep } from './steps.ts';
 
 export { classifyPath, pathClasses } from './layout.ts';
 export type { PathClass } from './layout.ts';
 export { findProjectCompiler, isInside } from './compiler.ts';
 export type { ProjectCompiler } from './compiler.ts';
-export { fixedSteps, listingPath, reportPath, testStep } from './steps.ts';
+export { fixedSteps, listingPath, reportOf, reportPath, testStep } from './steps.ts';
 export { obligationOf } from './runners.ts';
 export type { RunnerObligation, RunnerReport, RunnerTests, StackRunner } from './runners.ts';
 
 export const nodeStackName = 'node';
 export const nodeStackVersion = 1;
-/** At most this many members per test step, below the 1024 arguments a command may carry. */
+/** At most this many members per step of a runner that names them, below a command's 1024 arguments. */
 export const membersPerStep = 1000;
+/** At most this many members in one step (the step's own bound). */
+export const maximumMembers = 4096;
 
 export type NodeStackAnswer<K extends StackOperation> =
   | { readonly outcome: 'answered'; readonly output: StackOutputs[K] }
@@ -151,19 +153,25 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
       const owned = runner === undefined ? null : new Set(tests.get(group));
       if (runner === undefined || members.length === 0 || members.some((path) => !owned!.has(path)))
         return refused('invalid_request');
+      // A runner that runs its whole suite answers only for all of it, in one step per obligation.
+      if (runner.wholeSuite) {
+        if (members.length !== owned!.size) return refused('invalid_request');
+        if (members.length > maximumMembers) return refused('unavailable');
+      }
       for (const obligation of runner.obligations(members)) {
         const base = obligation.name === '' ? group : `${group}-${obligation.name}`;
-        const parts = chunks(obligation.members);
+        const parts = runner.wholeSuite ? [obligation.members] : chunks(obligation.members);
         for (const [index, part] of parts.entries()) {
           const label = parts.length === 1 ? base : `${base}-${index + 1}`;
           const share = { ...obligation, members: part };
           const step: StepDraft = testStep(runner, label, share);
+          const report = reportPath(label);
           answers.push({
             group,
             step,
             qualification: runner.qualify(step),
-            listing: runner.listing(share, listingPath(label)),
-            report: { path: reportPath(label), stdout: runner.reportsOnStdout },
+            listing: runner.listing(share, listingPath(report)!),
+            report: { path: report, stdout: runner.reportsOnStdout },
           });
         }
       }
@@ -202,15 +210,16 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
         continue;
       }
       const runner = step.runner === null ? undefined : runners.get(step.runner);
-      if (runner === undefined) return refused('invalid_request');
+      const report = reportOf(step);
+      const expected = report === null ? null : listingPath(report);
+      if (runner === undefined || expected === null) return refused('invalid_request');
       const path = listed.get(step.id);
-      if (
-        runner.listing(obligationOf(step), listingPath(step.label)) === null ||
-        path === undefined
-      ) {
+      if (runner.listing(obligationOf(step), expected) === null || path === undefined) {
         answers.push({ step: step.id, outcome: 'not_listable', files: null });
         continue;
       }
+      // The listing is read where the step's identity puts it, never where a label points.
+      if (path !== expected) return refused('invalid_request');
       const bytes = readReport(path);
       let files: readonly InventoryFile[] | null = null;
       try {
@@ -233,18 +242,25 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
     exit: number | null,
   ): NodeStackAnswer<'evidence'> {
     const runner = step.runner === null ? undefined : runners.get(step.runner);
-    if (runner === undefined || !step.outputs.includes(report)) return refused('invalid_request');
+    const listingFile = listingPath(report);
+    if (runner === undefined || reportOf(step) !== report || listingFile === null)
+      return refused('invalid_request');
     const bytes = readReport(report);
     if (bytes === null) return refused('tool_failed');
-    // A runner with a list mode reads its report against the listing the core ran before.
+    const outputs: Uint8Array[] = [];
+    for (const output of step.outputs.filter((path) => path !== report)) {
+      const written = readReport(output);
+      if (written === null) return refused('tool_failed');
+      outputs.push(written);
+    }
+    // A runner with a list mode reads its report against the listing the core ran before, found
+    // where the step's report path puts it.
     const listing =
-      runner.listing(obligationOf(step), listingPath(step.label)) === null
-        ? null
-        : readReport(listingPath(step.label));
+      runner.listing(obligationOf(step), listingFile) === null ? null : readReport(listingFile);
     try {
       return answered<'evidence'>({
         step: step.id,
-        ...runner.read({ report: bytes, listing, step, exit }),
+        ...runner.read({ report: bytes, outputs, listing, step, exit }),
       });
     } catch {
       // The runner's reader refused the report: no usable result (claim 18).

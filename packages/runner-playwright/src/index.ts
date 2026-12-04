@@ -5,11 +5,14 @@
 //
 // Its command names the tool `playwright`, which the core resolves to the project's own Node
 // running the project's Playwright: the launcher's path (below a scoped package) is not one the
-// step argument grammar carries. Image cases carry Playwright's tag `@image`; an image obligation
-// is a spec file with a baseline folder (`<spec>-snapshots/`), run with `--update-snapshots=none`.
+// step argument grammar carries. Every step runs the whole suite as Playwright's configuration
+// selects it, naming no file; the listing says which cases run, and the report must be exactly
+// those cases. Image cases carry Playwright's tag `@image`: a project with a baseline folder
+// (`<spec>-snapshots/`) gets a functional step without them and an image step with only them; a
+// project without one runs all its cases in one step; never with snapshots written.
 import { createHash } from 'node:crypto';
-import { existsSync, globSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, posix, relative, sep } from 'node:path';
+import { globSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import type {
   InventoryFile,
   Qualification,
@@ -22,9 +25,12 @@ import { JUnitRefusal, readJUnit, type JUnitCase } from '@temrax/schema/junit';
 import type { Listing } from '@temrax/schema/stack-protocol';
 import type { StepBody, StepCommand } from '@temrax/schema/verify';
 import { captureConditions } from './capture.ts';
+import { readConfiguration } from './configuration.ts';
 
 export { captureConditions } from './capture.ts';
 export type { CaptureConditions } from './capture.ts';
+export { configurationNames, keepsCapture, readConfiguration, tokenize } from './configuration.ts';
+export type { Configuration, Token } from './configuration.ts';
 
 export const playwrightRunnerName = 'playwright';
 export const playwrightRunnerVersion = 1;
@@ -33,19 +39,18 @@ export const playwrightTestKind = 'playwright';
 export const playwrightTestMatch = '**/*.@(spec|test).?(c|m)[jt]s?(x)';
 /** The grep form of the tag `@image` the argument grammar carries (no leading `@`). */
 export const imageGrep = '.@image';
-const configurationNames = ['ts', 'mts', 'cts', 'js', 'mjs', 'cjs'].map(
-  (extension) => `playwright.config.${extension}`,
-);
-const carriedFolder =
-  /^(?:(?![-+])(?!\.\.?(?:\/|$))[A-Za-z0-9._+-]+\/)*(?![-+])(?!\.\.?$)[A-Za-z0-9._+-]+$/u;
 
 export type PlaywrightRefusalCode =
   | 'unreadable_report'
   | 'unreadable_listing'
+  | 'listing_errors'
+  | 'settings_mismatch'
+  | 'empty_listing'
   | 'missing_listing'
   | 'foreign_file'
   | 'foreign_step'
   | 'listing_mismatch'
+  | 'empty_run'
   | 'inconsistent_exit'
   | 'capture_unproven'
   | 'missing_baseline';
@@ -69,13 +74,16 @@ export interface RunnerObligation {
 export interface PlaywrightRunner extends RunnerPlugin {
   readonly testKind: string;
   tests(): RunnerTests;
+  readonly wholeSuite: boolean;
   obligations(members: readonly string[]): readonly RunnerObligation[];
   command(obligation: RunnerObligation, report: string): StepCommand;
+  outputs(report: string): readonly string[];
   readonly reportsOnStdout: boolean;
   listing(obligation: RunnerObligation, report: string): Listing | null;
   inventory(report: Uint8Array, step: StepBody): readonly InventoryFile[];
   read(input: {
     readonly report: Uint8Array;
+    readonly outputs: readonly Uint8Array[];
     readonly listing: Uint8Array | null;
     readonly step: StepBody;
     readonly exit: number | null;
@@ -90,39 +98,21 @@ export interface PlaywrightRunnerOptions {
   readonly architecture?: string;
 }
 
-type Configuration =
-  | { readonly outcome: 'read'; readonly testDir: string; readonly text: string }
-  | { readonly outcome: 'unknown' };
-
 /**
- * The test folder of the project's Playwright configuration, read from its text, never run: no
- * configuration file means Playwright's default (the root); `testDir` once as a plain relative
- * string literal; anything that changes which files are tests (`testMatch`, `testIgnore`, a second
- * `testDir`, a computed one) is unknown.
+ * Which cases an obligation runs: the image obligation only the cases tagged `@image`, the
+ * functional one the others, the plain one (a project without baselines) all of them, so an image
+ * comparison without a baseline fails instead of being skipped.
  */
-export function readConfiguration(root: string): Configuration {
-  const present = configurationNames.filter((name) => existsSync(join(root, name)));
-  if (present.length > 1) return { outcome: 'unknown' };
-  if (present.length === 0) return { outcome: 'read', testDir: '.', text: '' };
-  let text: string;
-  try {
-    text = readFileSync(join(root, present[0]!), 'utf8');
-  } catch {
-    return { outcome: 'unknown' };
-  }
-  if (/\b(?:testMatch|testIgnore)\b/u.test(text)) return { outcome: 'unknown' };
-  const mentions = text.match(/\btestDir\b/gu)?.length ?? 0;
-  if (mentions === 0) return { outcome: 'read', testDir: '.', text };
-  if (mentions > 1) return { outcome: 'unknown' };
-  const literal = /\btestDir\s*:\s*(['"])([^'"\n]{1,256})\1/u.exec(text);
-  if (literal === null) return { outcome: 'unknown' };
-  const folder = posix.normalize(literal[2]!).replace(/\/$/u, '');
-  if (folder === '.') return { outcome: 'read', testDir: '.', text };
-  if (!carriedFolder.test(folder)) return { outcome: 'unknown' };
-  return { outcome: 'read', testDir: folder, text };
+function selection(obligation: RunnerObligation): readonly string[] {
+  if (obligation.name === 'image') return [`--grep=${imageGrep}`];
+  return obligation.name === 'functional' ? [`--grep-invert=${imageGrep}`] : [];
 }
 
-/** `playwright test --reporter=junit --retries=0 … -- <members…>`, the JUnit report on stdout. */
+/**
+ * `playwright test --reporter=junit --retries=0 --fail-on-flaky-tests --forbid-only
+ * --update-snapshots=none [selection]`: the whole suite, the JUnit report on stdout; a case that
+ * passes only on a retry (a retry a test sets itself) fails the run, a focused case refuses it.
+ */
 export function playwrightTestCommand(obligation: RunnerObligation): StepCommand {
   return {
     tool: 'playwright',
@@ -130,29 +120,20 @@ export function playwrightTestCommand(obligation: RunnerObligation): StepCommand
       'test',
       '--reporter=junit',
       '--retries=0',
-      '--pass-with-no-tests',
+      '--fail-on-flaky-tests',
+      '--forbid-only',
       '--update-snapshots=none',
-      obligation.capture ? `--grep=${imageGrep}` : `--grep-invert=${imageGrep}`,
-      '--',
-      ...obligation.members,
+      ...selection(obligation),
     ],
     cwd: '.',
   };
 }
 
-/** `playwright test --list --reporter=json … -- <members…>`, the listing on stdout. */
+/** `playwright test --list --reporter=json --forbid-only [selection]`, the listing on stdout. */
 export function playwrightListing(obligation: RunnerObligation, report: string): Listing {
-  const command = playwrightTestCommand(obligation);
   return {
-    tool: command.tool,
-    args: [
-      'test',
-      '--list',
-      '--reporter=json',
-      obligation.capture ? `--grep=${imageGrep}` : `--grep-invert=${imageGrep}`,
-      '--',
-      ...obligation.members,
-    ],
+    tool: 'playwright',
+    args: ['test', '--list', '--reporter=json', '--forbid-only', ...selection(obligation)],
     cwd: '.',
     report,
     stdout: true,
@@ -172,44 +153,98 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 const sha256 = (bytes: Uint8Array | string) => createHash('sha256').update(bytes).digest('hex');
+/** A case's identity: its file, its titles below the file joined as Playwright joins them, its project. */
+const identity = (file: string, name: string, project: string) =>
+  JSON.stringify([file, name, project]);
 
-/** The listed cases per file of Playwright's JSON listing (`config.rootDir`, nested `suites`). */
-function readListing(bytes: Uint8Array, root: string): ReadonlyMap<string, number> {
+interface Listed {
+  /** Each case identity with how often it is listed (a project may repeat a case). */
+  readonly cases: ReadonlyMap<string, number>;
+  /** Each file with its number of listed cases. */
+  readonly files: ReadonlyMap<string, number>;
+}
+
+/**
+ * Playwright's JSON listing, read exactly: no listing error; every project with the test folder the
+ * configuration text gave and Playwright's default patterns (so its files are the ones this runner
+ * owns); nested suites of describe blocks below one suite per file, each spec with its tests, each
+ * test with its project. An empty listing is no listing.
+ */
+function readListing(bytes: Uint8Array, root: string, testDir: string): Listed {
   let document: unknown;
   try {
     document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
     throw new PlaywrightReportRefusal('unreadable_listing');
   }
-  if (!isRecord(document) || !isRecord(document['config']) || !Array.isArray(document['suites']))
-    throw new PlaywrightReportRefusal('unreadable_listing');
-  const rootDir = document['config']['rootDir'];
-  if (typeof rootDir !== 'string') throw new PlaywrightReportRefusal('unreadable_listing');
-  const counts = new Map<string, number>();
-  const visit = (suite: unknown): void => {
-    if (!isRecord(suite) || typeof suite['file'] !== 'string')
-      throw new PlaywrightReportRefusal('unreadable_listing');
-    const file = relative(root, join(rootDir, suite['file'])).split(sep).join('/');
-    const specs = suite['specs'] ?? [];
-    const suites = suite['suites'] ?? [];
-    if (!Array.isArray(specs) || !Array.isArray(suites))
-      throw new PlaywrightReportRefusal('unreadable_listing');
+  const unreadable = () => new PlaywrightReportRefusal('unreadable_listing');
+  if (!isRecord(document) || !isRecord(document['config'])) throw unreadable();
+  const { config, suites, errors } = document;
+  if (!Array.isArray(suites) || !Array.isArray(errors)) throw unreadable();
+  if (errors.length > 0) throw new PlaywrightReportRefusal('listing_errors');
+  const rootDir = config['rootDir'];
+  const projects = config['projects'];
+  if (typeof rootDir !== 'string' || !Array.isArray(projects) || projects.length === 0)
+    throw unreadable();
+  const folder = resolve(root, testDir);
+  const same = (path: string) => relative(folder, resolve(path)) === '';
+  for (const project of projects) {
+    if (
+      !isRecord(project) ||
+      typeof project['name'] !== 'string' ||
+      typeof project['testDir'] !== 'string' ||
+      !Array.isArray(project['testMatch']) ||
+      !Array.isArray(project['testIgnore'])
+    )
+      throw unreadable();
+    const match = project['testMatch'];
+    if (
+      !same(project['testDir']) ||
+      match.length !== 1 ||
+      match[0] !== playwrightTestMatch ||
+      project['testIgnore'].length !== 0
+    )
+      throw new PlaywrightReportRefusal('settings_mismatch');
+  }
+  if (!same(rootDir)) throw new PlaywrightReportRefusal('settings_mismatch');
+  const cases = new Map<string, number>();
+  const files = new Map<string, number>();
+  const visit = (suite: unknown, file: string | null, titles: readonly string[]): void => {
+    if (!isRecord(suite) || typeof suite['title'] !== 'string' || typeof suite['file'] !== 'string')
+      throw unreadable();
+    // Only an absent list is empty; any other value that is no list refuses.
+    const specs = suite['specs'] === undefined ? [] : suite['specs'];
+    const inner = suite['suites'] === undefined ? [] : suite['suites'];
+    if (!Array.isArray(specs) || !Array.isArray(inner)) throw unreadable();
+    // A file's suite names the file; the suites below it are describe blocks.
+    const path = file ?? relative(root, join(rootDir, suite['file'])).split(sep).join('/');
+    const names = file === null ? titles : [...titles, suite['title']];
     for (const spec of specs) {
-      if (!isRecord(spec) || !Array.isArray(spec['tests']))
-        throw new PlaywrightReportRefusal('unreadable_listing');
-      counts.set(file, (counts.get(file) ?? 0) + spec['tests'].length);
+      if (
+        !isRecord(spec) ||
+        typeof spec['title'] !== 'string' ||
+        spec['file'] !== suite['file'] ||
+        !Array.isArray(spec['tests'])
+      )
+        throw unreadable();
+      for (const entry of spec['tests']) {
+        if (!isRecord(entry) || typeof entry['projectName'] !== 'string') throw unreadable();
+        const key = identity(path, [...names, spec['title']].join(' › '), entry['projectName']);
+        cases.set(key, (cases.get(key) ?? 0) + 1);
+        files.set(path, (files.get(path) ?? 0) + 1);
+      }
     }
-    for (const child of suites) visit(child);
+    for (const child of inner) visit(child, path, names);
   };
-  for (const suite of document['suites']) visit(suite);
-  return counts;
+  for (const suite of suites) visit(suite, null, []);
+  if (cases.size === 0) throw new PlaywrightReportRefusal('empty_listing');
+  return { cases, files };
 }
 
 interface FileTally {
   cases: number;
   failed: number;
   skipped: number;
-  passing: JUnitCase[];
 }
 
 export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRunner {
@@ -220,35 +255,42 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
   const installed = () =>
     findPackageBin(root, '@playwright/test', 'playwright', { carried: false });
   const configuration = () => readConfiguration(root);
-  const memberOf = (testDir: string, name: string) =>
-    testDir === '.' ? name : `${testDir}/${name}`;
-
-  const ownStep = (step: StepDraft): boolean => {
-    if (
-      step.class !== 'test' ||
-      step.runner !== playwrightRunnerName ||
-      step.testKind !== playwrightTestKind ||
-      step.members.length === 0 ||
-      step.outputs.length !== 1 ||
-      step.needs.window
-    )
-      return false;
-    const obligation = { name: '', members: step.members, capture: step.needs.capture };
-    return sameCommand(step.command, playwrightTestCommand(obligation));
+  const testDirOf = (): string => {
+    const read = configuration();
+    if (read.outcome !== 'read') throw new PlaywrightReportRefusal('foreign_step');
+    return read.testDir;
   };
+
+  const ownStep = (step: StepDraft): boolean =>
+    step.class === 'test' &&
+    step.runner === playwrightRunnerName &&
+    step.testKind === playwrightTestKind &&
+    step.members.length > 0 &&
+    step.outputs.length === 1 &&
+    !step.needs.window &&
+    runner
+      .obligations(step.members)
+      .some(
+        (obligation) =>
+          obligation.capture === step.needs.capture &&
+          sameCommand(step.command, playwrightTestCommand(obligation)),
+      );
   const capture = () => {
     const found = installed();
-    const read = configuration();
-    if (found.outcome !== 'found' || read.outcome !== 'read')
-      return { outcome: 'unproven' } as const;
+    if (found.outcome !== 'found') return { outcome: 'unproven' } as const;
     return captureConditions({
       manifest: join(root, found.launcher, '..', 'package.json'),
       version: found.version,
-      configuration: read.text,
+      configuration: configuration(),
       environment,
       platform,
       architecture,
     });
+  };
+  const ownFiles = (files: Iterable<string>, step: StepBody) => {
+    const members = new Set(step.members);
+    for (const file of files)
+      if (!members.has(file)) throw new PlaywrightReportRefusal('foreign_file');
   };
 
   const runner: PlaywrightRunner = {
@@ -274,25 +316,29 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
       ].sort();
       return { outcome: 'found', files, definite: true };
     },
+    wholeSuite: true,
     obligations(members) {
-      const images = members.filter((member) => {
-        const folder = join(root, `${member}-snapshots`);
-        return existsSync(folder) && statSync(folder).isDirectory();
+      const baselines = members.some((member) => {
+        try {
+          return statSync(join(root, `${member}-snapshots`)).isDirectory();
+        } catch {
+          return false;
+        }
       });
+      if (!baselines) return [{ name: '', members, capture: false }];
       return [
-        { name: '', members, capture: false },
-        ...(images.length > 0 ? [{ name: 'image', members: images, capture: true }] : []),
+        { name: 'functional', members, capture: false },
+        { name: 'image', members, capture: true },
       ];
     },
     command: (obligation) => playwrightTestCommand(obligation),
+    outputs: (report) => [report],
     reportsOnStdout: true,
     listing: (obligation, report) => playwrightListing(obligation, report),
     inventory(report, step) {
-      const listed = readListing(report, root);
-      const members = new Set(step.members);
-      for (const file of listed.keys())
-        if (!members.has(file)) throw new PlaywrightReportRefusal('foreign_file');
-      return [...listed]
+      const listed = readListing(report, root, testDirOf());
+      ownFiles(listed.files.keys(), step);
+      return [...listed.files]
         .sort(([left], [right]) => (left < right ? -1 : 1))
         .map(([path, cases]) => ({ path, testKind: playwrightTestKind, cases }));
     },
@@ -306,10 +352,9 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
       const { step } = input;
       if (!ownStep(step)) throw new PlaywrightReportRefusal('foreign_step');
       if (input.listing === null) throw new PlaywrightReportRefusal('missing_listing');
-      const read = configuration();
-      if (read.outcome !== 'read') throw new PlaywrightReportRefusal('foreign_step');
-      const listed = readListing(input.listing, root);
-      const members = new Set(step.members);
+      const testDir = testDirOf();
+      const listed = readListing(input.listing, root, testDir);
+      ownFiles(listed.files.keys(), step);
       let cases: readonly JUnitCase[];
       try {
         cases = readJUnit(input.report).cases;
@@ -317,24 +362,34 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
         if (error instanceof JUnitRefusal) throw new PlaywrightReportRefusal('unreadable_report');
         throw error;
       }
+      const reported = new Map<string, number>();
       const tallies = new Map<string, FileTally>();
+      const passing: (readonly [file: string, name: string, project: string])[] = [];
       for (const testcase of cases) {
-        if (testcase.suites.length !== 1 || testcase.classname !== testcase.suites[0])
+        const [suite] = testcase.suites;
+        if (
+          testcase.suites.length !== 1 ||
+          testcase.classname !== suite ||
+          testcase.host === null ||
+          testcase.outcome === 'skipped_failure'
+        )
           throw new PlaywrightReportRefusal('unreadable_report');
-        if (testcase.outcome === 'skipped_failure')
-          throw new PlaywrightReportRefusal('unreadable_report');
-        const file = memberOf(read.testDir, testcase.suites[0]!);
-        if (!members.has(file)) throw new PlaywrightReportRefusal('foreign_file');
-        const tally = tallies.get(file) ?? { cases: 0, failed: 0, skipped: 0, passing: [] };
+        // Playwright names the file relative to the test folder, with the platform's separator.
+        const relativeName = suite!.split(sep).join('/');
+        const file = testDir === '.' ? relativeName : `${testDir}/${relativeName}`;
+        const key = identity(file, testcase.name, testcase.host);
+        reported.set(key, (reported.get(key) ?? 0) + 1);
+        const tally = tallies.get(file) ?? { cases: 0, failed: 0, skipped: 0 };
         tally.cases += 1;
         if (testcase.outcome === 'failed' || testcase.outcome === 'errored') tally.failed += 1;
         else if (testcase.outcome === 'skipped') tally.skipped += 1;
-        else tally.passing.push(testcase);
+        else passing.push([file, testcase.name, testcase.host]);
         tallies.set(file, tally);
       }
-      // The run must be the listing: the same files with the same number of cases.
-      for (const file of new Set([...listed.keys(), ...tallies.keys()]))
-        if ((listed.get(file) ?? 0) !== (tallies.get(file)?.cases ?? 0))
+      ownFiles(tallies.keys(), step);
+      // The run must be the listing: the same cases, each as often, in the same projects.
+      for (const key of new Set([...listed.cases.keys(), ...reported.keys()]))
+        if ((listed.cases.get(key) ?? 0) !== (reported.get(key) ?? 0))
           throw new PlaywrightReportRefusal('listing_mismatch');
       const files = [...tallies]
         .sort(([left], [right]) => (left < right ? -1 : 1))
@@ -347,6 +402,8 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
       const total = files.reduce((sum, file) => sum + file.cases, 0);
       const failed = files.reduce((sum, file) => sum + file.failed, 0);
       const skipped = [...tallies.values()].reduce((sum, tally) => sum + tally.skipped, 0);
+      if (total === 0) throw new PlaywrightReportRefusal('empty_run');
+      // Exit 1 without a failed case is a flaky case (or another run failure): never a result.
       if (input.exit !== (failed > 0 ? 1 : 0))
         throw new PlaywrightReportRefusal('inconsistent_exit');
       const evidence = {
@@ -358,24 +415,23 @@ export function playwrightRunner(options: PlaywrightRunnerOptions): PlaywrightRu
       const conditions = capture();
       if (conditions.outcome !== 'proven') throw new PlaywrightReportRefusal('capture_unproven');
       const images: { case: string; capture: string }[] = [];
-      // A case passes once per project: its occurrence keeps the image evidence unique per case.
+      // A repeated case keeps its image evidence unique through its occurrence.
       const seen = new Map<string, number>();
-      for (const [file, tally] of tallies)
-        for (const testcase of tally.passing) {
-          const key = JSON.stringify([file, testcase.name]);
-          const occurrence = (seen.get(key) ?? 0) + 1;
-          seen.set(key, occurrence);
-          const baselines = baselinesOf(root, file, conditions.platform);
-          if (baselines.length === 0) throw new PlaywrightReportRefusal('missing_baseline');
-          images.push({
-            case: sha256(JSON.stringify([file, testcase.name, occurrence])),
-            capture: sha256(JSON.stringify({ fingerprint: conditions.fingerprint, baselines })),
-          });
-        }
+      for (const [file, name, project] of passing) {
+        const key = identity(file, name, project);
+        const occurrence = (seen.get(key) ?? 0) + 1;
+        seen.set(key, occurrence);
+        const baselines = baselinesOf(root, file, conditions.platform);
+        if (baselines.length === 0) throw new PlaywrightReportRefusal('missing_baseline');
+        images.push({
+          case: sha256(JSON.stringify([file, name, project, occurrence])),
+          capture: sha256(JSON.stringify({ fingerprint: conditions.fingerprint, baselines })),
+        });
+      }
       return { ...evidence, fingerprint: conditions.fingerprint, images };
     },
     evidence(report, step, exit) {
-      return runner.read({ report, listing: null, step, exit });
+      return runner.read({ report, outputs: [], listing: null, step, exit });
     },
   };
   return Object.freeze(runner);

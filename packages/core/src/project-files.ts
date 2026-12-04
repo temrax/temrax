@@ -107,7 +107,8 @@ export function readProjectManifest(root: string): Record<string, unknown> | nul
 
 /**
  * Whether the project names `name` among its dependencies or development dependencies; `null`
- * when a dependency field is not an object.
+ * when a dependency field is not an object or the entry for `name` is not a version string, as
+ * npm and pnpm refuse such a manifest.
  */
 export function dependsOn(
   manifest: Readonly<Record<string, unknown>>,
@@ -118,7 +119,9 @@ export function dependsOn(
     if (!Object.hasOwn(manifest, field)) continue;
     const entries = manifest[field];
     if (!isRecord(entries)) return null;
-    if (Object.hasOwn(entries, name)) found = true;
+    if (!Object.hasOwn(entries, name)) continue;
+    if (typeof entries[name] !== 'string') return null;
+    found = true;
   }
   return found;
 }

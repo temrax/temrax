@@ -10,17 +10,18 @@ project's own Node and compiler. Design:
 `nodeStack({ root, runners })` takes the runner plugins the entry layer composes (`node`, `vitest`,
 `playwright`). A runner meets `StackRunner`: the core's `RunnerPlugin` (`qualify`, `evidence`) plus
 its test kind, the project's test files (`tests()`, definite or candidates its listing confirms),
-its obligations per group, its command and report source, its listing (or `null`), the reader of
-its listing and `read`, which reads a report against the listing. A definite claim takes a
-candidate; two definite claims or two candidates refuse.
+whether it runs its whole suite (`wholeSuite`), its obligations per group, its command, outputs and
+report source, its listing (or `null`), the reader of its listing and `read`, which reads a
+report with its other outputs against the listing. A definite claim takes a candidate; two
+definite claims or two candidates refuse.
 `serveStackRequest(text, stack)` answers one request text with one response text; a request the
 protocol reader refuses is answered `invalid_request`.
 
-| Operation   | Answer                                                                                                                                                                                                           |
-| ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `describe`  | adapter `node` version 1, path classes, the runners and their test kinds, no risk classes, the fixed type check with the project's compiler and no build information (`unavailable` without the compiler)        |
-| `layout`    | `test`, `configuration`, `source`, `documentation` or unmapped per path                                                                                                                                          |
-| `affected`  | tier 1: every runner's whole suite as one group per runner, unmapped changed paths as `unknown`; an unreadable or empty suite is `unavailable`                                                                   |
-| `steps`     | one test step per group (at most 1,000 members per step) with the runner's command, its report source (`.temrax/reports/<step>.xml`, written by the command or saved from its stdout), qualification and listing |
-| `inventory` | `listed` from the runner's listing report, `not_listable` for a runner without list mode, `failed` when the listing cannot be read                                                                               |
-| `evidence`  | the runner's reading of the step's report; a missing or refused report is `tool_failed`                                                                                                                          |
+| Operation   | Answer                                                                                                                                                                                                                                                                                                                  |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `describe`  | adapter `node` version 1, path classes, the runners and their test kinds, no risk classes, the fixed type check with the project's compiler and no build information (`unavailable` without the compiler)                                                                                                               |
+| `layout`    | `test`, `configuration`, `source`, `documentation` or unmapped per path                                                                                                                                                                                                                                                 |
+| `affected`  | tier 1: every runner's whole suite as one group per runner, unmapped changed paths as `unknown`; an unreadable or empty suite is `unavailable`                                                                                                                                                                          |
+| `steps`     | one test step per obligation (at most 1,000 members per step for a runner that names them; a whole-suite runner only for all of its files) with the runner's command, its report source (`.temrax/reports/<step>.xml`, written by the command or saved from its stdout), qualification and listing (`<step>.list.json`) |
+| `inventory` | `listed` from the runner's listing report (found from the step's report path, never its label), `not_listable` for a runner without list mode, `failed` when the listing cannot be read                                                                                                                                 |
+| `evidence`  | the runner's reading of the step's report with its other outputs and listing; a missing or refused report or output is `tool_failed`                                                                                                                                                                                    |

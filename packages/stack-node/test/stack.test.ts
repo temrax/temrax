@@ -14,7 +14,7 @@ import {
   type StackOperation,
   type StackRequest,
 } from '@temrax/schema/stack-protocol';
-import { stepDraftIsCanonical } from '@temrax/schema/verify';
+import { stepDraftIsCanonical, stepIdentity } from '@temrax/schema/verify';
 import { isInside, nodeStack, serveStackRequest, type StackRunner } from '@temrax/stack-node';
 
 const tree = 'a'.repeat(40);
@@ -61,7 +61,9 @@ function toyRunner(
     testKind: 'toy-unit',
     tests: () =>
       tests === null ? { outcome: 'unknown' } : { outcome: 'found', files: tests, definite },
+    wholeSuite: false,
     obligations: (members) => [{ name: '', members, capture: false }],
+    outputs: (report) => [report],
     command: (obligation) => ({
       tool: 'node',
       args: ['toy.mjs', ...obligation.members],
@@ -513,4 +515,106 @@ test('evidence hands the runner its listing report when it has a list mode', (t)
   });
   assert.equal(answer.outcome, 'answered');
   assert.equal(given, 'toy listing');
+});
+
+test('the listing is found through the report path the step identity binds, never its label', (t) => {
+  const root = project(t, {
+    ...toyProject,
+    '.temrax/reports/toy.xml': '<testsuites/>',
+    '.temrax/reports/toy.list.json': 'toy listing',
+    '.temrax/reports/other.list.json': 'other listing',
+  });
+  let given: string | null = 'unset';
+  const listing = toyRunner(['test/a.test.mjs'], {
+    listing: (_obligation, report) => ({
+      tool: 'node',
+      args: ['toy.mjs', '--list'],
+      cwd: '.',
+      report,
+      stdout: false,
+    }),
+    inventory: () => [{ path: 'test/a.test.mjs', testKind: 'toy-unit', cases: 2 }],
+    read: (input) => {
+      given = input.listing === null ? null : Buffer.from(input.listing).toString('utf8');
+      return toyEvidence;
+    },
+  });
+  const step = testStepOf(root, listing);
+  // The label is not identity: a step relabelled `other` keeps its id and its own listing.
+  const relabelled = { ...step, label: 'other' };
+  assert.equal(stepIdentity(relabelled), step.id);
+  const answer = ask(root, listing, 'evidence', {
+    step: relabelled,
+    report: '.temrax/reports/toy.xml',
+    exit: 0,
+  });
+  assert.equal(answer.outcome, 'answered');
+  assert.equal(given, 'toy listing');
+  const elsewhere = [{ step: step.id, report: '.temrax/reports/other.list.json' }];
+  assert.deepEqual(ask(root, listing, 'inventory', { steps: [relabelled], reports: elsewhere }), {
+    outcome: 'refused',
+    reason: 'invalid_request',
+  });
+  const own = [{ step: step.id, report: '.temrax/reports/toy.list.json' }];
+  const listed = ask(root, listing, 'inventory', { steps: [relabelled], reports: own });
+  assert.deepEqual(listed.outcome === 'answered' && listed.output.steps[0]!.outcome, 'listed');
+});
+
+/** A runner that runs its whole suite and writes a second output next to its report. */
+function wholeRunner(tests: readonly string[], overrides: Partial<StackRunner> = {}): StackRunner {
+  return toyRunner(tests, {
+    wholeSuite: true,
+    command: (_obligation, report) => ({ tool: 'node', args: ['toy.mjs', report], cwd: '.' }),
+    outputs: (report) => [report.replace(/\.xml$/u, '.extra.json'), report],
+    ...overrides,
+  });
+}
+
+test('a whole-suite runner answers for all of its files in one step, never in chunks', (t) => {
+  const root = project(t, toyProject);
+  const tests = Array.from(
+    { length: 1001 },
+    (_, index) => `test/t${String(index).padStart(4, '0')}.test.mjs`,
+  );
+  const answer = ask(root, wholeRunner(tests), 'steps', {
+    groups: [{ group: 'toy', members: tests }],
+  });
+  assert.deepEqual(
+    answer.outcome === 'answered' &&
+      answer.output.steps.map((entry) => [
+        entry.step.label,
+        entry.step.members.length,
+        entry.step.outputs,
+      ]),
+    [['toy', 1001, ['.temrax/reports/toy.extra.json', '.temrax/reports/toy.xml']]],
+  );
+  assert.deepEqual(
+    ask(root, wholeRunner(tests), 'steps', { groups: [{ group: 'toy', members: tests.slice(1) }] }),
+    { outcome: 'refused', reason: 'invalid_request' },
+  );
+});
+
+test('evidence hands the runner its other outputs; a missing one is tool_failed', (t) => {
+  const root = project(t, { ...toyProject, '.temrax/reports/toy.xml': '<testsuites/>' });
+  let given: readonly string[] = [];
+  const runner = wholeRunner(['test/a.test.mjs'], {
+    read: (input) => {
+      given = input.outputs.map((bytes) => Buffer.from(bytes).toString('utf8'));
+      return toyEvidence;
+    },
+  });
+  const step = testStepOf(root, runner);
+  const input = { step, report: '.temrax/reports/toy.xml', exit: 0 };
+  assert.deepEqual(ask(root, runner, 'evidence', input), {
+    outcome: 'refused',
+    reason: 'tool_failed',
+  });
+  writeFileSync(join(root, '.temrax/reports/toy.extra.json'), 'extra');
+  assert.equal(ask(root, runner, 'evidence', input).outcome, 'answered');
+  assert.deepEqual(given, ['extra']);
+  // Only the step's report is a report: its other output is not.
+  assert.deepEqual(
+    ask(root, runner, 'evidence', { ...input, report: '.temrax/reports/toy.extra.json' }),
+    { outcome: 'refused', reason: 'invalid_request' },
+  );
 });

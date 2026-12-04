@@ -4,8 +4,10 @@
 // through the stack protocol.
 //
 // Vitest's configuration is code, which the adapter never runs. The runner offers the files
-// Vitest's default pattern finds as candidates; Vitest itself, through the listing the core runs
-// before the step, says which of them it runs, and the step's report must agree with that listing.
+// Vitest's default pattern finds as candidates; every step runs the whole suite as Vitest's own
+// configuration selects it, naming no file, so the listing the core runs before the step says
+// which files and cases run (each file must be one of the candidates the runner owns), and the
+// step's report must agree with that listing case by case.
 import { globSync } from 'node:fs';
 import { relative, sep } from 'node:path';
 import type {
@@ -29,11 +31,16 @@ export const vitestExclude: readonly string[] = ['**/node_modules/**', '**/.git/
 
 export type VitestRefusalCode =
   | 'unreadable_report'
+  | 'unreadable_results'
   | 'unreadable_listing'
+  | 'empty_listing'
   | 'missing_listing'
   | 'foreign_file'
   | 'foreign_step'
   | 'listing_mismatch'
+  | 'results_mismatch'
+  | 'retried_case'
+  | 'empty_run'
   | 'inconsistent_exit';
 export class VitestReportRefusal extends Error {
   readonly code: VitestRefusalCode;
@@ -55,13 +62,16 @@ export interface RunnerObligation {
 export interface VitestRunner extends RunnerPlugin {
   readonly testKind: string;
   tests(): RunnerTests;
+  readonly wholeSuite: boolean;
   obligations(members: readonly string[]): readonly RunnerObligation[];
   command(obligation: RunnerObligation, report: string): StepCommand;
+  outputs(report: string): readonly string[];
   readonly reportsOnStdout: boolean;
   listing(obligation: RunnerObligation, report: string): Listing | null;
   inventory(report: Uint8Array, step: StepBody): readonly InventoryFile[];
   read(input: {
     readonly report: Uint8Array;
+    readonly outputs: readonly Uint8Array[];
     readonly listing: Uint8Array | null;
     readonly step: StepBody;
     readonly exit: number | null;
@@ -72,40 +82,38 @@ export interface VitestRunnerOptions {
   readonly root: string;
 }
 
-/** Whether Vitest reads `member` as a file filter, not as an option. */
-export function isLiteralMember(member: string): boolean {
-  return !member.startsWith('-');
+/** Where Vitest's JSON results go next to the JUnit report: the same name, `.results.json`. */
+export function resultsPath(report: string): string {
+  return `${report.replace(/\.xml$/u, '')}.results.json`;
 }
 
-/** `vitest run --reporter=junit --outputFile.junit=<report> --retry=0 <members…>`. */
-export function vitestTestCommand(
-  launcher: string,
-  members: readonly string[],
-  report: string,
-): StepCommand {
+/**
+ * `vitest run --reporter=junit --reporter=json --outputFile.junit=<report>
+ * --outputFile.json=<results> --retry=0 --allowOnly=false`: the whole suite, the JUnit report and
+ * the JSON results, which show a case that passed only on a retry it set itself.
+ */
+export function vitestTestCommand(launcher: string, report: string): StepCommand {
   return {
     tool: 'node',
     args: [
       launcher,
       'run',
       '--reporter=junit',
+      '--reporter=json',
       `--outputFile.junit=${report}`,
+      `--outputFile.json=${resultsPath(report)}`,
       '--retry=0',
-      ...members,
+      '--allowOnly=false',
     ],
     cwd: '.',
   };
 }
 
-/** `vitest list --json=<report> <members…>`: the executable cases, without running them. */
-export function vitestListing(
-  launcher: string,
-  members: readonly string[],
-  report: string,
-): Listing {
+/** `vitest list --json=<listing> --allowOnly=false`: the executable cases, without running them. */
+export function vitestListing(launcher: string, report: string): Listing {
   return {
     tool: 'node',
-    args: [launcher, 'list', `--json=${report}`, ...members],
+    args: [launcher, 'list', `--json=${report}`, '--allowOnly=false'],
     cwd: '.',
     report,
     stdout: false,
@@ -121,30 +129,93 @@ function sameCommand(actual: StepCommand, expected: StepCommand): boolean {
   );
 }
 
-/** The listed cases per file: Vitest's `list --json` answer, an array of `{ name, file }`. */
-function readListing(bytes: Uint8Array, root: string): ReadonlyMap<string, number> {
-  let document: unknown;
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+function parse(bytes: Uint8Array, code: VitestRefusalCode): unknown {
   try {
-    document = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
   } catch {
-    throw new VitestReportRefusal('unreadable_listing');
+    throw new VitestReportRefusal(code);
   }
+}
+/** A path Vitest wrote (absolute, with `/`), relative to the root with `/`. */
+const fileOf = (root: string, path: string) =>
+  relative(root, path.split('/').join(sep)).split(sep).join('/');
+/** A case's identity: its file and its titles as Vitest joins them (`describe > test`). */
+const identity = (file: string, name: string) => JSON.stringify([file, name]);
+const add = (counts: Map<string, number>, key: string) =>
+  counts.set(key, (counts.get(key) ?? 0) + 1);
+
+interface Listed {
+  readonly cases: ReadonlyMap<string, number>;
+  readonly files: ReadonlyMap<string, number>;
+}
+
+/** Vitest's `list --json` answer: an array of `{ name, file, projectName? }`, none empty. */
+function readListing(bytes: Uint8Array, root: string): Listed {
+  const document = parse(bytes, 'unreadable_listing');
   if (!Array.isArray(document)) throw new VitestReportRefusal('unreadable_listing');
-  const counts = new Map<string, number>();
+  const cases = new Map<string, number>();
+  const files = new Map<string, number>();
   for (const entry of document) {
     if (
-      typeof entry !== 'object' ||
-      entry === null ||
-      Array.isArray(entry) ||
+      !isRecord(entry) ||
       Object.keys(entry).some((key) => key !== 'name' && key !== 'file' && key !== 'projectName') ||
-      typeof entry.name !== 'string' ||
-      typeof entry.file !== 'string'
+      typeof entry['name'] !== 'string' ||
+      typeof entry['file'] !== 'string' ||
+      (entry['projectName'] !== undefined && typeof entry['projectName'] !== 'string')
     )
       throw new VitestReportRefusal('unreadable_listing');
-    const file = relative(root, entry.file.split('/').join(sep)).split(sep).join('/');
-    counts.set(file, (counts.get(file) ?? 0) + 1);
+    const file = fileOf(root, entry['file']);
+    add(cases, identity(file, entry['name']));
+    add(files, file);
   }
-  return counts;
+  if (cases.size === 0) throw new VitestReportRefusal('empty_listing');
+  return { cases, files };
+}
+
+const resultStatuses: ReadonlySet<string> = new Set([
+  'passed',
+  'failed',
+  'skipped',
+  'pending',
+  'todo',
+  'disabled',
+]);
+
+/**
+ * Vitest's JSON results, read for what the JUnit report does not show: a case that passed after a
+ * failed attempt (its `failureMessages` keep the failure) refuses; per file, the passed cases must
+ * be the ones the JUnit report counts as passed.
+ */
+function readResults(bytes: Uint8Array, root: string): ReadonlyMap<string, number> {
+  const document = parse(bytes, 'unreadable_results');
+  if (!isRecord(document) || !Array.isArray(document['testResults']))
+    throw new VitestReportRefusal('unreadable_results');
+  const passed = new Map<string, number>();
+  for (const result of document['testResults']) {
+    if (
+      !isRecord(result) ||
+      typeof result['name'] !== 'string' ||
+      !Array.isArray(result['assertionResults'])
+    )
+      throw new VitestReportRefusal('unreadable_results');
+    const file = fileOf(root, result['name']);
+    for (const assertion of result['assertionResults']) {
+      if (
+        !isRecord(assertion) ||
+        typeof assertion['status'] !== 'string' ||
+        !resultStatuses.has(assertion['status']) ||
+        !Array.isArray(assertion['failureMessages'])
+      )
+        throw new VitestReportRefusal('unreadable_results');
+      if (assertion['status'] !== 'passed') continue;
+      if (assertion['failureMessages'].length > 0) throw new VitestReportRefusal('retried_case');
+      add(passed, file);
+    }
+  }
+  return passed;
 }
 
 interface FileTally {
@@ -156,12 +227,14 @@ interface FileTally {
 /**
  * Vitest's JUnit report: one `<testsuite>` per file named by its path relative to the root, each
  * case's `classname` that path. Every case must come from a member; the report must agree with the
- * listing (a listed file appears; a file with an active case is listed; per file, the cases that ran
- * are at most the listed ones and the listed ones at most the reported ones); the exit code must be
- * 1 exactly when a case failed.
+ * listing case by case (each listed case reported; each passed case listed; a case outside the
+ * listing may only fail or be skipped, as a file that fails to load or a case skipped when listed);
+ * the JSON results show no case passed on a retry and the same passed cases per file; the exit code
+ * must be 1 exactly when a case failed; a run without a case is no result.
  */
 export function readVitestEvidence(input: {
   readonly report: Uint8Array;
+  readonly results: Uint8Array;
   readonly listing: Uint8Array | null;
   readonly step: StepBody;
   readonly exit: number | null;
@@ -170,7 +243,7 @@ export function readVitestEvidence(input: {
   if (input.listing === null) throw new VitestReportRefusal('missing_listing');
   const listed = readListing(input.listing, input.root);
   const members = new Set(input.step.members);
-  for (const file of listed.keys())
+  for (const file of listed.files.keys())
     if (!members.has(file)) throw new VitestReportRefusal('foreign_file');
   let cases;
   try {
@@ -179,6 +252,9 @@ export function readVitestEvidence(input: {
     if (error instanceof JUnitRefusal) throw new VitestReportRefusal('unreadable_report');
     throw error;
   }
+  const reported = new Map<string, number>();
+  const passed = new Map<string, number>();
+  const passedPerFile = new Map<string, number>();
   const tallies = new Map<string, FileTally>();
   for (const testcase of cases) {
     const file = testcase.classname;
@@ -186,21 +262,26 @@ export function readVitestEvidence(input: {
       throw new VitestReportRefusal('unreadable_report');
     if (!members.has(file)) throw new VitestReportRefusal('foreign_file');
     if (testcase.outcome === 'skipped_failure') throw new VitestReportRefusal('unreadable_report');
+    const key = identity(file, testcase.name);
+    add(reported, key);
     const tally = tallies.get(file) ?? { cases: 0, failed: 0, skipped: 0 };
     tally.cases += 1;
     if (testcase.outcome === 'failed' || testcase.outcome === 'errored') tally.failed += 1;
-    if (testcase.outcome === 'skipped') tally.skipped += 1;
+    else if (testcase.outcome === 'skipped') tally.skipped += 1;
+    else {
+      add(passed, key);
+      add(passedPerFile, file);
+    }
     tallies.set(file, tally);
   }
-  for (const [file, count] of listed) {
-    const tally = tallies.get(file);
-    if (tally === undefined || tally.cases - tally.skipped > count || count > tally.cases)
-      throw new VitestReportRefusal('listing_mismatch');
-  }
-  // A file the listing did not name may only fail (as a file without a test does), never pass.
-  for (const [file, tally] of tallies)
-    if (!listed.has(file) && tally.cases - tally.skipped - tally.failed > 0)
-      throw new VitestReportRefusal('listing_mismatch');
+  for (const [key, count] of listed.cases)
+    if ((reported.get(key) ?? 0) < count) throw new VitestReportRefusal('listing_mismatch');
+  for (const [key, count] of passed)
+    if (count > (listed.cases.get(key) ?? 0)) throw new VitestReportRefusal('listing_mismatch');
+  const results = readResults(input.results, input.root);
+  for (const file of new Set([...results.keys(), ...passedPerFile.keys()]))
+    if ((results.get(file) ?? 0) !== (passedPerFile.get(file) ?? 0))
+      throw new VitestReportRefusal('results_mismatch');
   const files = [...tallies]
     .sort(([left], [right]) => (left < right ? -1 : 1))
     .map(([path, tally]) => ({
@@ -212,6 +293,7 @@ export function readVitestEvidence(input: {
   const total = files.reduce((sum, file) => sum + file.cases, 0);
   const failed = files.reduce((sum, file) => sum + file.failed, 0);
   const skipped = [...tallies.values()].reduce((sum, tally) => sum + tally.skipped, 0);
+  if (total === 0) throw new VitestReportRefusal('empty_run');
   if (input.exit !== (failed > 0 ? 1 : 0)) throw new VitestReportRefusal('inconsistent_exit');
   return {
     cases: { total, passed: total - failed - skipped, failed, skipped },
@@ -233,22 +315,23 @@ export function vitestRunner(options: VitestRunnerOptions): VitestRunner {
     if (path === null) throw new VitestReportRefusal('foreign_step');
     return path;
   };
-  const expected = (step: StepDraft): StepCommand | null => {
-    const path = launcher();
-    if (path === null || step.outputs.length !== 1) return null;
-    return vitestTestCommand(path, step.members, step.outputs[0]!);
-  };
   const ownStep = (step: StepDraft): boolean => {
     if (
       step.class !== 'test' ||
       step.runner !== vitestRunnerName ||
-      step.testKind !== vitestTestKind
+      step.testKind !== vitestTestKind ||
+      step.members.length === 0 ||
+      step.needs.window ||
+      step.outputs.length !== 2
     )
       return false;
-    if (step.members.length === 0 || !step.members.every(isLiteralMember) || step.needs.window)
-      return false;
-    const command = expected(step);
-    return command !== null && sameCommand(step.command, command);
+    const path = launcher();
+    const [results, report] = step.outputs as readonly [string, string];
+    return (
+      path !== null &&
+      results === resultsPath(report) &&
+      sameCommand(step.command, vitestTestCommand(path, report))
+    );
   };
   const runner: VitestRunner = {
     runner: vitestRunnerName,
@@ -268,23 +351,20 @@ export function vitestRunner(options: VitestRunnerOptions): VitestRunner {
           ),
         ),
       ].sort();
-      if (!files.every(isLiteralMember)) return { outcome: 'unknown' };
       return { outcome: 'found', files, definite: false };
     },
+    wholeSuite: true,
     obligations: (members) => [{ name: '', members, capture: false }],
-    command(obligation, report) {
-      return vitestTestCommand(requiredLauncher(), obligation.members, report);
-    },
+    command: (_obligation, report) => vitestTestCommand(requiredLauncher(), report),
+    outputs: (report) => [resultsPath(report), report].sort(),
     reportsOnStdout: false,
-    listing(obligation, report) {
-      return vitestListing(requiredLauncher(), obligation.members, report);
-    },
+    listing: (_obligation, report) => vitestListing(requiredLauncher(), report),
     inventory(report, step) {
       const listed = readListing(report, root);
       const members = new Set(step.members);
-      for (const file of listed.keys())
+      for (const file of listed.files.keys())
         if (!members.has(file)) throw new VitestReportRefusal('foreign_file');
-      return [...listed]
+      return [...listed.files]
         .sort(([left], [right]) => (left < right ? -1 : 1))
         .map(([path, cases]) => ({ path, testKind: vitestTestKind, cases }));
     },
@@ -297,10 +377,13 @@ export function vitestRunner(options: VitestRunnerOptions): VitestRunner {
     },
     read(input) {
       if (!ownStep(input.step)) throw new VitestReportRefusal('foreign_step');
-      return readVitestEvidence({ ...input, root });
+      const [results] = input.outputs;
+      if (results === undefined || input.outputs.length !== 1)
+        throw new VitestReportRefusal('foreign_step');
+      return readVitestEvidence({ ...input, results, root });
     },
     evidence(report, step, exit) {
-      return runner.read({ report, listing: null, step, exit });
+      return runner.read({ report, outputs: [], listing: null, step, exit });
     },
   };
   return Object.freeze(runner);

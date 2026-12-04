@@ -53,8 +53,11 @@ export interface RunnerObligation {
 export interface NodeRunner extends RunnerPlugin {
   readonly testKind: string;
   tests(): RunnerTests;
+  /** Its command names the members, so a group may be any of its files and is split into chunks. */
+  readonly wholeSuite: boolean;
   obligations(members: readonly string[]): readonly RunnerObligation[];
   command(obligation: RunnerObligation, report: string): StepCommand;
+  outputs(report: string): readonly string[];
   /** Node's reporter writes the report file itself. */
   readonly reportsOnStdout: boolean;
   /** `node --test` has no list mode: its inventory is taken from the run's own report. */
@@ -62,6 +65,7 @@ export interface NodeRunner extends RunnerPlugin {
   inventory(report: Uint8Array, step: StepBody): readonly InventoryFile[];
   read(input: {
     readonly report: Uint8Array;
+    readonly outputs: readonly Uint8Array[];
     readonly listing: Uint8Array | null;
     readonly step: StepBody;
     readonly exit: number | null;
@@ -110,8 +114,10 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
       if (!files.every(isLiteralMember)) return { outcome: 'unknown' };
       return { outcome: 'found', files, definite: true };
     },
+    wholeSuite: false,
     obligations: (members) => [{ name: '', members, capture: false }],
     command: (obligation, report) => nodeTestCommand(obligation.members, report),
+    outputs: (report) => [report],
     reportsOnStdout: false,
     listing: () => null,
     inventory(): readonly InventoryFile[] {
