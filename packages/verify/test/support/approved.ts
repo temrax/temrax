@@ -104,6 +104,10 @@ export interface WorldOptions {
   readonly unknownPolicy?: 'broad' | 'block';
   readonly unknown?: readonly string[];
   readonly contract?: ContractHead;
+  /** The environment profile digest the plan is bound to; `toyProfile` by default. */
+  readonly profile?: string;
+  /** The adapter's groups; `toyGroups()` by default. */
+  readonly groups?: readonly AdapterGroup[];
 }
 
 /** Base, a candidate commit on top of it, the base plan, its scaffold and the stored approval. */
@@ -135,7 +139,7 @@ export async function toyWorld(
       adapter: { name: 'toy-stack', version: plan.adapterVersion ?? 1 },
       changed: await changedPaths(target, at, 'HEAD'),
       unknown: plan.unknown ?? options.unknown ?? [],
-      groups: plan.groups ?? toyGroups(),
+      groups: plan.groups ?? options.groups ?? toyGroups(),
     });
     return { plan: now, inventory: toyInventory(now.groups.map((group) => group.group)) };
   };
@@ -145,7 +149,7 @@ export async function toyWorld(
     tree: toy.run('rev-parse', 'HEAD^{tree}'),
     base,
     contract,
-    profile: toyProfile,
+    profile: options.profile ?? toyProfile,
     basePlan: plan,
   });
   const scaffold = planScaffold({ binding, basePlan: plan, inventory });
@@ -169,7 +173,7 @@ export async function toyWorld(
     approval: digest,
     base,
     contract,
-    profile: toyProfile,
+    profile: options.profile ?? toyProfile,
     basePlan: plan,
     inventory,
     layout: toyLayout((overrides.basePlan ?? plan).changed),

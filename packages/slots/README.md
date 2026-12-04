@@ -63,10 +63,11 @@ identifier or an unconfigured resource name, and `window_not_offered` when `excl
 `slots`, `deadline` (the runtime limit, epoch milliseconds) and `environment` (from the resource
 leases, never persisted).
 
-- `run({ executable, cwd, args, env }, { output, report })` (both options optional: `output`
+- `run({ executable, cwd, args, env, inherit }, { output, report })` (both options optional: `output`
   receives each chunk of standard output and error, `report` the elapsed milliseconds every
   `reportIntervalMs`) starts the command through the supervisor (its records in the hold's job
-  directory, the command in `cwd`, `env` and the lease environment over the caller's environment)
+  directory, the command in `cwd`, `env` and the lease environment over the caller's environment,
+  or with `inherit: false` exactly `env` and the lease environment, nothing of the caller's own)
   and waits for its end; the job's time limit is what remains of the runtime limit. Before
   anything launches, the run writes the marker `unstarted-<generation>` into the job directory,
   reserves its start in the hold's record (job token of all zeros) in one write that requires no
