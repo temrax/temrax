@@ -137,6 +137,38 @@ test('a later helper failure never replaces the one the launch failed on', async
   });
 });
 
+test('a state read that fails after a proven failed launch never replaces its outcome', async (t) => {
+  const failure = new HelperFailure(record('helper_start_failed'));
+  let settled = false;
+  const supervisor = failingSupervisor(
+    (slot) => new LaunchUnconfirmed(supervisor.reserve(slot), failure),
+    { state: 'launch-failed' },
+  );
+  const cancel = supervisor.cancel;
+  supervisor.cancel = () => {
+    settled = true;
+    return cancel();
+  };
+  const root = stateRoot(t);
+  const inner = fileSlotBackend(join(root, 'location'), realProbe());
+  // Every read after the launch was settled fails, as a busy or unreadable state would.
+  const backend = {
+    kind: 'file' as const,
+    read: () => (settled ? Promise.reject(new SlotRefusal('state_busy')) : inner.read()),
+    compareAndSet: inner.compareAndSet,
+  };
+  const api = openSlotsWith(
+    { stateRoot: root, settings: settings({ load: 1 }), backend },
+    { identity: realProbe(), supervisor, pollMs: 20, lockWaitMs: 300 },
+  );
+  const hold = await api.acquire({ request: 'load' }, label);
+  assert.deepEqual(await hold.run(run), {
+    outcome: 'launch_failed',
+    cancel: null,
+    helper: failure.record,
+  });
+});
+
 test('a cancellation that throws after a failed launch keeps the job with the launch cause', async (t) => {
   const failure = new HelperFailure(record('helper_start_failed'));
   const supervisor = failingSupervisor(

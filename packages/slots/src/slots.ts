@@ -803,7 +803,14 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       }
       const drainUntil = Date.now() + outputStallMs;
       while (!closed && Date.now() < drainUntil) await delay(10);
-      const cancel = findHold((await load()).state, acquisition)?.hold.cancel?.reason ?? null;
+      // After a launch that failed on its helper, nothing read later replaces the proven outcome
+      // and its cause: a cancel reason that cannot be read is no reason.
+      const cancel =
+        launchFailure === undefined
+          ? (findHold((await load()).state, acquisition)?.hold.cancel?.reason ?? null)
+          : await load()
+              .then((loaded) => findHold(loaded.state, acquisition)?.hold.cancel?.reason ?? null)
+              .catch(() => null);
       if (terminal.state !== 'confirmed-end')
         return {
           outcome: terminal.state === 'launch-failed' ? 'launch_failed' : 'crash_cleanup',
