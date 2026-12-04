@@ -72,7 +72,9 @@
               "tool": { "$ref": "#/$defs/identifier" },
               "args": {
                 "type": "array",
-                "items": { "type": "string", "pattern": "^[^\\u0000-\\u001f\\u007f]{0,4096}$" },
+                "items": {
+                  "anyOf": [{ "$ref": "#/$defs/argumentToken" }, { "$ref": "#/$defs/path" }]
+                },
                 "minItems": 0,
                 "maxItems": 1024
               },
@@ -178,6 +180,10 @@
     "pathPrefix": {
       "type": "string",
       "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*/?$"
+    },
+    "argumentToken": {
+      "type": "string",
+      "pattern": "^(?=[A-Za-z0-9._,:=@%+/-]{1,512}$)(?!/)(?![A-Za-z]:)(?!.*//)(?!.*=(?:/|[A-Za-z]:))(?!(?:.*[/=])?\\.\\.?(?:[/=]|$))(?:-.*|[^=]*)$"
     },
     "approver": {
       "type": "object",

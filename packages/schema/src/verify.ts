@@ -43,7 +43,10 @@ const schemas = new Map<VerifyRecordKind, Check>([
 ]);
 /** Every record kind, in the order of the design note. */
 export const verifyRecordKinds: readonly VerifyRecordKind[] = Object.freeze([...schemas.keys()]);
-const maximumRecordLength = 8 * 1024 * 1024;
+/** At most 8 MiB of UTF-8, checked on the bytes the text encodes to before it is decoded. */
+const maximumRecordBytes = 8 * 1024 * 1024;
+// The one definition of the argument token form, shared by every record schema.
+const argumentToken = new RegExp(stepV1.$defs.argumentToken.pattern, 'u');
 const refuse = (code: VerifyRecordRefusal['code']) => new VerifyRecordRefusal(code);
 
 function invalidUnless(condition: boolean): void {
@@ -87,15 +90,29 @@ export function stepIdentity(step: Omit<StepBody, 'id'>): string {
   return createHash('sha256').update(JSON.stringify(identity), 'utf8').digest('hex');
 }
 
-function checkStepBody(step: StepBody): void {
-  for (const list of [step.members, step.outputs, step.resources, step.risks, step.criteria])
-    invalidUnless(sortedUnique(list));
-  invalidUnless(scopeIsCanonical(step.inputs));
+/**
+ * Whether a step without its identity keeps the step rules: sorted, unique lists; a `test` step
+ * names a test kind, a runner and at least one member; only a `test` step may need capture; an
+ * argument outside the token form is exactly one of the step's members or outputs, so no free text,
+ * absolute path or variable assignment can enter a command.
+ */
+export function stepDraftIsCanonical(step: Omit<StepBody, 'id'>): boolean {
   const isTest = step.class === 'test';
-  invalidUnless((step.testKind !== null) === isTest && (step.runner !== null) === isTest);
-  invalidUnless(!isTest || step.members.length > 0);
-  invalidUnless(!step.needs.capture || isTest);
-  invalidUnless(step.id === stepIdentity(step));
+  const paths = new Set([...step.members, ...step.outputs]);
+  return (
+    [step.members, step.outputs, step.resources, step.risks, step.criteria].every(sortedUnique) &&
+    scopeIsCanonical(step.inputs) &&
+    (step.testKind !== null) === isTest &&
+    (step.runner !== null) === isTest &&
+    (!isTest || step.members.length > 0) &&
+    (!step.needs.capture || isTest) &&
+    step.command.args.every((argument) => argumentToken.test(argument) || paths.has(argument))
+  );
+}
+
+function checkStepBody(step: StepBody): void {
+  const { id, ...draft } = step;
+  invalidUnless(stepDraftIsCanonical(draft) && id === stepIdentity(draft));
 }
 
 function checkContractHead(head: ContractHead): void {
@@ -261,7 +278,9 @@ export function parseVerifyRecord<K extends VerifyRecordKind>(
 ): VerifyRecords[K] {
   const matches = schemas.get(kind);
   if (matches === undefined) throw new TypeError('Unknown verify record kind');
-  const document = decodeJsonText(text, maximumRecordLength, refuse);
+  if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > maximumRecordBytes)
+    throw new VerifyRecordRefusal('invalid_document');
+  const document = decodeJsonText(text, maximumRecordBytes, refuse);
   readSchemaVersion(document, [1], refuse);
   invalidUnless(isRecord(document) && document.kind === kind && matches(document));
   const record: VerifyRecords[K] = JSON.parse(text);

@@ -157,6 +157,9 @@ test('claim 8: each evidence field accepts its values and refuses an invalid twi
     ['stack', 'adapter', '"node --inspect"', false],
     ['stack', 'adapter', '""', false],
     ['stack', 'command', '["node"]', false],
+    ['git', 'extra', '"refs/toy/x"', false],
+    ['collection', 'extra', '1', false],
+    ['store', 'extra', '"local"', false],
   ];
   for (const [part, field, token, valid] of cases) {
     const text = `{"schemaVersion":4,"evidence":{${json(part)}:{${json(field)}:${token}}}}`;

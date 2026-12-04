@@ -22,7 +22,7 @@ any other integer `unsupported_version`), checks it before the structure, and ne
 
 One schema file per kind, `verify-<kind>-v1.schema.json`. `parseVerifyRecord(text, kind)` refuses
 with `invalid_json`, `invalid_document`, `unsupported_version` or `secret_value` in this order: size
-(at most 8 MiB), JSON syntax, duplicate and prototype keys, fixed secret shapes, the version, `kind`
+(at most 8 MiB of UTF-8 bytes), JSON syntax, duplicate and prototype keys, fixed secret shapes, the version, `kind`
 (another kind is `invalid_document`), the closed structure, the rules below. Every field is
 required, `null` for no value. Value forms: Git object IDs (40 or 64 lowercase hex, one length per
 record); digests (SHA-256 hex of the exact bytes of the record or artifact named); run IDs (32 hex);
@@ -33,17 +33,17 @@ prefixes (a path, a folder ending in `/`, or `repository` for the whole tree); i
 observer event. Lists of paths and identifiers are sorted and unique. No record holds free text, an
 absolute path or a raw environment value.
 
-| Kind            | Fields                                                                                                                                                                                                                                                                                                       |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `contract-head` | `package`, `scope` (path prefixes), `risks`, `criteria` (`id`, `tests`), `protective`                                                                                                                                                                                                                        |
-| `step`          | `id`, `label` (display only), `class` (`build`, `static`, `test`), `testKind`, `runner` (both set exactly for `test`), `members`, `command` (`tool` identifier, `args` up to 1024 single-line strings, `cwd`), `inputs`, `outputs`, `resources`, `needs` (`window`, `capture`), `fixed`, `risks`, `criteria` |
-| `base-plan`     | `base`, `configuration` (digest), `adapter` (`name`, `version`), `changed`, `unknown`, `selection` (`complete`, `unknown`), `unknownPolicy` (`broad`, `block`), `groups` (`group`, `steps`, `fixed`), `steps`                                                                                                |
-| `plan-scaffold` | `binding`, `groups` (`group`, `members`, `fixed`, `steps`), `inventory` (`total`, `kinds` and `groups` with `cases` each)                                                                                                                                                                                    |
-| `plan-approval` | `binding`, `scaffold`, `mode` (`single-user`, `team`), `approver` (`role`, `profile`), `decisions` (`group`, `decision`, `reason`, `evidence`: 1–64 of `path` and `line`), `growth` (`initial`, `previous`, `decision` `within` or `approved`, `approver`), `approvedAt`                                     |
-| `dispatch`      | `run`, `sequence`, `step`, `attempt` (1 or 2), `binding`, `approval`, `effective` (`inputs`, `environment`, `tool` digests), `acquisition` (slot hold or `null`), `startedAt`                                                                                                                                |
-| `step-record`   | `run`, `step`, `class`, `attempt`, `outcome` (`passed`, `failed`), `origin` `fresh` with `receipt` (`dispatch`, `endedAt`, `exit` 0–4294967295 or `null`, `report`, `cases` with `total`, `passed`, `failed`, `skipped`, `outputs`) or `reused` with `original` (`record`, `run`, `head`, `tree`, `base`)    |
-| `green-record`  | `binding`, `scaffold`, `approval`, `run`, `mode`, `steps` (`step`, `record`), `finishedAt`                                                                                                                                                                                                                   |
-| `marker`        | `revision`, `lastGreen`, `running` (`null` or `run`, `candidate`, `since`, `holder` as the slot-state holder, `host` pseudonym), `updatedAt`                                                                                                                                                                 |
+| Kind            | Fields                                                                                                                                                                                                                                                                                                                                                      |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `contract-head` | `package`, `scope` (path prefixes), `risks`, `criteria` (`id`, `tests`), `protective`                                                                                                                                                                                                                                                                       |
+| `step`          | `id`, `label` (display only), `class` (`build`, `static`, `test`), `testKind`, `runner` (both set exactly for `test`, which also needs a member), `members`, `command` (`tool` identifier, `args` up to 1024 argument tokens or the step's own paths, `cwd`), `inputs`, `outputs`, `resources`, `needs` (`window`, `capture`), `fixed`, `risks`, `criteria` |
+| `base-plan`     | `base`, `configuration` (digest), `adapter` (`name`, `version`), `changed`, `unknown`, `selection` (`complete`, `unknown`), `unknownPolicy` (`broad`, `block`), `groups` (`group`, `steps`, `fixed`), `steps`                                                                                                                                               |
+| `plan-scaffold` | `binding`, `groups` (`group`, `members`, `fixed`, `steps`), `inventory` (`total`, `kinds` and `groups` with `cases` each)                                                                                                                                                                                                                                   |
+| `plan-approval` | `binding`, `scaffold`, `mode` (`single-user`, `team`), `approver` (`role`, `profile`), `decisions` (`group`, `decision`, `reason`, `evidence`: 1–64 of `path` and `line`), `growth` (`initial`, `previous`, `decision` `within` or `approved`, `approver`), `approvedAt`                                                                                    |
+| `dispatch`      | `run`, `sequence`, `step`, `attempt` (1 or 2), `binding`, `approval`, `effective` (`inputs`, `environment`, `tool` digests), `acquisition` (slot hold or `null`), `startedAt`                                                                                                                                                                               |
+| `step-record`   | `run`, `step`, `class`, `attempt`, `outcome` (`passed`, `failed`), `origin` `fresh` with `receipt` (`dispatch`, `endedAt`, `exit` 0–4294967295 or `null`, `report`, `cases` with `total`, `passed`, `failed`, `skipped`, `outputs`) or `reused` with `original` (`record`, `run`, `head`, `tree`, `base`)                                                   |
+| `green-record`  | `binding`, `scaffold`, `approval`, `run`, `mode`, `steps` (`step`, `record`), `finishedAt`                                                                                                                                                                                                                                                                  |
+| `marker`        | `revision`, `lastGreen`, `running` (`null` or `run`, `candidate`, `since`, `holder` as the slot-state holder, `host` pseudonym), `updatedAt`                                                                                                                                                                                                                |
 
 `binding` is `head`, `tree`, `base`, `package`, `contract` (contract head digest), `profile`
 (environment profile digest) and `basePlan` (REQ-VERIFY-004). A step's `id` is the SHA-256 of the
@@ -51,7 +51,8 @@ JSON array of its identity fields (`class`, `testKind`, `runner`, `members`, `co
 `outputs`, `resources`); the reader recomputes it, so a display name never makes identity (decision
 4). Approval reasons are two closed lists: a `run` decision takes `fixed`, `affected`, `risk`,
 `criterion`, `changed_test` or `broad`, an `exclude` decision `unaffected` or `covered`. Rules
-beyond the JSON Schema: group and step references resolve, every plan step lies in a group, and a
+beyond the JSON Schema: a command argument is a token without space, absolute or parent path, drive
+or variable assignment, or exactly one of the step's own paths; group and step references resolve, every plan step lies in a group, and a
 group holding a fixed step is fixed (REQ-VERIFY-005); `unknown` lies within `changed` and makes
 `selection` `unknown`; the scaffold's inventory names each group once and its kinds add up to the
 total; a team approval names a model profile (REQ-VERIFY-024); growth `approved` names an approver,
@@ -80,7 +81,7 @@ the section, and `evidenceSettings(config)` gives versions 1 to 3 the defaults.
 | `store.destination`         | evidence store, `local` or `ci-artifact` (REQ-VERIFY-018)         | `local`                 |
 | `stack.adapter`             | identifier of the installed stack adapter                         | `node`                  |
 
-Refs are `refs/…` with lowercase segments of letters and digits joined by single `.`, `_` or `-`,
+Refs are `refs/` and 1 to 16 lowercase segments of letters and digits joined by single `.`, `_` or `-`,
 at most 255 characters, never below `heads/`, `tags/`, `remotes/` or `notes/`, never ending a segment
 in `.lock`; approval ref, marker ref and the observation namespace's ref root never equal or contain
 one another (REQ-VERIFY-021), checked where a layer states them and always in the effective result.

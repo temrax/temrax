@@ -122,6 +122,25 @@ test('claim 8: syntax, duplicate keys, prototype keys, secrets and size refuse b
   // A secret shape is refused even where the structure would refuse anyway.
   refused(text.replace('{', `{"note":"${token}",`), 'marker', 'secret_value');
   refused(text + ' '.repeat(8 * 1024 * 1024), 'marker', 'invalid_document');
+  // The limit counts UTF-8 bytes: three-byte characters exceed it with a third of the length.
+  const third = Math.ceil((8 * 1024 * 1024) / 3);
+  refused(text.replace('{', `{"pad":"${'一'.repeat(third)}",`), 'marker', 'invalid_document');
+  assert.ok(text.length + third < 8 * 1024 * 1024);
+  const plan = read('base-plan');
+  plan.changed = Array.from(
+    { length: 1400 },
+    (_, i) => '一'.repeat(1000) + String(i).padStart(5, '0'),
+  ).sort();
+  plan.unknown = [];
+  plan.selection = 'complete';
+  // About 4.2 MB of UTF-8 in 1.4 million characters: within the limit and accepted.
+  accepted(json(plan), 'base-plan', 'multibyte within limit');
+  plan.changed = Array.from(
+    { length: 3000 },
+    (_, i) => '一'.repeat(1000) + String(i).padStart(5, '0'),
+  ).sort();
+  // About 9 MB of UTF-8 in 3 million characters: refused by bytes although under 8 Mi characters.
+  refused(json(plan), 'base-plan', 'invalid_document', 'multibyte over limit');
   refused(42 as unknown as string, 'marker', 'invalid_json', 'not a string');
 });
 
@@ -345,7 +364,7 @@ test('step classes: test steps name a kind, a runner and members; capture is a t
     [(step) => (step.needs = { window: true, capture: true }), true],
     [(step) => (step.command.args = ['line\nbreak']), false],
     [(step) => (step.command.args = ['x'.repeat(4097)]), false],
-    [(step) => (step.command.args = ['', ' spaced value ', 'ä']), true],
+    [(step) => (step.command.args = ['x'.repeat(512), '-', '--']), true],
     [(step) => (step.command.cwd = '/'), false],
     [(step) => (step.command.cwd = '..'), false],
     [(step) => (step.command.tool = 'C:/tools/x.exe'), false],
@@ -360,6 +379,67 @@ test('step classes: test steps name a kind, a runner and members; capture is a t
     if (valid) accepted(json(step), 'step', String(change));
     else refused(json(step), 'step', 'invalid_document', String(change));
   }
+});
+
+test('T6: a command argument is a token or exactly a member or output path, never free text', () => {
+  const step = read('step');
+  const member = step.members[0];
+  const output = step.outputs[0];
+  const cases: [string, boolean][] = [
+    ['--test', true],
+    ['-k', true],
+    ['--reporter=junit', true],
+    ['--outputFile=reports/toy.xml', true],
+    ['packages/toy/src', true],
+    ['.eslintrc.json', true],
+    ['pkg@1.0', true],
+    ['x'.repeat(512), true],
+    [member, true],
+    [output, true],
+    ['x'.repeat(513), false],
+    ['', false],
+    ['/toy/private.txt', false],
+    ['--out=/toy/x.xml', false],
+    ['C:/toy/x.txt', false],
+    ['--out=C:/toy', false],
+    ['c:', false],
+    ['../outside.txt', false],
+    ['--out=../outside', false],
+    ['a/../b', false],
+    ['./x', false],
+    ['.', false],
+    ['a//b', false],
+    ['toy-scheme://host/x', false],
+    ['TOY_TOKEN=abc', false],
+    ['toy=value', false],
+    ['remove every file now', false],
+    ['tab	value', false],
+    ['~/toy', false],
+    ['$HOME', false],
+    ['a\b', false],
+    ['packages/toy/test/other name.test.ts', false],
+  ];
+  for (const [argument, valid] of cases) {
+    const changed = read('step');
+    changed.command.args = [argument];
+    const text = json(reidentify(changed));
+    if (valid) accepted(text, 'step', argument);
+    else refused(text, 'step', 'invalid_document', argument);
+    // The same rule holds for the steps of a base plan.
+    const plan = read('base-plan');
+    const [build, unit] = plan.steps;
+    unit.command.args = [argument];
+    reidentify(unit);
+    plan.groups[1].steps = [unit.id];
+    void build;
+    if (valid) accepted(json(plan), 'base-plan', argument);
+    else refused(json(plan), 'base-plan', 'invalid_document', argument);
+  }
+  // A path with a space is accepted only when it is one of the step's own members.
+  const spaced = read('step');
+  spaced.members = [...spaced.members, 'packages/toy/test/other name.test.ts'].sort();
+  spaced.command.args = ['packages/toy/test/other name.test.ts'];
+  accepted(json(reidentify(spaced)), 'step');
 });
 
 test('REQ-VERIFY-003 and -005: base plan references, unknown inputs and fixed groups', () => {
