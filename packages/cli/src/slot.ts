@@ -25,6 +25,7 @@ import { createInbox } from '@temrax/observer';
 import { noneAdapter } from '@temrax/resources/none';
 import { postgresDockerAdapter } from '@temrax/resources/postgres-docker';
 import { openSlots, SlotRefusal } from '@temrax/slots';
+import type { HelperFailureRecord } from '@temrax/supervisor/host';
 import type {
   AcquireRequest,
   Hold,
@@ -187,7 +188,7 @@ function acquisitionOption(options: ParsedOptions, name: string): string {
 }
 
 // A refusal of the slot API: a request outside the configuration is refused (3), everything else
-// blocks the job (2). The output names the code only.
+// blocks the job (2). The output names the code, and the cause of a helper failure behind it.
 function slotRefusal(
   host: Host,
   head: Record<string, unknown>,
@@ -204,6 +205,8 @@ function slotRefusal(
       ...(refused
         ? { refusal: error.code, message: 'the slot request is outside the configuration' }
         : { blocked: error.code }),
+      // A helper failure behind the refusal, with its cause unchanged.
+      ...(error.helper === null ? {} : { helper: error.helper }),
     }),
   );
   return exit;
@@ -403,12 +406,21 @@ async function runOperation(
 // Releases the hold; a refusal (a run without a confirmed end, a lease not ended) keeps it.
 async function releaseHold(
   hold: Hold,
-): Promise<{ released: true } | { released: false; releaseRefused: string }> {
+): Promise<
+  | { released: true }
+  | { released: false; releaseRefused: string; releaseHelper?: HelperFailureRecord }
+> {
   try {
     await hold.release();
     return { released: true };
   } catch (error) {
-    if (error instanceof SlotRefusal) return { released: false, releaseRefused: error.code };
+    // A helper failure behind the refusal keeps its cause beside the run's own.
+    if (error instanceof SlotRefusal)
+      return {
+        released: false,
+        releaseRefused: error.code,
+        ...(error.helper === null ? {} : { releaseHelper: error.helper }),
+      };
     throw error;
   }
 }

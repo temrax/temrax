@@ -53,3 +53,15 @@ export function connectIO(child: ChildProcess, command: CommandIO): void {
   child.stdin!.on('error', () => {});
   child.stdin!.end(command.input ?? '', 'utf8');
 }
+
+/** The first bytes a child writes to its error output, kept for the cause of a failed launch. */
+export function firstErrorBytes(child: ChildProcess, limit = 4096): () => Buffer {
+  const seen: Buffer[] = [];
+  let size = 0;
+  child.stderr?.on('data', (bytes: Buffer) => {
+    if (size >= limit) return;
+    seen.push(bytes);
+    size += bytes.length;
+  });
+  return () => Buffer.concat(seen).subarray(0, limit);
+}

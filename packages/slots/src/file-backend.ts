@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { SlotBackend } from '@temrax/core/execution';
 import type { IdentityProbe, ProcessIdentity } from '@temrax/supervisor/host';
-import { SlotRefusal } from './refusal.ts';
+import { identityRefusal, SlotRefusal } from './refusal.ts';
 
 export interface FileBackendOptions {
   /** Longest wait for the state lock while its owner lives or cannot be proven ended. */
@@ -119,8 +119,8 @@ export function fileSlotBackend(
     if (!lstatSync(location).isDirectory()) throw new SlotRefusal('state_unreadable');
     try {
       me ??= identity.current();
-    } catch {
-      throw new SlotRefusal('identity_unavailable');
+    } catch (error) {
+      throw identityRefusal(error);
     }
     return me;
   };
@@ -149,8 +149,13 @@ export function fileSlotBackend(
       for (const name of others) {
         if (!seen.has(name)) continue;
         const holder = lockOwner(location, name);
-        if (holder !== undefined && identity.state(holder) === 'ended')
-          removeIfPresent(join(location, name));
+        if (holder === undefined) continue;
+        const before = identity.lastFailure?.() ?? null;
+        const life = identity.state(holder);
+        if (life === 'ended') removeIfPresent(join(location, name));
+        const failure = life === 'unknown' ? (identity.lastFailure?.() ?? null) : null;
+        // A helper failure behind the unknown answer ends the wait with its cause; the lock stays.
+        if (failure !== null && failure !== before) throw new SlotRefusal(failure.outcome, failure);
       }
       seen = new Set(others);
       if (Date.now() >= deadline) throw new SlotRefusal('state_busy');

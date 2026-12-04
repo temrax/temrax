@@ -177,7 +177,10 @@ code (the linker signs ad hoc), and a quarantined download also meets Gatekeeper
 
 - **Outcomes: no change.** `stop-requested`, `unconfirmed`, `confirmed-end`, `launch-failed` and
   `crash-cleanup` cover every checkpoint. Keeper loss with a proven-empty coalition is the existing
-  `crash-cleanup` of the Windows adapter.
+  `crash-cleanup` of the Windows adapter. A keeper that refuses before its workload, or a sealed
+  launch, is a helper failure of class `helper_start_failed` with the job proven not running. A
+  `policy_blocked` class needs a macOS source of policy records, which this proof did not examine;
+  until one is named, the policy evidence is `not_offered`.
 - **Records: no format change.** With the boot session ID in lower case, the macOS identity has
   the form that the slots file backend and the host identity probe already accept for POSIX
   (`<boot id>:<start ticks>`). Only the description of the second field widens.
