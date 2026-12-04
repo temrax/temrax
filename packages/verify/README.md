@@ -386,10 +386,13 @@ longer exactly clean at the bound head (as admission checked it: no foreign file
 One check decides, before the start and before and after every dispatch, whether the run still has
 what the binding names: the checkout's `HEAD` is the bound head; its tree is on disk unchanged; its
 only untracked files that `.gitignore` does not ignore are the outputs and reports of obligations
-already dispatched (empty folders are not counted); and, before the start and each dispatch, the
-environment and the tools read again give the bound profile digest. A failed check before a dispatch
-blocks it (`tree_changed` or `profile_changed`, run reason `stale_plan`) and stops the run; after a
-dispatch it marks the tree `changed` and stops the run.
+already dispatched (empty folders are not counted); no untracked entry added since the start outside
+those outputs and reports is a `.gitignore` file or holds one (only the ignore files the run started
+with may hide a file); and, before the start and each dispatch, the environment and the tools read
+again give the bound profile digest. Before a dispatch it runs once the slot hold is acquired, right
+before anything is removed and the command starts, so nothing waits between the check and the
+start. A failed check before a dispatch blocks it (`tree_changed` or `profile_changed`, run reason
+`stale_plan`) and stops the run; after a dispatch it marks the tree `changed` and stops the run.
 
 Then, build steps first, then static steps, then tests, window steps last:
 
@@ -418,7 +421,9 @@ Then, build steps first, then static steps, then tests, window steps last:
   is red (a failing exit code or failed cases) or blocked `no_results`, never green.
 - Every dispatch also gets an execution record (below). A dispatch without a recorded completion (a
   launch refused or failed, a helper failure, an unconfirmed end, an end without an exit code, and a
-  job the slot API stopped for its runtime limit or a requested cancellation, whatever its exit code)
+  job the slot API stopped for its runtime limit or a requested cancellation, whatever its exit code;
+  an end at or after the hold's runtime limit counts as such a stop even when the slot API names no
+  reason)
   gets no receipt: its journal entry is `interrupted`, it is never retried, and the run stops.
 - A failing test runs once more as attempt 2 with its own dispatch; both attempts stay in the
   journal. A step bound to a risk class or a criterion, and a build or static step, is not retried.
@@ -437,7 +442,8 @@ with `red_evidence`, else `blocked` (`runner_unqualified`, `window_missing`, `no
 ### Journal
 
 `<journal folder>/<run>/journal`, created for a new run only, append-only; each line is written whole
-and flushed before the call returns, and a line that cannot be written whole throws, so its command
+and flushed before the call returns, through one descriptor of the file the run created (never
+through whatever its name points to later), and a line that cannot be written whole throws, so its command
 never starts (a power loss may lose a new run's folder entry, never part of a line reported written). The first line is the header (`entry` `run`, `schemaVersion` 1, `run`);
 then `start` (sequence 1, 2, 3…, dispatch digest), and for each start at most one terminal entry:
 `end` (dispatch, step record and execution record digests) or `interrupted` (dispatch and execution

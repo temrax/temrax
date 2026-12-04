@@ -194,6 +194,8 @@ export interface JournalWriter {
   readonly file: string;
   /** Appends one entry and flushes it to disk before returning. */
   append(entry: StartEntry | EndEntry | InterruptedEntry): void;
+  /** Closes the journal file; later appends throw. */
+  close(): void;
 }
 
 /** How a journal line reaches the file: Node's `writeSync`, unless a test replaces it. */
@@ -222,26 +224,38 @@ export function createJournal(
   mkdirSync(root, { recursive: true, mode: 0o700 });
   mkdirSync(folder, { mode: 0o700 });
   const file = join(folder, 'journal');
+  // One descriptor of the file this call created, for the whole run: every line goes to that file,
+  // never to whatever its name points to later (a link or another file put in its place).
+  let descriptor: number | null = openSync(file, 'wx', 0o600);
   // Every byte of the line is written before it is flushed; a write that makes no progress throws,
   // so `append` never returns with a part of a line on disk.
-  const write = (line: string, flag: 'wx' | 'a') => {
+  const write = (line: string) => {
+    if (descriptor === null) throw new Error('journal-closed');
     const bytes = Buffer.from(line, 'utf8');
-    const descriptor = openSync(file, flag, 0o600);
-    try {
-      let written = 0;
-      while (written < bytes.length) {
-        const count = writeBytes(descriptor, bytes, written, bytes.length - written);
-        if (!Number.isSafeInteger(count) || count <= 0 || count > bytes.length - written)
-          throw new Error('journal-write-incomplete');
-        written += count;
-      }
-      fsyncSync(descriptor);
-    } finally {
-      closeSync(descriptor);
+    let written = 0;
+    while (written < bytes.length) {
+      const count = writeBytes(descriptor, bytes, written, bytes.length - written);
+      if (!Number.isSafeInteger(count) || count <= 0 || count > bytes.length - written)
+        throw new Error('journal-write-incomplete');
+      written += count;
     }
+    fsyncSync(descriptor);
   };
-  write(journalLine({ entry: 'run', schemaVersion: 1, run }), 'wx');
-  return Object.freeze<JournalWriter>({ file, append: (entry) => write(journalLine(entry), 'a') });
+  try {
+    write(journalLine({ entry: 'run', schemaVersion: 1, run }));
+  } catch (error) {
+    closeSync(descriptor);
+    descriptor = null;
+    throw error;
+  }
+  return Object.freeze<JournalWriter>({
+    file,
+    append: (entry) => write(journalLine(entry)),
+    close() {
+      if (descriptor !== null) closeSync(descriptor);
+      descriptor = null;
+    },
+  });
 }
 
 /** Reads the journal of `run` below `root`. */

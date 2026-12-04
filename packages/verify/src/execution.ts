@@ -51,6 +51,7 @@ import {
   isWorkingTreeClean,
   resolveCommit,
   trackedEntries,
+  untrackedEntries,
   untrackedFiles,
   type GitRepository,
   type TrackedEntry,
@@ -320,6 +321,37 @@ function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: st
   return true;
 }
 
+/**
+ * Whether an untracked entry is a `.gitignore` file or a folder that holds one at any depth. A
+ * folder too large to walk counts as holding one (fail closed).
+ */
+function holdsIgnoreFile(checkout: string, entry: string): boolean {
+  const name = entry.replace(/\/$/u, '');
+  if (!entry.endsWith('/')) return name.split('/').at(-1) === '.gitignore';
+  let budget = 100000;
+  const walk = (folder: string): boolean => {
+    let names: string[];
+    try {
+      names = readdirSync(folder);
+    } catch {
+      return true;
+    }
+    for (const child of names) {
+      if ((budget -= 1) < 0) return true;
+      if (child === '.gitignore') return true;
+      const path = join(folder, child);
+      try {
+        const status = lstatSync(path);
+        if (status.isDirectory() && walk(path)) return true;
+      } catch {
+        return true;
+      }
+    }
+    return false;
+  };
+  return walk(local(checkout, name));
+}
+
 /** Removes stale outputs and the report, and creates the report's folder. */
 function prepareOutputs(checkout: string, paths: readonly string[], report: string | null) {
   for (const path of paths)
@@ -515,6 +547,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     sequence: 0,
     hold: null,
     written: new Set(),
+    baseline: new Set(),
     locked: [],
     releases: [],
     stop: false,
@@ -566,6 +599,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     }
   } finally {
     released = await releaseHold(context);
+    context.journal.close();
   }
   return {
     outcome: 'executed',
@@ -590,6 +624,8 @@ interface RunContext {
   hold: { readonly hold: Hold; readonly window: boolean } | null;
   /** Output and report paths of the obligations dispatched so far: the only untracked files allowed. */
   readonly written: Set<string>;
+  /** Every untracked entry at the start, without ignore rules, wholly untracked folders as one. */
+  baseline: ReadonlySet<string>;
   readonly locked: string[];
   readonly releases: ReleaseFailure[];
   stop: boolean;
@@ -625,14 +661,28 @@ async function boundState(
     if (profile !== binding.profile) return 'profile_changed';
   }
   if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
-  if (moment === 'start')
-    return (await isWorkingTreeClean(checkout, binding.head)) ? null : 'tree_changed';
+  if (moment === 'start') {
+    if (!(await isWorkingTreeClean(checkout, binding.head))) return 'tree_changed';
+    // Every untracked entry as Git lists it without any ignore rule, wholly untracked folders as one
+    // entry: what a step adds beyond it is checked for ignore files of its own below.
+    context.baseline = new Set(await untrackedEntries(checkout, binding.head));
+    return null;
+  }
   if (!(await isTreeIntact(checkout, binding.head))) return 'tree_changed';
   const allowed = [...context.written];
-  const foreign = (await untrackedFiles(checkout, binding.head)).filter(
-    (path) => !allowed.some((written) => path === written || path.startsWith(written + '/')),
-  );
-  return foreign.length === 0 ? null : 'tree_changed';
+  const outside = (path: string) =>
+    !allowed.some((written) => path === written || path.startsWith(written + '/'));
+  if ((await untrackedFiles(checkout, binding.head)).some(outside)) return 'tree_changed';
+  // An ignore file the run did not start with could hide what a step wrote: only the tree's own
+  // `.gitignore` files may make a new untracked file invisible to the check above.
+  for (const entry of await untrackedEntries(checkout, binding.head))
+    if (
+      !context.baseline.has(entry) &&
+      outside(entry.replace(/\/$/u, '')) &&
+      holdsIgnoreFile(checkout.repository, entry)
+    )
+      return 'tree_changed';
+  return null;
 }
 
 async function releaseHold(context: RunContext): Promise<boolean> {
@@ -766,15 +816,16 @@ async function dispatchOnce(
   const { step, report } = obligation;
   const checkout = input.checkout.repository;
   const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
-  // The binding is checked right before the command starts, on every attempt.
+  // The hold first: acquiring it may wait, and nothing may pass between the checks and the start.
+  const hold = await holdFor(context, step);
+  if (hold === null) return { kind: 'blocked', attempt: null, reason: 'slot_refused', stop: true };
+  // The binding is checked once the hold is there, right before the command starts, on every attempt.
   const before = await boundState(context, 'before');
   if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
   // Every path the step may write is checked right before anything is removed, on every attempt:
   // an earlier attempt may have left a link on the way.
   if (!writable.every((path) => pathIsSafe(checkout, context.tracked, path)))
     return { kind: 'blocked', attempt: null, reason: 'output_unsafe', stop: attempt > 1 };
-  const hold = await holdFor(context, step);
-  if (hold === null) return { kind: 'blocked', attempt: null, reason: 'slot_refused', stop: true };
   prepareOutputs(checkout, step.outputs, report?.path ?? null);
   for (const path of writable) context.written.add(path);
 
@@ -829,7 +880,14 @@ async function dispatchOnce(
     result = error;
     thrown = true;
   }
-  const classified = classifyRun(result, thrown);
+  const stopped = classifyRun(result, thrown);
+  // The slot API stops a job at the hold's runtime limit; when that stop is read without its reason
+  // recorded (a failed cancellation write, the job's own time limit firing first), an end at or after
+  // the deadline is still a stop, never a recorded completion.
+  const classified =
+    stopped.outcome === 'ended' && stopped.cancel === null && Date.now() >= hold.deadline
+      ? { ...stopped, cancel: 'runtime_limit' as const }
+      : stopped;
   const started = Date.parse(dispatch.startedAt);
   const ran = (passed: boolean) => context.runDispatches.push({ step, started, passed });
   const ended = classified.outcome === 'ended';
