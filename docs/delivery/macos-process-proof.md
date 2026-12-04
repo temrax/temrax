@@ -32,7 +32,7 @@ that finds the job already ended leaves the rule untested at that checkpoint.
 
 | Runner           | macOS           | Architecture | Node    | Run                                                                      |
 | ---------------- | --------------- | ------------ | ------- | ------------------------------------------------------------------------ |
-| `macos-26`       | 26.7.2 (25G332) | arm64        | 26.13.1 | [47360772775](https://github.com/temrax/temrax/actions/runs/47360772775) |
+| `macos-26`       | 26.7.2 (25G332) | arm64        | 26.13.1 | [47363545499](https://github.com/temrax/temrax/actions/runs/47363545499) |
 | `macos-26-intel` | 26.6.1 (25G76)  | x86_64       | 26.13.1 | same run                                                                 |
 
 Both hosted images run with system integrity protection disabled, and the runner account belongs
@@ -90,8 +90,9 @@ exactly once. Both architectures gave the same outcome at every checkpoint.
 The coalition keeper ends a cancelled or expired tree within a few milliseconds. The two checkpoints
 right after the request and right after the limit are therefore read with the keeper stopped
 (`SIGSTOP`, then `SIGCONT`). For the cancellation it is stopped before the request. For the deadline
-it is stopped before the deadline it publishes in wall-clock time, and read 100 ms after it. The
-state read, the replacement attempt and the process listing then all see the whole tree alive. The
+it is stopped before the deadline it publishes in wall-clock time, and read 100 ms after it. Such a
+checkpoint counts only when the kernel reported the keeper stopped in time (for the deadline, at
+least 50 ms before it) and the independent listing at the checkpoint shows the whole tree. The
 continuous check found no confirmed end while a job process lived.
 
 Controls outside the oracle, with the expectation from record 0007 decision 3 and claim 9:
@@ -102,6 +103,7 @@ Controls outside the oracle, with the expectation from record 0007 decision 3 an
 | A receipt missing a field appears while the tree runs                | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
 | A refusal record with no field appears while the tree runs           | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
 | A well-formed refusal record appears after the keeper bound          | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
+| A read error and an otherwise matching receipt appear together       | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
 | launchd's reply lost before the keeper bound: the client seals       | launch failed; replacement runs  | keeper started, found the seal, no workload; ran once | not applicable |
 | launchd's reply lost after the keeper bound                          | job runs; replacement refused    | running; refused                                      | not applicable |
 
@@ -123,8 +125,8 @@ in time, the client takes that same record itself (the seal): then the keeper re
 workload and the job is `launch-failed`; if the keeper bound first, the job runs. The client reads
 every record through one exact grammar and derives a terminal state only from records that agree: a
 refusal before any binding, a seal with nothing after it, a receipt for the recorded root with
-counters that show the keeper alone in its coalition, or a cleanup after the keeper ended. Records
-that contradict each other leave the job `unconfirmed`.
+counters that show the keeper alone in its coalition, or a cleanup after the keeper ended, never
+beside a read error. Records that contradict each other leave the job `unconfirmed`.
 
 Identity is `<boot session ID>:<unique process ID>`. The unique ID is never reused within a boot,
 so a reused PID never passes as the recorded process.
