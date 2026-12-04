@@ -346,6 +346,7 @@ export async function isTreeIntact(target: GitRepository, commit: string) {
 export async function untrackedFiles(
   target: GitRepository,
   commit: string,
+  folders = false,
 ): Promise<readonly string[]> {
   const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
   try {
@@ -353,7 +354,13 @@ export async function untrackedFiles(
     await gitText(target, ['read-tree', commit], undefined, index);
     const others = await gitText(
       target,
-      ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z'],
+      [
+        'ls-files',
+        '--others',
+        ...(folders ? ['--directory'] : []),
+        '--exclude-per-directory=.gitignore',
+        '-z',
+      ],
       undefined,
       index,
     );

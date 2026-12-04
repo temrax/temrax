@@ -12,21 +12,26 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import type {
-  EvidenceStore,
-  Qualification,
-  RunnerEvidence,
-  StackAdapter,
+import {
+  readEvidence,
+  type EvidenceStore,
+  type Qualification,
+  type RunnerEvidence,
+  type StackAdapter,
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type {
+  BasePlan,
   CaseCounts,
+  ContractHead,
   Dispatch,
+  PlanApproval,
   PlanBinding,
   StepBody,
   StepRecord,
@@ -34,11 +39,12 @@ import type {
 import { SlotRefusal, type Hold, type RunOutcome, type Slots } from '@temrax/slots';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
 import type { Admission } from './admission.ts';
+import { readApproval, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, checkedRecord, recordDigest, sha256 } from './canonical.ts';
 import {
   executionRecordText,
   type ExecutionOutcome,
-  type ExecutionRecord,
+  type ExecutionRecordV2,
   type HelperIdentity,
   type PolicyState,
 } from './execution-record.ts';
@@ -53,6 +59,17 @@ import {
   type TrackedEntry,
 } from './git.ts';
 import { createJournal, type JournalWriter } from './journal.ts';
+import {
+  appendReuseList,
+  chooseOriginal,
+  grantCovers,
+  indexJournals,
+  resumedOriginals,
+  type IndexedDispatch,
+  type ReuseGrant,
+  type ReuseRefusal,
+  type RunDispatch,
+} from './reuse.ts';
 
 /** How the core starts a step's `tool`: an absolute executable and its leading arguments. */
 export interface ToolCommand {
@@ -99,6 +116,23 @@ export interface ExecutionInput {
   readonly journal: string;
   readonly host: ExecutionHost;
   readonly signal?: AbortSignal;
+  /**
+   * The admitted plan's records, read from the approval store by the binding's digests; reuse and
+   * known-failing steps need them, and their digests must be the binding's.
+   */
+  readonly records?: {
+    readonly basePlan: BasePlan;
+    readonly contract: ContractHead;
+    readonly approvals: ApprovalStore;
+  };
+  /**
+   * Reuse of original results (claim 3): only with a tier-3 `grant` from the installation's
+   * protected configuration that covers the base plan's stack adapter; `resume` limits the
+   * originals to that earlier run. Absent, or without a covering grant, every obligation runs fresh.
+   */
+  readonly reuse?: { readonly grant: ReuseGrant | null; readonly resume: string | null };
+  /** Identities of the known-failing steps, from the trusted store the aggregate run refreshes. */
+  readonly knownFailing?: readonly string[];
   /** The clock; the system clock by default. */
   readonly now?: () => Date;
 }
@@ -130,6 +164,12 @@ export type ObligationResult =
       readonly step: string;
       readonly outcome: 'passed';
       readonly attempts: readonly Attempt[];
+      /** The reused step record and the original it names, when the result was taken over. */
+      readonly reused: {
+        readonly record: string;
+        readonly original: string;
+        readonly run: string;
+      } | null;
       readonly cases: CaseCounts | null;
       readonly evidence: RunnerEvidence | null;
     }
@@ -146,7 +186,17 @@ export type ObligationResult =
       readonly reason: BlockReason;
       readonly attempts: readonly Attempt[];
     }
-  | { readonly step: string; readonly outcome: 'not_run' };
+  | { readonly step: string; readonly outcome: 'not_run' }
+  /** A known-failing step no criterion, risk, changed test or affected group protects: not run. */
+  | { readonly step: string; readonly outcome: 'known_failing' };
+/**
+ * Whether reuse was considered: `granted` (a covering tier-3 grant and a readable journal folder),
+ * else why every obligation ran fresh; `fresh` names each obligation's reason when it was.
+ */
+export interface ReuseSummary {
+  readonly state: 'granted' | 'not_requested' | 'tier_unqualified' | 'journal_unreadable';
+  readonly fresh: readonly { readonly step: string; readonly reason: ReuseRefusal }[];
+}
 /** The run's verdict in the reasons of the verify result format (REQ-VERIFY-021). */
 export type RunVerdict =
   | { readonly verdict: 'passed'; readonly reason: null }
@@ -174,11 +224,16 @@ export type ExecutionRun =
       readonly locked: readonly string[];
       /** Releases the slot API refused; any makes the run `blocked` (`interrupted`). */
       readonly releases: readonly ReleaseFailure[];
+      readonly reuse: ReuseSummary;
     } & RunVerdict)
   | {
       readonly outcome: 'refused';
       readonly reason:
-        'unbound_obligations' | 'profile_mismatch' | 'tree_changed' | 'journal_inside_checkout';
+        | 'unbound_obligations'
+        | 'unbound_records'
+        | 'profile_mismatch'
+        | 'tree_changed'
+        | 'journal_inside_checkout';
     };
 
 const runPattern = /^[0-9a-f]{32}$/u;
@@ -302,6 +357,48 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
   return walk(local(checkout, name));
 }
 
+/**
+ * The digest of every untracked file in the checkout, ignored or not (dependency folders, caches,
+ * build outputs, the outputs and reports of steps that ran before, a stale report of one that has not
+ * run yet), each by path with the SHA-256 of its bytes, a link by its target, except the step's own
+ * outputs and report: what a step writes as its result is not its input. A report taken over is put
+ * back on disk from the store, so later steps find and bind what its original left there.
+ * Steps read untracked files although the tree does not hold them (record 0004 decision 5: no input
+ * unbound).
+ */
+async function untrackedState(
+  context: RunContext,
+  own: readonly string[],
+): Promise<{ readonly digest: string; readonly unbound: boolean }> {
+  const checkout = context.input.checkout;
+  const items: [string, string][] = [];
+  let unbound = false;
+  const skipped = (path: string) =>
+    own.some((mine) => path === mine || path.startsWith(mine + '/'));
+  const root = realpathSync.native(checkout.repository);
+  const visit = (path: string) => {
+    if (skipped(path)) return;
+    const file = local(checkout.repository, path);
+    const status = lstatSync(file);
+    if (status.isSymbolicLink()) {
+      items.push([path, 'link:' + readlinkSync(file)]);
+      // A link out of the checkout leads to files nothing here binds: such inputs are unbound.
+      try {
+        if (!isInside(root, realpathSync.native(file))) unbound = true;
+      } catch {
+        unbound = true;
+      }
+    } else if (status.isFile()) items.push([path, sha256(readFileSync(file))]);
+    else if (status.isDirectory())
+      for (const name of readdirSync(file).sort()) visit(path + '/' + name);
+    else items.push([path, 'special']);
+  };
+  for (const entry of await untrackedEntries(checkout, context.binding.head))
+    visit(entry.replace(/\/$/u, ''));
+  items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
+  return { digest: sha256(canonicalJson(items)), unbound };
+}
+
 /** Removes stale outputs and the report, and creates the report's folder. */
 function prepareOutputs(checkout: string, paths: readonly string[], report: string | null) {
   for (const path of paths)
@@ -314,18 +411,38 @@ function prepareOutputs(checkout: string, paths: readonly string[], report: stri
   }
 }
 
-/** The files below the step's outputs after the run, by path with their SHA-256, as a document. */
-function outputManifest(checkout: string, outputs: readonly string[]): string {
+/**
+ * The files below the step's outputs after the run, by path with their SHA-256, as a document. The
+ * report is left out: the receipt binds its bytes by their own digest, and a report folder is
+ * cleared between runs.
+ */
+function outputManifest(
+  checkout: string,
+  outputs: readonly string[],
+  report: string | null,
+): string {
   const files: [string, string][] = [];
   const walk = (path: string) => {
+    if (path === report) return;
     let status;
     try {
       status = lstatSync(local(checkout, path));
     } catch {
       return;
     }
-    if (status.isSymbolicLink()) files.push([path, 'link']);
-    else if (status.isFile()) files.push([path, sha256(readFileSync(local(checkout, path)))]);
+    if (status.isSymbolicLink()) {
+      const target = readlinkSync(local(checkout, path));
+      let inside = false;
+      try {
+        inside = isInside(
+          realpathSync.native(checkout),
+          realpathSync.native(local(checkout, path)),
+        );
+      } catch {
+        inside = false;
+      }
+      files.push([path, (inside ? 'link:' : 'outside:') + target]);
+    } else if (status.isFile()) files.push([path, sha256(readFileSync(local(checkout, path)))]);
     else if (status.isDirectory())
       for (const name of readdirSync(local(checkout, path)).sort()) walk(path + '/' + name);
   };
@@ -474,6 +591,19 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
   if (seen.size !== admitted.size) return { outcome: 'refused', reason: 'unbound_obligations' };
   if (Object.keys(input.environment).length === 0)
     return { outcome: 'refused', reason: 'profile_mismatch' };
+  // Reuse and known-failing steps need the plan's records, exactly those the binding names.
+  const records = input.records ?? null;
+  let approval: PlanApproval | null = null;
+  if (input.reuse !== undefined || input.knownFailing !== undefined) {
+    if (
+      records === null ||
+      recordDigest(records.basePlan) !== binding.basePlan ||
+      recordDigest(records.contract) !== binding.contract
+    )
+      return { outcome: 'refused', reason: 'unbound_records' };
+    approval = await readApproval(records.approvals, admission.approval).catch(() => null);
+    if (approval === null) return { outcome: 'refused', reason: 'unbound_records' };
+  }
   const context: RunContext = {
     input,
     binding,
@@ -484,10 +614,19 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     sequence: 0,
     hold: null,
     written: new Set(),
+    reports: input.obligations.flatMap((entry) =>
+      entry.report === null ? [] : [trimmed(entry.report.path)],
+    ),
     baseline: new Set(),
     locked: [],
     releases: [],
     stop: false,
+    records,
+    approval,
+    reuseState: 'not_requested',
+    index: [],
+    runDispatches: [],
+    fresh: [],
   };
   // Before anything starts: the working tree exactly clean, as at admission.
   const start = await boundState(context, 'start');
@@ -498,6 +637,18 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     };
 
   context.tracked = await trackedEntries(checkout, binding.head);
+  // Reuse only under a covering tier-3 grant (REQ-STACK-003) and a journal folder read exactly.
+  if (input.reuse !== undefined && records !== null) {
+    if (!grantCovers(input.reuse.grant, records.basePlan)) context.reuseState = 'tier_unqualified';
+    else {
+      const index = await indexJournals(input.journal, input.run, input.store, records.approvals);
+      if (index === null) context.reuseState = 'journal_unreadable';
+      else {
+        context.reuseState = 'granted';
+        context.index = index;
+      }
+    }
+  }
   context.journal = createJournal(input.journal, input.run);
   context.policy = input.host.policy();
   const obligations = [...input.obligations].sort(
@@ -527,6 +678,7 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     obligations: results,
     locked: context.locked,
     releases: context.releases,
+    reuse: { state: context.reuseState, fresh: context.fresh },
     ...verdictOf(results, released && context.releases.length === 0),
   };
 }
@@ -542,11 +694,20 @@ interface RunContext {
   hold: { readonly hold: Hold; readonly window: boolean } | null;
   /** Output and report paths of the obligations dispatched so far: the only untracked files allowed. */
   readonly written: Set<string>;
+  /** The report paths of every obligation of the run. */
+  readonly reports: readonly string[];
   /** Every untracked entry at the start, without ignore rules, wholly untracked folders as one. */
   baseline: ReadonlySet<string>;
   readonly locked: string[];
   readonly releases: ReleaseFailure[];
   stop: boolean;
+  readonly records: ExecutionInput['records'] | null;
+  readonly approval: PlanApproval | null;
+  reuseState: ReuseSummary['state'];
+  index: readonly IndexedDispatch[];
+  /** The fresh dispatches of this run so far, for the overlap rule of reuse. */
+  readonly runDispatches: RunDispatch[];
+  readonly fresh: { readonly step: string; readonly reason: ReuseRefusal }[];
 }
 
 /**
@@ -583,13 +744,20 @@ async function boundState(
   const allowed = [...context.written];
   const outside = (path: string) =>
     !allowed.some((written) => path === written || path.startsWith(written + '/'));
-  if ((await untrackedFiles(checkout, binding.head)).some(outside)) return 'tree_changed';
+  const files = await untrackedFiles(checkout, binding.head);
+  if (files.some(outside)) return 'tree_changed';
   // An ignore file the run did not start with could hide what a step wrote: only the ignore files
-  // the run started with may make a new untracked file invisible to the check above. A new one is
-  // foreign wherever it lies, a declared output or report included, since its rules reach beyond it.
-  for (const entry of await untrackedEntries(checkout, binding.head))
-    if (!context.baseline.has(entry) && holdsIgnoreFile(checkout.repository, entry))
-      return 'tree_changed';
+  // the run started with may make a new untracked file invisible to the check above. A new ignore
+  // file is foreign wherever it lies, a declared output or report included, since its rules reach
+  // beyond it. A new folder holding one is foreign too, unless rules from outside it, which it
+  // cannot change, already ignore it whole (Git then lists neither it nor a file below it among the
+  // untracked entries it does not ignore): its own ignore file hides nothing more.
+  const shown = new Set(await untrackedFiles(checkout, binding.head, true));
+  for (const entry of await untrackedEntries(checkout, binding.head)) {
+    if (context.baseline.has(entry) || !holdsIgnoreFile(checkout.repository, entry)) continue;
+    if (!entry.endsWith('/')) return 'tree_changed';
+    if (shown.has(entry) || files.some((path) => path.startsWith(entry))) return 'tree_changed';
+  }
   return null;
 }
 
@@ -657,6 +825,15 @@ async function runObligation(
   const tool = context.input.tools.get(step.command.tool);
   if (tool === undefined) return blocked('tool_unresolved');
   if (step.class === 'test' && report === null) return blocked('no_results');
+  // A known-failing step runs before merge only when something protects it (REQ-VERIFY-012).
+  if (context.input.knownFailing?.includes(step.id) && !isProtected(context, step))
+    return { step: step.id, outcome: 'known_failing' };
+  // Under a covering grant every decision reads the journals again: one unreadable at the start
+  // names its reason for each obligation, and one completed since may serve.
+  if (context.reuseState === 'granted' || context.reuseState === 'journal_unreadable') {
+    const reused = await reuseOriginal(context, obligation, tool);
+    if (reused !== null) return reused;
+  }
 
   const attempts: Attempt[] = [];
   for (const attempt of [1, 2] as const) {
@@ -668,6 +845,7 @@ async function runObligation(
           step: step.id,
           outcome: 'passed',
           attempts,
+          reused: null,
           cases: done.cases,
           evidence: done.evidence,
         };
@@ -730,6 +908,7 @@ async function dispatchOnce(
   for (const path of writable) context.written.add(path);
 
   const environment = { ...hold.environment, ...input.environment };
+  const inputsBefore = await untrackedState(context, writable);
   const dispatch: Dispatch = {
     schemaVersion: 1,
     kind: 'dispatch',
@@ -740,7 +919,7 @@ async function dispatchOnce(
     binding,
     approval: input.admission.approval,
     effective: {
-      inputs: inputsDigest(binding.tree, step, context.tracked),
+      inputs: inputsDigest(binding.tree, step, context.tracked, inputsBefore.digest),
       environment: sha256(canonicalJson(sortedEntries(environment))),
       tool: toolDigest(tool),
     },
@@ -788,6 +967,8 @@ async function dispatchOnce(
     stopped.outcome === 'ended' && stopped.cancel === null && Date.now() >= hold.deadline
       ? { ...stopped, cancel: 'runtime_limit' as const }
       : stopped;
+  const started = Date.parse(dispatch.startedAt);
+  const ran = (passed: boolean) => context.runDispatches.push({ step, started, passed });
   const ended = classified.outcome === 'ended';
   if (classified.outcome === 'end_unconfirmed') {
     // The job may still run: its hold and job directory stay; nothing more runs in this run.
@@ -799,8 +980,18 @@ async function dispatchOnce(
       ? 'intact'
       : 'changed'
     : 'unknown';
-  const execution: ExecutionRecord = {
-    schemaVersion: 1,
+  // The inputs right after the command, beside those right before it: an original whose inputs
+  // moved while it ran is never taken over.
+  const after = ended ? await untrackedState(context, writable) : null;
+  const execution: ExecutionRecordV2 = {
+    schemaVersion: 2,
+    inputs:
+      after === null
+        ? null
+        : {
+            before: dispatch.effective.inputs,
+            after: inputsDigest(binding.tree, step, context.tracked, after.digest),
+          },
     kind: 'verify-execution',
     dispatch: dispatchDigest,
     outcome: classified.outcome,
@@ -836,6 +1027,7 @@ async function dispatchOnce(
       dispatch: dispatchDigest,
       execution: executionDigest,
     });
+    ran(false);
     return { kind: 'blocked', attempt: attemptOf(null), reason: 'interrupted', stop: true };
   }
   const exit = classified.exit;
@@ -866,7 +1058,9 @@ async function dispatchOnce(
   }
   const cases = step.class === 'test' ? (evidence?.cases ?? null) : null;
   const outputs =
-    step.outputs.length === 0 ? null : await store(context, outputManifest(checkout, step.outputs));
+    step.outputs.length === 0
+      ? null
+      : await store(context, outputManifest(checkout, step.outputs, report?.path ?? null));
   const usable =
     step.class !== 'test' ||
     (cases !== null &&
@@ -903,6 +1097,7 @@ async function dispatchOnce(
     execution: executionDigest,
   });
   const done = attemptOf(recordDigestValue);
+  ran(passed && tree === 'intact');
   // A command that changed the bound tree leaves nothing to trust after it.
   if (tree !== 'intact')
     return { kind: 'blocked', attempt: done, reason: 'tree_changed', stop: true };
@@ -914,10 +1109,21 @@ async function dispatchOnce(
 }
 
 /**
- * The digest of a step's effective inputs: the bound tree, the step's input scope and every
- * tracked file and link within it by mode and object. Ignored files are not part of it.
+ * The digest of a step's effective inputs (REQ-VERIFY-007): the bound tree's object ID (a step may
+ * read any tracked file, shared configuration, lock files and the runner's configuration included,
+ * whatever its declared scope, so the scope never narrows what is bound), the step's input scope with
+ * every tracked file and link within it by path, mode and object, and the state of every untracked
+ * file (`untrackedState`). The run starts only on a
+ * clean checkout, so every untracked file a step can read was written during the run (by an earlier
+ * step) or is ignored; both are in the untracked state. The environment and the tool are bound by
+ * their own digests.
  */
-function inputsDigest(tree: string, step: StepBody, tracked: readonly TrackedEntry[]): string {
+function inputsDigest(
+  tree: string,
+  step: StepBody,
+  tracked: readonly TrackedEntry[],
+  ignored: string,
+): string {
   const within = (path: string) =>
     step.inputs === 'repository' ||
     step.inputs.some((prefix) =>
@@ -926,5 +1132,157 @@ function inputsDigest(tree: string, step: StepBody, tracked: readonly TrackedEnt
   const entries = tracked
     .filter((entry) => entry.mode !== '040000' && within(entry.path))
     .map((entry) => [entry.path, entry.mode, entry.object]);
-  return sha256(canonicalJson({ tree, inputs: step.inputs, entries }));
+  return sha256(canonicalJson({ tree, inputs: step.inputs, entries, ignored }));
+}
+
+// Approval reasons that protect a known-failing step: a consumer of the change (`affected`), a
+// risk class, a criterion or a changed test. `fixed` and `broad` do not.
+const protectingReasons: ReadonlySet<string> = new Set([
+  'affected',
+  'risk',
+  'criterion',
+  'changed_test',
+]);
+
+/**
+ * Whether a known-failing step is protected (REQ-VERIFY-012): it is bound to a criterion or a risk
+ * class the contract names, a member is a criterion test of the contract or a changed path of the
+ * plan, or a group holding it runs for a consumer, risk, criterion or changed-test reason.
+ */
+function isProtected(context: RunContext, step: StepBody): boolean {
+  const records = context.records!;
+  const { contract, basePlan } = records;
+  if (step.criteria.length > 0) return true;
+  if (step.risks.some((risk) => contract.risks.includes(risk))) return true;
+  if (
+    step.members.some((member) => contract.criteria.some((entry) => entry.tests.includes(member)))
+  )
+    return true;
+  if (step.members.some((member) => basePlan.changed.includes(member))) return true;
+  const groups = new Set(
+    basePlan.groups.filter((group) => group.steps.includes(step.id)).map((group) => group.group),
+  );
+  return context.approval!.decisions.some(
+    (decision) =>
+      groups.has(decision.group) &&
+      decision.decision === 'run' &&
+      protectingReasons.has(decision.reason),
+  );
+}
+
+/**
+ * Takes over an original result for the obligation when one may stand for it now (claim 3): the
+ * bound state is checked first, a step with resources never reuses (its data comes from a lease),
+ * and the reused step record names the original. `null` when the obligation must run fresh; the
+ * reason is kept in the run's reuse summary.
+ */
+async function reuseOriginal(
+  context: RunContext,
+  obligation: Obligation,
+  tool: ToolCommand,
+): Promise<ObligationResult | null> {
+  const { input, binding } = context;
+  const { step, report } = obligation;
+  const fresh = (reason: ReuseRefusal) => {
+    context.fresh.push({ step: step.id, reason });
+    return null;
+  };
+  if (step.resources.length > 0) return fresh('inputs_changed');
+  if ((await boundState(context, 'before')) !== null) return null;
+  const checkout = input.checkout.repository;
+  const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
+  // The journal folder is read again for every decision: another run may have added to it.
+  const index = await indexJournals(
+    input.journal,
+    input.run,
+    input.store,
+    context.records!.approvals,
+  );
+  if (index === null) return fresh('journal_unreadable');
+  const state = await untrackedState(context, writable);
+  if (state.unbound) return fresh('inputs_unbound');
+  const outputs =
+    step.outputs.length === 0 ? null : outputManifest(checkout, step.outputs, report?.path ?? null);
+  if (outputs !== null && outputs.includes('"outside:')) return fresh('outputs_changed');
+  const resume = input.reuse?.resume ?? null;
+  const resumed =
+    resume === null
+      ? new Set<string>()
+      : await resumedOriginals(input.journal, resume, index, input.store);
+  const choice = await chooseOriginal({
+    step,
+    index,
+    runDispatches: context.runDispatches,
+    resume,
+    resumed,
+    current: {
+      binding,
+      adapter: {
+        name: context.records!.basePlan.adapter.name,
+        version: context.records!.basePlan.adapter.version,
+      },
+      effective: {
+        inputs: inputsDigest(binding.tree, step, context.tracked, state.digest),
+        environment: sha256(canonicalJson(sortedEntries(input.environment))),
+        tool: toolDigest(tool),
+      },
+      host: input.host.host,
+      platform: input.host.platform,
+      arch: input.host.arch,
+      outputs,
+    },
+    store: input.store,
+    checkout: input.checkout,
+  });
+  if (choice.outcome === 'refused') return fresh(choice.reason);
+  const original = choice.original;
+  // The original's report goes back on disk from the store, where later steps may read it: what
+  // they find there is what the original left. An original whose report was not stored (none
+  // written, or one too large to keep) cannot put it back and is not taken over.
+  if (report !== null) {
+    const path = trimmed(report.path);
+    const digest = original.terminal.record.receipt!.report;
+    if (digest === null) return fresh('incomplete_receipt');
+    const bytes = await readEvidence(input.store, digest);
+    if (bytes === null || !pathIsSafe(checkout, context.tracked, path))
+      return fresh('outputs_changed');
+    prepareOutputs(checkout, [], path);
+    writeFileSync(local(checkout, path), bytes, { flag: 'wx' });
+  }
+  const record: StepRecord = {
+    schemaVersion: 1,
+    kind: 'step-record',
+    run: input.run,
+    step: step.id,
+    class: step.class,
+    attempt: 1,
+    outcome: 'passed',
+    origin: 'reused',
+    receipt: null,
+    original: {
+      record: original.terminal.recordDigest,
+      run: original.run,
+      head: original.dispatch.binding.head,
+      tree: original.dispatch.binding.tree,
+      base: original.dispatch.binding.base,
+    },
+  };
+  const digest = await store(context, canonicalJson(checkedRecord(record, 'step-record')));
+  // The run's reuse list: what it took over, for a later resume of this run.
+  appendReuseList(input.journal, input.run, {
+    dispatch: original.digest,
+    record: digest,
+    step: step.id,
+  });
+  // The original's outputs stay as they are; later checks allow them like dispatched ones.
+  for (const path of [...step.outputs, ...(report === null ? [] : [report.path])])
+    context.written.add(trimmed(path));
+  return {
+    step: step.id,
+    outcome: 'passed',
+    attempts: [],
+    reused: { record: digest, original: original.terminal.recordDigest, run: original.run },
+    cases: original.terminal.record.receipt!.cases,
+    evidence: null,
+  };
 }

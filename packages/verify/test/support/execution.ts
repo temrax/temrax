@@ -51,10 +51,20 @@ export interface Witnessed {
 }
 
 export const toyEnvironment = Object.freeze({ TOY_PROFILE: 'toy-profile-1' });
-export const toyTools: ReadonlyMap<string, ToolCommand> = new Map([
-  ['node', { executable: process.execPath, args: [] }],
-  ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
-]);
+/**
+ * The toy tools: two small files of their own in `folder`. The toy slot API never starts them, and
+ * the profile digest reads every tool file at each binding check, so they are kept small.
+ */
+export function toyTools(folder: string): ReadonlyMap<string, ToolCommand> {
+  const node = join(folder, 'toy-node');
+  const compiler = join(folder, 'toy-compiler');
+  writeFileSync(node, 'toy node');
+  writeFileSync(compiler, 'toy compiler');
+  return new Map([
+    ['node', { executable: node, args: [] }],
+    ['toy-compiler', { executable: compiler, args: ['--toy-compile'] }],
+  ]);
+}
 export const toyHostDigest = 'a'.repeat(64);
 export const toyHelper = Object.freeze({ path: 'toy-helper/keeper', sha256: 'b'.repeat(64) });
 
@@ -175,9 +185,10 @@ export async function executionWorld(
   options: WorldOptions & { readonly environment?: Readonly<Record<string, string>> } = {},
 ): Promise<ExecutionWorld> {
   const environment = options.environment ?? toyEnvironment;
+  const tools = toyTools(temporaryFolder(context, 'tools'));
   const world = await toyWorld(context, {
     ...options,
-    profile: options.profile ?? environmentProfileDigest(environment, toyTools),
+    profile: options.profile ?? environmentProfileDigest(environment, tools),
   });
   const admitted = await admitPlan(world.admission());
   if (admitted.outcome !== 'admitted')
@@ -202,6 +213,8 @@ export async function executionWorld(
       ...change(step),
     }));
   const run = '0123456789abcdef0123456789abcdef';
+  // A toy clock that moves on by a millisecond at every reading, across all runs of the world.
+  let clock = 0;
   const input: ExecutionWorld['input'] = (scripts, overrides = {}) => {
     const queues = new Map(
       Object.entries(scripts).map(([member, script]) => [
@@ -274,12 +287,12 @@ export async function executionWorld(
       checkout: { repository: checkout, git: world.toy.git },
       adapter: toyAdapter(checkout),
       slots,
-      tools: toyTools,
+      tools,
       environment,
       store,
       journal: journalRoot,
       host,
-      now: () => new Date('2026-12-04T10:00:00.000Z'),
+      now: () => new Date(Date.parse('2026-12-04T10:00:00.000Z') + clock++),
       ...overrides,
     };
   };

@@ -819,3 +819,21 @@ test('an ignore file a step writes as its own declared output is foreign too', a
   assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
   assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
 });
+
+test("a new folder that the tree's own rules ignore whole may hold an ignore file of its own", async (t) => {
+  // As a test runner's cache folder with its own ignore file, in a folder the tree ignores.
+  const world = await executionWorld(t);
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => {
+          mkdirSync(join(root, 'toy-build-output/cache'), { recursive: true });
+          writeFileSync(join(root, 'toy-build-output/.gitignore'), '*\n');
+          writeFileSync(join(root, 'toy-build-output/cache/entry'), 'x\n');
+        }),
+      }),
+    ),
+  );
+  assert.equal(run.verdict, 'passed');
+});
