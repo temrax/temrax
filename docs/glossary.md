@@ -25,6 +25,10 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **known-failing list** — Steps with known failures, refreshed by aggregate verification. A listed step can still be required before merge.
 - **environment profile** — Identifies the environment to which verification evidence is bound.
 - **support tier** — The degree of support provided for a particular stack.
+- **stack adapter** — Supplies the stack-specific parts of verification to the stack-independent core, such as layout and path classes, affected tests, runner qualification, commands, report parsers and case inventory.
+- **runner plugin** — The plugin for one test runner, such as `runner-vitest` or `runner-playwright`. It owns the evidence specific to that runner.
+- **runner qualification** — The check, per obligation, that its runner may supply the evidence. Image obligations need proven capture conditions and measurements need exclusive resources. Missing qualification blocks only that obligation.
+- **case inventory** — The executable test cases that a stack adapter lists for verification. Every support tier supplies it.
 
 ## Routing
 
@@ -172,6 +176,8 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 ## Evaluation
 
 - **suite** — A versioned collection of tasks for evaluating a setting.
+- **synthetic suite** — The public suite: a small synthetic project on a second stack with three to five delivery packages. Public CI runs only this suite.
+- **private suite** — The suite of private delivery packages kept on the host. Its results are disclosed only as numbers and verdicts.
 - **task** — One evaluation input and its associated assessment. Suite task kinds are `DEFINE`, `SHIP` and `SPEC`.
 - **initial state** — The starting snapshot supplied to the working agent as `initialState`.
 - **reference** — A separately held reference for interpreting the task, kept outside the agent's input.
