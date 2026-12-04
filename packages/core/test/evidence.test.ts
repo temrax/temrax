@@ -126,8 +126,17 @@ test('claim 8: the effective result refuses refs that meet the observation names
     { evidence: { git: { markerRef: 'refs/temrax/observation-marker' } } },
   ])
     assert.doesNotThrow(() => resolveConfig({ project: json({ schemaVersion: 4, ...sections }) }));
-  // A version-3 project may name any observation namespace; it has no evidence refs.
-  assert.doesNotThrow(() =>
-    resolveConfig({ project: '{"schemaVersion":3,"observation":{"namespace":"approvals"}}' }),
-  );
+  // A version 2 or 3 project may still name any observation namespace: it reads as before, but
+  // evidence refuses default refs that would lie in it.
+  for (const version of [2, 3])
+    for (const namespace of ['approvals', 'marker']) {
+      const project = json({ schemaVersion: version, observation: { namespace } });
+      const effective = resolveConfig({ project });
+      assert.equal(effective.schemaVersion, version);
+      assert.throws(() => evidenceSettings(effective), isRefusal('invalid_reference', 'effective'));
+      const twin = resolveConfig({
+        project: json({ schemaVersion: version, observation: { namespace: namespace + '-obs' } }),
+      });
+      assert.equal(evidenceSettings(twin), evidenceDefaults);
+    }
 });

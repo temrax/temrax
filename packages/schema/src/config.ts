@@ -71,8 +71,8 @@ function checkUnique(values: readonly string[]): void {
   if (new Set(values).size !== values.length) throw new ConfigRefusal('invalid_document');
 }
 
-// Two refs collide when they are equal or one lies inside the other (Git cannot hold both).
-function refsCollide(left: string, right: string): boolean {
+/** Two refs collide when they are equal or one lies inside the other (Git cannot hold both). */
+export function refsCollide(left: string, right: string): boolean {
   return left === right || left.startsWith(right + '/') || right.startsWith(left + '/');
 }
 
