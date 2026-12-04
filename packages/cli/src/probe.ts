@@ -19,7 +19,7 @@ import type {
   ReadProfiles,
   ToolCall,
 } from '@temrax/router';
-import { UnconfirmedEnd } from '@temrax/supervisor/execution';
+import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -297,6 +297,8 @@ async function probeRun(
       throw error;
     }
     await checkout.remove();
+    // A helper failure proves the job never ran: its class and cause go to the caller.
+    if (error instanceof HelperFailure) throw error;
     return failed;
   }
   const intact = await checkout.intact();

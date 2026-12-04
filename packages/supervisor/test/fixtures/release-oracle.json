@@ -1,0 +1,96 @@
+{
+  "oracle": "release rule for helper failures",
+  "sources": ["record 0007", "REQ-SUP-001..005", "claim 9"],
+  "cases": [
+    {
+      "id": "S01",
+      "release": true,
+      "class": "helper_start_failed",
+      "reason": "No reservation was written, so the job is proven never started and nothing in the job directory needs a confirmed end (record 0007 decision 3, claim 9); without a positive OS block record the cause stays unproven, so the class is helper_start_failed."
+    },
+    {
+      "id": "S02",
+      "release": true,
+      "class": "policy_blocked",
+      "reason": "No reservation was written, so no job can have started and release is safe (record 0007 decision 3, claim 9); the enforced-block record of exactly this helper file is the positive OS record that alone permits naming policy_blocked."
+    },
+    {
+      "id": "S03",
+      "release": true,
+      "class": "helper_start_failed",
+      "reason": "The job is proven never started because no reservation exists (record 0007 decision 3, claim 9), but an unreadable OS log is not a positive block record, so the cause must be reported as helper_start_failed, not policy_blocked."
+    },
+    {
+      "id": "S04",
+      "release": true,
+      "class": "helper_start_failed",
+      "reason": "Before any reservation no job can have started, so release is safe (claim 9); the helper ran but gave no usable answer, which is helper_start_failed and never a policy block, since no OS block record exists (REQ-SUP-001 identity contract)."
+    },
+    {
+      "id": "S05",
+      "release": true,
+      "class": "helper_start_failed",
+      "reason": "The retired reservation can never be bound, so no root can come from it and the job is proven never started, which permits release (record 0007 decision 3, claim 9); the keeper failure itself has no proven policy cause, so it is reported as helper_start_failed."
+    },
+    {
+      "id": "S06",
+      "release": false,
+      "class": "end_unconfirmed",
+      "reason": "The reservation stays unretired and no identity question can be answered, so not-started is not proven and the end cannot be confirmed; record 0007 decision 3 and REQ-SUP-002 require reporting unconfirmed and blocking replacement."
+    },
+    {
+      "id": "S07",
+      "release": false,
+      "class": "end_unconfirmed",
+      "reason": "That the reservation's writer (the caller) is alive says nothing about whether a keeper bound the unretired reservation, so not-started is still unproven; record 0007 decision 3 and claim 9 make the unconfirmed end block replacement."
+    },
+    {
+      "id": "S08",
+      "release": true,
+      "class": "helper_start_failed",
+      "reason": "After the keeper was lost, the cleanup proved zero members, so every process of the job has ended and the end is confirmed (record 0007 decisions 3 and 4, claim 9: a confirmed end permits replacement); the keeper exited without a usable answer, so the class is helper_start_failed, not launch_refused."
+    },
+    {
+      "id": "S09",
+      "release": false,
+      "class": "end_unconfirmed",
+      "reason": "The keeper bound the reservation, so a job may have started, and the cleanup that would prove zero members never ran; record 0007 decision 3 and REQ-SUP-002 require unconfirmed and a blocked replacement, and a refusal without a positive OS record names no policy block."
+    },
+    {
+      "id": "S10",
+      "release": false,
+      "class": "end_unconfirmed",
+      "reason": "The keeper bound and died with no receipt, and the platform has no way to confirm the end; record 0007 decision 3 says that if the environment cannot confirm the end, return unconfirmed and block replacement."
+    },
+    {
+      "id": "S11",
+      "release": true,
+      "class": "job_result",
+      "reason": "The receipt proves that the root ran and that every process ended with its pipes closed, which is the confirmed end of record 0007 decision 3 and REQ-SUP-002 and permits replacement under claim 9; the job's real exit code and output must be reported, despite the earlier launch-failure report."
+    },
+    {
+      "id": "S12",
+      "release": false,
+      "class": "end_unconfirmed",
+      "reason": "A running job whose keeper identity cannot be checked has no proven end; claim 9 and REQ-SUP-002 block replacement on an unconfirmed end, and record 0007 decision 8 allows a replacement only after a confirmed STOP."
+    },
+    {
+      "id": "S13",
+      "release": false,
+      "class": "end_unconfirmed",
+      "reason": "The previous job's state cannot be determined, so neither not-started nor a confirmed end is proven; fail closed under record 0007 decision 3 and claim 9: report unconfirmed and refuse the replacement start."
+    },
+    {
+      "id": "S14",
+      "release": true,
+      "class": "launch_refused",
+      "reason": "The helper itself reported that the root could not be launched, and the receipt proves the job empty, so its end is confirmed and replacement is permitted (record 0007 decision 3, claim 9); this is a launch refusal, not a helper failure."
+    },
+    {
+      "id": "S15",
+      "release": false,
+      "class": "end_unconfirmed",
+      "reason": "The started keeper may still bind and launch the root, and a cancellation request is not an observed end (record 0007 context); decision 8 permits a replacement only after a confirmed STOP, so until retirement or a confirmed end is proven the slot stays blocked."
+    }
+  ]
+}

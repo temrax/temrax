@@ -16,6 +16,7 @@ import {
 import { isAbsolute, join, resolve } from 'node:path';
 import { release } from 'node:os';
 import { decodeNativePath, isPathText } from '@temrax/core';
+import { withFirstCause } from '../helper.ts';
 import type { Ticket, State } from '../windows/index.ts';
 
 export type { Ticket, State };
@@ -206,11 +207,19 @@ function inspectRecord(ticket: Ticket): State {
   };
 }
 export function reap(ticket: Ticket): State {
+  let state: State;
   try {
-    return inspectRecord(ticket);
+    state = inspectRecord(ticket);
   } catch {
-    return unknown('record-unreadable');
+    state = unknown('record-unreadable');
   }
+  // The job's first helper failure, recorded once in its generation folder, is the cause.
+  return typeof ticket.slot === 'string' &&
+    Number.isSafeInteger(ticket.generation) &&
+    ticket.generation >= 1 &&
+    uuid.test(ticket.token)
+    ? withFirstCause(directory(ticket), state)
+    : state;
 }
 export const inspect = reap;
 export function cancel(ticket: Ticket): State {

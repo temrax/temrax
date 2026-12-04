@@ -14,7 +14,8 @@ import { VerifyRefusal } from './refusal.ts';
 /** Where this installation of the verifier lives. */
 export const verifierLocation = fileURLToPath(new URL('.', import.meta.url));
 
-export type CheckerRole = 'verifier' | 'adapter' | 'plugin' | 'git';
+/** `cache` is a folder verification keeps derived data in (the graph cache). */
+export type CheckerRole = 'verifier' | 'adapter' | 'plugin' | 'git' | 'cache';
 export interface CheckerSource {
   readonly role: CheckerRole;
   /** A full path to a file or folder of the trusted installation. */
