@@ -57,12 +57,36 @@ export const terminal = (state: State) =>
   state.state === 'crash-cleanup' ||
   state.state === 'launch-failed';
 
+const uuidText = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 const pidText = /^[1-9][0-9]{0,9}$/;
 const counterText = /^(?:0|[1-9][0-9]{0,18})$/;
 const identityText = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}:[1-9][0-9]{0,19}$/;
 
-/** A record's lines, or `undefined` when it is absent; another token or a link is unreadable. */
-function record(folder: string, name: string, token: string): string[] | undefined {
+interface Identity {
+  readonly pid: string;
+  readonly identity: string;
+}
+/** Every record of one generation, each read by its exact grammar. */
+interface Records {
+  readonly refused?: true;
+  readonly coalition?: number;
+  readonly keeper?: 'sealed' | Identity;
+  readonly deadline?: number;
+  readonly root?: Identity;
+  readonly receipt?: {
+    readonly root: Identity;
+    readonly exitCode: number;
+    readonly output: 'complete' | 'incomplete';
+    readonly started: bigint;
+    readonly exited: bigint;
+  };
+  readonly cleanup?: true;
+  readonly cancel?: true;
+  readonly readError?: true;
+}
+
+/** A record's fields after the token, or `undefined` when it is absent. */
+function fieldsOf(folder: string, name: string, token: string): string[] | undefined {
   const file = join(folder, name);
   try {
     if (!lstatSync(file).isFile()) throw new Error('record-unreadable');
@@ -70,59 +94,89 @@ function record(folder: string, name: string, token: string): string[] | undefin
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
   }
-  const fields = readFileSync(file, 'utf8').split('\n');
-  if (fields[0] !== token) throw new Error('record-unreadable');
+  const [bound, ...fields] = readFileSync(file, 'utf8').split('\n');
+  if (bound !== token) throw new Error('record-unreadable');
   return fields;
 }
-/** A `<token>`, `<pid>`, `<boot>:<unique id>` record of this boot. */
-function identityRecord(fields: string[], tools: Tools): { pid: string; identity: string } {
-  const [, pid, identity] = fields;
-  if (
-    fields.length !== 3 ||
-    !pidText.test(pid!) ||
-    !identityText.test(identity!) ||
-    !identity!.startsWith(tools.boot + ':')
-  )
+function exact(fields: string[], ...forms: RegExp[]): string[] {
+  if (fields.length !== forms.length || !forms.every((form, index) => form.test(fields[index]!)))
     throw new Error('record-unreadable');
+  return fields;
+}
+function identityOf(fields: string[], tools: Tools): Identity {
+  const [pid, identity] = exact(fields, pidText, identityText);
+  if (!identity!.startsWith(tools.boot + ':')) throw new Error('record-unreadable');
   return { pid: pid!, identity: identity! };
 }
 
+/**
+ * Reads the records the keeper and the client write: `refused <coalition>`, `coalition <id>`,
+ * `keeper retired` or `keeper <pid> <identity>`, `deadline <wall ms>`, `root <pid> <identity>`,
+ * `receipt <pid> <identity> <exit> <output> <tasks started> <tasks exited>`, and the bare
+ * `cleanup`, `cancel` and `read-error`. Any other form throws `record-unreadable`.
+ */
+function readRecords(folder: string, token: string, tools: Tools): Records {
+  const read = (name: string) => fieldsOf(folder, name, token);
+  const refused = read('refused');
+  const coalition = read('coalition');
+  const keeper = read('keeper');
+  const deadline = read('deadline');
+  const root = read('root');
+  const receipt = read('receipt');
+  const bare = (name: string) => {
+    const fields = read(name);
+    if (fields === undefined) return undefined;
+    exact(fields);
+    return true as const;
+  };
+  let receiptRecord: Records['receipt'];
+  if (receipt) {
+    const [pid, identity, exit, output, started, exited] = exact(
+      receipt,
+      pidText,
+      identityText,
+      /^(?:0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])$/,
+      /^(?:complete|incomplete)$/,
+      counterText,
+      counterText,
+    );
+    receiptRecord = {
+      root: identityOf([pid!, identity!], tools),
+      exitCode: Number(exit),
+      output: output as 'complete' | 'incomplete',
+      started: BigInt(started!),
+      exited: BigInt(exited!),
+    };
+  }
+  return {
+    ...(refused ? { refused: (exact(refused, counterText), true) } : {}),
+    ...(coalition ? { coalition: Number(exact(coalition, /^[1-9][0-9]{0,15}$/)[0]) } : {}),
+    ...(keeper
+      ? {
+          keeper:
+            keeper.length === 1 && keeper[0] === 'retired'
+              ? ('sealed' as const)
+              : identityOf(keeper, tools),
+        }
+      : {}),
+    ...(deadline ? { deadline: Number(exact(deadline, /^[1-9][0-9]{0,15}$/)[0]) } : {}),
+    ...(root ? { root: identityOf(root, tools) } : {}),
+    ...(receiptRecord ? { receipt: receiptRecord } : {}),
+    ...(bare('cleanup') ? { cleanup: true as const } : {}),
+    ...(bare('cancel') ? { cancel: true as const } : {}),
+    ...(bare('read-error') ? { readError: true as const } : {}),
+  };
+}
+
 /** `living`, `ended` or `unknown` for a recorded process of this boot. */
-function identityState(
-  tools: Tools,
-  pid: string,
-  identity: string,
-): 'living' | 'ended' | 'unknown' {
-  const unique = identity.slice(tools.boot.length + 1);
-  const facts = info(tools.helper, Number(pid));
+function identityState(tools: Tools, recorded: Identity): 'living' | 'ended' | 'unknown' {
+  const unique = recorded.identity.slice(tools.boot.length + 1);
+  const facts = info(tools.helper, Number(recorded.pid));
   if (facts.error === 3) return 'ended';
   if (facts.error !== undefined || facts.uniqueid === undefined) return 'unknown';
   // A zombie has exited; another unique ID means the PID now names another process.
   if (facts.status === 5 || String(facts.uniqueid) !== unique) return 'ended';
   return 'living';
-}
-
-/**
- * The terminal receipt: token, root PID and identity as recorded, exit status, output state and
- * the coalition's tasks started and exited. In coalition mode the keeper must have been alone (one
- * member, at least the keeper and the root started); the baseline writes no counters (zero, zero).
- */
-function receiptState(receipt: string[], root: { pid: string; identity: string }, mode: Mode) {
-  const [, pid, identity, exit, output, started, exited] = receipt;
-  if (
-    receipt.length !== 7 ||
-    pid !== root.pid ||
-    identity !== root.identity ||
-    !/^(?:0|[1-9][0-9]{0,2})$/.test(exit!) ||
-    Number(exit) > 255 ||
-    (output !== 'complete' && output !== 'incomplete') ||
-    !counterText.test(started!) ||
-    !counterText.test(exited!)
-  )
-    return undefined;
-  const [first, last] = [BigInt(started!), BigInt(exited!)];
-  const alone = mode === 'coalition' ? first >= 2n && first - last === 1n : first + last === 0n;
-  return alone ? { exitCode: Number(exit), output: output! } : undefined;
 }
 
 export function recover(slot: string): Ticket | undefined {
@@ -135,46 +189,89 @@ export function recover(slot: string): Ticket | undefined {
   }
   if (names.length === 0) return undefined;
   const generation = Math.max(...names.map((name) => Number(name.slice(11))));
-  const request = JSON.parse(readFileSync(join(folderOf({ slot, generation }), 'request'), 'utf8'));
-  return { slot, generation, token: request.token, mode: request.mode };
+  const request: unknown = JSON.parse(
+    readFileSync(join(folderOf({ slot, generation }), 'request'), 'utf8'),
+  );
+  if (
+    !request ||
+    typeof request !== 'object' ||
+    Object.keys(request).sort().join(',') !== 'mode,token' ||
+    !uuidText.test(String((request as { token: unknown }).token)) ||
+    !['coalition', 'group'].includes(String((request as { mode: unknown }).mode))
+  )
+    throw new Error('record-unreadable');
+  const { token, mode } = request as { token: string; mode: Mode };
+  return { slot, generation, token, mode };
 }
 
+const unreadable: State = { state: 'unconfirmed', reason: 'record-unreadable' };
+
+/**
+ * The state of one job from its records. A terminal state needs well-formed records that agree:
+ * a refusal before any binding, a seal with nothing after it, a receipt for the recorded root with
+ * the keeper alone in its coalition, or a cleanup after the keeper ended. Anything else that
+ * contradicts itself is `unconfirmed`.
+ */
 export function inspect(tools: Tools, ticket: Ticket): State {
-  const folder = folderOf(ticket);
   try {
-    if (record(folder, 'refused', ticket.token))
-      return { state: 'launch-failed', reason: 'refused' };
-    const keeper = record(folder, 'keeper', ticket.token);
-    if (!keeper) return { state: 'reserved' };
-    // The client won the binding: the keeper can never fork a workload for this request.
-    if (keeper.length === 2 && keeper[1] === 'retired')
-      return { state: 'launch-failed', reason: 'sealed' };
-    const bound = identityRecord(keeper, tools);
+    const before = readRecords(folderOf(ticket), ticket.token, tools);
+    const keeper = before.keeper;
     // Liveness first, records second: a keeper that wrote its receipt and exited in between is
     // then read with its receipt, never as lost.
-    const living = identityState(tools, bound.pid, bound.identity);
-    const receipt = record(folder, 'receipt', ticket.token);
-    const rootRecord = record(folder, 'root', ticket.token);
-    const root = rootRecord ? identityRecord(rootRecord, tools) : undefined;
-    if (receipt) {
-      const end = root && receiptState(receipt, root, ticket.mode);
-      if (!end) return { state: 'unconfirmed', reason: 'record-unreadable' };
-      return { state: 'confirmed-end', ...end };
+    const living = keeper && keeper !== 'sealed' ? identityState(tools, keeper) : undefined;
+    const records = readRecords(folderOf(ticket), ticket.token, tools);
+    const after = Boolean(records.root || records.receipt || records.cleanup || records.deadline);
+    if (records.refused)
+      return records.keeper || records.coalition || after
+        ? unreadable
+        : { state: 'launch-failed', reason: 'refused' };
+    if (!records.keeper) return after ? unreadable : { state: 'reserved' };
+    if (records.keeper === 'sealed')
+      return after ? unreadable : { state: 'launch-failed', reason: 'sealed' };
+    if (
+      (ticket.mode === 'coalition') !== (records.coalition !== undefined) ||
+      records.coalition === tools.coalition ||
+      before.keeper === undefined ||
+      before.keeper === 'sealed' ||
+      before.keeper.pid !== records.keeper.pid ||
+      before.keeper.identity !== records.keeper.identity
+    )
+      return unreadable;
+    if (records.receipt) {
+      const { root, started, exited, exitCode, output } = records.receipt;
+      const alone =
+        ticket.mode === 'coalition'
+          ? started >= 2n && started - exited === 1n
+          : started + exited === 0n;
+      if (
+        !records.root ||
+        records.cleanup ||
+        root.pid !== records.root.pid ||
+        root.identity !== records.root.identity ||
+        !alone
+      )
+        return unreadable;
+      return { state: 'confirmed-end', exitCode, output };
     }
-    const cleanup = record(folder, 'cleanup', ticket.token);
-    if (cleanup) {
-      if (cleanup.length !== 1) return { state: 'unconfirmed', reason: 'record-unreadable' };
-      return { state: 'crash-cleanup' };
-    }
-    if (record(folder, 'read-error', ticket.token))
-      return { state: 'unconfirmed', reason: 'pipe-read-failed' };
+    if (records.cleanup)
+      return ticket.mode === 'coalition' && living === 'ended'
+        ? { state: 'crash-cleanup' }
+        : unreadable;
+    if (records.readError) return { state: 'unconfirmed', reason: 'pipe-read-failed' };
     if (living === 'unknown') return { state: 'unconfirmed', reason: 'identity-unknown' };
     if (living === 'ended') return { state: 'unconfirmed', reason: 'keeper-lost' };
-    const stop = record(folder, 'cancel', ticket.token);
-    if (stop && stop.length !== 1) return { state: 'unconfirmed', reason: 'record-unreadable' };
-    return { state: stop ? 'stop-requested' : 'running' };
+    return { state: records.cancel ? 'stop-requested' : 'running' };
   } catch {
-    return { state: 'unconfirmed', reason: 'record-unreadable' };
+    return unreadable;
+  }
+}
+
+/** The keeper's published deadline in wall-clock milliseconds, once it has bound the job. */
+export function deadlineOf(tools: Tools, ticket: Ticket): number | undefined {
+  try {
+    return readRecords(folderOf(ticket), ticket.token, tools).deadline;
+  } catch {
+    return undefined;
   }
 }
 
@@ -302,15 +399,13 @@ export async function reap(tools: Tools, ticket: Ticket): Promise<State> {
   )
     return state;
   const folder = folderOf(ticket);
-  const recorded = record(folder, 'coalition', ticket.token);
-  const coalition = Number(recorded?.[1]);
-  if (
-    recorded?.length !== 2 ||
-    !counterText.test(recorded[1]!) ||
-    !Number.isSafeInteger(coalition) ||
-    coalition <= 0 ||
-    coalition === tools.coalition
-  )
+  let coalition: number | undefined;
+  try {
+    coalition = readRecords(folder, ticket.token, tools).coalition;
+  } catch {
+    coalition = undefined;
+  }
+  if (coalition === undefined || coalition === tools.coalition)
     return { state: 'unconfirmed', reason: 'coalition-unknown' };
   const deadline = Date.now() + 10000;
   while (Date.now() < deadline) {
@@ -336,10 +431,9 @@ export async function reap(tools: Tools, ticket: Ticket): Promise<State> {
 /** The keeper of a job is sealed out, never bound, or proven ended. */
 export function keeperGone(tools: Tools, ticket: Ticket): boolean {
   try {
-    const keeper = record(folderOf(ticket), 'keeper', ticket.token);
-    if (!keeper || (keeper.length === 2 && keeper[1] === 'retired')) return true;
-    const bound = identityRecord(keeper, tools);
-    return identityState(tools, bound.pid, bound.identity) === 'ended';
+    const { keeper } = readRecords(folderOf(ticket), ticket.token, tools);
+    if (!keeper || keeper === 'sealed') return true;
+    return identityState(tools, keeper) === 'ended';
   } catch {
     return false;
   }

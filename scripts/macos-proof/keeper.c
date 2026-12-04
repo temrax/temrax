@@ -260,6 +260,13 @@ int main(int argc, char **argv) {
   close_on_exec(gate[0]);
   close_on_exec(gate[1]);
   long long deadline = milliseconds() + timeout;
+  // The same deadline in wall-clock milliseconds, for an observer outside this process.
+  struct timespec wall;
+  checked(clock_gettime(CLOCK_REALTIME, &wall) == 0);
+  char deadline_text[100];
+  snprintf(deadline_text, sizeof deadline_text, "%s\n%lld", token,
+           (long long)wall.tv_sec * 1000 + wall.tv_nsec / 1000000 + timeout);
+  publish("deadline", deadline_text);
   pid_t root = fork();
   checked(root >= 0);
   if (root == 0) workload(output, gate, argv[6], &argv[7]);

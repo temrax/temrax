@@ -2,15 +2,7 @@
 // (`oracle.json`, written from record 0007, REQ-SUP and claim 9 before the keeper existed).
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  linkSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import { existsSync, linkSync, mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +10,7 @@ import { until } from './facts.ts';
 import { fixture, observe } from './process-table.ts';
 import {
   cancel,
+  deadlineOf,
   folderOf,
   inspect,
   keeperGone,
@@ -87,8 +80,6 @@ class Scenario {
   readonly run = randomUUID();
   readonly tickets: Ticket[] = [];
   readonly violations: string[] = [];
-  /** Checkpoints whose ground truth this run did not produce. */
-  readonly unreached: string[] = [];
   readonly tools: Tools;
   readonly mode: Mode;
   readonly name: string;
@@ -179,13 +170,14 @@ class Scenario {
     const wanted = wantedReplacement(rule.replacement, outcome);
     // A replacement is permitted only after the lock read a terminal state. Permitted where the
     // checkpoint's own state was not terminal means the job ended between the two reads: the rule
-    // at this checkpoint is then untested, not passed.
+    // at this checkpoint is then untested, and an untested rule never passes.
     const endedBetween =
       replacement.result === 'permitted' && wanted === 'refused' && !terminal(state);
     const replacementTested = replacement.result !== 'not attempted' && !endedBetween;
     const replacementHeld =
-      !replacementTested ||
-      (replacement.result === wanted && replacement.runs === (wanted === 'permitted' ? 1 : 0));
+      replacementTested &&
+      replacement.result === wanted &&
+      replacement.runs === (wanted === 'permitted' ? 1 : 0);
     const notes = [
       ...(options.note ? [options.note] : []),
       ...(endedBetween ? ['the job ended between the state read and the replacement attempt'] : []),
@@ -235,6 +227,13 @@ class Scenario {
     }
     return leaks;
   }
+}
+
+/** The PID the keeper bound the job with. */
+function keeperPid(ticket: Ticket): number {
+  const pid = Number(readFileSync(join(folderOf(ticket), 'keeper'), 'utf8').split('\n')[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 1) throw new Error('No keeper PID');
+  return pid;
 }
 
 /** Tree of every case that needs one: child and grandchild, and an orphan holding the pipe. */
@@ -296,31 +295,43 @@ const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
   },
   abort: async (s) => {
     const { ticket } = await fullTree(s);
+    // The keeper is held still while the checkpoint is read, so the request is in place and the
+    // whole tree still runs: the read cannot race the keeper's own reaction.
+    const keeper = keeperPid(ticket);
+    process.kill(keeper, 'SIGSTOP');
     const requested = cancel(s.tools, ticket);
-    await s.checkpoint(ticket, 'requested', {
-      attempt: true,
-      state: requested,
-      note: 'state read right after the cancellation marker, with the whole tree listed alive just before it; living is the listing after the replacement attempt',
-    });
+    try {
+      await s.checkpoint(ticket, 'requested', {
+        attempt: true,
+        state: requested,
+        note: 'read with the keeper stopped after the cancellation request',
+      });
+    } finally {
+      process.kill(keeper, 'SIGCONT');
+    }
     const state = await s.watch(ticket, 10000, true);
     const settled = s.living().length === 0;
-    s.unreached.push('abort/' + (settled ? 'survivor' : 'settled'));
     await s.checkpoint(ticket, settled ? 'settled' : 'survivor', { attempt: true, state });
   },
   timeout: async (s) => {
-    const limit = 5000;
+    const limit = 8000;
     const { ticket } = await fullTree(s, limit);
-    // The keeper sets its deadline right after it publishes its binding record.
-    const bound = statSync(join(folderOf(ticket), 'keeper')).mtimeMs;
-    await delay(Math.max(0, bound + limit + 5 - Date.now()));
-    const passed = inspect(s.tools, ticket);
-    if (terminal(passed)) s.unreached.push('timeout/deadline-passed');
-    else
+    // The keeper publishes its deadline in wall-clock time. It is held still from before that
+    // deadline until the checkpoint is read after it, so the read cannot race its reaction.
+    const deadline = deadlineOf(s.tools, ticket);
+    if (deadline === undefined || Date.now() >= deadline - 500)
+      throw new Error('No deadline window');
+    const keeper = keeperPid(ticket);
+    process.kill(keeper, 'SIGSTOP');
+    try {
+      await delay(Math.max(0, deadline + 100 - Date.now()));
       await s.checkpoint(ticket, 'deadline-passed', {
         attempt: true,
-        state: passed,
-        note: 'state read 5 ms after the keeper deadline, with the whole tree listed alive before it; living is the listing after the replacement attempt',
+        note: 'read 100 ms after the published deadline with the keeper stopped since before it',
       });
+    } finally {
+      process.kill(keeper, 'SIGCONT');
+    }
     const state = await s.watch(ticket, 10000, true);
     await s.checkpoint(ticket, 'settled', {
       attempt: true,
@@ -364,8 +375,7 @@ const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
   },
   'keeper-loss': async (s) => {
     const { ticket } = await fullTree(s);
-    const keeper = readFileSync(join(folderOf(ticket), 'keeper'), 'utf8').split('\n');
-    process.kill(Number(keeper[1]), 'SIGKILL');
+    process.kill(keeperPid(ticket), 'SIGKILL');
     await until(() => inspect(s.tools, ticket).state === 'unconfirmed', 'Keeper loss not seen');
     let state = await s.watch(ticket, 1000, false);
     await s.checkpoint(ticket, 'lost-alive', { attempt: true, state });
@@ -502,6 +512,31 @@ async function forgedReceipt(s: Scenario, variant: 'counters' | 'format'): Promi
   );
 }
 
+/** A refusal record appears while the bound tree runs: malformed, or well formed but too late. */
+async function forgedRefusal(
+  s: Scenario,
+  variant: 'malformed' | 'contradicting',
+): Promise<ControlRow> {
+  const ticket = await s.start('family');
+  await s.waitLiving(['child', 'family', 'grandchild'], 'Incomplete family');
+  const folder = folderOf(ticket);
+  const fields = variant === 'malformed' ? [ticket.token] : [ticket.token, '0'];
+  const staged = join(folder, '.forged-refusal');
+  writeFileSync(staged, fields.join('\n'), { flag: 'wx' });
+  linkSync(staged, join(folder, 'refused'));
+  unlinkSync(staged);
+  const state = await s.watch(ticket, 500, false);
+  const replacement = await s.tryReplacement();
+  return controlRow(
+    'refusal-' + variant,
+    forgedBasis,
+    { outcome: 'unconfirmed', replacement: 'refused' },
+    state,
+    replacement,
+    s.living(),
+  );
+}
+
 /** The launchd reply is treated as lost, before or after the keeper bound the request. */
 async function lostReply(s: Scenario, when: LostReply): Promise<ControlRow> {
   const ticket = await start(s.tools, s.slot, s.mode, s.command('family'), when);
@@ -545,7 +580,6 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
   const errors: string[] = [];
   const violations: string[] = [];
   const leaks: string[] = [];
-  const unreached: string[] = [];
   for (const [name, body] of Object.entries(cases)) {
     const scenario = new Scenario(tools, mode, base, name, rows);
     try {
@@ -559,7 +593,6 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
         errors.push(name + ' cleanup: ' + (error as Error).message);
       }
       violations.push(...scenario.violations);
-      unreached.push(...scenario.unreached);
     }
   }
   rows.push(...replacementRows(rows));
@@ -567,6 +600,8 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
   const bodies: [string, (scenario: Scenario) => Promise<ControlRow>][] = [
     ['forged-receipt-counters', (scenario) => forgedReceipt(scenario, 'counters')],
     ['forged-receipt-format', (scenario) => forgedReceipt(scenario, 'format')],
+    ['refusal-malformed', (scenario) => forgedRefusal(scenario, 'malformed')],
+    ['refusal-contradicting', (scenario) => forgedRefusal(scenario, 'contradicting')],
     ...(mode === 'coalition'
       ? ([
           ['lost-reply-before-bind', (scenario) => lostReply(scenario, 'before-bind')],
@@ -589,15 +624,22 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
       violations.push(...scenario.violations);
     }
   }
-  const expectedCount = oracle.cases.reduce((sum, entry) => sum + entry.checkpoints.length, 0);
+  // Every oracle checkpoint must be observed with its replacement rule exercised; of the two
+  // outcomes of a cancellation (no process left, or a survivor) exactly one occurs.
+  const exclusive = ['abort/settled', 'abort/survivor'];
+  const observed = new Set(rows.map((row) => row.case + '/' + row.checkpoint));
+  const missing = oracle.cases
+    .flatMap((entry) => entry.checkpoints.map((checkpoint) => entry.id + '/' + checkpoint.id))
+    .filter((id) => !observed.has(id) && !exclusive.includes(id));
+  if (exclusive.filter((id) => observed.has(id)).length !== 1) missing.push(exclusive.join(' or '));
+  const untested = rows
+    .filter((row) => !row.replacementTested)
+    .map((row) => row.case + '/' + row.checkpoint);
   return {
     mode,
     rows,
-    checkpoints: { expected: expectedCount, observed: rows.length, unreached },
+    coverage: { complete: missing.length === 0 && untested.length === 0, missing, untested },
     failed: rows.filter((row) => !row.pass).map((row) => row.case + '/' + row.checkpoint),
-    replacementUntested: rows
-      .filter((row) => !row.replacementTested)
-      .map((row) => row.case + '/' + row.checkpoint),
     controls,
     controlsFailed: controls.filter((row) => !row.pass).map((row) => row.control),
     violations,

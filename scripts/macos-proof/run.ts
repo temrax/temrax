@@ -1,7 +1,8 @@
 // The macOS feasibility proof of process supervision: kernel and launchd facts, then the contract
 // cases on two mechanisms against the contract-only oracle. Prints one JSON document. Exits 1 when
-// the coalition mechanism misses the oracle at any checkpoint or fails a control; the process-group
-// baseline is measured to show where it fails and never decides the exit code.
+// the coalition mechanism misses the oracle or a replacement rule at any checkpoint, leaves an
+// oracle checkpoint unobserved or a rule untested, or fails a control; the process-group baseline
+// is measured to show where it fails and never decides the exit code.
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,6 +35,7 @@ try {
   failed =
     !coalition ||
     coalition.failed.length > 0 ||
+    !coalition.coverage.complete ||
     coalition.controlsFailed.length > 0 ||
     coalition.violations.length > 0 ||
     coalition.errors.length > 0 ||
