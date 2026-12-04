@@ -639,8 +639,8 @@ type HolderState = 'living' | 'ended' | 'unknown';
 // One check per slot state location below `<state>/execution` (a folder whose name is a state
 // folder name), or one `slots` check when none exists. The record is read through the slots file
 // backend (which takes the state lock for the read, as every reader does) and the schema's reader;
-// whether a holder or a waiting contender lives is asked of the supervisor's identity probe, whose
-// Windows helper is built in a disposable folder. Jobs are not inspected: on Windows inspection
+// whether a holder or a waiting contender lives is asked of the supervisor's identity probe, which
+// runs the helper store's current version on Windows. Jobs are not inspected: on Windows inspection
 // would end a job whose helper was lost; `temrax slot reap` decides them.
 export async function slotStateChecks(stateRoot: string, steps: string[]): Promise<Check[]> {
   const folder = join(stateRoot, 'execution');

@@ -36,8 +36,11 @@ normal EOF and exit status. Assignment at birth and disabled breakaway bind ordi
 to this job. Before the helper binds its identity, a dead spawner's reservation may be retired
 by winning the same exclusive binding file as the helper. An already bound helper is rechecked.
 
-**Delivery and proof.** Ship C# source embedded in JavaScript. Cold start needs the inbox x64
-.NET compiler and compilation time. Missing compiler or setup failure refuses launch. Exercise
+**Delivery and proof.** Ship C# source embedded in JavaScript. The first start of a version needs
+the inbox x64 .NET compiler and compilation time; the build goes once per user into the helper
+store (one version per source and compiler, published atomically, never rewritten), and each job
+records the version it runs, which its recovery uses. Missing compiler or setup failure refuses
+launch. Exercise
 separate group start, cancellation through the orphan, confirmed end with a held-writer refusal,
 and identity across two supervisor lifetimes on local and hosted Windows. Use OS witnesses
 independent of the adapter. Try starting a replacement while a writer survives and after an

@@ -14,8 +14,9 @@ Keeper and reap compete for one exclusive binding file: only its winner may fork
 request whose caller has died. Unknown outcomes block replacement. This retains the Windows
 per-job form; checkout-wide scheduling belongs to the later slots consumer.
 
-**Kernel containment.** Ship C source embedded in JavaScript, compiled locally with `cc`, without
-root or additional libraries. Missing compiler, procfs or subreaper support refuses launch.
+**Kernel containment.** Ship C source embedded in JavaScript, compiled locally with `cc` once per
+user and version into the helper store, without root or additional libraries; each job records
+the keeper version it runs. Missing compiler, procfs or subreaper support refuses launch.
 Before forking, the detached single-threaded keeper enables `PR_SET_CHILD_SUBREAPER`. The root
 calls `setsid` and waits on a launch pipe until its PID and procfs start ticks are recorded.
 Group/session changes preserve ancestry; orphans are adopted by this nearest living subreaper.
