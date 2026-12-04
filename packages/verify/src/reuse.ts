@@ -409,3 +409,41 @@ export function appendReuseList(
     closeSync(descriptor);
   }
 }
+
+/**
+ * The originals a resumed run took over, from its reuse list (REQ-VERIFY-010): an entry counts only
+ * when its reused step record is in the store, canonical, of origin `reused`, of that run and step,
+ * and names the indexed original behind the entry's dispatch (its record and run). Any other entry,
+ * and a list that cannot be read exactly, contributes nothing.
+ */
+export async function resumedOriginals(
+  root: string,
+  run: string,
+  index: readonly IndexedDispatch[],
+  store: EvidenceStore,
+): Promise<ReadonlySet<string>> {
+  const accepted = new Set<string>();
+  for (const entry of readReuseList(root, run) ?? []) {
+    const original = index.find((candidate) => candidate.digest === entry.dispatch);
+    if (original === undefined || original.terminal?.entry !== 'end') continue;
+    if (original.dispatch.step !== entry.step) continue;
+    const text = await storedText(store, entry.record);
+    if (text === null) continue;
+    let record: StepRecord;
+    try {
+      record = parseVerifyRecord(text, 'step-record');
+    } catch {
+      continue;
+    }
+    if (
+      canonicalJson(record) === text &&
+      record.origin === 'reused' &&
+      record.run === run &&
+      record.step === entry.step &&
+      record.original.record === original.terminal.recordDigest &&
+      record.original.run === original.run
+    )
+      accepted.add(entry.dispatch);
+  }
+  return accepted;
+}

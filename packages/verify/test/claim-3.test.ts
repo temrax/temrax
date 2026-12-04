@@ -682,3 +682,73 @@ test('a resume of a run that took results over finds their originals through its
   }
   assert.ok(reusedOf(resumed, world, 'build'));
 });
+
+test('a report taken over is put back on disk, and a stale report is an input of the steps before it', async (t) => {
+  const world = await executionWorld(t);
+  const root = world.world.toy.repository;
+  const first = executed(await executePlan(withReuse(world, allGreen, 1)));
+  const reportOf = (member: string) => join(root, '.toy-reports', `${member}.json`);
+  const originalAlpha = readFileSync(reportOf('alpha'));
+  // Run 2 takes everything over: the reports the originals left are on disk again for later steps.
+  const second = executed(await executePlan(withReuse(world, allGreen, 2)));
+  assert.ok(reusedOf(second, world, 'alpha') && reusedOf(second, world, 'beta'));
+  assert.deepEqual(readFileSync(reportOf('alpha')), originalAlpha);
+  // With the reports ignored, one of an obligation that has not run yet may lie on disk, stale.
+  const ignored = await readmit(world, { '.gitignore': 'toy-build-output/\n.toy-reports/\n' });
+  const order = (run: ReturnType<typeof executed>) => run.obligations.map((entry) => entry.step);
+  const steps = order(first);
+  const [early, late] = ['alpha', 'beta'].sort(
+    (one, two) => steps.indexOf(world.stepOf(one).id) - steps.indexOf(world.stepOf(two).id),
+  ) as [string, string];
+  const stale = (bytes: string) => {
+    mkdirSync(join(root, '.toy-reports'), { recursive: true });
+    writeFileSync(reportOf(late), bytes);
+  };
+  executed(await executePlan(withReuse(world, allGreen, 3, {}, ignored)));
+  const fresh = withReuse(world, allGreen, 4, {}, ignored);
+  stale('stale one');
+  const fourth = executed(await executePlan(fresh));
+  assert.equal(reasonOf(fourth, world, early), 'inputs_changed');
+  // Twin: the same stale bytes again, and the earlier step's original from run 4 stands.
+  const again = withReuse(world, allGreen, 5, {}, ignored);
+  stale('stale one');
+  const fifth = executed(await executePlan(again));
+  assert.ok(reusedOf(fifth, world, early));
+  // Other stale bytes: refused again.
+  const other = withReuse(world, allGreen, 6, {}, ignored);
+  stale('stale two');
+  const sixth = executed(await executePlan(other));
+  assert.equal(reasonOf(sixth, world, early), 'inputs_changed');
+});
+
+test('a reuse list entry counts only with its own reused record; a substituted entry gives nothing', async (t) => {
+  const world = await executionWorld(t);
+  const first = executed(await executePlan(withReuse(world, allGreen, 1)));
+  const alpha = resultOf(first, world, 'alpha');
+  assert.ok(alpha.outcome === 'passed');
+  // Run 2 never takes the alpha test over: it runs without a grant and fails there, twice.
+  executed(
+    await executePlan(
+      withReuse(world, { ...allGreen, alpha: ends(1, red) }, 2, {
+        reuse: { grant: null, resume: null },
+      }),
+    ),
+  );
+  // An entry naming run 1's alpha original, with that original's own fresh record instead of a
+  // reused record of run 2.
+  appendFileSync(
+    join(world.journalRoot, runId(2), 'reused'),
+    canonicalJson({
+      dispatch: alpha.attempts[0]!.dispatch,
+      record: alpha.attempts[0]!.record!,
+      step: world.stepOf('alpha').id,
+    }) + '\n',
+  );
+  const before = callsOf(world, 'alpha');
+  const resumed = executed(
+    await executePlan(withReuse(world, allGreen, 3, { reuse: { grant, resume: runId(2) } })),
+  );
+  assert.equal(reusedOf(resumed, world, 'alpha'), null);
+  assert.equal(reasonOf(resumed, world, 'alpha'), 'no_original');
+  assert.equal(callsOf(world, 'alpha'), before + 1);
+});

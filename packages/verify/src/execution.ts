@@ -18,11 +18,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { isAbsolute, join, relative, sep } from 'node:path';
-import type {
-  EvidenceStore,
-  Qualification,
-  RunnerEvidence,
-  StackAdapter,
+import {
+  readEvidence,
+  type EvidenceStore,
+  type Qualification,
+  type RunnerEvidence,
+  type StackAdapter,
 } from '@temrax/core/evidence';
 import type { StepReport } from '@temrax/schema/stack-protocol';
 import type {
@@ -63,7 +64,7 @@ import {
   chooseOriginal,
   grantCovers,
   indexJournals,
-  readReuseList,
+  resumedOriginals,
   type IndexedDispatch,
   type ReuseGrant,
   type ReuseRefusal,
@@ -358,9 +359,10 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
 
 /**
  * The digest of every untracked file in the checkout, ignored or not (dependency folders, caches,
- * build outputs, the outputs of steps that ran before), each by path with the SHA-256 of its bytes, a
- * link by its target, except the step's own outputs and report and the reports of every obligation:
- * what a step writes as its result is not its input, and reports are evidence the receipts bind.
+ * build outputs, the outputs and reports of steps that ran before, a stale report of one that has not
+ * run yet), each by path with the SHA-256 of its bytes, a link by its target, except the step's own
+ * outputs and report: what a step writes as its result is not its input. A report taken over is put
+ * back on disk from the store, so later steps find and bind what its original left there.
  * Steps read untracked files although the tree does not hold them (record 0004 decision 5: no input
  * unbound).
  */
@@ -372,7 +374,7 @@ async function untrackedState(
   const items: [string, string][] = [];
   let unbound = false;
   const skipped = (path: string) =>
-    [...own, ...context.reports].some((mine) => path === mine || path.startsWith(mine + '/'));
+    own.some((mine) => path === mine || path.startsWith(mine + '/'));
   const root = realpathSync.native(checkout.repository);
   const visit = (path: string) => {
     if (skipped(path)) return;
@@ -393,10 +395,6 @@ async function untrackedState(
   };
   for (const entry of await untrackedEntries(checkout, context.binding.head))
     visit(entry.replace(/\/$/u, ''));
-  // Reports are evidence: each counts by the digest its obligation recorded in this run, whether it
-  // ran fresh or was taken over, never by what lies on disk.
-  for (const [path, digest] of context.reportDigests)
-    if (!own.includes(path)) items.push(['report:' + path, digest ?? 'none']);
   items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
   return { digest: sha256(canonicalJson(items)), unbound };
 }
@@ -616,7 +614,6 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
     sequence: 0,
     hold: null,
     written: new Set(),
-    reportDigests: new Map(),
     reports: input.obligations.flatMap((entry) =>
       entry.report === null ? [] : [trimmed(entry.report.path)],
     ),
@@ -699,8 +696,6 @@ interface RunContext {
   readonly written: Set<string>;
   /** The report paths of every obligation of the run. */
   readonly reports: readonly string[];
-  /** The report digest each obligation of this run recorded so far, fresh or taken over. */
-  readonly reportDigests: Map<string, string | null>;
   /** Every untracked entry at the start, without ignore rules, wholly untracked folders as one. */
   baseline: ReadonlySet<string>;
   readonly locked: string[];
@@ -1053,7 +1048,6 @@ async function dispatchOnce(
     } else reportData = reportBytes(checkout, report.path);
   }
   const reportDigest = reportData === null ? null : await store(context, reportData);
-  if (report !== null) context.reportDigests.set(trimmed(report.path), reportDigest);
   let evidence: RunnerEvidence | null = null;
   if (step.class === 'test' && report !== null && reportDigest !== null) {
     const answer = await input.adapter.evidence(step, report.path, exit);
@@ -1213,14 +1207,14 @@ async function reuseOriginal(
   const resume = input.reuse?.resume ?? null;
   const resumed =
     resume === null
-      ? []
-      : (readReuseList(input.journal, resume) ?? []).map((entry) => entry.dispatch);
+      ? new Set<string>()
+      : await resumedOriginals(input.journal, resume, index, input.store);
   const choice = await chooseOriginal({
     step,
     index,
     runDispatches: context.runDispatches,
     resume,
-    resumed: new Set(resumed),
+    resumed,
     current: {
       binding,
       adapter: {
@@ -1242,6 +1236,17 @@ async function reuseOriginal(
   });
   if (choice.outcome === 'refused') return fresh(choice.reason);
   const original = choice.original;
+  // The original's report goes back on disk from the store, where later steps may read it: what
+  // they find there is what the original left (no report: nothing).
+  if (report !== null) {
+    const path = trimmed(report.path);
+    const digest = original.terminal.record.receipt!.report;
+    const bytes = digest === null ? null : await readEvidence(input.store, digest);
+    if ((digest !== null && bytes === null) || !pathIsSafe(checkout, context.tracked, path))
+      return fresh('outputs_changed');
+    prepareOutputs(checkout, [], path);
+    if (bytes !== null) writeFileSync(local(checkout, path), bytes, { flag: 'wx' });
+  }
   const record: StepRecord = {
     schemaVersion: 1,
     kind: 'step-record',
@@ -1267,8 +1272,6 @@ async function reuseOriginal(
     record: digest,
     step: step.id,
   });
-  if (report !== null)
-    context.reportDigests.set(trimmed(report.path), original.terminal.record.receipt!.report);
   // The original's outputs stay as they are; later checks allow them like dispatched ones.
   for (const path of [...step.outputs, ...(report === null ? [] : [report.path])])
     context.written.add(trimmed(path));
