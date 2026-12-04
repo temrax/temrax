@@ -101,6 +101,12 @@ function invented(
 }
 
 const entries = (folder: string) => readdirSync(folder).sort();
+// A refusal before any reservation: a helper failure of the call `provision` that keeps its reason.
+const refusedWith = (detail: string) => (error: unknown) =>
+  error instanceof HelperFailure &&
+  error.record.outcome === 'helper_start_failed' &&
+  error.record.cause.call === 'provision' &&
+  error.record.cause.detail === detail;
 // A builder of the invented variant for the checks of references and pruning.
 const checker = invented().builder;
 
@@ -179,7 +185,7 @@ test(
       const version = join(variantFolder(builder), artifact.key);
       damage(version);
       const left = entries(version);
-      assert.throws(() => provisionHelper(builder), /invalid-helper-artifact/);
+      assert.throws(() => provisionHelper(builder), refusedWith('invalid-helper-artifact'));
       assert.equal(counts.build, 1);
       assert.deepEqual(entries(version), left);
     }
@@ -196,7 +202,7 @@ test(
       elsewhere,
     ]);
     symlinkSync(elsewhere, join(variant, artifact.key), windows ? 'junction' : 'dir');
-    assert.throws(() => provisionHelper(builder), /invalid-helper-artifact/);
+    assert.throws(() => provisionHelper(builder), refusedWith('invalid-helper-artifact'));
   },
 );
 
@@ -405,7 +411,7 @@ test(
     const other = randomUUID();
     assert.throws(
       () => useArtifact(artifact, join(variant, 'no-job', 'generation-1'), other, checker),
-      /artifact-unavailable/,
+      refusedWith('artifact-unavailable'),
     );
     assert.equal(existsSync(join(variant, 'refs', other)), false);
   },
@@ -841,5 +847,38 @@ test(
       after = hostSupervisor.inspect(ticket);
     }
     assert.equal(after.state, 'crash-cleanup');
+  },
+);
+
+test(
+  'a store refused before any reservation is a helper failure, never an unconfirmed end',
+  supported,
+  async (t) => {
+    const store = freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-refused-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const open = join(store, 'open');
+    mkdirSync(open);
+    if (windows)
+      execFileSync(
+        join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+        [open, '/grant', '*S-1-1-0:(OI)(CI)M'],
+        { stdio: 'ignore', windowsHide: true },
+      );
+    else chmodSync(open, 0o777);
+    process.env.TEMRAX_HELPER_STORE = open;
+    await assert.rejects(nativeExecution(folder)(job(folder)), (error) => {
+      assert.ok(error instanceof HelperFailure);
+      assert.equal(error.record.cause.call, windows ? 'owner-check' : 'provision');
+      assert.ok(error.record.cause.detail?.endsWith(open));
+      return true;
+    });
+    // Nothing was reserved: the job directory holds no generation.
+    assert.equal(hostSupervisor.recover(folder), undefined);
+    // A private store: the same job runs to a confirmed end.
+    process.env.TEMRAX_HELPER_STORE = join(store, 'private');
+    const done = await nativeExecution(folder)(job(folder));
+    assert.equal(done.confirmedEnd, true);
+    assert.equal(done.code, 0);
   },
 );

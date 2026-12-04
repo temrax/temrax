@@ -17,7 +17,13 @@ import {
 } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
-import { firstCause, HelperFailure, recordFirstCause } from './helper.ts';
+import {
+  callCause,
+  classifyHelper,
+  firstCause,
+  HelperFailure,
+  recordFirstCause,
+} from './helper.ts';
 
 /** The environment variable that places the helper store; without it, `~/.temrax/helpers`. */
 export const HELPER_STORE_VARIABLE = 'TEMRAX_HELPER_STORE';
@@ -138,6 +144,31 @@ function readVersion(folder: string, key: string, executable: string): HelperArt
  * rebuilt behind the caller's back.
  */
 export function provisionHelper(builder: HelperBuilder): HelperArtifact {
+  try {
+    return provisionChecked(builder);
+  } catch (error) {
+    throw provisionRefusal(error);
+  }
+}
+
+/**
+ * A refusal while provisioning or registering a version, before any reservation exists, as a
+ * helper failure of the call `provision`: the job it served is proven not started. A helper
+ * failure stays as it is; any other refusal keeps its message as the cause's detail.
+ */
+export function provisionRefusal(error: unknown): HelperFailure {
+  if (error instanceof HelperFailure) return error;
+  const message = error instanceof Error ? error.message : null;
+  let store: string;
+  try {
+    store = helperStore();
+  } catch {
+    store = HELPER_STORE_VARIABLE;
+  }
+  return classifyHelper(callCause('provision', store, {}, message), Date.now());
+}
+
+function provisionChecked(builder: HelperBuilder): HelperArtifact {
   const variant = variantFolder(builder);
   const key = versionKey(builder);
   const version = join(variant, key);
@@ -365,18 +396,23 @@ export function useArtifact(
   token: string,
   builder: HelperBuilder,
 ): void {
+  // Called before the reservation: every refusal here proves the job not started.
   const file = referenceOf(artifact, token);
-  storeFolder(dirname(file), builder);
-  writeFileSync(file, JSON.stringify({ key: artifact.key, job }), {
-    flag: 'wx',
-    flush: true,
-    mode: 0o600,
-  });
+  try {
+    storeFolder(dirname(file), builder);
+    writeFileSync(file, JSON.stringify({ key: artifact.key, job }), {
+      flag: 'wx',
+      flush: true,
+      mode: 0o600,
+    });
+  } catch (error) {
+    throw provisionRefusal(error);
+  }
   try {
     checkedHelper(artifact, builder);
   } catch (error) {
     releaseArtifact(artifact, token);
-    throw error;
+    throw provisionRefusal(error);
   }
 }
 

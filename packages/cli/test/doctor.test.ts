@@ -688,7 +688,11 @@ test('a helper store others may write is refused and named, never an unconfirmed
     );
     const context = helper!.detail.context as { elevation: string };
     assert.ok(['elevated', 'not_elevated', 'unknown'].includes(context.elevation));
-  } else assert.equal(store?.failure.cause.detail, 'unowned-helper-folder');
+  } else {
+    // Linux: the refusal before any reservation names the folder too.
+    assert.equal(store?.failure.cause.call, 'provision');
+    assert.ok(store?.failure.cause.detail?.endsWith(open));
+  }
   // The supervised checks were refused before any reservation: no end was left unconfirmed.
   assert.notEqual(find(result, 'native.launcher')?.reason, 'end_unconfirmed');
 });

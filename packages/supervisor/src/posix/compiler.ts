@@ -37,7 +37,7 @@ export function checkPrivateFolder(folder: string): void {
     entry.uid !== process.getuid!() ||
     (entry.mode & 0o022) !== 0
   )
-    throw new Error('unowned-helper-folder');
+    throw new Error('not owned by the user alone, or writable by others: ' + folder);
 }
 
 /** The Linux keeper, built from its embedded C source with the local `cc`. */

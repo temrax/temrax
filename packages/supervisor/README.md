@@ -113,7 +113,9 @@ user) and checked like job directories (owned by the user, writable by no one el
   get that version. A version is never rewritten in place: a folder that is not a complete version
   (a link, a missing or changed file) refuses `invalid-helper-artifact`. A failed build is
   recorded as `failed-<key>` and answers every later provisioning of that version; remove that
-  folder to allow one new build.
+  folder to allow one new build. Every refusal while provisioning or registering a version comes
+  before any reservation and is a `HelperFailure` of the call `provision` (its reason, with the
+  folder, as detail): the job is proven not started, never an unconfirmed end.
 - **Jobs** record the version they start with (`artifact` in the generation folder: path and
   SHA-256; `jobArtifact(ticket)` reads it) and register a reference beside the versions.
   `inspect`, `reap`, `cancel` and the next start's check of the previous job run exactly the
