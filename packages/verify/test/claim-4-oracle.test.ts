@@ -15,7 +15,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { basename, join } from 'node:path';
 import { after, describe, test } from 'node:test';
 import {
   canonicalJson,
@@ -2372,7 +2372,9 @@ describe('graphFor and the graph cache', () => {
   test('a relative cache folder refuses unresolvable_source', async () => {
     const space = area();
     const source = graphSource(() => canon(G0));
-    const folder = relative(process.cwd(), space.folder) || '.';
+    // A path that is relative on every host: across drives Windows has no relative path from the
+    // working folder to the temporary folder, and path.relative gives an absolute one.
+    const folder = join('.', basename(space.folder));
     await rejectsWith(
       () =>
         graphFor({
