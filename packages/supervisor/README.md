@@ -98,8 +98,10 @@ the folder `TEMRAX_HELPER_STORE` names (an absolute, normalized path) or `.temra
 user's home folder; tests give each test process a store of its own. Below it one folder per
 variant (`win32-x64`, `linux-x64`, `linux-arm64`) holds one folder per version, named by the
 SHA-256 of the variant, the embedded source, the compiler's identity (Windows: path, digest and
-time of `csc.exe`; Linux: `cc -v`) and the flags: the executable and its `sha256`. Store folders
-are checked like job directories (owned by the user, writable by no one else, not redirected).
+time of `csc.exe`; Linux: `cc -v`) and the flags: the executable, its `sha256` and, on Windows, the
+source it was built from. Store folders
+are created with an access of their own (Windows: only the user) and checked like job directories
+(owned by the user, writable by no one else, not redirected).
 
 - **Provisioning** builds a missing version in a temporary folder, runs it once without effect and
   publishes it by renaming the folder to its key; of concurrent provisions one rename wins and all

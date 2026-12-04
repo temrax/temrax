@@ -40,6 +40,8 @@ export interface HelperBuilder {
   readonly executable: string;
   /** Source, compiler identity and flags of a build, as text; throws when the compiler is unknown. */
   identity(): string;
+  /** Creates a missing folder (and its missing parents) so that only the user may write it. */
+  createFolder(folder: string): void;
   /** Refuses a folder that is redirected or that another user owns or may write. */
   checkFolder(folder: string): void;
   /** Builds into the empty folder `temporary` and returns the built file; throws `HelperFailure`. */
@@ -80,7 +82,7 @@ const checked = new Set<string>();
 
 // A folder of the store, created private when missing, and checked like a job directory.
 function storeFolder(path: string, builder: HelperBuilder): string {
-  mkdirSync(path, { recursive: true, mode: 0o700 });
+  builder.createFolder(path);
   if (checked.has(path)) return path;
   builder.checkFolder(path);
   checked.add(path);

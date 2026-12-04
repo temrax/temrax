@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { lstatSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
 import { provisionHelper } from '../artifact.ts';
 import type { HelperArtifact, HelperBuilder } from '../artifact.ts';
@@ -45,6 +45,9 @@ export const posixBuilder: HelperBuilder = {
   variant: `linux-${process.arch}`,
   executable: 'keeper',
   identity: () => JSON.stringify([keeperSource, compilerIdentity(), flags]),
+  createFolder: (folder) => {
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
+  },
   checkFolder: checkPrivateFolder,
   build(temporary) {
     const output = join(temporary, 'keeper');

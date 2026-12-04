@@ -36,12 +36,13 @@ import type { HelperBuilder } from '../src/artifact.ts';
 import { nativeExecution } from '../src/execution.ts';
 import { HelperFailure, recordFirstCause } from '../src/helper.ts';
 import { hostSupervisor, jobArtifact, provisionCurrentHelper } from '../src/host.ts';
-import { checkOwnedFolder } from '../src/windows/compiler.ts';
-import { checkPrivateFolder } from '../src/posix/compiler.ts';
+import { checkOwnedFolder, createOwnedFolder } from '../src/windows/compiler.ts';
+import { checkPrivateFolder, posixBuilder } from '../src/posix/compiler.ts';
 
 const windows = process.platform === 'win32';
 const supported = { skip: !(windows || process.platform === 'linux') };
 const realCheck = windows ? checkOwnedFolder : checkPrivateFolder;
+const realCreate = windows ? createOwnedFolder : posixBuilder.createFolder;
 
 const failure = (call: string) =>
   new HelperFailure({
@@ -69,6 +70,7 @@ function invented(
     variant: 'invented-x64',
     executable: 'helper.bin',
     identity: () => identity,
+    createFolder: realCreate,
     checkFolder: realCheck,
     build(temporary) {
       counts.build++;
@@ -192,11 +194,12 @@ test('two concurrent provisions give one usable version', supported, async (t) =
   const go = join(store, 'go');
   const script = [
     `const { provisionHelper } = await import(${JSON.stringify(new URL('../src/artifact.ts', import.meta.url).href)});`,
-    `const { checkOwnedFolder } = await import(${JSON.stringify(new URL('../src/windows/compiler.ts', import.meta.url).href)});`,
-    `const { checkPrivateFolder } = await import(${JSON.stringify(new URL('../src/posix/compiler.ts', import.meta.url).href)});`,
+    `const { checkOwnedFolder, createOwnedFolder } = await import(${JSON.stringify(new URL('../src/windows/compiler.ts', import.meta.url).href)});`,
+    `const { checkPrivateFolder, posixBuilder } = await import(${JSON.stringify(new URL('../src/posix/compiler.ts', import.meta.url).href)});`,
     `const fs = await import('node:fs'); const path = await import('node:path'); const crypto = await import('node:crypto');`,
     `while (!fs.existsSync(${JSON.stringify(go)})) await new Promise((r) => setTimeout(r, 5));`,
     `const builder = { variant: 'invented-x64', executable: 'helper.bin', identity: () => 'concurrent',`,
+    ` createFolder: process.platform === 'win32' ? createOwnedFolder : posixBuilder.createFolder,`,
     ` checkFolder: process.platform === 'win32' ? checkOwnedFolder : checkPrivateFolder,`,
     ` build(dir) { const f = path.join(dir, 'helper.bin'); fs.writeFileSync(f, crypto.randomBytes(64)); const until = Date.now() + 200; while (Date.now() < until); return f; },`,
     ` verify() {} };`,
@@ -259,6 +262,12 @@ test(
     }
     process.env.TEMRAX_HELPER_STORE = join(store, 'private');
     assert.ok(existsSync(provisionHelper(invented().builder).path));
+    // A store the supervisor creates below a folder others may write gets its own private access:
+    // it passes the same check that refuses the existing open folder above.
+    process.env.TEMRAX_HELPER_STORE = join(open, 'created', 'helpers');
+    assert.ok(existsSync(provisionHelper(invented().builder).path));
+    assert.throws(() => realCheck(open));
+    realCheck(join(open, 'created'));
   },
 );
 

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import type { ExecFileSyncOptions } from 'node:child_process';
-import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { provisionHelper } from '../artifact.ts';
@@ -77,6 +77,22 @@ function currentUser(windows: string): string {
 }
 
 /**
+ * Creates a missing folder so that only the user may write it: the first folder created gets an
+ * access list of its own with only the user (an existing folder keeps its list and is checked).
+ */
+export function createOwnedFolder(folder: string): void {
+  const created = mkdirSync(folder, { recursive: true });
+  if (created === undefined) return;
+  const windows = systemRoot();
+  step(
+    'owner-private',
+    join(windows, 'System32', 'icacls.exe'),
+    [created, '/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F'],
+    quiet,
+  );
+}
+
+/**
  * Refuses a folder under another path name (a link, a junction, a short name) and one that is not
  * owned by the user or that anyone but the user, the system and administrators may write. Job
  * directories and the helper store's folders are checked alike.
@@ -121,6 +137,7 @@ export const windowsBuilder: HelperBuilder = {
   variant: 'win32-x64',
   executable: 'keeper.exe',
   identity: () => compilerOf(systemRoot()).identity,
+  createFolder: createOwnedFolder,
   checkFolder: checkOwnedFolder,
   build(temporary) {
     const { compiler } = compilerOf(systemRoot());
