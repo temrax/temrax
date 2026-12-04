@@ -28,11 +28,13 @@ type AcquireRequest = Parameters<Slots['acquire']>[0];
 type RunCommand = Parameters<Hold['run']>[0];
 
 const entryUrl = new URL('../src/index.ts', import.meta.url).href;
-/** Longest wait for an acquisition the contract permits at once (the twin). */
-const PROMPT_MS = 5000;
-/** Pause after a contender's call so that its queue write lands before the next contender arrives. */
-const QUEUE_GAP_MS = 800;
-/** How long a contender that must wait is watched. */
+/**
+ * Liveness guard for an answer: how long the oracle waits for an event before it calls the run
+ * stuck. It measures nothing: that an acquisition was permitted at once is shown by the order of
+ * events (no release lies between the call and its admission), not by its latency.
+ */
+const ANSWER_MS = 30000;
+/** Least time a contender that must wait is watched after it joined the queue. */
 const WAIT_WATCH_MS = 1500;
 /** Clock rounding allowance for deadline comparisons. */
 const CLOCK_SLACK_MS = 5;
@@ -266,6 +268,7 @@ async function handle(message) {
       const hold = await slots.acquire(message.request, {
         label: message.label,
         signal: controller.signal,
+        queued: (wait) => send({ event: 'queued', ref: 'queued:' + id, id, window: wait.window }),
       });
       holds.set(id, hold);
       send({
@@ -369,7 +372,7 @@ class HolderProcess {
   ): Promise<HolderProcess> {
     const holder = new HolderProcess(fx, name, oracle);
     const ref = holder.send('open', { entry: entryUrl, stateRoot: fx.stateRoot, settings });
-    holder.pid = (await holder.waitRef(ref, 20000)).pid ?? 0;
+    holder.pid = (await holder.waitRef(ref, ANSWER_MS)).pid ?? 0;
     return holder;
   }
 
@@ -443,10 +446,25 @@ class HolderProcess {
     return this.find(`acquire:${id}`);
   }
 
-  async acquired(id: string, ms = PROMPT_MS): Promise<HolderEvent> {
+  async acquired(id: string, ms = ANSWER_MS): Promise<HolderEvent> {
     const event = await this.waitRef(`acquire:${id}`, ms);
     assert.equal(event.event, 'acquired', `${this.key(id)} refused: ${event.code}`);
     return event;
+  }
+
+  /** Waits for the README's `queued` notice of the request; it must not settle without queuing. */
+  async queued(id: string): Promise<void> {
+    const notice = `queued:${id}`;
+    await waitUntil(
+      () => this.find(notice) !== undefined || this.settled(id) !== undefined,
+      ANSWER_MS,
+      `${this.key(id)} joining the queue`,
+    );
+    const settled = this.settled(id)?.event;
+    assert.ok(
+      this.find(notice) !== undefined,
+      `${this.key(id)} settled without queuing: ${JSON.stringify(settled)}`,
+    );
   }
 
   async stillWaiting(id: string, ms: number): Promise<void> {
@@ -458,14 +476,14 @@ class HolderProcess {
   /** Release as the oracle counts it: the hold stops counting when the release is requested. */
   async release(id: string): Promise<HolderEvent> {
     this.oracle.free(this.key(id));
-    const event = await this.waitRef(this.send('release', { id }), PROMPT_MS);
+    const event = await this.waitRef(this.send('release', { id }), ANSWER_MS);
     assert.equal(event.event, 'released', `${this.key(id)} release refused: ${event.code}`);
     return event;
   }
 
   /** A release the contract refuses; the oracle keeps counting the hold. */
   async refusedRelease(id: string): Promise<string | undefined> {
-    const event = await this.waitRef(this.send('release', { id }), PROMPT_MS);
+    const event = await this.waitRef(this.send('release', { id }), ANSWER_MS);
     assert.equal(event.event, 'release_refused', `${this.key(id)}: release was not refused`);
     return event.code;
   }
@@ -491,15 +509,25 @@ class LocalContender {
   hold: Hold | undefined;
   code: string | undefined;
   settledAt = 0;
+  joined = false;
   private readonly oracle: Oracle;
   private readonly controller = new AbortController();
+  private readonly notice: Promise<void>;
 
   constructor(fx: Fixture, slots: Slots, oracle: Oracle, key: string, request: AcquireRequest) {
     this.key = key;
     this.oracle = oracle;
     const signal = AbortSignal.any([this.controller.signal, fx.abort.signal]);
+    let heard = (): void => undefined;
+    this.notice = new Promise((resolve) => {
+      heard = resolve;
+    });
+    const queued = (): void => {
+      this.joined = true;
+      heard();
+    };
     this.calledAt = Date.now();
-    this.done = slots.acquire(request, { label, signal }).then(
+    this.done = slots.acquire(request, { label, signal, queued }).then(
       (hold) => {
         this.settledAt = Date.now();
         this.hold = hold;
@@ -518,6 +546,17 @@ class LocalContender {
     this.controller.abort();
   }
 
+  /** Waits for the README's `queued` notice; the request must not settle without queuing. */
+  async queued(): Promise<void> {
+    let timer: NodeJS.Timeout | undefined;
+    const timeout = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, ANSWER_MS);
+    });
+    await Promise.race([this.notice, this.done, timeout]);
+    clearTimeout(timer);
+    assert.ok(this.joined, `${this.key} did not join the queue: ${this.state} ${this.code ?? ''}`);
+  }
+
   async within(ms: number): Promise<boolean> {
     let timer: NodeJS.Timeout | undefined;
     const timeout = new Promise<false>((resolve) => {
@@ -528,7 +567,7 @@ class LocalContender {
     return settled;
   }
 
-  async held(ms = PROMPT_MS): Promise<Hold> {
+  async held(ms = ANSWER_MS): Promise<Hold> {
     assert.ok(await this.within(ms), `${this.key} still waits after ${ms} ms`);
     assert.equal(this.state, 'held', `${this.key} refused: ${this.code}`);
     assert.ok(this.hold !== undefined);
@@ -650,7 +689,7 @@ test('oracle self-check: the counter flags what claim 10 forbids', () => {
 
 test(
   'claim 10: load slots and the window exclude each other in both orders and when started together',
-  { timeout: 60000 },
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -670,6 +709,7 @@ test(
     a.acquire('load-1', loadRequest(1));
     assert.deepEqual((await a.acquired('load-1')).slots, [1]);
     b.acquire('window-1', windowRequest);
+    await b.queued('window-1');
     await b.stillWaiting('window-1', WAIT_WATCH_MS);
     await compareStatus(slots, oracle, 1);
     await a.release('load-1');
@@ -677,6 +717,7 @@ test(
 
     // Window first, then load: the load request waits until the window is released.
     a.acquire('load-2', loadRequest(2));
+    await a.queued('load-2');
     await a.stillWaiting('load-2', WAIT_WATCH_MS);
     await compareStatus(slots, oracle, 1);
     await b.release('window-1');
@@ -699,7 +740,7 @@ test(
       }
       await waitUntil(
         () => windowSide.settled(windowId) !== undefined || loadSide.settled(loadId) !== undefined,
-        PROMPT_MS,
+        ANSWER_MS,
         'a first admission',
       );
       const windowFirst = windowSide.settled(windowId) !== undefined;
@@ -747,7 +788,7 @@ test(
 
 test(
   'claim 10: of N+1 contenders exactly N are admitted at once and the next waits',
-  { timeout: 60000 },
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -765,7 +806,7 @@ test(
     for (const holder of holders) holder.acquire('slot', loadRequest(1));
     await waitUntil(
       () => holders.filter((holder) => holder.settled('slot') !== undefined).length >= 3,
-      2 * PROMPT_MS,
+      2 * ANSWER_MS,
       'three admissions',
     );
     await sleep(WAIT_WATCH_MS);
@@ -779,6 +820,7 @@ test(
     t.diagnostic(`admission latencies (ms): ${latencies.slice(before).join(', ')}`);
     const next = holders.find((holder) => holder.settled('slot') === undefined);
     assert.ok(next !== undefined);
+    await next.queued('slot');
     await compareStatus(slots, oracle, 1);
 
     const middle = admitted.find((holder) => holder.settled('slot')?.event.slots?.[0] === 2);
@@ -794,7 +836,7 @@ test(
 // ---------------------------------------------------------------------------------------------
 // 3. Arrival order: nobody overtakes (README "Arrival order").
 
-test('claim 10: arrival order, nobody overtakes', { timeout: 60000 }, async (t) => {
+test('claim 10: arrival order, nobody overtakes', { timeout: 360000 }, async (t) => {
   const fx = fixture(t);
 
   await t.test('a later load that fits waits behind an earlier load that does not', async () => {
@@ -809,8 +851,9 @@ test('claim 10: arrival order, nobody overtakes', { timeout: 60000 }, async (t) 
     const a = new LocalContender(fx, slots, oracle, 'a', loadRequest(2));
     assert.deepEqual(sorted((await a.held()).slots), [1, 2]);
     const b = new LocalContender(fx, slots, oracle, 'b', loadRequest(2));
-    await sleep(QUEUE_GAP_MS);
+    await b.queued();
     const c = new LocalContender(fx, slots, oracle, 'c', loadRequest(1));
+    await c.queued();
     await sleep(WAIT_WATCH_MS);
     b.assertWaiting();
     c.assertWaiting();
@@ -838,8 +881,9 @@ test('claim 10: arrival order, nobody overtakes', { timeout: 60000 }, async (t) 
     const a = new LocalContender(fx, slots, oracle, 'a', loadRequest(1));
     assert.deepEqual((await a.held()).slots, [1]);
     const w = new LocalContender(fx, slots, oracle, 'w', windowRequest);
-    await sleep(QUEUE_GAP_MS);
+    await w.queued();
     const c = new LocalContender(fx, slots, oracle, 'c', loadRequest(1));
+    await c.queued();
     await sleep(WAIT_WATCH_MS);
     w.assertWaiting();
     c.assertWaiting();
@@ -870,9 +914,9 @@ test('claim 10: arrival order, nobody overtakes', { timeout: 60000 }, async (t) 
     const a = new LocalContender(fx, slots, oracle, 'a', loadRequest(2));
     await a.held();
     const b = new LocalContender(fx, shortSlots, oracle, 'b', loadRequest(2));
-    await sleep(QUEUE_GAP_MS);
+    await b.queued();
     const c = new LocalContender(fx, slots, oracle, 'c', loadRequest(1));
-    assert.equal(await b.refused(2000 + PROMPT_MS), 'deadline_passed');
+    assert.equal(await b.refused(2000 + ANSWER_MS), 'deadline_passed');
     const waited = b.settledAt - b.calledAt;
     assert.ok(waited >= 2000 - CLOCK_SLACK_MS, `b was refused after ${waited} ms`);
     assert.deepEqual((await c.held()).slots, [3]);
@@ -895,14 +939,15 @@ test('claim 10: arrival order, nobody overtakes', { timeout: 60000 }, async (t) 
     const a = new LocalContender(fx, slots, oracle, 'a', loadRequest(2));
     await a.held();
     const b = new LocalContender(fx, slots, oracle, 'b', loadRequest(2));
-    await sleep(QUEUE_GAP_MS);
+    await b.queued();
     const c = new LocalContender(fx, slots, oracle, 'c', loadRequest(1));
+    await c.queued();
     await sleep(WAIT_WATCH_MS);
     b.assertWaiting();
     c.assertWaiting();
     const abortedAt = Date.now();
     b.abort();
-    assert.equal(await b.refused(PROMPT_MS), 'cancelled');
+    assert.equal(await b.refused(ANSWER_MS), 'cancelled');
     assert.deepEqual((await c.held()).slots, [3]);
     assert.ok(c.settledAt >= abortedAt);
     await compareStatus(slots, oracle, 0);
@@ -917,7 +962,7 @@ test('claim 10: arrival order, nobody overtakes', { timeout: 60000 }, async (t) 
 
 test(
   'claim 10: a dead holder keeps its slot until reap, reap never frees a living holder',
-  { timeout: 60000 },
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -943,7 +988,7 @@ test(
 
     // The holder dies; the waiter stays out until reap runs.
     const waiter = new LocalContender(fx, slots, oracle, 'waiter', loadRequest(1));
-    await sleep(QUEUE_GAP_MS);
+    await waiter.queued();
     await doomed.kill();
     await sleep(2500);
     waiter.assertWaiting();
@@ -966,12 +1011,13 @@ test(
       assert.equal(kept?.reason, 'holder_living', `reap kept ${acquisition}`);
     }
     const outsider = new LocalContender(fx, shortSlots, oracle, 'outsider', loadRequest(1));
-    assert.equal(await outsider.refused(1500 + PROMPT_MS), 'deadline_passed');
+    assert.equal(await outsider.refused(1500 + ANSWER_MS), 'deadline_passed');
     await waiter.release();
 
     // A waiting contender dies: reap drops it.
     const ghost = await HolderProcess.start(fx, 'ghost', oracle, settings);
     ghost.acquire('wait', loadRequest(2));
+    await ghost.queued('wait');
     await ghost.stillWaiting('wait', WAIT_WATCH_MS);
     await compareStatus(slots, oracle, 1);
     await ghost.kill();
@@ -987,8 +1033,9 @@ test(
     // A waiting contender dies: a later contender that fits is no longer blocked, without reap.
     const blocker = await HolderProcess.start(fx, 'blocker', oracle, settings);
     blocker.acquire('wait', loadRequest(2));
-    await sleep(WAIT_WATCH_MS);
+    await blocker.queued('wait');
     const later = new LocalContender(fx, slots, oracle, 'later', loadRequest(1));
+    await later.queued();
     await sleep(WAIT_WATCH_MS);
     assert.equal(blocker.settled('wait'), undefined);
     later.assertWaiting();
@@ -1014,7 +1061,7 @@ test(
     keeper.acquire('window', windowRequest);
     const keeperHold = await keeper.acquired('window');
     const loadWaiter = new LocalContender(fx, slots, oracle, 'load-waiter', loadRequest(2));
-    await sleep(QUEUE_GAP_MS);
+    await loadWaiter.queued();
     await keeper.kill();
     await sleep(WAIT_WATCH_MS);
     loadWaiter.assertWaiting();
@@ -1038,7 +1085,7 @@ test(
 
 test(
   'claim 10: a protected run ends only through cancel; release is refused while it runs',
-  { timeout: 60000 },
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -1062,6 +1109,7 @@ test(
     assert.equal(await runner.refusedRelease('hold'), 'run_active');
     await sleep(300);
     assert.ok(isAlive(pid), 'the refused release ended the protected run');
+    await waiter.queued();
     waiter.assertWaiting();
 
     const cancelAt = Date.now();
@@ -1069,7 +1117,7 @@ test(
     assert.equal(cancelled.outcome, 'ended', JSON.stringify(cancelled));
     assert.ok(Date.now() - cancelAt < 20000);
     assert.equal(isAlive(pid), false, 'the protected process outlived its confirmed end');
-    const ended = await runner.waitRef(runRef, PROMPT_MS);
+    const ended = await runner.waitRef(runRef, ANSWER_MS);
     assert.equal(ended.event, 'run_outcome', JSON.stringify(ended));
     assert.equal(ended.outcome?.outcome, 'ended');
     assert.equal(ended.outcome?.cancel, 'requested');
@@ -1078,12 +1126,12 @@ test(
     await sleep(700);
     waiter.assertWaiting();
     await compareStatus(slots, oracle, 1);
-    const asked = await runner.waitRef(runner.send('cancelRequested', { id: 'hold' }), PROMPT_MS);
+    const asked = await runner.waitRef(runner.send('cancelRequested', { id: 'hold' }), ANSWER_MS);
     assert.equal(asked.value, true);
     const secondRun = sleeper(fx.work, 'second');
     const refusedRun = await runner.waitRef(
       runner.send('run', { id: 'hold', command: secondRun.command }),
-      PROMPT_MS,
+      ANSWER_MS,
     );
     assert.equal(refusedRun.event, 'run_refused');
     assert.equal(refusedRun.code, 'cancel_requested');
@@ -1105,10 +1153,10 @@ test(
 
 test(
   'REQ-SUP-005: a run past the runtime limit is cancelled with runtime_limit and reaches a confirmed end',
-  { timeout: 30000 },
+  { timeout: 120000 },
   async (t) => {
     const fx = fixture(t);
-    const limit = 2500;
+    const limit = 5000;
     const settings = settingsWith({
       load: 1,
       lanes: 1,
@@ -1144,7 +1192,7 @@ test(
 
 test(
   'refusals: lanes beyond the configured lanes, window not offered, deadline passed, aborted wait',
-  { timeout: 30000 },
+  { timeout: 120000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -1161,25 +1209,25 @@ test(
     const shortSlots = openSlots({ stateRoot: fx.stateRoot, settings: short });
 
     const tooWide = new LocalContender(fx, slots, oracle, 'too-wide', loadRequest(3));
-    assert.equal(await tooWide.refused(PROMPT_MS), 'invalid_request');
+    assert.equal(await tooWide.refused(ANSWER_MS), 'invalid_request');
     const widest = new LocalContender(fx, slots, oracle, 'widest', loadRequest(2));
     assert.deepEqual(sorted((await widest.held()).slots), [1, 2]);
 
     const window = new LocalContender(fx, slots, oracle, 'window', windowRequest);
-    assert.equal(await window.refused(PROMPT_MS), 'window_not_offered');
+    assert.equal(await window.refused(ANSWER_MS), 'window_not_offered');
 
     const last = new LocalContender(fx, slots, oracle, 'last', loadRequest(1));
     assert.deepEqual((await last.held()).slots, [3]);
     const late = new LocalContender(fx, shortSlots, oracle, 'late', loadRequest(1));
-    assert.equal(await late.refused(deadline + PROMPT_MS), 'deadline_passed');
+    assert.equal(await late.refused(deadline + ANSWER_MS), 'deadline_passed');
     const waited = late.settledAt - late.calledAt;
     assert.ok(waited >= deadline - CLOCK_SLACK_MS, `refused after ${waited} ms`);
 
     const aborted = new LocalContender(fx, slots, oracle, 'aborted', loadRequest(1));
-    await sleep(300);
+    await aborted.queued();
     aborted.assertWaiting();
     aborted.abort();
-    assert.equal(await aborted.refused(PROMPT_MS), 'cancelled');
+    assert.equal(await aborted.refused(ANSWER_MS), 'cancelled');
     await compareStatus(slots, oracle, 0);
 
     await last.release();
@@ -1204,7 +1252,7 @@ test(
 
 test(
   'claim 10: concurrent load and exclusive contenders in four processes never overlap',
-  { timeout: 90000 },
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({

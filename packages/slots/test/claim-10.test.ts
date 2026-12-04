@@ -5,7 +5,7 @@
 // taken by exclusive folder creation and never derived from the slot state.
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { mkdirSync, readdirSync, rmdirSync } from 'node:fs';
+import { mkdirSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import test, { type TestContext } from 'node:test';
@@ -201,10 +201,12 @@ test('a protected run ends only through cancel on the slot API', async (t) => {
 });
 
 test('after a holder dies during its run, reap waits for the run to end', async (t) => {
-  const { contender, api } = world(t, { load: 1 });
+  const { contender, api, root } = world(t, { load: 1 });
   const holder = contender('load');
   await holder.waitFor('held');
-  holder.send('run 4000');
+  // The run ends when the test creates its gate file, never by the clock.
+  const gate = join(root, 'gate');
+  holder.send(`run-until ${gate}`);
   await holder.waitFor('running');
   holder.child.kill('SIGKILL');
   await holder.exited;
@@ -214,6 +216,7 @@ test('after a holder dies during its run, reap waits for the run to end', async 
     early.kept.map((entry) => entry.reason),
     ['run_unconfirmed'],
   );
+  writeFileSync(gate, '');
   const deadline = Date.now() + 60000;
   for (;;) {
     const report = await api.reap();
@@ -224,30 +227,89 @@ test('after a holder dies during its run, reap waits for the run to end', async 
   assert.equal((await api.status()).holds.length, 0);
 });
 
-test('a run past the runtime limit is cancelled for runtime_limit and reports its elapsed time', async (t) => {
+/**
+ * Reports keep their interval: the first comes no sooner than one interval into the run, each next
+ * one no sooner than one interval after the last, and none claims more time than the caller saw
+ * pass between its `run` call and the outcome. Holds for any count of reports, however slow the host.
+ */
+function assertReportSpacing(reports: readonly number[], intervalMs: number, measuredMs: number) {
+  let previous = 0;
+  for (const elapsed of reports) {
+    assert.ok(elapsed - previous >= intervalMs, `reports closer than ${intervalMs} ms: ${reports}`);
+    previous = elapsed;
+  }
+  assert.ok(previous <= measuredMs, `report of ${previous} ms in a run of ${measuredMs} ms`);
+}
+
+test('a run past the runtime limit is cancelled for runtime_limit, never before its limit', async (t) => {
+  // The limit counts from the acquisition, so it leaves the supervisor's start several seconds;
+  // whatever the host's speed, the run ends through the limit, at or after the hold's deadline.
   const root = stateRoot(t);
+  const intervalMs = 500;
   const api = openSlotsWith(
     {
       stateRoot: root,
-      settings: settings({ load: 1, runtimeLimitMs: 2500, reportIntervalMs: 500 }),
+      settings: settings({ load: 1, runtimeLimitMs: 5000, reportIntervalMs: intervalMs }),
     },
     { pollMs: 25 },
   );
   const hold = await api.acquire({ request: 'load' }, { label: 'toy' });
   const reports: number[] = [];
+  const calledAt = Date.now();
   const outcome = await hold.run(
     { executable: process.execPath, cwd: root, args: ['-e', 'setTimeout(() => {}, 600000)'] },
     { report: (elapsed) => reports.push(elapsed) },
   );
-  assert.equal(outcome.outcome, 'ended');
+  const endedAt = Date.now();
+  assert.equal(outcome.outcome, 'ended', JSON.stringify(outcome));
   assert.equal(outcome.outcome === 'ended' && outcome.cancel, 'runtime_limit');
-  assert.ok(reports.length >= 2, String(reports));
+  assert.ok(endedAt >= hold.deadline, `ended ${hold.deadline - endedAt} ms before the limit`);
+  assertReportSpacing(reports, intervalMs, endedAt - calledAt);
+  assert.equal(await hold.cancelRequested(), true);
   await assert.rejects(
     hold.run({ executable: process.execPath, cwd: root, args: ['-e', ''] }),
     (error) => error instanceof SlotRefusal && error.code === 'cancel_requested',
   );
   await hold.release();
 });
+
+test(
+  'a run reports its elapsed time every reportIntervalMs while it lasts',
+  { timeout: 120000 },
+  async (t) => {
+    // The run lasts until its third report has arrived: the third report asks the slot API to
+    // cancel it. So the count of reports is an event of the run, not a guess about the host's speed.
+    const root = stateRoot(t);
+    const intervalMs = 300;
+    const api = openSlotsWith(
+      {
+        stateRoot: root,
+        settings: settings({ load: 1, runtimeLimitMs: 600000, reportIntervalMs: intervalMs }),
+      },
+      { pollMs: 25 },
+    );
+    const hold = await api.acquire({ request: 'load' }, { label: 'toy' });
+    const reports: number[] = [];
+    let cancelled: ReturnType<typeof api.cancel> | undefined;
+    const calledAt = Date.now();
+    const outcome = await hold.run(
+      { executable: process.execPath, cwd: root, args: ['-e', 'setTimeout(() => {}, 600000)'] },
+      {
+        report(elapsed) {
+          reports.push(elapsed);
+          if (reports.length === 3) cancelled = api.cancel(hold.acquisition);
+        },
+      },
+    );
+    const endedAt = Date.now();
+    assert.deepEqual(await cancelled, { outcome: 'ended' });
+    assert.equal(outcome.outcome, 'ended', JSON.stringify(outcome));
+    assert.equal(outcome.outcome === 'ended' && outcome.cancel, 'requested');
+    assert.ok(reports.length >= 3, String(reports));
+    assertReportSpacing(reports, intervalMs, endedAt - calledAt);
+    await hold.release();
+  },
+);
 
 test('the counter itself sees more holders than tokens (positive control)', async (t) => {
   // Two slots granted by the slot API against one token of the counter: the counter must object.
