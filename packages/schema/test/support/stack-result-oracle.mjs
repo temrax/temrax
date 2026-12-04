@@ -1602,7 +1602,9 @@ const LISTING = () => ({
   args: ['--list', '--reporter=json', 'toy/a.test.ts'],
   cwd: '.',
   report: 'toy-out/list.json',
+  stdout: false,
 });
+const REPORT = (path = 'toy-out/report.xml', stdout = false) => ({ path, stdout });
 const RUNNERS = () => [
   { runner: 'toy-runner', runnerVersion: 1 },
   { runner: 'toy-shot', runnerVersion: 2 },
@@ -1632,13 +1634,26 @@ const OUT = {
   }),
   steps: () => ({
     steps: [
-      { group: 'toy-core', step: draft('unit'), qualification: QUAL(), listing: LISTING() },
-      { group: 'toy-core', step: draft('static'), qualification: QUAL(), listing: null },
+      {
+        group: 'toy-core',
+        step: draft('unit'),
+        qualification: QUAL(),
+        listing: LISTING(),
+        report: REPORT(),
+      },
+      {
+        group: 'toy-core',
+        step: draft('static'),
+        qualification: QUAL(),
+        listing: null,
+        report: null,
+      },
       {
         group: 'toy-view',
         step: draft('image'),
         qualification: BLOCK('capture_unproven'),
         listing: null,
+        report: REPORT('toy-shots/report.xml'),
       },
     ],
   }),
@@ -2943,6 +2958,7 @@ P(
         step: draft('build'),
         qualification: QUAL(),
         listing: null,
+        report: null,
       });
     }),
     ACC,
@@ -3117,7 +3133,14 @@ P(
           x.command.args = ['toy/a(1).test.ts'];
         }),
         qualification: QUAL(),
-        listing: { tool: 'toy-tool', args: listingArgs, cwd: '.', report: 'toy-out/list.json' },
+        listing: {
+          tool: 'toy-tool',
+          args: listingArgs,
+          cwd: '.',
+          report: 'toy-out/list.json',
+          stdout: false,
+        },
+        report: REPORT(),
       },
     ],
   });
@@ -3133,6 +3156,285 @@ P(
     ownEntry(['--list', 'toy/b(2).test.ts']),
     INV,
   );
+  // listing stdout
+  PA(
+    'steps: listing writing to stdout',
+    q,
+    s((o) => {
+      o.steps[0].listing.stdout = true;
+    }),
+    ACC,
+  );
+  PA(
+    'steps: listing to stdout saved outside the outputs',
+    q,
+    s((o) => {
+      o.steps[0].listing.stdout = true;
+      o.steps[0].listing.report = 'toy-lists/list.json';
+    }),
+    ACC,
+  );
+  PA(
+    'steps: listing file report outside the outputs',
+    q,
+    s((o) => {
+      o.steps[0].listing.report = 'toy-lists/list.json';
+    }),
+    ACC,
+  );
+  PA(
+    'steps: listing without stdout',
+    q,
+    s((o) => {
+      delete o.steps[0].listing.stdout;
+    }),
+    INV,
+  );
+  PA(
+    'steps: listing stdout as string',
+    q,
+    s((o) => {
+      o.steps[0].listing.stdout = 'true';
+    }),
+    INV,
+  );
+  PA(
+    'steps: listing stdout null',
+    q,
+    s((o) => {
+      o.steps[0].listing.stdout = null;
+    }),
+    INV,
+  );
+  // step report source
+  const r0 = (edit) => s((o) => edit(o.steps[0]));
+  PA(
+    'steps: report file inside an output folder',
+    q,
+    r0((e) => {
+      e.report = REPORT('toy-out/report.xml');
+    }),
+    ACC,
+  );
+  PA(
+    'steps: report file in a subfolder of an output folder',
+    q,
+    r0((e) => {
+      e.report = REPORT('toy-out/sub/report.xml');
+    }),
+    ACC,
+  );
+  PA(
+    'steps: report file equal to an output file',
+    q,
+    r0((e) => {
+      e.step.outputs = ['toy-out/report.xml'];
+      e.report = REPORT('toy-out/report.xml');
+    }),
+    ACC,
+  );
+  PA(
+    'steps: report file equal to one of two outputs',
+    q,
+    r0((e) => {
+      e.step.outputs = ['toy-cov/', 'toy-out/report.xml'];
+      e.report = REPORT('toy-out/report.xml');
+    }),
+    ACC,
+  );
+  PA(
+    'steps: report from stdout saved outside the outputs',
+    q,
+    r0((e) => {
+      e.report = REPORT('toy-reports/unit.xml', true);
+    }),
+    ACC,
+  );
+  PA(
+    'steps: report from stdout for a step without outputs',
+    q,
+    r0((e) => {
+      e.step.outputs = [];
+      e.report = REPORT('toy-reports/unit.xml', true);
+    }),
+    ACC,
+  );
+  PA(
+    'steps: static step with a stdout report',
+    q,
+    s((o) => {
+      o.steps[1].report = REPORT('toy-reports/lint.txt', true);
+    }),
+    ACC,
+  );
+  PA(
+    'steps: build step with a report file in its outputs',
+    q,
+    s((o) => {
+      o.steps.push({
+        group: 'toy-view',
+        step: draft('build'),
+        qualification: QUAL(),
+        listing: null,
+        report: REPORT('toy-out/build.json'),
+      });
+    }),
+    ACC,
+  );
+  PA(
+    'steps: test step without report',
+    q,
+    r0((e) => {
+      e.report = null;
+    }),
+    INV,
+  );
+  PA(
+    'steps: blocked test step without report',
+    q,
+    s((o) => {
+      o.steps[2].report = null;
+    }),
+    INV,
+  );
+  PA(
+    'steps: entry without report',
+    q,
+    r0((e) => {
+      delete e.report;
+    }),
+    INV,
+  );
+  PA(
+    'steps: report file outside the outputs',
+    q,
+    r0((e) => {
+      e.report = REPORT('toy-other/report.xml');
+    }),
+    INV,
+  );
+  PA(
+    'steps: report file beside an output folder with the same prefix',
+    q,
+    r0((e) => {
+      e.report = REPORT('toy-out2/report.xml');
+    }),
+    INV,
+  );
+  PA(
+    'steps: report file below an output without trailing slash',
+    q,
+    r0((e) => {
+      e.step.outputs = ['toy-out'];
+      e.report = REPORT('toy-out/report.xml');
+    }),
+    INV,
+  );
+  PA(
+    'steps: report file in the inputs but not the outputs',
+    q,
+    r0((e) => {
+      e.report = REPORT('toy/report.xml');
+    }),
+    INV,
+  );
+  PA(
+    'steps: report file for a step without outputs',
+    q,
+    r0((e) => {
+      e.step.outputs = [];
+      e.report = REPORT('toy-out/report.xml');
+    }),
+    INV,
+  );
+  PA(
+    'steps: static step with a report file and no outputs',
+    q,
+    s((o) => {
+      o.steps[1].report = REPORT('toy-out/lint.txt');
+    }),
+    INV,
+  );
+  PA(
+    'steps: report path is the output folder itself',
+    q,
+    r0((e) => {
+      e.report = REPORT('toy-out/');
+    }),
+    INV,
+  );
+  PA(
+    'steps: report path absolute',
+    q,
+    r0((e) => {
+      e.report = REPORT('/toy-out/report.xml', true);
+    }),
+    INV,
+  );
+  PA(
+    'steps: report path with a parent segment',
+    q,
+    r0((e) => {
+      e.report = REPORT('toy-out/../report.xml', true);
+    }),
+    INV,
+  );
+  PA(
+    'steps: report path null',
+    q,
+    r0((e) => {
+      e.report = { path: null, stdout: true };
+    }),
+    INV,
+  );
+  PA(
+    'steps: report without path',
+    q,
+    r0((e) => {
+      e.report = { stdout: true };
+    }),
+    INV,
+  );
+  PA(
+    'steps: report without stdout',
+    q,
+    r0((e) => {
+      e.report = { path: 'toy-out/report.xml' };
+    }),
+    INV,
+  );
+  PA(
+    'steps: report stdout as string',
+    q,
+    r0((e) => {
+      e.report = { path: 'toy-out/report.xml', stdout: 'false' };
+    }),
+    INV,
+  );
+  PA(
+    'steps: report with extra key',
+    q,
+    r0((e) => {
+      e.report = { ...REPORT(), format: 'junit' };
+    }),
+    INV,
+  );
+  PA(
+    'steps: report as a path string',
+    q,
+    r0((e) => {
+      e.report = 'toy-out/report.xml';
+    }),
+    INV,
+  );
+  PA(
+    'steps: report as empty object',
+    q,
+    r0((e) => {
+      e.report = {};
+    }),
+    INV,
+  );
   const many = (n) => ({
     steps: range(n, (i) => ({
       group: 'toy-core',
@@ -3141,6 +3443,7 @@ P(
       }),
       qualification: QUAL(),
       listing: null,
+      report: REPORT(),
     })),
   });
   PA('steps: 4096 entries', q, many(4096), ACC);
@@ -5032,7 +5335,8 @@ const ambiguities = [
   'evidence: a fingerprint without images is allowed, also for a step that needs no capture; images need a non-null fingerprint and a requested step with needs.capture true.',
   'Files of a listed inventory and of an evidence answer must be members of the requested step and carry exactly its testKind (current README). A step with no testKind (build, static) can therefore only be listed with an empty file list; not tested. No rule ties exit to the case counts.',
   'steps output: a draft member must be a member of the group the step is proposed for (a draft without members fits any group); a requested group need not receive a step; drafts need not be unique; the order of entries is free.',
-  'steps output listing: the field is required on every entry, null when there is none. A listing is tool (identifier), args (the step command argument rule with the draft members and outputs as own paths, 0 to 1024 arguments assumed), cwd ("." or a path) and report (a path, never a folder). The listing report path is not an own path for the listing arguments (not tested). A listing is allowed whatever the step class or qualification.',
+  'steps output listing: the field is required on every entry, null when there is none. A listing is tool (identifier), args (the step command argument rule with the draft members and outputs as own paths, 0 to 1024 arguments assumed), cwd ("." or a path), report (a path, never a folder) and stdout (a required boolean). The text ties no listing report to the step outputs, so a listing report outside the outputs is accepted with stdout false or true. The listing report path is not an own path for the listing arguments (not tested). A listing is allowed whatever the step class or qualification.',
+  'steps output report: a required field on every entry, null or exactly path and stdout. A test step needs a non-null report whatever its qualification (a blocked test step without report is refused); a build or static step may have null or a report. With stdout false the path lies within the step outputs, read as the coordinator defined it: equal to an output, or below an output that ends in "/" (so "toy-out2/x" is not within "toy-out/", and "toy-out/x" is not within an output "toy-out" without slash). With stdout true the path may lie anywhere, also for a step without outputs. The report path is a path, never a folder.',
   'inventory input: reports is a required field (an empty list when the core ran no listing), entries are step (the digest of a requested step) and report (a path), unique by step, in any order; a report for a step not in the request is refused; two steps may name the same report path.',
   'inventory output: entries are step, outcome and files, with no reason field. listed needs a listing report for that step in the request; not_listable and failed are allowed with or without a report.',
   'describe: fixed drafts must have fixed true and use only listed testKinds, runners and riskClasses; their criteria and resources are not checked against any list; drafts need not be unique.',
