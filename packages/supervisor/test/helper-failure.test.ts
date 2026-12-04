@@ -1,5 +1,6 @@
 // Helper failures: the three outcome classes, the policy-block signal and the release rule of
 // claim 9 (record 0007 decision 3). Every path and value below is invented for the test.
+import './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import childProcess from 'node:child_process';

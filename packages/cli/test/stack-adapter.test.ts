@@ -1,6 +1,7 @@
 // The installed `node` stack adapter run as its own process through the supervisor, and the test
 // step it proposes run through the supervisor too: the path verify takes (record 0004 decisions
 // 9 to 11). Invented project in the test's own folder; no network, no port.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import {
   chmodSync,

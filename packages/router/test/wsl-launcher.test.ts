@@ -1,3 +1,4 @@
+import '../../supervisor/test/support/helper-store.ts';
 import { routerJob } from './support/supervised-job.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';

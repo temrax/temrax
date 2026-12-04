@@ -17,6 +17,9 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { release } from 'node:os';
 import { decodeNativePath, isPathText } from '@temrax/core';
 import { withFirstCause } from '../helper.ts';
+import { releaseArtifact, useArtifact, writeArtifactRecord } from '../artifact.ts';
+import type { HelperArtifact } from '../artifact.ts';
+import { posixBuilder } from './compiler.ts';
 import type { Ticket, State } from '../windows/index.ts';
 
 export type { Ticket, State };
@@ -258,11 +261,38 @@ export function validateCommand(command: Command): number {
     throw new Error('invalid-deadline');
   return timeout;
 }
+/**
+ * The ticket of an earlier start of `requestId` in `slot`, or `undefined` when there is none; the
+ * same request with another command or deadline refuses `request-conflict`.
+ */
+export function replayed(
+  slot: string,
+  command: Command,
+  requestId: string,
+  timeout: number,
+): Ticket | undefined {
+  if (!uuid.test(requestId)) throw new Error('invalid-request-id');
+  const fingerprint = commandDigest(command, [
+    command.executable,
+    command.cwd,
+    command.args,
+    timeout,
+  ]);
+  for (const ticket of history(slot)) {
+    const request = requestAt(directory(ticket));
+    if (request.id === requestId) {
+      if (request.command !== fingerprint) throw new Error('request-conflict');
+      return ticket;
+    }
+  }
+  return undefined;
+}
 export function reserve(
   slot: string,
   command: Command,
   requestId: string,
   timeout: number,
+  artifact: HelperArtifact,
 ): { ticket: Ticket; launch: boolean } {
   if (!uuid.test(requestId)) throw new Error('invalid-request-id');
   const fingerprint = commandDigest(command, [
@@ -292,11 +322,15 @@ export function reserve(
     JSON.stringify({ id: requestId, token: ticket.token, command: fingerprint, parent }),
     { flag: 'wx', flush: true, mode: 0o600 },
   );
+  // The generation records the keeper version it starts with.
+  writeArtifactRecord(staged, artifact);
+  useArtifact(artifact, directory(ticket), ticket.token, posixBuilder);
   try {
     renameSync(staged, directory(ticket));
   } catch (error) {
+    releaseArtifact(artifact, ticket.token);
     if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-    return reserve(slot, command, requestId, timeout);
+    return reserve(slot, command, requestId, timeout, artifact);
   }
   return { ticket, launch: true };
 }

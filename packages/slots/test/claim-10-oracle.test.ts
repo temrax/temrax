@@ -4,6 +4,7 @@
 // hold counts from the moment its `acquire` resolved (or its holder reported it) until its release
 // was requested, which lies inside the real hold, so every overlap the oracle sees is a real one.
 // `status()` and `reap()` answers are compared with the oracle, never used to build it.
+import '../../supervisor/test/support/helper-store.ts';
 import { test, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync, type ChildProcess } from 'node:child_process';

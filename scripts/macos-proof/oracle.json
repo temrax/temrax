@@ -1,0 +1,189 @@
+{
+  "oracle": "M4.15 contract-only oracle",
+  "sources": [
+    "docs/architecture/adr/0007-job-lifecycle-and-supervision.md",
+    "docs/requirements/sup.md",
+    "docs/requirements/claims.md"
+  ],
+  "outcomes": ["confirmed-end", "unconfirmed", "not-ended"],
+  "cases": [
+    {
+      "id": "normal-end",
+      "checkpoints": [
+        {
+          "id": "after-exit",
+          "allowed": ["confirmed-end", "unconfirmed"],
+          "required": "confirmed-end",
+          "replacement": "permitted-only-if-confirmed-end",
+          "basis": "record 0007 decision 3 permits a confirmed end because no process that inherited the pipes remains, and allows `unconfirmed` only where the environment cannot confirm. REQ-SUP-001 (\"Claim 9 for each environment\") and claim 9's permitted twin (\"A confirmed end permits it\") require a confirmed end on POSIX; this minimal tree is read as that twin."
+        }
+      ]
+    },
+    {
+      "id": "child-grandchild",
+      "checkpoints": [
+        {
+          "id": "root-exited",
+          "allowed": ["not-ended", "unconfirmed"],
+          "required": null,
+          "replacement": "refused",
+          "basis": "record 0007 decision 3: \"Confirm the end only when all processes that inherited the pipes have exited\"; child and grandchild still hold the pipe. Claim 9: \"A surviving descendant or unconfirmed end prevents replacement\"; whether the supervisor reports running or unconfirmed is not fixed."
+        },
+        {
+          "id": "all-exited",
+          "allowed": ["confirmed-end", "unconfirmed"],
+          "required": null,
+          "replacement": "permitted-only-if-confirmed-end",
+          "basis": "Every process that inherited the pipes has exited, so record 0007 decision 3 permits a confirmed end, yet still allows `unconfirmed` \"If the environment cannot confirm the end\". Claim 9 needs its confirmed-end twin once per environment (claims.md preamble), not in this case, so the choice is left to the environment."
+        }
+      ]
+    },
+    {
+      "id": "orphan",
+      "checkpoints": [
+        {
+          "id": "orphan-alive",
+          "allowed": ["not-ended", "unconfirmed"],
+          "required": null,
+          "replacement": "refused",
+          "basis": "The orphan inherited the pipes and still runs, so pipe end-of-file is no proof: record 0007 decision 3 requires that all inheriting processes \"have exited\", and claim 9 blocks replacement on \"A surviving descendant\". Reading decision 3 as covering only processes still holding the pipes would allow a confirmed end without proof and is rejected."
+        },
+        {
+          "id": "orphan-exited",
+          "allowed": ["confirmed-end", "unconfirmed"],
+          "required": null,
+          "replacement": "permitted-only-if-confirmed-end",
+          "basis": "All inheriting processes have now exited, so record 0007 decision 3 permits a confirmed end only with proof of the orphan's exit, which claim 9 observes by \"process identity by PID and start time\"; a supervisor that confirmed at orphan-alive fails. Without that proof decision 3 requires `unconfirmed`, so the outcome is left to the environment."
+        }
+      ]
+    },
+    {
+      "id": "pipe-writer",
+      "checkpoints": [
+        {
+          "id": "writer-alive",
+          "allowed": ["not-ended", "unconfirmed"],
+          "required": null,
+          "replacement": "refused",
+          "basis": "A process in a new session still holds the inherited pipe and has written after the root's exit, so record 0007 decision 3 forbids a confirmed end. Claim 9: \"A surviving descendant or unconfirmed end prevents replacement\"; the label for the running job is not fixed."
+        },
+        {
+          "id": "writer-exited",
+          "allowed": ["confirmed-end", "unconfirmed"],
+          "required": null,
+          "replacement": "permitted-only-if-confirmed-end",
+          "basis": "All inheriting processes have exited, so record 0007 decision 3 permits a confirmed end, but \"If the environment cannot confirm the end, return `unconfirmed`\" leaves the choice to the environment. No acceptance criterion in sup.md or claim 9 names this case."
+        }
+      ]
+    },
+    {
+      "id": "abort",
+      "checkpoints": [
+        {
+          "id": "requested",
+          "allowed": ["not-ended", "unconfirmed"],
+          "required": null,
+          "replacement": "refused",
+          "basis": "record 0007 context: \"A cancellation request and the observed end of a job are different states\"; decision 3: sending a signal \"is insufficient\". Processes still run, so no end may be confirmed and claim 9 blocks replacement."
+        },
+        {
+          "id": "settled",
+          "allowed": ["confirmed-end", "unconfirmed"],
+          "required": null,
+          "replacement": "permitted-only-if-confirmed-end",
+          "basis": "No process of the job remains, so record 0007 decision 3 permits a confirmed end, and decision 8 allows a replacement \"only after confirmed STOP\". The environment may still return `unconfirmed`; unlike REQ-SUP-005 for deadlines, no acceptance criterion pins the outcome after a cancellation request."
+        },
+        {
+          "id": "survivor",
+          "allowed": ["unconfirmed"],
+          "required": "unconfirmed",
+          "replacement": "refused",
+          "basis": "record 0007 decision 3 calls a signal \"insufficient\" and, where the end cannot be confirmed, says \"return `unconfirmed` and block replacement\"; REQ-SUP-002: \"Otherwise report unconfirmed\". With the cancellation work finished, only `unconfirmed` is read as allowed, since the contract has no still-stopping state after cancellation."
+        }
+      ]
+    },
+    {
+      "id": "timeout",
+      "checkpoints": [
+        {
+          "id": "deadline-passed",
+          "allowed": ["not-ended", "unconfirmed"],
+          "required": null,
+          "replacement": "refused",
+          "basis": "An expired limit is not an end: record 0007 context keeps cancellation and the observed end as \"different states\", and decision 3 holds a signal \"insufficient\". Processes still run, so no end may be confirmed and claim 9 blocks replacement."
+        },
+        {
+          "id": "settled",
+          "allowed": ["confirmed-end", "unconfirmed"],
+          "required": "confirmed-end",
+          "replacement": "permitted-only-if-confirmed-end",
+          "basis": "REQ-SUP-005 acceptance: \"Test that a job exceeding its deadline reaches confirmed end\", and no process of the job remains, so decision 3's condition can be proven. record 0007 decision 3 still names `unconfirmed` for an environment that cannot confirm, so it is allowed by the contract but fails acceptance."
+        }
+      ]
+    },
+    {
+      "id": "client-restart",
+      "checkpoints": [
+        {
+          "id": "recovered-running",
+          "allowed": ["not-ended", "unconfirmed"],
+          "required": "not-ended",
+          "replacement": "refused",
+          "basis": "record 0007 context: \"Long jobs must survive a client restart\"; decision 4 and REQ-SUP-003 keep per-job state on disk and a keeper that outlives the client, so the recovering client must find the job running. Decision 3 forbids a confirmed end while the tree runs; `unconfirmed` would be safe but contradicts the surviving job."
+        },
+        {
+          "id": "after-end",
+          "allowed": ["confirmed-end", "unconfirmed"],
+          "required": null,
+          "replacement": "permitted-only-if-confirmed-end",
+          "basis": "The keeper outlived the client and the tree ended with no process left, so record 0007 decision 3 permits a confirmed end recorded in the on-disk state of decision 4, while still allowing `unconfirmed` where the environment cannot confirm. REQ-SUP-003 pins keeper survival and exit \"with the last job\", not this outcome."
+        }
+      ]
+    },
+    {
+      "id": "keeper-loss",
+      "checkpoints": [
+        {
+          "id": "lost-alive",
+          "allowed": ["not-ended", "unconfirmed"],
+          "required": null,
+          "replacement": "refused",
+          "basis": "A process of the job still runs, so record 0007 decision 3 forbids a confirmed end; after the monitor crash, decision 4 has `reap` use \"process identity to establish the end\". Claim 9 refuses replacement on \"A surviving descendant or unconfirmed end\"; the label is not fixed."
+        },
+        {
+          "id": "lost-gone",
+          "allowed": ["confirmed-end", "unconfirmed"],
+          "required": null,
+          "replacement": "permitted-only-if-confirmed-end",
+          "basis": "record 0007 decision 4: \"After a monitor crash, `reap` uses process identity to establish the end\", so a confirmed end needs identity proof for every inheriting process, the new-session orphan included; otherwise decision 3 requires `unconfirmed`. Claim 9 lists supervisor restart as a case but pins no outcome."
+        }
+      ]
+    },
+    {
+      "id": "replacement",
+      "checkpoints": [
+        {
+          "id": "while-unconfirmed",
+          "allowed": ["refused"],
+          "required": "refused",
+          "replacement": "refused",
+          "basis": "Claim 9: \"An unconfirmed end blocks replacement\"; record 0007 decision 3: \"return `unconfirmed` and block replacement\"; REQ-SUP-002 repeats it."
+        },
+        {
+          "id": "while-not-ended",
+          "allowed": ["refused"],
+          "required": "refused",
+          "replacement": "refused",
+          "basis": "record 0007 decision 8: \"Start a replacement only after confirmed STOP\"; claim 9: \"A process tree ends only on confirmed end.\" A job that has not ended has no confirmed end, so replacement is refused."
+        },
+        {
+          "id": "after-confirmed",
+          "allowed": ["permitted"],
+          "required": "permitted",
+          "replacement": "permitted",
+          "basis": "Claim 9: \"A confirmed end permits it\"; record 0007 decision 8 allows a replacement \"only after confirmed STOP\", which this state satisfies."
+        }
+      ]
+    }
+  ]
+}

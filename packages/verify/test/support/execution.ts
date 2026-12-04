@@ -1,6 +1,7 @@
 // An admitted toy plan with everything execution needs: scripted slots whose holds record every
 // command they are given (the execution witness), a toy stack adapter that reads toy reports, a
 // local evidence store, a journal folder and a toy host. Reports, paths and values are invented.
+import '../../../supervisor/test/support/helper-store.ts';
 import { execFileSync } from 'node:child_process';
 import {
   existsSync,

@@ -1,6 +1,7 @@
 // The operator release of a hold no other path can end, and the queue notice of `acquire`.
 // Holders and jobs are invented; whether a holder lives is asked of the host's real identity probe,
 // and job states come from a supervisor the test steers.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

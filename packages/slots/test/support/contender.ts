@@ -2,6 +2,7 @@
 // of the test's own counter: one of N token folders for a load hold, all N for the window, each by
 // exclusive folder creation. The counter never reads the slot state; a token it cannot take while
 // the slot API says it holds is a violation. Commands arrive as lines on standard input.
+import '../../../supervisor/test/support/helper-store.ts';
 import { mkdirSync, rmdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createInterface } from 'node:readline';

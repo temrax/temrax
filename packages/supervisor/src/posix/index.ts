@@ -6,12 +6,15 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPathText } from '@temrax/core';
 import { callCause, classifyHelper, LaunchUnconfirmed, recordFirstCause } from '../helper.ts';
-import { prepare } from './compiler.ts';
+import { posixBuilder, prepare } from './compiler.ts';
+import { checkedHelper } from '../artifact.ts';
+import type { HelperArtifact } from '../artifact.ts';
 import {
   canonicalPath,
   directory,
   inspect,
   requirePlatform,
+  replayed,
   reserve,
   seal,
   validateCommand,
@@ -20,6 +23,13 @@ import type { Command, Ticket } from './state.ts';
 export { cancel, inspect, reap, recover } from './state.ts';
 export type { Command, State, Ticket } from './state.ts';
 
+/**
+ * Starts a job in the job directory `slot` under the request ID `requestId` (a fresh one when
+ * omitted). One request ID is started by one caller at a time; a retry of a request is sequential
+ * and returns the request's ticket. A `HelperFailure` from `start` proves only that this call
+ * reserved nothing: a caller that reuses an ID concurrently must not infer the request's state from
+ * it.
+ */
 export async function start(
   slot: string,
   command: Command,
@@ -30,19 +40,23 @@ export async function start(
   const timeout = validateCommand(command);
   mkdirSync(slot, { recursive: true, mode: 0o700 });
   slot = canonicalPath(resolve(slot));
-  // Before the reservation exists: a build failure proves the job never started.
-  const executable = prepare(slot);
-  const { ticket, launch } = reserve(slot, command, requestId, timeout);
+  // An earlier start of this request answers with its ticket before any keeper version is
+  // provisioned: a provisioning refusal (a helper failure, proving the job never started) can
+  // only come from a request that has no reservation.
+  const earlier = replayed(slot, command, requestId, timeout);
+  if (earlier !== undefined) return earlier;
+  const artifact = prepare();
+  const { ticket, launch } = reserve(slot, command, requestId, timeout, artifact);
   if (!launch) return ticket;
   try {
-    return await launchReserved(executable, ticket, command, timeout);
+    return await launchReserved(artifact, ticket, command, timeout);
   } catch (error) {
     throw new LaunchUnconfirmed(ticket, error);
   }
 }
 
 async function launchReserved(
-  executable: string,
+  artifact: HelperArtifact,
   ticket: Ticket,
   command: Command,
   timeout: number,
@@ -55,7 +69,7 @@ async function launchReserved(
   let errors = (): Buffer => Buffer.alloc(0);
   const failed = (report: Parameters<typeof callCause>[2]) => {
     const failure = classifyHelper(
-      callCause('keeper', executable, { stderr: errors(), ...report }),
+      callCause('keeper', artifact.path, { stderr: errors(), ...report }),
       since,
     );
     // The launch's failure is the job's first cause, recorded before anything else can fail.
@@ -69,8 +83,9 @@ async function launchReserved(
   };
   let child;
   try {
+    // The version passes the one check immediately before the launch.
     child = spawn(
-      executable,
+      checkedHelper(artifact, posixBuilder),
       [
         folder,
         ticket.token,
