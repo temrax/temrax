@@ -5,6 +5,8 @@ import { isPathText } from '@temrax/core';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
 import { canonicalPath } from './posix/state.ts';
+import { HelperFailure, helperFailureOf, helperRecordOf } from './helper.ts';
+import type { HelperFailureRecord } from './helper.ts';
 import type { Ticket, State } from './windows/index.ts';
 
 export interface ExecutionCommand {
@@ -40,11 +42,18 @@ export function issueExecution(execution: Execution): Execution {
   return execution;
 }
 export class UnconfirmedEnd extends Error {
-  constructor() {
+  /** The helper failure that left the end unproven, when one did; its cause unchanged. */
+  readonly helper: HelperFailureRecord | null;
+
+  constructor(helper: HelperFailureRecord | null = null) {
     super('end-unconfirmed');
     this.name = 'UnconfirmedEnd';
+    this.helper = helper;
   }
 }
+const ending = new Set<State['state']>(['confirmed-end', 'launch-failed', 'crash-cleanup']);
+const helperOfState = (state: State) =>
+  state.state === 'unconfirmed' ? (state.helper ?? null) : null;
 export const refused = (command: ExecutionCommand): ExecutionResult => ({
   started: false,
   code: null,
@@ -124,6 +133,8 @@ export function executionWith(
     let aborted = false,
       expired = false,
       startFailed = false;
+    // The helper failure a reserved launch failed on: decisive only once the job's state is read.
+    let launchFailure: HelperFailure | undefined;
     try {
       mkdirSync(slot, { recursive: true, mode: 0o700 });
       const executionSlot =
@@ -157,6 +168,7 @@ export function executionWith(
           throw error;
         ticket = reserved;
         startFailed = true;
+        launchFailure = helperFailureOf(error);
       }
       let state: State;
       for (;;) {
@@ -166,23 +178,25 @@ export function executionWith(
           startFailed || aborted || expired || overflow
             ? supervisor.cancel(ticket)
             : supervisor.inspect(ticket);
-        if (
-          state.state === 'confirmed-end' ||
-          state.state === 'launch-failed' ||
-          state.state === 'crash-cleanup'
-        )
-          break;
+        if (ending.has(state.state)) break;
+        const cause = helperOfState(state) ?? launchFailure?.record ?? null;
         if (state.state === 'unconfirmed' && state.reason !== 'starting') {
-          if (state.reason !== 'writer-outstanding') throw new UnconfirmedEnd();
+          if (state.reason !== 'writer-outstanding') throw new UnconfirmedEnd(cause);
           // Empty containment precedes the final pipe receipt. Keep draining while output moves.
           outputWaitStarted ??= Date.now();
           if (Date.now() - Math.max(outputWaitStarted, outputProgressAt) >= OUTPUT_STALL_MS)
-            throw new UnconfirmedEnd();
+            throw new UnconfirmedEnd(cause);
         }
+        // A launch that failed on its helper is not waited out: unless the first cancellation
+        // already proves the reservation retired or the end confirmed, the end stays unproven.
+        if (launchFailure !== undefined) throw new UnconfirmedEnd(cause);
         await delay(20);
       }
-      if (state.state !== 'confirmed-end')
+      if (state.state !== 'confirmed-end') {
+        // The helper failed and the job is proven not running: that failure, with its cause.
+        if (launchFailure !== undefined) throw launchFailure;
         return { ...refused(command), started: state.state === 'crash-cleanup' };
+      }
       const drainDeadline = Date.now() + OUTPUT_STALL_MS;
       while (!closed && Date.now() < drainDeadline) await delay(10);
       if (!closed || overflow || state.output !== 'complete') throw new Error('output-incomplete');
@@ -206,19 +220,21 @@ export function executionWith(
         confirmedEnd: true,
       };
     } catch (error) {
-      // Never cancel a prior reservation when this start was refused as occupied.
-      if (!ticket) throw new UnconfirmedEnd();
-      if (ticket) {
-        let state: State;
-        try {
-          state = supervisor.cancel(ticket);
-        } catch {
-          throw new UnconfirmedEnd();
-        }
-        if (!['confirmed-end', 'launch-failed', 'crash-cleanup'].includes(state.state))
-          throw new UnconfirmedEnd();
+      if (!ticket) {
+        // Refused before any reservation: a helper failure proves this job never started.
+        if (error instanceof HelperFailure) throw error;
+        // Never cancel a prior reservation when this start was refused as occupied.
+        throw new UnconfirmedEnd(helperRecordOf(error));
       }
-      if (error instanceof UnconfirmedEnd) throw error;
+      let state: State;
+      try {
+        state = supervisor.cancel(ticket);
+      } catch {
+        throw new UnconfirmedEnd(helperRecordOf(error));
+      }
+      if (!ending.has(state.state))
+        throw new UnconfirmedEnd(helperOfState(state) ?? helperRecordOf(error));
+      if (error instanceof UnconfirmedEnd || error instanceof HelperFailure) throw error;
       throw new Error('supervisor-execution-failed');
     } finally {
       busy = false;

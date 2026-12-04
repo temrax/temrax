@@ -5,6 +5,7 @@ import { mkdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPathText } from '@temrax/core';
+import { callCause, classifyHelper, LaunchUnconfirmed } from '../helper.ts';
 import { prepare } from './compiler.ts';
 import {
   canonicalPath,
@@ -29,13 +30,14 @@ export async function start(
   const timeout = validateCommand(command);
   mkdirSync(slot, { recursive: true, mode: 0o700 });
   slot = canonicalPath(resolve(slot));
+  // Before the reservation exists: a build failure proves the job never started.
   const executable = prepare(slot);
   const { ticket, launch } = reserve(slot, command, requestId, timeout);
   if (!launch) return ticket;
   try {
     return await launchReserved(executable, ticket, command, timeout);
-  } catch {
-    throw new Error('launch-unconfirmed', { cause: ticket });
+  } catch (error) {
+    throw new LaunchUnconfirmed(ticket, error);
   }
 }
 
@@ -46,6 +48,10 @@ async function launchReserved(
   timeout: number,
 ): Promise<Ticket> {
   const folder = directory(ticket);
+  const since = Date.now();
+  // What made the launch fail, classified with its cause; the caller reads the job's state.
+  const failed = (report: Parameters<typeof callCause>[2]) =>
+    classifyHelper(callCause('keeper', executable, report), since);
   let child;
   try {
     child = spawn(
@@ -66,7 +72,7 @@ async function launchReserved(
     );
   } catch (error) {
     seal(folder, ticket.token);
-    throw error;
+    throw failed({ error });
   }
   connectIO(child, command);
   let spawnError: Error | undefined;
@@ -78,15 +84,15 @@ async function launchReserved(
   do {
     if (spawnError) {
       seal(folder, ticket.token);
-      throw spawnError;
+      throw failed({ error: spawnError });
     }
     const state = inspect(ticket);
     if (state.state === 'confirmed-end' || ('root' in state && state.root)) return ticket;
     if (child.exitCode !== null || child.signalCode !== null) {
       seal(folder, ticket.token);
-      throw new Error('launch-unconfirmed', { cause: ticket });
+      throw failed({ status: child.exitCode, signal: child.signalCode });
     }
     await delay(10);
   } while (Date.now() < deadline);
-  throw new Error('launch-unconfirmed', { cause: ticket });
+  throw new Error('launch-timeout');
 }

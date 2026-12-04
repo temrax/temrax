@@ -1,0 +1,340 @@
+// Helper failures: the three outcome classes, the policy-block signal and the release rule of
+// claim 9 (record 0007 decision 3). Every path and value below is invented for the test.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import childProcess from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { executionWith, UnconfirmedEnd } from '../src/execution.ts';
+import {
+  callCause,
+  classifyHelper,
+  HelperFailure,
+  LaunchUnconfirmed,
+  type HelperFailureRecord,
+} from '../src/helper.ts';
+import { blockRecords, codeIntegrityBlock } from '../src/windows/policy.ts';
+import type { Command, State, Ticket } from '../src/windows/index.ts';
+
+const fixtureCause = {
+  call: 'birth',
+  executable: 'fixture-helper.exe',
+  code: 'UNKNOWN',
+  errno: -4094,
+  status: null,
+  signal: null,
+  detail: null,
+} as const;
+const failure = (outcome: HelperFailureRecord['outcome'] = 'helper_start_failed') =>
+  new HelperFailure({ outcome, cause: fixtureCause, evidence: 'no_record', policy: null });
+
+// One 3077 record as `wevtutil qe … /f:xml` prints it, with invented values.
+function blockEvent(fields: {
+  id?: number;
+  record?: number;
+  time: string;
+  file: string;
+  flat: string;
+  extra?: string;
+}): string {
+  return (
+    `<Event xmlns='http://schemas.microsoft.com/win/2004/08/events/event'><System>` +
+    `<Provider Name='Microsoft-Windows-CodeIntegrity'/><EventID>${fields.id ?? 3077}</EventID>` +
+    `<TimeCreated SystemTime='${fields.time}'/><EventRecordID>${fields.record ?? 7}</EventRecordID>` +
+    `</System><EventData><Data Name='File Name'>${fields.file}</Data>` +
+    `<Data Name='Status'>0xc0e90002</Data><Data Name='SHA256 Flat Hash'>${fields.flat}</Data>` +
+    `<Data Name='PolicyName'>FixturePolicy</Data><Data Name='PolicyGUID'>{fixture-guid}</Data>` +
+    `${fields.extra ?? ''}</EventData></Event>`
+  );
+}
+
+test('the Code Integrity reader takes only exactly readable enforced-block records', () => {
+  const flat = 'AB'.repeat(32);
+  const time = '2026-01-02T03:04:05.0000000Z';
+  const good = blockEvent({ time, file: '\\Device\\HarddiskVolume9\\fixture\\a&amp;b.exe', flat });
+  const records = blockRecords(
+    [
+      good,
+      blockEvent({ id: 3076, time, file: '\\Device\\X\\audit.exe', flat }),
+      blockEvent({
+        time,
+        file: '\\Device\\X\\twice.exe',
+        flat,
+        extra: `<Data Name='PolicyName'>x</Data>`,
+      }),
+      blockEvent({ time, file: '\\Device\\X\\bad&unknown;.exe', flat }),
+      blockEvent({ time, file: '\\Device\\X\\short.exe', flat: 'AB' }),
+      blockEvent({ time: 'not a time', file: '\\Device\\X\\late.exe', flat }),
+    ].join('\r\n'),
+  );
+  assert.deepEqual(records, [
+    {
+      record: 7,
+      time: Date.parse(time),
+      systemTime: time,
+      file: '\\Device\\HarddiskVolume9\\fixture\\a&b.exe',
+      flatSha256: flat.toLowerCase(),
+      policyName: 'FixturePolicy',
+      policyId: '{fixture-guid}',
+      status: '0xc0e90002',
+    },
+  ]);
+  assert.deepEqual(blockRecords(''), []);
+});
+
+test('a helper that ran is never a policy block; its status is the cause', () => {
+  const ran = classifyHelper(callCause('identity', 'fixture-helper.exe', { status: 4 }), 0);
+  assert.equal(ran.record.outcome, 'helper_start_failed');
+  assert.equal(ran.record.evidence, 'not_queried');
+  assert.deepEqual(ran.record.cause, {
+    ...fixtureCause,
+    call: 'identity',
+    code: null,
+    errno: null,
+    status: 4,
+  });
+  const stopped = classifyHelper(
+    callCause('birth', 'fixture-helper.exe', {
+      error: Object.assign(new Error('fixture timeout'), { code: 'ETIMEDOUT', errno: -4039 }),
+      status: null,
+      signal: 'SIGTERM',
+      stderr: '\n  fixture first line  \nsecond\n',
+    }),
+    0,
+  );
+  assert.equal(stopped.record.evidence, 'not_queried');
+  assert.equal(stopped.record.cause.detail, 'fixture first line');
+  assert.equal(stopped.record.cause.signal, 'SIGTERM');
+});
+
+test(
+  'Linux keeps no policy record: a helper that never started is helper_start_failed',
+  { skip: process.platform === 'win32' },
+  () => {
+    const never = classifyHelper(
+      callCause('compile', 'cc', {
+        error: Object.assign(new Error('fixture'), { code: 'ENOENT', errno: -2 }),
+      }),
+      Date.now(),
+    );
+    assert.deepEqual(never.record, {
+      outcome: 'helper_start_failed',
+      cause: { ...fixtureCause, call: 'compile', executable: 'cc', code: 'ENOENT', errno: -2 },
+      evidence: 'not_offered',
+      policy: null,
+    });
+  },
+);
+
+// Runs `body` while `wevtutil.exe` answers with the given output or failure; every other program
+// runs as it is.
+function answeringLog<T>(answer: string | Error, body: () => T): T {
+  const original = childProcess.execFileSync;
+  childProcess.execFileSync = ((file: string, ...rest: unknown[]) => {
+    if (!String(file).toLowerCase().endsWith('\\wevtutil.exe'))
+      return (original as (...args: unknown[]) => unknown)(file, ...rest);
+    if (answer instanceof Error) throw answer;
+    return answer;
+  }) as typeof original;
+  syncBuiltinESMExports();
+  try {
+    return body();
+  } finally {
+    childProcess.execFileSync = original;
+    syncBuiltinESMExports();
+  }
+}
+
+test(
+  'Windows names a policy block only on a record of exactly this file in the attempt',
+  { skip: process.platform !== 'win32' },
+  (t) => {
+    const folder = mkdtempSync(join(tmpdir(), 'temrax-policy-'));
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    const helper = join(folder, 'keeper.exe');
+    writeFileSync(helper, 'fixture helper bytes');
+    const flat = createHash('sha256').update('fixture helper bytes').digest('hex').toUpperCase();
+    const device = '\\Device\\HarddiskVolume9' + helper.slice(2);
+    const since = Date.now();
+    const time = new Date(since + 10).toISOString();
+    const never = callCause('birth', helper, {
+      error: Object.assign(new Error('spawnSync fixture UNKNOWN'), {
+        code: 'UNKNOWN',
+        errno: -4094,
+      }),
+      status: null,
+    });
+    const cases: [string | Error, HelperFailureRecord['evidence'], number | null][] = [
+      [blockEvent({ record: 41, time, file: device, flat }), 'recorded', 41],
+      [blockEvent({ time, file: device.toUpperCase(), flat: flat.toLowerCase() }), 'recorded', 7],
+      [
+        blockEvent({ time, file: '\\Device\\HarddiskVolume9\\other\\keeper.exe', flat }),
+        'no_record',
+        null,
+      ],
+      [blockEvent({ time, file: device, flat: 'CD'.repeat(32) }), 'no_record', null],
+      [
+        blockEvent({ time: new Date(since - 60000).toISOString(), file: device, flat }),
+        'no_record',
+        null,
+      ],
+      [blockEvent({ id: 3076, time, file: device, flat }), 'no_record', null],
+      ['', 'no_record', null],
+      [new Error('fixture: access denied'), 'unreadable', null],
+    ];
+    for (const [answer, evidence, record] of cases) {
+      const classified = answeringLog(answer, () => classifyHelper(never, since).record);
+      assert.equal(classified.evidence, evidence);
+      assert.equal(
+        classified.outcome,
+        evidence === 'recorded' ? 'policy_blocked' : 'helper_start_failed',
+      );
+      assert.equal(classified.policy?.record ?? null, record);
+      assert.deepEqual(classified.cause, never);
+    }
+    // A helper file that cannot be read proves nothing.
+    assert.deepEqual(
+      answeringLog(blockEvent({ time, file: device, flat }), () =>
+        codeIntegrityBlock(join(folder, 'gone.exe'), since),
+      ),
+      { evidence: 'unreadable' },
+    );
+  },
+);
+
+// A fake supervisor for the release rule: `start` and the states it reports, counting cancels.
+function fakeSupervisor(
+  start: (slot: string, command: Command) => Promise<Ticket>,
+  states: State[],
+) {
+  let cancels = 0;
+  return {
+    get cancels() {
+      return cancels;
+    },
+    supervisor: {
+      start,
+      inspect(): State {
+        return states.shift() ?? { state: 'unconfirmed', reason: 'fixture-exhausted' };
+      },
+      cancel(): State {
+        cancels++;
+        return states.shift() ?? { state: 'unconfirmed', reason: 'fixture-exhausted' };
+      },
+    },
+  };
+}
+
+function slotFolder(t: import('node:test').TestContext) {
+  const slot = mkdtempSync(join(tmpdir(), 'temrax-helper-release-'));
+  t.after(() => rmSync(slot, { recursive: true, force: true }));
+  return slot;
+}
+const command = (slot: string) => ({
+  executable: process.execPath,
+  cwd: slot,
+  args: [],
+  env: {},
+  input: '',
+});
+
+test('release rule: a helper failure before any reservation is the failure; nothing is cancelled', async (t) => {
+  const slot = slotFolder(t);
+  for (const outcome of ['helper_start_failed', 'policy_blocked'] as const) {
+    const thrown = failure(outcome);
+    const fake = fakeSupervisor(async () => {
+      throw thrown;
+    }, []);
+    await assert.rejects(executionWith(fake.supervisor, slot)(command(slot)), (error) => {
+      assert.equal(error, thrown);
+      assert.equal((error as HelperFailure).record.outcome, outcome);
+      return true;
+    });
+    assert.equal(fake.cancels, 0);
+  }
+});
+
+test('release rule: a reserved launch whose reservation is retired is the helper failure', async (t) => {
+  const slot = slotFolder(t);
+  const ticket = { slot, generation: 1, token: randomUUID() };
+  const thrown = failure();
+  for (const terminal of [{ state: 'launch-failed' }, { state: 'crash-cleanup' }] as State[]) {
+    const fake = fakeSupervisor(async () => {
+      throw new LaunchUnconfirmed(ticket, thrown);
+    }, [terminal, terminal]);
+    await assert.rejects(
+      executionWith(fake.supervisor, slot)(command(slot)),
+      (error) => error === thrown,
+    );
+  }
+});
+
+test('release rule: a reserved launch that may have started stays an unconfirmed end and is not waited out', async (t) => {
+  const slot = slotFolder(t);
+  const ticket = { slot, generation: 1, token: randomUUID() };
+  const thrown = failure('policy_blocked');
+  for (const pending of [
+    { state: 'unconfirmed', reason: 'starting' },
+    { state: 'stop-requested' },
+    { state: 'reserved' },
+  ] as State[]) {
+    const fake = fakeSupervisor(async () => {
+      throw new LaunchUnconfirmed(ticket, thrown);
+    }, [pending, pending, pending]);
+    await assert.rejects(executionWith(fake.supervisor, slot)(command(slot)), (error) => {
+      assert.ok(error instanceof UnconfirmedEnd);
+      assert.deepEqual(error.helper, thrown.record);
+      return true;
+    });
+    // One cancellation in the loop and one confirming it on the way out; no polling.
+    assert.equal(fake.cancels, 2);
+  }
+});
+
+test('release rule: an unconfirmed state the helper caused carries its cause', async (t) => {
+  const slot = slotFolder(t);
+  const ticket = { slot, generation: 1, token: randomUUID() };
+  const record = failure().record;
+  const unproven: State = { state: 'unconfirmed', reason: 'identity-unavailable', helper: record };
+  const fake = fakeSupervisor(async () => ticket, [unproven, unproven, unproven]);
+  await assert.rejects(executionWith(fake.supervisor, slot)(command(slot)), (error) => {
+    assert.ok(error instanceof UnconfirmedEnd);
+    assert.deepEqual(error.helper, record);
+    return true;
+  });
+  // An earlier job the helper cannot judge refuses the start as occupied: unconfirmed, uncancelled.
+  const occupied = fakeSupervisor(async () => {
+    throw Object.assign(new Error('occupied'), { helper: record });
+  }, []);
+  await assert.rejects(executionWith(occupied.supervisor, slot)(command(slot)), (error) => {
+    assert.ok(error instanceof UnconfirmedEnd);
+    assert.deepEqual(error.helper, record);
+    return true;
+  });
+  assert.equal(occupied.cancels, 0);
+});
+
+test('release rule: a confirmed end after a failed launch report is the job result', async (t) => {
+  const slot = slotFolder(t);
+  const ticket = { slot, generation: 1, token: randomUUID() };
+  const terminal: State = {
+    state: 'confirmed-end',
+    root: { pid: 17, created: 'fixture-birth' },
+    exitCode: 0,
+    output: 'complete',
+    lostBytes: 0,
+  };
+  const fake = fakeSupervisor(
+    async (_slot, input) => {
+      input.capture!.closed();
+      throw new LaunchUnconfirmed(ticket, failure());
+    },
+    [terminal],
+  );
+  const result = await executionWith(fake.supervisor, slot)(command(slot));
+  assert.equal(result.confirmedEnd, true);
+  assert.equal(result.code, 0);
+});

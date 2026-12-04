@@ -13,6 +13,8 @@ import {
 } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { callCause, classifyHelper, HelperFailure, LaunchUnconfirmed } from '../helper.ts';
+import type { HelperFailureRecord } from '../helper.ts';
 import { prepare } from './compiler.ts';
 
 export interface Ticket {
@@ -31,7 +33,12 @@ interface Identity {
   readonly created: string;
 }
 export type State =
-  | { readonly state: 'unconfirmed'; readonly reason: string }
+  | {
+      readonly state: 'unconfirmed';
+      readonly reason: string;
+      /** The helper failure that left the end unproven, when one did; its cause unchanged. */
+      readonly helper?: HelperFailureRecord;
+    }
   | { readonly state: 'reserved' | 'running' | 'stop-requested'; readonly root?: Identity }
   | { readonly state: 'launch-failed' | 'crash-cleanup' }
   | {
@@ -43,7 +50,10 @@ export type State =
     };
 
 const nonce = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const unknown = (reason: string): State => ({ state: 'unconfirmed', reason });
+const unknown = (reason: string, failure?: HelperFailure): State =>
+  failure === undefined
+    ? { state: 'unconfirmed', reason }
+    : { state: 'unconfirmed', reason, helper: failure.record };
 const directory = (t: Pick<Ticket, 'slot' | 'generation'>) =>
   join(t.slot, 'generation-' + t.generation);
 const absent = (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOENT';
@@ -105,11 +115,25 @@ function requestAt(folder: string): RequestRecord | undefined {
     throw new Error('record-unreadable');
   return { id: id!, token: token!, command, parent };
 }
+// One helper call, with the classification of its failure. Nothing is retried: a call that gave no
+// usable answer is reported with what Node and the operating system said.
 function native(exe: string, args: string[]) {
-  return spawnSync(exe, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+  const since = Date.now();
+  const result = spawnSync(exe, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+  return {
+    status: result.status,
+    stdout: result.stdout,
+    ran: result.error === undefined && result.status !== null,
+    failure: (detail: string | null = null) =>
+      classifyHelper(callCause(args[0]!, exe, result, detail), since),
+  };
 }
-function living(exe: string, target: Identity) {
-  return native(exe, ['identity', String(target.pid), target.created]).status;
+// 0 for the same living process, 3 when it ended; otherwise the failure, its cause kept.
+function living(exe: string, target: Identity): 0 | 3 | HelperFailure {
+  const answer = native(exe, ['identity', String(target.pid), target.created]);
+  return answer.ran && (answer.status === 0 || answer.status === 3)
+    ? answer.status
+    : answer.failure();
 }
 function inspectWith(exe: string, t: Ticket): State {
   if (!Number.isSafeInteger(t.generation) || t.generation < 1 || !nonce.test(t.token))
@@ -120,9 +144,15 @@ function inspectWith(exe: string, t: Ticket): State {
   const request = requestAt(folder);
   if (request && request.token !== t.token) return unknown('identity-mismatch');
   if (request && !owner) {
-    if (living(exe, request.parent) === 3) {
+    const parent = living(exe, request.parent);
+    // Without an answer the spawner may still launch: unproven, with the helper's cause.
+    if (parent instanceof HelperFailure) return unknown('identity-unavailable', parent);
+    if (parent === 3) {
       // The helper binds itself via the same exclusive file before it can create any process.
-      if (native(exe, ['seal', folder, t.token]).status === 0) return { state: 'launch-failed' };
+      const sealed = native(exe, ['seal', folder, t.token]);
+      if (sealed.ran && sealed.status === 0) return { state: 'launch-failed' };
+      // A seal that ran and lost found the helper bound; one that never ran proves nothing.
+      if (!sealed.ran) return unknown('identity-unavailable', sealed.failure());
     }
     return isStopRequested(folder, t.token) ? { state: 'stop-requested' } : unknown('starting');
   }
@@ -158,11 +188,15 @@ function inspectWith(exe: string, t: Ticket): State {
   if (live === 3) {
     if (!intent) return { state: 'launch-failed' };
     if (!request) return unknown('witness-lost');
-    if (native(exe, ['cleanup', request.token]).status !== 0 || (root && living(exe, root) !== 3))
-      return unknown('cleanup-pending');
+    const cleanup = native(exe, ['cleanup', request.token]);
+    if (!cleanup.ran) return unknown('cleanup-pending', cleanup.failure());
+    if (cleanup.status !== 0) return unknown('cleanup-pending');
+    const ended = root ? living(exe, root) : 3;
+    if (ended instanceof HelperFailure) return unknown('cleanup-pending', ended);
+    if (ended !== 3) return unknown('cleanup-pending');
     return { state: 'crash-cleanup' };
   }
-  if (live !== 0) return unknown('identity-unavailable');
+  if (live instanceof HelperFailure) return unknown('identity-unavailable', live);
   const empty = fields(folder, 'empty');
   if (empty)
     return unknown(
@@ -186,8 +220,11 @@ function isStopRequested(folder: string, token: string) {
 export function reap(ticket: Ticket): State {
   try {
     return inspectWith(prepare(ticket.slot), ticket);
-  } catch {
-    return unknown('record-unreadable');
+  } catch (error) {
+    // A helper that cannot be built or run answers nothing about the job: unproven, cause kept.
+    return error instanceof HelperFailure
+      ? unknown('helper-failed', error)
+      : unknown('record-unreadable');
   }
 }
 export const inspect = reap;
@@ -217,7 +254,8 @@ export function cancel(ticket: Ticket): State {
   if (
     state.state === 'running' ||
     state.state === 'reserved' ||
-    (state.state === 'unconfirmed' && ['starting', 'pipe-read-failed'].includes(state.reason))
+    (state.state === 'unconfirmed' &&
+      ['starting', 'pipe-read-failed', 'identity-unavailable'].includes(state.reason))
   ) {
     try {
       mkdirSync(join(directory(ticket), 'cancel-' + ticket.token));
@@ -263,20 +301,24 @@ export async function start(
   )
     throw new Error('invalid-command');
   const previous = prior.at(-1);
-  if (
-    previous &&
-    !['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(inspectWith(exe, previous).state)
-  )
-    throw new Error('occupied');
+  if (previous) {
+    const state = inspectWith(exe, previous);
+    if (!['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(state.state))
+      // The earlier job may still run; its helper's cause, if any, travels with the refusal.
+      throw Object.assign(new Error('occupied'), {
+        helper: state.state === 'unconfirmed' ? (state.helper ?? null) : null,
+      });
+  }
   const ticket = { slot, generation: (previous?.generation ?? 0) + 1, token: randomUUID() };
   const attempt = join(slot, 'attempt-' + ticket.token);
   mkdirSync(attempt);
   const folder = directory(ticket);
   const staged = join(attempt, 'reservation');
   mkdirSync(staged);
+  // Before the reservation exists: a failure here proves the job never started.
   const birth = native(exe, ['birth', String(process.pid)]);
-  if (birth.status !== 0 || !/^[1-9]\d{16,17}$/.test(birth.stdout))
-    throw new Error('identity-unavailable');
+  if (!birth.ran || birth.status !== 0) throw birth.failure();
+  if (!/^[1-9]\d{16,17}$/.test(birth.stdout)) throw birth.failure('unreadable-answer');
   writeFileSync(
     join(staged, 'request'),
     [requestId, ticket.token, fingerprint, process.pid, birth.stdout].join('\n'),
@@ -296,8 +338,8 @@ export async function start(
   }
   try {
     return await launchReserved(exe, ticket, attempt, command, timeout);
-  } catch {
-    throw new Error('launch-unconfirmed', { cause: ticket });
+  } catch (error) {
+    throw new LaunchUnconfirmed(ticket, error);
   }
 }
 
@@ -309,7 +351,13 @@ async function launchReserved(
   timeout: number,
 ): Promise<Ticket> {
   const folder = directory(ticket);
-  // A child that never bound the exclusive keeper file cannot have created a root.
+  const verb = command.capture ? 'stream' : 'file';
+  const since = Date.now();
+  // What made the launch fail, classified with its cause; the caller reads the job's state.
+  const failed = (report: Parameters<typeof callCause>[2]) =>
+    classifyHelper(callCause(verb, exe, report), since);
+  // A child that never bound the exclusive keeper file cannot have created a root. Whether the
+  // seal held is read from the job's state afterwards, never assumed.
   const retireUnbound = () => {
     if (!fields(folder, 'keeper')) native(exe, ['seal', folder, ticket.token]);
   };
@@ -318,7 +366,7 @@ async function launchReserved(
     child = spawn(
       exe,
       [
-        command.capture ? 'stream' : 'file',
+        verb,
         folder,
         attempt,
         ticket.token,
@@ -335,8 +383,9 @@ async function launchReserved(
       },
     );
   } catch (error) {
+    // Node throws here when process creation failed (an application-control refusal is `UNKNOWN`).
     retireUnbound();
-    throw error;
+    throw failed({ error });
   }
   connectIO(child, command);
   let spawnError: Error | undefined;
@@ -348,9 +397,12 @@ async function launchReserved(
   do {
     if (spawnError) {
       retireUnbound();
-      throw spawnError;
+      throw failed({ error: spawnError });
     }
-    const error = fields(attempt, 'error');
+    // The helper ran and reported a setup failure (the workload's own start included): no helper
+    // failure; the job's receipt decides, as for any launch the helper refused.
+    const setup = () => fields(attempt, 'error');
+    const error = setup();
     if (error) {
       retireUnbound();
       throw new Error(error[0]);
@@ -358,9 +410,11 @@ async function launchReserved(
     if (fields(folder, 'root')?.[0] === ticket.token) return ticket;
     if (child.exitCode !== null || child.signalCode !== null) {
       retireUnbound();
-      throw new Error('launch-unconfirmed', { cause: ticket });
+      const reported = setup();
+      if (reported) throw new Error(reported[0]);
+      throw failed({ status: child.exitCode, signal: child.signalCode });
     }
     await delay(25);
   } while (Date.now() < deadline);
-  throw new Error('launch-unconfirmed', { cause: ticket });
+  throw new Error('launch-timeout');
 }

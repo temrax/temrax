@@ -1,6 +1,7 @@
 // `temrax doctor`: disposable files only, qualification only on a passed probe, WSL interop and
 // keeper prerequisites reported, unconfirmed jobs reported and never released.
 import assert from 'node:assert/strict';
+import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import {
   existsSync,
@@ -11,6 +12,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
+import { syncBuiltinESMExports } from 'node:module';
 import test from 'node:test';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { Execution } from '@temrax/supervisor/execution';
@@ -646,7 +648,77 @@ test('without --probe-profiles no model is called and the client is not qualifie
   const result = report(world);
   assert.equal(find(result, 'profile.claude.native')?.reason, 'not_requested');
   assert.deepEqual(result.supportMatrix.clients, []);
+  // Positive control: the launcher and the client's version call ran through the supervisor, so
+  // the next line cannot hold merely because a blocked helper never reached the stub.
+  assert.equal(find(result, 'native.launcher')?.status, 'passed');
+  assert.equal(find(result, 'client.claude')?.status, 'passed');
+  assert.ok(stub.calls().length > 0);
   assert.ok(stub.calls().every((call) => call.args.includes('--version')));
+});
+
+test('doctor runs the helper verbs from the artifact the product builds', async (t) => {
+  const world = makeWorld(t);
+  await run(['doctor'], world.host);
+  const helper = find(report(world), 'native.helper');
+  assert.equal(helper?.status, 'passed');
+  const [disposable] = helper!.detail.artifacts as { place: string; steps: string[] }[];
+  assert.equal(disposable?.place, 'disposable');
+  assert.deepEqual(
+    disposable?.steps,
+    process.platform === 'win32' ? ['build', 'birth', 'identity', 'cleanup'] : ['build'],
+  );
+});
+
+test('a helper whose process creation is refused is named by its class; nothing is kept', async (t) => {
+  const world = makeWorld(t);
+  // Windows refuses the helper's first verb; Linux finds no compiler to build it. Both as Node
+  // reports a process that was never created.
+  const refused = (file: string, args?: readonly string[]) =>
+    process.platform === 'win32'
+      ? basename(file) === 'keeper.exe' && args?.[0] === 'birth'
+      : file === 'cc';
+  const original = childProcess.spawnSync;
+  childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
+    refused(file, args)
+      ? {
+          pid: 0,
+          output: [null, '', ''],
+          stdout: '',
+          stderr: '',
+          status: null,
+          signal: null,
+          error: Object.assign(new Error('fixture refusal'), { code: 'UNKNOWN', errno: -4094 }),
+        }
+      : original(file, args ?? [], options ?? {})) as typeof original;
+  syncBuiltinESMExports();
+  let exit;
+  try {
+    exit = await run(['doctor'], world.host);
+  } finally {
+    childProcess.spawnSync = original;
+    syncBuiltinESMExports();
+  }
+  assert.equal(exit, EXIT.domainBlocked);
+  const result = report(world);
+  const helper = find(result, 'native.helper');
+  assert.equal(helper?.status, 'blocked');
+  assert.equal(helper?.reason, 'helper_start_failed');
+  const [disposable] = helper!.detail.artifacts as {
+    failure: { cause: { code: string; call: string } };
+  }[];
+  assert.equal(disposable?.failure.cause.code, 'UNKNOWN');
+  assert.equal(disposable?.failure.cause.call, process.platform === 'win32' ? 'birth' : 'compile');
+  // The launcher's job was proven never started: its class, not an unconfirmed end, and the
+  // disposable folder goes.
+  const launcher = find(result, 'native.launcher');
+  assert.equal(launcher?.reason, 'helper_start_failed');
+  assert.equal((launcher?.detail.helper as { cause: { code: string } }).cause.code, 'UNKNOWN');
+  assert.deepEqual(result.supportMatrix.launchers, []);
+  assert.ok(result.operatorSteps.some((step) => step.includes('no process was started')));
+  assert.deepEqual(
+    world.listing(world.temporary).filter((path) => basename(path).startsWith('temrax-doctor-')),
+    [],
+  );
 });
 
 test('a client check without a confirmed end keeps the disposable folder and blocks no other check', async (t) => {

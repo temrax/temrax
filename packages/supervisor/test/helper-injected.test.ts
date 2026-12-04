@@ -1,0 +1,282 @@
+// Injected helper failures through the real supervisor, per class and both sides of the release
+// rule (claim 9): a job proven not started leaves its job directory free for the next job; a job
+// that may have started stays an unconfirmed end and blocks it. Paths are the test's own.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import type { TestContext } from 'node:test';
+import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { nativeExecution, UnconfirmedEnd } from '../src/execution.ts';
+import { HelperFailure } from '../src/helper.ts';
+import * as windows from '../src/windows/index.ts';
+import * as posix from '../src/posix/index.ts';
+import { prepare } from '../src/windows/compiler.ts';
+import { blockRecord, injected, refusal, refusedSync } from './support/inject.ts';
+
+const onWindows = { skip: process.platform !== 'win32' };
+const onLinux = { skip: process.platform !== 'linux' };
+const supervisor = process.platform === 'win32' ? windows : posix;
+
+// A job directory only the user may write, as the Windows supervisor requires for its helper.
+function jobDirectory(t: TestContext): string {
+  const folder = mkdtempSync(join(tmpdir(), 'temrax-helper-injected-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+  if (process.platform === 'win32') {
+    const system = join(process.env.SystemRoot!, 'System32');
+    const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(
+      execFileSync(join(system, 'whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+        encoding: 'utf8',
+      }),
+    )![1]!;
+    execFileSync(
+      join(system, 'icacls.exe'),
+      [folder, '/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'],
+      { stdio: 'ignore' },
+    );
+  }
+  return folder;
+}
+const job = (cwd: string) => ({
+  executable: process.execPath,
+  cwd,
+  args: ['-e', 'process.stdout.write("ran")'],
+  env: {},
+  input: '',
+});
+const wevtutil = (file: string) => file.toLowerCase().endsWith('\\wevtutil.exe');
+type Call = (file: string, args: readonly string[], ...rest: unknown[]) => unknown;
+
+// The next job in the same job directory runs to a confirmed end: the directory is free.
+async function nextJobRuns(folder: string) {
+  const result = await nativeExecution(folder)(job(folder));
+  assert.equal(result.confirmedEnd, true);
+  assert.equal(result.code, 0);
+  assert.equal(result.stdout, 'ran');
+}
+// The next job is refused while the earlier one may still run.
+async function nextJobBlocked(folder: string) {
+  await assert.rejects(nativeExecution(folder)(job(folder)), UnconfirmedEnd);
+}
+
+test(
+  'Windows: a helper refused before any reservation is policy_blocked only with its record',
+  onWindows,
+  async (t) => {
+    const folder = jobDirectory(t);
+    const keeper = prepare(folder);
+    const flat = createHash('sha256').update(readFileSync(keeper)).digest('hex').toUpperCase();
+    for (const [log, outcome, evidence] of [
+      [() => blockRecord(keeper, flat, new Date().toISOString()), 'policy_blocked', 'recorded'],
+      [() => '', 'helper_start_failed', 'no_record'],
+    ] as const) {
+      await assert.rejects(
+        injected(
+          {
+            spawnSync: (original, file, args, ...rest) =>
+              file === keeper && (args as string[])[0] === 'birth'
+                ? refusedSync(file)
+                : (original as Call)(file, args as string[], ...rest),
+            execFileSync: (original, file, ...rest) =>
+              wevtutil(file) ? log() : (original as Call)(file, ...(rest as [string[]])),
+          },
+          () => nativeExecution(folder)(job(folder)),
+        ),
+        (error) => {
+          assert.ok(error instanceof HelperFailure);
+          assert.equal(error.record.outcome, outcome);
+          assert.equal(error.record.evidence, evidence);
+          assert.deepEqual(error.record.cause, {
+            call: 'birth',
+            executable: keeper,
+            code: 'UNKNOWN',
+            errno: -4094,
+            status: null,
+            signal: null,
+            detail: null,
+          });
+          return true;
+        },
+      );
+      // Nothing was reserved.
+      assert.equal(windows.recover(folder), undefined);
+    }
+    await nextJobRuns(folder);
+  },
+);
+
+test(
+  'Windows: a refused keeper whose reservation is retired releases the job directory',
+  onWindows,
+  async (t) => {
+    const folder = jobDirectory(t);
+    const keeper = prepare(folder);
+    await assert.rejects(
+      injected(
+        {
+          spawn: (original, file, args, ...rest) => {
+            if (file === keeper && (args as string[])[0] === 'stream') throw refusal(file);
+            return (original as Call)(file, args as string[], ...rest);
+          },
+          execFileSync: (original, file, ...rest) =>
+            wevtutil(file) ? '' : (original as Call)(file, ...(rest as [string[]])),
+        },
+        () => nativeExecution(folder)(job(folder)),
+      ),
+      (error) => {
+        assert.ok(error instanceof HelperFailure);
+        assert.equal(error.record.outcome, 'helper_start_failed');
+        assert.equal(error.record.cause.call, 'stream');
+        assert.equal(error.record.cause.code, 'UNKNOWN');
+        return true;
+      },
+    );
+    assert.equal(windows.inspect(windows.recover(folder)!).state, 'launch-failed');
+    await nextJobRuns(folder);
+  },
+);
+
+test(
+  'Windows: a refused keeper whose reservation cannot be retired stays unconfirmed and blocks',
+  onWindows,
+  async (t) => {
+    const folder = jobDirectory(t);
+    const keeper = prepare(folder);
+    await assert.rejects(
+      injected(
+        {
+          spawn: (original, file, args, ...rest) => {
+            if (file === keeper && (args as string[])[0] === 'stream') throw refusal(file);
+            return (original as Call)(file, args as string[], ...rest);
+          },
+          spawnSync: (original, file, args, ...rest) =>
+            file === keeper && ['seal', 'identity'].includes((args as string[])[0]!)
+              ? refusedSync(file)
+              : (original as Call)(file, args as string[], ...rest),
+          execFileSync: (original, file, ...rest) =>
+            wevtutil(file) ? '' : (original as Call)(file, ...(rest as [string[]])),
+        },
+        () => nativeExecution(folder)(job(folder)),
+      ),
+      (error) => {
+        assert.ok(error instanceof UnconfirmedEnd);
+        assert.equal(error.helper?.outcome, 'helper_start_failed');
+        assert.equal(error.helper?.cause.executable, keeper);
+        assert.ok(['seal', 'identity', 'stream'].includes(error.helper!.cause.call));
+        return true;
+      },
+    );
+    const state = windows.inspect(windows.recover(folder)!);
+    assert.ok(!['confirmed-end', 'launch-failed', 'crash-cleanup'].includes(state.state));
+    await nextJobBlocked(folder);
+  },
+);
+
+test(
+  'Linux: a keeper build that cannot start is helper_start_failed and reserves nothing',
+  onLinux,
+  async (t) => {
+    const folder = jobDirectory(t);
+    await assert.rejects(
+      injected(
+        {
+          spawnSync: (original, file, ...rest) =>
+            file === 'cc'
+              ? refusedSync('cc', 'ENOENT', -2)
+              : (original as Call)(file, ...(rest as [string[]])),
+        },
+        () => nativeExecution(folder)(job(folder)),
+      ),
+      (error) => {
+        assert.ok(error instanceof HelperFailure);
+        assert.deepEqual(error.record, {
+          outcome: 'helper_start_failed',
+          cause: {
+            call: 'compile',
+            executable: 'cc',
+            code: 'ENOENT',
+            errno: -2,
+            status: null,
+            signal: null,
+            detail: null,
+          },
+          evidence: 'not_offered',
+          policy: null,
+        });
+        return true;
+      },
+    );
+    assert.equal(posix.recover(folder), undefined);
+    await nextJobRuns(folder);
+  },
+);
+
+test(
+  'Linux: a keeper that never started is sealed and releases the job directory',
+  onLinux,
+  async (t) => {
+    const folder = jobDirectory(t);
+    await assert.rejects(
+      injected(
+        {
+          spawn: (original, file, args, ...rest) =>
+            (original as Call)(join(folder, 'no-such-keeper'), args as string[], ...rest),
+        },
+        () => nativeExecution(folder)(job(folder)),
+      ),
+      (error) => {
+        assert.ok(error instanceof HelperFailure);
+        assert.equal(error.record.outcome, 'helper_start_failed');
+        assert.equal(error.record.cause.call, 'keeper');
+        assert.equal(error.record.cause.code, 'ENOENT');
+        assert.equal(error.record.evidence, 'not_offered');
+        return true;
+      },
+    );
+    assert.equal(posix.inspect(posix.recover(folder)!).state, 'launch-failed');
+    await nextJobRuns(folder);
+  },
+);
+
+// A stand-in keeper that binds itself as the real one does and dies before any root.
+const BIND_AND_DIE = [
+  "const fs = require('node:fs');",
+  'const [folder, token] = process.argv.slice(1);',
+  "const boot = fs.readFileSync('/proc/sys/kernel/random/boot_id', 'utf8').trim();",
+  "const stat = fs.readFileSync('/proc/self/stat', 'utf8');",
+  "const start = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];",
+  "fs.writeFileSync(folder + '/keeper', [token, process.pid, boot + ':' + start].join('\\n'), { flag: 'wx' });",
+  'process.exit(2);',
+].join(' ');
+
+test(
+  'Linux: a keeper that bound itself and failed stays unconfirmed and blocks',
+  onLinux,
+  async (t) => {
+    const folder = jobDirectory(t);
+    await assert.rejects(
+      injected(
+        {
+          spawn: (original, _file, args, ...rest) =>
+            (original as Call)(
+              process.execPath,
+              ['-e', BIND_AND_DIE, ...(args as string[])],
+              ...rest,
+            ),
+        },
+        () => nativeExecution(folder)(job(folder)),
+      ),
+      (error) => {
+        assert.ok(error instanceof UnconfirmedEnd);
+        assert.equal(error.helper?.outcome, 'helper_start_failed');
+        assert.equal(error.helper?.cause.call, 'keeper');
+        assert.equal(error.helper?.cause.status, 2);
+        return true;
+      },
+    );
+    assert.equal(supervisor.inspect(supervisor.recover(folder)!).state, 'unconfirmed');
+    await nextJobBlocked(folder);
+  },
+);

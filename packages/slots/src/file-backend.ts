@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { SlotBackend } from '@temrax/core/execution';
 import type { IdentityProbe, ProcessIdentity } from '@temrax/supervisor/host';
-import { SlotRefusal } from './refusal.ts';
+import { identityRefusal, SlotRefusal } from './refusal.ts';
 
 export interface FileBackendOptions {
   /** Longest wait for the state lock while its owner lives or cannot be proven ended. */
@@ -119,8 +119,8 @@ export function fileSlotBackend(
     if (!lstatSync(location).isDirectory()) throw new SlotRefusal('state_unreadable');
     try {
       me ??= identity.current();
-    } catch {
-      throw new SlotRefusal('identity_unavailable');
+    } catch (error) {
+      throw identityRefusal(error);
     }
     return me;
   };

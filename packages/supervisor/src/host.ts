@@ -2,14 +2,35 @@
 // decisions 2, 6 and 8). Packages above the supervisor (slots) use this entry and never branch on
 // the platform themselves.
 import { spawnSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
-import { prepare } from './windows/compiler.ts';
+import { builtHelper, prepare } from './windows/compiler.ts';
+import { prepare as preparePosix } from './posix/compiler.ts';
 import { processIdentity, requirePlatform } from './posix/state.ts';
+import {
+  callCause,
+  classifyHelper,
+  HelperFailure,
+  helperFailureOf,
+  helperRecordOf,
+  LaunchUnconfirmed,
+} from './helper.ts';
+import type { HelperFailureRecord } from './helper.ts';
 import type { Command, State, Ticket } from './windows/index.ts';
 
 export type { Command, State, Ticket };
+export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed };
+export { policyContext } from './windows/policy.ts';
+export type { PolicyContext } from './windows/policy.ts';
+export type {
+  HelperCause,
+  HelperFailureRecord,
+  HelperOutcome,
+  PolicyEvidence,
+  PolicyRecord,
+} from './helper.ts';
 
 /** A process as the supervisor identifies it: process ID and the OS start identity. */
 export interface ProcessIdentity {
@@ -20,9 +41,14 @@ export interface ProcessIdentity {
 /** `ended` only when the operating system proves it; anything not proven is `unknown`. */
 export type IdentityState = 'living' | 'ended' | 'unknown';
 export interface IdentityProbe {
-  /** The calling process; throws `identity-unavailable` when the OS gives no identity. */
+  /**
+   * The calling process; throws a `HelperFailure` when the helper gave no identity, or
+   * `identity-unavailable` when the OS gives none.
+   */
   current(): ProcessIdentity;
   state(identity: ProcessIdentity): IdentityState;
+  /** The latest helper failure behind an `unknown` answer or a thrown `current`, or `null`. */
+  lastFailure?(): HelperFailureRecord | null;
 }
 export interface HostSupervisor {
   start(jobDirectory: string, command: Command, requestId?: string): Promise<Ticket>;
@@ -43,20 +69,43 @@ export const terminalStates: readonly State['state'][] = [
   'crash-cleanup',
 ];
 
+// One call of the helper at `helper`: its answer, or the classified failure with its cause.
+function helperCall(helper: string, args: readonly string[]) {
+  const since = Date.now();
+  const result = spawnSync(helper, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+  return {
+    status: result.error === undefined ? result.status : null,
+    stdout: result.stdout,
+    failure: (detail: string | null = null) =>
+      classifyHelper(callCause(args[0]!, helper, result, detail), since),
+  };
+}
+
 function windowsProbe(helperDirectory: string): IdentityProbe {
   let helper: string | undefined;
+  let failure: HelperFailure | undefined;
+  // A failed build stays this probe's answer: it is never rebuilt behind the caller's back.
+  let unbuilt: unknown;
   const run = (args: readonly string[]) => {
+    if (unbuilt !== undefined) throw unbuilt;
     if (helper === undefined) {
-      mkdirSync(helperDirectory, { recursive: true, mode: 0o700 });
-      helper = prepare(helperDirectory);
+      try {
+        mkdirSync(helperDirectory, { recursive: true, mode: 0o700 });
+        helper = prepare(helperDirectory);
+      } catch (error) {
+        if (error instanceof HelperFailure) failure = error;
+        unbuilt = error;
+        throw error;
+      }
     }
-    return spawnSync(helper, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+    return helperCall(helper, args);
   };
   return {
     current() {
       const answer = run(['birth', String(process.pid)]);
-      if (answer.status !== 0 || !windowsCreated.test(answer.stdout))
-        throw new Error('identity-unavailable');
+      if (answer.status !== 0) throw (failure = answer.failure());
+      if (!windowsCreated.test(answer.stdout))
+        throw (failure = answer.failure('unreadable-answer'));
       return { pid: process.pid, created: answer.stdout };
     },
     state(identity) {
@@ -64,12 +113,16 @@ function windowsProbe(helperDirectory: string): IdentityProbe {
       try {
         // The helper answers 0 for the same living process, 3 for a free PID, another creation
         // time or an exited process, and anything else when the OS query failed.
-        const status = run(['identity', String(identity.pid), identity.created]).status;
-        return status === 0 ? 'living' : status === 3 ? 'ended' : 'unknown';
+        const answer = run(['identity', String(identity.pid), identity.created]);
+        if (answer.status === 0) return 'living';
+        if (answer.status === 3) return 'ended';
+        failure = answer.failure();
+        return 'unknown';
       } catch {
         return 'unknown';
       }
     },
+    lastFailure: () => failure?.record ?? null,
   };
 }
 
@@ -91,6 +144,64 @@ const linuxProbe: IdentityProbe = {
     }
   },
 };
+
+/** One run of the helper's verbs: the steps that answered as required, and the failure. */
+export interface HelperExercise {
+  /** The helper that ran; `null` when none was built or found. */
+  readonly executable: string | null;
+  /** The steps that answered as required, in order: `build`, then the verbs. */
+  readonly steps: readonly string[];
+  /** The first step that did not, classified with its cause; `null` when all did. */
+  readonly failure: HelperFailureRecord | null;
+}
+
+// A refusal of the folder itself (redirected, owned by another user, a damaged build) is no
+// process failure; it is reported with its own message as the helper's cause.
+function buildFailure(error: unknown, folder: string): HelperFailureRecord {
+  if (error instanceof HelperFailure) return error.record;
+  const message = error instanceof Error ? error.message : null;
+  return classifyHelper(callCause('build', folder, {}, message), Date.now()).record;
+}
+
+/**
+ * Runs the helper verbs the supervisor needs, from the helper of `helperDirectory`, the artifact a
+ * job directory there uses. Windows: `birth` and `identity` of the calling process and `cleanup` of
+ * a job that does not exist, all without effect. Linux: the keeper's build; running it starts a
+ * job. With `build` false only a helper already built there runs, and nothing is written.
+ */
+export function exerciseHelper(helperDirectory: string, build: boolean): HelperExercise {
+  const steps: string[] = [];
+  let executable: string | undefined;
+  try {
+    if (build) {
+      mkdirSync(helperDirectory, { recursive: true, mode: 0o700 });
+      executable =
+        process.platform === 'win32' ? prepare(helperDirectory) : preparePosix(helperDirectory);
+      steps.push('build');
+    } else if (process.platform === 'win32') executable = builtHelper(helperDirectory);
+  } catch (error) {
+    return { executable: null, steps, failure: buildFailure(error, helperDirectory) };
+  }
+  if (executable === undefined) return { executable: null, steps, failure: null };
+  if (process.platform !== 'win32') return { executable, steps, failure: null };
+  const birth = helperCall(executable, ['birth', String(process.pid)]);
+  if (birth.status !== 0 || !windowsCreated.test(birth.stdout))
+    return {
+      executable,
+      steps,
+      failure: birth.failure(birth.status === 0 ? 'unreadable-answer' : null).record,
+    };
+  steps.push('birth');
+  for (const [verb, args] of [
+    ['identity', [String(process.pid), birth.stdout]],
+    ['cleanup', [randomUUID()]],
+  ] as const) {
+    const answer = helperCall(executable, [verb, ...args]);
+    if (answer.status !== 0) return { executable, steps, failure: answer.failure().record };
+    steps.push(verb);
+  }
+  return { executable, steps, failure: null };
+}
 
 /**
  * The identity probe of this host. On Windows the supervisor's native helper is built once into

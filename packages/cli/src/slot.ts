@@ -187,7 +187,7 @@ function acquisitionOption(options: ParsedOptions, name: string): string {
 }
 
 // A refusal of the slot API: a request outside the configuration is refused (3), everything else
-// blocks the job (2). The output names the code only.
+// blocks the job (2). The output names the code, and the cause of a helper failure behind it.
 function slotRefusal(
   host: Host,
   head: Record<string, unknown>,
@@ -204,6 +204,8 @@ function slotRefusal(
       ...(refused
         ? { refusal: error.code, message: 'the slot request is outside the configuration' }
         : { blocked: error.code }),
+      // A helper failure behind the refusal, with its cause unchanged.
+      ...(error.helper === null ? {} : { helper: error.helper }),
     }),
   );
   return exit;

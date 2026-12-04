@@ -24,10 +24,14 @@ import {
   type WindowHold,
 } from '@temrax/schema/slot-state';
 import {
+  HelperFailure,
+  helperFailureOf,
+  helperRecordOf,
   hostSupervisor,
   runEnvironment,
   identityProbe,
   terminalStates,
+  type HelperFailureRecord,
   type HostSupervisor,
   type IdentityProbe,
   type IdentityState,
@@ -52,7 +56,7 @@ import {
   type SlotRequest,
 } from './admission.ts';
 import { fileSlotBackend } from './file-backend.ts';
-import { SlotRefusal } from './refusal.ts';
+import { identityRefusal, SlotRefusal } from './refusal.ts';
 
 export interface SlotsOptions {
   /** Absolute state folder of the host, for example the CLI's `<home>/.temrax/state`. */
@@ -113,8 +117,15 @@ export type RunOutcome =
   | {
       readonly outcome: 'launch_failed' | 'crash_cleanup';
       readonly cancel: CancelRequest['reason'] | null;
+      /** The helper failure the launch failed on, its cause unchanged; the job is proven ended. */
+      readonly helper?: HelperFailureRecord;
     }
-  | { readonly outcome: 'unconfirmed'; readonly reason: string };
+  | {
+      readonly outcome: 'unconfirmed';
+      readonly reason: string;
+      /** The helper failure that left the end unproven, when one did. */
+      readonly helper?: HelperFailureRecord;
+    };
 export type CancelOutcome =
   | { readonly outcome: 'ended' }
   | { readonly outcome: 'unconfirmed'; readonly reason: 'end_unconfirmed' }
@@ -434,8 +445,8 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
     let me: ProcessIdentity;
     try {
       me = identity.current();
-    } catch {
-      throw new SlotRefusal('identity_unavailable');
+    } catch (error) {
+      throw identityRefusal(error);
     }
     const acquisition = randomBytes(16).toString('hex');
     const arrivedAt = Date.now();
@@ -680,6 +691,8 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       let outputAt = Date.now();
       let ticket: Ticket;
       let startFailed = false;
+      // The helper failure a reserved launch failed on: decisive only once the job's state is read.
+      let launchFailure: HelperFailure | undefined;
       try {
         ticket = await supervisor.start(jobDirectory(acquisition), {
           executable: command.executable,
@@ -702,6 +715,9 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         if (reserved === undefined || typeof reserved.slot !== 'string') {
           // Nothing was launched: withdraw the reservation, unless the record moved on.
           await withdraw();
+          // A helper failure before the supervisor reserved anything: the job never started.
+          if (error instanceof HelperFailure)
+            throw new SlotRefusal(error.record.outcome, error.record);
           const reason = error instanceof Error ? error.message : '';
           throw new SlotRefusal(
             reason === 'occupied'
@@ -709,10 +725,12 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
               : reason === 'identity-unavailable'
                 ? 'identity_unavailable'
                 : 'invalid_request',
+            helperRecordOf(error),
           );
         }
         ticket = reserved;
         startFailed = true;
+        launchFailure = helperFailureOf(error);
       }
       const job = { generation: ticket.generation, token: ticket.token };
       let jobRecorded = false;
@@ -755,14 +773,24 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           terminal = state;
           break;
         }
+        const helper =
+          (state.state === 'unconfirmed' ? state.helper : undefined) ?? launchFailure?.record;
+        const unconfirmed = (reason: string): RunOutcome =>
+          helper === undefined
+            ? { outcome: 'unconfirmed', reason }
+            : { outcome: 'unconfirmed', reason, helper };
         if (state.state === 'unconfirmed') {
-          if (!settling.has(state.reason)) return { outcome: 'unconfirmed', reason: state.reason };
+          if (!settling.has(state.reason)) return unconfirmed(state.reason);
           if (state.reason === 'writer-outstanding') {
             stallSince ??= now;
             if (now - Math.max(stallSince, outputAt) >= outputStallMs)
-              return { outcome: 'unconfirmed', reason: state.reason };
+              return unconfirmed(state.reason);
           }
         }
+        // A launch that failed on its helper is not waited out: unless the first cancellation
+        // already proves the reservation retired or the end confirmed, the hold keeps the job.
+        if (launchFailure !== undefined)
+          return unconfirmed(state.state === 'unconfirmed' ? state.reason : state.state);
         if (now >= nextReport) {
           nextReport = now + slots.reportIntervalMs;
           options.report?.(now - started);
@@ -776,6 +804,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
         return {
           outcome: terminal.state === 'launch-failed' ? 'launch_failed' : 'crash_cleanup',
           cancel,
+          ...(launchFailure === undefined ? {} : { helper: launchFailure.record }),
         };
       return {
         outcome: 'ended',
