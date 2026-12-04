@@ -55,6 +55,11 @@ export interface ExecutionRecord {
   readonly failure: HelperFailureRecord | null;
   /** `locked` exactly when the end is unconfirmed: nothing may reuse the job directory. */
   readonly jobDirectory: 'free' | 'locked';
+  /**
+   * Why the slot API stopped the job, when it did: an operator's request or the hold's runtime limit.
+   * A stopped command has no recorded completion, whatever its exit code.
+   */
+  readonly cancel: 'requested' | 'runtime_limit' | null;
   /** Whether the bound tree was still on disk unchanged once the command ended. */
   readonly tree: 'intact' | 'changed' | 'unknown';
   readonly environment: ExecutionEnvironment;
@@ -197,6 +202,7 @@ function checkRecord(value: Value): void {
       'exit',
       'failure',
       'jobDirectory',
+      'cancel',
       'tree',
       'environment',
       'endedAt',
@@ -205,6 +211,7 @@ function checkRecord(value: Value): void {
     !isDigest(value.dispatch) ||
     !executionOutcomes.includes(value.outcome as ExecutionOutcome) ||
     !['free', 'locked'].includes(value.jobDirectory as string) ||
+    !(value.cancel === null || value.cancel === 'requested' || value.cancel === 'runtime_limit') ||
     !['intact', 'changed', 'unknown'].includes(value.tree as string) ||
     !isEnvironment(value.environment) ||
     !isTimestamp(value.endedAt)

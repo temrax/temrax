@@ -30,7 +30,12 @@ const tools: ReadonlyMap<string, ToolCommand> = new Map([
   ['node', { executable: process.execPath, args: ['-e', testTool, '--'] }],
   ['toy-compiler', { executable: process.execPath, args: ['-e', 'process.exit(0)', '--'] }],
 ]);
-const environment = { TOY_PROFILE: 'toy-supervised' };
+// Nothing is inherited: the job receives exactly this environment.
+const environment = {
+  TOY_PROFILE: 'toy-supervised',
+  PATH: process.env.PATH ?? '',
+  ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot ?? '' } : {}),
+};
 
 test('a plan runs through the slot API and the supervisor and is journalled with receipts', async (t) => {
   const world = await executionWorld(t, {

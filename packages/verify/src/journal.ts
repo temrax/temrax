@@ -196,21 +196,45 @@ export interface JournalWriter {
   append(entry: StartEntry | EndEntry | InterruptedEntry): void;
 }
 
+/** How a journal line reaches the file: Node's `writeSync`, unless a test replaces it. */
+export type JournalWrite = (
+  descriptor: number,
+  bytes: Uint8Array,
+  offset: number,
+  length: number,
+) => number;
+
 /**
  * Creates the journal of a new run below `root` (an absolute folder): `<root>/<run>/journal`,
- * refused when the run's folder exists already. Every line reaches the disk before `append`
- * returns, so a start is on disk before its command can run.
+ * refused when the run's folder exists already. Every line reaches the disk whole before `append`
+ * returns, so a start is on disk before its command can run; a line that cannot be written whole
+ * throws, and the command does not start. Durability is that of the file's own flush: the folder
+ * entries are not flushed, so a power loss may lose a new run's journal, never a part of a line
+ * that `append` reported written.
  */
-export function createJournal(root: string, run: string): JournalWriter {
+export function createJournal(
+  root: string,
+  run: string,
+  writeBytes: JournalWrite = writeSync,
+): JournalWriter {
   if (!isAbsolute(root) || !runPattern.test(run)) throw invalid();
   const folder = join(root, run);
   mkdirSync(root, { recursive: true, mode: 0o700 });
   mkdirSync(folder, { mode: 0o700 });
   const file = join(folder, 'journal');
+  // Every byte of the line is written before it is flushed; a write that makes no progress throws,
+  // so `append` never returns with a part of a line on disk.
   const write = (line: string, flag: 'wx' | 'a') => {
+    const bytes = Buffer.from(line, 'utf8');
     const descriptor = openSync(file, flag, 0o600);
     try {
-      writeSync(descriptor, line);
+      let written = 0;
+      while (written < bytes.length) {
+        const count = writeBytes(descriptor, bytes, written, bytes.length - written);
+        if (!Number.isSafeInteger(count) || count <= 0 || count > bytes.length - written)
+          throw new Error('journal-write-incomplete');
+        written += count;
+      }
       fsyncSync(descriptor);
     } finally {
       closeSync(descriptor);

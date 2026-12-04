@@ -337,6 +337,32 @@ export async function isTreeIntact(target: GitRepository, commit: string) {
   return !(await holdsSpecialEntry(target, entries));
 }
 
+/**
+ * The untracked files in the working tree that the `.gitignore` files of the working tree do not
+ * ignore, each by its path as Git names it, against a fresh index read from the commit's tree (the
+ * repository's own index and exclude files are not read, as in `isWorkingTreeClean`). Empty folders
+ * are not listed.
+ */
+export async function untrackedFiles(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly string[]> {
+  const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+  try {
+    const index = join(folder, 'index');
+    await gitText(target, ['read-tree', commit], undefined, index);
+    const others = await gitText(
+      target,
+      ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z'],
+      undefined,
+      index,
+    );
+    return others.split('\0').filter((path) => path.length > 0);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
 /** Every file, link and folder of the commit's tree with its mode and object, as Git lists it. */
 export async function trackedEntries(
   target: GitRepository,

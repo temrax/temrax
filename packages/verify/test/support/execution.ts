@@ -21,6 +21,7 @@ import type { Hold, RunCommand, RunOptions, RunOutcome, Slots } from '@temrax/sl
 import {
   admitPlan,
   environmentProfileDigest,
+  loadJournal,
   localEvidenceStore,
   type AdapterGroup,
   type AdmittedPlan,
@@ -44,6 +45,8 @@ export interface Witnessed {
   readonly command: RunCommand;
   /** The step this command belongs to, by its last argument (the toy member or project). */
   readonly member: string;
+  /** The run's last journalled dispatch when the command was handed over, read from disk. */
+  readonly journal: { readonly sequence: number; readonly terminal: string | null } | null;
 }
 
 export const toyEnvironment = Object.freeze({ TOY_PROFILE: 'toy-profile-1' });
@@ -92,6 +95,8 @@ export interface ExecutionWorld {
   readonly journalRoot: string;
   readonly witnessed: Witnessed[];
   readonly released: string[];
+  /** Set to make every later hold release throw it. */
+  refuseRelease: { error: unknown };
   readonly acquired: { readonly request: string; readonly acquisition: string }[];
   /** Obligations for every admitted step: qualified, with a toy report for test steps. */
   obligations(
@@ -179,6 +184,7 @@ export async function executionWorld(
   const journalRoot = join(temporaryFolder(context, 'journal'), 'runs');
   const witnessed: Witnessed[] = [];
   const released: string[] = [];
+  const refuseRelease: { error: unknown } = { error: undefined };
   const acquired: { request: string; acquisition: string }[] = [];
   const checkout = world.toy.repository;
   const obligations: ExecutionWorld['obligations'] = (change = () => ({})) =>
@@ -191,6 +197,7 @@ export async function executionWorld(
           : null,
       ...change(step),
     }));
+  const run = '0123456789abcdef0123456789abcdef';
   const input: ExecutionWorld['input'] = (scripts, overrides = {}) => {
     const queues = new Map(
       Object.entries(scripts).map(([member, script]) => [
@@ -216,7 +223,15 @@ export async function executionWorld(
               .at(-1)!
               .replace(/\.test\.ts$/u, '');
             const key = command.args.includes('--toy-compile') ? 'build' : member;
-            const call = { index: witnessed.length, acquisition, command, member: key };
+            let journal: Witnessed['journal'] = null;
+            try {
+              const last = loadJournal(journalRoot, run).dispatches.at(-1);
+              if (last)
+                journal = { sequence: last.sequence, terminal: last.terminal?.entry ?? null };
+            } catch {
+              journal = null;
+            }
+            const call = { index: witnessed.length, acquisition, command, member: key, journal };
             witnessed.push(call);
             const queue = queues.get(key);
             const script = queue && queue.length > 1 ? queue.shift()! : queue?.[0];
@@ -229,6 +244,7 @@ export async function executionWorld(
             return false;
           },
           async release() {
+            if (refuseRelease.error !== undefined) throw refuseRelease.error;
             released.push(acquisition);
           },
         };
@@ -247,7 +263,7 @@ export async function executionWorld(
       policy: () => null,
     };
     return {
-      run: '0123456789abcdef0123456789abcdef',
+      run,
       admission: admitted,
       obligations: obligations(),
       checkout: { repository: checkout, git: world.toy.git },
@@ -275,6 +291,7 @@ export async function executionWorld(
     journalRoot,
     witnessed,
     released,
+    refuseRelease,
     acquired,
     obligations,
     input,

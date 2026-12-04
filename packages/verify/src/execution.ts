@@ -1,12 +1,22 @@
 // Execution of an admitted verification plan (REQ-VERIFY-007, -011, -013; claims 9 and 18; record
 // 0004 decisions 5, 6 and 11; record 0007 decision 8). Each obligation runs through the slot API and
-// so through the supervisor; each dispatch is journalled before its command starts, and on a
-// recorded completion it gets a step record with its receipt. What the supervisor reported (the
-// outcome class, a helper failure, the environment) is kept beside it. A run never turns green
-// without usable results or cases, never retries a helper, supervisor or slot failure, and stops
-// at red evidence or at any end it cannot confirm.
-import { lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { isAbsolute, join, relative } from 'node:path';
+// so through the supervisor, with exactly the bound environment; each dispatch is journalled before
+// its command starts, and on a recorded completion it gets a step record with its receipt. What the
+// supervisor reported (the outcome class, a helper failure, a stop, the environment) is kept beside
+// it. One check decides before and after every dispatch whether the run still has what the binding
+// names: head, tree, no foreign file, the environment and the tools. A run never turns green without
+// usable results or cases, never retries a helper, supervisor or slot failure, and stops at red
+// evidence or at any end it cannot confirm.
+import {
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { isAbsolute, join, relative, sep } from 'node:path';
 import type {
   EvidenceStore,
   Qualification,
@@ -23,7 +33,6 @@ import type {
 } from '@temrax/schema/verify';
 import { SlotRefusal, type Hold, type RunOutcome, type Slots } from '@temrax/slots';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
-import { runEnvironment } from '@temrax/supervisor/host';
 import type { Admission } from './admission.ts';
 import { canonicalJson, checkedRecord, recordDigest, sha256 } from './canonical.ts';
 import {
@@ -35,8 +44,10 @@ import {
 } from './execution-record.ts';
 import {
   isTreeIntact,
+  isWorkingTreeClean,
   resolveCommit,
   trackedEntries,
+  untrackedFiles,
   type GitRepository,
   type TrackedEntry,
 } from './git.ts';
@@ -76,7 +87,10 @@ export interface ExecutionInput {
   /** The trusted stack adapter bound to the same tree; it reads the reports into evidence. */
   readonly adapter: StackAdapter;
   readonly slots: Slots;
-  /** The environment profile: tools by name and the explicit environment of every step. */
+  /**
+   * The environment profile: tools by name and the explicit environment of every step. A command
+   * receives exactly this environment and its resources' run environment, nothing inherited.
+   */
   readonly tools: ReadonlyMap<string, ToolCommand>;
   readonly environment: Readonly<Record<string, string>>;
   readonly store: EvidenceStore;
@@ -98,7 +112,8 @@ export type BlockReason =
   | 'no_results'
   | 'interrupted'
   | 'slot_refused'
-  | 'tree_changed';
+  | 'tree_changed'
+  | 'profile_changed';
 /** One dispatch of an obligation, as journalled. */
 export interface Attempt {
   readonly attempt: 1 | 2;
@@ -140,6 +155,13 @@ export type RunVerdict =
       readonly reason:
         'runner_unqualified' | 'window_missing' | 'no_results' | 'interrupted' | 'stale_plan';
     };
+/** A slot hold whose release was refused: its job directory stays, with the refusal's cause. */
+export interface ReleaseFailure {
+  readonly acquisition: string;
+  /** The slot API's refusal code, or `null` for anything else it threw. */
+  readonly code: string | null;
+  readonly helper: HelperFailureRecord | null;
+}
 export type ExecutionRun =
   | ({
       readonly outcome: 'executed';
@@ -147,8 +169,10 @@ export type ExecutionRun =
       /** The journal file of this run. */
       readonly journal: string;
       readonly obligations: readonly ObligationResult[];
-      /** Slot holds left with an unconfirmed end: their job directories stay locked. */
+      /** Slot holds left with an unconfirmed end or a refused release: they stay locked. */
       readonly locked: readonly string[];
+      /** Releases the slot API refused; any makes the run `blocked` (`interrupted`). */
+      readonly releases: readonly ReleaseFailure[];
     } & RunVerdict)
   | {
       readonly outcome: 'refused';
@@ -165,29 +189,9 @@ const sortedEntries = (values: Readonly<Record<string, string>>) =>
     .sort()
     .map((name) => [name, sha256(values[name]!)]);
 
-/**
- * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
- * every tool with the SHA-256 of its executable and of each absolute file among its arguments. The
- * binding's `profile` must be this digest: a plan approved for one profile never runs with another.
- */
-export function environmentProfileDigest(
-  environment: Readonly<Record<string, string>>,
-  tools: ReadonlyMap<string, ToolCommand>,
-): string {
-  const toolDigests = [...tools.keys()].sort().map((name) => [name, toolDigest(tools.get(name)!)]);
-  return sha256(canonicalJson({ environment: sortedEntries(environment), tools: toolDigests }));
-}
-
-const fileDigests = new Map<string, string>();
 function fileDigest(path: string): string {
-  const known = fileDigests.get(path);
-  const status = lstatSync(path, { bigint: true });
-  const key = `${path}\0${status.size}\0${status.mtimeNs}\0${status.ino}`;
-  if (known !== undefined && known.startsWith(key + '\0')) return known.slice(key.length + 1);
-  if (!status.isFile()) throw new TypeError('A tool file must be a regular file');
-  const digest = sha256(readFileSync(path));
-  fileDigests.set(path, key + '\0' + digest);
-  return digest;
+  if (!lstatSync(path).isFile()) throw new TypeError('A tool file must be a regular file');
+  return sha256(readFileSync(path));
 }
 
 function toolDigest(tool: ToolCommand): string {
@@ -198,6 +202,20 @@ function toolDigest(tool: ToolCommand): string {
   );
 }
 
+/**
+ * The digest of an environment profile: every variable by name with the SHA-256 of its value, and
+ * every tool with the SHA-256 of its executable and of each absolute file among its arguments, read
+ * now. The binding's `profile` must be this digest before every dispatch: a plan approved for one
+ * profile never runs with another, and a tool file changed during the run stops it.
+ */
+export function environmentProfileDigest(
+  environment: Readonly<Record<string, string>>,
+  tools: ReadonlyMap<string, ToolCommand>,
+): string {
+  const toolDigests = [...tools.keys()].sort().map((name) => [name, toolDigest(tools.get(name)!)]);
+  return sha256(canonicalJson({ environment: sortedEntries(environment), tools: toolDigests }));
+}
+
 function isInside(folder: string, path: string): boolean {
   const between = relative(folder, path);
   return between === '' || (!between.startsWith('..') && !isAbsolute(between));
@@ -205,22 +223,46 @@ function isInside(folder: string, path: string): boolean {
 
 const local = (checkout: string, path: string) => join(checkout, ...path.split('/'));
 const trimmed = (path: string) => (path.endsWith('/') ? path.slice(0, -1) : path);
+// Paths compared as a case-insensitive file system would: a name that differs only in case or
+// Unicode form from a tracked one names the same file there.
+const folded = (path: string) => path.normalize('NFC').toLowerCase();
 
 /**
- * Whether an output or report path may be removed and written: it is no tracked file and holds
- * none, and no folder on its way inside the checkout is a link.
+ * Whether an output or report path may be removed and written right now: no tracked entry has its
+ * name or lies below it (compared without regard to case or Unicode form), and every entry on its
+ * way that exists is exactly what its name says: no link or junction, no file where a folder must
+ * be, and a real path inside the checkout that equals its name (no case or short-name alias).
  */
-function outputIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: string): boolean {
+function pathIsSafe(checkout: string, tracked: readonly TrackedEntry[], path: string): boolean {
   const own = trimmed(path);
   if (own.length === 0) return false;
-  if (tracked.some((entry) => entry.path === own || entry.path.startsWith(own + '/'))) return false;
+  const key = folded(own);
+  if (
+    tracked.some((entry) => folded(entry.path) === key || folded(entry.path).startsWith(key + '/'))
+  )
+    return false;
+  let root: string;
+  try {
+    root = realpathSync.native(checkout);
+  } catch {
+    return false;
+  }
   const parts = own.split('/');
-  for (let index = 1; index < parts.length; index += 1) {
-    const folder = local(checkout, parts.slice(0, index).join('/'));
+  for (let index = 1; index <= parts.length; index += 1) {
+    const name = parts.slice(0, index).join('/');
+    const entry = local(checkout, name);
+    let status;
     try {
-      if (!lstatSync(folder).isDirectory()) return false;
+      status = lstatSync(entry);
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      // Nothing exists from here on: nothing can redirect a removal or a write below it.
+      return (error as NodeJS.ErrnoException).code === 'ENOENT';
+    }
+    if (status.isSymbolicLink()) return false;
+    if (index < parts.length && !status.isDirectory()) return false;
+    try {
+      if (relative(root, realpathSync.native(entry)).split(sep).join('/') !== name) return false;
+    } catch {
       return false;
     }
   }
@@ -232,6 +274,7 @@ function prepareOutputs(checkout: string, paths: readonly string[], report: stri
   for (const path of paths)
     rmSync(local(checkout, trimmed(path)), { recursive: true, force: true });
   if (report !== null) {
+    rmSync(local(checkout, report), { recursive: true, force: true });
     const parts = report.split('/');
     if (parts.length > 1)
       mkdirSync(local(checkout, parts.slice(0, -1).join('/')), { recursive: true });
@@ -274,31 +317,40 @@ interface Classified {
   readonly outcome: ExecutionOutcome;
   readonly exit: number | null;
   readonly failure: HelperFailureRecord | null;
+  /** Why the slot API stopped the job, when it did. */
+  readonly cancel: 'requested' | 'runtime_limit' | null;
   /** Captured output was complete; a stdout report needs it. */
   readonly complete: boolean;
 }
 
+// Refusals the slot API gives before it reserves a start: the job provably never started. Any
+// other refusal may come once the job exists, so its end is not proven.
+const beforeLaunch: ReadonlySet<string> = new Set([
+  'deadline_passed',
+  'cancelled',
+  'cancel_requested',
+  'run_active',
+  'not_held',
+  'not_holder',
+  'invalid_request',
+  'identity_unavailable',
+]);
+
 /** The outcome class of one protected run, from what the slot API returned or threw. */
 function classifyRun(result: RunOutcome | unknown, thrown: boolean): Classified {
+  const none = { exit: null, failure: null, cancel: null, complete: false } as const;
   if (thrown) {
     if (result instanceof SlotRefusal) {
       if (
         (result.code === 'helper_start_failed' || result.code === 'policy_blocked') &&
         result.helper
       )
-        return {
-          outcome: result.helper.outcome,
-          exit: null,
-          failure: result.helper,
-          complete: false,
-        };
-      if (result.code === 'end_unconfirmed')
-        return { outcome: 'end_unconfirmed', exit: null, failure: result.helper, complete: false };
-      // Every other refusal of `run` comes before a launch: the job never started.
-      return { outcome: 'launch_refused', exit: null, failure: null, complete: false };
+        return { ...none, outcome: result.helper.outcome, failure: result.helper };
+      if (beforeLaunch.has(result.code)) return { ...none, outcome: 'launch_refused' };
+      return { ...none, outcome: 'end_unconfirmed', failure: result.helper };
     }
     // Anything else is not proven: the end stays unconfirmed (fail closed).
-    return { outcome: 'end_unconfirmed', exit: null, failure: null, complete: false };
+    return { ...none, outcome: 'end_unconfirmed' };
   }
   const run = result as RunOutcome;
   switch (run.outcome) {
@@ -307,22 +359,20 @@ function classifyRun(result: RunOutcome | unknown, thrown: boolean): Classified 
         outcome: 'ended',
         exit: run.exitCode,
         failure: null,
+        cancel: run.cancel,
         complete: run.output === 'complete',
       };
     case 'launch_failed':
     case 'crash_cleanup':
       if (run.helper !== undefined)
-        return { outcome: run.helper.outcome, exit: null, failure: run.helper, complete: false };
-      return run.outcome === 'launch_failed'
-        ? { outcome: 'launch_refused', exit: null, failure: null, complete: false }
-        : { outcome: 'ended', exit: null, failure: null, complete: false };
-    case 'unconfirmed':
+        return { ...none, outcome: run.helper.outcome, failure: run.helper, cancel: run.cancel };
       return {
-        outcome: 'end_unconfirmed',
-        exit: null,
-        failure: run.helper ?? null,
-        complete: false,
+        ...none,
+        outcome: run.outcome === 'launch_failed' ? 'launch_refused' : 'ended',
+        cancel: run.cancel,
       };
+    case 'unconfirmed':
+      return { ...none, outcome: 'end_unconfirmed', failure: run.helper ?? null };
   }
 }
 
@@ -338,14 +388,16 @@ const blockedReasons: Readonly<
   interrupted: 'interrupted',
   slot_refused: 'interrupted',
   tree_changed: 'stale_plan',
+  profile_changed: 'stale_plan',
 };
 
-function verdictOf(results: readonly ObligationResult[]): RunVerdict {
+function verdictOf(results: readonly ObligationResult[], released: boolean): RunVerdict {
   if (results.some((result) => result.outcome === 'failed'))
     return { verdict: 'failed', reason: 'red_evidence' };
   const blocked = results.find((result) => result.outcome === 'blocked');
   if (blocked !== undefined) return { verdict: 'blocked', reason: blockedReasons[blocked.reason] };
-  if (results.some((result) => result.outcome === 'not_run'))
+  // A run that stopped early, or whose hold could not be given back, is interrupted.
+  if (!released || results.some((result) => result.outcome === 'not_run'))
     return { verdict: 'blocked', reason: 'interrupted' };
   // Never green without cases: at least one passed case among the obligations (claim 18).
   const cases = results.reduce(
@@ -364,7 +416,7 @@ const mayRetry = (step: StepBody) =>
 /**
  * Executes the obligations of an admitted plan. Refuses before anything starts when the obligations
  * are not exactly the admitted steps, the environment profile is not the bound one, the checkout no
- * longer holds the bound head and tree, or the journal would lie inside the checkout.
+ * longer holds exactly the bound head and tree, or the journal would lie inside the checkout.
  */
 export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> {
   const { admission, checkout } = input;
@@ -389,42 +441,39 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
   if (seen.size !== admitted.size) return { outcome: 'refused', reason: 'unbound_obligations' };
   if (Object.keys(input.environment).length === 0)
     return { outcome: 'refused', reason: 'profile_mismatch' };
-  let profile: string;
-  try {
-    profile = environmentProfileDigest(input.environment, input.tools);
-  } catch {
-    // A tool whose executable or files cannot be read is no profile at all.
-    return { outcome: 'refused', reason: 'profile_mismatch' };
-  }
-  if (profile !== binding.profile) return { outcome: 'refused', reason: 'profile_mismatch' };
-  const intact = async () =>
-    (await resolveCommit(checkout, 'HEAD')) === binding.head &&
-    (await isTreeIntact(checkout, binding.head));
-  if (!(await intact())) return { outcome: 'refused', reason: 'tree_changed' };
+  const context: RunContext = {
+    input,
+    binding,
+    journal: null,
+    tracked: [],
+    policy: null,
+    now,
+    sequence: 0,
+    hold: null,
+    written: new Set(),
+    locked: [],
+    releases: [],
+    stop: false,
+  };
+  // Before anything starts: the working tree exactly clean, as at admission.
+  const start = await boundState(context, 'start');
+  if (start !== null)
+    return {
+      outcome: 'refused',
+      reason: start === 'profile_changed' ? 'profile_mismatch' : 'tree_changed',
+    };
 
-  const tracked = await trackedEntries(checkout, binding.head);
-  const journal = createJournal(input.journal, input.run);
-  const policy = input.host.policy();
+  context.tracked = await trackedEntries(checkout, binding.head);
+  context.journal = createJournal(input.journal, input.run);
+  context.policy = input.host.policy();
   const obligations = [...input.obligations].sort(
     (one, two) =>
       order[one.step.class] - order[two.step.class] ||
       Number(one.step.needs.window) - Number(two.step.needs.window) ||
       (one.step.id < two.step.id ? -1 : 1),
   );
-  const context: RunContext = {
-    input,
-    binding,
-    journal,
-    tracked,
-    policy,
-    now,
-    intact,
-    sequence: 0,
-    hold: null,
-    locked: [],
-    stop: false,
-  };
   const results: ObligationResult[] = [];
+  let released = true;
   try {
     for (const obligation of obligations) {
       if (context.stop) {
@@ -434,30 +483,66 @@ export async function executePlan(input: ExecutionInput): Promise<ExecutionRun> 
       results.push(await runObligation(context, obligation));
     }
   } finally {
-    await releaseHold(context);
+    released = await releaseHold(context);
   }
   return {
     outcome: 'executed',
     run: input.run,
-    journal: journal.file,
+    journal: context.journal.file,
     obligations: results,
     locked: context.locked,
-    ...verdictOf(results),
+    releases: context.releases,
+    ...verdictOf(results, released && context.releases.length === 0),
   };
 }
 
 interface RunContext {
   readonly input: ExecutionInput;
   readonly binding: PlanBinding;
-  readonly journal: JournalWriter;
-  readonly tracked: readonly TrackedEntry[];
-  readonly policy: PolicyState | null;
+  journal: JournalWriter | null;
+  tracked: readonly TrackedEntry[];
+  policy: PolicyState | null;
   readonly now: () => Date;
-  readonly intact: () => Promise<boolean>;
   sequence: number;
   hold: { readonly hold: Hold; readonly window: boolean } | null;
-  locked: string[];
+  /** Output and report paths of the obligations dispatched so far: the only untracked files allowed. */
+  readonly written: Set<string>;
+  readonly locked: string[];
+  readonly releases: ReleaseFailure[];
   stop: boolean;
+}
+
+/**
+ * Whether the checkout and the profile are still what the binding names: `null`, or why not. At the
+ * start the working tree must be exactly clean (as at admission); before and after each dispatch it
+ * must hold the bound head and tree, and its only untracked, not ignored files are the outputs and
+ * reports of obligations already dispatched. Before the start and before each dispatch the
+ * environment and the tools, read again, must give the bound profile digest.
+ */
+async function boundState(
+  context: RunContext,
+  moment: 'start' | 'before' | 'after',
+): Promise<'tree_changed' | 'profile_changed' | null> {
+  const { input, binding } = context;
+  const checkout = input.checkout;
+  if (moment !== 'after') {
+    let profile: string;
+    try {
+      profile = environmentProfileDigest(input.environment, input.tools);
+    } catch {
+      return 'profile_changed';
+    }
+    if (profile !== binding.profile) return 'profile_changed';
+  }
+  if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
+  if (moment === 'start')
+    return (await isWorkingTreeClean(checkout, binding.head)) ? null : 'tree_changed';
+  if (!(await isTreeIntact(checkout, binding.head))) return 'tree_changed';
+  const allowed = [...context.written];
+  const foreign = (await untrackedFiles(checkout, binding.head)).filter(
+    (path) => !allowed.some((written) => path === written || path.startsWith(written + '/')),
+  );
+  return foreign.length === 0 ? null : 'tree_changed';
 }
 
 async function releaseHold(context: RunContext): Promise<boolean> {
@@ -467,9 +552,14 @@ async function releaseHold(context: RunContext): Promise<boolean> {
   try {
     await current.hold.release();
     return true;
-  } catch {
+  } catch (error) {
     // A hold that cannot be released keeps its job directory; nothing else runs in it.
     context.locked.push(current.hold.acquisition);
+    context.releases.push({
+      acquisition: current.hold.acquisition,
+      code: error instanceof SlotRefusal ? error.code : null,
+      helper: error instanceof SlotRefusal ? error.helper : null,
+    });
     return false;
   }
 }
@@ -518,10 +608,6 @@ async function runObligation(
   if (qualification.outcome !== 'qualified') return blocked(qualification.reason);
   const tool = context.input.tools.get(step.command.tool);
   if (tool === undefined) return blocked('tool_unresolved');
-  const checkout = context.input.checkout.repository;
-  const writable = [...step.outputs, ...(report === null ? [] : [report.path])];
-  if (!writable.every((path) => outputIsSafe(checkout, context.tracked, path)))
-    return blocked('output_unsafe');
   if (step.class === 'test' && report === null) return blocked('no_results');
 
   const attempts: Attempt[] = [];
@@ -567,7 +653,7 @@ type Dispatched =
       readonly kind: 'blocked';
       readonly attempt: Attempt | null;
       readonly reason: BlockReason;
-      /** Whether the run stops: an interruption, a refused slot or a changed tree. */
+      /** Whether the run stops: anything but a missing usable result of this obligation alone. */
       readonly stop: boolean;
     };
 
@@ -578,17 +664,23 @@ async function dispatchOnce(
   attempt: 1 | 2,
 ): Promise<Dispatched> {
   const { input, binding } = context;
+  const journal = context.journal!;
   const { step, report } = obligation;
   const checkout = input.checkout.repository;
-  // The bound tree is checked right before the command starts.
-  if (!(await context.intact()))
-    return { kind: 'blocked', attempt: null, reason: 'tree_changed', stop: true };
+  const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
+  // The binding is checked right before the command starts, on every attempt.
+  const before = await boundState(context, 'before');
+  if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
+  // Every path the step may write is checked right before anything is removed, on every attempt:
+  // an earlier attempt may have left a link on the way.
+  if (!writable.every((path) => pathIsSafe(checkout, context.tracked, path)))
+    return { kind: 'blocked', attempt: null, reason: 'output_unsafe', stop: attempt > 1 };
   const hold = await holdFor(context, step);
   if (hold === null) return { kind: 'blocked', attempt: null, reason: 'slot_refused', stop: true };
   prepareOutputs(checkout, step.outputs, report?.path ?? null);
-  if (report !== null) rmSync(local(checkout, report.path), { recursive: true, force: true });
+  for (const path of writable) context.written.add(path);
 
-  const extra = { ...hold.environment, ...input.environment };
+  const environment = { ...hold.environment, ...input.environment };
   const dispatch: Dispatch = {
     schemaVersion: 1,
     kind: 'dispatch',
@@ -600,7 +692,7 @@ async function dispatchOnce(
     approval: input.admission.approval,
     effective: {
       inputs: inputsDigest(binding.tree, step, context.tracked),
-      environment: sha256(canonicalJson(sortedEntries(runEnvironment(extra)))),
+      environment: sha256(canonicalJson(sortedEntries(environment))),
       tool: toolDigest(tool),
     },
     acquisition: hold.acquisition,
@@ -608,8 +700,8 @@ async function dispatchOnce(
   };
   const dispatchDigest = recordDigest(checkedRecord(dispatch, 'dispatch'));
   await store(context, canonicalJson(dispatch));
-  // Journalled at start: on disk before the command can run (REQ-VERIFY-007).
-  context.journal.append({ entry: 'start', sequence: dispatch.sequence, dispatch: dispatchDigest });
+  // Journalled at start: on disk, whole, before the command can run (REQ-VERIFY-007).
+  journal.append({ entry: 'start', sequence: dispatch.sequence, dispatch: dispatchDigest });
 
   const stdout: Buffer[] = [];
   let stdoutBytes = 0;
@@ -623,6 +715,8 @@ async function dispatchOnce(
         cwd: local(checkout, step.command.cwd),
         args: [...tool.args, ...step.command.args],
         env: input.environment,
+        // Exactly the bound environment: nothing of the verifier's own environment reaches the job.
+        inherit: false,
       },
       {
         output(channel, bytes) {
@@ -644,7 +738,11 @@ async function dispatchOnce(
     context.locked.push(hold.acquisition);
     context.hold = null;
   }
-  const tree = ended ? ((await context.intact()) ? 'intact' : 'changed') : 'unknown';
+  const tree = ended
+    ? (await boundState(context, 'after')) === null
+      ? 'intact'
+      : 'changed'
+    : 'unknown';
   const execution: ExecutionRecord = {
     schemaVersion: 1,
     kind: 'verify-execution',
@@ -653,6 +751,7 @@ async function dispatchOnce(
     exit: classified.exit,
     failure: classified.failure,
     jobDirectory: classified.outcome === 'end_unconfirmed' ? 'locked' : 'free',
+    cancel: classified.cancel,
     tree,
     environment: {
       platform: input.host.platform,
@@ -672,9 +771,10 @@ async function dispatchOnce(
     record,
     outcome: classified.outcome,
   });
-  // No recorded completion: no receipt, never green, never retried (REQ-VERIFY-007, -013).
-  if (!ended || classified.exit === null) {
-    context.journal.append({
+  // No recorded completion: no receipt, never green, never retried (REQ-VERIFY-007, -013). A job
+  // the slot API stopped (its runtime limit or a requested cancellation) is one, whatever its exit.
+  if (!ended || classified.exit === null || classified.cancel !== null) {
+    journal.append({
       entry: 'interrupted',
       sequence: dispatch.sequence,
       dispatch: dispatchDigest,
@@ -684,11 +784,12 @@ async function dispatchOnce(
   }
   const exit = classified.exit;
 
-  // The report: the step's own file, or its captured stdout saved at the report path.
+  // The report: the step's own file, or its captured stdout saved at the report path, written only
+  // while the path is still safe.
   let reportData: Buffer | null = null;
   if (report !== null) {
     if (report.stdout) {
-      if (classified.complete && !overflow) {
+      if (classified.complete && !overflow && pathIsSafe(checkout, context.tracked, report.path)) {
         try {
           writeFileSync(local(checkout, report.path), Buffer.concat(stdout), { flag: 'wx' });
           reportData = reportBytes(checkout, report.path);
@@ -738,7 +839,7 @@ async function dispatchOnce(
   };
   const recordText = canonicalJson(checkedRecord(record, 'step-record'));
   const recordDigestValue = await store(context, recordText);
-  context.journal.append({
+  journal.append({
     entry: 'end',
     sequence: dispatch.sequence,
     dispatch: dispatchDigest,

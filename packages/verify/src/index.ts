@@ -90,6 +90,7 @@ export {
   type JournalHeader,
   type JournalledDispatch,
   type JournalRefusalCode,
+  type JournalWrite,
   type JournalWriter,
   type StartEntry,
 } from './journal.ts';
@@ -119,6 +120,7 @@ export {
   type ExecutionRun,
   type Obligation,
   type ObligationResult,
+  type ReleaseFailure,
   type RunVerdict,
   type ToolCommand,
 } from './execution.ts';

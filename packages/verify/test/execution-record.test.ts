@@ -36,6 +36,7 @@ const ended: ExecutionRecord = {
   exit: 0,
   failure: null,
   jobDirectory: 'free',
+  cancel: null,
   tree: 'intact',
   environment: {
     platform: 'win32',
@@ -104,6 +105,8 @@ test('each outcome class reads with its own failure, lock and tree state', () =>
     startFailed,
     unconfirmed,
     { ...unconfirmed, failure: null },
+    { ...ended, cancel: 'runtime_limit' as const },
+    { ...ended, exit: 1, cancel: 'requested' as const },
     refused,
   ])
     assert.deepEqual(readExecutionRecord(executionRecordText(record)), record);
@@ -137,6 +140,8 @@ test('a record that breaks a rule of the outcome classes is refused', () => {
     { ...ended, exit: 4294967296 },
     { ...ended, outcome: 'stopped' },
     { ...ended, tree: 'dirty' },
+    { ...ended, cancel: 'stopped' },
+    { ...ended, cancel: undefined },
     // Closed structure, value forms.
     { ...ended, extra: true },
     { ...ended, kind: 'verify-dispatch' },

@@ -2,23 +2,30 @@
 // completion, the outcome class of every dispatch, the retry rule (REQ-VERIFY-013), red evidence
 // ending the run, helper, supervisor and slot failures never retried and never green.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseVerifyRecord } from '@temrax/schema/verify';
 import { SlotRefusal } from '@temrax/slots';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
-import { executePlan, loadJournal, readExecutionRecord, type ExecutionRun } from '../src/index.ts';
+import {
+  environmentProfileDigest,
+  executePlan,
+  loadJournal,
+  readExecutionRecord,
+  type ExecutionRun,
+} from '../src/index.ts';
 import {
   ends,
   executionWorld,
   groupsWithCriterion,
   toyHelper,
   toyHostDigest,
+  toyEnvironment,
   toyReport,
   type ExecutionWorld,
 } from './support/execution.ts';
-import { toyGroups } from './support/world.ts';
+import { temporaryFolder, toyGroups } from './support/world.ts';
 
 const green = toyReport({ passed: 3, failed: 0 });
 const red = toyReport({ passed: 2, failed: 1 });
@@ -356,34 +363,217 @@ test('a command that changes the bound tree leaves nothing to trust after it', a
   assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
 });
 
-test('stale outputs and reports are removed before the command; tracked ones are never touched', async (t) => {
+test('stale outputs and reports of an earlier attempt are removed before the next; tracked ones are never touched', async (t) => {
   const world = await executionWorld(t);
   const checkout = world.world.toy.repository;
-  mkdirSync(join(checkout, 'toy/dist'), { recursive: true });
-  writeFileSync(join(checkout, 'toy/dist/stale.js'), 'stale\n');
-  mkdirSync(join(checkout, '.toy-reports'), { recursive: true });
-  writeFileSync(join(checkout, '.toy-reports/beta.json'), green);
-  // The beta step writes no report: the stale green report must not count.
-  const run = executed(await executePlan(world.input({ ...allGreen, beta: [ends(0), ends(0)] })));
-  assert.equal(existsSync(join(checkout, 'toy/dist/stale.js')), false);
+  // Attempt 1 writes a green report and a build output but fails; attempt 2 writes no report: the
+  // stale green report must not count.
+  const run = executed(
+    await executePlan(
+      world.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => {
+          mkdirSync(join(root, 'toy/dist'), { recursive: true });
+          writeFileSync(join(root, 'toy/dist/built.js'), 'built\n');
+        }),
+        beta: [ends(1, green), ends(0)],
+      }),
+    ),
+  );
+  assert.equal(existsSync(join(checkout, '.toy-reports/beta.json')), false);
   const beta = result(run, world, 'beta');
   assert.ok(beta.outcome === 'blocked' && beta.reason === 'no_results');
-  // A report path naming a tracked file blocks the obligation before any dispatch.
-  const tracked = await executionWorld(t);
-  const obligations = tracked.obligations((step) =>
-    step.class === 'test' ? { report: { path: 'docs/toy.md', stdout: true } } : {},
+  // A report path naming a tracked file, or the same file in another case, blocks the obligation
+  // before any dispatch.
+  for (const path of ['docs/toy.md', 'DOCS/toy.md', 'Docs/new-report.json']) {
+    const tracked = await executionWorld(t);
+    const obligations = tracked.obligations((step) =>
+      step.class === 'test' ? { report: { path, stdout: true } } : {},
+    );
+    const refused = executed(await executePlan(tracked.input(allGreen, { obligations })));
+    assert.ok(
+      refused.obligations
+        .filter((entry) => entry.step !== tracked.stepOf('build').id)
+        .every((entry) => entry.outcome === 'blocked' && entry.reason === 'output_unsafe'),
+      path,
+    );
+    assert.equal(
+      readFileSync(join(tracked.world.toy.repository, 'docs/toy.md'), 'utf8').startsWith('# Toy'),
+      true,
+    );
+    assert.equal(tracked.witnessed.length, 1);
+  }
+});
+
+test('the start is journalled whole before the command is handed to the slot API', async (t) => {
+  const world = await executionWorld(t);
+  await executePlan(world.input({ ...allGreen, beta: [ends(1, red), ends(0, green)] }));
+  assert.equal(world.witnessed.length, 4);
+  for (const [index, call] of world.witnessed.entries())
+    assert.deepEqual(call.journal, { sequence: index + 1, terminal: null });
+});
+
+for (const cancel of ['runtime_limit', 'requested'] as const)
+  test(`a job the slot API stopped (${cancel}) has no receipt, even with exit 0 and a green report`, async (t) => {
+    const world = await executionWorld(t);
+    const stopped = (exit: number) => (call: { member: string }, checkout: string) => {
+      ends(exit, green)(call as never, checkout);
+      return { outcome: 'ended', exitCode: exit, output: 'complete', cancel } as const;
+    };
+    for (const exit of [0, 1]) {
+      const twin = await executionWorld(t);
+      const run = executed(
+        await executePlan(twin.input({ ...allGreen, build: stopped(exit) as never })),
+      );
+      assert.equal(run.verdict, 'blocked');
+      assert.equal(run.reason, 'interrupted');
+      const build = result(run, twin, 'build');
+      assert.ok(build.outcome === 'blocked' && build.reason === 'interrupted');
+      assert.equal(twin.witnessed.length, 1);
+      const journal = loadJournal(twin.journalRoot, run.run);
+      assert.equal(journal.dispatches[0]!.terminal?.entry, 'interrupted');
+      const execution = readExecutionRecord(
+        await bytes(twin, journal.dispatches[0]!.terminal!.execution),
+      );
+      assert.equal(execution.cancel, cancel);
+      assert.equal(execution.outcome, 'ended');
+    }
+    // A stopped test is never retried.
+    const run = executed(
+      await executePlan(world.input({ ...allGreen, beta: stopped(1) as never })),
+    );
+    assert.equal(world.witnessed.filter((call) => call.member === 'beta').length, 1);
+    assert.equal(result(run, world, 'beta').outcome, 'blocked');
+  });
+
+test('a hold the slot API refuses to release blocks the run and stays locked with its cause', async (t) => {
+  const world = await executionWorld(t);
+  world.refuseRelease.error = new SlotRefusal(
+    'end_unconfirmed',
+    helperFailure('helper_start_failed'),
   );
-  const refused = executed(await executePlan(tracked.input(allGreen, { obligations })));
-  assert.ok(
-    refused.obligations
-      .filter((entry) => entry.step !== tracked.stepOf('build').id)
-      .every((entry) => entry.outcome === 'blocked' && entry.reason === 'output_unsafe'),
+  const run = executed(await executePlan(world.input(allGreen)));
+  assert.deepEqual(
+    run.obligations.map((entry) => entry.outcome),
+    ['passed', 'passed', 'passed'],
   );
+  assert.equal(run.verdict, 'blocked');
+  assert.equal(run.reason, 'interrupted');
+  assert.deepEqual(run.locked, [world.acquired[0]!.acquisition]);
+  assert.deepEqual(run.releases, [
+    {
+      acquisition: world.acquired[0]!.acquisition,
+      code: 'end_unconfirmed',
+      helper: helperFailure('helper_start_failed'),
+    },
+  ]);
+  // Twin: the released hold leaves the run green.
+  const twin = await executionWorld(t);
+  const green = executed(await executePlan(twin.input(allGreen)));
+  assert.equal(green.verdict, 'passed');
+  assert.deepEqual(green.releases, []);
+});
+
+test('a file that is neither tracked nor ignored is foreign: before the start it refuses, from a step it blocks', async (t) => {
+  const world = await executionWorld(t);
+  writeFileSync(join(world.world.toy.repository, 'toy/test/gamma.test.ts'), '// planted\n');
+  assert.deepEqual(await executePlan(world.input(allGreen)), {
+    outcome: 'refused',
+    reason: 'tree_changed',
+  });
+  assert.equal(world.witnessed.length, 0);
+  // A step that writes outside its outputs and report leaves a changed tree: the run stops.
+  const step = await executionWorld(t);
+  const run = executed(
+    await executePlan(
+      step.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => writeFileSync(join(root, 'toy/conftest.toy'), 'x\n')),
+      }),
+    ),
+  );
+  const build = result(run, step, 'build');
+  assert.ok(build.outcome === 'blocked' && build.reason === 'tree_changed');
+  const journal = loadJournal(step.journalRoot, run.run);
+  const execution = readExecutionRecord(
+    await bytes(step, journal.dispatches[0]!.terminal!.execution),
+  );
+  assert.equal(execution.tree, 'changed');
+  assert.ok(run.obligations.slice(1).every((entry) => entry.outcome === 'not_run'));
+  // Twin: files under the step's own outputs and report are allowed.
+  const twin = await executionWorld(t);
+  const ok = executed(
+    await executePlan(
+      twin.input({
+        ...allGreen,
+        build: ends(0, undefined, (root) => {
+          mkdirSync(join(root, 'toy/dist/nested'), { recursive: true });
+          writeFileSync(join(root, 'toy/dist/nested/out.js'), 'x\n');
+        }),
+      }),
+    ),
+  );
+  assert.equal(ok.verdict, 'passed');
+});
+
+test('a tool file changed during the run stops it before the next dispatch', async (t) => {
+  const folder = temporaryFolder(t, 'tool');
+  const launcher = join(folder, 'toy-launcher.js');
+  writeFileSync(launcher, '// toy launcher 1\n');
+  const tools = new Map([
+    ['node', { executable: process.execPath, args: [launcher] }],
+    ['toy-compiler', { executable: process.execPath, args: ['--toy-compile'] }],
+  ]);
+  const world = await executionWorld(t, {
+    profile: environmentProfileDigest(toyEnvironment, tools),
+  });
+  const run = executed(
+    await executePlan(
+      world.input(
+        {
+          ...allGreen,
+          build: ends(0, undefined, () => writeFileSync(launcher, '// toy launcher 2\n')),
+        },
+        { tools },
+      ),
+    ),
+  );
+  assert.equal(run.verdict, 'blocked');
+  assert.equal(run.reason, 'stale_plan');
+  const blocked = run.obligations.find((entry) => entry.outcome === 'blocked');
+  assert.ok(blocked?.outcome === 'blocked' && blocked.reason === 'profile_changed');
+  assert.equal(world.witnessed.length, 1);
+});
+
+test('an output path whose folder an earlier attempt turned into a link is never written through', async (t) => {
+  const world = await executionWorld(t);
+  const obligations = world.obligations((step) =>
+    step.class === 'test'
+      ? {
+          report: {
+            path: `.toy-out/sub/${step.command.args.at(-1)!.split('/').at(-1)}.json`,
+            stdout: true,
+          },
+        }
+      : {},
+  );
+  const linking = (_call: unknown, root: string) => {
+    mkdirSync(join(root, '.toy-out'), { recursive: true });
+    rmSync(join(root, '.toy-out/sub'), { recursive: true, force: true });
+    symlinkSync(join(root, 'docs'), join(root, '.toy-out/sub'), 'junction');
+    return { outcome: 'ended', exitCode: 1, output: 'complete', cancel: null } as const;
+  };
+  const run = executed(
+    await executePlan(world.input({ ...allGreen, beta: linking as never }, { obligations })),
+  );
+  const beta = result(run, world, 'beta');
+  assert.equal(beta.outcome, 'blocked');
+  // The tracked folder behind the link keeps its file; no second attempt ran through the link.
   assert.equal(
-    readFileSync(join(tracked.world.toy.repository, 'docs/toy.md'), 'utf8').startsWith('# Toy'),
+    readFileSync(join(world.world.toy.repository, 'docs/toy.md'), 'utf8').startsWith('# Toy'),
     true,
   );
-  assert.equal(tracked.witnessed.length, 1);
+  assert.equal(world.witnessed.filter((call) => call.member === 'beta').length, 1);
 });
 
 test('a report on standard output is saved at its path before the adapter reads it', async (t) => {
