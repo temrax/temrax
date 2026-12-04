@@ -13,6 +13,7 @@ export interface ProcessFacts {
   readonly ppid?: number;
   readonly pgid?: number;
   readonly sid?: number;
+  readonly status?: number;
   readonly uniqueid?: number;
   readonly puniqueid?: number;
   readonly coalition?: readonly [number, number];
@@ -29,9 +30,9 @@ export async function until(check: () => boolean, message: string, timeout = 200
   }
 }
 
-/** Compiles the probe with the runner's compiler into the run folder, for this proof only. */
-export function compileProbe(folder: string): string {
-  const output = join(folder, 'probe');
+/** Compiles one of the proof's C programs with the host's compiler, for this proof only. */
+export function compile(folder: string, name: 'probe' | 'keeper'): string {
+  const output = join(folder, name);
   execFileSync(
     'cc',
     [
@@ -41,7 +42,7 @@ export function compileProbe(folder: string): string {
       '-Wextra',
       '-o',
       output,
-      fileURLToPath(new URL('./probe.c', import.meta.url)),
+      fileURLToPath(new URL('./' + name + '.c', import.meta.url)),
     ],
     { stdio: ['ignore', 'inherit', 'inherit'], timeout: 60000 },
   );
@@ -76,7 +77,7 @@ function watcher(helper: string, pid: number, milliseconds: number) {
   return { ready: () => text.includes('"watching":true'), done };
 }
 
-function system(command: string, args: readonly string[]) {
+export function system(command: string, args: readonly string[]) {
   const result = spawnSync(command, args, { encoding: 'utf8', timeout: 20000 });
   return { status: result.status, stdout: result.stdout.trim(), stderr: result.stderr.trim() };
 }
@@ -165,7 +166,8 @@ async function treeFacts(helper: string, folder: string) {
   }
 }
 
-function plist(label: string, args: readonly string[], folder: string): string {
+/** A launchd job description: run once, never restarted, its process group left alone. */
+export function plist(label: string, args: readonly string[], folder: string, log: string): string {
   const text = (value: string) =>
     '<string>' +
     value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;') +
@@ -180,8 +182,8 @@ function plist(label: string, args: readonly string[], folder: string): string {
     '<key>KeepAlive</key><false/>',
     '<key>AbandonProcessGroup</key><true/>',
     '<key>WorkingDirectory</key>' + text(folder),
-    '<key>StandardOutPath</key>' + text(join(folder, 'job.out')),
-    '<key>StandardErrorPath</key>' + text(join(folder, 'job.err')),
+    '<key>StandardOutPath</key>' + text(log),
+    '<key>StandardErrorPath</key>' + text(log),
     '</dict></plist>',
     '',
   ].join('\n');
@@ -200,7 +202,10 @@ async function launchdFacts(helper: string, folder: string) {
   const run = randomUUID();
   const label = 'temrax.macos-proof.' + run;
   const file = join(folder, label + '.plist');
-  writeFileSync(file, plist(label, [process.execPath, fixture, folder, run, 'job'], folder));
+  writeFileSync(
+    file,
+    plist(label, [process.execPath, fixture, folder, run, 'job'], folder, join(folder, 'job.log')),
+  );
   const uid = process.getuid!();
   const attempts: { domain: string; status: number | null; stderr: string }[] = [];
   let domain: string | undefined;
@@ -275,6 +280,34 @@ async function launchdFacts(helper: string, folder: string) {
   }
 }
 
+/** A job in the user's background domain, which exists without a graphical login too. */
+async function userDomainFacts(helper: string, folder: string) {
+  const run = randomUUID();
+  const label = 'temrax.macos-proof.' + run;
+  const file = join(folder, label + '.plist');
+  const args = [process.execPath, fixture, folder, run, 'grandchild'];
+  writeFileSync(file, plist(label, args, folder, join(folder, 'job.log')));
+  const domain = 'user/' + process.getuid!();
+  const bootstrap = system('/bin/launchctl', ['bootstrap', domain, file]);
+  if (bootstrap.status !== 0) return { domain, status: bootstrap.status, stderr: bootstrap.stderr };
+  try {
+    await until(() => observe(run).has('grandchild'), 'User-domain job missing');
+    const job = info(helper, observe(run).get('grandchild')!.pid);
+    const self = info(helper, process.pid);
+    return {
+      domain,
+      status: 0,
+      job: job.coalition,
+      self: self.coalition,
+      freshCoalition: !!job.coalition?.[0] && job.coalition[0] !== self.coalition?.[0],
+    };
+  } finally {
+    writeFileSync(join(folder, 'stop'), '');
+    await until(() => observe(run).size === 0, 'User-domain job survived the stop');
+    system('/bin/launchctl', ['bootout', domain + '/' + label]);
+  }
+}
+
 export function environment(helper: string) {
   const text = (command: string, args: readonly string[]) => system(command, args).stdout;
   return {
@@ -292,16 +325,18 @@ export function environment(helper: string) {
   };
 }
 
-export async function measureFacts(folder: string) {
+export async function measureFacts(folder: string, helper: string) {
   assert.equal(process.platform, 'darwin');
-  const helper = compileProbe(folder);
   const tree = join(folder, 'tree');
   const launchd = join(folder, 'launchd');
+  const user = join(folder, 'user');
   mkdirSync(tree);
   mkdirSync(launchd);
+  mkdirSync(user);
   return {
     environment: environment(helper),
     tree: await treeFacts(helper, tree),
     launchd: await launchdFacts(helper, launchd),
+    userDomain: await userDomainFacts(helper, user),
   };
 }

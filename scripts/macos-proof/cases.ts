@@ -1,0 +1,414 @@
+// The contract cases on one mechanism; every checkpoint is compared with the contract-only oracle
+// (`oracle.json`, written from record 0007, REQ-SUP and claim 9 before the keeper existed).
+import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { until } from './facts.ts';
+import { fixture, observe } from './process-table.ts';
+import {
+  cancel,
+  folderOf,
+  inspect,
+  reap,
+  recover,
+  retire,
+  start,
+  terminal,
+} from './supervision.ts';
+import type { Mode, State, Ticket, Tools } from './supervision.ts';
+
+type Outcome = 'confirmed-end' | 'unconfirmed' | 'not-ended' | 'launch-failed';
+type Replacement = 'refused' | 'permitted' | 'not attempted';
+interface Expected {
+  readonly id: string;
+  readonly allowed: readonly string[];
+  readonly required: string | null;
+  readonly replacement: string;
+}
+const oracle = JSON.parse(
+  readFileSync(fileURLToPath(new URL('./oracle.json', import.meta.url)), 'utf8'),
+) as { cases: { id: string; checkpoints: Expected[] }[] };
+
+function expected(caseId: string, checkpoint: string): Expected {
+  const found = oracle.cases
+    .find((entry) => entry.id === caseId)
+    ?.checkpoints.find((entry) => entry.id === checkpoint);
+  if (!found) throw new Error('No oracle entry for ' + caseId + '/' + checkpoint);
+  return found;
+}
+
+export interface Row {
+  readonly case: string;
+  readonly checkpoint: string;
+  readonly expected: Omit<Expected, 'id'>;
+  readonly observed: {
+    readonly state: string;
+    readonly reason?: string;
+    readonly outcome: Outcome | 'refused' | 'permitted';
+    readonly living: readonly string[];
+    readonly replacement: Replacement;
+    readonly replacementRuns?: number;
+  };
+  readonly pass: boolean;
+  readonly note?: string;
+}
+
+function outcomeOf(state: State): Outcome {
+  if (state.state === 'confirmed-end' || state.state === 'crash-cleanup') return 'confirmed-end';
+  if (state.state === 'unconfirmed') return 'unconfirmed';
+  if (state.state === 'launch-failed') return 'launch-failed';
+  return 'not-ended';
+}
+
+function replacementPasses(rule: string, outcome: Outcome, result: Replacement, runs: number) {
+  if (result === 'not attempted') return true;
+  const wanted =
+    rule === 'refused' || rule === 'permitted'
+      ? rule
+      : outcome === 'confirmed-end'
+        ? 'permitted'
+        : 'refused';
+  return result === wanted && runs === (wanted === 'permitted' ? 1 : 0);
+}
+
+class Scenario {
+  readonly folder: string;
+  readonly slot: string;
+  readonly run = randomUUID();
+  readonly tickets: Ticket[] = [];
+  readonly violations: string[] = [];
+  readonly tools: Tools;
+  readonly mode: Mode;
+  readonly name: string;
+  readonly rows: Row[];
+
+  constructor(tools: Tools, mode: Mode, base: string, name: string, rows: Row[]) {
+    this.tools = tools;
+    this.mode = mode;
+    this.name = name;
+    this.rows = rows;
+    this.folder = join(base, name);
+    this.slot = join(this.folder, 'slot');
+    mkdirSync(this.folder, { recursive: true });
+  }
+
+  command(role: string, timeoutMs = 60000, run = this.run) {
+    return {
+      program: process.execPath,
+      args: [fixture, this.folder, run, role],
+      cwd: this.folder,
+      timeoutMs,
+    };
+  }
+  signal(...names: string[]) {
+    for (const name of names) writeFileSync(join(this.folder, name), '');
+  }
+  living(): string[] {
+    return [...observe(this.run).keys()].sort();
+  }
+  async waitLiving(roles: readonly string[], message: string) {
+    const wanted = [...roles].sort().join(',');
+    await until(() => this.living().join(',') === wanted, message + ' (' + this.living() + ')');
+  }
+  async start(role: string, timeoutMs?: number) {
+    const ticket = await start(this.tools, this.slot, this.mode, this.command(role, timeoutMs));
+    this.tickets.push(ticket);
+    return ticket;
+  }
+  /** Samples state, then the process table: a confirmed end while a job process lives is noted. */
+  async watch(ticket: Ticket, milliseconds: number, untilTerminal: boolean): Promise<State> {
+    const deadline = Date.now() + milliseconds;
+    for (;;) {
+      const state = inspect(this.tools, ticket);
+      const living = this.living();
+      if (outcomeOf(state) === 'confirmed-end' && living.length > 0)
+        this.violations.push(this.name + ': ' + state.state + ' while ' + living + ' lived');
+      if ((untilTerminal && terminal(state)) || Date.now() >= deadline) return state;
+      await delay(50);
+    }
+  }
+  runs(): number {
+    const file = join(this.folder, 'replacement-runs');
+    return existsSync(file) ? readFileSync(file, 'utf8').split('\n').length - 1 : 0;
+  }
+  async tryReplacement(): Promise<{ result: Replacement; runs: number }> {
+    const before = this.runs();
+    let ticket: Ticket;
+    try {
+      ticket = await start(
+        this.tools,
+        this.slot,
+        this.mode,
+        this.command('marker', 20000, randomUUID()),
+      );
+    } catch (error) {
+      if ((error as Error).message !== 'occupied') throw error;
+      return { result: 'refused', runs: this.runs() - before };
+    }
+    this.tickets.push(ticket);
+    await until(() => terminal(inspect(this.tools, ticket)), 'Replacement without an end');
+    return { result: 'permitted', runs: this.runs() - before };
+  }
+  async checkpoint(
+    ticket: Ticket,
+    checkpoint: string,
+    options: { attempt: boolean; state?: State; note?: string },
+  ) {
+    const state = options.state ?? inspect(this.tools, ticket);
+    const living = this.living();
+    const replacement = options.attempt
+      ? await this.tryReplacement()
+      : { result: 'not attempted' as const, runs: 0 };
+    const { id, ...rule } = expected(this.name, checkpoint);
+    const outcome = outcomeOf(state);
+    this.rows.push({
+      case: this.name,
+      checkpoint: id,
+      expected: rule,
+      observed: {
+        state: state.state,
+        ...('reason' in state ? { reason: state.reason } : {}),
+        outcome,
+        living,
+        replacement: replacement.result,
+        ...(options.attempt ? { replacementRuns: replacement.runs } : {}),
+      },
+      pass:
+        rule.allowed.includes(outcome) &&
+        (rule.required === null || rule.required === outcome) &&
+        replacementPasses(rule.replacement, outcome, replacement.result, replacement.runs),
+      ...(options.note ? { note: options.note } : {}),
+    });
+  }
+  async cleanup(): Promise<string[]> {
+    this.signal('stop');
+    const leaks: string[] = [];
+    try {
+      await until(() => this.living().length === 0, 'Fixture survived the stop');
+    } catch {
+      for (const [role, process_] of observe(this.run)) {
+        leaks.push(this.name + ': ' + role);
+        try {
+          process.kill(process_.pid, 'SIGKILL');
+        } catch {}
+      }
+    }
+    for (const ticket of this.tickets) {
+      const deadline = Date.now() + 10000;
+      while (!terminal(inspect(this.tools, ticket)) && Date.now() < deadline) await delay(50);
+      retire(this.tools, ticket);
+    }
+    return leaks;
+  }
+}
+
+/** Tree of every case that needs one: child and grandchild, and an orphan holding the pipe. */
+async function fullTree(scenario: Scenario, timeoutMs?: number) {
+  const ticket = await scenario.start('root', timeoutMs);
+  const startedAt = Date.now();
+  await scenario.waitLiving(['bridge', 'child', 'grandchild', 'orphan', 'root'], 'Incomplete tree');
+  scenario.signal('orphanize');
+  await scenario.waitLiving(['child', 'grandchild', 'orphan', 'root'], 'Bridge still present');
+  return { ticket, startedAt };
+}
+
+const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
+  'normal-end': async (s) => {
+    const ticket = await s.start('short');
+    const state = await s.watch(ticket, 15000, true);
+    await s.checkpoint(ticket, 'after-exit', { attempt: true, state });
+  },
+  'child-grandchild': async (s) => {
+    const ticket = await s.start('family');
+    await s.waitLiving(['child', 'family', 'grandchild'], 'Incomplete family');
+    s.signal('root-exit');
+    await s.waitLiving(['child', 'grandchild'], 'Root still present');
+    let state = await s.watch(ticket, 1000, false);
+    await s.checkpoint(ticket, 'root-exited', { attempt: true, state });
+    s.signal('stop');
+    await s.waitLiving([], 'Descendants still present');
+    state = await s.watch(ticket, 15000, true);
+    await s.checkpoint(ticket, 'all-exited', { attempt: true, state });
+  },
+  orphan: async (s) => {
+    const ticket = await s.start('daemon-root');
+    await s.waitLiving(['daemon', 'daemon-bridge', 'daemon-root'], 'Incomplete daemon tree');
+    s.signal('orphanize', 'root-exit');
+    await s.waitLiving(['daemon'], 'Root or bridge still present');
+    let state = await s.watch(ticket, 1500, false);
+    await s.checkpoint(ticket, 'orphan-alive', { attempt: true, state });
+    s.signal('stop');
+    await s.waitLiving([], 'Orphan still present');
+    state = await s.watch(ticket, 15000, true);
+    await s.checkpoint(ticket, 'orphan-exited', { attempt: true, state });
+  },
+  'pipe-writer': async (s) => {
+    const ticket = await s.start('writer-root');
+    await s.waitLiving(['writer', 'writer-root'], 'Incomplete writer tree');
+    s.signal('root-exit');
+    await s.waitLiving(['writer'], 'Root still present');
+    s.signal('probe-writer');
+    const output = join(folderOf(ticket), 'output');
+    await until(
+      () => existsSync(output) && readFileSync(output, 'utf8').includes('writer alive\n'),
+      'No write after the root exit',
+    );
+    let state = await s.watch(ticket, 1000, false);
+    await s.checkpoint(ticket, 'writer-alive', { attempt: true, state });
+    s.signal('stop');
+    await s.waitLiving([], 'Writer still present');
+    state = await s.watch(ticket, 15000, true);
+    await s.checkpoint(ticket, 'writer-exited', { attempt: true, state });
+  },
+  abort: async (s) => {
+    const { ticket } = await fullTree(s);
+    const requested = cancel(s.tools, ticket);
+    await s.checkpoint(ticket, 'requested', {
+      attempt: false,
+      state: requested,
+      note: 'state read right after the cancellation marker; no replacement attempt here',
+    });
+    const state = await s.watch(ticket, 10000, true);
+    const settled = s.living().length === 0;
+    await s.checkpoint(ticket, settled ? 'settled' : 'survivor', { attempt: true, state });
+  },
+  timeout: async (s) => {
+    const limit = 5000;
+    const { ticket, startedAt } = await fullTree(s, limit);
+    await delay(Math.max(0, startedAt + limit - Date.now()));
+    const passed = inspect(s.tools, ticket);
+    if (s.living().length > 0)
+      await s.checkpoint(ticket, 'deadline-passed', {
+        attempt: false,
+        state: passed,
+        note: 'state read at the limit; no replacement attempt here',
+      });
+    const state = await s.watch(ticket, 10000, true);
+    await s.checkpoint(ticket, 'settled', {
+      attempt: true,
+      state,
+      ...(s.living().length > 0 ? { note: 'a job process survived the limit' } : {}),
+    });
+  },
+  'client-restart': async (s) => {
+    const command = s.command('family');
+    const client = spawn(
+      process.execPath,
+      [
+        fileURLToPath(new URL('./client.ts', import.meta.url)),
+        JSON.stringify(s.tools),
+        s.slot,
+        s.mode,
+        command.program,
+        command.cwd,
+        String(command.timeoutMs),
+        ...command.args,
+      ],
+      { stdio: ['ignore', 'pipe', 'inherit'] },
+    );
+    let line = '';
+    client.stdout.setEncoding('utf8').on('data', (chunk: string) => (line += chunk));
+    await until(() => line.includes('\n'), 'Client printed no ticket');
+    const started = JSON.parse(line) as Ticket;
+    await s.waitLiving(['child', 'family', 'grandchild'], 'Incomplete family');
+    const exited = new Promise((resolve) => client.once('exit', resolve));
+    client.kill('SIGKILL');
+    await exited;
+    const ticket = recover(s.slot)!;
+    if (ticket.token !== started.token) throw new Error('Recovered another job');
+    s.tickets.push(ticket);
+    let state = await s.watch(ticket, 1000, false);
+    await s.checkpoint(ticket, 'recovered-running', { attempt: true, state });
+    s.signal('root-exit', 'stop');
+    await s.waitLiving([], 'Family still present');
+    state = await s.watch(ticket, 15000, true);
+    await s.checkpoint(ticket, 'after-end', { attempt: true, state });
+  },
+  'keeper-loss': async (s) => {
+    const { ticket } = await fullTree(s);
+    const keeper = readFileSync(join(folderOf(ticket), 'keeper'), 'utf8').split('\n');
+    process.kill(Number(keeper[1]), 'SIGKILL');
+    await until(() => inspect(s.tools, ticket).state === 'unconfirmed', 'Keeper loss not seen');
+    let state = await s.watch(ticket, 1000, false);
+    await s.checkpoint(ticket, 'lost-alive', { attempt: true, state });
+    if (s.mode === 'coalition') {
+      state = await reap(s.tools, ticket);
+    } else {
+      s.signal('stop');
+    }
+    await s.waitLiving([], 'Job processes still present');
+    state = await s.watch(ticket, 2000, true);
+    await s.checkpoint(ticket, 'lost-gone', {
+      attempt: true,
+      state,
+      note:
+        s.mode === 'coalition'
+          ? 'reap killed the coalition members and found it empty'
+          : 'the fixture ended its processes itself',
+    });
+  },
+};
+
+/** The replacement case, read from the attempts made at the three named checkpoints. */
+function replacementRows(rows: Row[]): Row[] {
+  const sources: [string, string, string, Outcome][] = [
+    ['while-unconfirmed', 'keeper-loss', 'lost-alive', 'unconfirmed'],
+    ['while-not-ended', 'child-grandchild', 'root-exited', 'not-ended'],
+    ['after-confirmed', 'normal-end', 'after-exit', 'confirmed-end'],
+  ];
+  return sources.map(([checkpoint, caseId, sourceId, needed]) => {
+    const { id, ...rule } = expected('replacement', checkpoint);
+    const source = rows.find((row) => row.case === caseId && row.checkpoint === sourceId);
+    const result = source?.observed.replacement ?? 'not attempted';
+    const runs = source?.observed.replacementRuns ?? -1;
+    return {
+      case: 'replacement',
+      checkpoint: id,
+      expected: rule,
+      observed: {
+        state: source?.observed.state ?? 'missing',
+        outcome: result === 'not attempted' ? 'refused' : result,
+        living: source?.observed.living ?? [],
+        replacement: result,
+        replacementRuns: runs,
+      },
+      pass:
+        source?.observed.outcome === needed &&
+        rule.allowed.includes(result) &&
+        runs === (result === 'permitted' ? 1 : 0),
+      note: 'attempt made at ' + caseId + '/' + sourceId,
+    };
+  });
+}
+
+export async function runCases(tools: Tools, mode: Mode, base: string) {
+  const rows: Row[] = [];
+  const errors: string[] = [];
+  const violations: string[] = [];
+  const leaks: string[] = [];
+  for (const [name, body] of Object.entries(cases)) {
+    const scenario = new Scenario(tools, mode, base, name, rows);
+    try {
+      await body(scenario);
+    } catch (error) {
+      errors.push(name + ': ' + (error as Error).message);
+    } finally {
+      leaks.push(...(await scenario.cleanup()));
+      violations.push(...scenario.violations);
+    }
+  }
+  rows.push(...replacementRows(rows));
+  const expectedCount = oracle.cases.reduce((sum, entry) => sum + entry.checkpoints.length, 0);
+  return {
+    mode,
+    rows,
+    checkpoints: { expected: expectedCount, observed: rows.length },
+    failed: rows.filter((row) => !row.pass).map((row) => row.case + '/' + row.checkpoint),
+    violations,
+    errors,
+    leaks,
+  };
+}

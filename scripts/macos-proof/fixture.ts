@@ -2,7 +2,7 @@
 // so the observer finds it in the process table. Files in the run folder release each step; every
 // role ends by itself after two minutes, so a failed run leaves nothing behind for long.
 import { spawn } from 'node:child_process';
-import { existsSync, writeSync } from 'node:fs';
+import { appendFileSync, existsSync, writeSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fixture } from './process-table.ts';
@@ -27,6 +27,10 @@ async function waitFor(marker: string) {
 switch (role) {
   case 'short':
     writeSync(1, 'finished\n');
+    break;
+  case 'marker':
+    // A replacement job: proves by its line that it actually ran.
+    appendFileSync(join(folder, 'replacement-runs'), 'started\n');
     break;
   case 'root':
     launch('child');
