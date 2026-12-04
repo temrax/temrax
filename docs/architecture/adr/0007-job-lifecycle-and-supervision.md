@@ -2,7 +2,7 @@
 
 ## Status
 
-The owner confirmed decisions 1–5. Decisions 6–9 establish the scheduling design.
+The owner confirmed decisions 1–5. Decisions 6–9 establish the scheduling design. Record 0017 amends the environment list of decision 2.
 
 ## Context
 
@@ -11,7 +11,7 @@ Long jobs must survive a client restart. A cancellation request and the observed
 ## Decision
 
 1. Provide process supervision as a separate `supervisor` package below `router` and `slots`.
-2. Its contract covers starting a job in its own group, process identity, cancelling the process tree, confirmed end and `reap`. Handle POSIX, Windows, WSL and containers separately.
+2. Its contract covers starting a job in its own group, process identity, cancelling the process tree, confirmed end and `reap`. Handle Windows, Linux, macOS and WSL separately, and treat Linux containers as Linux environments (record 0017).
 3. Confirm the end only when all processes that inherited the pipes have exited. Sending a signal or running `taskkill /T` is insufficient. If the environment cannot confirm the end, return `unconfirmed` and block replacement.
 4. For long runs, start a monitor on demand with on-disk state per job. It is not a permanent service. It detaches from the client, is the sole owner per checkout, exits when its last job ends and communicates only over a local user-bound channel. After a monitor crash, `reap` uses process identity to establish the end.
 5. Before P1, run a bounded Windows proof without PowerShell covering start, cancellation with a grandchild and orphan, confirmed end and identity after monitor restart. It determines whether a native helper is needed.

@@ -19,7 +19,7 @@ const inventory = {
   CONFIG: [9],
   CORE: [13],
   DEFINE: [6],
-  DIST: [13, 9, 10],
+  DIST: [14, 9, 10],
   GATE: [19],
   NFR: [9, 5, 6],
   OBS: [13],

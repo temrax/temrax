@@ -2,7 +2,7 @@
 
 ## Status
 
-The owner confirmed decisions 6 and 10 and the missing-credential stop in 4. The other provisions establish the security design.
+The owner confirmed decisions 6 and 10 and the missing-credential stop in 4. The other provisions establish the security design. Record 0017 adds decision 11.
 
 ## Context
 
@@ -20,6 +20,7 @@ Temrax runs candidate code, sends approved material to providers and publishes m
 8. Subscription routes are personal. A future server review uses the API route only.
 9. The observer stores no prompts or responses. Its journal stays local without transmission. Team refs admit only allowlisted fields (record 0013).
 10. Version 1 accepts a bound developer attestation of team review verdicts. Reserved acceptance still requires an approver (record 0011).
+11. Temrax runs its own native helpers only from its installed release: a shipped helper whose SHA-256 matches the value pinned in that release, or in contributor mode the helper it built from its own embedded source. Never take a helper from the candidate, the project or a path a caller supplies. Check the helper before every start and refuse before reservation on a mismatch (record 0017).
 
 ## Consequences
 
