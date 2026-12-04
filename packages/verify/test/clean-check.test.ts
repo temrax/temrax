@@ -23,20 +23,20 @@ import { toyProfile } from './support/world.ts';
 const reasonOf = (admission: Admission) =>
   admission.outcome === 'refused' ? admission.reason : admission.outcome;
 
-/** Plans and approves the candidate as it is now, and admits it. */
-async function admitNow(world: ToyWorld): Promise<Admission> {
-  const { plan, inventory } = await world.planNow();
+/** Plans and approves the candidate as it is now against a base, and admits it. */
+async function admitNow(world: ToyWorld, base = world.base): Promise<Admission> {
+  const { plan, inventory } = await world.planNow({ base });
   const binding = planBinding({
     head: world.toy.run('rev-parse', 'HEAD'),
     tree: world.toy.run('rev-parse', 'HEAD^{tree}'),
-    base: world.base,
+    base,
     contract: world.contract,
     profile: toyProfile,
     basePlan: plan,
   });
   const scaffold = planScaffold({ binding, basePlan: plan, inventory });
   const approval = await world.approve({}, scaffold, plan);
-  return admitPlan(world.admission({ approval, basePlan: plan, inventory }));
+  return admitPlan(world.admission({ approval, base, basePlan: plan, inventory }));
 }
 const posixOnly = (t: TestContext, why: string) => {
   if (process.platform !== 'win32') return false;
@@ -49,7 +49,7 @@ test('a name whose case differs from the tree is another file', async (t) => {
   const folder = join(world.toy.repository, 'toy', 'src');
   renameSync(join(folder, 'beta.ts'), join(folder, 'Beta.ts'));
   // Positive control where the repository compares names without case: Git sees nothing.
-  if (world.toy.run('config', '--get', 'core.ignorecase') === 'true')
+  if (world.toy.run('config', '--get', '--default', 'false', 'core.ignorecase') === 'true')
     assert.equal(world.toy.run('status', '--porcelain'), '');
   assert.equal(reasonOf(await admitPlan(world.admission())), 'dirty_tree');
   renameSync(join(folder, 'Beta.ts'), join(folder, 'beta.ts'));
@@ -60,20 +60,32 @@ test('a quoted name is checked as itself, never as the name inside the quotes', 
   if (posixOnly(t, 'Windows names hold no quote')) return;
   for (const name of ['"q"', '"q"/evil.test.ts']) {
     const world = await toyWorld(t);
-    world.toy.commit({ q: 'same bytes\n', [name]: 'same bytes\n' }, 'Toy quoted name');
-    assert.equal(reasonOf(await admitNow(world)), 'admitted', name);
+    // Such a name can never be a changed path of a plan (the record's path form refuses it), so
+    // it sits in the base, unchanged, and the plan is made against that base.
+    const base = world.toy.commit({ q: 'same bytes\n', [name]: 'same bytes\n' }, 'Toy quoted');
+    assert.equal(reasonOf(await admitNow(world, base)), 'admitted', name);
     // Only the quoted file changes; `q` still holds the bound bytes.
     world.toy.write({ [name]: 'other bytes\n' });
-    assert.equal(reasonOf(await admitNow(world)), 'dirty_tree', name);
+    assert.equal(reasonOf(await admitNow(world, base)), 'dirty_tree', name);
   }
 });
 
 test('a tree path with a carriage return cannot be named exactly and fails closed', async (t) => {
   if (posixOnly(t, 'Windows names hold no carriage return')) return;
   const world = await toyWorld(t);
-  world.toy.commit({ 'toy/src/carriage': 'same\n', 'toy/src/carriage\r': 'same\n' }, 'Toy CR');
+  const base = world.toy.commit({ 'toy/src/carriage\r': 'same\n' }, 'Toy CR');
   // Unchanged, the path still cannot be checked: refused, never read as clean.
-  assert.equal(reasonOf(await admitNow(world)), 'dirty_tree');
+  assert.equal(reasonOf(await admitNow(world, base)), 'dirty_tree');
+});
+
+test('a changed path that the record form refuses can never be planned', async (t) => {
+  if (posixOnly(t, 'Windows names hold no quote')) return;
+  const world = await toyWorld(t);
+  world.toy.commit({ '"q"': 'bytes\n' }, 'Toy quoted change');
+  await assert.rejects(
+    world.planNow(),
+    (error: unknown) => (error as { code?: string }).code === 'invalid_plan',
+  );
 });
 
 test('an empty folder or a special file is an addition too', async (t) => {
