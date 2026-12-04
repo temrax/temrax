@@ -34,10 +34,22 @@ export interface JUnitCase {
   /** The text of the case's `<system-out>` elements, in order. */
   readonly output: readonly string[];
 }
+/** The counts a reporter wrote on one `<testsuite>`, `null` where it wrote none. */
+export interface JUnitCounts {
+  readonly tests: number | null;
+  readonly failures: number | null;
+  readonly errors: number | null;
+  readonly skipped: number | null;
+}
 export interface JUnitReport {
   /** The number of `<testsuite>` elements. */
   readonly suites: number;
   readonly cases: readonly JUnitCase[];
+  /**
+   * The written counts of every `<testsuite>`, in document order; checked against the cases as
+   * above, and left to a runner whose reporter writes them more exactly.
+   */
+  readonly suiteCounts: readonly JUnitCounts[];
 }
 
 /** 32 MiB of UTF-8, the supervisor's bound on one stream. */
@@ -423,12 +435,19 @@ export function readJUnit(bytes: Uint8Array): JUnitReport {
   checkRootCounters(root);
   checkSuiteCounters(root);
   const cases: JUnitCase[] = [];
+  const suiteCounts: JUnitCounts[] = [];
   let suites = 0;
   const visit = (parent: Element, names: readonly string[]): void => {
     for (const child of parent.children) {
       if (child.name === 'testcase') cases.push(caseOf(child, names));
       else if (child.name === 'testsuite') {
         suites += 1;
+        suiteCounts.push({
+          tests: counter(child, 'tests'),
+          failures: counter(child, 'failures'),
+          errors: counter(child, 'errors'),
+          skipped: counter(child, 'skipped'),
+        });
         const name = attribute(child, 'name');
         if (name === null) refuse('invalid_report');
         visit(child, [...names, name]);
@@ -436,5 +455,5 @@ export function readJUnit(bytes: Uint8Array): JUnitReport {
     }
   };
   visit(root, []);
-  return { suites, cases };
+  return { suites, cases, suiteCounts };
 }
