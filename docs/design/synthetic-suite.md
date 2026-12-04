@@ -34,16 +34,20 @@ oracle source, so the inventory follows from reading the tests, never from a run
 asset table: each document identifier and the folder it names.
 
 **Reading the suite.** `readSyntheticSuite(folder)` (`@temrax/bench/synthetic`) reads the suite
-exactly before anything uses it: every entry a folder or a regular file (a link refuses
+exactly before anything uses it: the folder in its resolved form (no trailing separator, so a link
+at the root is seen as a link), every entry a folder or a regular file (a link refuses
 `not_regular`); the inventory of exactly its keys, task identifiers of lowercase words joined by
 `-` (no path can be formed from one), oracle paths of their task, cases of the node-name form, no
 case twice (`invalid_inventory`); task documents the suite format accepts, each this task's SHIP
 task with a `quality` oracle (`invalid_task`); each identifier resolved by the asset table to this
 task's own folder of its part, every asset used once (`unresolved_asset`); exactly the files the
-suite consists of (`unexpected_files`). The tests compare the suite, the documents and pytest's own
-listing with the inventory, and refuse changed copies of the suite.
+suite consists of (`unexpected_files`). `copySyntheticSuite(suite, folder, state)` writes
+only the listed regular files of an accepted suite into a new folder, with the reference or, for
+`initial`, each task's initial state at its reference folder; nothing is followed or overwritten.
+Every copy of the suite, in the run and in the tests, is made this way. The tests compare the
+suite, the documents and pytest's own listing with the inventory, and refuse changed copies.
 
-**The real run.** The suite, once read, is copied into a folder of its own and run as the checkout of the
+**The real run.** The suite, once read, is copied by `copySyntheticSuite` into a folder of its own and run as the checkout of the
 `python` stack adapter: the installed adapter program answers through the supervisor, the core's
 steps follow (pytest's listing, the inventory, the test step with the project's own Python, the
 evidence), every process supervised. The reference state gives 47 cases, all passed; the initial

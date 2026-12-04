@@ -6,21 +6,12 @@
 // them. The run needs a Python with pytest (`TEMRAX_PYTHON`); without one it is skipped and named,
 // never passed.
 import assert from 'node:assert/strict';
-import {
-  cpSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readSyntheticSuite, SyntheticRefusal } from '@temrax/bench/synthetic';
+import { copySyntheticSuite, readSyntheticSuite, SyntheticRefusal } from '@temrax/bench/synthetic';
 import { identifyStep, stackAdapter } from '@temrax/core/evidence';
 import { nativeExecution } from '@temrax/supervisor/execution';
 import { createPrivateFolder } from '../src/places.ts';
@@ -39,12 +30,7 @@ function copySuite(t: TestContext, source: string, state: 'reference' | 'initial
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-synthetic-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const project = join(root, 'suite');
-  cpSync(source, project, { recursive: true });
-  if (state === 'initial')
-    for (const { folders } of read.tasks) {
-      rmSync(join(project, folders.reference), { recursive: true });
-      renameSync(join(project, folders.initial), join(project, folders.reference));
-    }
+  copySyntheticSuite(read, project, state);
   return { read, root, project };
 }
 
@@ -80,7 +66,8 @@ test('a suite that is not exactly the suite is refused before anything is copied
   t.after(() => rmSync(root, { recursive: true, force: true }));
   // A task identifier that climbs out of the suite, next to a folder it would name.
   const hostile = join(root, 'deep', 'suite');
-  cpSync(suite, hostile, { recursive: true });
+  mkdirSync(join(root, 'deep'));
+  copySyntheticSuite(readSyntheticSuite(suite), hostile);
   mkdirSync(join(root, 'victim', 'reference'), { recursive: true });
   writeFileSync(join(root, 'victim', 'reference', 'canary.txt'), 'untouched');
   const inventory = JSON.parse(readFileSync(join(hostile, 'inventory.json'), 'utf8')) as {

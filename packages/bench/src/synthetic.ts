@@ -1,10 +1,11 @@
 // The public synthetic suite (REQ-BENCH-005), read exactly from its folder: every entry a folder or
 // a regular file (no link), exactly the files the inventory and the task documents name, each task
 // a SHIP task of the suite format whose identifiers resolve through the inventory's explicit asset
-// table to that task's own folders. A run copies the suite only after this reader accepted it, so
-// nothing it does can reach outside the suite's copy.
-import { lstatSync, readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+// table to that task's own folders. The suite is used only through what this reader accepted: the
+// checked root and its listed regular files. `copySyntheticSuite` writes those files, and nothing
+// else, into a new folder, so no link and no file outside the suite reaches a copy.
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { validateTask, type AgentDocument, type ShipAssessment } from '@temrax/suite-format';
 
 export type SyntheticRefusalCode =
@@ -39,6 +40,8 @@ export interface SyntheticTask {
 }
 
 export interface SyntheticSuite {
+  /** The absolute path of the suite folder as checked: no trailing separator, not a link. */
+  readonly root: string;
   readonly stack: 'python';
   readonly runner: 'pytest';
   readonly tasks: readonly SyntheticTask[];
@@ -140,13 +143,16 @@ function readInventory(root: string): {
 }
 
 /**
- * Reads the synthetic suite in `root`. Throws `SyntheticRefusal` for a link or other entry that is
+ * Reads the synthetic suite in `folder`. Throws `SyntheticRefusal` for a link or other entry that is
  * no folder or regular file, an inventory that is not exactly of its form, a task document the
  * suite format refuses or that is not this task's SHIP task with a quality oracle, an identifier the
  * asset table does not resolve to this task's own folder of the right part, an asset no document
  * names, and any file more or fewer than the suite consists of.
  */
-export function readSyntheticSuite(root: string): SyntheticSuite {
+export function readSyntheticSuite(folder: string): SyntheticSuite {
+  // A trailing separator would make the platform follow a link at the root itself: the root is
+  // checked, and used, in its resolved form only.
+  const root = resolve(folder);
   const files = listFiles(root);
   const { tasks, assets } = readInventory(root);
   const expected = [...suiteFiles];
@@ -208,5 +214,31 @@ export function readSyntheticSuite(root: string): SyntheticSuite {
   const sorted = expected.sort();
   if (sorted.length !== files.length || sorted.some((path, index) => path !== files[index]))
     refuse('unexpected_files');
-  return { stack: 'python', runner: 'pytest', tasks: read, files };
+  return { root, stack: 'python', runner: 'pytest', tasks: read, files };
+}
+
+/**
+ * Writes the files of a suite this module read into the new folder `destination` (its parent must
+ * exist; the folder itself must not), with the reference state in place or, for `initial`, each
+ * task's initial state at its reference folder and no initial folder. Only the listed regular files
+ * are read, each from the checked root; nothing is followed and nothing is overwritten.
+ */
+export function copySyntheticSuite(
+  suite: SyntheticSuite,
+  destination: string,
+  state: 'reference' | 'initial' = 'reference',
+): void {
+  mkdirSync(destination);
+  for (const file of suite.files) {
+    let target = file;
+    if (state === 'initial')
+      for (const { folders } of suite.tasks) {
+        if (file.startsWith(folders.reference + '/')) target = '';
+        else if (file.startsWith(folders.initial + '/'))
+          target = folders.reference + file.slice(folders.initial.length);
+      }
+    if (target === '') continue;
+    mkdirSync(dirname(join(destination, target)), { recursive: true });
+    writeFileSync(join(destination, target), readFileSync(join(suite.root, file)), { flag: 'wx' });
+  }
 }

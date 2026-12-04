@@ -5,7 +5,6 @@
 // adapter and the supervisor is the entry layer's test (`packages/cli/test/synthetic-suite.test.ts`).
 import assert from 'node:assert/strict';
 import {
-  cpSync,
   mkdtempSync,
   readFileSync,
   realpathSync,
@@ -15,10 +14,10 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { readSyntheticSuite, SyntheticRefusal } from '@temrax/bench/synthetic';
+import { copySyntheticSuite, readSyntheticSuite, SyntheticRefusal } from '@temrax/bench/synthetic';
 import { pytestRunner } from '@temrax/runner-pytest';
 import {
   parseStackRequest,
@@ -73,13 +72,23 @@ test('every hand-listed case is a test of its oracle file, and every test is lis
   );
 });
 
-/** A copy of the suite in the test's own folder, changed by `change`, and a canary beside it. */
-function changedCopy(t: TestContext, change: (copy: string) => void) {
+/** A folder of the test's own with a canary file in it. */
+function ownFolder(t: TestContext): string {
   const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-synthetic-refused-')));
   t.after(() => rmSync(root, { recursive: true, force: true }));
-  const copy = join(root, 'suite');
-  cpSync(suite, copy, { recursive: true });
   writeFileSync(join(root, 'canary.txt'), 'untouched');
+  return root;
+}
+
+/**
+ * A copy of the suite at `source` in the test's own folder, changed by `change`: the source is read
+ * and accepted first, and only its listed files are copied, so no change can reach outside the copy.
+ */
+function changedCopy(t: TestContext, change: (copy: string) => void, source = suite) {
+  const read = readSyntheticSuite(source);
+  const root = ownFolder(t);
+  const copy = join(root, 'suite');
+  copySyntheticSuite(read, copy);
   change(copy);
   return { root, copy };
 }
@@ -116,6 +125,55 @@ test('a copy of the suite with a link, an extra or a missing file is refused', (
   const missing = changedCopy(t, (copy) => unlinkSync(join(copy, 'pyproject.toml')));
   assert.throws(() => readSyntheticSuite(missing.copy), refusal('unexpected_files'));
   assert.throws(() => readSyntheticSuite(join(extra.root, 'absent')), refusal('not_regular'));
+});
+
+test('a source suite with a link is refused before anything is copied or changed', (t) => {
+  // The inventory of a source suite links to a valid inventory outside it.
+  const { root, copy: source } = changedCopy(t, (copy) => {
+    const outside = join(copy, '..', 'outside-inventory.json');
+    writeFileSync(outside, readFileSync(join(copy, 'inventory.json')));
+    unlinkSync(join(copy, 'inventory.json'));
+    symlinkSync(outside, join(copy, 'inventory.json'), 'file');
+  });
+  const before = readFileSync(join(root, 'outside-inventory.json'), 'utf8');
+  assert.throws(
+    () =>
+      changedCopy(
+        t,
+        (copy) => editJson(join(copy, 'inventory.json'), (v) => (v['stack'] = 'node')),
+        source,
+      ),
+    refusal('not_regular'),
+  );
+  assert.equal(readFileSync(join(root, 'outside-inventory.json'), 'utf8'), before);
+});
+
+test('a suite root that is a link is refused, with or without a trailing separator', (t) => {
+  const { root, copy } = changedCopy(t, () => {});
+  const link = join(root, 'linked-suite');
+  symlinkSync(copy, link, 'junction');
+  for (const path of [link, link + sep, link + '/'])
+    assert.throws(() => readSyntheticSuite(path), refusal('not_regular'), path);
+  // The valid twin: the same folder named directly, with a trailing separator too.
+  assert.equal(readSyntheticSuite(copy + sep).root, copy);
+});
+
+test('a copy holds the suite’s files with the reference or the initial state in place', (t) => {
+  const read = readSyntheticSuite(suite);
+  const root = ownFolder(t);
+  copySyntheticSuite(read, join(root, 'reference'));
+  assert.deepEqual(readSyntheticSuite(join(root, 'reference')).files, read.files);
+  copySyntheticSuite(read, join(root, 'initial'), 'initial');
+  for (const task of read.tasks) {
+    const module = task.id.replaceAll('-', '_');
+    assert.equal(
+      readFileSync(join(root, 'initial', task.folders.reference, `${module}.py`), 'utf8'),
+      readFileSync(join(suite, task.folders.initial, `${module}.py`), 'utf8'),
+    );
+    assert.throws(() => readFileSync(join(root, 'initial', task.folders.initial, `${module}.py`)));
+  }
+  // An existing destination is never written into.
+  assert.throws(() => copySyntheticSuite(read, join(root, 'reference')));
 });
 
 test('an inventory or task document out of its form, or an unresolved asset, is refused', (t) => {
