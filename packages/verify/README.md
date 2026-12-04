@@ -509,7 +509,7 @@ The first candidate that stands is taken over: a `step-record` with origin `reus
 `passed`, attempt 1, no receipt and the original (its record digest, run, head, tree and base) is
 stored, the obligation passes with the original's case counts, and nothing runs and nothing is
 journalled (only fresh dispatches are). Otherwise the obligation runs fresh and `reuse.fresh` names
-its reason (`no_original` when there was no candidate, else the last candidate's refusal). A
+its reason (`no_original` when there was no candidate, else the newest candidate's refusal). A
 `resume` is a new run whose originals come from the named run only: it reruns exactly the
 obligations without a usable original there (REQ-VERIFY-010; deviations from the bound plan cannot
 start, since every run starts from an admitted plan).

@@ -673,13 +673,20 @@ async function boundState(
   const allowed = [...context.written];
   const outside = (path: string) =>
     !allowed.some((written) => path === written || path.startsWith(written + '/'));
-  if ((await untrackedFiles(checkout, binding.head)).some(outside)) return 'tree_changed';
+  const files = await untrackedFiles(checkout, binding.head);
+  if (files.some(outside)) return 'tree_changed';
   // An ignore file the run did not start with could hide what a step wrote: only the ignore files
-  // the run started with may make a new untracked file invisible to the check above. A new one is
-  // foreign wherever it lies, a declared output or report included, since its rules reach beyond it.
-  for (const entry of await untrackedEntries(checkout, binding.head))
-    if (!context.baseline.has(entry) && holdsIgnoreFile(checkout.repository, entry))
-      return 'tree_changed';
+  // the run started with may make a new untracked file invisible to the check above. A new ignore
+  // file is foreign wherever it lies, a declared output or report included, since its rules reach
+  // beyond it. A new folder holding one is foreign too, unless rules from outside it, which it
+  // cannot change, already ignore it whole (Git then lists neither it nor a file below it among the
+  // untracked entries it does not ignore): its own ignore file hides nothing more.
+  const shown = new Set(await untrackedFiles(checkout, binding.head, true));
+  for (const entry of await untrackedEntries(checkout, binding.head)) {
+    if (context.baseline.has(entry) || !holdsIgnoreFile(checkout.repository, entry)) continue;
+    if (!entry.endsWith('/')) return 'tree_changed';
+    if (shown.has(entry) || files.some((path) => path.startsWith(entry))) return 'tree_changed';
+  }
   return null;
 }
 

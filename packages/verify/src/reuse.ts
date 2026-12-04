@@ -204,7 +204,7 @@ export type OriginalChoice =
  * The newest original that may stand for `step` now, or why none may. Candidates are passed
  * first-attempt fresh results of the same obligation (by identity) of earlier runs (of `resume`
  * alone when it is named), newest first; each is checked in this order: complete receipt, host,
- * binding, effective inputs, ancestry, outputs, newer overlapping failure. The last refusal is
+ * binding, effective inputs, ancestry, outputs, newer overlapping failure. The newest candidate's refusal is
  * the reason when none is left.
  */
 export async function chooseOriginal(input: {
@@ -228,13 +228,13 @@ export async function chooseOriginal(input: {
         entry.dispatch.attempt === 1,
     )
     .sort((one, two) => two.started - one.started);
-  let reason: ReuseRefusal = 'no_original';
+  let reason: ReuseRefusal | null = null;
   for (const candidate of candidates) {
     const refusal = await refusalOf(candidate, input);
     if (refusal === null) return { outcome: 'original', original: candidate as never };
-    reason = refusal;
+    reason ??= refusal;
   }
-  return { outcome: 'refused', reason };
+  return { outcome: 'refused', reason: reason ?? 'no_original' };
 }
 
 async function refusalOf(
