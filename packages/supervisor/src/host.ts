@@ -63,6 +63,11 @@ export interface IdentityProbe {
   lastFailure?(): HelperFailureRecord | null;
 }
 export interface HostSupervisor {
+  /**
+   * Starts a job under `requestId` (a fresh one when omitted). One request ID is started by one
+   * caller at a time; a retry is sequential. A `HelperFailure` proves only that this call reserved
+   * nothing; a caller that reuses an ID concurrently must not infer the request's state from it.
+   */
   start(jobDirectory: string, command: Command, requestId?: string): Promise<Ticket>;
   inspect(ticket: Ticket): State;
   cancel(ticket: Ticket): State;

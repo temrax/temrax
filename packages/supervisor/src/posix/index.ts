@@ -23,6 +23,13 @@ import type { Command, Ticket } from './state.ts';
 export { cancel, inspect, reap, recover } from './state.ts';
 export type { Command, State, Ticket } from './state.ts';
 
+/**
+ * Starts a job in the job directory `slot` under the request ID `requestId` (a fresh one when
+ * omitted). One request ID is started by one caller at a time; a retry of a request is sequential
+ * and returns the request's ticket. A `HelperFailure` from `start` proves only that this call
+ * reserved nothing: a caller that reuses an ID concurrently must not infer the request's state from
+ * it.
+ */
 export async function start(
   slot: string,
   command: Command,

@@ -357,6 +357,13 @@ export function cancel(ticket: Ticket): State {
   }
   return state;
 }
+/**
+ * Starts a job in the job directory `slot` under the request ID `requestId` (a fresh one when
+ * omitted). One request ID is started by one caller at a time; a retry of a request is sequential
+ * and returns the request's ticket. A `HelperFailure` from `start` proves only that this call
+ * reserved nothing: a caller that reuses an ID concurrently must not infer the request's state from
+ * it.
+ */
 export async function start(
   slot: string,
   command: Command,

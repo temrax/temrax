@@ -28,7 +28,10 @@ The first argument is the supervisor's job directory (parameter `slot` in the co
 that holds the records of the jobs started there. It is no slot of the slots package.
 
 Retain the request UUID before starting. A retry returns its original generation; changed
-command or deadline data refuses. Each job directory admits one active generation. Unknown
+command or deadline data refuses. One request ID is started by one caller at a time: a retry is
+sequential. A `HelperFailure` from `start` proves only that this call reserved nothing; a caller
+that reuses an ID concurrently must not infer the request's state from it. The slots and the
+streaming execution give every start a fresh ID. Each job directory admits one active generation. Unknown
 completion blocks a new request. A restarted client calls `recover(jobDirectory)` and then
 `inspect`, `cancel` or `reap`. Cancellation requests do not themselves mean completion.
 The POSIX default deadline is one hour; positive integer milliseconds up to 2147483647 are
