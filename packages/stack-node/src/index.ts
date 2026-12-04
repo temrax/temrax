@@ -1,0 +1,278 @@
+// `stack-node`: the stack adapter for Node projects (REQ-STACK-001, record 0004). It answers one
+// stack-protocol request about the checkout it runs in, with the runner plugins the entry layer
+// composed into it. It starts no process: every command it proposes is data the core runs
+// through the supervisor with the project's own Node and compiler (REQ-STACK-004, -007).
+//
+// Tier 1 (generic execution, REQ-STACK-003): every change affects the whole suite of every runner,
+// so the plan is the whole suite; the adapter offers no reuse. Unmapped changed paths are named.
+import { lstatSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { InventoryFile, StepDraft } from '@temrax/core/evidence';
+import {
+  parseStackRequest,
+  stackRequestDigest,
+  StackProtocolRefusal,
+  type StackOperation,
+  type StackOutputs,
+  type StackRefusalReason,
+  type StackRequest,
+  type StepInventory,
+} from '@temrax/schema/stack-protocol';
+import type { StepBody } from '@temrax/schema/verify';
+import { classifyPath, pathClasses } from './layout.ts';
+import type { StackRunner } from './runners.ts';
+import { fixedSteps, listingPath, reportPath, testStep } from './steps.ts';
+
+export { classifyPath, pathClasses } from './layout.ts';
+export type { PathClass } from './layout.ts';
+export { findProjectCompiler, isInside } from './compiler.ts';
+export type { ProjectCompiler } from './compiler.ts';
+export { fixedSteps, listingPath, reportPath, testStep } from './steps.ts';
+export type { RunnerTests, StackRunner } from './runners.ts';
+
+export const nodeStackName = 'node';
+export const nodeStackVersion = 1;
+/** At most this many members per test step, below the 1024 arguments a command may carry. */
+export const membersPerStep = 1000;
+
+export type NodeStackAnswer<K extends StackOperation> =
+  | { readonly outcome: 'answered'; readonly output: StackOutputs[K] }
+  | { readonly outcome: 'refused'; readonly reason: StackRefusalReason };
+
+export interface NodeStackOptions {
+  /** Absolute path of the checkout the adapter answers for (its working folder). */
+  readonly root: string;
+  readonly runners: readonly StackRunner[];
+}
+
+export interface NodeStack {
+  answer<K extends StackOperation>(
+    request: Extract<StackRequest, { operation: K }>,
+  ): NodeStackAnswer<K>;
+}
+
+const refused = (reason: StackRefusalReason) => ({ outcome: 'refused', reason }) as const;
+const answered = <K extends StackOperation>(output: StackOutputs[K]) =>
+  ({ outcome: 'answered', output }) as const;
+const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
+
+/** The test files of every runner, or `null` when a runner cannot read the project. */
+function runnerTests(
+  runners: readonly StackRunner[],
+): ReadonlyMap<string, readonly string[]> | null {
+  const tests = new Map<string, readonly string[]>();
+  for (const runner of runners) {
+    const found = runner.tests();
+    if (found.outcome !== 'found') return null;
+    tests.set(runner.runner, found.files);
+  }
+  return tests;
+}
+
+function chunks(members: readonly string[]): readonly (readonly string[])[] {
+  const parts: string[][] = [];
+  for (let start = 0; start < members.length; start += membersPerStep)
+    parts.push(members.slice(start, start + membersPerStep));
+  return parts;
+}
+
+export function nodeStack(options: NodeStackOptions): NodeStack {
+  const { root } = options;
+  const runners = new Map(options.runners.map((runner) => [runner.runner, runner]));
+  const ordered = [...runners.values()].sort((a, b) => (a.runner < b.runner ? -1 : 1));
+
+  function describe(): NodeStackAnswer<'describe'> {
+    const fixed = fixedSteps(root);
+    if (fixed.outcome !== 'found') return refused('unavailable');
+    return answered<'describe'>({
+      adapter: nodeStackName,
+      adapterVersion: nodeStackVersion,
+      pathClasses: [...pathClasses],
+      testKinds: sorted(ordered.map((runner) => runner.testKind)),
+      runners: ordered.map(({ runner, runnerVersion }) => ({ runner, runnerVersion })),
+      riskClasses: [],
+      fixed: fixed.steps,
+    });
+  }
+
+  function layout(paths: readonly string[]): NodeStackAnswer<'layout'> {
+    const tests = runnerTests(ordered);
+    if (tests === null) return refused('unavailable');
+    const all = new Set([...tests.values()].flat());
+    return answered<'layout'>({
+      classes: paths.map((path) => ({ path, class: classifyPath(path, all) })),
+    });
+  }
+
+  function affected(changed: readonly string[]): NodeStackAnswer<'affected'> {
+    const tests = runnerTests(ordered);
+    if (tests === null) return refused('unavailable');
+    const owner = new Map<string, StackRunner>();
+    for (const runner of ordered)
+      for (const file of tests.get(runner.runner)!) {
+        // A file two runners claim has no single command: the selection cannot be made.
+        if (owner.has(file)) return refused('unavailable');
+        owner.set(file, runner);
+      }
+    // An empty suite is no selection, never a passing one.
+    if (owner.size === 0) return refused('unavailable');
+    const all = new Set(owner.keys());
+    return answered<'affected'>({
+      tests: sorted(all).map((path) => ({ path, testKind: owner.get(path)!.testKind })),
+      groups: ordered
+        .filter((runner) => tests.get(runner.runner)!.length > 0)
+        .map((runner) => ({ group: runner.runner, members: sorted(tests.get(runner.runner)!) })),
+      unknown: sorted(changed.filter((path) => classifyPath(path, all) === null)),
+    });
+  }
+
+  function steps(
+    groups: readonly { readonly group: string; readonly members: readonly string[] }[],
+  ): NodeStackAnswer<'steps'> {
+    const tests = runnerTests(ordered);
+    if (tests === null) return refused('unavailable');
+    const answers: StackOutputs['steps']['steps'][number][] = [];
+    for (const { group, members } of groups) {
+      // A group is the suite of one runner; members it does not run are not its obligation.
+      const runner = runners.get(group);
+      const known = runner === undefined ? null : new Set(tests.get(group));
+      if (runner === undefined || members.length === 0 || members.some((path) => !known!.has(path)))
+        return refused('invalid_request');
+      const parts = chunks(members);
+      for (const [index, part] of parts.entries()) {
+        const name = parts.length === 1 ? group : `${group}-${index + 1}`;
+        const step: StepDraft = testStep(runner, name, part);
+        answers.push({
+          group,
+          step,
+          qualification: runner.qualify(step),
+          listing: runner.listing(part, listingPath(name)),
+          report: { path: reportPath(name), stdout: runner.reportsOnStdout },
+        });
+      }
+    }
+    return answered<'steps'>({ steps: answers });
+  }
+
+  /**
+   * The bytes of a report the run wrote below the checkout: a regular file reached without a link
+   * at any step from the root, else none (a link could show another file as the report).
+   */
+  function readReport(path: string): Uint8Array | null {
+    try {
+      const segments = path.split('/');
+      for (let end = 1; end <= segments.length; end += 1) {
+        const entry = lstatSync(join(root, ...segments.slice(0, end)));
+        if (entry.isSymbolicLink()) return null;
+        if (end === segments.length && !entry.isFile()) return null;
+      }
+      return readFileSync(join(root, path));
+    } catch {
+      return null;
+    }
+  }
+
+  function inventory(
+    requested: readonly StepBody[],
+    reports: readonly { readonly step: string; readonly report: string }[],
+  ): NodeStackAnswer<'inventory'> {
+    const listed = new Map(reports.map((entry) => [entry.step, entry.report]));
+    const answers: StepInventory[] = [];
+    for (const step of requested) {
+      // A build or static step has no cases to list; only a listing report makes a step listed.
+      if (step.class !== 'test') {
+        answers.push({ step: step.id, outcome: 'not_listable', files: null });
+        continue;
+      }
+      const runner = step.runner === null ? undefined : runners.get(step.runner);
+      if (runner === undefined) return refused('invalid_request');
+      const path = listed.get(step.id);
+      if (runner.listing(step.members, listingPath(step.label)) === null || path === undefined) {
+        answers.push({ step: step.id, outcome: 'not_listable', files: null });
+        continue;
+      }
+      const bytes = readReport(path);
+      let files: readonly InventoryFile[] | null = null;
+      try {
+        files = bytes === null ? null : runner.inventory(bytes, step);
+      } catch {
+        // The runner's reader refused the listing: no inventory, the start blocks.
+      }
+      answers.push(
+        files === null
+          ? { step: step.id, outcome: 'failed', files: null }
+          : { step: step.id, outcome: 'listed', files },
+      );
+    }
+    return answered<'inventory'>({ steps: answers });
+  }
+
+  function evidence(
+    step: StepBody,
+    report: string,
+    exit: number | null,
+  ): NodeStackAnswer<'evidence'> {
+    const runner = step.runner === null ? undefined : runners.get(step.runner);
+    if (runner === undefined || !step.outputs.includes(report)) return refused('invalid_request');
+    const bytes = readReport(report);
+    if (bytes === null) return refused('tool_failed');
+    try {
+      return answered<'evidence'>({ step: step.id, ...runner.evidence(bytes, step, exit) });
+    } catch {
+      // The runner's reader refused the report: no usable result (claim 18).
+      return refused('tool_failed');
+    }
+  }
+
+  return Object.freeze<NodeStack>({
+    answer<K extends StackOperation>(
+      request: Extract<StackRequest, { operation: K }>,
+    ): NodeStackAnswer<K> {
+      const any = request as StackRequest;
+      switch (any.operation) {
+        case 'describe':
+          return describe() as NodeStackAnswer<K>;
+        case 'layout':
+          return layout(any.input.paths) as NodeStackAnswer<K>;
+        case 'affected':
+          return affected(any.input.changed) as NodeStackAnswer<K>;
+        case 'steps':
+          return steps(any.input.groups) as NodeStackAnswer<K>;
+        case 'inventory':
+          return inventory(any.input.steps, any.input.reports) as NodeStackAnswer<K>;
+        case 'evidence':
+          return evidence(any.input.step, any.input.report, any.input.exit) as NodeStackAnswer<K>;
+      }
+    },
+  });
+}
+
+/**
+ * Answers one request text with one response text, as the adapter process does between its stdin
+ * and stdout. A request the reader refuses is answered `invalid_request`.
+ */
+export function serveStackRequest(text: string, stack: NodeStack): string {
+  const digest = stackRequestDigest(text);
+  let request: StackRequest;
+  try {
+    request = parseStackRequest(text);
+  } catch (error) {
+    if (!(error instanceof StackProtocolRefusal)) throw error;
+    return JSON.stringify({
+      protocol: 'temrax-stack',
+      version: 1,
+      operation: 'describe',
+      request: digest,
+      outcome: 'refused',
+      reason: 'invalid_request',
+    });
+  }
+  const answer = stack.answer(request);
+  return JSON.stringify({
+    protocol: 'temrax-stack',
+    version: 1,
+    operation: request.operation,
+    request: digest,
+    ...answer,
+  });
+}

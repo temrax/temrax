@@ -29,6 +29,8 @@ const folders = [
   'observer',
   'supervisor',
   'resources',
+  'stack-node',
+  'runner-node',
   'slots',
   'verify',
   'router',
