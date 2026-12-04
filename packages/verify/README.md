@@ -498,10 +498,15 @@ taken:
   same;
 - the step's input scope, with every tracked file and link within it by path, mode and object;
 - every untracked file of the checkout, ignored or not (a dependency folder, a cache, another step's
-  output), each by path with the SHA-256 of its bytes and a link by its target, except the step's
-  own outputs and the reports of the run. A report counts by the digest its obligation recorded in
-  this run, fresh or taken over, never by what lies on disk. A link among them that leads out of the
-  checkout leaves the inputs unbound: the obligation runs fresh (`inputs_unbound`).
+  output or report, a stale report of an obligation that has not run yet), each by path with the
+  SHA-256 of its bytes and a link by its target, except the step's own outputs and report. A link
+  among them that leads out of the checkout leaves the inputs unbound: the obligation runs fresh
+  (`inputs_unbound`).
+
+The inputs are bound right before and right after the command (execution record version 2). A change
+that is undone while the command runs is not seen: protection against a concurrent process of the
+same account, which could as well rewrite the evidence store and the journals, needs an isolated
+checkout, which is later work.
 
 The candidates are then the passed first-attempt fresh results of the same obligation (by identity)
 in earlier runs, newest first. A candidate stands for the obligation only when, in this order:
@@ -531,14 +536,18 @@ in earlier runs, newest first. A candidate stands for the obligation only when, 
 The first candidate that stands is taken over: a `step-record` with origin `reused`, outcome
 `passed`, attempt 1, no receipt and the original (its record digest, run, head, tree and base) is
 stored, the obligation passes with the original's case counts, and nothing runs and nothing is
-journalled (only fresh dispatches are). The run's **reuse list** `<journal folder>/<run>/reused`
+journalled (only fresh dispatches are). The original's report is put back at the report path from
+the store (its path checked as before a dispatch; no report: the path is cleared), so later steps
+find on disk, and bind, what the original left there. The run's **reuse list** `<journal folder>/<run>/reused`
 gets one canonical JSON line for it (the original's dispatch, the reused record, the step), written
 whole and flushed. Otherwise the obligation runs fresh and `reuse.fresh` names its reason
 (`no_original` when there was no candidate, else the newest candidate's refusal). A `resume` is a new
 run whose originals come from the named run only: its own fresh results and the originals its reuse
-list names. It reruns exactly the obligations without a usable original there (REQ-VERIFY-010;
-deviations from the bound plan cannot start, since every run starts from an admitted plan); a reuse
-list that cannot be read exactly gives it none of those originals.
+list names. An entry of that list counts only when its reused step record is in the store, canonical,
+of origin `reused`, of that run and step, and names the indexed original behind the entry's dispatch
+(its record and run); a list that cannot be read exactly gives none. The resume reruns exactly the
+obligations without a usable original there (REQ-VERIFY-010; deviations from the bound plan cannot
+start, since every run starts from an admitted plan).
 
 ### Known-failing steps (REQ-VERIFY-012)
 
