@@ -14,11 +14,18 @@ stack adapter's process. Design: [docs/design/stack-runners.md](../../docs/desig
 - **Obligations (whole suite):** a project without a `<spec>-snapshots/` folder runs all its cases
   in one step; a project with one gets a functional step (`--grep-invert=.@image`) and an image
   step (`--grep=.@image`, `needs.capture`).
-- **Command:** tool `playwright` (the core resolves it to the project's Node and launcher) with `test --reporter=json --retries=0 --forbid-only --update-snapshots=none` and the selection (report `<label>.json`); listing `test --list --reporter=json --forbid-only` and the selection; report
+- **Command:** tool `playwright` (the core resolves it to the project's Node and launcher) with
+  `test --reporter=json --retries=0 --forbid-only --update-snapshots=none` and the selection (report
+  `<label>.json`); listing `test --list --reporter=json --forbid-only` and the selection; report
   and listing on stdout.
 - **Qualification:** only the step of the project's own obligations; an image step also needs
   `captureConditions` proven (installed Playwright, its headless shell as a folder in the browser
-  store, headless, a literal configuration of allowed settings `keepsCapture` accepts), else `capture_unproven`.
-- **Evidence:** the report (Playwright's JSON, every attempt) must equal the listing case by case (file, titles, project); a listing or report with errors, a listing with no case, a case passed only on a retry (also next to a real failure), a run without a case or an exit code that contradicts the report refuses; image entries (case and capture digests) and the capture fingerprint only for an
+  store, headless, a literal configuration of allowed settings `keepsCapture` accepts), else
+  `capture_unproven`.
+- **Evidence:** the report (Playwright's JSON, every attempt) must equal the listing case by case
+  (file, titles, project); a listing or report with errors, a listing with no case, a case passed
+  only on a retry (also next to a real failure), a run without a case or an exit code that
+  contradicts the report refuses; image entries (case and capture digests) and the capture
+  fingerprint only for an
   image step, each case with a baseline for the platform; anything else throws
   `PlaywrightReportRefusal`, which the adapter answers `tool_failed`.

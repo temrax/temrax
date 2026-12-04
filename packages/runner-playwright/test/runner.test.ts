@@ -245,6 +245,9 @@ export default defineConfig({ expect: { toHaveScreenshot: { maxDiffPixelRatio: 0
     'export default { timeout: 1, timeout: 2 };',
     "import { defineConfig, devices } from '@playwright/test';\nexport default defineConfig({});",
     'export default defineConfig({}, {});',
+    // `__proto__` sets the prototype, so the reading would not see what Playwright inherits.
+    'export default { __proto__: { use: { headless: false } } };',
+    'export default { use: { __proto__: { headless: false } } };',
   ])
     assert.equal(keeps(text), false, text);
 });
@@ -366,6 +369,7 @@ test('an image step is qualified only under proven capture conditions', (t) => {
       'computed call',
       "export default {}['constructor']['constructor']('return {use:{headless:false}}')();",
     ],
+    ['inherited setting', 'export default { __proto__: { use: { headless: false } } };'],
   ] as const) {
     const changed = world(t, { ...baseline, 'playwright.config.ts': text });
     blocked(
@@ -437,6 +441,7 @@ test('the inventory counts listed cases per file; anything else refuses', (t) =>
         (document) => (suitesOf(document)[0]!.suites[0]!.specs[0]!.tests = [{ projectName: 1 }]),
       ),
     ],
+    ['unreadable_listing', listing(root, [['a.spec.ts', 'toy', 'one', 'expected', 1, 'unproven']])],
     // A describe block of a member's file that names another file is not that member's.
     [
       'unreadable_listing',
@@ -519,12 +524,17 @@ test('a run that is not its listing, a retried case or a missing baseline is no 
       exit: 0,
       ...input,
     });
-  const refusals: readonly [string, Partial<Parameters<typeof runner.read>[0]>][] = [
+  const refusals: readonly (readonly [string, Partial<Parameters<typeof runner.read>[0]>])[] = [
     ['missing_listing', { listing: null }],
     ['listing_mismatch', { report: report(root, [['a.spec.ts', 'toy', 'substitute']]) }],
     [
       'listing_mismatch',
-      { report: report(root, [['a.spec.ts', 'toy', 'shows', 'expected', 1, 'other']]) },
+      // A declared project of the run other than the one the listing names.
+      {
+        report: report(root, [['a.spec.ts', 'toy', 'shows', 'expected', 1, 'other']], (document) =>
+          config(document).projects.push({ ...config(document).projects[0]!, name: 'other' }),
+        ),
+      },
     ],
     ['listing_mismatch', { listing: both }],
     // A retried pass is no pass, also next to a real failure that makes the exit code 1.
@@ -550,6 +560,40 @@ test('a run that is not its listing, a retried case or a missing baseline is no 
     [
       'unreadable_report',
       { report: report(root, [shows], (document) => delete document['stats']) },
+    ],
+    // An attempt status Playwright does not write, or a summary its attempts contradict.
+    ...(
+      [
+        [{ retry: 0, status: 'unknown' }],
+        [{ retry: 0, status: 'failed' }],
+        [{ retry: 1, status: 'passed' }],
+      ] as const
+    ).map(
+      (results) =>
+        [
+          'unreadable_report',
+          {
+            report: report(root, [shows], (document) => {
+              const [test] = suitesOf(document)[0]!.suites[0]!.specs[0]!.tests as Record<
+                string,
+                unknown
+              >[];
+              test!['results'] = results;
+            }),
+          },
+        ] as const,
+    ),
+    // A case of a project whose settings the report does not prove, in listing and report alike.
+    [
+      'unreadable_listing',
+      {
+        report: report(root, [['a.spec.ts', 'toy', 'shows', 'expected', 1, 'unproven']]),
+        listing: listing(root, [['a.spec.ts', 'toy', 'shows', 'expected', 1, 'unproven']]),
+      },
+    ],
+    [
+      'unreadable_report',
+      { report: report(root, [['a.spec.ts', 'toy', 'shows', 'expected', 1, 'unproven']]) },
     ],
     [
       'report_errors',

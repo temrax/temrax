@@ -162,6 +162,14 @@ const identity = (file: string, name: string, project: string) =>
   JSON.stringify([file, name, project]);
 
 type Outcome = 'passed' | 'failed' | 'skipped' | 'retried';
+/** The outcomes Playwright 1.61 writes for an attempt and expects of a test. */
+const attemptStatuses: ReadonlySet<string> = new Set([
+  'passed',
+  'failed',
+  'timedOut',
+  'skipped',
+  'interrupted',
+]);
 interface Case {
   readonly file: string;
   readonly name: string;
@@ -178,31 +186,40 @@ interface Tree {
 }
 
 /**
- * A case's outcome in a report: `expected` with exactly one attempt, the first, is passed;
- * `unexpected` failed; `skipped` skipped; `flaky`, or `expected` after more than one attempt, is a
- * retried case, never a pass.
+ * A case's outcome in a report: `expected` with exactly one attempt (retry 0) that ended as the test
+ * expected is passed; `unexpected` (its last attempt not as expected) failed; `skipped` (every attempt
+ * skipped) skipped; `flaky`, or `expected` after more than one attempt, is a retried case, never a
+ * pass. An unknown status or a summary its attempts contradict is no outcome.
  */
 function outcomeOf(test: Record<string, unknown>): Outcome | null {
   const results = test['results'];
+  const expected = test['expectedStatus'];
   if (
+    typeof expected !== 'string' ||
+    !attemptStatuses.has(expected) ||
     !Array.isArray(results) ||
     !results.every(
-      (result) =>
-        isRecord(result) && isCount(result['retry']) && typeof result['status'] === 'string',
+      (result, index) =>
+        isRecord(result) &&
+        result['retry'] === index &&
+        typeof result['status'] === 'string' &&
+        attemptStatuses.has(result['status']),
     )
   )
     return null;
+  const statuses = (results as Record<string, unknown>[]).map((result) => result['status']);
+  const last = statuses.at(-1);
+  // Each summary status must be what its attempts show, else the report contradicts itself.
   switch (test['status']) {
     case 'skipped':
-      return 'skipped';
+      return statuses.every((status) => status === 'skipped') ? 'skipped' : null;
     case 'unexpected':
-      return 'failed';
+      return last !== undefined && last !== expected ? 'failed' : null;
     case 'flaky':
-      return 'retried';
+      return statuses.length > 1 && last === expected ? 'retried' : null;
     case 'expected':
-      return results.length === 1 && (results[0] as Record<string, unknown>)['retry'] === 0
-        ? 'passed'
-        : 'retried';
+      if (last !== expected) return null;
+      return statuses.length === 1 ? 'passed' : 'retried';
     default:
       return null;
   }
@@ -241,6 +258,8 @@ function readTree(
     throw unreadable();
   const folder = resolve(root, testDir);
   const same = (path: string) => relative(folder, resolve(path)) === '';
+  /** The projects whose settings are proven: every case must belong to one of them. */
+  const proven = new Set<string>();
   for (const project of projects) {
     if (
       !isRecord(project) ||
@@ -258,6 +277,8 @@ function readTree(
       project['testIgnore'].length !== 0
     )
       throw new PlaywrightReportRefusal('settings_mismatch');
+    if (proven.has(project['name'])) throw unreadable();
+    proven.add(project['name']);
   }
   if (!same(rootDir)) throw new PlaywrightReportRefusal('settings_mismatch');
   const cases = new Map<string, number>();
@@ -293,7 +314,12 @@ function readTree(
       )
         throw unreadable();
       for (const test of spec['tests']) {
-        if (!isRecord(test) || typeof test['projectName'] !== 'string') throw unreadable();
+        if (
+          !isRecord(test) ||
+          typeof test['projectName'] !== 'string' ||
+          !proven.has(test['projectName'])
+        )
+          throw unreadable();
         const outcome = listing ? null : outcomeOf(test);
         if (!listing && outcome === null) throw unreadable();
         statuses.set(test['status'], (statuses.get(test['status']) ?? 0) + 1);

@@ -173,7 +173,8 @@ type Literal = string | number | boolean | readonly Literal[] | { readonly [key:
  * The configuration as a literal, `null` for anything else: `import { defineConfig } from
  * '@playwright/test'` at most, then `export default` an object literal, bare or as the one argument
  * of `defineConfig`. Values are strings, numbers, `true`, `false`, arrays and objects with bare,
- * unique keys; no name, call, member access, spread or operator can occur, so nothing is computed.
+ * unique keys other than `__proto__`; no name, call, member access, spread or operator can occur, so
+ * nothing is computed and nothing is inherited.
  */
 function readLiteral(tokens: readonly Token[]): Literal | null {
   let index = 0;
@@ -201,10 +202,17 @@ function readLiteral(tokens: readonly Token[]): Literal | null {
       return items;
     }
     if (take('punctuator', '{')) {
-      const entries: Record<string, Literal> = {};
+      // A dictionary without a prototype: every key read is one the literal holds.
+      const entries: Record<string, Literal> = Object.create(null) as Record<string, Literal>;
       while (!take('punctuator', '}')) {
         const key = take('identifier');
-        if (key === null || Object.hasOwn(entries, key.value) || !take('punctuator', ':'))
+        // `__proto__` in an object literal sets the prototype instead of a key: never a setting.
+        if (
+          key === null ||
+          key.value === '__proto__' ||
+          Object.hasOwn(entries, key.value) ||
+          !take('punctuator', ':')
+        )
           return null;
         const item = value(depth + 1);
         if (item === null) return null;
