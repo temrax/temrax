@@ -93,6 +93,18 @@ export function inspect(tools: Tools, ticket: Ticket): State {
   try {
     if (record(folder, 'refused', ticket.token))
       return { state: 'launch-failed', reason: 'refused' };
+    const keeper = record(folder, 'keeper', ticket.token);
+    if (!keeper) {
+      try {
+        lstatSync(join(folder, 'launch-error'));
+        return { state: 'launch-failed', reason: 'launch-error' };
+      } catch {
+        return { state: 'reserved' };
+      }
+    }
+    // Liveness first, records second: a keeper that wrote its receipt and exited in between is
+    // then read with its receipt, never as lost.
+    const living = identityState(tools, keeper[1]!, keeper[2]!);
     const receipt = record(folder, 'receipt', ticket.token);
     const root = record(folder, 'root', ticket.token);
     if (receipt) {
@@ -103,16 +115,6 @@ export function inspect(tools: Tools, ticket: Ticket): State {
     if (record(folder, 'cleanup', ticket.token)) return { state: 'crash-cleanup' };
     if (record(folder, 'read-error', ticket.token))
       return { state: 'unconfirmed', reason: 'pipe-read-failed' };
-    const keeper = record(folder, 'keeper', ticket.token);
-    if (!keeper) {
-      try {
-        lstatSync(join(folder, 'launch-error'));
-        return { state: 'launch-failed', reason: 'launch-error' };
-      } catch {
-        return { state: 'reserved' };
-      }
-    }
-    const living = identityState(tools, keeper[1]!, keeper[2]!);
     if (living === 'unknown') return { state: 'unconfirmed', reason: 'identity-unknown' };
     if (living === 'ended') return { state: 'unconfirmed', reason: 'keeper-lost' };
     return { state: record(folder, 'cancel', ticket.token) ? 'stop-requested' : 'running' };

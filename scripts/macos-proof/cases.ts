@@ -80,6 +80,8 @@ class Scenario {
   readonly run = randomUUID();
   readonly tickets: Ticket[] = [];
   readonly violations: string[] = [];
+  /** Checkpoints whose ground truth this run did not produce. */
+  readonly unreached: string[] = [];
   readonly tools: Tools;
   readonly mode: Mode;
   readonly name: string;
@@ -124,8 +126,10 @@ class Scenario {
     for (;;) {
       const state = inspect(this.tools, ticket);
       const living = this.living();
-      if (outcomeOf(state) === 'confirmed-end' && living.length > 0)
-        this.violations.push(this.name + ': ' + state.state + ' while ' + living + ' lived');
+      if (outcomeOf(state) === 'confirmed-end' && living.length > 0) {
+        const violation = this.name + ': ' + state.state + ' while ' + living + ' lived';
+        if (!this.violations.includes(violation)) this.violations.push(violation);
+      }
       if ((untilTerminal && terminal(state)) || Date.now() >= deadline) return state;
       await delay(50);
     }
@@ -269,10 +273,11 @@ const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
     await s.checkpoint(ticket, 'requested', {
       attempt: false,
       state: requested,
-      note: 'state read right after the cancellation marker; no replacement attempt here',
+      note: 'state read right after the cancellation marker, with the whole tree alive just before it; living is the listing after the state read; no replacement attempt here',
     });
     const state = await s.watch(ticket, 10000, true);
     const settled = s.living().length === 0;
+    s.unreached.push('abort/' + (settled ? 'survivor' : 'settled'));
     await s.checkpoint(ticket, settled ? 'settled' : 'survivor', { attempt: true, state });
   },
   timeout: async (s) => {
@@ -280,7 +285,8 @@ const cases: Record<string, (scenario: Scenario) => Promise<void>> = {
     const { ticket, startedAt } = await fullTree(s, limit);
     await delay(Math.max(0, startedAt + limit - Date.now()));
     const passed = inspect(s.tools, ticket);
-    if (s.living().length > 0)
+    if (s.living().length === 0) s.unreached.push('timeout/deadline-passed');
+    else
       await s.checkpoint(ticket, 'deadline-passed', {
         attempt: false,
         state: passed,
@@ -389,6 +395,7 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
   const errors: string[] = [];
   const violations: string[] = [];
   const leaks: string[] = [];
+  const unreached: string[] = [];
   for (const [name, body] of Object.entries(cases)) {
     const scenario = new Scenario(tools, mode, base, name, rows);
     try {
@@ -402,6 +409,7 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
         errors.push(name + ' cleanup: ' + (error as Error).message);
       }
       violations.push(...scenario.violations);
+      unreached.push(...scenario.unreached);
     }
   }
   rows.push(...replacementRows(rows));
@@ -409,7 +417,7 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
   return {
     mode,
     rows,
-    checkpoints: { expected: expectedCount, observed: rows.length },
+    checkpoints: { expected: expectedCount, observed: rows.length, unreached },
     failed: rows.filter((row) => !row.pass).map((row) => row.case + '/' + row.checkpoint),
     violations,
     errors,
