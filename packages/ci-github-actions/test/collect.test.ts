@@ -142,6 +142,8 @@ test('binding: a run must be the dispatch run of the bound workflow, repository 
     ['other workflow', { path: '.github/workflows/other.yml' }],
     ['other repository', { repository: 'other-owner/toy-repo' }],
     ['other head', { head: otherHead }],
+    ['other branch', { branch: 'v1' }],
+    ['no branch', { branch: null }],
   ];
   for (const [label, change] of changes) {
     const { stub, adapter, record, run, store } = await dispatched();
@@ -388,6 +390,7 @@ function runJson(run: StubRun) {
   return {
     id: run.id,
     head_sha: run.head,
+    head_branch: run.branch,
     path: run.path,
     display_title: run.title,
     event: run.event,

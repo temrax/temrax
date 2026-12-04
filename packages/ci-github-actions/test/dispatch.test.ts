@@ -30,7 +30,7 @@ test('dispatch: the branch head is checked, then one dispatch carries the record
   assert.deepEqual(parseCiRecord(JSON.stringify(record), 'ci-dispatch'), record);
   const body = JSON.parse(stub.calls[1]!.input!);
   assert.deepEqual(body, {
-    ref: 'main',
+    ref: 'refs/heads/main',
     inputs: { request: JSON.stringify(record), nonce: record.nonce, shards: '[1,2]' },
   });
   // Request data travels on stdin only; no argument holds it or a secret shape.
@@ -73,6 +73,9 @@ test('dispatch: only a bound repository, workflow and branch, never another', ()
     { ref: 'refs/../main' },
     { ref: 'main?x=1' },
     { ref: 'a b' },
+    { ref: 'refs/tags/v1' },
+    { ref: 'refs/heads/main' },
+    { ref: 'HEAD' },
     { shards: 0 },
     { shards: 33 },
     { shards: 1.5 },

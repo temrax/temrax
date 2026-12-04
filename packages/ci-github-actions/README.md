@@ -33,7 +33,7 @@ const collection = await ci.collect(record, evidenceStore); // once per observat
   branch) and `shards` (1 to 32) from trusted configuration, in the fixed forms of the
   `ci-dispatch` record. `dispatch(head, obligations)` deals the sorted step IDs onto at most
   `shards` shards (`dealShards`), refuses `ref_moved` unless the branch points at `head`, and sends
-  the record as the workflow input `request` with `nonce` and `shards` (the shard indexes as a JSON
+  the record on `refs/heads/<branch>` as the workflow input `request` with `nonce` and `shards` (the shard indexes as a JSON
   list). `collect(record, store)` refuses a record of another binding (`unbound_dispatch`) and
   returns `pending` or `completed` as `CiCollection` describes; see the design note for the binding
   of run, artifacts and shard results and for the refusal codes.

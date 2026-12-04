@@ -102,6 +102,8 @@ test('claim 8: identifiers of the bound target are read in their fixed forms', (
     ['workflow', 'ci.yaml'],
     ['ref', 'release/v1.2'],
     ['ref', 'feature_x'],
+    ['ref', 'refsx/v1'],
+    ['ref', 'HEADS'],
   ];
   for (const [field, value] of accepted)
     parseCiRecord(
@@ -131,6 +133,9 @@ test('claim 8: identifiers of the bound target are read in their fixed forms', (
     ['ref', 'a b'],
     ['ref', 'a?b'],
     ['ref', 'a%2fb'],
+    ['ref', 'refs/tags/v1'],
+    ['ref', 'refs/heads/main'],
+    ['ref', 'HEAD'],
     ['head', hex('a', 64)],
     ['head', hex('A', 40)],
     ['nonce', hex('b', 31)],

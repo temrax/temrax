@@ -43,7 +43,7 @@
     "workflow": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}\\.ya?ml$" },
     "branch": {
       "type": "string",
-      "pattern": "^(?=.{1,200}$)(?!.*\\.\\.)(?!.*(?:\\.lock|\\.)(?:/|$))[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*$"
+      "pattern": "^(?=.{1,200}$)(?!refs/)(?!HEAD$)(?!.*\\.\\.)(?!.*(?:\\.lock|\\.)(?:/|$))[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._-]*)*$"
     },
     "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
     "nonce": { "type": "string", "pattern": "^[0-9a-f]{32}$" },

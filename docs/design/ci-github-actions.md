@@ -24,17 +24,21 @@ run artifacts, one artifact archive). Every value in an endpoint is checked firs
 stdin. The child gets the caller's environment without `GH_HOST`, `GH_REPO` and `GH_DEBUG`; its
 stderr is never read; a failed call refuses with a fixed code. Answers are read exactly: size
 limit, JSON with duplicate keys, reserved keys and fixed secret shapes refused, each used field by
-own property with type and allowed value, IDs as decimal strings; anything else is a refusal.
+own property with type and allowed value, integers only from their exact digit token (never
+rounded from a fraction or an exponent), IDs as decimal strings; anything else is a refusal.
 Temrax never reads, stores or passes a token: `gh` authenticates itself.
 
 **Dispatch.** `dispatch(head, obligations)`: the obligations (verify step IDs) are dealt in
 sorted order onto at most `shards` shards. The bound branch's head must equal `head`, else
 `ref_moved` and nothing starts. A fresh 128-bit nonce, the repository, workflow, branch, head and
 shards form the `ci-dispatch` record; it travels as the workflow input `request` (with `nonce` and
-the shard list as two more inputs) and the caller keeps it to collect later.
+the shard list as two more inputs), dispatched on the full reference `refs/heads/<branch>` so no
+tag or other ref of the same name is meant, and the caller keeps it to collect later. A branch
+name starting with `refs/` or equal to `HEAD` is refused.
 
 **Binding.** A run belongs to a dispatch only when it is a `workflow_dispatch` run of the bound
-workflow path in the bound repository, its head is the dispatched head and its title is exactly
+workflow path in the bound repository, its branch is the bound branch, its head is the dispatched
+head and its title is exactly
 `temrax verify <nonce>`; none is `not_found`, two are refused. Its attempt must be 1 (a rerun is
 refused). Each shard's artifact is named `temrax-<nonce>-<index>`, belongs to that run and head and
 is not expired; another artifact with the nonce prefix is refused. Its manifest must name the same

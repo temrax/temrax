@@ -56,6 +56,8 @@ export interface WorkflowRun {
   readonly path: string;
   readonly event: string;
   readonly head: string;
+  /** The branch the run ran on; `null` when GitHub names none. */
+  readonly branch: string | null;
   readonly title: string;
   readonly attempt: number;
   readonly status: RunStatus;
@@ -92,8 +94,22 @@ const pageSize = 100;
 const invalid = () => new CiRefusal('invalid_response');
 type Json = Record<string, unknown>;
 
+/** A JSON number as its source token; its value is read only from that exact text. */
+class NumberToken {
+  readonly source: string;
+  constructor(source: string) {
+    this.source = source;
+  }
+}
+const integerToken = /^(?:0|[1-9][0-9]{0,15})$/u;
+
 function isObject(value: unknown): value is Json {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
+  return (
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    !(value instanceof NumberToken)
+  );
 }
 function member(object: Json, key: string): unknown {
   if (!Object.hasOwn(object, key)) throw invalid();
@@ -104,13 +120,19 @@ function text(object: Json, key: string, pattern?: RegExp): string {
   if (typeof value !== 'string' || (pattern && !pattern.test(value))) throw invalid();
   return value;
 }
+/** An integer written as plain decimal digits, never rounded from a fraction or an exponent. */
 function count(object: Json, key: string, minimum: number): number {
   const value = member(object, key);
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < minimum) throw invalid();
-  return value;
+  if (!(value instanceof NumberToken) || !integerToken.test(value.source)) throw invalid();
+  const number = Number(value.source);
+  if (!Number.isSafeInteger(number) || number < minimum) throw invalid();
+  return number;
 }
 function identifier(object: Json, key: string): string {
   return String(count(object, key, 1));
+}
+function nullable(object: Json, key: string): string | null {
+  return member(object, key) === null ? null : text(object, key);
 }
 function choice<T extends string>(object: Json, key: string, allowed: readonly T[]): T {
   const value = member(object, key);
@@ -133,7 +155,11 @@ export function readAnswer(bytes: Uint8Array): Json {
   }
   if (source.startsWith('﻿')) throw invalid();
   decodeJsonText(source, answerLimit, invalid);
-  const document: unknown = JSON.parse(source);
+  const document: unknown = JSON.parse(source, (_key, value, context?: { source?: string }) => {
+    if (typeof value !== 'number') return value;
+    if (typeof context?.source !== 'string') throw invalid();
+    return new NumberToken(context.source);
+  });
   if (!isObject(document)) throw invalid();
   return document;
 }
@@ -151,6 +177,7 @@ function readRun(value: unknown): WorkflowRun {
     path: text(value, 'path'),
     event: text(value, 'event'),
     head: text(value, 'head_sha', forms.commit),
+    branch: nullable(value, 'head_branch'),
     title: text(value, 'display_title'),
     attempt: count(value, 'run_attempt', 1),
     status,
@@ -238,7 +265,9 @@ export function actionsApi(repository: string, runner: GhRunner): ActionsApi {
     async dispatchWorkflow(workflow, branch, inputs) {
       checked(workflow, forms.workflow);
       checked(branch, forms.branch);
-      const body = new TextEncoder().encode(JSON.stringify({ ref: branch, inputs }));
+      // The full reference: a tag or another ref of the same short name is never meant.
+      const ref = `refs/heads/${branch}`;
+      const body = new TextEncoder().encode(JSON.stringify({ ref, inputs }));
       const answer = await call('POST', `/actions/workflows/${workflow}/dispatches`, body, 4096);
       // The dispatch answers 204 without a body.
       if (answer.length !== 0) throw invalid();

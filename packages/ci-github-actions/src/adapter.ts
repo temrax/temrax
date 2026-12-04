@@ -136,6 +136,7 @@ function findRun(runs: readonly WorkflowRun[], dispatch: CiDispatchRecord): Work
     run.event !== 'workflow_dispatch' ||
     run.path !== `.github/workflows/${dispatch.workflow}` ||
     run.head !== dispatch.head ||
+    run.branch !== dispatch.ref ||
     !sameRepository(run.repository, dispatch.repository)
   )
     throw new CiRefusal('result_mismatch');

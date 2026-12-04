@@ -14,6 +14,7 @@ const answer = (text: string): GhAnswer => ({ exit: 0, stdout: encode(text) });
 const run = {
   id: 47000000001,
   head_sha: head,
+  head_branch: 'main',
   path: '.github/workflows/temrax-verify.yml',
   display_title: 'temrax verify ' + '0'.repeat(32),
   event: 'workflow_dispatch',
@@ -39,6 +40,7 @@ test('claim 8: a run answer reads its used fields exactly and ignores the rest',
     path: run.path,
     event: 'workflow_dispatch',
     head,
+    branch: 'main',
     title: run.display_title,
     attempt: 1,
     status: 'completed',
@@ -46,6 +48,8 @@ test('claim 8: a run answer reads its used fields exactly and ignores the rest',
   });
   const [waiting] = await listed(runs([{ ...run, status: 'queued', conclusion: null }]));
   assert.equal(waiting!.conclusion, null);
+  const [detached] = await listed(runs([{ ...run, head_branch: null }]));
+  assert.equal(detached!.branch, null);
 });
 
 test('claim 8: malformed, unknown or contradicting run answers refuse', async () => {
@@ -82,6 +86,32 @@ test('claim 8: malformed, unknown or contradicting run answers refuse', async ()
   // A failed or stopped call is a refusal with a fixed code; its output is never read.
   await assert.rejects(listed({ exit: 1, stdout: encode(runs([run])) }), refusal('call_failed'));
   await assert.rejects(listed({ exit: null, stdout: encode(runs([run])) }), refusal('call_failed'));
+});
+
+test('claim 8: integers are read from their exact token, never rounded from another form', async () => {
+  const text = runs([run]);
+  const tokens: [string, string, string][] = [
+    ['attempt rounding to 1', '"run_attempt":1', '"run_attempt":1.0000000000000001'],
+    ['attempt as 1.0', '"run_attempt":1', '"run_attempt":1.0'],
+    ['attempt as 1e0', '"run_attempt":1', '"run_attempt":1e0'],
+    ['attempt with a leading zero', '"run_attempt":1', '"run_attempt":01'],
+    ['id rounding to an integer', '"id":47000000001', '"id":47000000001.00000001'],
+    ['count as 1.0', '"total_count":1', '"total_count":1.0'],
+    ['negative zero count', '"total_count":1', '"total_count":-0'],
+  ];
+  for (const [label, from, to] of tokens) {
+    assert.ok(text.includes(from), label);
+    await assert.rejects(listed(text.replace(from, to)), refusal('invalid_response'), label);
+  }
+  assert.equal((await listed(text))[0]!.attempt, 1);
+  // The artifact size is read the same way.
+  const stub = new GitHubStub();
+  const artifact = (size: string) =>
+    `{"total_count":1,"artifacts":[{"id":5,"name":"a","size_in_bytes":${size},"expired":false,"workflow_run":null}]}`;
+  stub.answers.push({ match: /artifacts\?/, answer: answer(artifact('10.0')) });
+  await assert.rejects(actionsApi(repository, stub).runArtifacts('7'), refusal('invalid_response'));
+  stub.answers.push({ match: /artifacts\?/, answer: answer(artifact('10')) });
+  assert.equal((await actionsApi(repository, stub).runArtifacts('7'))[0]!.size, 10);
 });
 
 test('claim 8: artifact, branch and dispatch answers are read exactly', async () => {

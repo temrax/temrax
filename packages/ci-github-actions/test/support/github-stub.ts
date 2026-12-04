@@ -33,6 +33,7 @@ export interface StubRun {
   path: string;
   event: string;
   head: string;
+  branch: string | null;
   title: string;
   attempt: number;
   status: string;
@@ -73,7 +74,9 @@ export class GitHubStub implements GhRunner {
   ) => {
     this.addRun({
       path,
-      head: this.branches.get(body.ref) ?? otherHead,
+      // A dispatch of a full branch reference runs that branch; anything else is not a branch.
+      branch: body.ref.startsWith('refs/heads/') ? body.ref.slice(11) : null,
+      head: this.branches.get(body.ref.replace(/^refs\/heads\//, '')) ?? otherHead,
       title: `temrax verify ${body.inputs.nonce}`,
       request: JSON.parse(body.inputs.request!),
     });
@@ -86,6 +89,7 @@ export class GitHubStub implements GhRunner {
       path: `.github/workflows/${workflow}`,
       event: 'workflow_dispatch',
       head,
+      branch: 'main',
       title: 'temrax verify ' + '0'.repeat(32),
       attempt: 1,
       status: 'queued',
@@ -226,7 +230,7 @@ function runAnswer(run: StubRun) {
     id: run.id,
     name: 'temrax-verify',
     node_id: 'toy',
-    head_branch: 'main',
+    head_branch: run.branch,
     head_sha: run.head,
     path: run.path,
     display_title: run.title,
