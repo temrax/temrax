@@ -279,6 +279,10 @@ test('an incomplete receipt refuses reuse; an unreadable journal folder refuses 
   writeFileSync(join(world.storeFolder, execution.slice(0, 2), execution), '{}');
   const third = executed(await executePlan(withReuse(world, allGreen, 3)));
   assert.equal(third.reuse.state, 'journal_unreadable');
+  assert.deepEqual(
+    third.reuse.fresh.map((entry) => entry.reason),
+    third.obligations.map(() => 'journal_unreadable'),
+  );
   assert.ok(
     third.obligations.every((entry) => entry.outcome === 'passed' && entry.reused === null),
   );

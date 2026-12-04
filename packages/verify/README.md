@@ -488,7 +488,7 @@ dispatch, step and execution record they name from the evidence store and every 
 adapter from the base plan its dispatch's binding names in the approval store. They are read again
 for every decision, since another run may have added to them. Anything that cannot be read, a last
 line without its line end included (it may have been a start), makes the obligation run fresh with
-`journal_unreadable` (`reuse.state` says so when it holds at the start). For each qualified
+`journal_unreadable` in `reuse.fresh` (`reuse.state` says so too when it holds at the start). For each qualified
 obligation without resources, the bound state is checked, then the step's **effective inputs** are
 taken:
 

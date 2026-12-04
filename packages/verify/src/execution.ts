@@ -833,7 +833,9 @@ async function runObligation(
   // A known-failing step runs before merge only when something protects it (REQ-VERIFY-012).
   if (context.input.knownFailing?.includes(step.id) && !isProtected(context, step))
     return { step: step.id, outcome: 'known_failing' };
-  if (context.reuseState === 'granted') {
+  // Under a covering grant every decision reads the journals again: one unreadable at the start
+  // names its reason for each obligation, and one completed since may serve.
+  if (context.reuseState === 'granted' || context.reuseState === 'journal_unreadable') {
     const reused = await reuseOriginal(context, obligation, tool);
     if (reused !== null) return reused;
   }

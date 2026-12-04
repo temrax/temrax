@@ -665,8 +665,10 @@ async function scenario(
         cases: 1,
         failed: action === 'fail' || broken(member) ? 1 : 0,
       }));
-      // The report depends on the step and its outcome only, unless the run gives a salt.
-      const report = live.salt === undefined ? { files } : { files, salt: live.salt };
+      // The report depends on the step and its outcome only, unless the run gives a salt; it names
+      // the step, so two steps over the same member never share a stored report.
+      const named = { step: reportName(step), files };
+      const report = live.salt === undefined ? named : { ...named, salt: live.salt };
       options?.output?.('stdout', Buffer.from(JSON.stringify(report) + '\n'));
       return ended(files.some((file) => file.failed > 0) ? 1 : 0);
     },
@@ -1017,6 +1019,13 @@ async function check(s: Scenario, key: string): Promise<void> {
       `${key}: the reuse list names the reused record of ${step}`,
     );
   }
+  // Only fresh dispatches are journalled.
+  assert.equal(
+    loadJournal(s.journalRoot, run.id).dispatches.length,
+    expected.starts,
+    `${key}: journalled dispatches`,
+  );
+  // Last, so every other check of the row has run when it fails.
   if (expected.state === 'granted' || expected.state === 'journal_unreadable') {
     const byStep = (a: { step: string }, b: { step: string }) => (a.step < b.step ? -1 : 1);
     assert.deepEqual(
@@ -1025,12 +1034,6 @@ async function check(s: Scenario, key: string): Promise<void> {
       `${key}: reuse.fresh`,
     );
   }
-  // Only fresh dispatches are journalled.
-  assert.equal(
-    loadJournal(s.journalRoot, run.id).dispatches.length,
-    expected.starts,
-    `${key}: journalled dispatches`,
-  );
 }
 
 /** Runs one row as a subtest: `act` starts the run, the row judges it. */
@@ -1297,7 +1300,8 @@ test('claim 3 oracle: an incomplete receipt', async (t) => {
   await step(t, s, 'receipt/record-removed', async () => {
     const { execution } = await receiptOf(s, 'manifest-removed', 'build');
     removeArtifact(s, execution);
-    return s.execute('record-removed', full, reuse);
+    // Salted: the unsalted beta report's store entry was altered above and is never written over.
+    return s.execute('record-removed', full, { ...reuse, salt: 'after-damage' });
   });
 });
 
