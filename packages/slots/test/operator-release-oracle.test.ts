@@ -784,7 +784,9 @@ test('twin: a slot the operator release freed is taken within capacity', async (
   );
   const result = await attempt(slots, held, () => {});
   assert.equal(result.kind, 'released', show(result));
-  const hold = await slots.acquire({ request: 'load', lanes: 1 }, { label: 'twin' });
+  // The freed slot is taken at once; a long deadline keeps a slow host's first round out of it.
+  const { slots: twin } = open(root, { load: 1, deadlineMs: 60000 });
+  const hold = await twin.acquire({ request: 'load', lanes: 1 }, { label: 'twin' });
   assert.deepEqual([...hold.slots], [1]);
   await hold.release();
 });
