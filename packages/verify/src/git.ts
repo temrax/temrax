@@ -190,7 +190,7 @@ export async function isAncestor(target: GitRepository, older: string, newer: st
   throw new VerifyRefusal('git_failed');
 }
 
-interface TreeEntry {
+export interface TreeEntry {
   readonly mode: string;
   readonly object: string;
   readonly path: string;
@@ -322,6 +322,80 @@ async function holdsSpecialEntry(target: GitRepository, entries: readonly TreeEn
   }
   return false;
 }
+
+/**
+ * Whether the commit's tree is still on disk exactly, as `isWorkingTreeClean` checks it, without
+ * the check for untracked files: the outputs and reports of verification's own steps are untracked
+ * and may be there. Verification checks it right before and after each dispatch.
+ */
+export async function isTreeIntact(target: GitRepository, commit: string) {
+  const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
+  if (staged.code === 1) return false;
+  if (staged.code !== 0) throw new VerifyRefusal('git_failed');
+  const entries = await treeEntries(target, commit);
+  if (!(await isTreeOnDisk(target, entries))) return false;
+  return !(await holdsSpecialEntry(target, entries));
+}
+
+/**
+ * The untracked files in the working tree that the `.gitignore` files of the working tree do not
+ * ignore, each by its path as Git names it, against a fresh index read from the commit's tree (the
+ * repository's own index and exclude files are not read, as in `isWorkingTreeClean`). Empty folders
+ * are not listed.
+ */
+export async function untrackedFiles(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly string[]> {
+  const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+  try {
+    const index = join(folder, 'index');
+    await gitText(target, ['read-tree', commit], undefined, index);
+    const others = await gitText(
+      target,
+      ['ls-files', '--others', '--exclude-per-directory=.gitignore', '-z'],
+      undefined,
+      index,
+    );
+    return others.split('\0').filter((path) => path.length > 0);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Every untracked entry of the working tree with no ignore rule applied, against a fresh index read
+ * from the commit's tree: files by path, and a folder that holds nothing tracked as one entry ending
+ * in `/` (so an ignored dependency folder is one entry).
+ */
+export async function untrackedEntries(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly string[]> {
+  const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+  try {
+    const index = join(folder, 'index');
+    await gitText(target, ['read-tree', commit], undefined, index);
+    const others = await gitText(
+      target,
+      ['ls-files', '--others', '--directory', '-z'],
+      undefined,
+      index,
+    );
+    return others.split('\0').filter((path) => path.length > 0);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+/** Every file, link and folder of the commit's tree with its mode and object, as Git lists it. */
+export async function trackedEntries(
+  target: GitRepository,
+  commit: string,
+): Promise<readonly TrackedEntry[]> {
+  return treeEntries(target, commit);
+}
+export type TrackedEntry = TreeEntry;
 
 /** Whether the commit's tree holds a gitlink (a submodule) anywhere. */
 export async function hasGitlink(target: GitRepository, commit: string): Promise<boolean> {

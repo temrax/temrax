@@ -102,6 +102,11 @@ export interface RunCommand {
   readonly args: readonly string[];
   /** Added to the inherited environment and the resources' run environment. */
   readonly env?: Readonly<Record<string, string>>;
+  /**
+   * `false`: the command receives exactly `env` and the resources' run environment, nothing of this
+   * process's own environment. Inherited when absent.
+   */
+  readonly inherit?: boolean;
 }
 export interface RunOptions {
   readonly output?: (channel: 'stdout' | 'stderr', bytes: Buffer) => void;
@@ -704,7 +709,11 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
           executable: command.executable,
           cwd: command.cwd,
           args: command.args,
-          ...(Object.keys(extra).length > 0 ? { env: runEnvironment(extra) } : {}),
+          ...(command.inherit === false
+            ? { env: extra }
+            : Object.keys(extra).length > 0
+              ? { env: runEnvironment(extra) }
+              : {}),
           timeoutMs: Math.min(2147483647, remaining),
           capture: {
             output(channel, bytes) {
