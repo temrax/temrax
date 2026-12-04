@@ -1,0 +1,105 @@
+# Design note: the `vitest` and `playwright` runners
+
+Scope: REQ-STACK-002, -006 and the Vitest and Playwright part of -010; claim 18 at the runner
+boundary (no result without usable cases; image evidence only for the image obligation); record
+[0004](../architecture/adr/0004-stack-and-runner-adapters.md) decisions 2, 6 and 7. It extends
+[`stack-node`](stack-node.md), whose entry layer now composes the `node`, `vitest` and `playwright`
+runners into the one adapter `node`.
+
+**Runner contract.** `StackRunner` (in `stack-node`, implemented structurally by every runner)
+has `tests()` with `definite` files (the runner's for sure) or candidates (a listing confirms
+them), `wholeSuite`, `obligations(members)` per group, `command(obligation, report)`,
+`outputs(report)` (every file the command writes, sorted), `listing(obligation, report)`, and
+`read({ report, outputs, listing, step, exit })`, which reads a step's report, with its other
+outputs, against the listing the core ran before it. A definite claim takes a candidate away; two
+definite claims, or two candidates without one, leave the file without a command (`unavailable`).
+A runner that does not apply to a project (it is not among the project's dependencies) has no tests
+and never blocks the others. A whole-suite runner names no member in its commands: the tool's own
+configuration selects what runs, a group must be all of the runner's files (else
+`invalid_request`), it is never split into chunks, and its listing says which files run, each of
+which must be a member. The listing of a step lies next to its report (`<label>.xml`,
+`<label>.list.json`), and both inventory and evidence find it from the report path, which the step
+identity binds, never from the label, which it does not. `@temrax/core/project-files` holds what
+stack and runner adapters share without importing each other: `isInside`, `findPackageBin`,
+`readProjectManifest`, `dependsOn` (a dependency entry must be a version string, else unknown).
+
+**`vitest`** (whole suite). Vitest's configuration is code, which the adapter never runs. The
+runner offers the files Vitest's default pattern finds (`**/*.{test,spec}.?(c|m)[jt]s?(x)` without
+`node_modules` and `.git`) as candidates; a Vitest that applies but finds no candidate is unknown,
+since its configuration may select files of another pattern that no step would list, and so is one
+whose candidates all belong to Playwright (`stack-node`: a whole-suite runner that offers files but
+keeps none). Command: `node node_modules/vitest/vitest.mjs run
+--reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
+--retry=0 --allowOnly=false`; listing: `vitest list --json=<listing> --allowOnly=false`. So a file
+Vitest's configuration runs outside the candidates (another pattern, or a Playwright spec Vitest
+would also run) is a listed file outside the members: the inventory fails and the start blocks. The
+listing must name at least one case; the report is read with the JUnit reader against it case by
+case (file and titles joined by `>`): every listed case reported, every passed case listed, a case
+outside the listing only failed or skipped (Vitest writes a file that fails to load as one failing
+case). A test may set its own retry, which `--retry=0` does not override and the JUnit report does
+not show: the JSON results do (a passed case with failure messages), so such a case refuses. The
+JSON results must end every case as the report does, case by case (file, `ancestorTitles` and
+`title` joined by `>`; passed, failed, skipped); only a failing case of the report may be missing
+from them (a file that fails to load). The exit code is 1 exactly when a case failed;
+a run without a case is no result.
+
+**`playwright`** (whole suite). Its test files are the spec files below the test folder its
+configuration names, read from the configuration text in a small static subset of JavaScript
+(strings without escapes; no template literal, regular expression, arithmetic or comparison
+operator, and no escape or character beyond ASCII outside strings and comments): the
+configuration takes nothing from another module than `@playwright/test`, has no `require`, dynamic
+import or re-export, no spread but Playwright's own `devices[…]`, no computed key, no `testMatch`
+or `testIgnore`, and names `testDir` at most once, in its top-level object, as a plain string;
+anything else is unknown. The text reading proposes; the listing proves: every project in it must
+show that test folder and Playwright's default `testMatch` and empty `testIgnore`, else the
+listing is refused and the start blocks. Playwright's launcher lies below a scoped package, a path
+the step argument grammar does not carry, so the command names the tool `playwright`, which the
+core resolves to the project's own Node running the launcher `findPackageBin(root,
+'@playwright/test', 'playwright', { carried: false })` gives. Playwright writes a report file only
+where an environment variable or its configuration says, so the report and the listing come on
+stdout (the protocol's `stdout` report source), both in Playwright's own JSON shape, read by one
+reader: `playwright test --reporter=json --retries=0 --forbid-only --update-snapshots=none
+<selection>` (report `<label>.json`), and the listing `test --list --reporter=json --forbid-only
+<selection>`. Playwright's JUnit report cannot tell a case that passed on a retry it set itself from
+a first-attempt pass; its JSON report keeps every attempt. A listing or report with errors (a spec
+that fails to load, a focused case) refuses. The report must equal the listing case by case: file,
+titles joined by `›` and project, each as often; every describe block and spec names the file of its
+file suite; every case belongs to a project whose settings the document proves; a case passes only
+as `expected` after exactly one attempt that ended as expected (a `flaky` case, or a pass after more
+attempts, refuses, also next to a real failure); an attempt status Playwright does not write, or a
+summary its attempts contradict, refuses; the report's own counts must be its cases.
+
+**Image obligations (record 0004 decision 6).** Image cases carry Playwright's tag `@image` (the
+grep form `.@image`, since an argument value may not start with `@`). A project without a baseline
+folder (`<spec>-snapshots/`) runs all its cases in one step, so an image case without a baseline is
+never hidden: its comparison fails, because no step writes snapshots (`--update-snapshots=none`).
+A project with one gets a functional step without the image cases (`--grep-invert=.@image`) and an
+image step with only them (`needs.capture`, `--grep=.@image`), both over the whole suite; each must
+list at least one case. The image step is qualified only under proven capture conditions: the
+installed `@playwright/test`, the headless shell its `playwright-core` names (a revision of digits)
+installed as a folder in the browser store (an absolute path), no headed or debug switch, and a
+configuration proven to keep engine, executable, headless mode and snapshot paths as Playwright's
+defaults: it reads as a literal (`import { defineConfig } from '@playwright/test'` at most, then
+`export default` an object literal, bare or as the one argument of `defineConfig`; values only
+strings, numbers, booleans, arrays and objects with bare unique keys other than `__proto__`; no
+name, call, member access, spread or operator), and every setting is one of a fixed shape (top
+level, `expect`, `use` with `browserName` only `'chromium'`, projects with name, `use`, timeout and
+retries); otherwise `capture_unproven` blocks that step alone. Its
+evidence carries the capture fingerprint (SHA-256 of those facts and the platform) and per passing
+case an image entry whose `capture` digest binds the fingerprint and the spec's baselines for the
+platform; a passing image case of a spec without baselines refuses. A functional step carries no
+image evidence.
+
+**What the core does with it (later packages).** Resolve the tool `playwright` as above; save a
+`stdout` report or listing at its path; run each listing before its step, treat a listing that
+exits non-zero as a failed inventory, and keep it for the evidence; prepare the report folder; give
+the adapter process the environment that names Playwright's browser store
+(`PLAYWRIGHT_BROWSERS_PATH`, or on Windows the variable that names the local application data
+folder).
+
+**Threat model.** As for `stack-node`. In scope besides: a listing or report of one runner read
+for another; a case run by Vitest or Playwright that the listing did not name, or a listed case
+that did not run, counted as a result; a case that passed on a retry; a listing found through the
+label; image evidence for a functional step or under unproven capture conditions; a baseline
+written during the run. Out of scope: whether a tagged case really compares an image (test quality
+of the project), engines other than Chromium (unproven, never qualified).

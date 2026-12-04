@@ -39,6 +39,8 @@ function readDirections(register: string) {
             'resources',
             'stack-node',
             'runner-node',
+            'runner-vitest',
+            'runner-playwright',
             'stack-python',
             'runner-pytest',
           ]

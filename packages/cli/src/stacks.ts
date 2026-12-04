@@ -7,8 +7,10 @@ import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StackTransport } from '@temrax/core/evidence';
 import { nodeRunner } from '@temrax/runner-node';
-import { nodeStack, serveStackRequest, type NodeStack } from '@temrax/stack-node';
+import { playwrightRunner } from '@temrax/runner-playwright';
 import { pytestRunner } from '@temrax/runner-pytest';
+import { vitestRunner } from '@temrax/runner-vitest';
+import { nodeStack, serveStackRequest, type NodeStack } from '@temrax/stack-node';
 import { pythonStack, servePythonRequest, type PythonStack } from '@temrax/stack-python';
 import type { Execution } from '@temrax/supervisor/execution';
 
@@ -25,7 +27,10 @@ export function composeStack(name: 'python', root: string): PythonStack;
 export function composeStack(name: InstalledStack, root: string): NodeStack | PythonStack {
   switch (name) {
     case 'node':
-      return nodeStack({ root, runners: [nodeRunner({ root })] });
+      return nodeStack({
+        root,
+        runners: [nodeRunner({ root }), vitestRunner({ root }), playwrightRunner({ root })],
+      });
     case 'python':
       return pythonStack({ root, runners: [pytestRunner({ root })] });
   }

@@ -16,7 +16,12 @@ export interface NodeFileEvidence {
   readonly fileFailed: boolean;
 }
 export type NodeEvidenceRefusal =
-  'unreadable_report' | 'foreign_file' | 'missing_member' | 'inconsistent_exit' | 'foreign_step';
+  | 'unreadable_report'
+  | 'foreign_file'
+  | 'missing_member'
+  | 'empty_run'
+  | 'inconsistent_exit'
+  | 'foreign_step';
 export type NodeEvidence =
   | {
       readonly outcome: 'read';
@@ -146,6 +151,8 @@ export function readNodeEvidence(input: NodeReport): NodeEvidence {
     return { outcome: 'refused', reason: 'inconsistent_exit' };
   const passed = sum('passed');
   const skipped = sum('skipped');
+  // A run without a single case is no result (claim 18), whatever its exit code.
+  if (passed + failed + skipped === 0) return { outcome: 'refused', reason: 'empty_run' };
   return {
     outcome: 'read',
     cases: { total: passed + failed + skipped, passed, failed, skipped },

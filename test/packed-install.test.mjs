@@ -31,6 +31,8 @@ const folders = [
   'resources',
   'stack-node',
   'runner-node',
+  'runner-vitest',
+  'runner-playwright',
   'stack-python',
   'runner-pytest',
   'slots',
