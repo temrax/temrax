@@ -1,0 +1,124 @@
+// Files of the project a stack adapter answers for (record 0004 decisions 1 and 10, record 0001
+// decision 6): the launchers of the project's own tools, found by Node's resolver from the
+// project's root and contained in its checkout. Stack and runner adapters share this through the
+// kernel, since they never import each other (dependency table row 3).
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import path, { dirname, join, relative, sep } from 'node:path';
+
+/**
+ * Whether `target` lies strictly below `root` in the path syntax of `paths` (the platform's by
+ * default). The relation is the platform's own: a path on another drive or share, which
+ * `relative` can only answer absolute, and any path that climbs out are outside.
+ */
+export function isInside(
+  root: string,
+  target: string,
+  paths: Pick<typeof path, 'relative' | 'isAbsolute' | 'sep'> = path,
+): boolean {
+  const between = paths.relative(root, target);
+  return (
+    between !== '' &&
+    !paths.isAbsolute(between) &&
+    between !== '..' &&
+    !between.startsWith('..' + paths.sep)
+  );
+}
+
+/** A relative path the step argument grammar carries: no `.` or `..` segment, no leading `-`/`+`. */
+const carriedPath =
+  /^(?:(?![-+])(?!\.\.?(?:\/|$))[A-Za-z0-9._+-]+\/)*(?![-+])(?!\.\.?$)[A-Za-z0-9._+-]+$/u;
+
+export type PackageBin =
+  | { readonly outcome: 'found'; readonly version: string; readonly launcher: string }
+  | { readonly outcome: 'absent' | 'outside' | 'unreadable' };
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * The launcher `bin` of the package `name` that Node's resolver finds from the project's root, as
+ * a path relative to the root. The manifest and the launcher must really lie inside the checkout (a
+ * package folder linked inside it, as pnpm links it, is inside) and the launcher must be a regular
+ * file; else `outside` or `unreadable`, never a launcher. With `carried` (the default) the path
+ * must also be one the step argument grammar carries; the core, which resolves a tool name to a
+ * launcher itself, asks without it.
+ */
+export function findPackageBin(
+  root: string,
+  name: string,
+  bin: string,
+  options: { readonly carried?: boolean } = {},
+): PackageBin {
+  const resolver = createRequire(join(root, 'package.json'));
+  let resolved: string;
+  try {
+    resolved = resolver.resolve(`${name}/package.json`);
+  } catch {
+    return { outcome: 'absent' };
+  }
+  // Node answers the real path; the lexical path is the first lookup folder that holds the
+  // package, and both must name the same file inside the checkout.
+  const folder = (resolver.resolve.paths(name) ?? []).find((candidate) =>
+    existsSync(join(candidate, name, 'package.json')),
+  );
+  if (folder === undefined) return { outcome: 'unreadable' };
+  const lexical = join(folder, name, 'package.json');
+  const realRoot = realpathSync(root);
+  let manifest: unknown;
+  try {
+    if (realpathSync(lexical) !== realpathSync(resolved)) return { outcome: 'unreadable' };
+    if (!isInside(root, lexical) || !isInside(realRoot, realpathSync(resolved)))
+      return { outcome: 'outside' };
+    manifest = JSON.parse(readFileSync(resolved, 'utf8'));
+  } catch {
+    return { outcome: 'unreadable' };
+  }
+  if (!isRecord(manifest) || manifest['name'] !== name) return { outcome: 'unreadable' };
+  const version = manifest['version'];
+  const bins = manifest['bin'];
+  const entry = typeof bins === 'string' ? bins : isRecord(bins) ? bins[bin] : undefined;
+  if (typeof version !== 'string' || typeof entry !== 'string') return { outcome: 'unreadable' };
+  const lexicalLauncher = join(dirname(lexical), entry);
+  const launcher = relative(root, lexicalLauncher).split(sep).join('/');
+  if (!isInside(root, lexicalLauncher)) return { outcome: 'outside' };
+  if ((options.carried ?? true) && !carriedPath.test(launcher)) return { outcome: 'outside' };
+  // What runs is the file the launcher really is: a regular file inside the checkout.
+  try {
+    const real = realpathSync(lexicalLauncher);
+    if (!isInside(realRoot, real)) return { outcome: 'outside' };
+    if (!statSync(real).isFile()) return { outcome: 'unreadable' };
+  } catch {
+    return { outcome: 'unreadable' };
+  }
+  return { outcome: 'found', version, launcher };
+}
+
+/** The project's `package.json` as npm and pnpm read it (`JSON.parse`), or `null` when broken. */
+export function readProjectManifest(root: string): Record<string, unknown> | null {
+  try {
+    const manifest: unknown = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+    return isRecord(manifest) ? manifest : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Whether the project names `name` among its dependencies or development dependencies; `null`
+ * when a dependency field is not an object.
+ */
+export function dependsOn(
+  manifest: Readonly<Record<string, unknown>>,
+  name: string,
+): boolean | null {
+  let found = false;
+  for (const field of ['dependencies', 'devDependencies']) {
+    if (!Object.hasOwn(manifest, field)) continue;
+    const entries = manifest[field];
+    if (!isRecord(entries)) return null;
+    if (Object.hasOwn(entries, name)) found = true;
+  }
+  return found;
+}

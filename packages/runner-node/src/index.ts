@@ -38,20 +38,34 @@ export class NodeReportRefusal extends Error {
   }
 }
 
-/** The project's test files as this runner runs them, or `unknown` when it cannot say. */
+/** The project's test files as this runner runs them (definite), or `unknown` when it cannot say. */
 export type RunnerTests =
-  | { readonly outcome: 'found'; readonly files: readonly string[] }
+  | { readonly outcome: 'found'; readonly files: readonly string[]; readonly definite: boolean }
   | { readonly outcome: 'unknown' };
+
+/** One obligation of a group; the node runner has only plain ones. */
+export interface RunnerObligation {
+  readonly name: string;
+  readonly members: readonly string[];
+  readonly capture: boolean;
+}
 
 export interface NodeRunner extends RunnerPlugin {
   readonly testKind: string;
   tests(): RunnerTests;
-  command(members: readonly string[], report: string): StepCommand;
+  obligations(members: readonly string[]): readonly RunnerObligation[];
+  command(obligation: RunnerObligation, report: string): StepCommand;
   /** Node's reporter writes the report file itself. */
   readonly reportsOnStdout: boolean;
   /** `node --test` has no list mode: its inventory is taken from the run's own report. */
-  listing(members: readonly string[], report: string): Listing | null;
+  listing(obligation: RunnerObligation, report: string): Listing | null;
   inventory(report: Uint8Array, step: StepBody): readonly InventoryFile[];
+  read(input: {
+    readonly report: Uint8Array;
+    readonly listing: Uint8Array | null;
+    readonly step: StepBody;
+    readonly exit: number | null;
+  }): RunnerEvidence;
 }
 
 export interface NodeRunnerOptions {
@@ -89,14 +103,15 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
       const lookup = readTestScript(root);
       if (lookup === 'unreadable') return { outcome: 'unknown' };
       const script = readNodeTestScript(lookup.script);
-      if (script.outcome === 'other') return { outcome: 'found', files: [] };
+      if (script.outcome === 'other') return { outcome: 'found', files: [], definite: true };
       if (script.outcome === 'unknown') return { outcome: 'unknown' };
       const files = findNodeTestFiles(root, script.patterns);
       // A test file Node's child would read as an option cannot be run as a file: unknown.
       if (!files.every(isLiteralMember)) return { outcome: 'unknown' };
-      return { outcome: 'found', files };
+      return { outcome: 'found', files, definite: true };
     },
-    command: nodeTestCommand,
+    obligations: (members) => [{ name: '', members, capture: false }],
+    command: (obligation, report) => nodeTestCommand(obligation.members, report),
     reportsOnStdout: false,
     listing: () => null,
     inventory(): readonly InventoryFile[] {
@@ -108,6 +123,9 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
       return isNodeTestStep(step)
         ? { outcome: 'qualified', reason: null }
         : { outcome: 'blocked', reason: 'runner_unqualified' };
+    },
+    read({ report, step, exit }): RunnerEvidence {
+      return this.evidence(report, step, exit);
     },
     evidence(report: Uint8Array, step: StepBody, exit: number | null): RunnerEvidence {
       if (!isNodeTestStep(step)) throw new NodeReportRefusal('foreign_step');

@@ -2,6 +2,7 @@
 // back with the core's exact reader (claim 8 at the adapter response). The runner here is an
 // invented stand-in; the shipped runners are composed and tested in the entry layer.
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, win32 } from 'node:path';
@@ -20,7 +21,7 @@ const tree = 'a'.repeat(40);
 
 function project(t: TestContext, files: Readonly<Record<string, string>>): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-stack-node-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
@@ -41,17 +42,31 @@ const toyProject = {
   ...compiler,
 };
 
+const toyEvidence = {
+  cases: { total: 2, passed: 2, failed: 0, skipped: 0 },
+  files: [{ path: 'test/a.test.mjs', testKind: 'toy-unit', cases: 2, failed: 0 }],
+  fingerprint: null,
+  images: [],
+};
+
 /** An invented runner: its tests are named, its command is `toy <members>`, it lists nothing. */
 function toyRunner(
   tests: readonly string[] | null,
   overrides: Partial<StackRunner> = {},
+  definite = true,
 ): StackRunner {
   return {
     runner: 'toy',
     runnerVersion: 3,
     testKind: 'toy-unit',
-    tests: () => (tests === null ? { outcome: 'unknown' } : { outcome: 'found', files: tests }),
-    command: (members) => ({ tool: 'node', args: ['toy.mjs', ...members], cwd: '.' }),
+    tests: () =>
+      tests === null ? { outcome: 'unknown' } : { outcome: 'found', files: tests, definite },
+    obligations: (members) => [{ name: '', members, capture: false }],
+    command: (obligation) => ({
+      tool: 'node',
+      args: ['toy.mjs', ...obligation.members],
+      cwd: '.',
+    }),
     reportsOnStdout: false,
     listing: () => null,
     inventory: () => {
@@ -61,12 +76,8 @@ function toyRunner(
       step.runner === 'toy'
         ? { outcome: 'qualified', reason: null }
         : { outcome: 'blocked', reason: 'runner_unqualified' },
-    evidence: () => ({
-      cases: { total: 2, passed: 2, failed: 0, skipped: 0 },
-      files: [{ path: 'test/a.test.mjs', testKind: 'toy-unit', cases: 2, failed: 0 }],
-      fingerprint: null,
-      images: [],
-    }),
+    evidence: () => toyEvidence,
+    read: () => toyEvidence,
     ...overrides,
   };
 }
@@ -326,7 +337,7 @@ test('evidence of a missing or refused report is tool_failed; a read report answ
   mkdirSync(join(root, '.temrax/reports'), { recursive: true });
   writeFileSync(join(root, '.temrax/reports/toy.xml'), '<testsuites/>');
   const refusing = toyRunner(['test/a.test.mjs'], {
-    evidence: () => {
+    read: () => {
       throw new Error('unreadable');
     },
   });
@@ -407,4 +418,99 @@ test('containment is the platform path relation: other drives, shares and climbs
   assert.equal(isInside('/toy/project', '/toy/project/node_modules/tsc', posix), true);
   for (const target of ['/toy/other/tsc', '/toy/project', '/toy'])
     assert.equal(isInside('/toy/project', target, posix), false, target);
+});
+
+/** A second invented runner, named `other`, whose tests are candidates unless said otherwise. */
+function otherRunner(tests: readonly string[], definite = false): StackRunner {
+  return { ...toyRunner(tests, {}, definite), runner: 'other', testKind: 'other-unit' };
+}
+
+test('a definite claim takes a candidate; two candidates or two definite claims refuse', (t) => {
+  const root = project(t, toyProject);
+  const shared = ['test/a.test.mjs', 'test/b.test.mjs'];
+  const stack = (runners: readonly StackRunner[]) => {
+    const request = stackRequestText('affected', tree, { changed: [] });
+    return parseStackResponse<'affected'>(
+      serveStackRequest(request, nodeStack({ root, runners })),
+      request,
+    );
+  };
+  const taken = stack([toyRunner(['test/a.test.mjs'], {}, true), otherRunner(shared)]);
+  assert.deepEqual(taken.outcome === 'answered' && taken.output.groups, [
+    { group: 'other', members: ['test/b.test.mjs'] },
+    { group: 'toy', members: ['test/a.test.mjs'] },
+  ]);
+  for (const runners of [
+    [toyRunner(shared, {}, false), otherRunner(shared, false)],
+    [toyRunner(shared, {}, true), otherRunner(shared, true)],
+  ])
+    assert.equal(stack(runners).outcome, 'refused');
+});
+
+test('an image obligation is its own step that needs capture, labelled after its group', (t) => {
+  const root = project(t, toyProject);
+  const imaging = toyRunner(['test/a.test.mjs', 'test/b.test.mjs'], {
+    obligations: (members) => [
+      { name: '', members, capture: false },
+      { name: 'image', members: [members[0]!], capture: true },
+    ],
+    reportsOnStdout: true,
+  });
+  const answer = ask(root, imaging, 'steps', {
+    groups: [{ group: 'toy', members: ['test/a.test.mjs', 'test/b.test.mjs'] }],
+  });
+  assert.equal(answer.outcome, 'answered');
+  if (answer.outcome !== 'answered') return;
+  assert.deepEqual(
+    answer.output.steps.map((entry) => [
+      entry.step.label,
+      entry.step.members,
+      entry.step.needs.capture,
+      entry.report,
+    ]),
+    [
+      [
+        'toy',
+        ['test/a.test.mjs', 'test/b.test.mjs'],
+        false,
+        { path: '.temrax/reports/toy.xml', stdout: true },
+      ],
+      [
+        'toy-image',
+        ['test/a.test.mjs'],
+        true,
+        { path: '.temrax/reports/toy-image.xml', stdout: true },
+      ],
+    ],
+  );
+});
+
+test('evidence hands the runner its listing report when it has a list mode', (t) => {
+  const root = project(t, {
+    ...toyProject,
+    '.temrax/reports/toy.xml': '<testsuites/>',
+    '.temrax/reports/toy.list.json': 'toy listing',
+  });
+  let given: string | null = 'unset';
+  const listing = toyRunner(['test/a.test.mjs'], {
+    listing: (obligation, report) => ({
+      tool: 'node',
+      args: ['toy.mjs', '--list', ...obligation.members],
+      cwd: '.',
+      report,
+      stdout: false,
+    }),
+    read: (input) => {
+      given = input.listing === null ? null : Buffer.from(input.listing).toString('utf8');
+      return toyEvidence;
+    },
+  });
+  const step = testStepOf(root, listing);
+  const answer = ask(root, listing, 'evidence', {
+    step,
+    report: '.temrax/reports/toy.xml',
+    exit: 0,
+  });
+  assert.equal(answer.outcome, 'answered');
+  assert.equal(given, 'toy listing');
 });

@@ -7,7 +7,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StepDraft } from '@temrax/core/evidence';
 import { findProjectCompiler } from './compiler.ts';
-import type { StackRunner } from './runners.ts';
+import type { RunnerObligation, StackRunner } from './runners.ts';
 
 /** Where a test step's report goes: below the checkout's own `.temrax/reports/` folder. */
 export function reportPath(group: string): string {
@@ -72,24 +72,24 @@ export function fixedSteps(root: string): FixedSteps {
   };
 }
 
-/** The test step of one group, run by `runner` over `members`. */
+/** The test step of one obligation, labelled `label`, run by `runner`. */
 export function testStep(
   runner: StackRunner,
-  group: string,
-  members: readonly string[],
+  label: string,
+  obligation: RunnerObligation,
 ): StepDraft {
-  const report = reportPath(group);
+  const report = reportPath(label);
   return {
-    label: group,
+    label,
     class: 'test',
     testKind: runner.testKind,
     runner: runner.runner,
-    members: [...members],
-    command: runner.command(members, report),
+    members: [...obligation.members],
+    command: runner.command(obligation, report),
     inputs: 'repository',
     outputs: [report],
     resources: [],
-    needs: { window: false, capture: false },
+    needs: { window: false, capture: obligation.capture },
     fixed: false,
     risks: [],
     criteria: [],

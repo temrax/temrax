@@ -77,6 +77,8 @@ test('the node adapter answers through the supervisor and its test step is read 
   assert.equal(described.outcome, 'answered');
   assert.deepEqual(described.outcome === 'answered' && described.output.runners, [
     { runner: 'node', runnerVersion: 1 },
+    { runner: 'playwright', runnerVersion: 1 },
+    { runner: 'vitest', runnerVersion: 1 },
   ]);
   const affected = await node.affected(['test/a.test.mjs']);
   assert.equal(affected.outcome, 'answered');

@@ -40,6 +40,18 @@ Both canonical and requested names are checked. Missing final Markdown files are
 
 Core's tests run a stub stack adapter as a child process over stdio, a stub runner, and stub marker and evidence stores against these interfaces.
 
+## Project files
+
+`@temrax/core/project-files` holds what stack and runner adapters share without importing each
+other (dependency table row 3): `isInside(root, target, paths?)` (strictly below the root in the
+platform's path relation; another drive or share and any climb are outside),
+`findPackageBin(root, name, bin, { carried? })` (the launcher of a package Node's resolver finds
+from the project's root: manifest and launcher really inside the checkout, the launcher a regular
+file, and with `carried`, the default, a path the step argument grammar carries),
+`readProjectManifest(root)` (`package.json` as npm and pnpm read it, `null` when broken) and
+`dependsOn(manifest, name)` (`null` for a dependency field that is not an object). The core's
+tool resolution can use `findPackageBin` without `carried` for a launcher below a scoped package.
+
 ## Acceptance map
 
 | Requirements                             | Evidence                                                                                                                                                                    |

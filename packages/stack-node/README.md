@@ -7,9 +7,12 @@ no process: static and test commands are data the core runs through the supervis
 project's own Node and compiler. Design:
 [docs/design/stack-node.md](../../docs/design/stack-node.md).
 
-`nodeStack({ root, runners })` takes the runner plugins the entry layer composes. A runner meets
-`StackRunner`: the core's `RunnerPlugin` (`qualify`, `evidence`) plus its test kind, the project's
-test files (`tests()`), its command, its listing (or `null`) and the reader of its listing report.
+`nodeStack({ root, runners })` takes the runner plugins the entry layer composes (`node`, `vitest`,
+`playwright`). A runner meets `StackRunner`: the core's `RunnerPlugin` (`qualify`, `evidence`) plus
+its test kind, the project's test files (`tests()`, definite or candidates its listing confirms),
+its obligations per group, its command and report source, its listing (or `null`), the reader of
+its listing and `read`, which reads a report against the listing. A definite claim takes a
+candidate; two definite claims or two candidates refuse.
 `serveStackRequest(text, stack)` answers one request text with one response text; a request the
 protocol reader refuses is answered `invalid_request`.
 

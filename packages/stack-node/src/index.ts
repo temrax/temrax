@@ -20,7 +20,7 @@ import {
 } from '@temrax/schema/stack-protocol';
 import type { StepBody } from '@temrax/schema/verify';
 import { classifyPath, pathClasses } from './layout.ts';
-import type { StackRunner } from './runners.ts';
+import { obligationOf, type StackRunner } from './runners.ts';
 import { fixedSteps, listingPath, reportPath, testStep } from './steps.ts';
 
 export { classifyPath, pathClasses } from './layout.ts';
@@ -28,7 +28,8 @@ export type { PathClass } from './layout.ts';
 export { findProjectCompiler, isInside } from './compiler.ts';
 export type { ProjectCompiler } from './compiler.ts';
 export { fixedSteps, listingPath, reportPath, testStep } from './steps.ts';
-export type { RunnerTests, StackRunner } from './runners.ts';
+export { obligationOf } from './runners.ts';
+export type { RunnerObligation, RunnerReport, RunnerTests, StackRunner } from './runners.ts';
 
 export const nodeStackName = 'node';
 export const nodeStackVersion = 1;
@@ -56,17 +57,33 @@ const answered = <K extends StackOperation>(output: StackOutputs[K]) =>
   ({ outcome: 'answered', output }) as const;
 const sorted = (values: Iterable<string>) => [...new Set(values)].sort();
 
-/** The test files of every runner, or `null` when a runner cannot read the project. */
-function runnerTests(
+/**
+ * The test files each runner owns, or `null` when a runner cannot read the project or a file has
+ * no single owner. A definite claim takes a file from a runner that only offers it as a candidate;
+ * two definite claims, or two candidates without one, leave the file without a command.
+ */
+function ownedTests(
   runners: readonly StackRunner[],
 ): ReadonlyMap<string, readonly string[]> | null {
-  const tests = new Map<string, readonly string[]>();
+  const definite = new Map<string, string>();
+  const candidates = new Map<string, string[]>();
   for (const runner of runners) {
     const found = runner.tests();
     if (found.outcome !== 'found') return null;
-    tests.set(runner.runner, found.files);
+    for (const file of found.files)
+      if (found.definite) {
+        if (definite.has(file)) return null;
+        definite.set(file, runner.runner);
+      } else candidates.set(file, [...(candidates.get(file) ?? []), runner.runner]);
   }
-  return tests;
+  const owned = new Map<string, string[]>(runners.map((runner) => [runner.runner, []]));
+  for (const [file, runner] of definite) owned.get(runner)!.push(file);
+  for (const [file, offered] of candidates) {
+    if (definite.has(file)) continue;
+    if (offered.length !== 1) return null;
+    owned.get(offered[0]!)!.push(file);
+  }
+  return new Map([...owned].map(([runner, files]) => [runner, [...files].sort()]));
 }
 
 function chunks(members: readonly string[]): readonly (readonly string[])[] {
@@ -96,7 +113,7 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
   }
 
   function layout(paths: readonly string[]): NodeStackAnswer<'layout'> {
-    const tests = runnerTests(ordered);
+    const tests = ownedTests(ordered);
     if (tests === null) return refused('unavailable');
     const all = new Set([...tests.values()].flat());
     return answered<'layout'>({
@@ -105,15 +122,11 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
   }
 
   function affected(changed: readonly string[]): NodeStackAnswer<'affected'> {
-    const tests = runnerTests(ordered);
+    const tests = ownedTests(ordered);
     if (tests === null) return refused('unavailable');
     const owner = new Map<string, StackRunner>();
     for (const runner of ordered)
-      for (const file of tests.get(runner.runner)!) {
-        // A file two runners claim has no single command: the selection cannot be made.
-        if (owner.has(file)) return refused('unavailable');
-        owner.set(file, runner);
-      }
+      for (const file of tests.get(runner.runner)!) owner.set(file, runner);
     // An empty suite is no selection, never a passing one.
     if (owner.size === 0) return refused('unavailable');
     const all = new Set(owner.keys());
@@ -121,7 +134,7 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
       tests: sorted(all).map((path) => ({ path, testKind: owner.get(path)!.testKind })),
       groups: ordered
         .filter((runner) => tests.get(runner.runner)!.length > 0)
-        .map((runner) => ({ group: runner.runner, members: sorted(tests.get(runner.runner)!) })),
+        .map((runner) => ({ group: runner.runner, members: tests.get(runner.runner)! })),
       unknown: sorted(changed.filter((path) => classifyPath(path, all) === null)),
     });
   }
@@ -129,26 +142,30 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
   function steps(
     groups: readonly { readonly group: string; readonly members: readonly string[] }[],
   ): NodeStackAnswer<'steps'> {
-    const tests = runnerTests(ordered);
+    const tests = ownedTests(ordered);
     if (tests === null) return refused('unavailable');
     const answers: StackOutputs['steps']['steps'][number][] = [];
     for (const { group, members } of groups) {
-      // A group is the suite of one runner; members it does not run are not its obligation.
+      // A group is the suite of one runner; members it does not own are not its obligation.
       const runner = runners.get(group);
-      const known = runner === undefined ? null : new Set(tests.get(group));
-      if (runner === undefined || members.length === 0 || members.some((path) => !known!.has(path)))
+      const owned = runner === undefined ? null : new Set(tests.get(group));
+      if (runner === undefined || members.length === 0 || members.some((path) => !owned!.has(path)))
         return refused('invalid_request');
-      const parts = chunks(members);
-      for (const [index, part] of parts.entries()) {
-        const name = parts.length === 1 ? group : `${group}-${index + 1}`;
-        const step: StepDraft = testStep(runner, name, part);
-        answers.push({
-          group,
-          step,
-          qualification: runner.qualify(step),
-          listing: runner.listing(part, listingPath(name)),
-          report: { path: reportPath(name), stdout: runner.reportsOnStdout },
-        });
+      for (const obligation of runner.obligations(members)) {
+        const base = obligation.name === '' ? group : `${group}-${obligation.name}`;
+        const parts = chunks(obligation.members);
+        for (const [index, part] of parts.entries()) {
+          const label = parts.length === 1 ? base : `${base}-${index + 1}`;
+          const share = { ...obligation, members: part };
+          const step: StepDraft = testStep(runner, label, share);
+          answers.push({
+            group,
+            step,
+            qualification: runner.qualify(step),
+            listing: runner.listing(share, listingPath(label)),
+            report: { path: reportPath(label), stdout: runner.reportsOnStdout },
+          });
+        }
       }
     }
     return answered<'steps'>({ steps: answers });
@@ -187,7 +204,10 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
       const runner = step.runner === null ? undefined : runners.get(step.runner);
       if (runner === undefined) return refused('invalid_request');
       const path = listed.get(step.id);
-      if (runner.listing(step.members, listingPath(step.label)) === null || path === undefined) {
+      if (
+        runner.listing(obligationOf(step), listingPath(step.label)) === null ||
+        path === undefined
+      ) {
         answers.push({ step: step.id, outcome: 'not_listable', files: null });
         continue;
       }
@@ -216,8 +236,16 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
     if (runner === undefined || !step.outputs.includes(report)) return refused('invalid_request');
     const bytes = readReport(report);
     if (bytes === null) return refused('tool_failed');
+    // A runner with a list mode reads its report against the listing the core ran before.
+    const listing =
+      runner.listing(obligationOf(step), listingPath(step.label)) === null
+        ? null
+        : readReport(listingPath(step.label));
     try {
-      return answered<'evidence'>({ step: step.id, ...runner.evidence(bytes, step, exit) });
+      return answered<'evidence'>({
+        step: step.id,
+        ...runner.read({ report: bytes, listing, step, exit }),
+      });
     } catch {
       // The runner's reader refused the report: no usable result (claim 18).
       return refused('tool_failed');
