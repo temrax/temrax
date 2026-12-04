@@ -273,6 +273,8 @@ test('build: an output folder outside, at the root, around its configuration or 
   // From `packages/a`: out of the checkout, the workspace itself, the folder holding it, reserved
   // folders in any case and with trailing dots, and paths the fixed form does not read.
   const unsafe = [
+    '../A',
+    '../b',
     '../../../out',
     '../../..',
     '.',
@@ -289,8 +291,15 @@ test('build: an output folder outside, at the root, around its configuration or 
     'x/${configDir}',
   ];
   for (const outDir of unsafe) {
-    const root = project(t, { 'packages/a/tsconfig.json': emitting({ outDir }), ...compiler });
-    const answer = steps(root, ['build'], { outcome: 'found', folders: ['packages/a'] });
+    const root = project(t, {
+      'packages/a/tsconfig.json': emitting({ outDir }),
+      'packages/b/package.json': '{}',
+      ...compiler,
+    });
+    const answer = steps(root, ['build'], {
+      outcome: 'found',
+      folders: ['packages/a', 'packages/b'],
+    });
     assert.equal(answer.outcome, 'refused', outDir);
     assert.ok(
       answer.outcome === 'refused' &&
@@ -325,6 +334,7 @@ test('build: two steps never share or nest an output folder', (t) => {
     'packages/a/tsconfig.json': emitting({ outDir: '../../dist' }),
     'packages/b/tsconfig.json': emitting({ outDir: '../../dist/b' }),
     'packages/c/tsconfig.json': emitting({ outDir: '../../lib/c' }),
+    'packages/d/tsconfig.json': emitting({ outDir: '../../DIST' }),
     ...compiler,
   };
   const root = project(t, files);
@@ -335,6 +345,11 @@ test('build: two steps never share or nest an output folder', (t) => {
   assert.equal(
     steps(root, ['build'], { outcome: 'found', folders: ['packages/a', 'packages/c'] }).outcome,
     'found',
+  );
+  // Names that differ only in case are one folder on a case-insensitive file system.
+  assert.deepEqual(
+    steps(root, ['build'], { outcome: 'found', folders: ['packages/a', 'packages/d'] }),
+    refusal('build_output_shared', 'packages/d/tsconfig.json'),
   );
   // One configuration may name one folder for both outputs.
   const same = project(t, { 'tsconfig.json': emitting({ declarationDir: 'dist' }), ...compiler });

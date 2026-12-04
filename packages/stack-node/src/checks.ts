@@ -148,18 +148,23 @@ function staticStep(
   return draft;
 }
 
+// Paths compared as a case-insensitive file system would: names that differ only in case or
+// Unicode form name one folder there.
+const folded = (path: string) => path.normalize('NFC').toLowerCase();
+/** Whether `folder` is `path` or holds it. */
+const holds = (folder: string, path: string) =>
+  folded(path) === folded(folder) || folded(path).startsWith(folded(folder) + '/');
 /** Whether one folder is the other or holds it. */
-const nested = (one: string, other: string) =>
-  one === other || other.startsWith(one + '/') || one.startsWith(other + '/');
+const nested = (one: string, other: string) => holds(one, other) || holds(other, one);
 
 /**
- * The output folder `folder` of the build configuration `file` read with `files`, or a refusal:
- * inside the checkout, below the root, carried by the path grammar, outside Git's, the
- * installation's and Temrax's folders (names compared as a case-insensitive file system that drops
- * trailing dots and spaces would), and holding none of the configuration files it was read from,
- * so never the folder of its own workspace.
+ * The output folder `folder` of the build configuration `file`, or a refusal: inside the
+ * checkout, below the root, carried by the path grammar, outside Git's, the installation's and
+ * Temrax's folders (names compared as a case-insensitive file system that drops trailing dots and
+ * spaces would), and holding none of the `kept` paths: the configuration files it was read from
+ * and every target folder, so never a workspace.
  */
-function outputFolder(folder: string, file: string, files: readonly string[]): string {
+function outputFolder(folder: string, file: string, kept: readonly string[]): string {
   const unsafe =
     folder === '.' ||
     folder === '..' ||
@@ -168,7 +173,7 @@ function outputFolder(folder: string, file: string, files: readonly string[]): s
     folder
       .split('/')
       .some((segment) => reservedSegments.has(segment.toLowerCase().replace(/[. ]+$/u, ''))) ||
-    files.some((read) => read.startsWith(folder + '/'));
+    kept.some((path) => holds(folder, path));
   if (unsafe) throw new Refused('build_output_unsafe', file);
   return folder + '/';
 }
@@ -215,7 +220,7 @@ function buildSteps(root: string, targets: readonly string[], taken: Set<string>
       ...new Set(
         [read.outDir, read.declarationDir]
           .filter((value) => value !== null)
-          .map((value) => outputFolder(value, file, read.files)),
+          .map((value) => outputFolder(value, file, [...read.files, ...targets])),
       ),
     ];
     // The core removes a step's outputs before it runs: no two steps may share or nest a folder.

@@ -74,15 +74,16 @@ options of TypeScript 5.9's own table, without `outFile`, `out`, `generateTrace`
 `generateCpuProfile` (they write outside the output folders); `noEmit` and the other emit flags
 booleans; `outDir` and `declarationDir` relative paths without `${configDir}` or a backslash;
 `extends` one relative `.json` file inside the checkout, read the same way, at most 8 files in a
-chain and no cycle. As TypeScript reads it, the nearest file decides an option and a path is relative
-to the file that names it. Every file is a regular file reached without a link. A configuration with
-`noEmit` has no build (the type check covers it). An emitting one names its outputs: `outDir`, and
-`declarationDir` where set. Each output folder lies inside the checkout below the root, fits the path
-grammar, is not and is not inside a folder named `.git`, `node_modules` or `.temrax` (compared without
-case and trailing dots or spaces) and holds none of the configuration files it was read from (so never
-its own workspace); no two build steps share or nest a folder, since the core removes a step's
-outputs before it runs. The core refuses to write where a tracked entry lies (`output_unsafe`) and
-stops the run when any step changes a tracked file, so build output never lands in tracked files.
+chain and no cycle. As TypeScript reads it, the nearest file decides an option and a path is
+relative to the file that names it. Every file is a regular file reached without a link. A
+configuration with `noEmit` has no build (the type check covers it). An emitting one names its
+outputs: `outDir`, and `declarationDir` where set. Each output folder lies inside the checkout below
+the root, fits the path grammar, is not and is not inside a folder named `.git`, `node_modules` or
+`.temrax` (compared without case and trailing dots or spaces) and holds neither the configuration
+files it was read from nor any target folder (so never a workspace); no two build steps share or
+nest a folder (names compared without case), since the core removes a step's outputs before it runs.
+The core refuses to write where a tracked entry lies (`output_unsafe`) and stops the run when any
+step changes a tracked file, so build output never lands in tracked files.
 
 **Refusals.** `describe` answers `unavailable`; `checkSteps` names the reason for the operator:
 `workspaces_unknown`, `configuration_unreadable` (a `tsconfig` that is a link, a folder or unreadable),
@@ -95,7 +96,8 @@ the argument grammar cannot carry).
 
 **Limits.** Build steps run in the core's order (by identity), not in the order of workspace
 dependencies: a workspace whose build needs another one's output may fail, never pass. One formatter
-(Prettier) and one linter (ESLint). The tools are the project's installed packages, like the
+(Prettier) and one linter (ESLint); they run after the build and see what it wrote wherever the
+project's ignore files do not leave it out. The tools are the project's installed packages, like the
 compiler and the test runners (REQ-STACK-007); their configuration and ignore files are the
 project's. A candidate that deletes a workspace's `tsconfig.json` removes that workspace's type
 check; the deletion is a changed path of the plan.
