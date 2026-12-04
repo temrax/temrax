@@ -639,6 +639,76 @@ test('describe answers the steps as fixed steps, and a refusal as unavailable', 
   assert.deepEqual(reason(ask(root, [], { outcome: 'unknown' })), ['refused', 'unavailable']);
 });
 
+test('a workspace runs its own compiler where it has one, else the hoisted one of the root', (t) => {
+  const root = project(t, {
+    'package.json': '{}',
+    'packages/a/package.json': '{}',
+    'packages/a/tsconfig.json': emitting(),
+    ...Object.fromEntries(
+      Object.entries(compiler).map(([path, text]) => [`packages/a/${path}`, text]),
+    ),
+    'packages/b/package.json': '{}',
+    'packages/b/tsconfig.json': emitting(),
+    ...compiler,
+  });
+  const answer = steps(root, ['build', 'typecheck'], {
+    outcome: 'found',
+    folders: ['packages/a', 'packages/b'],
+  });
+  assert.equal(answer.outcome, 'found');
+  assert.deepEqual(
+    answer.outcome === 'found' && answer.steps.map((step) => [step.label, step.command.args[0]]),
+    [
+      ['typecheck-packages-a', 'packages/a/node_modules/typescript/bin/tsc'],
+      ['typecheck-packages-b', 'node_modules/typescript/bin/tsc'],
+      ['build-packages-a', 'packages/a/node_modules/typescript/bin/tsc'],
+      ['build-packages-b', 'node_modules/typescript/bin/tsc'],
+    ],
+  );
+  // A workspace that resolves no compiler at all has none, even when the root has one somewhere
+  // the workspace's resolver does not reach.
+  const apart = project(t, {
+    'package.json': '{}',
+    'tools/node_modules/typescript/package.json': compiler['node_modules/typescript/package.json']!,
+    'tools/node_modules/typescript/bin/tsc': '',
+    'packages/a/package.json': '{}',
+    'packages/a/tsconfig.json': '{}',
+  });
+  assert.deepEqual(
+    steps(apart, [], { outcome: 'found', folders: ['packages/a'] }),
+    refusal('compiler_unavailable', 'packages/a'),
+  );
+});
+
+test('without an injected answer the adapter reads the workspace declaration itself', (t) => {
+  const ask = (root: string) => {
+    const request = stackRequestText('describe', tree, {});
+    const stack = nodeStack({ root, runners: [], checks: ['typecheck'] });
+    return parseStackResponse<'describe'>(serveStackRequest(request, stack), request);
+  };
+  const files = {
+    'package.json': '{}',
+    'pnpm-workspace.yaml': 'packages:\n  - packages/*\n',
+    'packages/a/package.json': '{}',
+    'packages/a/tsconfig.json': '{}',
+    'packages/a/src/a.ts': '',
+    'packages/b/package.json': '{}',
+    'packages/b/tsconfig.json': '{}',
+    ...compiler,
+  };
+  const answered = ask(project(t, files));
+  assert.deepEqual(
+    answered.outcome === 'answered' && answered.output.fixed.map((step) => step.label),
+    ['typecheck-packages-a', 'typecheck-packages-b'],
+  );
+  // A declaration outside the fixed form is unknown: no check without its workspaces.
+  const unread = ask(project(t, { ...files, 'pnpm-workspace.yaml': 'packages: [packages/*]\n' }));
+  assert.deepEqual(
+    [unread.outcome, unread.outcome === 'refused' && unread.reason],
+    ['refused', 'unavailable'],
+  );
+});
+
 test('the installed compiler writes a build step only below its declared outputs', (t) => {
   const typescript = createRequire(import.meta.url).resolve('typescript/package.json');
   const launcher = join(dirname(typescript), 'bin', 'tsc');

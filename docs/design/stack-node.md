@@ -21,7 +21,11 @@ in `@temrax/schema/junit`.
 **Tier 1 (REQ-STACK-003).** Every change affects every runner's whole suite: `affected` answers all
 test files, one group per runner, and names the changed paths no layout rule maps as `unknown`.
 A runner that cannot read the project, an empty suite or a file two runners claim is `unavailable`,
-never an empty selection. Test steps take the whole tree as input; the adapter offers no reuse.
+never an empty selection; so is a whole-suite runner whose obligation keeps no member. A runner
+that cannot read the project names its reason: `nodeStack(...).diagnose()` lists each such runner
+with it, for the operator, since the protocol answers only `unavailable`. Test steps take the whole
+tree as input; the adapter offers no reuse. An obligation that names a workspace member `folder`
+runs there, with its report and listing below `<folder>/.temrax/reports/`.
 Tier 2 (runner-aware selection) and tier 3 (reuse, after bench evidence) are later packages.
 
 **Layout.** `test` for a file a composed runner runs; `configuration` for manifests, lock files,
@@ -32,7 +36,9 @@ JSON; `documentation` for Markdown; anything else unmapped.
 the core puts them in the group `fixed`, which no approval may exclude (REQ-VERIFY-005), runs build
 steps first and static steps next, and passes one only on exit code 0. Each runs the launcher of
 the project's own tool that Node's resolver finds from the project root, through the tool `node`,
-from the root (`cwd` `.`), with the whole tree as input. The manifest and the launcher must really
+from the root (`cwd` `.`), with the whole tree as input; a workspace's type check and build run the
+workspace's own compiler (`findPackageBin` with `folder`), or the root's where Node's resolver
+finds that one from the workspace too (a hoisted compiler), else `compiler_unavailable`. The manifest and the launcher must really
 lie inside the checkout (a package folder linked inside it, as pnpm links it, is inside; another
 drive or share is outside), the launcher must be a regular file and fit the argument grammar.
 Project tools, the checks and the tests alike, run the project's configuration and code with the
@@ -59,16 +65,17 @@ tool configuration names a command, and an installed tool selects nothing.
 | `format`    | `format`                                                      | Prettier `--check .`                                                                            | none               |
 | `lint`      | `lint`                                                        | ESLint `--max-warnings 0 .`                                                                     | none               |
 
-The flags keep the compiler's build information out of the run (`--noEmit` alone still writes it
-for an incremental project, and a composite one writes it even when the check fails); a build with
-them writes only its output folders (probed with TypeScript 7.0.2). `--noEmitOnError` makes a build
-that reports any error write nothing: without it TypeScript still emits an input that lies outside
-`rootDir`, next to its source and over a tracked file there (probed with TypeScript 7.0.2 and
-5.9.3; a test runs both). Warnings fail the lint: a gate
-does not pass a finding the linter reports. The targets are the root and each workspace folder of
-the workspace declaration; a declaration not read completely leaves the type check unknown, so
-`describe` is `unavailable`, never a check without those workspaces. A project with workspaces
-builds them and not its root, which is then their shared base.
+The flags keep the compiler's build information out of the run (`--noEmit` alone still writes it for
+an incremental project, and a composite one writes it even when the check fails); a build with them
+writes only its output folders (probed with TypeScript 7.0.2). `--noEmitOnError` makes a build that
+reports any error write nothing: without it TypeScript still emits an input that lies outside
+`rootDir`, next to its source and over a tracked file there (probed with TypeScript 7.0.2 and 5.9.3;
+a test runs both). Warnings fail the lint: a gate does not pass a finding the linter reports. The
+targets are the root and each workspace folder of the workspace declaration (`readWorkspaces` of
+`@temrax/core/workspaces`: its members, none without a declaration); a declaration not read
+completely leaves the type check unknown, so `describe` is `unavailable`, never a check without
+those workspaces. A project with workspaces builds them and not its root, which is then their shared
+base.
 
 **The build configuration.** Per target `tsconfig.build.json`, else `tsconfig.json`, read in a fixed
 form: plain JSON (UTF-8, at most 1 MiB, no comments or trailing commas); top-level keys only
@@ -122,7 +129,12 @@ starts with `-` (Node hands each file to a child process, which would read it as
 script of another shape, any other script or a broken manifest is unknown; only a project without
 a `test` script, or whose script plainly runs the tool of another shipped runner (`vitest …`,
 `playwright …`), has no tests of this runner, so a runner that does not apply never blocks the
-others. It qualifies only the exact step it builds (`runner_unqualified` otherwise,
+others. In a workspace (`@temrax/core/workspaces`) the root's script alone says nothing about a
+member: a declaration outside the fixed form is unknown (`workspace_unread`), and so is a member
+whose own `test` script is anything but absent or plainly another shipped runner's tool
+(`member_tests`: `node --test`, a wrapper or another tool); members' scripts are not run as steps of
+their own. Unknown answers name their reason (`manifest_unread`, `script_unread`,
+`option_like_file`, `workspace_unread`, `member_tests`). It qualifies only the exact step it builds (`runner_unqualified` otherwise,
 `capture_unproven` for an image obligation) and has no list mode, so its inventory is
 `not_listable` and the core compares case growth on the run's own report. Reading the report
 (claim 18):

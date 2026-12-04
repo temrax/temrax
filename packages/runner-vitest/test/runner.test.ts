@@ -133,18 +133,21 @@ test('a project without Vitest has none of its tests; a broken or uninstalled on
     files: [],
     definite: true,
   });
-  const broken: readonly Readonly<Record<string, string>>[] = [
-    { 'package.json': '{' },
-    { 'package.json': '{"devDependencies":[]}' },
+  const broken: readonly (readonly [Readonly<Record<string, string>>, string])[] = [
+    [{ 'package.json': '{' }, 'manifest_unread'],
+    [{ 'package.json': '{"devDependencies":[]}' }, 'manifest_unread'],
     // A dependency entry that is no version string is a manifest npm and pnpm refuse.
-    toy({ 'package.json': '{"devDependencies":{"vitest":null}}' }),
-    toy({ 'package.json': '{"dependencies":{"vitest":4}}' }),
+    [toy({ 'package.json': '{"devDependencies":{"vitest":null}}' }), 'manifest_unread'],
+    [toy({ 'package.json': '{"dependencies":{"vitest":4}}' }), 'manifest_unread'],
     // Vitest applies but its default pattern finds nothing: its configuration may run other files.
-    { 'package.json': manifest, ...vitestPackage, 'src/a.check.ts': '' },
-    { 'package.json': manifest, 'src/a.test.ts': '' },
+    [{ 'package.json': manifest, ...vitestPackage, 'src/a.check.ts': '' }, 'no_candidate'],
+    [{ 'package.json': manifest, 'src/a.test.ts': '' }, 'launcher_missing'],
   ];
-  for (const files of broken)
-    assert.deepEqual(vitestRunner({ root: project(t, files) }).tests(), { outcome: 'unknown' });
+  for (const [files, reason] of broken)
+    assert.deepEqual(vitestRunner({ root: project(t, files) }).tests(), {
+      outcome: 'unknown',
+      reason,
+    });
 });
 
 test('the command and listing run the whole suite as Vitest selects it, no retry, no focus', (t) => {
@@ -156,6 +159,7 @@ test('the command and listing run the whole suite as Vitest selects it, no retry
     args: [
       launcher,
       'run',
+      '--root=.',
       '--reporter=junit',
       '--reporter=json',
       `--outputFile.junit=${report}`,
@@ -169,10 +173,11 @@ test('the command and listing run the whole suite as Vitest selects it, no retry
   assert.equal(resultsPath(report), results);
   assert.deepEqual(runner.listing(obligation!, '.temrax/reports/vitest.list.json'), {
     tool: 'node',
-    args: [launcher, 'list', '--json=.temrax/reports/vitest.list.json', '--allowOnly=false'],
+    // The listing keeps the configuration's own root and comes on stdout; the run binds the root.
+    args: [launcher, 'list', '--json', '--allowOnly=false'],
     cwd: '.',
     report: '.temrax/reports/vitest.list.json',
-    stdout: false,
+    stdout: true,
   });
   assert.equal(runner.reportsOnStdout, false);
   assert.equal(stepDraftIsCanonical(step(['src/a.test.ts'])), true);

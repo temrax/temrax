@@ -5,6 +5,7 @@
 // decide the targets (which TypeScript configurations exist, in which workspaces) and are input the
 // tools read. No script text and no tool configuration ever names a command.
 import { lstatSync, readdirSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { join, posix } from 'node:path';
 import type { StepDraft } from '@temrax/core/evidence';
 import type { CheckKind } from '@temrax/schema/config';
@@ -33,7 +34,7 @@ export function isCheckKind(value: unknown): value is CheckKind {
  */
 export type WorkspaceFolders =
   | { readonly outcome: 'found'; readonly folders: readonly string[] }
-  | { readonly outcome: 'unknown' };
+  | { readonly outcome: 'unknown'; readonly reason?: string };
 
 /** Why the adapter cannot name its build and static steps; `describe` then refuses. */
 export type CheckRefusalReason =
@@ -190,15 +191,45 @@ function compilerLauncher(root: string): string {
   return compiler.launcher;
 }
 
+/** The real path of `typescript`'s manifest Node's resolver finds from `folder`, or `null`. */
+function resolvedCompiler(root: string, folder: string): string | null {
+  try {
+    return createRequire(join(root, ...folder.split('/'), 'package.json')).resolve(
+      'typescript/package.json',
+    );
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The compiler of a target, relative to the root (REQ-STACK-007): the root's for the root; for a
+ * workspace its own where it has one, else the root's when Node's resolver finds that one from the
+ * workspace too (a hoisted compiler); anything else is no compiler of the workspace.
+ */
+function compilerFor(root: string, folder: string): string {
+  if (folder === '.') return compilerLauncher(root);
+  const own = findPackageBin(root, 'typescript', 'tsc', { folder });
+  if (own.outcome === 'found') return `${folder}/${own.launcher}`;
+  const fromFolder = resolvedCompiler(root, folder);
+  if (fromFolder !== null && fromFolder === resolvedCompiler(root, '.'))
+    return compilerLauncher(root);
+  throw new Refused('compiler_unavailable', folder);
+}
+
 function typecheckSteps(root: string, targets: readonly string[], taken: Set<string>): StepDraft[] {
   const configured = targets.filter((folder) => hasFile(root, inFolder(folder, 'tsconfig.json')));
-  if (configured.length === 0) return [];
-  const launcher = compilerLauncher(root);
   return configured.map((folder) =>
     staticStep(
       labelFor('typecheck', folder, taken),
       'static',
-      [launcher, '--noEmit', ...noBuildInformation, '-p', inFolder(folder, 'tsconfig.json')],
+      [
+        compilerFor(root, folder),
+        '--noEmit',
+        ...noBuildInformation,
+        '-p',
+        inFolder(folder, 'tsconfig.json'),
+      ],
       [],
       folder,
     ),
@@ -237,7 +268,7 @@ function buildSteps(root: string, targets: readonly string[], taken: Set<string>
       staticStep(
         labelFor('build', folder, taken),
         'build',
-        [compilerLauncher(root), ...noBuildInformation, '--noEmitOnError', '-p', file],
+        [compilerFor(root, folder), ...noBuildInformation, '--noEmitOnError', '-p', file],
         own,
         folder,
       ),

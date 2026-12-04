@@ -9,8 +9,12 @@ stack adapter's process. Design: [docs/design/stack-runners.md](../../docs/desig
 - **Tests:** for a project that lists `@playwright/test` (as a version string), the spec files
   below the configuration's `testDir`, read from the text in a static subset
   (`readConfiguration`; the root without a configuration); unknown when the configuration is
-  outside it or changes which files are tests, or Playwright is not installed inside the checkout.
-  The listing must show the same folder and Playwright's default patterns for every project.
+  outside it or changes which files are tests (`configuration_code`: configuration code is never
+  evaluated), or Playwright is not installed inside the checkout. None only when the root manifest,
+  the workspace declaration and every member's manifest were read, none declares Playwright and no
+  undeclared folder holds a Playwright configuration file; a member that declares Playwright is
+  unknown (only the root's is read). The listing must show the same folder and Playwright's default
+  patterns for every project.
 - **Obligations (whole suite):** a project without a `<spec>-snapshots/` folder runs all its cases
   in one step; a project with one gets a functional step (`--grep-invert=.@image`) and an image
   step (`--grep=.@image`, `needs.capture`).

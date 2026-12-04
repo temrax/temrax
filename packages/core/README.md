@@ -51,7 +51,17 @@ file, and with `carried`, the default, a path the step argument grammar carries)
 `readProjectManifest(root)` (`package.json` as npm and pnpm read it, `null` when broken) and
 `dependsOn(manifest, name)` (`null` for a dependency field that is not an object or an entry
 that is not a version string). The core's
-tool resolution can use `findPackageBin` without `carried` for a launcher below a scoped package.
+tool resolution can use `findPackageBin` without `carried` for a launcher below a scoped package;
+with `folder` it resolves a workspace member's own tool (the package's path inside the member, the
+launcher relative to it, the real files inside the checkout).
+
+## Workspaces
+
+`@temrax/core/workspaces` reads a project's workspace declaration in a fixed literal form and never
+evaluates it: `readWorkspaces(root)` answers `none`, the member folders (`found`, with the source
+`pnpm-workspace.yaml` or `package.json`) or `unknown` with a reason; `readDeclarations(root, name)`
+answers whether the root and which members declare a package, read in every manifest or not at
+all. The form is in [the runner note](../../docs/design/stack-runners.md).
 
 ## Acceptance map
 

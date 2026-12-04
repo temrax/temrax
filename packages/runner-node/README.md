@@ -9,6 +9,9 @@ entry layer composes it with `@temrax/stack-node`. Design:
 - **Tests:** the files the project's `test` script `node --test <patterns…>` names, found as Node's
   test runner finds them; any other script or a broken manifest is unknown; only a project without
   a `test` script, or whose script plainly runs `vitest` or `playwright`, has none of its tests.
+  In a workspace (`@temrax/core/workspaces`) an unread declaration, or a member whose own `test`
+  script is anything but absent or plainly another runner's tool, is unknown (`member_tests`): the
+  root's script alone never answers for the members.
 - **Command:** `node --test` with `--test-reporter=junit`, `--test-reporter-destination=<report>`,
   `--` and the members; tool `node`, which the core resolves to the project's own Node. A test
   file whose path starts with `-` makes the suite unknown (Node's child process would read it as

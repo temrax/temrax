@@ -10,6 +10,7 @@ import type {
   RunnerPlugin,
   StepDraft,
 } from '@temrax/core/evidence';
+import { readWorkspaces } from '@temrax/core/workspaces';
 import type { Listing } from '@temrax/schema/stack-protocol';
 import type { StepBody, StepCommand } from '@temrax/schema/verify';
 import {
@@ -38,10 +39,22 @@ export class NodeReportRefusal extends Error {
   }
 }
 
+/** Why the runner cannot say which `node --test` files the project has. */
+export type NodeUnknownReason =
+  /** The root's or a member's `package.json` is broken, or its `scripts` is no object. */
+  | 'manifest_unread'
+  /** The root's `test` script is not `node --test` in the read form, nor another runner's tool. */
+  | 'script_unread'
+  /** A test file whose path Node's child would read as an option. */
+  | 'option_like_file'
+  /** The workspace declaration lies outside its fixed form (`@temrax/core/workspaces`). */
+  | 'workspace_unread'
+  /** A workspace member has a `test` script of its own that this runner does not run. */
+  | 'member_tests';
 /** The project's test files as this runner runs them (definite), or `unknown` when it cannot say. */
 export type RunnerTests =
   | { readonly outcome: 'found'; readonly files: readonly string[]; readonly definite: boolean }
-  | { readonly outcome: 'unknown' };
+  | { readonly outcome: 'unknown'; readonly reason: NodeUnknownReason };
 
 /** One obligation of a group; the node runner has only plain ones. */
 export interface RunnerObligation {
@@ -99,6 +112,26 @@ function readTestScript(root: string): { readonly script: unknown } | 'unreadabl
   return { script: Object.hasOwn(scripts, 'test') ? scripts['test'] : undefined };
 }
 
+/**
+ * `null` when no workspace member runs tests of its own: every member's `test` script is absent or
+ * plainly runs another shipped runner's tool, as at the root. Else why not: the root's script alone
+ * says nothing about a member that runs `node --test`, a wrapper or any other tool itself, so the
+ * runner never answers from it as if the project had no other tests.
+ */
+function membersWithoutOwnTests(
+  root: string,
+): 'manifest_unread' | 'workspace_unread' | 'member_tests' | null {
+  const workspaces = readWorkspaces(root);
+  if (workspaces.outcome === 'unknown') return 'workspace_unread';
+  if (workspaces.outcome === 'none') return null;
+  for (const member of workspaces.members) {
+    const lookup = readTestScript(join(root, ...member.split('/')));
+    if (lookup === 'unreadable') return 'manifest_unread';
+    if (readNodeTestScript(lookup.script).outcome !== 'other') return 'member_tests';
+  }
+  return null;
+}
+
 export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
   const { root } = options;
   return Object.freeze<NodeRunner>({
@@ -107,13 +140,15 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
     testKind: nodeTestKind,
     tests(): RunnerTests {
       const lookup = readTestScript(root);
-      if (lookup === 'unreadable') return { outcome: 'unknown' };
+      if (lookup === 'unreadable') return { outcome: 'unknown', reason: 'manifest_unread' };
+      const members = membersWithoutOwnTests(root);
+      if (members !== null) return { outcome: 'unknown', reason: members };
       const script = readNodeTestScript(lookup.script);
       if (script.outcome === 'other') return { outcome: 'found', files: [], definite: true };
-      if (script.outcome === 'unknown') return { outcome: 'unknown' };
+      if (script.outcome === 'unknown') return { outcome: 'unknown', reason: 'script_unread' };
       const files = findNodeTestFiles(root, script.patterns);
       // A test file Node's child would read as an option cannot be run as a file: unknown.
-      if (!files.every(isLiteralMember)) return { outcome: 'unknown' };
+      if (!files.every(isLiteralMember)) return { outcome: 'unknown', reason: 'option_like_file' };
       return { outcome: 'found', files, definite: true };
     },
     wholeSuite: false,

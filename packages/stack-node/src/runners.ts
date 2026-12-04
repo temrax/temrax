@@ -7,13 +7,14 @@ import type { Listing } from '@temrax/schema/stack-protocol';
 import type { StepBody, StepCommand } from '@temrax/schema/verify';
 
 /**
- * The project's test files a runner runs, sorted; `unknown` when it cannot read the project.
- * `definite` files are the runner's for sure; the others are candidates its listing confirms, and
- * a definite claim of another runner takes a candidate away.
+ * The project's test files a runner runs, sorted; `unknown` when it cannot read the project, with
+ * the runner's reason where it names one. `definite` files are the runner's for sure; the others
+ * are candidates its listing confirms, and a definite claim of another runner takes a candidate
+ * away.
  */
 export type RunnerTests =
   | { readonly outcome: 'found'; readonly files: readonly string[]; readonly definite: boolean }
-  | { readonly outcome: 'unknown' };
+  | { readonly outcome: 'unknown'; readonly reason?: string };
 
 /** One obligation of a group: its members, and whether it is an image obligation. */
 export interface RunnerObligation {
@@ -21,6 +22,11 @@ export interface RunnerObligation {
   readonly name: string;
   readonly members: readonly string[];
   readonly capture: boolean;
+  /**
+   * The folder the obligation's commands run in and its report lies below, relative to the root
+   * with `/` (a workspace member); absent for the root itself.
+   */
+  readonly folder?: string;
 }
 
 export interface RunnerReport {
@@ -64,7 +70,8 @@ export interface StackRunner extends RunnerPlugin {
   read(input: RunnerReport): RunnerEvidence;
 }
 
-/** The obligation a step was built from. */
+/** The obligation a step was built from; its folder is the folder its command runs in. */
 export function obligationOf(step: StepBody): RunnerObligation {
-  return { name: '', members: step.members, capture: step.needs.capture };
+  const obligation = { name: '', members: step.members, capture: step.needs.capture };
+  return step.command.cwd === '.' ? obligation : { ...obligation, folder: step.command.cwd };
 }

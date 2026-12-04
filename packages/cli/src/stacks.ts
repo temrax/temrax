@@ -5,11 +5,9 @@
 // the adapter and, when the trusted configuration requires check kinds (`evidence.stack.checks` of
 // the base, claim 11), one argument naming them; one request on stdin, one response on stdout,
 // through the supervisor.
-import { existsSync } from 'node:fs';
-import { extname, join } from 'node:path';
+import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StackTransport } from '@temrax/core/evidence';
-import { readProjectManifest } from '@temrax/core/project-files';
 import { nodeRunner } from '@temrax/runner-node';
 import { playwrightRunner } from '@temrax/runner-playwright';
 import { pytestRunner } from '@temrax/runner-pytest';
@@ -20,7 +18,6 @@ import {
   serveStackRequest,
   type CheckKind,
   type NodeStack,
-  type WorkspaceFolders,
 } from '@temrax/stack-node';
 import { pythonStack, servePythonRequest, type PythonStack } from '@temrax/stack-python';
 import type { Execution } from '@temrax/supervisor/execution';
@@ -30,16 +27,6 @@ export type InstalledStack = (typeof installedStacks)[number];
 
 export function isInstalledStack(name: unknown): name is InstalledStack {
   return typeof name === 'string' && (installedStacks as readonly string[]).includes(name);
-}
-
-// Placeholder until the workspace declaration reader of M4.18 is composed here: a project with any
-// workspace declaration is unknown, so nothing is planned without its members.
-function workspaces(root: string): WorkspaceFolders {
-  if (existsSync(join(root, 'pnpm-workspace.yaml'))) return { outcome: 'unknown' };
-  const manifest = readProjectManifest(root);
-  return manifest !== null && !Object.hasOwn(manifest, 'workspaces')
-    ? { outcome: 'found', folders: [] }
-    : { outcome: 'unknown' };
 }
 
 /**
@@ -59,7 +46,6 @@ export function composeStack(
         root,
         runners: [nodeRunner({ root }), vitestRunner({ root }), playwrightRunner({ root })],
         checks,
-        workspaces,
       });
     case 'python':
       return pythonStack({ root, runners: [pytestRunner({ root })] });
