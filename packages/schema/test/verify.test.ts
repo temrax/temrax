@@ -388,6 +388,8 @@ test('T6: a command argument follows the argument grammar or is exactly a member
   const cases: [string, boolean][] = [
     ['-', true],
     ['--', true],
+    ['.', true],
+    ['--rootdir=.', true],
     ['--test', true],
     ['-k', true],
     ['-O2', true],
@@ -415,7 +417,6 @@ test('T6: a command argument follows the argument grammar or is exactly a member
     ['--out=../outside', false],
     ['a/../b', false],
     ['./x', false],
-    ['.', false],
     ['..', false],
     ['a//b', false],
     ['toy-scheme://host/x', false],
@@ -441,11 +442,15 @@ test('T6: a command argument follows the argument grammar or is exactly a member
     ['--paths=a,/toy', false],
     ['--x=a:/toy', false],
     ['--x=a,..', false],
-    ['--x=.', false],
+    ['--x=.', true],
     ['+/toy', false],
     ['-x/y', false],
     ['---x', false],
     ['--=x', false],
+    ['%SystemRoot%', false],
+    ['--out=%TEMP%', false],
+    ['80%', false],
+    ['--x=..', false],
   ];
   for (const [argument, valid] of cases) {
     const changed = read('step');
@@ -463,11 +468,43 @@ test('T6: a command argument follows the argument grammar or is exactly a member
     if (valid) accepted(json(plan), 'base-plan', argument);
     else refused(json(plan), 'base-plan', 'invalid_document', argument);
   }
-  // A path with a space is accepted only when it is one of the step's own members.
-  const spaced = read('step');
-  spaced.members = [...spaced.members, 'packages/toy/test/other name.test.ts'].sort();
-  spaced.command.args = ['packages/toy/test/other name.test.ts'];
-  accepted(json(reidentify(spaced)), 'step');
+});
+
+test('T6: an own member or output path is an argument only when no tool reads it as more', () => {
+  const own: [string, 'members' | 'outputs', boolean][] = [
+    ['packages/toy/test/other name.test.ts', 'members', true],
+    ['reports/test results/', 'outputs', true],
+    ['reports/über.xml', 'outputs', true],
+    ['-I/toy', 'members', false],
+    ['+x/toy', 'members', false],
+    ['@/toy/args.txt', 'members', false],
+    ['~/toy.txt', 'members', false],
+    ['TOY=value', 'members', false],
+    ['--out=/toy', 'outputs', false],
+    ['$HOME/toy', 'members', false],
+    ['%TEMP%/toy', 'outputs', false],
+  ];
+  for (const [path, list, valid] of own) {
+    // In a step record and in a base plan's step alike.
+    const step = read('step');
+    step[list] = [...step[list], path].sort();
+    step.command.args = [path];
+    const text = json(reidentify(step));
+    if (valid) accepted(text, 'step', path);
+    else refused(text, 'step', 'invalid_document', path);
+    const plan = read('base-plan');
+    const unit = plan.steps[1];
+    unit[list] = [...unit[list], path].sort();
+    unit.command.args = [path];
+    reidentify(unit);
+    plan.groups[1].steps = [unit.id];
+    if (valid) accepted(json(plan), 'base-plan', path);
+    else refused(json(plan), 'base-plan', 'invalid_document', path);
+    // The same path as an argument without being the step's own path is refused.
+    const foreign = read('step');
+    foreign.command.args = [path];
+    refused(json(reidentify(foreign)), 'step', 'invalid_document', 'foreign ' + path);
+  }
 });
 
 test('REQ-VERIFY-003 and -005: base plan references, unknown inputs and fixed groups', () => {

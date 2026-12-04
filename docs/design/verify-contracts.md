@@ -52,8 +52,10 @@ JSON array of its identity fields (`class`, `testKind`, `runner`, `members`, `co
 4). Approval reasons are two closed lists: a `run` decision takes `fixed`, `affected`, `risk`,
 `criterion`, `changed_test` or `broad`, an `exclude` decision `unaffected` or `covered`. Rules
 beyond the JSON Schema: a command argument follows a grammar of flags, `--name=value` options,
-plain values without `/` and relative paths (no space, drive, response file, variable assignment,
-absolute or parent path anywhere in it), or is exactly one of the step's own paths; group and step references resolve, every plan step lies in a group, and a
+plain values without `/` and relative paths, `.` included (no space, drive, response file,
+variable assignment, absolute or parent path anywhere in it), or is exactly one of the step's own
+paths that a tool cannot read as an option, response file or assignment; commands run as an
+argument vector, never through a shell; group and step references resolve, every plan step lies in a group, and a
 group holding a fixed step is fixed (REQ-VERIFY-005); `unknown` lies within `changed` and makes
 `selection` `unknown`; the scaffold's inventory names each group once and its kinds add up to the
 total; a team approval names a model profile (REQ-VERIFY-024); growth `approved` names an approver,

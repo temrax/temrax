@@ -47,6 +47,9 @@ export const verifyRecordKinds: readonly VerifyRecordKind[] = Object.freeze([...
 const maximumRecordBytes = 8 * 1024 * 1024;
 // The one definition of the argument token form, shared by every record schema.
 const argumentToken = new RegExp(stepV1.$defs.argumentToken.pattern, 'u');
+// An own member or output path may be an argument outside the token form only when no tool can read
+// it as an option, a response file, a home path or an assignment, and it names no variable.
+const ownPathArgument = /^(?![-+@~])[^=$%]*$/u;
 const refuse = (code: VerifyRecordRefusal['code']) => new VerifyRecordRefusal(code);
 
 function invalidUnless(condition: boolean): void {
@@ -93,8 +96,9 @@ export function stepIdentity(step: Omit<StepBody, 'id'>): string {
 /**
  * Whether a step without its identity keeps the step rules: sorted, unique lists; a `test` step
  * names a test kind, a runner and at least one member; only a `test` step may need capture; an
- * argument outside the token form is exactly one of the step's members or outputs, so no free text,
- * absolute path or variable assignment can enter a command.
+ * argument follows the token grammar, or is exactly one of the step's members or outputs that does
+ * not start with `-`, `+`, `@` or `~` and holds no `=`, `$` or `%`. So no free text, absolute or
+ * parent path, response file or variable assignment can enter a command.
  */
 export function stepDraftIsCanonical(step: Omit<StepBody, 'id'>): boolean {
   const isTest = step.class === 'test';
@@ -106,7 +110,10 @@ export function stepDraftIsCanonical(step: Omit<StepBody, 'id'>): boolean {
     (step.runner !== null) === isTest &&
     (!isTest || step.members.length > 0) &&
     (!step.needs.capture || isTest) &&
-    step.command.args.every((argument) => argumentToken.test(argument) || paths.has(argument))
+    step.command.args.every(
+      (argument) =>
+        argumentToken.test(argument) || (paths.has(argument) && ownPathArgument.test(argument)),
+    )
   );
 }
 

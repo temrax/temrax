@@ -170,6 +170,12 @@ interface Bound {
   readonly max: number;
   /** The example of `kind` with the bounded collection or integer at size or value `n`. */
   readonly at: (n: number) => Json;
+  /** Other fields a stated rule makes change together with the bounded one (a sum's partner). */
+  readonly partners?: readonly string[];
+  /** The rule that refuses every value above `max` too, so no twin isolates this bound. */
+  readonly impliedAbove?: string;
+  /** The rule that refuses every value below `min` too, so no twin isolates this bound. */
+  readonly impliedBelow?: string;
 }
 const B = 2 ** 53 - 1;
 const I32 = 2147483647;
@@ -221,6 +227,7 @@ function stepBounds(): Bound[] {
     },
   ]);
 }
+const exactlyOnce = 'the inventory names each scaffold group exactly once';
 const bounds: Bound[] = [
   ...stepBounds(),
   {
@@ -275,9 +282,8 @@ const bounds: Bound[] = [
     path: 'unknown',
     min: 0,
     max: 32768,
-    at: edit('base-plan', (r, n) =>
-      Object.assign(r, { changed: paths(Math.max(n, 1)), unknown: paths(n) }),
-    ),
+    at: edit('base-plan', (r, n) => Object.assign(r, { changed: paths(32768), unknown: paths(n) })),
+    impliedAbove: '`unknown` lies within `changed`, which holds at most 32768 paths',
   },
   {
     kind: 'base-plan',
@@ -294,15 +300,30 @@ const bounds: Bound[] = [
     path: 'groups[].steps',
     min: 1,
     max: 4096,
-    at: (n) => plan(testSteps(n), (ids) => [{ group: 'toy', steps: ids, fixed: false }]),
+    // The first group holds n steps; a second group keeps the first step in a group at n = 0.
+    at: (n) =>
+      plan(testSteps(Math.max(n, 1)), (ids) => [
+        { group: 'toy', steps: ids.slice(0, n), fixed: false },
+        { group: 'zz-keep', steps: ids.slice(0, 1), fixed: false },
+      ]),
+    impliedAbove:
+      "a group's steps are unique and name steps of the plan, which holds at most 4096 steps",
   },
   {
     kind: 'base-plan',
     path: 'steps',
     min: 0,
     max: 4096,
+    // Two groups of at most 4096 steps each, so only the plan's own list passes its bound.
     at: (n) =>
-      plan(testSteps(n), (ids) => (n === 0 ? [] : [{ group: 'toy', steps: ids, fixed: false }])),
+      plan(testSteps(n), (ids) =>
+        n === 0
+          ? []
+          : [
+              { group: 'toy', steps: ids.slice(0, 4096), fixed: false },
+              { group: 'zz-last', steps: ids.slice(-1), fixed: false },
+            ],
+      ),
   },
   {
     kind: 'plan-scaffold',
@@ -318,6 +339,8 @@ const bounds: Bound[] = [
       }));
       r.inventory.groups = identifiers(n).map((group) => ({ group, cases: 0 }));
     }),
+    impliedAbove: exactlyOnce + ', and it names at most 1024 groups',
+    impliedBelow: exactlyOnce + ', and it names at least one group',
   },
   {
     kind: 'plan-scaffold',
@@ -338,9 +361,21 @@ const bounds: Bound[] = [
     path: 'inventory.total',
     min: 0,
     max: B,
+    // Above the bound, two kinds of at most the bound each add up to the total.
     at: edit('plan-scaffold', (r, n) =>
-      Object.assign(r.inventory, { total: n, kinds: [{ testKind: 'unit', cases: n }] }),
+      Object.assign(r.inventory, {
+        total: n,
+        kinds:
+          n <= B
+            ? [{ testKind: 'unit', cases: n }]
+            : [
+                { testKind: 'unit', cases: B },
+                { testKind: 'zz', cases: n - B },
+              ],
+      }),
     ),
+    partners: ['inventory.kinds'],
+    impliedBelow: 'the kinds, each a count of at least 0, add up to the total',
   },
   {
     kind: 'plan-scaffold',
@@ -359,9 +394,21 @@ const bounds: Bound[] = [
     path: 'inventory.kinds[].cases',
     min: 0,
     max: B,
+    // Below the bound, a second kind balances the sum, so the total stays a valid count.
     at: edit('plan-scaffold', (r, n) =>
-      Object.assign(r.inventory, { total: n, kinds: [{ testKind: 'unit', cases: n }] }),
+      Object.assign(r.inventory, {
+        total: Math.max(n, 0),
+        kinds:
+          n >= 0
+            ? [{ testKind: 'unit', cases: n }]
+            : [
+                { testKind: 'unit', cases: n },
+                { testKind: 'zz', cases: -n },
+              ],
+      }),
     ),
+    partners: ['inventory.kinds'],
+    impliedAbove: 'the kinds add up to the total, which is at most 2^53 − 1',
   },
   {
     kind: 'plan-scaffold',
@@ -377,6 +424,8 @@ const bounds: Bound[] = [
       }));
       r.inventory.groups = identifiers(n).map((group) => ({ group, cases: 0 }));
     }),
+    impliedAbove: exactlyOnce + ', and a scaffold has at most 1024 groups',
+    impliedBelow: exactlyOnce + ', and a scaffold has at least one group',
   },
   {
     kind: 'plan-scaffold',
@@ -442,29 +491,53 @@ const bounds: Bound[] = [
     path: 'receipt.exit',
     min: 0,
     max: U32,
-    at: edit('step-record', (r, n) =>
-      Object.assign(
-        r,
-        { outcome: n === 0 ? 'passed' : 'failed' },
-        { receipt: { ...r.receipt, exit: n } },
-      ),
-    ),
+    // A failed record may carry any exit code, so only the code itself changes.
+    at: edit('step-record', (r, n) => {
+      r.outcome = 'failed';
+      r.receipt.exit = n;
+    }),
   },
-  ...(['total', 'passed', 'failed', 'skipped'] as const).map((field): Bound => ({
+  {
     kind: 'step-record',
-    path: 'receipt.cases.' + field,
+    path: 'receipt.cases.total',
     min: 0,
     max: B,
+    // Above the bound the skipped count stays at the bound and one failed case completes the sum.
     at: edit('step-record', (r, n) => {
-      // The counted field and the total take `n`; the other counts stay 0 except `skipped`,
-      // which balances the total when `total` itself is the field.
-      const skipped = field === 'total' ? n : 0;
-      const cases = { total: n, passed: 0, failed: 0, skipped, [field]: n };
       r.outcome = 'failed';
       r.receipt.exit = 1;
-      r.receipt.cases = cases;
+      r.receipt.cases =
+        n <= B
+          ? { total: n, passed: 0, failed: 0, skipped: n }
+          : { total: n, passed: 0, failed: n - B, skipped: B };
     }),
-  })),
+    partners: ['receipt.cases.failed'],
+    impliedBelow: 'passed, failed and skipped, each a count of at least 0, add up to the total',
+  },
+  ...(['passed', 'failed', 'skipped'] as const).map((field): Bound => {
+    // Below the bound another count balances the sum, so the total stays a valid count.
+    const partner = field === 'skipped' ? 'passed' : 'skipped';
+    return {
+      kind: 'step-record',
+      path: 'receipt.cases.' + field,
+      min: 0,
+      max: B,
+      at: edit('step-record', (r, n) => {
+        r.outcome = 'failed';
+        r.receipt.exit = 1;
+        r.receipt.cases = {
+          total: Math.max(n, 0),
+          passed: 0,
+          failed: 0,
+          skipped: 0,
+          [field]: n,
+          ...(n < 0 ? { [partner]: -n } : {}),
+        };
+      }),
+      partners: ['receipt.cases.' + partner],
+      impliedAbove: 'passed, failed and skipped add up to the total, which is at most 2^53 − 1',
+    };
+  }),
   {
     kind: 'green-record',
     path: 'steps',
@@ -472,7 +545,8 @@ const bounds: Bound[] = [
     max: 4096,
     at: edit(
       'green-record',
-      (r, n) => (r.steps = digests(n).map((step, i) => ({ step, record: digests(1, n + i)[0] }))),
+      (r, n) =>
+        (r.steps = digests(n).map((step, i) => ({ step, record: digests(1, 100000 + i)[0] }))),
     ),
   },
   {
@@ -515,6 +589,48 @@ function declaredBounds(kind: VerifyRecordKind): Map<string, [number, number, st
   return found;
 }
 
+/** The paths at which two documents differ; array items share the path `name[]`. */
+function differences(left: Json, right: Json, path = ''): string[] {
+  const at = (key: string) => (path === '' ? key : path + '.' + key);
+  const isObject = (value: Json) =>
+    value !== null && typeof value === 'object' && !Array.isArray(value);
+  if (Array.isArray(left) && Array.isArray(right)) {
+    const found = left.length === right.length ? [] : [path];
+    for (let index = 0; index < Math.min(left.length, right.length); index++)
+      found.push(...differences(left[index], right[index], path + '[]'));
+    return found;
+  }
+  if (isObject(left) && isObject(right)) {
+    const found: string[] = [];
+    for (const key of new Set([...Object.keys(left), ...Object.keys(right)]))
+      if (!Object.hasOwn(left, key) || !Object.hasOwn(right, key)) found.push(at(key));
+      else found.push(...differences(left[key], right[key], at(key)));
+    return found;
+  }
+  return Object.is(left, right) ? [] : [path];
+}
+// Fields a changed step body changes by its identity: its own id, and the groups that name it.
+const identityFields: Partial<Record<VerifyRecordKind, readonly string[]>> = {
+  step: ['id'],
+  'base-plan': ['steps[].id', 'groups[].steps[]'],
+};
+/**
+ * The refused twin differs from the permitted twin only in the bounded field, the identity it
+ * implies and the named sum partners, all of which stay within their own bounds: so the bound
+ * itself, not another rule, refuses it.
+ */
+function assertIsolated(row: Bound, permitted: Json, refusedTwin: Json): void {
+  const within = (path: string, root: string) =>
+    path === root || path.startsWith(root + '.') || path.startsWith(root + '[]');
+  for (const path of differences(permitted, refusedTwin))
+    assert.ok(
+      within(path, row.path) ||
+        (identityFields[row.kind] ?? []).includes(path) ||
+        (row.partners ?? []).some((partner) => within(path, partner)),
+      `${row.kind} ${row.path}: the twin also changes ${path}`,
+    );
+}
+
 test('the bounds table names every bound the published schemas declare, with the same limits', () => {
   for (const kind of verifyRecordKinds) {
     const declared = new Map(
@@ -529,27 +645,39 @@ test('the bounds table names every bound the published schemas declare, with the
   }
 });
 
-test('claim 8 bounds: each limit refuses one past it and accepts the limit itself', () => {
+test('claim 8 bounds: each limit refuses one past it, in isolation, and accepts the limit', () => {
   const types = new Map(
     verifyRecordKinds.flatMap((kind) =>
       [...declaredBounds(kind)].map(([path, [, , type]]) => [kind + ' ' + path, type] as const),
     ),
   );
+  let isolated = 0;
   for (const row of bounds) {
     const label = `${row.kind} ${row.path}`;
-    assert.equal(outcome(json(row.at(row.min)), row.kind), 'accept', `${label} at ${row.min}`);
-    assert.equal(outcome(json(row.at(row.max)), row.kind), 'accept', `${label} at ${row.max}`);
+    const atMin = row.at(row.min);
+    const atMax = row.at(row.max);
+    assert.equal(outcome(json(atMin), row.kind), 'accept', `${label} at ${row.min}`);
+    assert.equal(outcome(json(atMax), row.kind), 'accept', `${label} at ${row.max}`);
     // A list cannot be shorter than empty; every other lower bound has a refused twin below it.
-    if (row.min > 0 || types.get(label) === 'integer')
-      assert.equal(
-        outcome(json(row.at(row.min - 1)), row.kind),
-        'invalid_document',
-        `${label} at ${row.min - 1}`,
-      );
-    assert.equal(
-      outcome(json(row.at(row.max + 1)), row.kind),
-      'invalid_document',
-      `${label} at ${row.max + 1}`,
-    );
+    if (row.min > 0 || types.get(label) === 'integer') {
+      const below = row.at(row.min - 1);
+      assert.equal(outcome(json(below), row.kind), 'invalid_document', `${label} below`);
+      if (row.impliedBelow === undefined) {
+        assertIsolated(row, atMin, below);
+        isolated++;
+      }
+    }
+    const above = row.at(row.max + 1);
+    assert.equal(outcome(json(above), row.kind), 'invalid_document', `${label} above`);
+    if (row.impliedAbove === undefined) {
+      assertIsolated(row, atMax, above);
+      isolated++;
+    }
   }
+  // Implied bounds are the exception: each names the stated rule that also refuses its twins.
+  const implied = bounds.flatMap((row) =>
+    [row.impliedAbove, row.impliedBelow].filter((text) => text !== undefined),
+  );
+  assert.ok(implied.every((text) => text.length > 20));
+  assert.ok(implied.length <= 12 && isolated >= 58, `${implied.length} implied, ${isolated}`);
 });
