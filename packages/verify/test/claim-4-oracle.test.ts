@@ -1,8 +1,8 @@
-// Counter-test (Gegenprobe) of impact selection, claim 4, with claim 8 at the test-graph boundary
-// and the graph cache. Every expected value below was written by hand from the requirements
-// (REQ-VERIFY-002, -003, -005), records 0004, 0005 and 0011, the design notes and the contract
-// text of packages/verify/README.md ("Planning a change", "Test graph", "Graph cache"), never from
-// the implementation. Types are derived from the exported signatures only.
+// Counter-test of impact selection, claim 4, with claim 8 at the test-graph boundary and the graph
+// cache. Every expected value below was written by hand from the requirements (REQ-VERIFY-002,
+// -003, -005), records 0004, 0005 and 0011, the design notes and the contract text of this
+// package's README ("Planning a change", "Test graph", "Graph cache"), never from the
+// implementation. Types are derived from the exported signatures only.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
