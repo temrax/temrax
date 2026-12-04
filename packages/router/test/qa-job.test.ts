@@ -2,6 +2,7 @@
 // rule of `@temrax/core` before dispatch, and claim 19 "interrupted writing job" (initial state
 // saved before the start, restored before each fallback and billing switch, partial state left on
 // a halt).
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import {
   existsSync,

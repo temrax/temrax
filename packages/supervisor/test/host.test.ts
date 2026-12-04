@@ -1,8 +1,6 @@
+import './support/helper-store.ts';
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { identityProbe, runEnvironment, terminalStates } from '../src/host.ts';
@@ -11,32 +9,11 @@ const windows = process.platform === 'win32';
 const supported = windows || process.platform === 'linux';
 const host = new URL('../src/host.ts', import.meta.url).href;
 
-function helperFolder(): string {
-  const folder = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-host-identity-')));
-  if (windows) {
-    const system = (tool: string) => join(process.env.SystemRoot!, 'System32', tool);
-    const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(
-      execFileSync(system('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
-        encoding: 'utf8',
-        windowsHide: true,
-      }),
-    )![1]!;
-    execFileSync(
-      system('icacls.exe'),
-      [folder, '/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'],
-      { stdio: 'ignore', windowsHide: true },
-    );
-  }
-  return folder;
-}
-
 test(
   'identity answers living, ended and unknown as the OS proves it',
   { skip: !supported },
-  async (t) => {
-    const folder = helperFolder();
-    t.after(() => rmSync(folder, { recursive: true, force: true }));
-    const probe = identityProbe(join(folder, 'helper'));
+  async () => {
+    const probe = identityProbe();
     const me = probe.current();
     assert.equal(me.pid, process.pid);
     assert.equal(probe.state(me), 'living');
@@ -50,7 +27,7 @@ test(
         '--input-type=module',
         '-e',
         `const { identityProbe } = await import(${JSON.stringify(host)});` +
-          `process.stdout.write(JSON.stringify(identityProbe(${JSON.stringify(join(folder, 'helper'))}).current()) + '\\n');` +
+          `process.stdout.write(JSON.stringify(identityProbe().current()) + '\\n');` +
           'setInterval(() => {}, 1000);',
       ],
       { stdio: ['ignore', 'pipe', 'inherit'], windowsHide: true },

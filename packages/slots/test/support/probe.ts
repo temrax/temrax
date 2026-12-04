@@ -1,19 +1,12 @@
-import { rmSync } from 'node:fs';
-import { join } from 'node:path';
+import '../../../supervisor/test/support/helper-store.ts';
 import { identityProbe, type IdentityProbe } from '@temrax/supervisor/host';
-import { ownedFolder } from './folder.ts';
 
-let shared: { probe: IdentityProbe; folder: string } | undefined;
+let shared: IdentityProbe | undefined;
 
 /**
- * The host's real identity probe, its Windows helper built once per test file in a folder of the
- * file's own; the folder goes when the process exits.
+ * The host's real identity probe, one per test file; on Windows its helper comes from the test
+ * process's own helper store.
  */
 export function realProbe(): IdentityProbe {
-  if (shared === undefined) {
-    const folder = ownedFolder('temrax-slots-identity-');
-    process.once('exit', () => rmSync(folder, { recursive: true, force: true }));
-    shared = { probe: identityProbe(join(folder, 'helper')), folder };
-  }
-  return shared.probe;
+  return (shared ??= identityProbe());
 }

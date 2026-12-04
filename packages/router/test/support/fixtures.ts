@@ -1,3 +1,4 @@
+import '../../../supervisor/test/support/helper-store.ts';
 import { registerLauncher, launcherBinding } from '../../src/launchers/index.ts';
 import { codexCliProvider } from '../../src/providers/codex-cli.ts';
 import type { CodexCliOptions } from '../../src/providers/codex-cli.ts';

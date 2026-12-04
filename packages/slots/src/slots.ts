@@ -276,7 +276,7 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
   const slots = settings.slots;
   const location = slotStateLocation(stateRoot, slots.stateDir);
   const jobRoot = slotJobRoot(stateRoot, slots.stateDir);
-  const identity = seams.identity ?? identityProbe(join(jobRoot, 'identity'));
+  const identity = seams.identity ?? identityProbe();
   const supervisor = seams.supervisor ?? hostSupervisor;
   const pollMs = seams.pollMs ?? 250;
   const resources = options.resources ?? new Map<string, BoundResource>();

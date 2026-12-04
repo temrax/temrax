@@ -1,3 +1,4 @@
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import childProcess from 'node:child_process';

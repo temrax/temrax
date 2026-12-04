@@ -1,3 +1,4 @@
+import './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';

@@ -1,6 +1,7 @@
 // Gegenprobe of the release rule for helper failures at the slot API (claim 9): for each scenario
 // the run's class must be the oracle's, and the hold is released exactly when the oracle says so.
 // The oracle and the scenarios: `supervisor/test/support/release-scenarios.ts`.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';

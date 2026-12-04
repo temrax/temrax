@@ -15,8 +15,15 @@ import {
 import type { ProviderAdapter } from '@temrax/router';
 import { parseSlotState } from '@temrax/schema/slot-state';
 import type { SlotState } from '@temrax/schema/slot-state';
-import { fileSlotBackend, slotJobRoot, SlotRefusal } from '@temrax/slots';
-import { exerciseHelper, identityProbe, policyContext } from '@temrax/supervisor/host';
+import { fileSlotBackend, SlotRefusal } from '@temrax/slots';
+import {
+  exerciseHelper,
+  HELPER_STORE_VARIABLE,
+  helperStore,
+  identityProbe,
+  policyContext,
+  processElevation,
+} from '@temrax/supervisor/host';
 import type { HelperExercise } from '@temrax/supervisor/host';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { HelperFailureRecord } from '@temrax/supervisor/execution';
@@ -173,30 +180,38 @@ function helperStep(failure: HelperFailureRecord): string {
         : cause.signal !== null
           ? `it was stopped by ${cause.signal}`
           : 'it gave no usable answer';
+  // A folder the ownership check refused: the cause is the folder's owner or access list, and an
+  // elevated shell is the usual way to get a folder owned by the administrators group.
+  if (cause.call === 'owner-check')
+    return `Temrax uses a helper-store or job folder only when you own it and no one else may write it; the check refused ${cause.detail ?? 'a folder'}. A folder created from an elevated shell belongs to the Administrators group: run Temrax from a normal shell, or make yourself the owner of that folder. No process was started.`;
   return failure.outcome === 'policy_blocked'
     ? `The operating system's application-control policy ${failure.policy!.policyName} refused the supervisor's helper ${cause.executable} (${failure.policy!.log}, record ${failure.policy!.record}). Supervised work cannot start on this host while the policy refuses it; Temrax changes no protection setting.`
     : `The supervisor's helper ${cause.executable} failed at ${cause.call}: ${reported}${cause.detail === null ? '' : ` (${cause.detail})`}. Supervised work cannot start until it runs; no process was started.`;
 }
 
-// The supervisor's native helper, run from the artifacts the product uses: a fresh build in a
-// disposable folder, as a new job directory gets it, which answers its verbs and then supervises
-// one job to a confirmed end from that same artifact; and on Windows every helper already built in
-// the CLI's persistent job directories and the slots' identity folders, which only answers its
-// verbs. The application-control state is context, never the cause.
-async function helperCheck(
-  host: Host,
-  work: Work,
-  persistent: readonly { readonly place: string; readonly folder: string }[],
-  steps: string[],
-): Promise<Check> {
+// The build steps of the helper whose failure the helper store records.
+const provisioningSteps = new Set(['compile', 'verify']);
+const storeName = () => {
+  try {
+    return helperStore();
+  } catch {
+    return HELPER_STORE_VARIABLE;
+  }
+};
+
+// The supervisor's native helper, run from the artifact the product uses: the current version in
+// the user's helper store (provisioning builds it when the store has none), which answers its verbs
+// and then supervises one job in a disposable job directory to a confirmed end. The
+// application-control state is context, never the cause.
+async function helperCheck(host: Host, work: Work, steps: string[]): Promise<Check> {
   const folder = work.slot('helper');
-  const fresh = exerciseHelper(folder, true);
+  const store = exerciseHelper();
   let job: { passed: boolean; failure: HelperFailureRecord | null; unconfirmed: boolean } = {
     passed: false,
     failure: null,
     unconfirmed: false,
   };
-  if (fresh.failure === null && fresh.executable !== null)
+  if (store.failure === null && store.executable !== null)
     try {
       const result = await host.execution(folder)({
         executable: host.node,
@@ -226,63 +241,36 @@ async function helperCheck(
   const jobRan = job.passed;
   const runs: (HelperExercise & { readonly place: string })[] = [
     {
-      place: 'disposable',
-      ...fresh,
-      steps: jobRan ? [...fresh.steps, 'job'] : fresh.steps,
-      failure: fresh.failure ?? job.failure,
+      place: 'store',
+      ...store,
+      steps: jobRan ? [...store.steps, 'job'] : store.steps,
+      failure: store.failure ?? job.failure,
     },
   ];
-  if (host.platform === 'win32')
-    for (const { place, folder: persisted } of persistent) {
-      const run = exerciseHelper(persisted, false);
-      if (run.executable !== null || run.failure !== null) runs.push({ place, ...run });
-    }
   const failures = runs.flatMap((run) => (run.failure === null ? [] : [run.failure]));
   for (const failure of failures) steps.push(helperStep(failure));
-  // The job through the fresh helper did not end confirmed: that is its own reason, and the
-  // disposable folder is kept like any unconfirmed check's.
+  // A build that failed stays recorded in the helper store and is not repeated on its own.
+  if (store.failure !== null && provisioningSteps.has(store.failure.cause.call))
+    steps.push(
+      `A failed helper build is recorded in the helper store ${storeName()} as a folder named failed- followed by the version; Temrax does not build that version again by itself. Remove that folder once the cause is fixed to allow one new build.`,
+    );
+  // The job through the helper did not end confirmed: that is its own reason, and the disposable
+  // folder is kept like any unconfirmed check's.
   const reason = job.unconfirmed
     ? 'end_unconfirmed'
     : failures.some((failure) => failure.outcome === 'policy_blocked')
       ? 'policy_blocked'
       : failures.length > 0
         ? 'helper_start_failed'
-        : fresh.executable !== null && !jobRan
+        : store.executable !== null && !jobRan
           ? 'probe_failed'
           : null;
   return check('native.helper', reason === null ? 'passed' : 'blocked', reason, {
     artifacts: runs,
-    ...(host.platform === 'win32' ? { context: policyContext() } : {}),
+    ...(host.platform === 'win32'
+      ? { context: { ...policyContext(), elevation: processElevation() } }
+      : {}),
   });
-}
-
-// The folders whose helpers the product reuses: the CLI's job directories and each slot state's
-// identity folder.
-function persistentHelpers(
-  places: ReturnType<typeof placesOf>,
-): { place: string; folder: string }[] {
-  const folders = [
-    { place: 'jobs.git', folder: places.gitJobDirectory },
-    { place: 'jobs.native', folder: places.nativeJobDirectory },
-  ];
-  let names: string[];
-  try {
-    names = readdirSync(join(places.state, 'execution')).sort();
-  } catch {
-    return folders;
-  }
-  for (const name of names) {
-    try {
-      slotStateLocation(places.state, name);
-    } catch {
-      continue;
-    }
-    folders.push({
-      place: `slots.${name}`,
-      folder: join(slotJobRoot(places.state, name), 'identity'),
-    });
-  }
-  return folders;
 }
 
 function hostEnvironment(host: Host): Record<string, string> {
@@ -429,7 +417,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   try {
     // The supervisor's helper, then the native launcher through it.
     if (host.platform === 'linux') checks.push(keeperCompiler());
-    checks.push(await helperCheck(host, work, persistentHelpers(places), steps));
+    checks.push(await helperCheck(host, work, steps));
     const native = (name: string) => host.execution(work.slot(name));
     const nativeCheck = await probe(
       'native.launcher',
@@ -514,7 +502,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     }
 
     // The slot state of `temrax slot`, on every platform.
-    checks.push(...(await slotStateChecks(places.state, work.slot('identity'), steps)));
+    checks.push(...(await slotStateChecks(places.state, steps)));
 
     // The read-profile probe of each client, under its launcher, in disposable folders.
     const clients: string[] = [];
@@ -679,14 +667,10 @@ type HolderState = 'living' | 'ended' | 'unknown';
 // One check per slot state location below `<state>/execution` (a folder whose name is a state
 // folder name), or one `slots` check when none exists. The record is read through the slots file
 // backend (which takes the state lock for the read, as every reader does) and the schema's reader;
-// whether a holder or a waiting contender lives is asked of the supervisor's identity probe, whose
-// Windows helper is built in a disposable folder. Jobs are not inspected: on Windows inspection
+// whether a holder or a waiting contender lives is asked of the supervisor's identity probe, which
+// runs the helper store's current version on Windows. Jobs are not inspected: on Windows inspection
 // would end a job whose helper was lost; `temrax slot reap` decides them.
-export async function slotStateChecks(
-  stateRoot: string,
-  helperFolder: string,
-  steps: string[],
-): Promise<Check[]> {
+export async function slotStateChecks(stateRoot: string, steps: string[]): Promise<Check[]> {
   const folder = join(stateRoot, 'execution');
   // A state folder name is one lowercase name without a dot; the job directories beside it are not.
   const stateFolder = (name: string) => {
@@ -718,7 +702,7 @@ export async function slotStateChecks(
     .filter((entry) => stateFolder(entry.name))
     .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
   if (entries.length === 0) return [check('slots', 'passed', null, { locations: 0 })];
-  const identity = identityProbe(helperFolder);
+  const identity = identityProbe();
   const checks: Check[] = [];
   for (const entry of entries) {
     const { name } = entry;

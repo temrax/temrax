@@ -2,6 +2,7 @@
 // scenario the class the caller is told must be the oracle's, and the job directory admits the
 // next job (nothing reserved, or the latest job in a terminal state) exactly when the oracle
 // releases. The oracle and the scenarios: `support/release-scenarios.ts`.
+import './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
