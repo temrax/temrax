@@ -146,6 +146,35 @@ test('typecheck: required without any configuration refuses; not required it is 
   );
 });
 
+test('typecheck: required, a workspace with TypeScript files and no configuration refuses', (t) => {
+  const files = {
+    'packages/a/tsconfig.json': '{}',
+    'packages/a/src/a.ts': '',
+    'packages/b/src/deep/b.mts': '',
+    'packages/c/index.mjs': '',
+    'packages/c/node_modules/x/x.d.ts': '',
+    'packages/c/.cache/y.ts': '',
+    ...compiler,
+  };
+  const all: WorkspaceFolders = {
+    outcome: 'found',
+    folders: ['packages/a', 'packages/b', 'packages/c'],
+  };
+  const root = project(t, files);
+  assert.deepEqual(steps(root, ['typecheck'], all), refusal('typecheck_incomplete', 'packages/b'));
+  // Not required, nothing was promised: the configured workspaces are checked.
+  assert.equal(steps(root, [], all).outcome, 'found');
+  // Its twin with a configuration of its own plans; a workspace without TypeScript files needs none.
+  const twin = project(t, { ...files, 'packages/b/tsconfig.json': '{}' });
+  assert.deepEqual(shape(steps(twin, ['typecheck'], all)), [
+    ['typecheck-packages-a', 'static', typecheckArgs('packages/a/tsconfig.json'), []],
+    ['typecheck-packages-b', 'static', typecheckArgs('packages/b/tsconfig.json'), []],
+  ]);
+  // A root configuration is taken to cover the workspaces without their own.
+  const covered = project(t, { ...files, 'tsconfig.json': '{}' });
+  assert.equal(steps(covered, ['typecheck'], all).outcome, 'found');
+});
+
 test('typecheck: without the project compiler or with an unreadable configuration it refuses', (t) => {
   const bare = project(t, { 'tsconfig.json': '{}' });
   assert.deepEqual(steps(bare), refusal('compiler_unavailable'));

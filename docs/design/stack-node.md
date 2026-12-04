@@ -86,21 +86,26 @@ The core refuses to write where a tracked entry lies (`output_unsafe`) and stops
 step changes a tracked file, so build output never lands in tracked files.
 
 **Refusals.** `describe` answers `unavailable`; `checkSteps` names the reason for the operator:
-`workspaces_unknown`, `configuration_unreadable` (a `tsconfig` that is a link, a folder or unreadable),
-`compiler_unavailable`, `typecheck_missing` (required, no TypeScript configuration),
-`build_configuration_unread` (with the gap: `unreadable`, `not_json`, `unknown_key`, `unknown_option`,
-`writes_elsewhere`, `invalid_value`, `extends_unsupported`, `extends_cycle`), `build_output_missing`
-(emits without `outDir`), `build_output_unsafe`, `build_output_shared`, `build_missing` (required,
-nothing emits), `format_tool_unavailable`, `lint_tool_unavailable` and `target_not_carried` (a folder
-the argument grammar cannot carry).
+`workspaces_unknown`, `configuration_unreadable` (a `tsconfig` that is a link, a folder or
+unreadable), `compiler_unavailable`, `typecheck_missing` (required, no TypeScript configuration),
+`typecheck_incomplete` (required, no root configuration, and a workspace with TypeScript files but
+no configuration of its own, or one whose files cannot be walked), `build_configuration_unread`
+(with the gap: `unreadable`, `not_json`, `unknown_key`, `unknown_option`, `writes_elsewhere`,
+`invalid_value`, `extends_unsupported`, `extends_cycle`), `build_output_missing` (emits without
+`outDir`), `build_output_unsafe`, `build_output_shared`, `build_missing` (required, nothing emits),
+`format_tool_unavailable`, `lint_tool_unavailable` and `target_not_carried` (a folder the argument
+grammar cannot carry).
 
 **Limits.** Build steps run in the core's order (by identity), not in the order of workspace
 dependencies: a workspace whose build needs another one's output may fail, never pass. One formatter
 (Prettier) and one linter (ESLint); they run after the build and see what it wrote wherever the
 project's ignore files do not leave it out. The tools are the project's installed packages, like the
 compiler and the test runners (REQ-STACK-007); their configuration and ignore files are the
-project's. A candidate that deletes a workspace's `tsconfig.json` removes that workspace's type
-check; the deletion is a changed path of the plan.
+project's. With a required type check and no root configuration, a workspace that holds TypeScript
+files (outside `node_modules` and hidden folders) must have its own configuration; a root
+configuration is taken to cover the workspaces without one, so with it a candidate that deletes a
+workspace's `tsconfig.json` removes that workspace's own check (the deletion is a changed path of
+the plan).
 
 **The `node` runner.** It runs `node --test` with `--test-reporter=junit`,
 `--test-reporter-destination=<report>` and `--` before the step's members, and reads that report: Node's own JUnit reporter

@@ -4,7 +4,7 @@
 // selection it is composed with (claim 11, REQ-PROD-013, REQ-STACK-005): the candidate's files only
 // decide the targets (which TypeScript configurations exist, in which workspaces) and are input the
 // tools read. No script text and no tool configuration ever names a command.
-import { lstatSync } from 'node:fs';
+import { lstatSync, readdirSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import type { StepDraft } from '@temrax/core/evidence';
 import type { CheckKind } from '@temrax/schema/config';
@@ -41,6 +41,7 @@ export type CheckRefusalReason =
   | 'configuration_unreadable'
   | 'compiler_unavailable'
   | 'typecheck_missing'
+  | 'typecheck_incomplete'
   | 'build_configuration_unread'
   | 'build_output_missing'
   | 'build_output_unsafe'
@@ -240,6 +241,40 @@ function buildSteps(root: string, targets: readonly string[], taken: Set<string>
   return steps;
 }
 
+/** At most this many entries are looked at in one workspace for a TypeScript file. */
+const maximumEntries = 200_000;
+/** A TypeScript source or declaration file, as the compiler reads them. */
+const typeScriptFile = /.(?:[cm]?ts|tsx)$/iu;
+
+/**
+ * Whether the workspace `folder` holds a TypeScript file outside `node_modules` and hidden folders.
+ * A link on the way, an entry that cannot be read or a folder too large to walk is unknown: the
+ * required check refuses rather than treat the workspace as holding none.
+ */
+function holdsTypeScript(root: string, folder: string): boolean {
+  let seen = 0;
+  const walk = (path: string): boolean => {
+    let entries;
+    try {
+      entries = readdirSync(join(root, ...path.split('/')), { withFileTypes: true });
+    } catch {
+      throw new Refused('typecheck_incomplete', path);
+    }
+    for (const entry of entries) {
+      seen += 1;
+      if (seen > maximumEntries) throw new Refused('typecheck_incomplete', folder);
+      const name = `${path}/${entry.name}`;
+      if (entry.isSymbolicLink()) throw new Refused('typecheck_incomplete', name);
+      if (entry.isDirectory()) {
+        if (entry.name === 'node_modules' || entry.name.startsWith('.')) continue;
+        if (walk(name)) return true;
+      } else if (typeScriptFile.test(entry.name)) return true;
+    }
+    return false;
+  };
+  return walk(folder);
+}
+
 /** The format check or the lint with the project's own tool, run once over the whole checkout. */
 function toolStep(root: string, kind: 'format' | 'lint', taken: Set<string>): StepDraft {
   const [name, bin, args] =
@@ -270,8 +305,15 @@ export function checkSteps(input: CheckInput): CheckSteps {
     const folders = input.workspaces.folders;
     const taken = new Set<string>();
     const typecheck = typecheckSteps(root, ['.', ...folders], taken);
-    if (required.has('typecheck') && typecheck.length === 0)
-      throw new Refused('typecheck_missing', null);
+    if (required.has('typecheck')) {
+      if (typecheck.length === 0) throw new Refused('typecheck_missing', null);
+      // Without a root configuration, each workspace with TypeScript files needs its own: one left
+      // out would drop its check unseen. A root configuration is taken to cover the others.
+      if (!hasFile(root, 'tsconfig.json'))
+        for (const folder of folders)
+          if (!hasFile(root, inFolder(folder, 'tsconfig.json')) && holdsTypeScript(root, folder))
+            throw new Refused('typecheck_incomplete', folder);
+    }
     const steps = [...typecheck];
     if (required.has('build')) {
       // A project with workspaces builds them; the root of such a project is their shared base.
