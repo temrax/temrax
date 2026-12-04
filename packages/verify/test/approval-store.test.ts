@@ -2,6 +2,7 @@
 // collection, a forged or non-canonical blob is refused (claim 8), and the ref moves only by
 // compare-and-set.
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import test from 'node:test';
 import {
   canonicalText,
@@ -236,4 +237,54 @@ test('an approval with two decisions for one group is neither stored nor read', 
     approval,
   });
   assert.deepEqual(await readApproval(world.store, digest), approval);
+});
+
+test('a file entry that names a tag of the approval blob is a broken store', async (t) => {
+  const world = await toyWorld(t);
+  const approval = approvalOf(world.scaffold, { approvedAt: '2026-12-04T17:00:00Z' });
+  const text = canonicalText(approval);
+  const target = blob(world, text);
+  const tag = world.toy.feed(
+    `object ${target}\ntype blob\ntag toy-tag\ntagger Toy Author <toy@example.invalid> 0 +0000\n\ntoy\n`,
+    'hash-object',
+    '-t',
+    'tag',
+    '-w',
+    '--stdin',
+  );
+  // `mktree` refuses such an entry, so the forger writes the raw tree: every entry of the tip plus
+  // a file entry under the approval's digest that names the tag.
+  const { toy, store } = world;
+  const tip = toy.run('rev-parse', '--verify', store.ref);
+  const entries = toy
+    .run('ls-tree', tip)
+    .split('\n')
+    .map((line) => {
+      const [meta, name] = line.split('\t') as [string, string];
+      return { name, object: meta.split(' ')[2]! };
+    });
+  entries.push({ name: sha256(text), object: tag });
+  entries.sort((one, other) => (one.name < other.name ? -1 : 1));
+  const raw = Buffer.concat(
+    entries.map((entry) =>
+      Buffer.concat([
+        Buffer.from(`100644 ${entry.name}`, 'utf8'),
+        Buffer.from([0]),
+        Buffer.from(entry.object, 'hex'),
+      ]),
+    ),
+  );
+  const tree = execFileSync(
+    toy.git,
+    ['-C', toy.repository, 'hash-object', '-t', 'tree', '-w', '--literally', '--stdin'],
+    { input: raw, encoding: 'utf8' },
+  ).trim();
+  const commit = toy.run('commit-tree', tree, '-p', tip, '-m', 'forged');
+  toy.run('update-ref', store.ref, commit);
+  // Git's own listing calls the entry a blob; the store does not believe the mode.
+  assert.match(toy.run('ls-tree', commit, '--', sha256(text)), / blob /);
+  await assert.rejects(
+    readApproval(world.store, sha256(text)),
+    refusedWith('approval_store_broken'),
+  );
 });

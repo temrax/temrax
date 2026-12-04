@@ -16,11 +16,13 @@ import { planBinding } from './binding.ts';
 import { recordDigest } from './canonical.ts';
 import {
   changedPaths,
+  hasGitlink,
   hasLine,
   isAncestor,
   isWorkingTreeClean,
   resolveCommit,
   treeOf,
+  untrustedConfigurationKeys,
   type GitRepository,
 } from './git.ts';
 import { mixedChangeGuard, type GuardVerdict, type PathClass } from './guard.ts';
@@ -71,12 +73,18 @@ export type Admission =
   | Refused<
       | 'candidate_source'
       | 'unresolvable_source'
+      | 'unsupported_submodule'
       | 'dirty_tree'
       | 'base_not_ancestor'
       | 'untrusted_configuration'
       | 'selection_unknown'
       | 'unbound_plan'
     >
+  | {
+      readonly outcome: 'refused';
+      readonly reason: 'unsafe_git_configuration';
+      readonly keys: readonly string[];
+    }
   | Exclude<GuardVerdict, { outcome: 'passed' }>
   | ApprovalRefusal<ApprovalVerdict>;
 
@@ -104,10 +112,16 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
   const { candidate, basePlan } = input;
   const untrusted = provenanceRefusal(input);
   if (untrusted !== null) return untrusted;
+  // The repository's own configuration is read before any other Git call can act on it.
+  const keys = await untrustedConfigurationKeys(candidate);
+  if (keys.length > 0) return { outcome: 'refused', reason: 'unsafe_git_configuration', keys };
   const head = await resolveCommit(candidate, 'HEAD');
   const base = await resolveCommit(candidate, input.base);
   if (head === null || base !== input.base) return { outcome: 'refused', reason: 'unbound_plan' };
-  if (!(await isWorkingTreeClean(candidate))) return { outcome: 'refused', reason: 'dirty_tree' };
+  if (await hasGitlink(candidate, head))
+    return { outcome: 'refused', reason: 'unsupported_submodule' };
+  if (!(await isWorkingTreeClean(candidate, head)))
+    return { outcome: 'refused', reason: 'dirty_tree' };
   if (!(await isAncestor(candidate, base, head)))
     return { outcome: 'refused', reason: 'base_not_ancestor' };
   // The plan and the approval ref must come from the base's configuration, not the candidate's.

@@ -92,14 +92,16 @@ it.
 `readApproval(store, digest)` and `readStoredRecord(store, digest, kind)` return `null` when the
 ref or the entry does not exist (or the digest has another form), and refuse `forged_record` when
 the blob's bytes do not hash to its name or are not exactly the canonical text of a record of the
-kind (a leading byte-order mark included). A
-symbolic approval ref (even to a missing target), a ref to anything but a commit, a tree entry of
-another mode, type or name form, or a ref name Git refuses is `approval_store_broken`.
+kind (a leading byte-order mark included). A symbolic approval ref (even to a missing target), a ref
+to anything but a commit, a tree entry of another mode, type or name form, an entry whose object is
+not itself a blob (Git's listing names the type the mode implies; a forged tree can point a file
+entry at a tag), or a ref name Git refuses is `approval_store_broken`.
 
 Git runs from the full path the caller gives, with an argument vector built here from an allow-list
 of plumbing subcommands, without user or system configuration, hooks, a file-system monitor,
 replace objects, lazy fetch or any transport, with literal pathspecs; the approval commits name an
-invented identity.
+invented identity and are not signed. A file read at a commit must be a blob object itself, never a
+tag that leads to one.
 
 ## Starting a plan (claims 2 and 11)
 
@@ -114,19 +116,35 @@ decides:
 1. `candidate_source` or `unresolvable_source`: `checkProvenance` over this verifier
    (`verifierLocation`), the Git executables of the candidate and the store and the further
    checkers, before Git runs at all.
-2. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
+2. `unsafe_git_configuration` with `keys`: the candidate repository's own configuration (local and
+   worktree scope, includes not followed) holds a key outside the inert list, before any other Git
+   call can act on it. Inert are the sections `branch`, `remote`, `user`, `extensions`, `init`, `gc`
+   and `temrax`, and the `core` keys `repositoryformatversion`, `bare`, `filemode`,
+   `logallrefupdates`, `ignorecase`, `symlinks`, `longpaths`, `precomposeunicode`, `autocrlf`, `eol`,
+   `safecrlf`, `checkstat`, `trustctime`, `untrackedcache`, `fscache`, `preloadindex`,
+   `protectntfs`, `protecthfs`, `quotepath`, `hookspath` and `fsmonitor` (the last two are
+   overridden on every call). Anything else (filters, diff and merge drivers, includes,
+   `core.worktree`, attribute and exclude files, signing, editors, credential helpers, sparse
+   checkout, ...) refuses with the keys as Git names them.
+3. `unbound_plan`: the head does not resolve, or the base is not exactly the full object ID of a
    commit of the repository.
-3. `dirty_tree`: the working tree or the index differs from the head (untracked files included).
-4. `base_not_ancestor`: the base is not an ancestor of the head.
-5. `untrusted_configuration`: the base plan's configuration digest or unknown policy is not the
+4. `unsupported_submodule`: the head's tree holds a gitlink.
+5. `dirty_tree`: the repository's index holds a staged change against the head's tree, a file of
+   the head's tree is missing from the working tree or differs in content or mode, or a file is
+   there that the ignore rules do not ignore. The repository's own index is not
+   trusted: a fresh temporary index is read from the head's tree, so every file is compared by
+   content (assume-unchanged and skip-worktree bits and stat data play no part). Ignored files are
+   not part of the bound tree; what execution reads from them is the execution's concern.
+6. `base_not_ancestor`: the base is not an ancestor of the head.
+7. `untrusted_configuration`: the base plan's configuration digest or unknown policy is not the
    base's (`baseConfiguration`), or the store's ref is not the base's `git.approvalRef`.
-6. `stale_plan` with `fields` `['changed']`: the base plan's changed paths are not exactly the paths
+8. `stale_plan` with `fields` `['changed']`: the base plan's changed paths are not exactly the paths
    Git reports between base and head.
-7. `mixed_change` (with `rules` and `product`) or `layout_incomplete`: `mixedChangeGuard` over the
-   base plan's changed paths and the layout.
-8. `selection_unknown`: the selection is `unknown` and the unknown policy is `block`.
-9. `unbound_plan`: no approval is named, or the store does not hold it.
-10. Any refusal of `checkApproval`, with its fields.
+9. `invalid_layout`, `layout_incomplete` or `mixed_change` (with `rules` and `product`):
+   `mixedChangeGuard` over the base plan's changed paths and the layout.
+10. `selection_unknown`: the selection is `unknown` and the unknown policy is `block`.
+11. `unbound_plan`: no approval is named, or the store does not hold it.
+12. Any refusal of `checkApproval`, with its fields.
 
 An admitted plan carries the binding, the scaffold and approval digests and the steps of the groups
 the approval runs, sorted by identity. Anything thrown (a failed Git call, a broken store, a forged
@@ -157,8 +175,10 @@ and any file named `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` or `CLAUDE.loc
 folder). A root folder's own name counts, since a link of that name replaces the folder.
 
 `mixedChangeGuard(changed, layout)` takes the changed paths and the stack adapter's layout of exactly
-those paths (each path once with a path class or `null`). A layout that misses a changed path, names
-another or names one twice refuses `layout_incomplete`. Product code is a changed path that is not a
+those paths (each path once with a path class or `null`). The layout is read exactly: a list of
+plain records with exactly the own keys `path` (a string) and `class` (`null` or an identifier
+`[a-z][a-z0-9_-]{0,63}`); any other form refuses `invalid_layout`. A layout that misses a changed
+path, names another or names one twice refuses `layout_incomplete`. Product code is a changed path that is not a
 rule path and has a path class. A change with rule paths and product code refuses `mixed_change`
 with both lists in the order of `changed`; any other change passes.
 

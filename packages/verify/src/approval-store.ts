@@ -24,6 +24,7 @@ import {
   decodeText,
   gitText,
   objectIdPattern,
+  objectTypes,
   runGit,
   type GitRepository,
 } from './git.ts';
@@ -81,6 +82,10 @@ async function readEntries(store: ApprovalStore, tip: string): Promise<Map<strin
     if (!match) throw new VerifyRefusal('approval_store_broken');
     entries.set(match[2]!, match[1]!);
   }
+  // The mode says blob; the object itself must be one (a forged tree can name a tag).
+  const types = await objectTypes(store, [...new Set(entries.values())]);
+  for (const object of entries.values())
+    if (types.get(object) !== 'blob') throw new VerifyRefusal('approval_store_broken');
   return entries;
 }
 

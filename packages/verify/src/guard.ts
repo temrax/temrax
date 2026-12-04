@@ -51,7 +51,7 @@ export interface PathClass {
 
 export type GuardVerdict =
   | { readonly outcome: 'passed' }
-  | { readonly outcome: 'refused'; readonly reason: 'layout_incomplete' }
+  | { readonly outcome: 'refused'; readonly reason: 'invalid_layout' | 'layout_incomplete' }
   | {
       readonly outcome: 'refused';
       readonly reason: 'mixed_change';
@@ -59,14 +59,34 @@ export type GuardVerdict =
       readonly product: readonly string[];
     };
 
+// A path class is an identifier, as the stack protocol names them.
+const pathClassForm = /^[a-z][a-z0-9_-]{0,63}$/u;
+
+/** An answer read exactly: a list of plain records with exactly a string path and a class. */
+function isLayout(layout: unknown): layout is readonly PathClass[] {
+  return (
+    Array.isArray(layout) &&
+    layout.every((entry: unknown) => {
+      if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) return false;
+      const keys = Object.keys(entry);
+      const path = Object.hasOwn(entry, 'path') ? (entry as PathClass).path : undefined;
+      const value = Object.hasOwn(entry, 'class') ? (entry as PathClass).class : undefined;
+      return (
+        keys.length === 2 &&
+        typeof path === 'string' &&
+        (value === null || (typeof value === 'string' && pathClassForm.test(value)))
+      );
+    })
+  );
+}
+
 /**
- * Judges a change by its changed paths and the adapter's layout of exactly those paths. A layout
- * that misses a changed path, names another one or names one twice is incomplete, and refuses.
+ * Judges a change by its changed paths and the adapter's layout of exactly those paths. A layout of
+ * another form refuses `invalid_layout`; one that misses a changed path, names another one or names
+ * one twice is incomplete, and refuses.
  */
-export function mixedChangeGuard(
-  changed: readonly string[],
-  layout: readonly PathClass[],
-): GuardVerdict {
+export function mixedChangeGuard(changed: readonly string[], layout: unknown): GuardVerdict {
+  if (!isLayout(layout)) return { outcome: 'refused', reason: 'invalid_layout' };
   const classes = new Map(layout.map((entry) => [entry.path, entry.class]));
   const named = new Set(changed);
   if (

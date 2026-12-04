@@ -116,3 +116,27 @@ test('a layout that misses, adds or repeats a path is incomplete and refuses', (
     reason: 'layout_incomplete',
   });
 });
+
+test('a layout of another form is refused as invalid, never read as a class', () => {
+  const changed = ['toy/src/alpha.ts'];
+  for (const layout of [
+    null,
+    {},
+    [null],
+    [['toy/src/alpha.ts', 'source']],
+    [{ path: 'toy/src/alpha.ts' }],
+    [{ path: 'toy/src/alpha.ts', class: 7 }],
+    [{ path: 'toy/src/alpha.ts', class: 'Source Code' }],
+    [{ path: 'toy/src/alpha.ts', class: 'source', extra: true }],
+    [{ path: 7, class: 'source' }],
+    [Object.assign(Object.create({ class: 'source' }), { path: 'toy/src/alpha.ts', other: 1 })],
+  ])
+    assert.deepEqual(
+      mixedChangeGuard(changed, layout),
+      { outcome: 'refused', reason: 'invalid_layout' },
+      JSON.stringify(layout),
+    );
+  assert.deepEqual(mixedChangeGuard(changed, [{ path: 'toy/src/alpha.ts', class: 'source' }]), {
+    outcome: 'passed',
+  });
+});
