@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "id": "trail-slug",
+  "kind": "SHIP",
+  "reference": "trail-slug-reference",
+  "oracle": {
+    "mode": "quality",
+    "basis": "The oracle tests were written from the contract alone, before the reference; each case checks one sentence of the contract, and every case fails on the initial state.",
+    "check": "trail-slug-oracle"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "tea-timer",
+  "kind": "SHIP",
+  "initialState": "tea-timer-initial",
+  "input": "Implement parse_steep_time(text) and format_steep_time(seconds) in tea_timer.py. A steeping time is written as minutes (<n>m), seconds (<n>s) or both in that order, without spaces, where <n> is a decimal number: 45s, 3m, 3m30s. parse_steep_time returns the total number of seconds. It raises TypeError for a value that is not a string, and ValueError for any other text, for seconds of 60 or more after minutes, and for a total of zero. format_steep_time writes a positive whole number of seconds in the shortest form: <m>m<s>s, <m>m when no seconds are left, <s>s below a minute. It raises ValueError for zero or a negative number. Parsing a written time gives the number back."
+}

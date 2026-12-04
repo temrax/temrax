@@ -1,0 +1,7 @@
+{
+  "schemaVersion": 1,
+  "id": "trail-slug",
+  "kind": "SHIP",
+  "initialState": "trail-slug-initial",
+  "input": "Implement slugify(title, max_length=40) in trail_slug.py: the page name of a trail title. Letters lose their accents (Unicode decomposition, then ASCII only) and become lower case; each run of ASCII letters and digits is a word; the slug is the words joined by '-'. A slug longer than max_length keeps the leading words that fit whole; when not even the first word fits, the slug is that word cut to max_length. A title that is not a string raises TypeError; a title without a letter or digit, or a max_length below 1, raises ValueError."
+}
