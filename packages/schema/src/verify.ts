@@ -48,8 +48,9 @@ const maximumRecordBytes = 8 * 1024 * 1024;
 // The one definition of the argument token form, shared by every record schema.
 const argumentToken = new RegExp(stepV1.$defs.argumentToken.pattern, 'u');
 // An own member or output path may be an argument outside the token form only when no tool can read
-// it as an option, a response file, a home path or an assignment, and it names no variable.
-const ownPathArgument = /^(?![-+@~])[^=$%]*$/u;
+// it as an option, a response file, a home path, an assignment or a list it splits into parts, and
+// it names no variable.
+const ownPathArgument = /^(?![-+@~])[^=$%,;\s]*$/u;
 const refuse = (code: VerifyRecordRefusal['code']) => new VerifyRecordRefusal(code);
 
 function invalidUnless(condition: boolean): void {
@@ -97,7 +98,7 @@ export function stepIdentity(step: Omit<StepBody, 'id'>): string {
  * Whether a step without its identity keeps the step rules: sorted, unique lists; a `test` step
  * names a test kind, a runner and at least one member; only a `test` step may need capture; an
  * argument follows the token grammar, or is exactly one of the step's members or outputs that does
- * not start with `-`, `+`, `@` or `~` and holds no `=`, `$` or `%`. So no free text, absolute or
+ * not start with `-`, `+`, `@` or `~` and holds no `=`, `$`, `%`, `,`, `;` or whitespace. So no free text, absolute or
  * parent path, response file or variable assignment can enter a command.
  */
 export function stepDraftIsCanonical(step: Omit<StepBody, 'id'>): boolean {
