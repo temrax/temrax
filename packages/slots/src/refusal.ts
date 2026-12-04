@@ -1,3 +1,6 @@
+import { HelperFailure } from '@temrax/supervisor/host';
+import type { HelperFailureRecord } from '@temrax/supervisor/host';
+
 /** Fixed English reasons of every refusal of the slot API (REQ-CORE-012). */
 export type SlotRefusalCode =
   /** The acquisition deadline passed while the contender waited. */
@@ -16,6 +19,10 @@ export type SlotRefusalCode =
   | 'state_conflict'
   /** The operating system gave no process identity for the caller. */
   | 'identity_unavailable'
+  /** The supervisor's helper did not start or gave no usable answer; nothing was started. */
+  | 'helper_start_failed'
+  /** The operating system recorded that its application-control policy refused the helper. */
+  | 'policy_blocked'
   /** No hold with this acquisition exists. */
   | 'not_held'
   /** Only the holding process may run in or release its hold. */
@@ -31,10 +38,20 @@ export type SlotRefusalCode =
 
 export class SlotRefusal extends Error {
   readonly code: SlotRefusalCode;
+  /** The helper failure behind the refusal, its cause unchanged; `null` when none was. */
+  readonly helper: HelperFailureRecord | null;
 
-  constructor(code: SlotRefusalCode) {
+  constructor(code: SlotRefusalCode, helper: HelperFailureRecord | null = null) {
     super(code);
     this.name = 'SlotRefusal';
     this.code = code;
+    this.helper = helper;
   }
+}
+
+/** The refusal for a caller whose identity could not be read: the helper's class, if it failed. */
+export function identityRefusal(error: unknown): SlotRefusal {
+  return error instanceof HelperFailure
+    ? new SlotRefusal(error.record.outcome, error.record)
+    : new SlotRefusal('identity_unavailable');
 }
