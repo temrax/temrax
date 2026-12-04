@@ -140,24 +140,63 @@ test('without a covering tier-3 grant nothing is reused, a resume included', asy
   }
 });
 
-test("one changed byte within a step's inputs refuses its original; outside them it stands", async (t) => {
+test("one changed byte anywhere in the tree refuses every original, outside a step's scope too", async (t) => {
   const world = await executionWorld(t);
   executed(await executePlan(withReuse(world, allGreen, 1)));
-  // A change outside the tests' input scope (`toy/`): the tests reuse; the build, bound to the
-  // whole repository, runs.
+  // Shared configuration outside the tests' declared scope (`toy/`) that a step may still read.
   const outside = await readmit(world, { 'docs/toy.md': '# Toy\n\nThe toy library!\n' });
   const second = executed(await executePlan(withReuse(world, allGreen, 2, {}, outside)));
-  assert.ok(reusedOf(second, world, 'alpha'));
-  assert.ok(reusedOf(second, world, 'beta'));
-  assert.equal(reasonOf(second, world, 'build'), 'inputs_changed');
-  assert.equal(callsOf(world, 'build'), 2);
-  // One byte inside the scope: every step runs fresh again.
+  for (const member of ['build', 'alpha', 'beta'])
+    assert.equal(reasonOf(second, world, member), 'inputs_changed', member);
+  // One byte inside the scope.
   const inside = await readmit(world, { 'toy/src/alpha.ts': 'export const alpha = 5;\n' });
   const third = executed(await executePlan(withReuse(world, allGreen, 3, {}, inside)));
   for (const member of ['alpha', 'beta', 'build'])
     assert.equal(reasonOf(third, world, member), 'inputs_changed', member);
-  assert.equal(callsOf(world, 'alpha'), 2);
-  assert.equal(callsOf(world, 'beta'), 2);
+  assert.equal(callsOf(world, 'alpha'), 3);
+  // Twin: the same head again reuses everything.
+  const fourth = executed(await executePlan(withReuse(world, allGreen, 4, {}, inside)));
+  assert.ok(fourth.obligations.every((entry) => entry.outcome === 'passed' && entry.reused));
+});
+
+test("an ignored file that a step may read refuses the original; the step's own outputs do not", async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { group: group.group, steps: [buildStep({ outputs: ['toy-build-output/app/'] })] }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const root = world.world.toy.repository;
+  // The build writes the same output each time: the tests that may read it see the same state.
+  const build = ends(0, undefined, (checkout) => {
+    mkdirSync(join(checkout, 'toy-build-output/app'), { recursive: true });
+    writeFileSync(join(checkout, 'toy-build-output/app/main.js'), 'built\n');
+  });
+  mkdirSync(join(root, 'toy-build-output'), { recursive: true });
+  writeFileSync(join(root, 'toy-build-output/shared.cfg'), 'one\n');
+  executed(await executePlan(withReuse(world, { ...allGreen, build }, 1)));
+  const twin = executed(await executePlan(withReuse(world, { ...allGreen, build }, 2)));
+  assert.ok(twin.obligations.every((entry) => entry.outcome === 'passed' && entry.reused));
+  // An ignored file no step writes changes: every step may read it.
+  writeFileSync(join(root, 'toy-build-output/shared.cfg'), 'two\n');
+  const changed = executed(await executePlan(withReuse(world, { ...allGreen, build }, 3)));
+  for (const member of ['build', 'alpha', 'beta'])
+    assert.equal(reasonOf(changed, world, member), 'inputs_changed', member);
+});
+
+test('a step without a declared scope still binds the whole tree', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-beta'
+      ? { group: group.group, steps: group.steps.map((step) => ({ ...step, inputs: [] })) }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  const changed = await readmit(world, { 'docs/toy.md': '# Toy\n\nAnother line.\n' });
+  const second = executed(await executePlan(withReuse(world, allGreen, 2, {}, changed)));
+  assert.equal(reasonOf(second, world, 'beta'), 'inputs_changed');
+  const again = executed(await executePlan(withReuse(world, allGreen, 3, {}, changed)));
+  assert.ok(again.obligations.every((entry) => entry.outcome === 'passed' && entry.reused));
 });
 
 test('a newer overlapping failure refuses an older original; a newer pass does not', async (t) => {

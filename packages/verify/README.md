@@ -496,9 +496,15 @@ a run), newest first. A candidate stands for the obligation only when, in this o
 2. it ran on the same host, platform and architecture (`other_host`; results of another host need
    separate evidence of equivalence);
 3. its binding names the same package, contract head and environment profile (`binding_changed`);
-4. its effective inputs, environment and tool are identical (`inputs_changed`): the inputs are the
-   step's input scope and every tracked file and link within it by path, mode and object (a change
-   outside the scope keeps them; ignored files are not part of them);
+4. its effective inputs, environment and tool are identical (`inputs_changed`). The inputs are the
+   bound tree's object ID, the step's input scope with every tracked file and link within it by
+   path, mode and object, and the state of every ignored file (each by path with the SHA-256 of its
+   bytes, a link by its target), except the step's own outputs and report. A step may read any
+   tracked file whatever its declared scope (shared configuration, lock files, the runner's
+   configuration), so the scope never narrows what is bound: one byte anywhere in the tree, or in an
+   ignored file such as a dependency folder or another step's output, refuses the original. Untracked
+   files that are not ignored cannot be inputs: the run starts only on a clean checkout and stops at
+   any such file. A step without a declared scope binds the same;
 5. its head and base are ancestors of the current ones (`not_ancestor`);
 6. the step's outputs on disk equal its outputs manifest (`outputs_changed`);
 7. no dispatch of an overlapping obligation started at or after it (in any run, this one included)

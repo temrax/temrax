@@ -12,6 +12,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  readlinkSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -51,6 +52,7 @@ import {
   isWorkingTreeClean,
   resolveCommit,
   trackedEntries,
+  ignoredEntries,
   untrackedEntries,
   untrackedFiles,
   type GitRepository,
@@ -351,6 +353,35 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
     return false;
   };
   return walk(local(checkout, name));
+}
+
+/**
+ * The digest of every file the tree's `.gitignore` files ignore (dependency folders, build outputs,
+ * caches), each by path with the SHA-256 of its bytes, a link by its target, except the step's own
+ * outputs and report: what the step itself writes is its result, not its input. Ignored files are
+ * read by steps although the tree does not hold them (record 0004 decision 5: no input unbound).
+ */
+async function ignoredState(
+  checkout: GitRepository,
+  commit: string,
+  own: readonly string[],
+): Promise<string> {
+  const items: [string, string][] = [];
+  const skipped = (path: string) =>
+    own.some((mine) => path === mine || path.startsWith(mine + '/'));
+  const visit = (path: string) => {
+    if (skipped(path)) return;
+    const file = local(checkout.repository, path);
+    const status = lstatSync(file);
+    if (status.isSymbolicLink()) items.push([path, 'link:' + readlinkSync(file)]);
+    else if (status.isFile()) items.push([path, sha256(readFileSync(file))]);
+    else if (status.isDirectory())
+      for (const name of readdirSync(file).sort()) visit(path + '/' + name);
+    else items.push([path, 'special']);
+  };
+  for (const entry of await ignoredEntries(checkout, commit)) visit(entry.replace(/\/$/u, ''));
+  items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
+  return sha256(canonicalJson(items));
 }
 
 /** Removes stale outputs and the report, and creates the report's folder. */
@@ -845,7 +876,12 @@ async function dispatchOnce(
     binding,
     approval: input.admission.approval,
     effective: {
-      inputs: inputsDigest(step, context.tracked),
+      inputs: inputsDigest(
+        binding.tree,
+        step,
+        context.tracked,
+        await ignoredState(input.checkout, binding.head, writable),
+      ),
       environment: sha256(canonicalJson(sortedEntries(environment))),
       tool: toolDigest(tool),
     },
@@ -1023,12 +1059,20 @@ async function dispatchOnce(
 }
 
 /**
- * The digest of a step's effective inputs: its input scope and every tracked file and link within it
- * by path, mode and object (REQ-VERIFY-007). A change outside the scope leaves it as it was, so the
- * tree's own object ID is not part of it. Ignored files are not part of it either: a tier-3 adapter
- * declares what its steps read among the tracked files (record 0004 decision 5).
+ * The digest of a step's effective inputs (REQ-VERIFY-007): the bound tree's object ID (a step may
+ * read any tracked file, shared configuration, lock files and the runner's configuration included,
+ * whatever its declared scope, so the scope never narrows what is bound), the step's input scope with
+ * every tracked file and link within it by path, mode and object, and the state of every ignored file
+ * (`ignoredState`). Untracked files that are not ignored cannot be among them: the run starts only on a
+ * clean checkout and stops at any such file. The environment and the tool are bound by their own
+ * digests.
  */
-function inputsDigest(step: StepBody, tracked: readonly TrackedEntry[]): string {
+function inputsDigest(
+  tree: string,
+  step: StepBody,
+  tracked: readonly TrackedEntry[],
+  ignored: string,
+): string {
   const within = (path: string) =>
     step.inputs === 'repository' ||
     step.inputs.some((prefix) =>
@@ -1037,7 +1081,7 @@ function inputsDigest(step: StepBody, tracked: readonly TrackedEntry[]): string 
   const entries = tracked
     .filter((entry) => entry.mode !== '040000' && within(entry.path))
     .map((entry) => [entry.path, entry.mode, entry.object]);
-  return sha256(canonicalJson({ inputs: step.inputs, entries }));
+  return sha256(canonicalJson({ tree, inputs: step.inputs, entries, ignored }));
 }
 
 // Approval reasons that protect a known-failing step: a consumer of the change (`affected`), a
@@ -1095,6 +1139,7 @@ async function reuseOriginal(
   if (step.resources.length > 0) return fresh('inputs_changed');
   if ((await boundState(context, 'before')) !== null) return null;
   const checkout = input.checkout.repository;
+  const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
   const choice = await chooseOriginal({
     step,
     index: context.index,
@@ -1103,7 +1148,12 @@ async function reuseOriginal(
     current: {
       binding,
       effective: {
-        inputs: inputsDigest(step, context.tracked),
+        inputs: inputsDigest(
+          binding.tree,
+          step,
+          context.tracked,
+          await ignoredState(input.checkout, binding.head, writable),
+        ),
         environment: sha256(canonicalJson(sortedEntries(input.environment))),
         tool: toolDigest(tool),
       },
