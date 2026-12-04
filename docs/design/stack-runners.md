@@ -51,7 +51,8 @@ workspace file (`vitest.config.*`, `vitest.workspace.*`) or has a script that na
 (a hoisted Vitest may run there). When only the root declares Vitest, its
 suite runs at the root over the candidates below the root. When only members declare it, each
 declaring member is a suite of its own: its candidates below the member, its own Vitest (resolved
-from the member: the package's path inside the member, its real file inside the checkout), its step
+from the member: the package's path inside the member, its real file inside the checkout; a Vitest
+the resolver finds only outside the member, hoisted to the root, is `launcher_missing`), its step
 run with the member as working folder, report, results and listing below
 `<member>/.temrax/reports/` (obligation `w<n>`, step `vitest-w<n>`, members sorted), and the report's
 file names, which Vitest writes relative to its root, read below the member. Anything else is
