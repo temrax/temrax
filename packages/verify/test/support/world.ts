@@ -1,0 +1,178 @@
+// A toy project in a temporary Git repository, with invented steps, groups and contract heads.
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import type { TestContext } from 'node:test';
+import type { CaseInventory, ContractHead } from '@temrax/schema/verify';
+import type { AdapterGroup, PathClass, StepDraft } from '../../src/index.ts';
+
+export const gitExecutable = execFileSync(
+  process.platform === 'win32' ? 'where.exe' : 'which',
+  [process.platform === 'win32' ? 'git.exe' : 'git'],
+  { encoding: 'utf8', cwd: tmpdir() },
+)
+  .trim()
+  .split(/\r?\n/)[0]!;
+
+const gitEnvironment = {
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+  ),
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_AUTHOR_NAME: 'Toy Author',
+  GIT_AUTHOR_EMAIL: 'toy@example.invalid',
+  GIT_COMMITTER_NAME: 'Toy Author',
+  GIT_COMMITTER_EMAIL: 'toy@example.invalid',
+};
+
+export function temporaryFolder(context: TestContext, label: string): string {
+  const folder = mkdtempSync(join(tmpdir(), `temrax-verify-${label}-`));
+  context.after(() => rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
+
+export interface ToyRepository {
+  readonly repository: string;
+  readonly git: string;
+  run(...args: string[]): string;
+  /** Runs Git with the text on standard input. */
+  feed(input: string, ...args: string[]): string;
+  write(files: Readonly<Record<string, string>>): void;
+  commit(files: Readonly<Record<string, string>>, message?: string): string;
+}
+
+/** A repository with one commit holding the toy sources and configuration. */
+export function toyRepository(
+  context: TestContext,
+  files: Readonly<Record<string, string>> = toyFiles(),
+): ToyRepository {
+  const repository = join(temporaryFolder(context, 'repository'), 'toy');
+  mkdirSync(repository);
+  const run = (...args: string[]) =>
+    execFileSync(gitExecutable, ['-C', repository, ...args], {
+      encoding: 'utf8',
+      env: gitEnvironment,
+    }).trim();
+  const feed = (input: string, ...args: string[]) =>
+    execFileSync(gitExecutable, ['-C', repository, ...args], {
+      input,
+      encoding: 'utf8',
+      env: gitEnvironment,
+    }).trim();
+  const write = (entries: Readonly<Record<string, string>>) => {
+    for (const [path, text] of Object.entries(entries)) {
+      mkdirSync(dirname(join(repository, path)), { recursive: true });
+      writeFileSync(join(repository, path), text);
+    }
+  };
+  const commit = (entries: Readonly<Record<string, string>>, message = 'Toy change') => {
+    write(entries);
+    run('add', '--all');
+    run('-c', 'commit.gpgsign=false', 'commit', '--quiet', '--allow-empty', '-m', message);
+    return run('rev-parse', 'HEAD');
+  };
+  run('init', '--quiet', '--object-format=sha1');
+  run('config', 'core.autocrlf', 'false');
+  commit(files, 'Toy base');
+  return { repository, git: gitExecutable, run, feed, write, commit };
+}
+
+export function toyFiles(unknown: 'broad' | 'block' = 'broad'): Record<string, string> {
+  return {
+    'temrax.config.json': JSON.stringify({
+      schemaVersion: 4,
+      evidence: { verify: { unknown }, git: { approvalRef: 'refs/temrax/approvals' } },
+    }),
+    '.gitignore': 'toy-build-output/\n',
+    'docs/toy.md': '# Toy\n\nThe toy library.\nIt adds two numbers.\n',
+    'toy/src/alpha.ts': 'export const alpha = 1;\n',
+    'toy/src/beta.ts': 'export const beta = 2;\n',
+    'toy/test/alpha.test.ts': '// alpha\nassertAlpha();\n',
+    'toy/test/beta.test.ts': '// beta\nassertBeta();\n',
+  };
+}
+
+const noNeeds = { window: false, capture: false };
+
+export function buildStep(overrides: Partial<StepDraft> = {}): StepDraft {
+  return {
+    label: 'toy-build',
+    class: 'build',
+    testKind: null,
+    runner: null,
+    members: [],
+    command: { tool: 'toy-compiler', args: ['--project', 'toy'], cwd: 'toy' },
+    inputs: 'repository',
+    outputs: ['toy/dist/'],
+    resources: [],
+    needs: noNeeds,
+    fixed: true,
+    risks: [],
+    criteria: [],
+    ...overrides,
+  };
+}
+
+export function testStep(member: string, overrides: Partial<StepDraft> = {}): StepDraft {
+  return {
+    label: 'toy-test',
+    class: 'test',
+    testKind: 'unit',
+    runner: 'toy-runner',
+    members: [member],
+    command: { tool: 'node', args: ['--test', member], cwd: '.' },
+    inputs: ['toy/'],
+    outputs: [],
+    resources: [],
+    needs: noNeeds,
+    fixed: false,
+    risks: [],
+    criteria: [],
+    ...overrides,
+  };
+}
+
+/** Three groups: the fixed build, the alpha tests (covering a risk class) and the beta tests. */
+export function toyGroups(): AdapterGroup[] {
+  return [
+    { group: 'toy-build', steps: [buildStep()] },
+    {
+      group: 'toy-alpha',
+      steps: [testStep('toy/test/alpha.test.ts', { risks: ['toy-risk'] })],
+    },
+    { group: 'toy-beta', steps: [testStep('toy/test/beta.test.ts')] },
+  ];
+}
+
+export function toyContract(overrides: Partial<ContractHead> = {}): ContractHead {
+  return {
+    schemaVersion: 1,
+    kind: 'contract-head',
+    package: 'TOY-1',
+    scope: ['docs/toy.md', 'toy/'],
+    risks: ['toy-risk'],
+    criteria: [],
+    protective: false,
+    ...overrides,
+  };
+}
+
+export function toyInventory(groups: readonly string[], cases = 3): CaseInventory {
+  return {
+    total: cases * groups.length,
+    kinds: [{ testKind: 'unit', cases: cases * groups.length }],
+    groups: groups.map((group) => ({ group, cases })),
+  };
+}
+
+export const toyProfile = 'e'.repeat(64);
+
+/** A toy layout as a stack adapter answers it: toy sources and tests are mapped, the rest is not. */
+export function toyLayout(changed: readonly string[]): PathClass[] {
+  return changed.map((path) => ({
+    path,
+    class: path.startsWith('toy/src/') ? 'source' : path.startsWith('toy/test/') ? 'test' : null,
+  }));
+}

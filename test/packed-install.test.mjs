@@ -32,6 +32,7 @@ const folders = [
   'stack-node',
   'runner-node',
   'slots',
+  'verify',
   'router',
   'cli',
 ];

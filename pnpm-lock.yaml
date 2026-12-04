@@ -171,6 +171,15 @@ importers:
 
   packages/vcs-local: {}
 
+  packages/verify:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
 packages:
 
   '@types/node@24.19.4':
