@@ -60,6 +60,9 @@ importers:
       '@temrax/runner-node':
         specifier: workspace:0.0.0
         version: link:../runner-node
+      '@temrax/runner-pytest':
+        specifier: workspace:0.0.0
+        version: link:../runner-pytest
       '@temrax/schema':
         specifier: workspace:0.0.0
         version: link:../schema
@@ -69,6 +72,9 @@ importers:
       '@temrax/stack-node':
         specifier: workspace:0.0.0
         version: link:../stack-node
+      '@temrax/stack-python':
+        specifier: workspace:0.0.0
+        version: link:../stack-python
       '@temrax/supervisor':
         specifier: workspace:0.0.0
         version: link:../supervisor
@@ -129,6 +135,15 @@ importers:
         specifier: workspace:0.0.0
         version: link:../schema
 
+  packages/runner-pytest:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
   packages/schema: {}
 
   packages/slots:
@@ -144,6 +159,15 @@ importers:
         version: link:../supervisor
 
   packages/stack-node:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
+  packages/stack-python:
     dependencies:
       '@temrax/core':
         specifier: workspace:0.0.0

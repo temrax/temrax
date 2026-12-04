@@ -1,0 +1,282 @@
+// pytest's listing and JUnit report read exactly (claim 8 at the runner's input boundary, claim 18
+// at the runner boundary): every refused example next to the accepted twin it differs from.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  junitIdentity,
+  maximumListingBytes,
+  readPytestEvidence,
+  readPytestListing,
+} from '@temrax/runner-pytest';
+import {
+  bytes,
+  kettleCases,
+  kettleListing,
+  kettleMembers,
+  kettleReport,
+  pytestReport,
+} from './support/kettle.ts';
+
+const read = (overrides: { report?: string; listing?: string | null; exit?: number | null } = {}) =>
+  readPytestEvidence({
+    members: kettleMembers,
+    report: bytes(overrides.report ?? kettleReport),
+    listing: overrides.listing === null ? null : bytes(overrides.listing ?? kettleListing),
+    exit: overrides.exit === undefined ? 1 : overrides.exit,
+  });
+const reason = (evidence: ReturnType<typeof read>) =>
+  evidence.outcome === 'refused' ? evidence.reason : 'read';
+const listingWith = (
+  cases: readonly string[],
+  summary = `${cases.length} ${cases.length === 1 ? 'test' : 'tests'} collected in 0.01s`,
+) => [...cases, '', summary, ''].join('\r\n');
+const kettleIds = kettleListing.split('\r\n').slice(0, -3);
+
+test('pytest node IDs map to the classname and name pytest writes', () => {
+  assert.deepEqual(junitIdentity('tests/test_a.py::test_ok'), {
+    classname: 'tests.test_a',
+    name: 'test_ok',
+  });
+  assert.deepEqual(junitIdentity('tests/test_a.py::TestBox::TestIn::test_n[1]'), {
+    classname: 'tests.test_a.TestBox.TestIn',
+    name: 'test_n[1]',
+  });
+  // Parameters are one opaque bracket, whatever they hold.
+  assert.deepEqual(junitIdentity('tests/test_a.py::test_ids[a::b]'), {
+    classname: 'tests.test_a',
+    name: 'test_ids[a::b]',
+  });
+  assert.deepEqual(junitIdentity('tests/test_a.py::test_ids[[q]]'), {
+    classname: 'tests.test_a',
+    name: 'test_ids[[q]]',
+  });
+  // A doctest file keeps its suffix; a whole file is an entry with an empty classname.
+  assert.deepEqual(junitIdentity('docs/test_notes.txt::test_notes.txt'), {
+    classname: 'docs.test_notes.txt',
+    name: 'test_notes.txt',
+  });
+  assert.deepEqual(junitIdentity('tests/test_broken.py'), {
+    classname: '',
+    name: 'tests.test_broken',
+  });
+});
+
+test('the kettle report reads against its listing as pytest counted it', () => {
+  const evidence = read();
+  assert.equal(evidence.outcome, 'read');
+  assert.deepEqual(evidence.outcome === 'read' && evidence.cases, {
+    total: 15,
+    passed: 8,
+    failed: 5,
+    skipped: 2,
+  });
+  assert.deepEqual(evidence.outcome === 'read' && evidence.files, [
+    { path: 'tests/sub/test_deep.py', cases: 1, passed: 1, failed: 0, skipped: 0 },
+    // A setup error, a teardown error after a pass, and a failure followed by a teardown error.
+    { path: 'tests/test_errors.py', cases: 3, passed: 0, failed: 3, skipped: 0 },
+    { path: 'tests/test_kettle.py', cases: 11, passed: 7, failed: 2, skipped: 2 },
+    // Skipped while being collected: no case.
+    { path: 'tests/test_skipped_module.py', cases: 0, passed: 0, failed: 0, skipped: 0 },
+  ]);
+  // The same listing with line feeds only, as pytest writes it on Linux and macOS.
+  assert.equal(reason(read({ listing: kettleListing.replaceAll('\r\n', '\n') })), 'read');
+});
+
+test('a green run needs exit 0, a red one exit 1; any other exit is no result', () => {
+  const green = pytestReport(kettleCases.filter((entry) => !/<(?:failure|error) /u.test(entry)));
+  const greenIds = kettleIds.filter((id) => !/test_errors|test_leaks|test_strict_lid/u.test(id));
+  const greenListing = listingWith(greenIds);
+  assert.equal(reason(read({ report: green, listing: greenListing, exit: 0 })), 'read');
+  assert.equal(
+    reason(read({ report: green, listing: greenListing, exit: 1 })),
+    'inconsistent_exit',
+  );
+  assert.equal(reason(read({ exit: 1 })), 'read');
+  for (const exit of [0, 2, 3, 4, 5, null])
+    assert.equal(reason(read({ exit })), 'inconsistent_exit', `exit ${exit}`);
+});
+
+test('the report must account for exactly the listed cases', () => {
+  // A listed case missing (an early stop, a filter): no result.
+  const withoutBoils = kettleCases.filter((entry) => !entry.includes('"test_boils"'));
+  assert.equal(reason(read({ report: pytestReport(withoutBoils) })), 'missing_case');
+  // A case the listing does not name, or a prefixed classname.
+  const extra = [
+    ...kettleCases,
+    '<testcase classname="tests.test_kettle" name="test_extra" time="0.001" />',
+  ];
+  assert.equal(reason(read({ report: pytestReport(extra) })), 'foreign_case');
+  const prefixed = kettleCases.map((entry) =>
+    entry.replace('classname="tests.', 'classname="x.tests.'),
+  );
+  assert.equal(reason(read({ report: pytestReport(prefixed) })), 'foreign_case');
+  // A case written twice, unless a failed call is followed by a failed teardown.
+  const twice = [...kettleCases, kettleCases[6]!];
+  assert.equal(reason(read({ report: pytestReport(twice) })), 'repeated_case');
+  const swapped = [...kettleCases];
+  [swapped[4], swapped[5]] = [swapped[5]!, swapped[4]!];
+  assert.equal(reason(read({ report: pytestReport(swapped) })), 'repeated_case');
+  const thrice = [...kettleCases.slice(0, 6), kettleCases[5]!, ...kettleCases.slice(6)];
+  assert.equal(reason(read({ report: pytestReport(thrice) })), 'repeated_case');
+});
+
+test('pytest entries for whole files are never cases', () => {
+  // A collection error refuses; a module entry that is not a skip at collection refuses.
+  const broken = [
+    ...kettleCases,
+    '<testcase classname="" name="tests.sub.test_deep" time="0.000"><error message="collection failure">invented traceback</error></testcase>',
+  ];
+  assert.equal(reason(read({ report: pytestReport(broken) })), 'collection_error');
+  const passing = kettleCases.map((entry, index) =>
+    index === 0 ? '<testcase classname="" name="tests.test_skipped_module" time="0.001" />' : entry,
+  );
+  assert.equal(reason(read({ report: pytestReport(passing) })), 'unreadable_report');
+  const typed = kettleCases.map((entry, index) =>
+    index === 0 ? entry.replace('<skipped message', '<skipped type="pytest.skip" message') : entry,
+  );
+  assert.equal(reason(read({ report: pytestReport(typed) })), 'unreadable_report');
+  // An entry of no member (a package, pytest's internal error) or a second entry of one file.
+  const internal = [
+    ...kettleCases,
+    '<testcase classname="pytest" name="internal" time="0.000"><error message="internal error">invented traceback</error></testcase>',
+  ];
+  assert.equal(reason(read({ report: pytestReport(internal) })), 'foreign_case');
+  assert.equal(
+    reason(read({ report: pytestReport([...kettleCases, kettleCases[0]!]) })),
+    'repeated_case',
+  );
+  // A skipped module whose cases were listed leaves them missing.
+  const listed = listingWith([...kettleIds, 'tests/test_skipped_module.py::test_hidden']);
+  assert.equal(reason(read({ listing: listed })), 'missing_case');
+});
+
+test('marks pytest does not write for a case refuse the report', () => {
+  const untyped = kettleCases.map((entry) =>
+    entry.replace('<skipped type="pytest.skip" message', '<skipped message'),
+  );
+  assert.equal(reason(read({ report: pytestReport(untyped) })), 'unreadable_report');
+  const otherType = kettleCases.map((entry) => entry.replace('pytest.xfail', 'custom.skip'));
+  assert.equal(reason(read({ report: pytestReport(otherType) })), 'unreadable_report');
+  const skippedFailure = kettleCases.map((entry) =>
+    entry.replace(
+      '<skipped type="pytest.xfail" message="lid sticks" />',
+      '<skipped type="pytest.xfail" message="lid sticks" /><failure message="x">y</failure>',
+    ),
+  );
+  assert.equal(reason(read({ report: pytestReport(skippedFailure) })), 'unreadable_report');
+});
+
+test('an unreadable report or a second suite is no result', () => {
+  assert.equal(reason(read({ report: '' })), 'unreadable_report');
+  assert.equal(
+    reason(read({ report: kettleReport.replace('</testsuites>', '') })),
+    'unreadable_report',
+  );
+  // Counts that contradict the cases (as pytest writes a test whose setup and teardown both fail).
+  assert.equal(
+    reason(read({ report: kettleReport.replace('errors="3"', 'errors="4"') })),
+    'unreadable_report',
+  );
+  const split = kettleReport.replace(
+    '<testcase classname="tests.test_kettle" name="test_boils"',
+    '</testsuite><testsuite name="pytest" tests="11"><testcase classname="tests.test_kettle" name="test_boils"',
+  );
+  assert.equal(reason(read({ report: split })), 'unreadable_report');
+});
+
+test('two listed cases with one written pair are ambiguous', () => {
+  const members = ['tests/test_a.py', 'tests/test_a/TestB.py'];
+  const listing = listingWith(['tests/test_a.py::TestB::test_c', 'tests/test_a/TestB.py::test_c']);
+  const report = pytestReport([
+    '<testcase classname="tests.test_a.TestB" name="test_c" time="0.001" />',
+    '<testcase classname="tests.test_a.TestB" name="test_c" time="0.001" />',
+  ]);
+  const evidence = readPytestEvidence({
+    members,
+    report: bytes(report),
+    listing: bytes(listing),
+    exit: 0,
+  });
+  assert.equal(evidence.outcome === 'refused' && evidence.reason, 'ambiguous_case');
+  // Two members whose files pytest names alike: their entries cannot be told apart.
+  const alike = ['a/b.py', 'a.b.py'];
+  const entry = pytestReport([
+    '<testcase classname="" name="a.b" time="0.001"><skipped message="collection skipped">x</skipped></testcase>',
+    '<testcase classname="a.b" name="test_x" time="0.001" />',
+  ]);
+  const ambiguous = readPytestEvidence({
+    members: alike,
+    report: bytes(entry),
+    listing: bytes(listingWith(['a.b.py::test_x'])),
+    exit: 0,
+  });
+  assert.equal(ambiguous.outcome === 'refused' && ambiguous.reason, 'ambiguous_case');
+});
+
+test('without a readable listing a report proves nothing', () => {
+  assert.equal(reason(read({ listing: null })), 'missing_listing');
+  assert.equal(reason(read({ listing: '' })), 'unreadable_listing');
+  assert.equal(
+    reason(read({ listing: kettleListing.replace('15 tests', '14 tests') })),
+    'unreadable_listing',
+  );
+});
+
+test('the listing is read exactly', () => {
+  const members = [...kettleMembers];
+  const listed = readPytestListing(bytes(kettleListing), members);
+  assert.equal(listed.outcome, 'read');
+  assert.deepEqual(
+    listed.outcome === 'read' && [...listed.files].map(([path, ids]) => [path, ids.length]),
+    [
+      ['tests/sub/test_deep.py', 1],
+      ['tests/test_errors.py', 3],
+      ['tests/test_kettle.py', 11],
+      ['tests/test_skipped_module.py', 0],
+    ],
+  );
+  const one = listingWith(['tests/sub/test_deep.py::test_one'], '1 test collected in 0.01s');
+  assert.equal(readPytestListing(bytes(one), members).outcome, 'read');
+  // From a minute on pytest adds the clock time.
+  const long = listingWith(kettleIds, '15 tests collected in 75.20s (0:01:15)');
+  assert.equal(readPytestListing(bytes(long), members).outcome, 'read');
+
+  const refused = (text: string | Uint8Array, why = 'unreadable_listing') => {
+    const result = readPytestListing(typeof text === 'string' ? bytes(text) : text, members);
+    assert.equal(
+      result.outcome === 'refused' && result.reason,
+      why,
+      typeof text === 'string' ? JSON.stringify(text.slice(0, 80)) : `${text.byteLength} bytes`,
+    );
+  };
+  // Summaries of a run that is not a whole, clean collection.
+  refused(listingWith(kettleIds.slice(0, 1), '1/15 tests collected (14 deselected) in 0.01s'));
+  refused(listingWith(kettleIds, '15 tests collected, 1 error in 0.12s'));
+  refused('\r\nno tests collected in 0.00s\r\n');
+  refused('\r\nno tests collected (15 deselected) in 0.00s\r\n');
+  refused(listingWith(kettleIds, '15 tests collected in 0.01s (0:00:00) extra'));
+  // Counts and words that do not match the lines.
+  refused(listingWith(kettleIds, '16 tests collected in 0.01s'));
+  refused(listingWith(['tests/sub/test_deep.py::test_one'], '1 tests collected in 0.01s'));
+  refused(listingWith(kettleIds.slice(0, 2), '2 test collected in 0.01s'));
+  // Shape: endings, the empty line, other lines, encodings.
+  refused(kettleListing.replace('\r\n\r\n15', '\r\n15'));
+  refused(kettleListing.slice(0, -2));
+  refused(kettleListing.replace('test_one\r\n', 'test_one\n'));
+  refused(kettleListing.replace('test_one\r\n', 'test_one\r\r\n'));
+  refused('warnings summary\r\n' + kettleListing);
+  // A byte order mark makes the first node ID name no member.
+  refused('﻿' + kettleListing, 'foreign_case');
+  refused(
+    new Uint8Array([...bytes(kettleListing.slice(0, 10)), 0xe9, ...bytes(kettleListing.slice(10))]),
+  );
+  refused(kettleListing.replace('test_one', 'test\u0007one'));
+  refused(kettleListing.replace('test_one', 'test\u007fone'));
+  // Node IDs: unique, of a member, with a name.
+  refused(listingWith([...kettleIds, kettleIds[0]!]));
+  refused(listingWith([...kettleIds.slice(1), 'tests/sub/test_deep.py']));
+  refused(listingWith([...kettleIds.slice(1), 'tests/sub/test_deep.py::']));
+  refused(listingWith([...kettleIds.slice(1), '::test_one']));
+  refused(listingWith([...kettleIds.slice(1), 'tests/other.py::test_one']), 'foreign_case');
+  refused(new Uint8Array(maximumListingBytes + 1));
+});

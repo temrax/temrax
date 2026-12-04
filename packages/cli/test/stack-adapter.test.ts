@@ -130,8 +130,104 @@ test('a report that was never written is no result', async (t) => {
 
 test('an adapter the installation does not have gives no answer', async (t) => {
   const { adapter } = world(t, toyFiles);
-  assert.deepEqual(await adapter('python').describe(), {
+  assert.deepEqual(await adapter('ruby').describe(), {
     outcome: 'invalid',
     reason: 'transport_failed',
   });
 });
+
+// An invented Python project; its pytest step runs only where TEMRAX_PYTHON names a Python with
+// pytest (the project's own Python, as the core resolves the tool `python` from trusted settings).
+const pythonFiles = {
+  'pyproject.toml': '[project]\nname = "invented-kettle"\nversion = "0.0.0"\n',
+  'tests/test_cups.py':
+    'def test_one():\n    assert True\n\n\ndef test_two():\n    assert 2 == 2\n',
+  'tests/test_lid.py':
+    'import pytest\n\n\n@pytest.mark.skip(reason="no lid")\ndef test_lid():\n    pass\n',
+};
+const projectPython = process.env['TEMRAX_PYTHON'];
+
+async function pythonPlan(adapter: StackAdapter) {
+  const affected = await adapter.affected(['src/kettle.py']);
+  if (affected.outcome !== 'answered') return assert.fail('affected refused');
+  const proposed = await adapter.steps(affected.output.groups);
+  if (proposed.outcome !== 'answered') return assert.fail('steps refused');
+  return { affected: affected.output, entry: proposed.output.steps[0]! };
+}
+
+test('the python adapter answers through the supervisor', async (t) => {
+  const { adapter } = world(t, pythonFiles);
+  const python = adapter('python');
+  const described = await python.describe();
+  assert.deepEqual(described.outcome === 'answered' && described.output, {
+    adapter: 'python',
+    adapterVersion: 1,
+    pathClasses: ['configuration', 'documentation', 'source', 'test'],
+    testKinds: ['pytest'],
+    runners: [{ runner: 'pytest', runnerVersion: 1 }],
+    riskClasses: [],
+    fixed: [],
+  });
+  const { affected, entry } = await pythonPlan(python);
+  assert.deepEqual(affected.groups, [
+    { group: 'pytest', members: ['tests/test_cups.py', 'tests/test_lid.py'] },
+  ]);
+  assert.deepEqual(entry.qualification, { outcome: 'qualified', reason: null });
+  assert.equal(entry.step.command.tool, 'python');
+  assert.deepEqual(entry.listing?.report, '.temrax/reports/pytest.list.txt');
+  // Before the core ran the listing there is no inventory: the start blocks.
+  const step = identifyStep(entry.step);
+  const inventory = await python.inventory([step]);
+  assert.deepEqual(
+    inventory.outcome === 'answered' && inventory.output.steps[0]!.outcome,
+    'failed',
+  );
+});
+
+test(
+  'the pytest listing and step run through the supervisor with the project Python',
+  { skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false },
+  async (t) => {
+    const { project, execution, environment, adapter } = world(t, pythonFiles);
+    const python = adapter('python');
+    const { entry } = await pythonPlan(python);
+    const step = identifyStep(entry.step);
+    const listing = entry.listing!;
+    // What the core does: run the listing with the project's Python and save its stdout.
+    const listed = await execution()({
+      executable: projectPython!,
+      cwd: project,
+      args: listing.args,
+      env: environment,
+      input: '',
+    });
+    assert.equal(listed.confirmedEnd, true);
+    assert.equal(listed.code, 0);
+    mkdirSync(join(project, '.temrax', 'reports'), { recursive: true });
+    writeFileSync(join(project, listing.report), listed.stdout);
+    const inventory = await python.inventory([step], [{ step: step.id, report: listing.report }]);
+    assert.deepEqual(inventory.outcome === 'answered' && inventory.output.steps[0], {
+      step: step.id,
+      outcome: 'listed',
+      files: [
+        { path: 'tests/test_cups.py', testKind: 'pytest', cases: 2 },
+        { path: 'tests/test_lid.py', testKind: 'pytest', cases: 1 },
+      ],
+    });
+    const ran = await execution()({
+      executable: projectPython!,
+      cwd: project,
+      args: step.command.args,
+      env: environment,
+      input: '',
+    });
+    assert.equal(ran.confirmedEnd, true);
+    const evidence = await python.evidence(step, step.outputs[0]!, ran.code);
+    assert.deepEqual(evidence.outcome === 'answered' && evidence.output.cases, {
+      total: 3,
+      passed: 2,
+      failed: 0,
+      skipped: 1,
+    });
+  },
+);

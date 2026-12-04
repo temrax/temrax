@@ -7,10 +7,12 @@ import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { StackTransport } from '@temrax/core/evidence';
 import { nodeRunner } from '@temrax/runner-node';
-import { nodeStack, type NodeStack } from '@temrax/stack-node';
+import { nodeStack, serveStackRequest, type NodeStack } from '@temrax/stack-node';
+import { pytestRunner } from '@temrax/runner-pytest';
+import { pythonStack, servePythonRequest, type PythonStack } from '@temrax/stack-python';
 import type { Execution } from '@temrax/supervisor/execution';
 
-export const installedStacks = ['node'] as const;
+export const installedStacks = ['node', 'python'] as const;
 export type InstalledStack = (typeof installedStacks)[number];
 
 export function isInstalledStack(name: unknown): name is InstalledStack {
@@ -18,10 +20,24 @@ export function isInstalledStack(name: unknown): name is InstalledStack {
 }
 
 /** The adapter `name` with its runners, answering for the checkout at `root`. */
-export function composeStack(name: InstalledStack, root: string): NodeStack {
+export function composeStack(name: 'node', root: string): NodeStack;
+export function composeStack(name: 'python', root: string): PythonStack;
+export function composeStack(name: InstalledStack, root: string): NodeStack | PythonStack {
   switch (name) {
     case 'node':
       return nodeStack({ root, runners: [nodeRunner({ root })] });
+    case 'python':
+      return pythonStack({ root, runners: [pytestRunner({ root })] });
+  }
+}
+
+/** Answers one request text with the installed adapter `name` for the checkout at `root`. */
+export function serveStack(name: InstalledStack, root: string, text: string): string {
+  switch (name) {
+    case 'node':
+      return serveStackRequest(text, composeStack(name, root));
+    case 'python':
+      return servePythonRequest(text, composeStack(name, root));
   }
 }
 
