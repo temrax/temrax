@@ -21,24 +21,25 @@ Apply the [coding standards](../clean-code.md) to new and changed code. Apply th
 
 The references in the last column connect related decisions. Their order does not define a build sequence.
 
-| Record | Subject                                                                                          | Related records              |
-| ------ | ------------------------------------------------------------------------------------------------ | ---------------------------- |
-| 0001   | [Language and runtime](adr/0001-language-and-runtime.md)                                         | –                            |
-| 0002   | [Modules and dependency directions](adr/0002-modules-and-dependencies.md)                        | 0001                         |
-| 0003   | [Client and execution adapters](adr/0003-client-and-execution-adapters.md)                       | 0002, 0005, 0007             |
-| 0004   | [Stack and runner adapters](adr/0004-stack-and-runner-adapters.md)                               | 0002, 0005, 0015             |
-| 0005   | [Public interfaces and artifact schemas](adr/0005-interfaces-and-schemas.md)                     | 0001, 0002                   |
-| 0006   | [Standalone router](adr/0006-standalone-router.md)                                               | 0002, 0005, 0007, 0009, 0014 |
-| 0007   | [Job lifecycle and process supervision](adr/0007-job-lifecycle-and-supervision.md)               | 0001, 0002                   |
-| 0008   | [Persistence and state](adr/0008-persistence-and-state.md)                                       | 0002, 0005                   |
-| 0009   | [Security and trust boundaries](adr/0009-security-and-trust-boundaries.md)                       | 0004, 0005, 0006, 0011       |
-| 0010   | [Distribution and packaging](adr/0010-distribution-and-packaging.md)                             | 0001, 0002                   |
-| 0011   | [Operating modes and merge gate](adr/0011-operating-modes-and-gate.md)                           | 0004, 0006, 0008, 0009, 0012 |
-| 0012   | [VCS and CI adapters](adr/0012-vcs-and-ci-adapters.md)                                           | 0005, 0008                   |
-| 0013   | [Fail-open observation](adr/0013-fail-open-observer.md)                                          | 0002, 0005                   |
-| 0014   | [Configuration and the rendered procedure package](adr/0014-configuration-and-procedure-pack.md) | 0002, 0003, 0005             |
-| 0015   | [Test bench and acceptance evidence](adr/0015-test-bench.md)                                     | 0012, 0013                   |
-| 0016   | [Self-hosting and control stages](adr/0016-self-hosting-and-stages.md)                           | 0005, 0009, 0010, 0011, 0014 |
+| Record | Subject                                                                                                     | Related records              |
+| ------ | ----------------------------------------------------------------------------------------------------------- | ---------------------------- |
+| 0001   | [Language and runtime](adr/0001-language-and-runtime.md)                                                    | –                            |
+| 0002   | [Modules and dependency directions](adr/0002-modules-and-dependencies.md)                                   | 0001                         |
+| 0003   | [Client and execution adapters](adr/0003-client-and-execution-adapters.md)                                  | 0002, 0005, 0007             |
+| 0004   | [Stack and runner adapters](adr/0004-stack-and-runner-adapters.md)                                          | 0002, 0005, 0015             |
+| 0005   | [Public interfaces and artifact schemas](adr/0005-interfaces-and-schemas.md)                                | 0001, 0002                   |
+| 0006   | [Standalone router](adr/0006-standalone-router.md)                                                          | 0002, 0005, 0007, 0009, 0014 |
+| 0007   | [Job lifecycle and process supervision](adr/0007-job-lifecycle-and-supervision.md)                          | 0001, 0002                   |
+| 0008   | [Persistence and state](adr/0008-persistence-and-state.md)                                                  | 0002, 0005                   |
+| 0009   | [Security and trust boundaries](adr/0009-security-and-trust-boundaries.md)                                  | 0004, 0005, 0006, 0011       |
+| 0010   | [Distribution and packaging](adr/0010-distribution-and-packaging.md)                                        | 0001, 0002                   |
+| 0011   | [Operating modes and merge gate](adr/0011-operating-modes-and-gate.md)                                      | 0004, 0006, 0008, 0009, 0012 |
+| 0012   | [VCS and CI adapters](adr/0012-vcs-and-ci-adapters.md)                                                      | 0005, 0008                   |
+| 0013   | [Fail-open observation](adr/0013-fail-open-observer.md)                                                     | 0002, 0005                   |
+| 0014   | [Configuration and the rendered procedure package](adr/0014-configuration-and-procedure-pack.md)            | 0002, 0003, 0005             |
+| 0015   | [Test bench and acceptance evidence](adr/0015-test-bench.md)                                                | 0012, 0013                   |
+| 0016   | [Self-hosting and control stages](adr/0016-self-hosting-and-stages.md)                                      | 0005, 0009, 0010, 0011, 0014 |
+| 0017   | [Platform scope, lifecycle guarantees and normal installation](adr/0017-platform-scope-and-installation.md) | 0007, 0009, 0010             |
 
 ## Building blocks and permitted dependencies
 
