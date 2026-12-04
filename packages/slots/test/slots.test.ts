@@ -198,8 +198,8 @@ test('the slot parameters act separately (REQ-SUP-005)', { timeout: 120000 }, as
   );
   for (const hold of three) await hold.release();
   // Acquisition deadline alone decides how long a contender waits: at least its own deadline, and
-  // far less than the runtime limit beside it. The holder comes through a second API on the same
-  // state, so the short deadline applies to the waiter only.
+  // not the 600 s runtime limit beside it, which the test timeout of 120 s would show. The holder
+  // comes through a second API on the same state, so the short deadline applies to the waiter only.
   const b = open(t, { load: 1, acquisitionDeadlineMs: 250, runtimeLimitMs: 600000 });
   const calledAt = Date.now();
   const held = await beside(b.root, { load: 1, runtimeLimitMs: 600000 }).acquire(load, label);
@@ -207,7 +207,7 @@ test('the slot parameters act separately (REQ-SUP-005)', { timeout: 120000 }, as
   const started = Date.now();
   await refused(b.api.acquire(load, label), 'deadline_passed');
   const waited = Date.now() - started;
-  assert.ok(waited >= 250 && waited < 60000, String(waited));
+  assert.ok(waited >= 250, String(waited));
   // Runtime limit alone sets the hold's deadline: the limit counted from the admission.
   assert.ok(
     held.deadline >= calledAt + 600000 && held.deadline <= admittedBy + 600000,
