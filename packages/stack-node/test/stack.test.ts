@@ -62,6 +62,7 @@ function toyRunner(
     tests: () =>
       tests === null ? { outcome: 'unknown' } : { outcome: 'found', files: tests, definite },
     wholeSuite: false,
+    reportExtension: 'xml',
     obligations: (members) => [{ name: '', members, capture: false }],
     outputs: (report) => [report],
     command: (obligation) => ({
@@ -617,4 +618,54 @@ test('evidence hands the runner its other outputs; a missing one is tool_failed'
     ask(root, runner, 'evidence', { ...input, report: '.temrax/reports/toy.extra.json' }),
     { outcome: 'refused', reason: 'invalid_request' },
   );
+});
+
+test('a whole-suite runner that offers files but keeps none leaves the suite unknown', (t) => {
+  const root = project(t, toyProject);
+  const request = stackRequestText('affected', tree, { changed: [] });
+  const stack = (runners: readonly StackRunner[]) =>
+    parseStackResponse<'affected'>(
+      serveStackRequest(request, nodeStack({ root, runners })),
+      request,
+    );
+  // Its candidates are all another runner's for sure: its configuration may select other files.
+  const whole = { ...wholeRunner(['test/a.test.mjs']), runner: 'whole', testKind: 'whole-unit' };
+  const candidate = {
+    ...whole,
+    tests: () => ({ outcome: 'found', files: ['test/a.test.mjs'], definite: false }) as const,
+  };
+  const taken = stack([toyRunner(['test/a.test.mjs']), candidate]);
+  assert.deepEqual(
+    [taken.outcome, taken.outcome === 'refused' && taken.reason],
+    ['refused', 'unavailable'],
+  );
+  // A whole-suite runner that offers nothing does not apply and never blocks the others.
+  const none = {
+    ...whole,
+    tests: () => ({ outcome: 'found', files: [], definite: true }) as const,
+  };
+  assert.equal(stack([toyRunner(['test/a.test.mjs']), none]).outcome, 'answered');
+});
+
+test('a JSON report is named with its extension and its listing next to it', (t) => {
+  const root = project(t, toyProject);
+  const runner = wholeRunner(['test/a.test.mjs'], {
+    reportExtension: 'json',
+    outputs: (report) => [report],
+    listing: (_obligation, report) => ({
+      tool: 'node',
+      args: ['toy.mjs'],
+      cwd: '.',
+      report,
+      stdout: true,
+    }),
+  });
+  const answer = ask(root, runner, 'steps', {
+    groups: [{ group: 'toy', members: ['test/a.test.mjs'] }],
+  });
+  assert.equal(answer.outcome, 'answered');
+  if (answer.outcome !== 'answered') return;
+  const [entry] = answer.output.steps;
+  assert.deepEqual(entry!.report, { path: '.temrax/reports/toy.json', stdout: false });
+  assert.equal(entry!.listing?.report, '.temrax/reports/toy.list.json');
 });

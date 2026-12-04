@@ -10,11 +10,14 @@ import type { StepBody } from '@temrax/schema/verify';
 import { findProjectCompiler } from './compiler.ts';
 import type { RunnerObligation, StackRunner } from './runners.ts';
 
-/** Where a test step's report goes: below the checkout's own `.temrax/reports/` folder. */
-export function reportPath(label: string): string {
-  return `.temrax/reports/${label}.xml`;
+/**
+ * Where a test step's report goes: below the checkout's own `.temrax/reports/` folder, named after
+ * the step's label with the runner's report extension (`xml` or `json`).
+ */
+export function reportPath(label: string, extension = 'xml'): string {
+  return `.temrax/reports/${label}.${extension}`;
 }
-const reportPattern = /^\.temrax\/reports\/([a-z][a-z0-9_-]{0,63})\.xml$/u;
+const reportPattern = /^\.temrax\/reports\/([a-z][a-z0-9_-]{0,63})\.(?:xml|json)$/u;
 
 /**
  * Where the listing of the step whose report is `report` goes, `null` for a path that is not a
@@ -93,7 +96,7 @@ export function testStep(
   label: string,
   obligation: RunnerObligation,
 ): StepDraft {
-  const report = reportPath(label);
+  const report = reportPath(label, runner.reportExtension);
   return {
     label,
     class: 'test',

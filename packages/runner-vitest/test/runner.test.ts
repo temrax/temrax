@@ -102,10 +102,11 @@ function jsonResults(root: string, files: Readonly<Record<string, readonly Resul
       testResults: Object.entries(files).map(([file, cases]) => ({
         name: absolute(root, file),
         status: 'passed',
-        assertionResults: cases.map(([title, status, failureMessages = []]) => ({
-          ancestorTitles: [],
-          fullName: title,
-          title,
+        // A case's name as the report writes it: its describe titles and title joined by ` > `.
+        assertionResults: cases.map(([name, status, failureMessages = []]) => ({
+          ancestorTitles: name.split(' > ').slice(0, -1),
+          fullName: name.split(' > ').join(' '),
+          title: name.split(' > ').at(-1),
           status,
           failureMessages,
         })),
@@ -138,6 +139,8 @@ test('a project without Vitest has none of its tests; a broken or uninstalled on
     // A dependency entry that is no version string is a manifest npm and pnpm refuse.
     toy({ 'package.json': '{"devDependencies":{"vitest":null}}' }),
     toy({ 'package.json': '{"dependencies":{"vitest":4}}' }),
+    // Vitest applies but its default pattern finds nothing: its configuration may run other files.
+    { 'package.json': manifest, ...vitestPackage, 'src/a.check.ts': '' },
     { 'package.json': manifest, 'src/a.test.ts': '' },
   ];
   for (const files of broken)
@@ -249,9 +252,9 @@ test('a report that agrees with the listing case by case reads; counts follow th
     outputs: [
       jsonResults(root, {
         'src/a.test.ts': [
-          ['one', 'passed'],
-          ['two', 'failed', ['toy']],
-          ['later', 'skipped'],
+          ['a > one', 'passed'],
+          ['a > two', 'failed', ['toy']],
+          ['a > later', 'skipped'],
         ],
       }),
     ],
@@ -343,6 +346,31 @@ test('a report that is not its listing, a retried pass or an empty run is no res
       { report: passingA, outputs: [Buffer.from('[]')], listing: aListed },
     ],
     ['no results', 'foreign_step', { report: passingA, outputs: [], listing: aListed }],
+    [
+      'results that fail the passed case and pass another of the same file',
+      'results_mismatch',
+      {
+        report: passingA,
+        outputs: [
+          jsonResults(root, {
+            'src/a.test.ts': [
+              ['a', 'failed', ['toy']],
+              ['b', 'passed'],
+            ],
+          }),
+        ],
+        listing: aListed,
+      },
+    ],
+    [
+      'results that name only another case of the same file',
+      'results_mismatch',
+      {
+        report: passingA,
+        outputs: [jsonResults(root, { 'src/a.test.ts': [['other', 'passed']] })],
+        listing: aListed,
+      },
+    ],
     [
       'an exit code that contradicts the report',
       'inconsistent_exit',

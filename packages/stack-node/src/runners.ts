@@ -43,6 +43,8 @@ export interface StackRunner extends RunnerPlugin {
    * says which files run (each must be a member).
    */
   readonly wholeSuite: boolean;
+  /** The extension of the runner's report file: `xml` for JUnit, `json` for a JSON report. */
+  readonly reportExtension: string;
   /** The obligations of a group of the runner's test files. */
   obligations(members: readonly string[]): readonly RunnerObligation[];
   /** The runner's own test command for an obligation, its report going to `report`. */

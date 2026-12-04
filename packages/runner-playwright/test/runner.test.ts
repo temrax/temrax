@@ -78,7 +78,7 @@ function step(name: '' | 'functional' | 'image', stepMembers: readonly string[] 
     members: [...stepMembers],
     command: playwrightTestCommand({ name, members: stepMembers, capture }),
     inputs: 'repository',
-    outputs: [`.temrax/reports/${label}.xml`],
+    outputs: [`.temrax/reports/${label}.json`],
     resources: [],
     needs: { window: false, capture },
     fixed: false,
@@ -87,43 +87,42 @@ function step(name: '' | 'functional' | 'image', stepMembers: readonly string[] 
   });
 }
 
-type Outcome = 'passed' | 'failed' | 'skipped';
-/** A case as Playwright reports it: its file below the test folder, titles, outcome, project. */
-type Case = readonly [file: string, name: string, outcome: Outcome, project?: string];
-/** A Playwright JUnit report: one suite per file and project, the project as the suite's host. */
-function junit(cases: readonly Case[]): Buffer {
-  const suites = new Map<string, Case[]>();
-  for (const entry of cases) {
-    const key = JSON.stringify([entry[0], entry[3] ?? 'chromium']);
-    suites.set(key, [...(suites.get(key) ?? []), entry]);
-  }
-  const body = [...suites].map(([key, entries]) => {
-    const [file, project] = JSON.parse(key) as [string, string];
-    const failures = entries.filter(([, , outcome]) => outcome === 'failed').length;
-    const skipped = entries.filter(([, , outcome]) => outcome === 'skipped').length;
-    const tests = entries
-      .map(([, name, outcome]) =>
-        outcome === 'failed'
-          ? `<testcase name="${name}" classname="${file}"><failure message="toy" type="toy"><![CDATA[toy]]></failure></testcase>`
-          : outcome === 'skipped'
-            ? `<testcase name="${name}" classname="${file}"><skipped>\n</skipped></testcase>`
-            : `<testcase name="${name}" classname="${file}">\n</testcase>`,
-      )
-      .join('\n');
-    return `<testsuite name="${file}" hostname="${project}" tests="${entries.length}" failures="${failures}" skipped="${skipped}" errors="0">\n${tests}\n</testsuite>`;
-  });
-  return Buffer.from(`<testsuites id="" name="">\n${body.join('\n')}\n</testsuites>`);
-}
-/** A listed case: its file below the test folder (with `/`), its describe block, title, project. */
-type Listed = readonly [file: string, describe: string, title: string, project?: string];
-/** A `--list --reporter=json` answer as Playwright writes it, changed by `change` where given. */
-function listing(
+type Status = 'expected' | 'unexpected' | 'flaky' | 'skipped';
+/**
+ * A case: its file below the test folder (with `/`), its describe block and title and, in a report,
+ * its status and number of attempts (one by default, none when skipped); its project is `chromium`
+ * unless named.
+ */
+type Entry = readonly [
+  file: string,
+  describe: string,
+  title: string,
+  status?: Status,
+  attempts?: number,
+  project?: string,
+];
+/**
+ * Playwright's JSON listing or report as it writes them (the same shape; a report adds statuses,
+ * attempts and its own counts), changed by `change` where given.
+ */
+function tree(
   root: string,
-  cases: readonly Listed[],
+  entries: readonly Entry[],
+  kind: 'listing' | 'report',
   change: (document: Record<string, unknown>) => void = () => {},
 ): Buffer {
   const folder = join(root, 'e2e').split(sep).join('/');
-  const files = [...new Set(cases.map(([file]) => file))];
+  const files = [...new Set(entries.map(([file]) => file))];
+  const test = ([, , , status = 'expected', attempts, project = 'chromium']: Entry) => {
+    if (kind === 'listing') return { projectName: project, results: [], status: 'skipped' };
+    const count = attempts ?? (status === 'skipped' ? 0 : 1);
+    const last = status === 'unexpected' ? 'failed' : 'passed';
+    const results = Array.from({ length: count }, (_, retry) => ({
+      retry,
+      status: retry === count - 1 ? last : 'failed',
+    }));
+    return { projectName: project, expectedStatus: 'passed', results, status };
+  };
   const document: Record<string, unknown> = {
     config: {
       rootDir: folder,
@@ -136,27 +135,44 @@ function listing(
       file,
       specs: [],
       suites: [
-        ...new Set(cases.filter(([own]) => own === file).map(([, describe]) => describe)),
+        ...new Set(entries.filter(([own]) => own === file).map(([, describe]) => describe)),
       ].map((describe) => ({
         title: describe,
         file,
-        specs: cases
+        specs: entries
           .filter(([own, block]) => own === file && block === describe)
-          .map(([, , title, project]) => ({
-            title,
-            tags: [],
-            file,
-            tests: [{ projectName: project ?? 'chromium', results: [], status: 'skipped' }],
-          })),
+          .map((entry) => ({ title: entry[2], tags: [], file, tests: [test(entry)] })),
       })),
     })),
     errors: [],
   };
+  if (kind === 'report') {
+    const count = (status: Status) =>
+      entries.filter(([, , , own = 'expected']) => own === status).length;
+    document['stats'] = {
+      expected: count('expected'),
+      unexpected: count('unexpected'),
+      flaky: count('flaky'),
+      skipped: count('skipped'),
+    };
+  }
   change(document);
   return Buffer.from(JSON.stringify(document));
 }
+const listing = (
+  root: string,
+  entries: readonly Entry[],
+  change?: (d: Record<string, unknown>) => void,
+) => tree(root, entries, 'listing', change);
+const report = (
+  root: string,
+  entries: readonly Entry[],
+  change?: (d: Record<string, unknown>) => void,
+) => tree(root, entries, 'report', change);
 const config = (document: Record<string, unknown>) =>
   document['config'] as { projects: Record<string, unknown>[]; rootDir: string };
+type Suites = { suites: { file: string; specs: { file: string; tests: unknown[] }[] }[] }[];
+const suitesOf = (document: Record<string, unknown>) => document['suites'] as Suites;
 
 test('the test folder is read from a static configuration text, never by running it', (t) => {
   const read = (text: string) => readConfiguration(folder(t, { 'playwright.config.ts': text }));
@@ -168,6 +184,8 @@ test('the test folder is read from a static configuration text, never by running
 // Playwright's own devices never change which files are tests.
 export default defineConfig({ testDir: 'e2e', projects: [{ name: 'c', use: { ...devices['Desktop Chrome'] } }] });`);
   assert.deepEqual(devices.outcome === 'read' && devices.testDir, 'e2e');
+  const carriageReturn = String.fromCharCode(13);
+  const lineSeparator = String.fromCharCode(0x2028);
   for (const text of [
     "export default { testDir: 'e2e', testMatch: 'x' };",
     "export default { 'testIgnore': ['a'] };",
@@ -186,22 +204,26 @@ export default defineConfig({ testDir: 'e2e', projects: [{ name: 'c', use: { ...
     // An escaped name (a backslash, then `u0044` for `D`) is outside the subset.
     `export default { test${String.fromCharCode(92)}u0044ir: 'e2e' };`,
     'export default { testDir: /e2e/ };',
+    // A line comment ends where JavaScript ends it: a lone CR or a line separator is outside.
+    `export default { // note${carriageReturn}testDir: 'other' };`,
+    `export default { // note${lineSeparator}testDir: 'other' };`,
   ])
     assert.deepEqual(read(text), { outcome: 'unknown' }, text);
   const two = folder(t, { 'playwright.config.ts': '', 'playwright.config.js': '' });
   assert.deepEqual(readConfiguration(two), { outcome: 'unknown' });
 });
 
-test('capture is kept only by a configuration built from the allowed words', (t) => {
+test('capture is kept only by a literal configuration of allowed settings', (t) => {
   const keeps = (text: string) =>
     keepsCapture(readConfiguration(folder(t, { 'playwright.config.ts': text })));
   assert.equal(keeps(configuration), true);
   assert.equal(keepsCapture(readConfiguration(folder(t, { 'package.json': '{}' }))), true);
-  assert.equal(
-    keeps(`import { defineConfig } from '@playwright/test';
-export default defineConfig({ expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01 } }, use: { viewport: { width: 800, height: 600 } } });`),
-    true,
-  );
+  for (const text of [
+    `import { defineConfig } from '@playwright/test';
+export default defineConfig({ expect: { toHaveScreenshot: { maxDiffPixelRatio: 0.01 } }, use: { viewport: { width: 800, height: 600 } } });`,
+    "export default { testDir: 'e2e', retries: 0, projects: [{ name: 'a' }, { name: 'b', use: { browserName: 'chromium' } }], };",
+  ])
+    assert.equal(keeps(text), true, text);
   for (const text of [
     "export default { use: { 'headless': false } };",
     'export default { use: { headless: false } };',
@@ -216,6 +238,13 @@ export default defineConfig({ expect: { toHaveScreenshot: { maxDiffPixelRatio: 0
       "use: { ...devices['Desktop Chrome'] }",
     ),
     "export default { use: { ['headless']: false } };",
+    // Computed access and calls build any value: the configuration must be a literal.
+    "export default {}['constructor']['constructor']('return {use:{headless:false}}')();",
+    "export default { use: 'x'['constructor']['constructor']('return {headless:false}')() };",
+    "export default { use: { viewport: { width: 800, height: 600 } } }['use'];",
+    'export default { timeout: 1, timeout: 2 };',
+    "import { defineConfig, devices } from '@playwright/test';\nexport default defineConfig({});",
+    'export default defineConfig({}, {});',
   ])
     assert.equal(keeps(text), false, text);
 });
@@ -248,18 +277,17 @@ test('a project with baselines gets a functional and an image step over the whol
   ]);
   const common = [
     'test',
-    '--reporter=junit',
+    '--reporter=json',
     '--retries=0',
-    '--fail-on-flaky-tests',
     '--forbid-only',
     '--update-snapshots=none',
   ];
-  assert.deepEqual(runner.command(obligations[1]!, '.temrax/reports/playwright-image.xml'), {
+  assert.deepEqual(runner.command(obligations[1]!, '.temrax/reports/playwright-image.json'), {
     tool: 'playwright',
     args: [...common, '--grep=.@image'],
     cwd: '.',
   });
-  assert.deepEqual(runner.command(obligations[0]!, 'x.xml').args, [
+  assert.deepEqual(runner.command(obligations[0]!, 'x.json').args, [
     ...common,
     '--grep-invert=.@image',
   ]);
@@ -273,14 +301,15 @@ test('a project with baselines gets a functional and an image step over the whol
       stdout: true,
     },
   );
-  assert.deepEqual(runner.outputs('x.xml'), ['x.xml']);
+  assert.deepEqual(runner.outputs('x.json'), ['x.json']);
+  assert.equal(runner.reportExtension, 'json');
   assert.equal(runner.reportsOnStdout, true);
   assert.equal(stepDraftIsCanonical(step('image')), true);
   // Without a baseline folder anywhere, one step runs every case: an image case without a
   // baseline fails instead of disappearing.
   const { runner: plain } = world(t, {});
   assert.deepEqual(plain.obligations(members), [{ name: '', members, capture: false }]);
-  assert.deepEqual(plain.command(plain.obligations(members)[0]!, 'x.xml').args, common);
+  assert.deepEqual(plain.command(plain.obligations(members)[0]!, 'x.json').args, common);
 });
 
 test('the runner qualifies only the step of the project’s own obligations', (t) => {
@@ -325,20 +354,31 @@ test('an image step is qualified only under proven capture conditions', (t) => {
     'node_modules/@playwright/test/node_modules/playwright-core/browsers.json': browsers('x/../..'),
   });
   blocked(at({ PLAYWRIGHT_BROWSERS_PATH: climbing.store }, climbing.root), 'climbing revision');
-  const headed = world(t, {
-    ...baseline,
-    'playwright.config.ts': configuration.replace(
-      "browserName: 'chromium'",
-      "browserName: 'chromium', 'headless': false",
-    ),
-  });
-  blocked(headed.runner, 'quoted headless');
+  for (const [reason, text] of [
+    [
+      'quoted headless',
+      configuration.replace(
+        "browserName: 'chromium'",
+        "browserName: 'chromium', 'headless': false",
+      ),
+    ],
+    [
+      'computed call',
+      "export default {}['constructor']['constructor']('return {use:{headless:false}}')();",
+    ],
+  ] as const) {
+    const changed = world(t, { ...baseline, 'playwright.config.ts': text });
+    blocked(
+      playwrightRunner({ root: changed.root, environment: changed.environment, platform }),
+      reason,
+    );
+  }
 });
 
 test('the inventory counts listed cases per file; anything else refuses', (t) => {
   const { root, runner } = world(t);
   const own = step('functional');
-  const cases: readonly Listed[] = [
+  const cases: readonly Entry[] = [
     ['a.spec.ts', 'toy', 'one'],
     ['a.spec.ts', 'toy', 'two'],
     ['b.spec.ts', 'toy', 'three'],
@@ -374,24 +414,45 @@ test('the inventory counts listed cases per file; anything else refuses', (t) =>
     ['settings_mismatch', listing(root, cases, (document) => (config(document).rootDir = root))],
     [
       'unreadable_listing',
+      listing(
+        root,
+        cases,
+        (document) => (suitesOf(document)[0]!.suites[0]!.specs[0]!.tests = [null]),
+      ),
+    ],
+    [
+      'unreadable_listing',
+      listing(
+        root,
+        cases,
+        (document) =>
+          ((suitesOf(document)[0]! as unknown as Record<string, unknown>)['specs'] = null),
+      ),
+    ],
+    [
+      'unreadable_listing',
+      listing(
+        root,
+        cases,
+        (document) => (suitesOf(document)[0]!.suites[0]!.specs[0]!.tests = [{ projectName: 1 }]),
+      ),
+    ],
+    // A describe block of a member's file that names another file is not that member's.
+    [
+      'unreadable_listing',
       listing(root, cases, (document) => {
-        const [suite] = document['suites'] as { suites: { specs: { tests: unknown[] }[] }[] }[];
-        suite!.suites[0]!.specs[0]!.tests = [null];
+        const inner = suitesOf(document)[0]!.suites[0]!;
+        inner.file = 'c.spec.ts';
+        for (const spec of inner.specs) spec.file = 'c.spec.ts';
       }),
     ],
     [
       'unreadable_listing',
-      listing(root, cases, (document) => {
-        const [suite] = document['suites'] as Record<string, unknown>[];
-        suite!['specs'] = null;
-      }),
-    ],
-    [
-      'unreadable_listing',
-      listing(root, cases, (document) => {
-        const [suite] = document['suites'] as { suites: { specs: { tests: unknown[] }[] }[] }[];
-        suite!.suites[0]!.specs[0]!.tests = [{ projectName: 1 }];
-      }),
+      listing(
+        root,
+        cases,
+        (document) => (suitesOf(document)[0]!.suites[0]!.specs[0]!.file = 'c.spec.ts'),
+      ),
     ],
   ];
   for (const [code, bytes] of refusals)
@@ -400,18 +461,19 @@ test('the inventory counts listed cases per file; anything else refuses', (t) =>
 
 test('a functional step carries no image evidence; an image step does, per passing case', (t) => {
   const { root, runner } = world(t);
+  const shows: Entry = ['a.spec.ts', 'toy', 'shows'];
   const functional = runner.read({
-    report: junit([['a.spec.ts', 'toy › shows', 'passed']]),
+    report: report(root, [shows]),
     outputs: [],
-    listing: listing(root, [['a.spec.ts', 'toy', 'shows']]),
+    listing: listing(root, [shows]),
     step: step('functional'),
     exit: 0,
   });
   assert.deepEqual([functional.fingerprint, functional.images], [null, []]);
   const image = runner.read({
-    report: junit([
-      ['a.spec.ts', 'toy › looks', 'passed'],
-      ['a.spec.ts', 'toy › other', 'failed'],
+    report: report(root, [
+      ['a.spec.ts', 'toy', 'looks'],
+      ['a.spec.ts', 'toy', 'other', 'unexpected'],
     ]),
     outputs: [],
     listing: listing(root, [
@@ -426,12 +488,13 @@ test('a functional step carries no image evidence; an image step does, per passi
   assert.deepEqual(image.cases, { total: 2, passed: 1, failed: 1, skipped: 0 });
 });
 
-test('a case in a folder below the test folder is named with the platform separator', (t) => {
+test('a case in a folder below the test folder keeps its folder', (t) => {
   const { root, runner } = world(t, { ...baseline, 'e2e/sub/c.spec.ts': '' });
+  const deep: Entry = ['sub/c.spec.ts', 'toy', 'deep'];
   const evidence = runner.read({
-    report: junit([[`sub${sep}c.spec.ts`, 'toy › deep', 'passed']]),
+    report: report(root, [deep]),
     outputs: [],
-    listing: listing(root, [['sub/c.spec.ts', 'toy', 'deep']]),
+    listing: listing(root, [deep]),
     step: step('functional', [...members, 'e2e/sub/c.spec.ts']),
     exit: 0,
   });
@@ -440,88 +503,91 @@ test('a case in a folder below the test folder is named with the platform separa
   ]);
 });
 
-test('a run that is not its listing, a flaky case or a missing baseline is no result', (t) => {
+test('a run that is not its listing, a retried case or a missing baseline is no result', (t) => {
   const { root, runner } = world(t);
-  const shows: Case = ['a.spec.ts', 'toy › shows', 'passed'];
-  const listed = listing(root, [['a.spec.ts', 'toy', 'shows']]);
+  const shows: Entry = ['a.spec.ts', 'toy', 'shows'];
+  const broken: Entry = ['b.spec.ts', 'toy', 'broken', 'unexpected'];
+  const listed = listing(root, [shows]);
+  const both = listing(root, [shows, broken]);
   const functional = step('functional');
-  const refusals: readonly [string, Parameters<typeof runner.read>[0]][] = [
-    [
-      'missing_listing',
-      { report: junit([shows]), outputs: [], listing: null, step: functional, exit: 0 },
-    ],
-    [
-      'listing_mismatch',
-      {
-        report: junit([['a.spec.ts', 'toy › substitute', 'passed']]),
-        outputs: [],
-        listing: listed,
-        step: functional,
-        exit: 0,
-      },
-    ],
+  const read = (input: Partial<Parameters<typeof runner.read>[0]>) =>
+    runner.read({
+      report: report(root, [shows]),
+      outputs: [],
+      listing: listed,
+      step: functional,
+      exit: 0,
+      ...input,
+    });
+  const refusals: readonly [string, Partial<Parameters<typeof runner.read>[0]>][] = [
+    ['missing_listing', { listing: null }],
+    ['listing_mismatch', { report: report(root, [['a.spec.ts', 'toy', 'substitute']]) }],
     [
       'listing_mismatch',
+      { report: report(root, [['a.spec.ts', 'toy', 'shows', 'expected', 1, 'other']]) },
+    ],
+    ['listing_mismatch', { listing: both }],
+    // A retried pass is no pass, also next to a real failure that makes the exit code 1.
+    [
+      'retried_case',
       {
-        report: junit([['a.spec.ts', 'toy › shows', 'passed', 'other']]),
-        outputs: [],
-        listing: listed,
-        step: functional,
-        exit: 0,
+        report: report(root, [['a.spec.ts', 'toy', 'shows', 'flaky', 2], broken]),
+        listing: both,
+        exit: 1,
+      },
+    ],
+    ['retried_case', { report: report(root, [['a.spec.ts', 'toy', 'shows', 'expected', 2]]) }],
+    [
+      'unreadable_report',
+      {
+        report: report(
+          root,
+          [shows],
+          (document) => (document['stats'] = { expected: 2, unexpected: 0, flaky: 0, skipped: 0 }),
+        ),
       },
     ],
     [
-      'listing_mismatch',
-      {
-        report: junit([shows]),
-        outputs: [],
-        listing: listing(root, [
-          ['a.spec.ts', 'toy', 'shows'],
-          ['b.spec.ts', 'toy', 'more'],
-        ]),
-        step: functional,
-        exit: 0,
-      },
-    ],
-    // `--fail-on-flaky-tests`: a case that passed on a retry it set itself exits 1 without a failure.
-    [
-      'inconsistent_exit',
-      { report: junit([shows]), outputs: [], listing: listed, step: functional, exit: 1 },
+      'unreadable_report',
+      { report: report(root, [shows], (document) => delete document['stats']) },
     ],
     [
-      'foreign_file',
-      {
-        report: junit([['c.spec.ts', 'toy › shows', 'passed']]),
-        outputs: [],
-        listing: listed,
-        step: functional,
-        exit: 0,
-      },
+      'report_errors',
+      { report: report(root, [shows], (document) => (document['errors'] = [{ message: 'x' }])) },
     ],
+    [
+      'settings_mismatch',
+      { report: report(root, [shows], (document) => (config(document).rootDir = root)) },
+    ],
+    ['inconsistent_exit', { exit: 1 }],
+    ['foreign_file', { report: report(root, [['c.spec.ts', 'toy', 'shows']]) }],
     [
       'missing_baseline',
       {
-        report: junit([['b.spec.ts', 'toy › looks', 'passed']]),
-        outputs: [],
+        report: report(root, [['b.spec.ts', 'toy', 'looks']]),
         listing: listing(root, [['b.spec.ts', 'toy', 'looks']]),
         step: step('image'),
-        exit: 0,
       },
     ],
-    [
-      'foreign_step',
-      { report: junit([shows]), outputs: [], listing: listed, step: step(''), exit: 0 },
-    ],
+    ['foreign_step', { step: step('') }],
   ];
   for (const [code, input] of refusals)
-    assert.throws(() => runner.read(input), { name: 'PlaywrightReportRefusal', code }, code);
+    assert.throws(() => read(input), { name: 'PlaywrightReportRefusal', code }, code);
+  assert.deepEqual(read({}).cases, { total: 1, passed: 1, failed: 0, skipped: 0 });
+  assert.deepEqual(read({ report: report(root, [shows, broken]), listing: both, exit: 1 }).cases, {
+    total: 2,
+    passed: 1,
+    failed: 1,
+    skipped: 0,
+  });
   const unproven = playwrightRunner({ root, environment: {}, platform: 'win32' });
+  const looks: Entry = ['a.spec.ts', 'toy', 'looks'];
   assert.throws(
     () =>
       unproven.read({
-        report: junit([['a.spec.ts', 'toy › looks', 'passed']]),
+        report: report(root, [looks]),
         outputs: [],
-        listing: listing(root, [['a.spec.ts', 'toy', 'looks']]),
+        listing: listing(root, [looks]),
         step: step('image'),
         exit: 0,
       }),

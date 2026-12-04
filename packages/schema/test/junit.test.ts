@@ -59,13 +59,13 @@ test('a report as Node writes it reads into leaf cases with their suites and out
   const report = readJUnit(bytes(nodeShape));
   assert.equal(report.suites, 2);
   assert.deepEqual(
-    report.cases.map((entry) => [entry.suites, entry.host, entry.name, entry.file, entry.outcome]),
+    report.cases.map((entry) => [entry.suites, entry.name, entry.file, entry.outcome]),
     [
-      [['toy suite'], 'toy-host', 'adds', 'toy.test.ts', 'passed'],
-      [['toy suite'], 'toy-host', 'fails', 'toy.test.ts', 'failed'],
-      [['toy suite'], 'toy-host', 'later', 'toy.test.ts', 'skipped'],
-      [['toy suite', 'inner'], null, 'deep', 'toy.test.ts', 'passed'],
-      [[], null, 'top', 'toy.test.ts', 'passed'],
+      [['toy suite'], 'adds', 'toy.test.ts', 'passed'],
+      [['toy suite'], 'fails', 'toy.test.ts', 'failed'],
+      [['toy suite'], 'later', 'toy.test.ts', 'skipped'],
+      [['toy suite', 'inner'], 'deep', 'toy.test.ts', 'passed'],
+      [[], 'top', 'toy.test.ts', 'passed'],
     ],
   );
 });
@@ -81,11 +81,6 @@ test('reports as Vitest and Playwright write them read too', () => {
   );
   const playwright = readJUnit(bytes(playwrightShape));
   assert.deepEqual(playwright.cases[0]!.properties, [['toy', '1']]);
-  // Playwright names the project of a case in its suite's `hostname`.
-  assert.deepEqual(
-    playwright.cases.map((entry) => entry.host),
-    ['toy-host', 'toy-host'],
-  );
   assert.equal(playwright.cases[1]!.outcome, 'failed');
   assert.match(
     playwright.cases[1]!.output[0]!,

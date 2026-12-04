@@ -23,8 +23,6 @@ export type JUnitOutcome = 'passed' | 'failed' | 'errored' | 'skipped' | 'skippe
 /** One `<testcase>`, with the names of its enclosing `<testsuite>` elements, outermost first. */
 export interface JUnitCase {
   readonly suites: readonly string[];
-  /** The `hostname` of the case's innermost `<testsuite>` (Playwright's project), `null` without one. */
-  readonly host: string | null;
   readonly name: string;
   readonly classname: string | null;
   readonly file: string | null;
@@ -306,7 +304,7 @@ function outcomeOf(testcase: Element): JUnitOutcome {
   return 'passed';
 }
 
-function caseOf(testcase: Element, suites: readonly string[], host: string | null): JUnitCase {
+function caseOf(testcase: Element, suites: readonly string[]): JUnitCase {
   const name = attribute(testcase, 'name');
   if (name === null || name === '') refuse('invalid_report');
   const skip = testcase.children.find((child) => child.name === 'skipped');
@@ -319,7 +317,6 @@ function caseOf(testcase: Element, suites: readonly string[], host: string | nul
     }
   return {
     suites,
-    host,
     name,
     classname: attribute(testcase, 'classname'),
     file: attribute(testcase, 'file'),
@@ -427,17 +424,17 @@ export function readJUnit(bytes: Uint8Array): JUnitReport {
   checkSuiteCounters(root);
   const cases: JUnitCase[] = [];
   let suites = 0;
-  const visit = (parent: Element, names: readonly string[], host: string | null): void => {
+  const visit = (parent: Element, names: readonly string[]): void => {
     for (const child of parent.children) {
-      if (child.name === 'testcase') cases.push(caseOf(child, names, host));
+      if (child.name === 'testcase') cases.push(caseOf(child, names));
       else if (child.name === 'testsuite') {
         suites += 1;
         const name = attribute(child, 'name');
         if (name === null) refuse('invalid_report');
-        visit(child, [...names, name], attribute(child, 'hostname'));
+        visit(child, [...names, name]);
       }
     }
   };
-  visit(root, [], null);
+  visit(root, []);
   return { suites, cases };
 }

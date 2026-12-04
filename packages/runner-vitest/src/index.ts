@@ -63,6 +63,7 @@ export interface VitestRunner extends RunnerPlugin {
   readonly testKind: string;
   tests(): RunnerTests;
   readonly wholeSuite: boolean;
+  readonly reportExtension: string;
   obligations(members: readonly string[]): readonly RunnerObligation[];
   command(obligation: RunnerObligation, report: string): StepCommand;
   outputs(report: string): readonly string[];
@@ -175,25 +176,30 @@ function readListing(bytes: Uint8Array, root: string): Listed {
   return { cases, files };
 }
 
-const resultStatuses: ReadonlySet<string> = new Set([
-  'passed',
-  'failed',
-  'skipped',
-  'pending',
-  'todo',
-  'disabled',
-]);
+/** How a case ended, in the classes the JUnit report and the JSON results share. */
+type Ending = 'passed' | 'failed' | 'skipped';
+/** A case's identity with how it ended. */
+const ended = (key: string, ending: Ending) => JSON.stringify([key, ending]);
+const endings: Readonly<Record<string, Ending>> = {
+  passed: 'passed',
+  failed: 'failed',
+  skipped: 'skipped',
+  pending: 'skipped',
+  todo: 'skipped',
+  disabled: 'skipped',
+};
 
 /**
  * Vitest's JSON results, read for what the JUnit report does not show: a case that passed after a
- * failed attempt (its `failureMessages` keep the failure) refuses; per file, the passed cases must
- * be the ones the JUnit report counts as passed.
+ * failed attempt (its `failureMessages` keep the failure) refuses. Each case is read with its
+ * identity (file, `ancestorTitles` and `title` joined by ` > `, as the JUnit report names it) and how
+ * it ended.
  */
 function readResults(bytes: Uint8Array, root: string): ReadonlyMap<string, number> {
   const document = parse(bytes, 'unreadable_results');
   if (!isRecord(document) || !Array.isArray(document['testResults']))
     throw new VitestReportRefusal('unreadable_results');
-  const passed = new Map<string, number>();
+  const cases = new Map<string, number>();
   for (const result of document['testResults']) {
     if (
       !isRecord(result) ||
@@ -206,16 +212,21 @@ function readResults(bytes: Uint8Array, root: string): ReadonlyMap<string, numbe
       if (
         !isRecord(assertion) ||
         typeof assertion['status'] !== 'string' ||
-        !resultStatuses.has(assertion['status']) ||
+        !Object.hasOwn(endings, assertion['status']) ||
+        typeof assertion['title'] !== 'string' ||
+        !Array.isArray(assertion['ancestorTitles']) ||
+        !assertion['ancestorTitles'].every((title) => typeof title === 'string') ||
         !Array.isArray(assertion['failureMessages'])
       )
         throw new VitestReportRefusal('unreadable_results');
-      if (assertion['status'] !== 'passed') continue;
-      if (assertion['failureMessages'].length > 0) throw new VitestReportRefusal('retried_case');
-      add(passed, file);
+      const ending = endings[assertion['status']]!;
+      if (ending === 'passed' && assertion['failureMessages'].length > 0)
+        throw new VitestReportRefusal('retried_case');
+      const name = [...(assertion['ancestorTitles'] as string[]), assertion['title']].join(' > ');
+      add(cases, ended(identity(file, name), ending));
     }
   }
-  return passed;
+  return cases;
 }
 
 interface FileTally {
@@ -229,7 +240,7 @@ interface FileTally {
  * case's `classname` that path. Every case must come from a member; the report must agree with the
  * listing case by case (each listed case reported; each passed case listed; a case outside the
  * listing may only fail or be skipped, as a file that fails to load or a case skipped when listed);
- * the JSON results show no case passed on a retry and the same passed cases per file; the exit code
+ * the JSON results show no case passed on a retry and end every case as the report does; the exit code
  * must be 1 exactly when a case failed; a run without a case is no result.
  */
 export function readVitestEvidence(input: {
@@ -254,7 +265,7 @@ export function readVitestEvidence(input: {
   }
   const reported = new Map<string, number>();
   const passed = new Map<string, number>();
-  const passedPerFile = new Map<string, number>();
+  const outcomes = new Map<string, number>();
   const tallies = new Map<string, FileTally>();
   for (const testcase of cases) {
     const file = testcase.classname;
@@ -266,22 +277,33 @@ export function readVitestEvidence(input: {
     add(reported, key);
     const tally = tallies.get(file) ?? { cases: 0, failed: 0, skipped: 0 };
     tally.cases += 1;
-    if (testcase.outcome === 'failed' || testcase.outcome === 'errored') tally.failed += 1;
-    else if (testcase.outcome === 'skipped') tally.skipped += 1;
-    else {
-      add(passed, key);
-      add(passedPerFile, file);
-    }
+    const ending: Ending =
+      testcase.outcome === 'failed' || testcase.outcome === 'errored'
+        ? 'failed'
+        : testcase.outcome === 'skipped'
+          ? 'skipped'
+          : 'passed';
+    if (ending === 'failed') tally.failed += 1;
+    if (ending === 'skipped') tally.skipped += 1;
+    if (ending === 'passed') add(passed, key);
+    add(outcomes, ended(key, ending));
     tallies.set(file, tally);
   }
   for (const [key, count] of listed.cases)
     if ((reported.get(key) ?? 0) < count) throw new VitestReportRefusal('listing_mismatch');
   for (const [key, count] of passed)
     if (count > (listed.cases.get(key) ?? 0)) throw new VitestReportRefusal('listing_mismatch');
+  // The JSON results must be the JUnit report case by case and ending by ending; only a failing
+  // case of the report may be missing from them (Vitest writes a file that fails to load as a
+  // failing case of the report and as no case of the results).
   const results = readResults(input.results, input.root);
-  for (const file of new Set([...results.keys(), ...passedPerFile.keys()]))
-    if ((results.get(file) ?? 0) !== (passedPerFile.get(file) ?? 0))
+  for (const key of new Set([...results.keys(), ...outcomes.keys()])) {
+    const inResults = results.get(key) ?? 0;
+    const inReport = outcomes.get(key) ?? 0;
+    const failing = (JSON.parse(key) as [string, Ending])[1] === 'failed';
+    if (failing ? inResults > inReport : inResults !== inReport)
       throw new VitestReportRefusal('results_mismatch');
+  }
   const files = [...tallies]
     .sort(([left], [right]) => (left < right ? -1 : 1))
     .map(([path, tally]) => ({
@@ -351,9 +373,13 @@ export function vitestRunner(options: VitestRunnerOptions): VitestRunner {
           ),
         ),
       ].sort();
+      // Vitest's own configuration may select files of another pattern: without a single
+      // candidate there is no step whose listing could show them, so the suite is unknown.
+      if (files.length === 0) return { outcome: 'unknown' };
       return { outcome: 'found', files, definite: false };
     },
     wholeSuite: true,
+    reportExtension: 'xml',
     obligations: (members) => [{ name: '', members, capture: false }],
     command: (_obligation, report) => vitestTestCommand(requiredLauncher(), report),
     outputs: (report) => [resultsPath(report), report].sort(),

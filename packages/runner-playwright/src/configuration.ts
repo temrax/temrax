@@ -1,9 +1,10 @@
 // The project's Playwright configuration, read as text and never run (record 0004 decision 10).
 // Its tokens are read in a small static subset of JavaScript: anything outside it (a template
 // literal, an escape, a regular expression or division, a character beyond ASCII outside a string
-// or comment) leaves the configuration unread. Two readings use it: the test folder that decides
-// which files are Playwright's, and the positive proof that the configuration keeps capture as the
-// runner proves it.
+// or comment, a line end other than LF or CR LF) leaves the configuration unread. Two readings use
+// it: the test folder that decides which files are Playwright's, and the positive proof that the
+// configuration keeps capture as the runner proves it, which reads the configuration as a literal
+// of allowed settings only.
 import { existsSync, readFileSync } from 'node:fs';
 import { join, posix } from 'node:path';
 
@@ -14,8 +15,17 @@ export interface Token {
 
 const punctuators = new Set(['{', '}', '(', ')', '[', ']', ',', ':', ';', '.', '=', '!', '?']);
 
-/** The tokens of `text` in the static subset, or `null` for anything outside it. */
+/** JavaScript's line separator and paragraph separator, which also end a line comment. */
+const lineSeparators = [0x2028, 0x2029].map((code) => String.fromCharCode(code));
+
+/**
+ * The tokens of `text` in the static subset, or `null` for anything outside it. A line ends only at
+ * LF or CR LF: a lone CR or a line or paragraph separator, which JavaScript also reads as a line
+ * end, would let a comment end where this reading does not see it, so it leaves the text unread.
+ */
 export function tokenize(text: string): readonly Token[] | null {
+  if (/\r(?!\n)/u.test(text) || lineSeparators.some((separator) => text.includes(separator)))
+    return null;
   const tokens: Token[] = [];
   let index = 0;
   while (index < text.length) {
@@ -156,92 +166,153 @@ export function readConfiguration(root: string): Configuration {
   return { outcome: 'read', testDir: folder, tokens };
 }
 
-/**
- * The words a configuration may use and still capture as proven: the import of `defineConfig`,
- * the shape of the configuration and its projects, and settings that leave engine, executable,
- * headless mode and snapshot paths as Playwright's defaults. Any other word, a quoted key, a
- * spread, or any computation leaves capture unproven.
- */
-const captureWords: ReadonlySet<string> = new Set([
-  'import',
-  'from',
-  'export',
-  'default',
-  'defineConfig',
-  'true',
-  'false',
-  'testDir',
-  'projects',
-  'name',
-  'use',
-  'timeout',
-  'retries',
-  'workers',
-  'fullyParallel',
-  'forbidOnly',
-  'reporter',
-  'outputDir',
-  'expect',
-  'toHaveScreenshot',
-  'toMatchSnapshot',
-  'maxDiffPixels',
-  'maxDiffPixelRatio',
-  'threshold',
-  'animations',
-  'caret',
-  'scale',
-  'viewport',
-  'width',
-  'height',
-  'deviceScaleFactor',
-  'colorScheme',
-  'locale',
-  'timezoneId',
-  'baseURL',
-  'trace',
-  'screenshot',
-  'video',
-  'browserName',
-]);
-const capturePunctuators: ReadonlySet<string> = new Set([
-  '{',
-  '}',
-  '(',
-  ')',
-  '[',
-  ']',
-  ',',
-  ':',
-  ';',
-]);
+/** A literal value of the configuration: what the capture proof reads, never runs. */
+type Literal = string | number | boolean | readonly Literal[] | { readonly [key: string]: Literal };
 
 /**
- * Whether the configuration provably keeps capture as the runner proves it: every word on the
- * allow-list, `browserName` only as `'chromium'`, no quoted key, no spread, no operator or member
- * access, nothing taken from another module than `@playwright/test`. No configuration at all keeps
- * Playwright's defaults.
+ * The configuration as a literal, `null` for anything else: `import { defineConfig } from
+ * '@playwright/test'` at most, then `export default` an object literal, bare or as the one argument
+ * of `defineConfig`. Values are strings, numbers, `true`, `false`, arrays and objects with bare,
+ * unique keys; no name, call, member access, spread or operator can occur, so nothing is computed.
+ */
+function readLiteral(tokens: readonly Token[]): Literal | null {
+  let index = 0;
+  const take = (kind: Token['kind'], value?: string): Token | null => {
+    const token = tokens[index];
+    if (!is(token, kind, value)) return null;
+    index += 1;
+    return token!;
+  };
+  const value = (depth: number): Literal | null => {
+    if (depth > 16) return null;
+    const token =
+      take('string') ?? take('number') ?? take('identifier', 'true') ?? take('identifier', 'false');
+    if (token?.kind === 'string') return token.value;
+    if (token?.kind === 'number') return Number(token.value.replaceAll('_', ''));
+    if (token !== null) return token.value === 'true';
+    if (take('punctuator', '[')) {
+      const items: Literal[] = [];
+      while (!take('punctuator', ']')) {
+        const item = value(depth + 1);
+        if (item === null) return null;
+        items.push(item);
+        if (!take('punctuator', ',') && !is(tokens[index], 'punctuator', ']')) return null;
+      }
+      return items;
+    }
+    if (take('punctuator', '{')) {
+      const entries: Record<string, Literal> = {};
+      while (!take('punctuator', '}')) {
+        const key = take('identifier');
+        if (key === null || Object.hasOwn(entries, key.value) || !take('punctuator', ':'))
+          return null;
+        const item = value(depth + 1);
+        if (item === null) return null;
+        entries[key.value] = item;
+        if (!take('punctuator', ',') && !is(tokens[index], 'punctuator', '}')) return null;
+      }
+      return entries;
+    }
+    return null;
+  };
+  if (take('identifier', 'import')) {
+    if (
+      !take('punctuator', '{') ||
+      !take('identifier', 'defineConfig') ||
+      !take('punctuator', '}') ||
+      !take('identifier', 'from') ||
+      !take('string', '@playwright/test')
+    )
+      return null;
+    take('punctuator', ';');
+  }
+  if (!take('identifier', 'export') || !take('identifier', 'default')) return null;
+  const called = take('identifier', 'defineConfig') !== null;
+  if (called && !take('punctuator', '(')) return null;
+  if (!is(tokens[index], 'punctuator', '{')) return null;
+  const configuration = value(0);
+  if (configuration === null || (called && !take('punctuator', ')'))) return null;
+  take('punctuator', ';');
+  return index === tokens.length ? configuration : null;
+}
+
+/** What a setting may hold for capture to stay proven. */
+type Shape =
+  | 'string'
+  | 'number'
+  | 'boolean'
+  | { readonly only: string }
+  | { readonly fields: Readonly<Record<string, Shape>> }
+  | { readonly list: Shape };
+
+const use: Shape = {
+  fields: {
+    browserName: { only: 'chromium' },
+    viewport: { fields: { width: 'number', height: 'number' } },
+    deviceScaleFactor: 'number',
+    colorScheme: 'string',
+    locale: 'string',
+    timezoneId: 'string',
+    baseURL: 'string',
+    trace: 'string',
+    screenshot: 'string',
+    video: 'string',
+  },
+};
+const comparison: Shape = {
+  fields: {
+    maxDiffPixels: 'number',
+    maxDiffPixelRatio: 'number',
+    threshold: 'number',
+    animations: 'string',
+    caret: 'string',
+    scale: 'string',
+  },
+};
+/**
+ * The settings a capture-proven configuration may hold: none changes the engine (only Chromium),
+ * the executable, headless mode, snapshot paths or whether snapshots are compared.
+ */
+const captureShape: Shape = {
+  fields: {
+    testDir: 'string',
+    timeout: 'number',
+    retries: 'number',
+    workers: 'number',
+    fullyParallel: 'boolean',
+    forbidOnly: 'boolean',
+    reporter: 'string',
+    outputDir: 'string',
+    expect: {
+      fields: { timeout: 'number', toHaveScreenshot: comparison, toMatchSnapshot: comparison },
+    },
+    use,
+    projects: {
+      list: { fields: { name: 'string', use, timeout: 'number', retries: 'number' } },
+    },
+  },
+};
+
+function fits(value: Literal, shape: Shape): boolean {
+  if (shape === 'string' || shape === 'number' || shape === 'boolean')
+    return typeof value === shape;
+  if ('only' in shape) return value === shape.only;
+  if ('list' in shape) return Array.isArray(value) && value.every((item) => fits(item, shape.list));
+  if (typeof value !== 'object' || Array.isArray(value)) return false;
+  const record = value as { readonly [key: string]: Literal };
+  return Object.keys(record).every(
+    (key) => Object.hasOwn(shape.fields, key) && fits(record[key]!, shape.fields[key]!),
+  );
+}
+
+/**
+ * Whether the configuration provably keeps capture as the runner proves it: no configuration at all
+ * (Playwright's defaults), or one that reads as a literal (`readLiteral`) whose every setting is
+ * one `captureShape` allows. Anything else leaves capture unproven.
  */
 export function keepsCapture(configuration: Configuration): boolean {
   if (configuration.outcome !== 'read') return false;
-  const { tokens } = configuration;
-  return tokens.every((token, index) => {
-    const next = tokens[index + 1];
-    switch (token.kind) {
-      case 'identifier':
-        if (!captureWords.has(token.value)) return false;
-        return (
-          token.value !== 'browserName' ||
-          (is(next, 'punctuator', ':') && is(tokens[index + 2], 'string', 'chromium'))
-        );
-      case 'string':
-        return !is(next, 'punctuator', ':');
-      case 'number':
-        return true;
-      case 'punctuator':
-        return (
-          capturePunctuators.has(token.value) &&
-          !(token.value === ']' && is(next, 'punctuator', ':'))
-        );
-    }
-  });
+  if (configuration.tokens.length === 0) return true;
+  const literal = readLiteral(configuration.tokens);
+  return literal !== null && fits(literal, captureShape);
 }

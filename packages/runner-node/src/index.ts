@@ -55,6 +55,8 @@ export interface NodeRunner extends RunnerPlugin {
   tests(): RunnerTests;
   /** Its command names the members, so a group may be any of its files and is split into chunks. */
   readonly wholeSuite: boolean;
+  /** Node's JUnit report. */
+  readonly reportExtension: string;
   obligations(members: readonly string[]): readonly RunnerObligation[];
   command(obligation: RunnerObligation, report: string): StepCommand;
   outputs(report: string): readonly string[];
@@ -115,6 +117,7 @@ export function nodeRunner(options: NodeRunnerOptions): NodeRunner {
       return { outcome: 'found', files, definite: true };
     },
     wholeSuite: false,
+    reportExtension: 'xml',
     obligations: (members) => [{ name: '', members, capture: false }],
     command: (obligation, report) => nodeTestCommand(obligation.members, report),
     outputs: (report) => [report],

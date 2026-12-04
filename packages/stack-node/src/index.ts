@@ -69,9 +69,11 @@ function ownedTests(
 ): ReadonlyMap<string, readonly string[]> | null {
   const definite = new Map<string, string>();
   const candidates = new Map<string, string[]>();
+  const offeredBy = new Map<string, number>();
   for (const runner of runners) {
     const found = runner.tests();
     if (found.outcome !== 'found') return null;
+    if (runner.wholeSuite) offeredBy.set(runner.runner, found.files.length);
     for (const file of found.files)
       if (found.definite) {
         if (definite.has(file)) return null;
@@ -85,6 +87,10 @@ function ownedTests(
     if (offered.length !== 1) return null;
     owned.get(offered[0]!)!.push(file);
   }
+  // A whole-suite runner that offered files but keeps none would run a suite no step lists: its
+  // own configuration may still select files of its own, so the suite is unknown.
+  for (const [runner, offered] of offeredBy)
+    if (offered > 0 && owned.get(runner)!.length === 0) return null;
   return new Map([...owned].map(([runner, files]) => [runner, [...files].sort()]));
 }
 
@@ -165,7 +171,7 @@ export function nodeStack(options: NodeStackOptions): NodeStack {
           const label = parts.length === 1 ? base : `${base}-${index + 1}`;
           const share = { ...obligation, members: part };
           const step: StepDraft = testStep(runner, label, share);
-          const report = reportPath(label);
+          const report = reportPath(label, runner.reportExtension);
           answers.push({
             group,
             step,

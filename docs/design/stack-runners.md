@@ -25,7 +25,7 @@ stack and runner adapters share without importing each other: `isInside`, `findP
 
 **`vitest`** (whole suite). Vitest's configuration is code, which the adapter never runs. The
 runner offers the files Vitest's default pattern finds (`**/*.{test,spec}.?(c|m)[jt]s?(x)` without
-`node_modules` and `.git`) as candidates. Command: `node node_modules/vitest/vitest.mjs run
+`node_modules` and `.git`) as candidates; a Vitest that applies but finds no candidate is unknown, since its configuration may select files of another pattern that no step would list, and so is one whose candidates all belong to Playwright (`stack-node`: a whole-suite runner that offers files but keeps none). Command: `node node_modules/vitest/vitest.mjs run
 --reporter=junit --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json
 --retry=0 --allowOnly=false`; listing: `vitest list --json=<listing> --allowOnly=false`. So a file
 Vitest's configuration runs outside the candidates (another pattern, or a Playwright spec Vitest
@@ -34,8 +34,7 @@ listing must name at least one case; the report is read with the JUnit reader ag
 case (file and titles joined by `>`): every listed case reported, every passed case listed, a case
 outside the listing only failed or skipped (Vitest writes a file that fails to load as one failing
 case). A test may set its own retry, which `--retry=0` does not override and the JUnit report does
-not show: the JSON results do (a passed case with failure messages), so such a case refuses, and
-their passed cases per file must equal the report's. The exit code is 1 exactly when a case failed;
+not show: the JSON results do (a passed case with failure messages), so such a case refuses. The JSON results must end every case as the report does, case by case (file, `ancestorTitles` and `title` joined by `>`; passed, failed, skipped); only a failing case of the report may be missing from them (a file that fails to load). The exit code is 1 exactly when a case failed;
 a run without a case is no result.
 
 **`playwright`** (whole suite). Its test files are the spec files below the test folder its
@@ -51,14 +50,7 @@ listing is refused and the start blocks. Playwright's launcher lies below a scop
 the step argument grammar does not carry, so the command names the tool `playwright`, which the
 core resolves to the project's own Node running the launcher `findPackageBin(root,
 '@playwright/test', 'playwright', { carried: false })` gives. Playwright writes a report file only
-where an environment variable or its configuration says, so the report and the listing come on
-stdout (the protocol's `stdout` report source): `playwright test --reporter=junit --retries=0
---fail-on-flaky-tests --forbid-only --update-snapshots=none <selection>`, and the listing `test
---list --reporter=json --forbid-only <selection>`. A listing with errors (a spec that fails to load,
-a focused case) refuses. The report must equal the listing case by case: file, titles joined by
-`›` and project (the JUnit suite's `hostname`), each as often. A test that sets its own retries
-and passes on one fails the run (`--fail-on-flaky-tests`): its exit 1 without a failed case is no
-result.
+where an environment variable or its configuration says, so the report and the listing come on stdout (the protocol's `stdout` report source), both in Playwright's own JSON shape, read by one reader: `playwright test --reporter=json --retries=0 --forbid-only --update-snapshots=none <selection>` (report `<label>.json`), and the listing `test --list --reporter=json --forbid-only <selection>`. Playwright's JUnit report cannot tell a case that passed on a retry it set itself from a first-attempt pass; its JSON report keeps every attempt. A listing or report with errors (a spec that fails to load, a focused case) refuses. The report must equal the listing case by case: file, titles joined by `›` and project, each as often; every describe block and spec names the file of its file suite; a case passes only as `expected` after exactly one attempt (a `flaky` case, or a pass after more attempts, refuses, also next to a real failure); the report's own counts must be its cases.
 
 **Image obligations (record 0004 decision 6).** Image cases carry Playwright's tag `@image` (the
 grep form `.@image`, since an argument value may not start with `@`). A project without a baseline
@@ -69,9 +61,7 @@ image step with only them (`needs.capture`, `--grep=.@image`), both over the who
 list at least one case. The image step is qualified only under proven capture conditions: the
 installed `@playwright/test`, the headless shell its `playwright-core` names (a revision of digits)
 installed as a folder in the browser store (an absolute path), no headed or debug switch, and a
-configuration proven by a positive list to keep engine, executable, headless mode and snapshot
-paths as Playwright's defaults (only allowed words, `browserName` only `'chromium'`, no quoted key,
-no spread, no operator or member access); otherwise `capture_unproven` blocks that step alone. Its
+configuration proven to keep engine, executable, headless mode and snapshot paths as Playwright's defaults: it reads as a literal (`import { defineConfig } from '@playwright/test'` at most, then `export default` an object literal, bare or as the one argument of `defineConfig`; values only strings, numbers, booleans, arrays and objects with bare unique keys; no name, call, member access, spread or operator), and every setting is one of a fixed shape (top level, `expect`, `use` with `browserName` only `'chromium'`, projects with name, `use`, timeout and retries); otherwise `capture_unproven` blocks that step alone. Its
 evidence carries the capture fingerprint (SHA-256 of those facts and the platform) and per passing
 case an image entry whose `capture` digest binds the fingerprint and the spec's baselines for the
 platform; a passing image case of a spec without baselines refuses. A functional step carries no
