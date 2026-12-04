@@ -206,7 +206,17 @@ export function exerciseHelper(): HelperExercise {
   const executable = artifact.path;
   const ran = { executable, sha256: artifact.sha256 };
   if (process.platform !== 'win32') return { ...ran, steps, failure: null };
-  const birth = helperCall(executable, ['birth', String(process.pid)]);
+  // The version passes the one check immediately before every verb.
+  const checked = (): string | HelperFailureRecord => {
+    try {
+      return checkedHelper(artifact, windowsBuilder);
+    } catch (error) {
+      return buildFailure(error, executable);
+    }
+  };
+  const first = checked();
+  if (typeof first !== 'string') return { ...ran, steps, failure: first };
+  const birth = helperCall(first, ['birth', String(process.pid)]);
   if (birth.status !== 0 || !windowsCreated.test(birth.stdout))
     return {
       ...ran,
@@ -218,7 +228,9 @@ export function exerciseHelper(): HelperExercise {
     ['identity', [String(process.pid), birth.stdout]],
     ['cleanup', [randomUUID()]],
   ] as const) {
-    const answer = helperCall(executable, [verb, ...args]);
+    const path = checked();
+    if (typeof path !== 'string') return { ...ran, steps, failure: path };
+    const answer = helperCall(path, [verb, ...args]);
     if (answer.status !== 0) return { ...ran, steps, failure: answer.failure().record };
     steps.push(verb);
   }

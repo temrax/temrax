@@ -6,7 +6,9 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { isPathText } from '@temrax/core';
 import { callCause, classifyHelper, LaunchUnconfirmed, recordFirstCause } from '../helper.ts';
-import { prepare } from './compiler.ts';
+import { posixBuilder, prepare } from './compiler.ts';
+import { checkedHelper } from '../artifact.ts';
+import type { HelperArtifact } from '../artifact.ts';
 import {
   canonicalPath,
   directory,
@@ -32,18 +34,17 @@ export async function start(
   slot = canonicalPath(resolve(slot));
   // Before the reservation exists: a helper failure proves the job never started.
   const artifact = prepare();
-  const executable = artifact.path;
   const { ticket, launch } = reserve(slot, command, requestId, timeout, artifact);
   if (!launch) return ticket;
   try {
-    return await launchReserved(executable, ticket, command, timeout);
+    return await launchReserved(artifact, ticket, command, timeout);
   } catch (error) {
     throw new LaunchUnconfirmed(ticket, error);
   }
 }
 
 async function launchReserved(
-  executable: string,
+  artifact: HelperArtifact,
   ticket: Ticket,
   command: Command,
   timeout: number,
@@ -56,7 +57,7 @@ async function launchReserved(
   let errors = (): Buffer => Buffer.alloc(0);
   const failed = (report: Parameters<typeof callCause>[2]) => {
     const failure = classifyHelper(
-      callCause('keeper', executable, { stderr: errors(), ...report }),
+      callCause('keeper', artifact.path, { stderr: errors(), ...report }),
       since,
     );
     // The launch's failure is the job's first cause, recorded before anything else can fail.
@@ -70,8 +71,9 @@ async function launchReserved(
   };
   let child;
   try {
+    // The version passes the one check immediately before the launch.
     child = spawn(
-      executable,
+      checkedHelper(artifact, posixBuilder),
       [
         folder,
         ticket.token,

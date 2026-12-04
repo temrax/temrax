@@ -326,8 +326,15 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
     !versionName.test(sha256)
   )
     throw new Error('artifact-unavailable');
-  checkedFolder(variant, builder);
-  checkedFolder(version, builder);
+  try {
+    checkedFolder(variant, builder);
+    checkedFolder(version, builder);
+  } catch (error) {
+    // A refusal of the store's check keeps its cause; a folder that is gone or unreadable is a
+    // version that is not available.
+    if (error instanceof HelperFailure) throw error;
+    throw new Error('artifact-unavailable');
+  }
   try {
     const sum = join(version, SUM);
     if (!lstatSync(sum).isFile() || readFileSync(sum, 'utf8') !== sha256)
@@ -381,10 +388,12 @@ export function releaseArtifact(artifact: HelperArtifact, token: string): void {
 const tokenName = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 // Whether the job a reference names can no longer need its version: its job directory is gone, or
-// a later generation was reserved there (the next start's check of the previous job and every
-// inspection of the latest job run the recorded version, a confirmed end included). Anything else,
-// a generation not yet reserved and anything unreadable included, counts as live.
-function referenceEnded(job: string): boolean {
+// the next generation there is a published reservation of another job (a real folder whose
+// `request` record names another token, in the form either platform writes). The next start's
+// check of the previous job and every inspection of the latest job run the recorded version, a
+// confirmed end included. Anything else, a file, a link or an empty folder under that name, a
+// generation not yet reserved and anything unreadable, counts as live.
+function referenceEnded(token: string, job: string): boolean {
   const generation = /^generation-([1-9][0-9]{0,15})$/.exec(basename(job))?.[1];
   if (generation === undefined) return false;
   const directory = dirname(job);
@@ -393,11 +402,39 @@ function referenceEnded(job: string): boolean {
   } catch (error) {
     return absent(error);
   }
+  const next = reservedToken(join(directory, 'generation-' + (Number(generation) + 1)));
+  return next !== undefined && next !== token;
+}
+
+// The token of the published reservation in `folder`, read exactly from its `request` record
+// (Windows: five lines, request ID and token first; Linux: a JSON object with `id` and `token`);
+// `undefined` for anything else.
+function reservedToken(folder: string): string | undefined {
   try {
-    lstatSync(join(directory, 'generation-' + (Number(generation) + 1)));
-    return true;
+    if (!lstatSync(folder).isDirectory()) return undefined;
+    const file = join(folder, 'request');
+    const entry = lstatSync(file);
+    if (!entry.isFile() || entry.size > MAX_RECORD_BYTES) return undefined;
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(readFileSync(file));
+    let id: unknown;
+    let token: unknown;
+    if (text.startsWith('{')) {
+      const value: unknown = JSON.parse(text);
+      if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined;
+      ({ id, token } = value as Record<string, unknown>);
+    } else {
+      const lines = text.split('\n');
+      if (lines.length !== 5) return undefined;
+      [id, token] = lines;
+    }
+    return typeof id === 'string' &&
+      tokenName.test(id) &&
+      typeof token === 'string' &&
+      tokenName.test(token)
+      ? token
+      : undefined;
   } catch {
-    return false;
+    return undefined;
   }
 }
 
@@ -440,7 +477,7 @@ function liveKeys(
       !isAbsolute(record.job)
     )
       return null;
-    if (referenceEnded(record.job)) {
+    if (referenceEnded(name, record.job)) {
       if (removeEnded) removeQuietly(file);
     } else keys.add(record.key);
   }

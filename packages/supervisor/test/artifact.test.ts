@@ -3,6 +3,7 @@
 // builder on every platform; the real supervisor cases run on Windows and Linux. Paths are the
 // test's own.
 import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
+import { injected } from './support/inject.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -312,6 +313,19 @@ test(
   },
 );
 
+// A published reservation in `folder` as each platform's supervisor writes its request record.
+function reserve(folder: string, form: 'windows' | 'linux', token = randomUUID()): string {
+  mkdirSync(folder);
+  const id = randomUUID();
+  writeFileSync(
+    join(folder, 'request'),
+    form === 'windows'
+      ? [id, token, 'invented-fingerprint', '4242', '133000000000000000'].join('\n')
+      : JSON.stringify({ id, token, command: 'invented', parent: { pid: 4242, created: 'x' } }),
+  );
+  return token;
+}
+
 // A job directory with one generation that references `artifact` as a job would.
 function referencingJob(t: TestContext, artifact: ReturnType<typeof provisionHelper>) {
   const jobs = privateTestFolder('temrax-artifact-job-');
@@ -332,8 +346,8 @@ test('pruning removes only versions no live job references', supported, (t) => {
   const variant = variantFolder(invented().builder);
   const live = referencingJob(t, old);
   const finished = referencingJob(t, ended);
-  // A job whose directory holds a later generation no longer needs its version.
-  mkdirSync(join(finished.jobs, 'generation-2'));
+  // A job whose directory holds a later reservation of another job no longer needs its version.
+  reserve(join(finished.jobs, 'generation-2'), 'windows');
   // A job that ended (its receipt written) and is still the latest in its directory keeps it: its
   // inspection and the next start's check run the recorded version.
   const lastVersion = provisionHelper(invented('invented latest').builder);
@@ -735,5 +749,97 @@ test(
     });
     writeFileSync(sum, recorded);
     assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+  },
+);
+
+test('a reference ends only on a published later reservation of another job', supported, (t) => {
+  freshHelperStore(t);
+  const old = provisionHelper(invented('invented old').builder);
+  const current = provisionHelper(invented('invented current').builder);
+  const variant = variantFolder(checker);
+  const look = referencingJob(t, old);
+  const next = join(look.jobs, 'generation-2');
+  // Not a reservation: a file, an empty folder, a link to a reservation, a request of another
+  // form, or the same job's own token under the next name. The version stays.
+  const elsewhere = privateTestFolder('temrax-artifact-elsewhere-');
+  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+  reserve(join(elsewhere, 'generation-2'), 'windows');
+  const cases: [string, () => void][] = [
+    ['file', () => writeFileSync(next, 'invented')],
+    ['empty folder', () => mkdirSync(next)],
+    [
+      'link',
+      () => symlinkSync(join(elsewhere, 'generation-2'), next, windows ? 'junction' : 'dir'),
+    ],
+    [
+      'other form',
+      () => {
+        mkdirSync(next);
+        writeFileSync(join(next, 'request'), 'invented\nrecord');
+      },
+    ],
+    ['own token', () => reserve(next, 'linux', look.token)],
+  ];
+  for (const [, make] of cases) {
+    make();
+    assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), []);
+    assert.ok(existsSync(old.path));
+    rmSync(next, { recursive: true, force: true });
+  }
+  // A published reservation of another job, in either platform's form: the version goes.
+  for (const form of ['linux', 'windows'] as const) {
+    const again = provisionHelper(invented('invented ' + form).builder);
+    const job = referencingJob(t, again);
+    reserve(join(job.jobs, 'generation-2'), form);
+    assert.ok(pruneHelpers(variant, current.key, checker, 0).includes(again.key));
+  }
+});
+
+test(
+  'Windows: an inspection checks its version before every helper call; a changed one ends nothing',
+  { skip: !windows },
+  async (t) => {
+    freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-calls-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const ticket = await hostSupervisor.start(folder, {
+      executable: process.execPath,
+      cwd: folder,
+      args: ['-e', 'setInterval(() => {}, 1000)'],
+    });
+    const until = Date.now() + 10000;
+    while (hostSupervisor.inspect(ticket).state !== 'running' && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    // The helper dies without a receipt: inspection proves its death, cleans up and confirms the
+    // root gone, three calls in a row.
+    const keeper = Number(
+      readFileSync(join(folder, 'generation-1', 'keeper'), 'utf8').split('\n')[1],
+    );
+    process.kill(keeper);
+    const sum = join(dirname(jobArtifact(ticket)!.path), 'sha256');
+    const recorded = readFileSync(sum);
+    // The version's digest record changes after the first call: no later call runs, no end.
+    let calls = 0;
+    const state = await injected(
+      {
+        spawnSync: (original, file, args, ...rest) => {
+          const answer = (original as (...all: unknown[]) => unknown)(file, args, ...rest);
+          if (++calls === 1) writeFileSync(sum, 'ab'.repeat(32));
+          return answer;
+        },
+      },
+      () => hostSupervisor.inspect(ticket),
+    );
+    assert.equal(calls, 1);
+    assert.deepEqual(state, { state: 'unconfirmed', reason: 'artifact-unavailable' });
+    // With its own record back, the same inspection cleans up and proves the end.
+    writeFileSync(sum, recorded);
+    const deadline = Date.now() + 10000;
+    let after = hostSupervisor.inspect(ticket);
+    while (after.state !== 'crash-cleanup' && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      after = hostSupervisor.inspect(ticket);
+    }
+    assert.equal(after.state, 'crash-cleanup');
   },
 );
