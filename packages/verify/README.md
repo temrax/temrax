@@ -380,8 +380,8 @@ not exactly the admitted steps (each once and unchanged), `profile_mismatch` whe
 tools do not give the binding's profile digest (`environmentProfileDigest`: every variable by name
 with the SHA-256 of its value, every tool with the SHA-256 of its executable and of each absolute file
 among its arguments, read now) or the environment is empty, `tree_changed` when the checkout is no
-longer exactly clean at the bound head (as admission checked it: no foreign file either), and
-`journal_inside_checkout`.
+longer exactly clean at the bound head (as admission checked it: no foreign file either), `journal_inside_checkout`, and
+`unbound_records` when reuse or known-failing steps are asked for without the plan's own records.
 
 One check decides, before the start and before and after every dispatch, whether the run still has
 what the binding names: the checkout's `HEAD` is the bound head; its tree is on disk unchanged; its
@@ -466,6 +466,62 @@ readability); the end time. `readExecutionRecord(text)` reads it exactly: a poli
 recorded block record, a helper class only with its own failure, no exit code without an end. It
 stays on the host: it holds the helper's path and the cause as the operating system gave it, unlike
 the shared records.
+
+### Reuse of original results (REQ-VERIFY-007, REQ-VERIFY-008, REQ-VERIFY-010, claim 3)
+
+Reuse is asked for with `reuse: { grant, resume }` and the plan's `records` (its base plan,
+contract head and approval store, whose digests must be the binding's, else the run refuses
+`unbound_records` before anything starts). It happens only under a **tier-3 grant** (record 0004
+decision 8, REQ-STACK-003): `{ adapter, version, evidence }`, the stack adapter and version qualified
+for evidence reuse and the SHA-256 of the bench acceptance evidence that qualifies it. The grant
+comes from the installation's protected configuration only, never from a candidate or an adapter;
+it covers the plan only when it names the base plan's adapter and version and its evidence is a
+digest. No adapter has one yet: a real grant needs bench acceptance evidence. Without a covering
+grant, a reuse request runs every obligation fresh (`reuse.state` `tier_unqualified`; `not_requested`
+when none was asked), a resume included: tiers 1 and 2 take over no evidence.
+
+Under a grant, the journals of every earlier run in the journal folder are read exactly, with every
+dispatch, step and execution record they name from the evidence store and every obligation from the
+base plan its dispatch's binding names in the approval store. Anything that cannot be read makes
+`reuse.state` `journal_unreadable` and every obligation runs fresh. For each qualified obligation
+without resources, the bound state is checked, then the candidates are the passed first-attempt
+fresh results of the same obligation (by identity) in earlier runs (only of `resume` when it names
+a run), newest first. A candidate stands for the obligation only when, in this order:
+
+1. its receipt is complete: its execution record says `ended` with exit code 0, no stop, the tree
+   intact and the job directory free; for a test a report and case counts; an outputs manifest
+   exactly when the step has outputs; and every artifact it names is in the store with its digest
+   (`incomplete_receipt`);
+2. it ran on the same host, platform and architecture (`other_host`; results of another host need
+   separate evidence of equivalence);
+3. its binding names the same package, contract head and environment profile (`binding_changed`);
+4. its effective inputs, environment and tool are identical (`inputs_changed`): the inputs are the
+   step's input scope and every tracked file and link within it by path, mode and object (a change
+   outside the scope keeps them; ignored files are not part of them);
+5. its head and base are ancestors of the current ones (`not_ancestor`);
+6. the step's outputs on disk equal its outputs manifest (`outputs_changed`);
+7. no dispatch of an overlapping obligation started at or after it (in any run, this one included)
+   without a passed recorded completion with the tree intact: no failure, stop, interruption, retry
+   or open start (`newer_failure`). Obligations overlap when they are the same, or test steps of the
+   same runner and test kind that share a member.
+
+The first candidate that stands is taken over: a `step-record` with origin `reused`, outcome
+`passed`, attempt 1, no receipt and the original (its record digest, run, head, tree and base) is
+stored, the obligation passes with the original's case counts, and nothing runs and nothing is
+journalled (only fresh dispatches are). Otherwise the obligation runs fresh and `reuse.fresh` names
+its reason (`no_original` when there was no candidate, else the last candidate's refusal). A
+`resume` is a new run whose originals come from the named run only: it reruns exactly the
+obligations without a usable original there (REQ-VERIFY-010; deviations from the bound plan cannot
+start, since every run starts from an admitted plan).
+
+### Known-failing steps (REQ-VERIFY-012)
+
+`knownFailing` names step identities from the trusted store the aggregate run refreshes. Before
+merge such a step runs only when something protects it: a criterion it is bound to, a risk class of
+the contract head it covers, a member that is a criterion test of the contract head or a changed path
+of the plan, or a group that holds it and runs for a consumer of the change (`affected`), a risk, a
+criterion or a changed test under the approval. Otherwise it is `known_failing`: not dispatched, not
+red, and the run is decided by the other obligations.
 
 ### Local evidence store
 
