@@ -77,6 +77,8 @@ test('the node adapter answers through the supervisor and its test step is read 
   assert.equal(described.outcome, 'answered');
   assert.deepEqual(described.outcome === 'answered' && described.output.runners, [
     { runner: 'node', runnerVersion: 1 },
+    { runner: 'playwright', runnerVersion: 1 },
+    { runner: 'vitest', runnerVersion: 1 },
   ]);
   const affected = await node.affected(['test/a.test.mjs']);
   assert.equal(affected.outcome, 'answered');
@@ -129,9 +131,27 @@ test('a report that was never written is no result', async (t) => {
 });
 
 test('an adapter the installation does not have gives no answer', async (t) => {
-  const { adapter } = world(t, toyFiles);
-  assert.deepEqual(await adapter('python').describe(), {
+  const { project, execution, environment } = world(t, toyFiles);
+  // Both calls share one lane: the installed adapter answering through the same supervisor is the
+  // positive control, so a launcher the host blocks cannot make this test pass.
+  const lane = execution();
+  const through = (name: string) =>
+    stackAdapter(
+      {
+        exchange: (request) =>
+          supervisedStackTransport({
+            execution: lane,
+            node: process.execPath,
+            adapter: name as InstalledStack,
+            cwd: project,
+            environment,
+          }).exchange(request),
+      },
+      tree,
+    );
+  assert.deepEqual(await through('python').describe(), {
     outcome: 'invalid',
     reason: 'transport_failed',
   });
+  assert.equal((await through('node').describe()).outcome, 'answered');
 });

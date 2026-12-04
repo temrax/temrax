@@ -16,7 +16,7 @@ import {
 
 function project(t: TestContext, files: Readonly<Record<string, string>>): string {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'temrax-runner-node-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
   for (const [path, text] of Object.entries(files)) {
     mkdirSync(dirname(join(root, path)), { recursive: true });
     writeFileSync(join(root, path), text);
@@ -83,7 +83,9 @@ test('the runner qualifies only the step it builds', () => {
 
 test('the runner has no list mode: its inventory comes from the run', () => {
   const runner = nodeRunner({ root: tmpdir() });
-  assert.equal(runner.listing(['a.test.mjs'], '.temrax/reports/node.list.json'), null);
+  const [obligation] = runner.obligations(['a.test.mjs']);
+  assert.deepEqual(obligation, { name: '', members: ['a.test.mjs'], capture: false });
+  assert.equal(runner.listing(obligation!, '.temrax/reports/node.list.json'), null);
 });
 
 test('the test script is read by its grammar; any other shape is unknown, never empty', () => {
@@ -149,7 +151,11 @@ test('test files are found as Node finds them, node_modules left out', (t) => {
     relative(root, entry.file!).split(sep).join('/'),
   );
   assert.deepEqual([...new Set(ran)].sort(), found);
-  assert.deepEqual(nodeRunner({ root }).tests(), { outcome: 'found', files: found });
+  assert.deepEqual(nodeRunner({ root }).tests(), {
+    outcome: 'found',
+    files: found,
+    definite: true,
+  });
 });
 
 test('a broken manifest has unknown tests; a project of another tool has none of this runner', (t) => {
@@ -161,7 +167,7 @@ test('a broken manifest has unknown tests; a project of another tool has none of
     const other = project(t, { 'package.json': manifest });
     assert.deepEqual(
       nodeRunner({ root: other }).tests(),
-      { outcome: 'found', files: [] },
+      { outcome: 'found', files: [], definite: true },
       manifest,
     );
   }
@@ -193,5 +199,6 @@ test('a test file Node would read as an option makes the suite unknown, never a 
   assert.deepEqual(nodeRunner({ root: nested }).tests(), {
     outcome: 'found',
     files: ['test/--x.test.mjs'],
+    definite: true,
   });
 });
