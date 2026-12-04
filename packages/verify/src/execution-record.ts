@@ -95,6 +95,15 @@ const isDigest = (value: unknown) => typeof value === 'string' && digestPattern.
 const isTimestamp = (value: unknown) =>
   typeof value === 'string' && timestampPattern.test(value) && Number.isFinite(Date.parse(value));
 
+function isCanonical(value: unknown, text: string): boolean {
+  try {
+    return canonicalJson(value) === text;
+  } catch {
+    // A number that is no safe integer has no canonical form.
+    return false;
+  }
+}
+
 function hasReservedKey(value: unknown): boolean {
   if (Array.isArray(value)) return value.some(hasReservedKey);
   if (!isObject(value)) return false;
@@ -229,7 +238,7 @@ export function readExecutionRecord(text: string): ExecutionRecord {
   } catch {
     throw invalid();
   }
-  if (!isObject(value) || hasReservedKey(value) || canonicalJson(value) !== text) throw invalid();
+  if (!isObject(value) || hasReservedKey(value) || !isCanonical(value, text)) throw invalid();
   if (!isInteger(value.schemaVersion) || value.schemaVersion < 1) throw invalid();
   if (value.schemaVersion !== 1) throw new ExecutionRecordRefusal('unsupported_version');
   checkRecord(value);

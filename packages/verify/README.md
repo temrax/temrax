@@ -2,9 +2,10 @@
 
 Verification in the Evidence context: the base plan, impact selection over the stack adapter's
 answers and a test graph, the binding of a verification plan, plan approval as a Git object, the
-start rule for an approved plan, checker provenance and the mixed-change guard. Dependency table row
-8: it depends on `@temrax/schema` and `@temrax/core` only (the supervisor and slots join with
-execution). Execution, reuse, the recheck, the marker and the `verify` command build on it.
+start rule for an approved plan, checker provenance, the mixed-change guard and the execution of an
+admitted plan with its journal. Dependency table row 8: it depends on `@temrax/schema`,
+`@temrax/core`, `@temrax/supervisor` and `@temrax/slots` (processes and slots only through their
+public entries). Reuse, the recheck, the marker and the `verify` command build on it.
 
 The records are those of `@temrax/schema/verify` (version 1); see
 [the design note](../../docs/design/verify-contracts.md).
@@ -362,6 +363,89 @@ plain records with exactly the own keys `path` (a string) and `class` (`null` or
 path, names another or names one twice refuses `layout_incomplete`. Product code is a changed path that is not a
 rule path and has a path class. A change with rule paths and product code refuses `mixed_change`
 with both lists in the order of `changed`; any other change passes.
+
+## Execution (REQ-VERIFY-007, REQ-VERIFY-011, REQ-VERIFY-013, claim 18)
+
+`executePlan(input)` runs the obligations of an admitted plan (`admitPlan` answered `admitted`).
+Its input is the admission, one obligation per admitted step (the step, the runner's qualification
+and where its report comes from, as the stack adapter's `steps` answer gives them), the checkout of
+the bound tree with its Git executable, the trusted stack adapter bound to the same tree, the slot
+API, the environment profile (tools by name with an absolute executable and leading arguments, and
+the explicit environment of every step), the evidence store, an absolute journal folder outside the
+checkout and what the entry layer knows of the host (platform, architecture, a SHA-256 pseudonym, the
+supervisor's helper of a hold from its records, the application-control state).
+
+It refuses before anything starts, journal included: `unbound_obligations` when the obligations are
+not exactly the admitted steps (each once and unchanged), `profile_mismatch` when the environment and
+tools do not give the binding's profile digest (`environmentProfileDigest`: every variable by name
+with the SHA-256 of its value, every tool with the SHA-256 of its executable and of each absolute file
+among its arguments) or the environment is empty, `tree_changed` when the checkout no longer holds
+the bound head and tree, and `journal_inside_checkout`.
+
+Then, build steps first, then static steps, then tests, window steps last:
+
+- A `blocked` qualification blocks that obligation alone; it is never dispatched, the others still
+  run and the plan stays as it is. An unknown tool (`tool_unresolved`), an output or report path that
+  is tracked, holds tracked files or lies behind a link (`output_unsafe`), and a test step without a
+  report source (`no_results`) block the same way.
+- Every command runs in a slot hold through the slot API, and so through the supervisor: the load
+  slot, or the exclusive window for a step that needs it (the load hold is released first). The bound
+  head and tree are checked before and after each dispatch; stale outputs and the report are removed
+  and the report's folder created before it.
+- Each dispatch is a `dispatch` record (run, sequence, step, attempt, binding, approval, the digests
+  of the effective inputs, environment and tool, the slot hold) stored in the evidence store and
+  journalled before the command starts.
+- A recorded completion (a confirmed end with an exit code) gets a `step-record` with its receipt:
+  dispatch, end time, exit code, the report's digest, the case counts the trusted adapter read from
+  it and the digest of an outputs manifest. A test step passes only with exit code 0, a report, at
+  least one passed and no failed case, and for an image step its own capture evidence; otherwise it
+  is red (a failing exit code or failed cases) or blocked `no_results`, never green.
+- Every dispatch also gets an execution record (below). A dispatch without a recorded completion (a
+  launch refused or failed, a helper failure, an unconfirmed end, an end without an exit code) gets
+  no receipt: its journal entry is `interrupted`, and the run stops.
+- A failing test runs once more as attempt 2 with its own dispatch; both attempts stay in the
+  journal. A step bound to a risk class or a criterion, and a build or static step, is not retried.
+  Red evidence ends the run; the remaining obligations are `not_run`. A helper, supervisor or slot
+  failure is never retried.
+- An unconfirmed end keeps its hold and job directory: the hold is never released and is named in
+  `locked`.
+
+The result names each obligation's outcome (`passed`, `failed`, `blocked` with a reason, `not_run`),
+its attempts with the digests of their records, and the run's verdict in the reasons of the verify
+result format: `passed` only when every obligation passed and at least one case passed, `failed`
+with `red_evidence`, else `blocked` (`runner_unqualified`, `window_missing`, `no_results`,
+`interrupted`, `stale_plan`).
+
+### Journal
+
+`<journal folder>/<run>/journal`, created for a new run only, append-only, each line flushed to disk
+before the call returns. The first line is the header (`entry` `run`, `schemaVersion` 1, `run`);
+then `start` (sequence 1, 2, 3…, dispatch digest), and for each start at most one terminal entry:
+`end` (dispatch, step record and execution record digests) or `interrupted` (dispatch and execution
+record digests). Every line is canonical JSON. `readJournal(text, run)` and `loadJournal(root, run)`
+read it exactly: `unsupported_version` for another version, `invalid_journal` for anything else; a
+start without a terminal entry is an interruption, and a last line without its line end is a write
+the run did not finish (`torn`), not an entry.
+
+### Execution record
+
+`verify-execution` version 1, canonical JSON in the evidence store, named by the journal: the
+dispatch digest; the outcome class `ended` (with the exit code, or `null` when the supervisor
+confirmed the end without one), `launch_refused`, `helper_start_failed`, `policy_blocked` or
+`end_unconfirmed`; the helper failure as the supervisor reported it (call, executable, code, errno,
+status, signal, detail, proof state and the policy block record); `jobDirectory` (`locked` exactly
+for an unconfirmed end); `tree` (`intact`, `changed` or `unknown` after the command); the environment
+(platform, architecture, host pseudonym, helper path and SHA-256, application-control state and log
+readability); the end time. `readExecutionRecord(text)` reads it exactly: a policy block only with a
+recorded block record, a helper class only with its own failure, no exit code without an end. It
+stays on the host: it holds the helper's path and the cause as the operating system gave it, unlike
+the shared records.
+
+### Local evidence store
+
+`localEvidenceStore(folder)`: the `local` destination of `EvidenceStore`, files named by their
+SHA-256 below an absolute folder, written under a temporary name and renamed into place, never
+updated; an entry changed on disk is refused on reading (`readEvidence`) and never written over.
 
 ## Refusals
 

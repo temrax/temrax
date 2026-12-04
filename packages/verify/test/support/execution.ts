@@ -1,7 +1,17 @@
 // An admitted toy plan with everything execution needs: scripted slots whose holds record every
 // command they are given (the execution witness), a toy stack adapter that reads toy reports, a
 // local evidence store, a journal folder and a toy host. Reports, paths and values are invented.
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { EvidenceStore, StackAdapter, StackResult } from '@temrax/core/evidence';
@@ -98,7 +108,9 @@ export interface ExecutionWorld {
 const memberOf = (step: StepBody) =>
   step.class === 'build'
     ? 'build'
-    : step.members[0]!.split('/')
+    : step.command.args
+        .at(-1)!
+        .split('/')
         .at(-1)!
         .replace(/\.test\.ts$/u, '');
 
@@ -280,4 +292,31 @@ export function groupsWithCriterion(groups: readonly AdapterGroup[]): AdapterGro
         }
       : group,
   );
+}
+
+/**
+ * A fresh folder below the temporary folder, in its long path form, that on Windows only the user
+ * may write to, as the supervisor requires of the folders it builds its helper in.
+ */
+export function ownedFolder(context: TestContext, prefix: string): string {
+  const folder = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
+  context.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+  if (process.platform === 'win32') {
+    const system = (tool: string) => join(process.env.SystemRoot!, 'System32', tool);
+    const sid = /"(S-1-[0-9-]+)"\s*$/iu.exec(
+      execFileSync(system('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
+        encoding: 'utf8',
+        windowsHide: true,
+      }),
+    )![1]!;
+    execFileSync(
+      system('icacls.exe'),
+      [folder, '/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'],
+      {
+        stdio: 'ignore',
+        windowsHide: true,
+      },
+    );
+  }
+  return folder;
 }

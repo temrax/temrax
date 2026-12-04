@@ -83,6 +83,15 @@ function hasReservedKey(value: unknown): boolean {
   );
 }
 
+/** Whether `text` is the canonical form of `value`; a number that is no safe integer has none. */
+function isCanonical(value: unknown, text: string): boolean {
+  try {
+    return canonicalJson(value) === text;
+  } catch {
+    return false;
+  }
+}
+
 /** One line read exactly: JSON, no reserved key, canonical bytes; the structure is checked later. */
 function readLine(line: string): Record<string, unknown> {
   let value: unknown;
@@ -94,7 +103,7 @@ function readLine(line: string): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) throw invalid();
   if (hasReservedKey(value)) throw invalid();
   // Canonical bytes only: a duplicate key, white space, another number form or key order differs.
-  if (canonicalJson(value) !== line) throw invalid();
+  if (!isCanonical(value, line)) throw invalid();
   return value as Record<string, unknown>;
 }
 

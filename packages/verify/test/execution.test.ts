@@ -434,15 +434,26 @@ test('a report on standard output is saved at its path before the adapter reads 
 });
 
 test('a step that needs the exclusive window runs under the window, after the load steps', async (t) => {
-  const world = await executionWorld(t);
-  const obligations = world.obligations();
-  const beta = world.stepOf('beta');
-  // The window need is part of the admitted step; here the toy plan has none, so only order is shown.
-  assert.equal(beta.needs.window, false);
-  const run = executed(await executePlan(world.input(allGreen, { obligations })));
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-alpha'
+      ? {
+          group: group.group,
+          steps: group.steps.map((step) => ({ ...step, needs: { window: true, capture: false } })),
+        }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const run = executed(await executePlan(world.input(allGreen)));
   assert.equal(run.verdict, 'passed');
+  // The load hold is released before the window is requested; the window step runs last.
   assert.deepEqual(
     world.acquired.map((entry) => entry.request),
-    ['load'],
+    ['load', 'exclusive'],
   );
+  assert.deepEqual(
+    world.released,
+    world.acquired.map((entry) => entry.acquisition),
+  );
+  assert.equal(world.witnessed.at(-1)!.member, 'alpha');
+  assert.equal(world.witnessed.at(-1)!.acquisition, world.acquired[1]!.acquisition);
 });
