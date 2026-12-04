@@ -13,8 +13,10 @@ Each delivery package is a folder with:
 
 - `agent.json` and `assessment.json`: a SHIP task of the suite format, version 1
   (`@temrax/suite-format`). The agent document's `input` is the **contract** (the order the agent
-  gets); its `initialState` names the `initial/` folder; the assessment names the `reference/`
-  folder and a `quality` oracle whose `check` is the `oracle/` folder, with the basis of the oracle.
+  gets); its `initialState` (`<task>-initial`) names the `initial/` folder; the assessment's
+  `reference` (`<task>-reference`) the `reference/` folder and its `quality` oracle's `check`
+  (`<task>-oracle`) the `oracle/` folder, with the basis of the oracle. The identifiers resolve
+  through the explicit asset table of `inventory.json`.
 - `initial/`: the state the agent starts from (the module with its signatures, every function
   raising `NotImplementedError`).
 - `reference/`: the reference solution.
@@ -28,14 +30,24 @@ Each delivery package is a folder with:
 
 **Case inventory (claim 14's oracle).** `inventory.json` names every oracle case by hand, per
 package and oracle file, as pytest node IDs: 47 cases. Parameterized cases carry explicit IDs in the
-oracle source, so the inventory follows from reading the tests, never from a run. The tests compare
-the suite's files, the suite-format documents and pytest's own listing with this inventory.
+oracle source, so the inventory follows from reading the tests, never from a run. It also holds the
+asset table: each document identifier and the folder it names.
 
-**The real run.** The suite is copied into a folder of its own and run as the checkout of the
+**Reading the suite.** `readSyntheticSuite(folder)` (`@temrax/bench/synthetic`) reads the suite
+exactly before anything uses it: every entry a folder or a regular file (a link refuses
+`not_regular`); the inventory of exactly its keys, task identifiers of lowercase words joined by
+`-` (no path can be formed from one), oracle paths of their task, cases of the node-name form, no
+case twice (`invalid_inventory`); task documents the suite format accepts, each this task's SHIP
+task with a `quality` oracle (`invalid_task`); each identifier resolved by the asset table to this
+task's own folder of its part, every asset used once (`unresolved_asset`); exactly the files the
+suite consists of (`unexpected_files`). The tests compare the suite, the documents and pytest's own
+listing with the inventory, and refuse changed copies of the suite.
+
+**The real run.** The suite, once read, is copied into a folder of its own and run as the checkout of the
 `python` stack adapter: the installed adapter program answers through the supervisor, the core's
 steps follow (pytest's listing, the inventory, the test step with the project's own Python, the
 evidence), every process supervised. The reference state gives 47 cases, all passed; the initial
-state (each `reference/` replaced by its `initial/`) gives 47 cases, all failed: the oracle tells the
+state (each resolved `reference/` replaced by its resolved `initial/`) gives 47 cases, all failed: the oracle tells the
 reference from the start. The base plan of `@temrax/verify` for the suite has one group `pytest`
 with one step of runner `pytest` and no capture: a plan without Playwright. The run needs a Python
 with pytest (`TEMRAX_PYTHON`); without one the run is skipped and named, never passed.
@@ -46,7 +58,8 @@ and runs it comes in its own tool pull request (a rule path).
 
 **Threat model.** External boundary, read exactly: the suite's files and documents, pytest's
 listing and report (read by `runner-pytest`). In scope: a suite file outside the inventory or an
-inventory case outside the suite; a task document that the suite format refuses; a run that reads
-files outside the suite; a plan of the suite that holds a Playwright or capture step; a run with no
+inventory case outside the suite; a link in the suite; a task document that the suite format
+refuses or whose identifiers name other folders; a task identifier that forms a path outside the
+suite; a run that reads or changes files outside the suite's copy; a plan of the suite that holds a Playwright or capture step; a run with no
 cases or a missing count counted as the suite's result. Out of scope: the test quality of the
 invented packages beyond their discrimination between initial and reference; performance.

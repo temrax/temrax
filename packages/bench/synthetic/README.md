@@ -13,7 +13,8 @@ Each package is a SHIP task of the suite format, version 1: `agent.json` holds t
 names the initial state, `assessment.json` names the reference and the oracle. The folders are
 `initial/` (where the agent starts), `reference/` (the reference solution) and `oracle/` (the pytest
 tests that decide, written from the contract alone). `inventory.json` lists every oracle case by
-hand.
+hand and maps each document identifier to its folder; `readSyntheticSuite` of
+`@temrax/bench/synthetic` reads the suite exactly before any run uses it.
 
 This folder is one Python project: `pyproject.toml` puts the reference folders on pytest's module
 path and the oracle folders on its test paths. The reference state passes all 47 cases; with each

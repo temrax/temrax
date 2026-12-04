@@ -1,12 +1,24 @@
-// The public synthetic suite (REQ-BENCH-005): its inventory against the suite's own files and task
-// documents, and the plan the `python` stack adapter gives for it (claim 14: a plan without
-// Playwright). Reads the suite in place and writes nothing; the real run through the installed
+// The public synthetic suite (REQ-BENCH-005): the suite read exactly by `readSyntheticSuite` (its
+// files, task documents, asset table and hand inventory), refused copies of it, and the plan the
+// `python` stack adapter gives for it (claim 14: a plan without Playwright). Reads the suite in
+// place; the refused copies live in the test's own folder. The real run through the installed
 // adapter and the supervisor is the entry layer's test (`packages/cli/test/synthetic-suite.test.ts`).
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join, relative, sep } from 'node:path';
-import test from 'node:test';
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { readSyntheticSuite, SyntheticRefusal } from '@temrax/bench/synthetic';
 import { pytestRunner } from '@temrax/runner-pytest';
 import {
   parseStackRequest,
@@ -14,96 +26,35 @@ import {
   type StackOperation,
   type StackRequest,
 } from '@temrax/schema/stack-protocol';
-import { validateTask } from '@temrax/suite-format';
 import { pythonStack } from '@temrax/stack-python';
 import { basePlan } from '@temrax/verify';
 
 const suite = fileURLToPath(new URL('../synthetic/', import.meta.url));
 const tree = 'f'.repeat(40);
 
-interface InventoryTask {
-  readonly id: string;
-  readonly oracle: string;
-  readonly cases: readonly string[];
-}
-
-/** The hand-written case inventory, read exactly: its keys, its forms, no case twice. */
-function readInventory(): readonly InventoryTask[] {
-  const document: unknown = JSON.parse(readFileSync(join(suite, 'inventory.json'), 'utf8'));
-  assert.ok(typeof document === 'object' && document !== null && !Array.isArray(document));
-  assert.deepEqual(Object.keys(document).sort(), [
-    'runner',
-    'schemaVersion',
-    'stack',
-    'suite',
-    'tasks',
-  ]);
-  const { schemaVersion, suite: name, stack, runner, tasks } = document as Record<string, unknown>;
-  assert.deepEqual([schemaVersion, name, stack, runner], [1, 'synthetic', 'python', 'pytest']);
-  assert.ok(Array.isArray(tasks));
-  for (const task of tasks as unknown[]) {
-    assert.ok(typeof task === 'object' && task !== null);
-    assert.deepEqual(Object.keys(task).sort(), ['cases', 'id', 'oracle']);
-    const { id, oracle, cases } = task as Record<string, unknown>;
-    assert.ok(typeof id === 'string' && /^[a-z][a-z0-9-]*$/u.test(id));
-    assert.ok(typeof oracle === 'string');
-    assert.ok(Array.isArray(cases) && cases.length > 0);
-    assert.ok(
-      cases.every((entry) => typeof entry === 'string' && /^[A-Za-z_][\w:[\]-]*$/u.test(entry)),
-    );
-    assert.equal(new Set(cases).size, cases.length);
-  }
-  return tasks as InventoryTask[];
-}
-
-/** Every file of the suite, as POSIX paths below the suite folder, sorted. */
-function suiteFiles(): string[] {
-  return readdirSync(suite, { recursive: true, withFileTypes: true })
-    .filter((entry) => !entry.isDirectory())
-    .map((entry) => relative(suite, join(entry.parentPath, entry.name)).split(sep).join('/'))
-    .sort();
-}
-
-test('the suite holds three to five tasks, each with contract, initial state, reference and oracle', () => {
-  const tasks = readInventory();
-  assert.ok(tasks.length >= 3 && tasks.length <= 5);
+test('the suite holds three tasks, each with contract, initial state, reference and oracle', () => {
+  const read = readSyntheticSuite(suite);
   assert.deepEqual(
-    tasks.map((task) => task.id),
+    read.tasks.map((task) => task.id),
     ['pantry-ledger', 'tea-timer', 'trail-slug'],
   );
-  const expected = ['README.md', 'inventory.json', 'pyproject.toml'];
-  for (const task of tasks) {
-    const { agent, assessment } = validateTask(
-      readFileSync(join(suite, task.id, 'agent.json'), 'utf8'),
-      readFileSync(join(suite, task.id, 'assessment.json'), 'utf8'),
-    );
-    // The contract is the agent's input; the documents name the folders of the task.
-    assert.equal(agent.id, task.id);
-    assert.equal(agent.kind, 'SHIP');
-    assert.equal(agent.initialState, `${task.id}-initial`);
-    assert.ok(agent.input.length > 200);
-    assert.ok(assessment.kind === 'SHIP');
-    assert.equal(assessment.reference, `${task.id}-reference`);
-    assert.ok(assessment.oracle.mode === 'quality');
-    assert.equal(assessment.oracle.check, `${task.id}-oracle`);
-    const module = task.id.replaceAll('-', '_');
-    assert.equal(task.oracle, `${task.id}/oracle/test_${module}.py`);
-    expected.push(
-      `${task.id}/agent.json`,
-      `${task.id}/assessment.json`,
-      `${task.id}/initial/${module}.py`,
-      `${task.id}/oracle/test_${module}.py`,
-      `${task.id}/reference/${module}.py`,
-    );
+  for (const task of read.tasks) {
+    // The contract is the agent's input; the documents' identifiers resolve to the task's folders.
+    assert.ok(task.agent.input.length > 200);
+    assert.deepEqual(task.folders, {
+      initial: `${task.id}/initial`,
+      reference: `${task.id}/reference`,
+      oracle: `${task.id}/oracle`,
+    });
   }
-  // Nothing else is part of the suite: no link, no other file.
-  assert.deepEqual(suiteFiles(), expected.sort());
+  assert.equal(read.files.length, 3 + 5 * read.tasks.length);
 });
 
 test('every hand-listed case is a test of its oracle file, and every test is listed', () => {
-  for (const task of readInventory()) {
+  const { tasks } = readSyntheticSuite(suite);
+  for (const task of tasks) {
     const source = readFileSync(join(suite, task.oracle), 'utf8');
-    // Test functions (top level or in a test class) by name; parameterized ones with their IDs.
+    // Test functions (top level or in the one test class) by name; parameterized ones with IDs.
     const functions = [...source.matchAll(/^( {4})?def (test_\w+)\(/gmu)].map((match) => ({
       name: match[2]!,
       inClass: match[1] !== undefined,
@@ -117,9 +68,130 @@ test('every hand-listed case is a test of its oracle file, and every test is lis
     assert.deepEqual([...listed].sort(), [...named].sort(), task.oracle);
   }
   assert.equal(
-    readInventory().reduce((total, task) => total + task.cases.length, 0),
+    tasks.reduce((total, task) => total + task.cases.length, 0),
     47,
   );
+});
+
+/** A copy of the suite in the test's own folder, changed by `change`, and a canary beside it. */
+function changedCopy(t: TestContext, change: (copy: string) => void) {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-synthetic-refused-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const copy = join(root, 'suite');
+  cpSync(suite, copy, { recursive: true });
+  writeFileSync(join(root, 'canary.txt'), 'untouched');
+  change(copy);
+  return { root, copy };
+}
+const refusal = (code: string) => (error: unknown) =>
+  error instanceof SyntheticRefusal && error.code === code;
+const editJson = (path: string, edit: (value: Record<string, any>) => void) => {
+  const value = JSON.parse(readFileSync(path, 'utf8')) as Record<string, any>;
+  edit(value);
+  writeFileSync(path, JSON.stringify(value, null, 2) + '\n');
+};
+
+test('a copy of the suite with a link, an extra or a missing file is refused', (t) => {
+  // An unchanged copy reads: the valid twin.
+  assert.equal(readSyntheticSuite(changedCopy(t, () => {}).copy).tasks.length, 3);
+  // A reference file replaced by a link to a file outside the suite.
+  const linked = changedCopy(t, (copy) => {
+    const file = join(copy, 'tea-timer', 'reference', 'tea_timer.py');
+    unlinkSync(file);
+    symlinkSync(join(copy, '..', 'canary.txt'), file, 'file');
+  });
+  assert.throws(() => readSyntheticSuite(linked.copy), refusal('not_regular'));
+  // A folder link: the whole reference folder elsewhere.
+  const folder = changedCopy(t, (copy) => {
+    rmSync(join(copy, 'trail-slug', 'reference'), { recursive: true });
+    symlinkSync(
+      join(copy, 'trail-slug', 'initial'),
+      join(copy, 'trail-slug', 'reference'),
+      'junction',
+    );
+  });
+  assert.throws(() => readSyntheticSuite(folder.copy), refusal('not_regular'));
+  const extra = changedCopy(t, (copy) => writeFileSync(join(copy, 'tea-timer', 'notes.txt'), 'x'));
+  assert.throws(() => readSyntheticSuite(extra.copy), refusal('unexpected_files'));
+  const missing = changedCopy(t, (copy) => unlinkSync(join(copy, 'pyproject.toml')));
+  assert.throws(() => readSyntheticSuite(missing.copy), refusal('unexpected_files'));
+  assert.throws(() => readSyntheticSuite(join(extra.root, 'absent')), refusal('not_regular'));
+});
+
+test('an inventory or task document out of its form, or an unresolved asset, is refused', (t) => {
+  const inventory = (copy: string) => join(copy, 'inventory.json');
+  const cases: [string, (copy: string) => void][] = [
+    // A task identifier that climbs out of the suite: refused before any path is used.
+    [
+      'invalid_inventory',
+      (copy) => editJson(inventory(copy), (v) => (v['tasks'][0].id = '../../victim')),
+    ],
+    [
+      'invalid_inventory',
+      (copy) =>
+        editJson(inventory(copy), (v) => (v['tasks'][1].oracle = 'tea-timer/oracle/other.py')),
+    ],
+    [
+      'invalid_inventory',
+      (copy) => editJson(inventory(copy), (v) => v['tasks'][2].cases.push('test_x; rm')),
+    ],
+    [
+      'invalid_inventory',
+      (copy) => editJson(inventory(copy), (v) => v['tasks'][2].cases.push(v['tasks'][2].cases[0])),
+    ],
+    ['invalid_inventory', (copy) => editJson(inventory(copy), (v) => (v['extra'] = true))],
+    ['invalid_inventory', (copy) => editJson(inventory(copy), (v) => (v['stack'] = 'node'))],
+    [
+      'invalid_inventory',
+      (copy) => editJson(inventory(copy), (v) => (v['tasks'] = v['tasks'].slice(0, 2))),
+    ],
+    ['invalid_inventory', (copy) => writeFileSync(inventory(copy), '{')],
+    // The asset table: another task's folder, a folder of the wrong part, an unused asset.
+    [
+      'unresolved_asset',
+      (copy) =>
+        editJson(
+          inventory(copy),
+          (v) => (v['assets']['tea-timer-reference'] = 'trail-slug/reference'),
+        ),
+    ],
+    [
+      'unresolved_asset',
+      (copy) =>
+        editJson(
+          inventory(copy),
+          (v) => (v['assets']['tea-timer-reference'] = 'tea-timer/initial'),
+        ),
+    ],
+    [
+      'unresolved_asset',
+      (copy) =>
+        editJson(inventory(copy), (v) => (v['assets']['tea-timer-spare'] = 'tea-timer/oracle')),
+    ],
+    [
+      'unresolved_asset',
+      (copy) =>
+        editJson(
+          join(copy, 'tea-timer', 'agent.json'),
+          (v) => (v['initialState'] = 'tea-timer-reference'),
+        ),
+    ],
+    // Documents the suite format refuses, or another task's.
+    [
+      'invalid_task',
+      (copy) =>
+        editJson(join(copy, 'tea-timer', 'assessment.json'), (v) => (v['id'] = 'trail-slug')),
+    ],
+    [
+      'invalid_task',
+      (copy) => editJson(join(copy, 'tea-timer', 'agent.json'), (v) => (v['schemaVersion'] = 2)),
+    ],
+  ];
+  for (const [code, change] of cases) {
+    const { root, copy } = changedCopy(t, change);
+    assert.throws(() => readSyntheticSuite(copy), refusal(code), code);
+    assert.equal(readFileSync(join(root, 'canary.txt'), 'utf8'), 'untouched');
+  }
 });
 
 function ask<K extends StackOperation>(
@@ -134,18 +206,14 @@ function ask<K extends StackOperation>(
 }
 
 test('the plan of the suite on the second stack holds no Playwright and no capture step', () => {
+  const { tasks } = readSyntheticSuite(suite);
   const described = ask('describe', {});
   assert.deepEqual(described.runners, [{ runner: 'pytest', runnerVersion: 1 }]);
   assert.deepEqual(described.fixed, []);
   const changed = ['tea-timer/reference/tea_timer.py'];
   const affected = ask('affected', { changed });
   assert.deepEqual(affected.groups, [
-    {
-      group: 'pytest',
-      members: readInventory()
-        .map((task) => task.oracle)
-        .sort(),
-    },
+    { group: 'pytest', members: tasks.map((task) => task.oracle).sort() },
   ]);
   const { steps } = ask('steps', { groups: affected.groups });
   const plan = basePlan({

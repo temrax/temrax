@@ -3,6 +3,17 @@
   "suite": "synthetic",
   "stack": "python",
   "runner": "pytest",
+  "assets": {
+    "pantry-ledger-initial": "pantry-ledger/initial",
+    "pantry-ledger-reference": "pantry-ledger/reference",
+    "pantry-ledger-oracle": "pantry-ledger/oracle",
+    "tea-timer-initial": "tea-timer/initial",
+    "tea-timer-reference": "tea-timer/reference",
+    "tea-timer-oracle": "tea-timer/oracle",
+    "trail-slug-initial": "trail-slug/initial",
+    "trail-slug-reference": "trail-slug/reference",
+    "trail-slug-oracle": "trail-slug/oracle"
+  },
   "tasks": [
     {
       "id": "pantry-ledger",
