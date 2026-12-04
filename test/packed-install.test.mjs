@@ -33,6 +33,8 @@ const folders = [
   'runner-node',
   'runner-vitest',
   'runner-playwright',
+  'stack-python',
+  'runner-pytest',
   'slots',
   'verify',
   'router',
