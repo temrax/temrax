@@ -30,7 +30,7 @@ test('the correctly bound and approved plan starts with every group it runs', as
 
 test('a candidate changed after approval is stale; re-approved, it starts', async (t) => {
   const world = await toyWorld(t);
-  world.toy.commit({ 'packages/toy/src/beta.ts': 'export const beta = 5;\n' }, 'Toy later');
+  world.toy.commit({ 'toy/src/beta.ts': 'export const beta = 5;\n' }, 'Toy later');
   const { plan, inventory } = await world.planNow();
   assertRefused(await admitPlan(world.admission({ basePlan: plan, inventory })), 'stale_plan', {
     fields: ['head', 'tree', 'basePlan', 'scaffold'],
@@ -72,7 +72,7 @@ test('a changed base, profile, contract or package is stale; the approved values
     fields: ['profile', 'scaffold'],
   });
   assertRefused(
-    await admitPlan(world.admission({ contract: toyContract({ scope: ['packages/toy/'] }) })),
+    await admitPlan(world.admission({ contract: toyContract({ scope: ['toy/'] }) })),
     'stale_plan',
     { fields: ['contract', 'scaffold'] },
   );
@@ -118,7 +118,7 @@ test('a dirty working tree or a base that is no ancestor starts nothing', async 
   writeFileSync(join(world.toy.repository, 'untracked.txt'), 'x');
   assertRefused(await admitPlan(world.admission()), 'dirty_tree');
   world.toy.run('clean', '-f', '--quiet');
-  writeFileSync(join(world.toy.repository, 'packages/toy/src/beta.ts'), 'changed');
+  writeFileSync(join(world.toy.repository, 'toy/src/beta.ts'), 'changed');
   assertRefused(await admitPlan(world.admission()), 'dirty_tree');
   world.toy.run('checkout', '--quiet', '--', '.');
   assert.equal(admittedSteps(await admitPlan(world.admission())), 3);

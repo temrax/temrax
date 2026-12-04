@@ -86,10 +86,10 @@ export function toyFiles(unknown: 'broad' | 'block' = 'broad'): Record<string, s
       evidence: { verify: { unknown }, git: { approvalRef: 'refs/temrax/approvals' } },
     }),
     'docs/toy.md': '# Toy\n\nThe toy library.\nIt adds two numbers.\n',
-    'packages/toy/src/alpha.ts': 'export const alpha = 1;\n',
-    'packages/toy/src/beta.ts': 'export const beta = 2;\n',
-    'packages/toy/test/alpha.test.ts': '// alpha\nassertAlpha();\n',
-    'packages/toy/test/beta.test.ts': '// beta\nassertBeta();\n',
+    'toy/src/alpha.ts': 'export const alpha = 1;\n',
+    'toy/src/beta.ts': 'export const beta = 2;\n',
+    'toy/test/alpha.test.ts': '// alpha\nassertAlpha();\n',
+    'toy/test/beta.test.ts': '// beta\nassertBeta();\n',
   };
 }
 
@@ -102,9 +102,9 @@ export function buildStep(overrides: Partial<StepDraft> = {}): StepDraft {
     testKind: null,
     runner: null,
     members: [],
-    command: { tool: 'toy-compiler', args: ['--project', 'packages/toy'], cwd: 'packages/toy' },
+    command: { tool: 'toy-compiler', args: ['--project', 'toy'], cwd: 'toy' },
     inputs: 'repository',
-    outputs: ['packages/toy/dist/'],
+    outputs: ['toy/dist/'],
     resources: [],
     needs: noNeeds,
     fixed: true,
@@ -122,7 +122,7 @@ export function testStep(member: string, overrides: Partial<StepDraft> = {}): St
     runner: 'toy-runner',
     members: [member],
     command: { tool: 'node', args: ['--test', member], cwd: '.' },
-    inputs: ['packages/toy/'],
+    inputs: ['toy/'],
     outputs: [],
     resources: [],
     needs: noNeeds,
@@ -139,9 +139,9 @@ export function toyGroups(): AdapterGroup[] {
     { group: 'toy-build', steps: [buildStep()] },
     {
       group: 'toy-alpha',
-      steps: [testStep('packages/toy/test/alpha.test.ts', { risks: ['toy-risk'] })],
+      steps: [testStep('toy/test/alpha.test.ts', { risks: ['toy-risk'] })],
     },
-    { group: 'toy-beta', steps: [testStep('packages/toy/test/beta.test.ts')] },
+    { group: 'toy-beta', steps: [testStep('toy/test/beta.test.ts')] },
   ];
 }
 
@@ -150,7 +150,7 @@ export function toyContract(overrides: Partial<ContractHead> = {}): ContractHead
     schemaVersion: 1,
     kind: 'contract-head',
     package: 'TOY-1',
-    scope: ['docs/toy.md', 'packages/toy/'],
+    scope: ['docs/toy.md', 'toy/'],
     risks: ['toy-risk'],
     criteria: [],
     protective: false,

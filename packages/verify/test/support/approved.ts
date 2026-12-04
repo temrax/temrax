@@ -112,10 +112,10 @@ export async function toyWorld(
 ): Promise<ToyWorld> {
   const toy = toyRepository(context, toyFiles(options.unknownPolicy ?? 'broad'));
   const ancestor = toy.run('rev-parse', 'HEAD');
-  const base = toy.commit({ 'packages/toy/src/beta.ts': 'export const beta = 3;\n' }, 'Toy base');
+  const base = toy.commit({ 'toy/src/beta.ts': 'export const beta = 3;\n' }, 'Toy base');
   const head = toy.commit(
     {
-      'packages/toy/src/alpha.ts': 'export const alpha = 4;\n',
+      'toy/src/alpha.ts': 'export const alpha = 4;\n',
       'docs/toy.md': toyFiles()['docs/toy.md'] + 'More.\n',
     },
     'Toy candidate',

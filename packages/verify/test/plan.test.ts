@@ -26,7 +26,7 @@ function toyInput(overrides: Partial<BasePlanInput> = {}): BasePlanInput {
     base,
     configuration: { digest: '4'.repeat(64), unknownPolicy: 'broad' },
     adapter: { name: 'toy-stack', version: 1 },
-    changed: ['packages/toy/src/alpha.ts', 'docs/toy.md'],
+    changed: ['toy/src/alpha.ts', 'docs/toy.md'],
     unknown: [],
     groups: toyGroups(),
     ...overrides,
@@ -39,7 +39,7 @@ test('identical inputs give byte-identical base plans, in any input order (REQ-N
   const first = canonicalText(basePlan(toyInput()));
   assert.equal(canonicalText(basePlan(toyInput())), first);
   const permuted = toyInput({
-    changed: ['docs/toy.md', 'packages/toy/src/alpha.ts'],
+    changed: ['docs/toy.md', 'toy/src/alpha.ts'],
     groups: [...toyGroups()].reverse(),
   });
   assert.equal(canonicalText(basePlan(permuted)), first);
@@ -49,7 +49,7 @@ test('identical inputs give byte-identical base plans, in any input order (REQ-N
 
 test('the base plan sorts paths, groups and steps and computes identities', () => {
   const plan = basePlan(toyInput());
-  assert.deepEqual(plan.changed, ['docs/toy.md', 'packages/toy/src/alpha.ts']);
+  assert.deepEqual(plan.changed, ['docs/toy.md', 'toy/src/alpha.ts']);
   assert.deepEqual(
     plan.groups.map((group) => [group.group, group.fixed]),
     [
@@ -70,16 +70,14 @@ test('the base plan sorts paths, groups and steps and computes identities', () =
 test('a fixed step makes its group fixed, whatever group the adapter put it in', () => {
   const plan = basePlan(
     toyInput({
-      groups: [
-        { group: 'toy-mixed', steps: [testStep('packages/toy/test/alpha.test.ts'), buildStep()] },
-      ],
+      groups: [{ group: 'toy-mixed', steps: [testStep('toy/test/alpha.test.ts'), buildStep()] }],
     }),
   );
   assert.equal(plan.groups[0]!.fixed, true);
   // The twin without a fixed step is not fixed.
   const twin = basePlan(
     toyInput({
-      groups: [{ group: 'toy-mixed', steps: [testStep('packages/toy/test/alpha.test.ts')] }],
+      groups: [{ group: 'toy-mixed', steps: [testStep('toy/test/alpha.test.ts')] }],
     }),
   );
   assert.equal(twin.groups[0]!.fixed, false);
@@ -133,7 +131,7 @@ test('the base plan refuses duplicate paths, duplicate groups and conflicting st
 test('claim 8 at the plan boundary: what the record reader refuses, the plan refuses', () => {
   for (const step of [
     buildStep({ command: { tool: 'toy-compiler', args: ['/etc/passwd'], cwd: '.' } }),
-    testStep('packages/toy/test/alpha.test.ts', { testKind: null }),
+    testStep('toy/test/alpha.test.ts', { testKind: null }),
     buildStep({ members: ['b', 'a'] }),
     buildStep({ label: 'Not An Identifier' }),
   ])
@@ -163,8 +161,8 @@ test('the scaffold lists members per group and binds the inventory; it is determ
   assert.deepEqual(
     scaffold.groups.map((group) => [group.group, group.members]),
     [
-      ['toy-alpha', ['packages/toy/test/alpha.test.ts']],
-      ['toy-beta', ['packages/toy/test/beta.test.ts']],
+      ['toy-alpha', ['toy/test/alpha.test.ts']],
+      ['toy-beta', ['toy/test/beta.test.ts']],
       ['toy-build', []],
     ],
   );
@@ -256,7 +254,7 @@ test('canonical records: sorted keys, no white space; another byte form is refus
   const text = canonicalText(contract);
   assert.equal(
     text,
-    '{"criteria":[],"kind":"contract-head","package":"TOY-1","protective":false,"risks":["toy-risk"],"schemaVersion":1,"scope":["docs/toy.md","packages/toy/"]}',
+    '{"criteria":[],"kind":"contract-head","package":"TOY-1","protective":false,"risks":["toy-risk"],"schemaVersion":1,"scope":["docs/toy.md","toy/"]}',
   );
   assert.deepEqual(readCanonicalRecord(text, 'contract-head'), contract);
   refused(() => readCanonicalRecord(JSON.stringify(contract), 'contract-head'), 'forged_record');

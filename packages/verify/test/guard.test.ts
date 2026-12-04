@@ -8,11 +8,7 @@ import { mixedChangeGuard, ruleKindOf, type PathClass } from '../src/index.ts';
 function layoutOf(changed: readonly string[]): PathClass[] {
   return changed.map((path) => ({
     path,
-    class: /^packages\/[^/]+\/src\//.test(path)
-      ? 'source'
-      : /^packages\/[^/]+\/test\//.test(path)
-        ? 'test'
-        : null,
+    class: /^toy\/src\//.test(path) ? 'source' : /^toy\/test\//.test(path) ? 'test' : null,
   }));
 }
 const guard = (...changed: string[]) => mixedChangeGuard(changed, layoutOf(changed));
@@ -27,7 +23,7 @@ test('rule paths: configuration, CI, hooks and agent rule texts, whatever their 
     ['.githooks/pre-commit', 'hooks'],
     ['.husky/pre-push', 'hooks'],
     ['AGENTS.md', 'rule_text'],
-    ['packages/toy/AGENTS.md', 'rule_text'],
+    ['toy/AGENTS.md', 'rule_text'],
     ['docs/CLAUDE.md', 'rule_text'],
     ['AGENTS.override.md', 'rule_text'],
     ['CLAUDE.local.md', 'rule_text'],
@@ -43,9 +39,9 @@ test('rule paths: configuration, CI, hooks and agent rule texts, whatever their 
   ] as const)
     assert.equal(ruleKindOf(path), kind, path);
   for (const path of [
-    'packages/toy/src/alpha.ts',
+    'toy/src/alpha.ts',
     'docs/toy.md',
-    'packages/toy/temrax.config.json',
+    'toy/temrax.config.json',
     'github/workflows/ci.yml',
     'docs/.github/notes.md',
     '.github',
@@ -55,11 +51,11 @@ test('rule paths: configuration, CI, hooks and agent rule texts, whatever their 
 });
 
 test('a change mixing product code with rules is refused with both path lists', () => {
-  assert.deepEqual(guard('packages/toy/src/alpha.ts', '.github/workflows/ci.yml', 'docs/toy.md'), {
+  assert.deepEqual(guard('toy/src/alpha.ts', '.github/workflows/ci.yml', 'docs/toy.md'), {
     outcome: 'refused',
     reason: 'mixed_change',
     rules: ['.github/workflows/ci.yml'],
-    product: ['packages/toy/src/alpha.ts'],
+    product: ['toy/src/alpha.ts'],
   });
   for (const rule of [
     'temrax.config.json',
@@ -67,7 +63,7 @@ test('a change mixing product code with rules is refused with both path lists', 
     'AGENTS.md',
     '.claude/settings.json',
   ])
-    assert.equal(guard('packages/toy/test/alpha.test.ts', rule).outcome, 'refused', rule);
+    assert.equal(guard('toy/test/alpha.test.ts', rule).outcome, 'refused', rule);
 });
 
 test('a pure rule change passes, with unmapped documents beside it', () => {
@@ -86,17 +82,14 @@ test('a pure rule change passes, with unmapped documents beside it', () => {
 });
 
 test('a pure product change passes, with unmapped documents beside it', () => {
-  assert.deepEqual(
-    guard('packages/toy/src/alpha.ts', 'packages/toy/test/alpha.test.ts', 'docs/toy.md'),
-    {
-      outcome: 'passed',
-    },
-  );
+  assert.deepEqual(guard('toy/src/alpha.ts', 'toy/test/alpha.test.ts', 'docs/toy.md'), {
+    outcome: 'passed',
+  });
   assert.deepEqual(guard(), { outcome: 'passed' });
 });
 
 test('a layout that misses, adds or repeats a path is incomplete and refuses', () => {
-  const changed = ['packages/toy/src/alpha.ts', 'AGENTS.md'];
+  const changed = ['toy/src/alpha.ts', 'AGENTS.md'];
   const layout = layoutOf(changed);
   for (const broken of [
     layout.slice(1),
