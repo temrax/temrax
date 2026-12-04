@@ -1,6 +1,7 @@
 {
   "about": "Gegenprobe oracle for the slot and resource contracts, written from requirement, architecture record and contract texts only, without reading the implementation.",
   "adjustments": [
+    "M4.2 (configuration version 4 opened): every row that used version 4 as the unknown configuration version now uses version 5 (the tokens 4.0 and 40e-1 became 5.0 and 50e-1), with the row names changed to match; no expectation changed.",
     "The first comparison of all rows (248 configuration, 54 layer, 241 slot-state, 43 location) with the readers, the loader and the location found no disagreement; no row was changed.",
     "From the ambiguity list the contract texts now name: integers read by exact decimal value, the configuration identifier pattern of resource names, a container name of two to 128 characters (Docker refuses one), the refusal codes of the observation prefix in version 3, of lanes above load in the effective result and of any non-router key in an override, every entry field required with null for no value, the bounds of generation, adapterVersion, arrival and leases per hold, slot numbers in any order, no leap second, and invalid_document for an oversized record."
   ],
@@ -117,8 +118,8 @@
       "expect": "invalid_document"
     },
     {
-      "name": "v3 example as version 4 unsupported",
-      "text": "{\"schemaVersion\":4,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"private/**\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-observation\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"},\"execution\":{\"slots\":{\"load\":3,\"lanes\":2,\"exclusive\":true,\"acquisitionDeadlineMs\":900000,\"runtimeLimitMs\":1800000,\"reportIntervalMs\":30000,\"cancelWaitMs\":60000,\"stateDir\":\"toy-pool\"},\"resources\":[{\"name\":\"toy-db\",\"provider\":\"postgres-docker\",\"container\":\"toy-postgres\",\"port\":55432,\"image\":\"toy-registry.example.invalid/toy-postgres:17\"},{\"name\":\"toy-none\",\"provider\":\"none\"}]}}",
+      "name": "v3 example as version 5 unsupported",
+      "text": "{\"schemaVersion\":5,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"private/**\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-observation\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"},\"execution\":{\"slots\":{\"load\":3,\"lanes\":2,\"exclusive\":true,\"acquisitionDeadlineMs\":900000,\"runtimeLimitMs\":1800000,\"reportIntervalMs\":30000,\"cancelWaitMs\":60000,\"stateDir\":\"toy-pool\"},\"resources\":[{\"name\":\"toy-db\",\"provider\":\"postgres-docker\",\"container\":\"toy-postgres\",\"port\":55432,\"image\":\"toy-registry.example.invalid/toy-postgres:17\"},{\"name\":\"toy-none\",\"provider\":\"none\"}]}}",
       "expect": "unsupported_version"
     },
     {
@@ -132,18 +133,18 @@
       "expect": "unsupported_version"
     },
     {
-      "name": "version 4 with invalid execution unsupported (version before structure)",
-      "text": "{\"schemaVersion\":4,\"execution\":{\"slots\":{\"load\":0}}}",
+      "name": "version 5 with invalid execution unsupported (version before structure)",
+      "text": "{\"schemaVersion\":5,\"execution\":{\"slots\":{\"load\":0}}}",
       "expect": "unsupported_version"
     },
     {
-      "name": "version token 4.0 unsupported",
-      "text": "{\"schemaVersion\":4.0}",
+      "name": "version token 5.0 unsupported",
+      "text": "{\"schemaVersion\":5.0}",
       "expect": "unsupported_version"
     },
     {
-      "name": "version token 40e-1 unsupported",
-      "text": "{\"schemaVersion\":40e-1}",
+      "name": "version token 50e-1 unsupported",
+      "text": "{\"schemaVersion\":50e-1}",
       "expect": "unsupported_version"
     },
     {
@@ -457,8 +458,8 @@
       "expect": "secret_value"
     },
     {
-      "name": "secret token in version-4 document refused as secret",
-      "text": "{\"schemaVersion\":4,\"execution\":{\"slots\":{\"stateDir\":\"<toy-secret:token>\"}}}",
+      "name": "secret token in version-5 document refused as secret",
+      "text": "{\"schemaVersion\":5,\"execution\":{\"slots\":{\"stateDir\":\"<toy-secret:token>\"}}}",
       "expect": "secret_value"
     },
     {
@@ -1910,8 +1911,8 @@
       "execution": null
     },
     {
-      "name": "project version 4",
-      "project": "{\"schemaVersion\":4,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"private/**\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-observation\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"},\"execution\":{\"slots\":{\"load\":3,\"lanes\":2,\"exclusive\":true,\"acquisitionDeadlineMs\":900000,\"runtimeLimitMs\":1800000,\"reportIntervalMs\":30000,\"cancelWaitMs\":60000,\"stateDir\":\"toy-pool\"},\"resources\":[{\"name\":\"toy-db\",\"provider\":\"postgres-docker\",\"container\":\"toy-postgres\",\"port\":55432,\"image\":\"toy-registry.example.invalid/toy-postgres:17\"},{\"name\":\"toy-none\",\"provider\":\"none\"}]}}",
+      "name": "project version 5",
+      "project": "{\"schemaVersion\":5,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"private/**\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-observation\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"},\"execution\":{\"slots\":{\"load\":3,\"lanes\":2,\"exclusive\":true,\"acquisitionDeadlineMs\":900000,\"runtimeLimitMs\":1800000,\"reportIntervalMs\":30000,\"cancelWaitMs\":60000,\"stateDir\":\"toy-pool\"},\"resources\":[{\"name\":\"toy-db\",\"provider\":\"postgres-docker\",\"container\":\"toy-postgres\",\"port\":55432,\"image\":\"toy-registry.example.invalid/toy-postgres:17\"},{\"name\":\"toy-none\",\"provider\":\"none\"}]}}",
       "override": null,
       "expect": "unsupported_version",
       "expectLayer": "project",
@@ -1950,9 +1951,9 @@
       "execution": null
     },
     {
-      "name": "override version 4",
+      "name": "override version 5",
       "project": "{\"schemaVersion\":3,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"private/**\"],\"allowedTools\":[\"read\",\"search\"]}},\"observation\":{\"destination\":\"git-ref\",\"namespace\":\"toy-observation\",\"freeText\":true,\"paths\":\"shorten\",\"predicate\":\"toy-predicate\"},\"execution\":{\"slots\":{\"load\":3,\"lanes\":2,\"exclusive\":true,\"acquisitionDeadlineMs\":900000,\"runtimeLimitMs\":1800000,\"reportIntervalMs\":30000,\"cancelWaitMs\":60000,\"stateDir\":\"toy-pool\"},\"resources\":[{\"name\":\"toy-db\",\"provider\":\"postgres-docker\",\"container\":\"toy-postgres\",\"port\":55432,\"image\":\"toy-registry.example.invalid/toy-postgres:17\"},{\"name\":\"toy-none\",\"provider\":\"none\"}]}}",
-      "override": "{\"schemaVersion\":4,\"router\":{\"maxBudgetUsd\":1}}",
+      "override": "{\"schemaVersion\":5,\"router\":{\"maxBudgetUsd\":1}}",
       "expect": "unsupported_version",
       "expectLayer": "override",
       "effectiveVersion": null,
@@ -1960,9 +1961,9 @@
       "execution": null
     },
     {
-      "name": "override version 4 on v1 project",
+      "name": "override version 5 on v1 project",
       "project": "{\"schemaVersion\":1,\"router\":{\"route\":\"api-first\",\"assignments\":[{\"role\":\"reviewer\",\"profiles\":[\"toy-review\"]}],\"maxBudgetUsd\":2.5,\"timeoutMs\":60000,\"effectLevel\":\"observing\"},\"models\":[{\"id\":\"toy-review\",\"provider\":\"toy\",\"family\":\"toy-family\",\"model\":\"toy-model\",\"effort\":\"high\",\"credentialName\":\"TEMRAX_TOY_TOKEN\",\"endpoint\":\"https://provider.example.invalid/review\"}],\"credentials\":{\"names\":[{\"provider\":\"toy\",\"name\":\"TEMRAX_TOY_TOKEN\"}]},\"security\":{\"exclude\":[\"private/**\"],\"secretPatterns\":[\"TOY_SECRET_[A-Z0-9]{8}\"],\"readProfile\":{\"denyPaths\":[\"private/**\"],\"allowedTools\":[\"read\",\"search\"]}}}",
-      "override": "{\"schemaVersion\":4}",
+      "override": "{\"schemaVersion\":5}",
       "expect": "unsupported_version",
       "expectLayer": "override",
       "effectiveVersion": null,

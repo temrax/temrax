@@ -1,0 +1,46 @@
+{
+  "schemaVersion": 1,
+  "kind": "plan-scaffold",
+  "binding": {
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "package": "M9.1",
+    "contract": "1111111111111111111111111111111111111111111111111111111111111111",
+    "profile": "2222222222222222222222222222222222222222222222222222222222222222",
+    "basePlan": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "groups": [
+    {
+      "group": "build",
+      "members": [],
+      "fixed": true,
+      "steps": ["b0e6a5f3d8a52e1f8f86522c880a360704d2eb9d8f2584f694b60caba1e7178c"]
+    },
+    {
+      "group": "toy-unit",
+      "members": ["packages/toy/test/alpha.test.ts", "packages/toy/test/beta.test.ts"],
+      "fixed": false,
+      "steps": ["24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f"]
+    }
+  ],
+  "inventory": {
+    "total": 12,
+    "kinds": [
+      {
+        "testKind": "unit",
+        "cases": 12
+      }
+    ],
+    "groups": [
+      {
+        "group": "build",
+        "cases": 0
+      },
+      {
+        "group": "toy-unit",
+        "cases": 12
+      }
+    ]
+  }
+}

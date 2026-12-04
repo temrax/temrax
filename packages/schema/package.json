@@ -19,10 +19,21 @@
     "./config-v1.schema.json": "./config-v1.schema.json",
     "./config-v2.schema.json": "./config-v2.schema.json",
     "./config-v3.schema.json": "./config-v3.schema.json",
+    "./config-v4.schema.json": "./config-v4.schema.json",
     "./observer-event": "./src/observer-event.ts",
     "./observer-event-v1.schema.json": "./observer-event-v1.schema.json",
     "./slot-state": "./src/slot-state.ts",
-    "./slot-state-v1.schema.json": "./slot-state-v1.schema.json"
+    "./slot-state-v1.schema.json": "./slot-state-v1.schema.json",
+    "./verify": "./src/verify.ts",
+    "./verify-contract-head-v1.schema.json": "./verify-contract-head-v1.schema.json",
+    "./verify-step-v1.schema.json": "./verify-step-v1.schema.json",
+    "./verify-base-plan-v1.schema.json": "./verify-base-plan-v1.schema.json",
+    "./verify-plan-scaffold-v1.schema.json": "./verify-plan-scaffold-v1.schema.json",
+    "./verify-plan-approval-v1.schema.json": "./verify-plan-approval-v1.schema.json",
+    "./verify-dispatch-v1.schema.json": "./verify-dispatch-v1.schema.json",
+    "./verify-step-record-v1.schema.json": "./verify-step-record-v1.schema.json",
+    "./verify-green-record-v1.schema.json": "./verify-green-record-v1.schema.json",
+    "./verify-marker-v1.schema.json": "./verify-marker-v1.schema.json"
   },
   "files": [
     "dist"
@@ -45,6 +56,7 @@
       "./config-v1.schema.json": "./dist/config-v1.schema.json",
       "./config-v2.schema.json": "./dist/config-v2.schema.json",
       "./config-v3.schema.json": "./dist/config-v3.schema.json",
+      "./config-v4.schema.json": "./dist/config-v4.schema.json",
       "./observer-event": {
         "types": "./dist/src/observer-event.d.ts",
         "default": "./dist/src/observer-event.js"
@@ -54,7 +66,20 @@
         "types": "./dist/src/slot-state.d.ts",
         "default": "./dist/src/slot-state.js"
       },
-      "./slot-state-v1.schema.json": "./dist/slot-state-v1.schema.json"
+      "./slot-state-v1.schema.json": "./dist/slot-state-v1.schema.json",
+      "./verify": {
+        "types": "./dist/src/verify.d.ts",
+        "default": "./dist/src/verify.js"
+      },
+      "./verify-contract-head-v1.schema.json": "./dist/verify-contract-head-v1.schema.json",
+      "./verify-step-v1.schema.json": "./dist/verify-step-v1.schema.json",
+      "./verify-base-plan-v1.schema.json": "./dist/verify-base-plan-v1.schema.json",
+      "./verify-plan-scaffold-v1.schema.json": "./dist/verify-plan-scaffold-v1.schema.json",
+      "./verify-plan-approval-v1.schema.json": "./dist/verify-plan-approval-v1.schema.json",
+      "./verify-dispatch-v1.schema.json": "./dist/verify-dispatch-v1.schema.json",
+      "./verify-step-record-v1.schema.json": "./dist/verify-step-record-v1.schema.json",
+      "./verify-green-record-v1.schema.json": "./dist/verify-green-record-v1.schema.json",
+      "./verify-marker-v1.schema.json": "./dist/verify-marker-v1.schema.json"
     }
   }
 }

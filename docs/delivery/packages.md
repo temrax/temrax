@@ -86,6 +86,6 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M4
 
-| ID   | Title            | Requirements                                                                                                                                                                                     | Status      | PR  |
-| ---- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- | --- |
-| M4.2 | Verify contracts | REQ-CORE-002, REQ-CORE-003, REQ-CORE-004, REQ-CORE-007, REQ-CONFIG-008, REQ-CONFIG-009, REQ-STACK-001, REQ-STACK-004, REQ-STACK-009, REQ-VCS-007, REQ-VERIFY-004, REQ-VERIFY-006, REQ-VERIFY-018 | in_progress | –   |
+| ID   | Title            | Requirements                                                                                                                                                                                     | Status      | PR                                              |
+| ---- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- | ----------------------------------------------- |
+| M4.2 | Verify contracts | REQ-CORE-002, REQ-CORE-003, REQ-CORE-004, REQ-CORE-007, REQ-CONFIG-008, REQ-CONFIG-009, REQ-STACK-001, REQ-STACK-004, REQ-STACK-009, REQ-VCS-007, REQ-VERIFY-004, REQ-VERIFY-006, REQ-VERIFY-018 | in_progress | [#61](https://github.com/temrax/temrax/pull/61) |

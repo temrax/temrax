@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "kind": "dispatch",
+  "run": "dddddddddddddddddddddddddddddddd",
+  "sequence": 0,
+  "step": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
+  "attempt": 1,
+  "binding": {
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "package": "M9.1",
+    "contract": "1111111111111111111111111111111111111111111111111111111111111111",
+    "profile": "2222222222222222222222222222222222222222222222222222222222222222",
+    "basePlan": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "approval": "6666666666666666666666666666666666666666666666666666666666666666",
+  "effective": {
+    "inputs": "7777777777777777777777777777777777777777777777777777777777777777",
+    "environment": "8888888888888888888888888888888888888888888888888888888888888888",
+    "tool": "9999999999999999999999999999999999999999999999999999999999999999"
+  },
+  "acquisition": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+  "startedAt": "2026-12-04T09:31:00.250Z"
+}

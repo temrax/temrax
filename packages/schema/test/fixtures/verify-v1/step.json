@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "kind": "step",
+  "id": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
+  "label": "toy-unit",
+  "class": "test",
+  "testKind": "unit",
+  "runner": "toy-runner",
+  "members": ["packages/toy/test/alpha.test.ts", "packages/toy/test/beta.test.ts"],
+  "command": {
+    "tool": "node",
+    "args": ["--test", "packages/toy/test/alpha.test.ts"],
+    "cwd": "."
+  },
+  "inputs": ["packages/toy/"],
+  "outputs": ["reports/toy-unit.xml"],
+  "resources": [],
+  "needs": {
+    "window": false,
+    "capture": false
+  },
+  "fixed": false,
+  "risks": ["toy-risk"],
+  "criteria": ["toy-criterion"]
+}

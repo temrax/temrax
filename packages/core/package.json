@@ -16,7 +16,8 @@
     ".": "./src/index.ts",
     "./config": "./src/config.ts",
     "./observation": "./src/observation.ts",
-    "./execution": "./src/execution.ts"
+    "./execution": "./src/execution.ts",
+    "./evidence": "./src/evidence.ts"
   },
   "files": [
     "dist"
@@ -45,6 +46,10 @@
       "./execution": {
         "types": "./dist/src/execution.d.ts",
         "default": "./dist/src/execution.js"
+      },
+      "./evidence": {
+        "types": "./dist/src/evidence.d.ts",
+        "default": "./dist/src/evidence.js"
       }
     }
   }

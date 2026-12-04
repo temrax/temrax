@@ -29,6 +29,10 @@ Both canonical and requested names are checked. Missing final Markdown files are
 - `SlotBackend`: the replaceable destination of slot state, `kind`, `read()` (the stored record text, `null` only when none was ever written, a throw for an unreadable one) and `compareAndSet(expected, next)` (writes only while the stored record equals `expected`, atomically against every other caller). Slots parse each record with `parseSlotState` from `@temrax/schema/slot-state` after reading and before writing.
 - `executionSettings`, `bindResources` and `slotStateLocation` are described in the [configuration loader](CONFIGURATION.md).
 
+## Evidence seams
+
+`@temrax/core/evidence` holds the shared-kernel side of verification evidence, so stack adapters and `verify` both depend on core and never on each other; the entry layer supplies the adapters and stores. See the [design note](../../docs/design/verify-contracts.md). `evidenceSettings(config)` returns the version-4 `evidence` section or, for versions 1 to 3, `evidenceDefaults` (see the [configuration loader](CONFIGURATION.md)). The verify records it serves are read with `parseVerifyRecord` from `@temrax/schema/verify`.
+
 ## Acceptance map
 
 | Requirements                             | Evidence                                                                                                                                                                    |

@@ -1,0 +1,74 @@
+{
+  "schemaVersion": 1,
+  "kind": "base-plan",
+  "base": "cccccccccccccccccccccccccccccccccccccccc",
+  "configuration": "4444444444444444444444444444444444444444444444444444444444444444",
+  "adapter": {
+    "name": "toy-stack",
+    "version": 1
+  },
+  "changed": ["docs/toy.md", "packages/toy/src/alpha.ts", "tools/unmapped.txt"],
+  "unknown": ["tools/unmapped.txt"],
+  "selection": "unknown",
+  "unknownPolicy": "broad",
+  "groups": [
+    {
+      "group": "build",
+      "steps": ["b0e6a5f3d8a52e1f8f86522c880a360704d2eb9d8f2584f694b60caba1e7178c"],
+      "fixed": true
+    },
+    {
+      "group": "toy-unit",
+      "steps": ["24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f"],
+      "fixed": false
+    }
+  ],
+  "steps": [
+    {
+      "id": "b0e6a5f3d8a52e1f8f86522c880a360704d2eb9d8f2584f694b60caba1e7178c",
+      "label": "toy-build",
+      "class": "build",
+      "testKind": null,
+      "runner": null,
+      "members": [],
+      "command": {
+        "tool": "toy-compiler",
+        "args": ["--project", "packages/toy"],
+        "cwd": "packages/toy"
+      },
+      "inputs": "repository",
+      "outputs": ["packages/toy/dist/"],
+      "resources": ["toy-db"],
+      "needs": {
+        "window": false,
+        "capture": false
+      },
+      "fixed": true,
+      "risks": [],
+      "criteria": []
+    },
+    {
+      "id": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
+      "label": "toy-unit",
+      "class": "test",
+      "testKind": "unit",
+      "runner": "toy-runner",
+      "members": ["packages/toy/test/alpha.test.ts", "packages/toy/test/beta.test.ts"],
+      "command": {
+        "tool": "node",
+        "args": ["--test", "packages/toy/test/alpha.test.ts"],
+        "cwd": "."
+      },
+      "inputs": ["packages/toy/"],
+      "outputs": ["reports/toy-unit.xml"],
+      "resources": [],
+      "needs": {
+        "window": false,
+        "capture": false
+      },
+      "fixed": false,
+      "risks": ["toy-risk"],
+      "criteria": ["toy-criterion"]
+    }
+  ]
+}

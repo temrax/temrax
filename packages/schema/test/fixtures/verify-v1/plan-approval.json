@@ -1,0 +1,57 @@
+{
+  "schemaVersion": 1,
+  "kind": "plan-approval",
+  "binding": {
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "package": "M9.1",
+    "contract": "1111111111111111111111111111111111111111111111111111111111111111",
+    "profile": "2222222222222222222222222222222222222222222222222222222222222222",
+    "basePlan": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "scaffold": "5555555555555555555555555555555555555555555555555555555555555555",
+  "mode": "single-user",
+  "approver": {
+    "role": "architect",
+    "profile": "toy-architect"
+  },
+  "decisions": [
+    {
+      "group": "build",
+      "decision": "run",
+      "reason": "fixed",
+      "evidence": [
+        {
+          "path": "docs/toy.md",
+          "line": 3
+        }
+      ]
+    },
+    {
+      "group": "toy-unit",
+      "decision": "run",
+      "reason": "affected",
+      "evidence": [
+        {
+          "path": "packages/toy/src/alpha.ts",
+          "line": 1
+        },
+        {
+          "path": "packages/toy/test/alpha.test.ts",
+          "line": 7
+        }
+      ]
+    }
+  ],
+  "growth": {
+    "initial": "5555555555555555555555555555555555555555555555555555555555555555",
+    "previous": null,
+    "decision": "approved",
+    "approver": {
+      "role": "owner",
+      "profile": null
+    }
+  },
+  "approvedAt": "2026-12-04T09:30:00Z"
+}

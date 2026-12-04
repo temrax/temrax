@@ -1,0 +1,94 @@
+{
+  "schemaVersion": 4,
+  "router": {
+    "route": "api-first",
+    "assignments": [
+      {
+        "role": "reviewer",
+        "profiles": ["toy-review"]
+      }
+    ],
+    "maxBudgetUsd": 2.5,
+    "timeoutMs": 60000,
+    "effectLevel": "observing"
+  },
+  "models": [
+    {
+      "id": "toy-review",
+      "provider": "toy",
+      "family": "toy-family",
+      "model": "toy-model",
+      "effort": "high",
+      "credentialName": "TEMRAX_TOY_TOKEN",
+      "endpoint": "https://provider.example.invalid/review"
+    }
+  ],
+  "credentials": {
+    "names": [
+      {
+        "provider": "toy",
+        "name": "TEMRAX_TOY_TOKEN"
+      }
+    ]
+  },
+  "security": {
+    "exclude": ["private/**"],
+    "secretPatterns": ["TOY_SECRET_[A-Z0-9]{8}"],
+    "readProfile": {
+      "denyPaths": ["private/**"],
+      "allowedTools": ["read", "search"]
+    }
+  },
+  "observation": {
+    "destination": "git-ref",
+    "namespace": "toy-observation",
+    "freeText": true,
+    "paths": "shorten",
+    "predicate": "toy-predicate"
+  },
+  "execution": {
+    "slots": {
+      "load": 3,
+      "lanes": 2,
+      "exclusive": true,
+      "acquisitionDeadlineMs": 900000,
+      "runtimeLimitMs": 1800000,
+      "reportIntervalMs": 30000,
+      "cancelWaitMs": 60000,
+      "stateDir": "toy-pool"
+    },
+    "resources": [
+      {
+        "name": "toy-db",
+        "provider": "postgres-docker",
+        "container": "toy-postgres",
+        "port": 55432,
+        "image": "toy-registry.example.invalid/toy-postgres:17"
+      },
+      {
+        "name": "toy-none",
+        "provider": "none"
+      }
+    ]
+  },
+  "evidence": {
+    "verify": {
+      "unknown": "block",
+      "growthApproval": 35,
+      "effectLevel": "required"
+    },
+    "git": {
+      "approvalRef": "refs/toy/approvals",
+      "markerRef": "refs/toy/marker"
+    },
+    "collection": {
+      "recommendAfter": 7
+    },
+    "store": {
+      "destination": "ci-artifact"
+    },
+    "stack": {
+      "adapter": "toy-stack"
+    }
+  }
+}

@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "kind": "green-record",
+  "binding": {
+    "head": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "tree": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "base": "cccccccccccccccccccccccccccccccccccccccc",
+    "package": "M9.1",
+    "contract": "1111111111111111111111111111111111111111111111111111111111111111",
+    "profile": "2222222222222222222222222222222222222222222222222222222222222222",
+    "basePlan": "3333333333333333333333333333333333333333333333333333333333333333"
+  },
+  "scaffold": "5555555555555555555555555555555555555555555555555555555555555555",
+  "approval": "6666666666666666666666666666666666666666666666666666666666666666",
+  "run": "dddddddddddddddddddddddddddddddd",
+  "mode": "observing",
+  "steps": [
+    {
+      "step": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
+      "record": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+    },
+    {
+      "step": "b0e6a5f3d8a52e1f8f86522c880a360704d2eb9d8f2584f694b60caba1e7178c",
+      "record": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd"
+    }
+  ],
+  "finishedAt": "2026-12-04T09:33:00Z"
+}

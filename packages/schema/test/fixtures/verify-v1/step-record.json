@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "kind": "step-record",
+  "run": "dddddddddddddddddddddddddddddddd",
+  "step": "24b05bad209d293b371dadd8e8fe40ed72face3b22dfb5fdac1d87dfa3c1292f",
+  "class": "test",
+  "attempt": 1,
+  "outcome": "passed",
+  "origin": "fresh",
+  "receipt": {
+    "dispatch": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "endedAt": "2026-12-04T09:32:10Z",
+    "exit": 0,
+    "report": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "cases": {
+      "total": 12,
+      "passed": 11,
+      "failed": 0,
+      "skipped": 1
+    },
+    "outputs": null
+  },
+  "original": null
+}

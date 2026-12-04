@@ -101,7 +101,9 @@ const stateDirPattern =
 
 /** The execution settings of an effective configuration; versions 1 and 2 get the defaults. */
 export function executionSettings(config: EffectiveConfig): ExecutionSettings {
-  return config.schemaVersion === 3 ? config.execution : executionDefaults;
+  return config.schemaVersion === 1 || config.schemaVersion === 2
+    ? executionDefaults
+    : config.execution;
 }
 
 /**

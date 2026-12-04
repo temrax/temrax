@@ -83,6 +83,32 @@ export interface ExecutionSettings {
   readonly slots: SlotSettings;
   readonly resources: readonly ResourceConfig[];
 }
+export type UnknownPolicy = 'broad' | 'block';
+export type EvidenceDestination = 'local' | 'ci-artifact';
+/** The evidence section of version 4; the register names its fields relative to it. */
+export interface EvidenceConfig {
+  readonly verify?: {
+    readonly unknown?: UnknownPolicy;
+    /** Case growth in percent above which an approver decides (REQ-VERIFY-016). */
+    readonly growthApproval?: number;
+    readonly effectLevel?: EffectLevel;
+  };
+  readonly git?: { readonly approvalRef?: string; readonly markerRef?: string };
+  readonly collection?: { readonly recommendAfter?: number };
+  readonly store?: { readonly destination?: EvidenceDestination };
+  readonly stack?: { readonly adapter?: string };
+}
+export interface EvidenceSettings {
+  readonly verify: {
+    readonly unknown: UnknownPolicy;
+    readonly growthApproval: number;
+    readonly effectLevel: EffectLevel;
+  };
+  readonly git: { readonly approvalRef: string; readonly markerRef: string };
+  readonly collection: { readonly recommendAfter: number };
+  readonly store: { readonly destination: EvidenceDestination };
+  readonly stack: { readonly adapter: string };
+}
 interface SharedSections {
   readonly router?: Partial<RouterConfig>;
   readonly models?: readonly ModelConfig[];
@@ -105,7 +131,14 @@ export interface ConfigLayerV3 extends SharedSections {
   readonly observation?: ObservationConfig;
   readonly execution?: ExecutionConfig;
 }
-export type ConfigLayer = ConfigLayerV1 | ConfigLayerV2 | ConfigLayerV3;
+/** Version 4 equals version 3 plus the evidence section. */
+export interface ConfigLayerV4 extends SharedSections {
+  readonly schemaVersion: 4;
+  readonly observation?: ObservationConfig;
+  readonly execution?: ExecutionConfig;
+  readonly evidence?: EvidenceConfig;
+}
+export type ConfigLayer = ConfigLayerV1 | ConfigLayerV2 | ConfigLayerV3 | ConfigLayerV4;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -128,7 +161,14 @@ export type EffectiveConfigV3 = ConfigLayerV3 &
     readonly observation: ObservationSettings;
     readonly execution: ExecutionSettings;
   };
-export type EffectiveConfig = EffectiveConfigV1 | EffectiveConfigV2 | EffectiveConfigV3;
+export type EffectiveConfigV4 = ConfigLayerV4 &
+  EffectiveSections & {
+    readonly observation: ObservationSettings;
+    readonly execution: ExecutionSettings;
+    readonly evidence: EvidenceSettings;
+  };
+export type EffectiveConfig =
+  EffectiveConfigV1 | EffectiveConfigV2 | EffectiveConfigV3 | EffectiveConfigV4;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';
 export type ConfigRefusalCode =
   | 'invalid_json'

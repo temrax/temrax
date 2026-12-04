@@ -1,0 +1,270 @@
+import { createHash } from 'node:crypto';
+import contractHeadV1 from '../verify-contract-head-v1.schema.json' with { type: 'json' };
+import stepV1 from '../verify-step-v1.schema.json' with { type: 'json' };
+import basePlanV1 from '../verify-base-plan-v1.schema.json' with { type: 'json' };
+import planScaffoldV1 from '../verify-plan-scaffold-v1.schema.json' with { type: 'json' };
+import planApprovalV1 from '../verify-plan-approval-v1.schema.json' with { type: 'json' };
+import dispatchV1 from '../verify-dispatch-v1.schema.json' with { type: 'json' };
+import stepRecordV1 from '../verify-step-record-v1.schema.json' with { type: 'json' };
+import greenRecordV1 from '../verify-green-record-v1.schema.json' with { type: 'json' };
+import markerV1 from '../verify-marker-v1.schema.json' with { type: 'json' };
+import { compileResultSchema, isRecord } from './schema.ts';
+import { decodeJsonText, isUtcTimestamp, readSchemaVersion } from './json-text.ts';
+import {
+  VerifyRecordRefusal,
+  type BasePlan,
+  type ContractHead,
+  type GreenRecord,
+  type Marker,
+  type PathScope,
+  type PlanApproval,
+  type PlanBinding,
+  type PlanScaffold,
+  type StepBody,
+  type StepRecord,
+  type VerifyRecordKind,
+  type VerifyRecords,
+} from './verify-types.ts';
+
+export * from './verify-types.ts';
+
+type Check = (value: unknown) => boolean;
+// Each kind has its own schema and version list; all are at version 1.
+const schemas = new Map<VerifyRecordKind, Check>([
+  ['contract-head', compileResultSchema(contractHeadV1)],
+  ['step', compileResultSchema(stepV1)],
+  ['base-plan', compileResultSchema(basePlanV1)],
+  ['plan-scaffold', compileResultSchema(planScaffoldV1)],
+  ['plan-approval', compileResultSchema(planApprovalV1)],
+  ['dispatch', compileResultSchema(dispatchV1)],
+  ['step-record', compileResultSchema(stepRecordV1)],
+  ['green-record', compileResultSchema(greenRecordV1)],
+  ['marker', compileResultSchema(markerV1)],
+]);
+/** Every record kind, in the order of the design note. */
+export const verifyRecordKinds: readonly VerifyRecordKind[] = Object.freeze([...schemas.keys()]);
+const maximumRecordLength = 8 * 1024 * 1024;
+const refuse = (code: VerifyRecordRefusal['code']) => new VerifyRecordRefusal(code);
+
+function invalidUnless(condition: boolean): void {
+  if (!condition) throw new VerifyRecordRefusal('invalid_document');
+}
+/** Sorted by JavaScript string order (UTF-16 code units) and free of duplicates. */
+function sortedUnique(values: readonly string[]): boolean {
+  return values.every((value, index) => index === 0 || values[index - 1]! < value);
+}
+function unique(values: readonly unknown[]): boolean {
+  return new Set(values).size === values.length;
+}
+/** Exact sum: counts reach 2^53 - 1, so they are added as big integers. */
+function addsUp(parts: readonly number[], total: number): boolean {
+  return parts.reduce((sum, part) => sum + BigInt(part), 0n) === BigInt(total);
+}
+function scopeIsCanonical(scope: PathScope): boolean {
+  return scope === 'repository' || sortedUnique(scope);
+}
+const bindingIds = (binding: PlanBinding) => [binding.head, binding.tree, binding.base];
+
+/**
+ * The identity of an obligation (record 0004 decision 4): SHA-256 of its class, test kind, runner,
+ * members, command, inputs, outputs and resources in this fixed JSON form. Label, needs, fixed,
+ * risks and criteria are not identity.
+ */
+export function stepIdentity(step: Omit<StepBody, 'id'>): string {
+  const identity = [
+    'temrax-step-1',
+    step.class,
+    step.testKind,
+    step.runner,
+    step.members,
+    step.command.tool,
+    step.command.args,
+    step.command.cwd,
+    step.inputs,
+    step.outputs,
+    step.resources,
+  ];
+  return createHash('sha256').update(JSON.stringify(identity), 'utf8').digest('hex');
+}
+
+function checkStepBody(step: StepBody): void {
+  for (const list of [step.members, step.outputs, step.resources, step.risks, step.criteria])
+    invalidUnless(sortedUnique(list));
+  invalidUnless(scopeIsCanonical(step.inputs));
+  const isTest = step.class === 'test';
+  invalidUnless((step.testKind !== null) === isTest && (step.runner !== null) === isTest);
+  invalidUnless(!isTest || step.members.length > 0);
+  invalidUnless(!step.needs.capture || isTest);
+  invalidUnless(step.id === stepIdentity(step));
+}
+
+function checkContractHead(head: ContractHead): void {
+  invalidUnless(scopeIsCanonical(head.scope) && sortedUnique(head.risks));
+  invalidUnless(sortedUnique(head.criteria.map((criterion) => criterion.id)));
+  for (const criterion of head.criteria) invalidUnless(sortedUnique(criterion.tests));
+}
+
+function checkBasePlan(plan: BasePlan): void {
+  invalidUnless(sortedUnique(plan.changed) && sortedUnique(plan.unknown));
+  const changed = new Set(plan.changed);
+  invalidUnless(plan.unknown.every((path) => changed.has(path)));
+  // An unmapped input is a selection failure, never a smaller selection (REQ-VERIFY-003).
+  invalidUnless(plan.unknown.length === 0 || plan.selection === 'unknown');
+  const steps = new Map<string, StepBody>();
+  for (const step of plan.steps) {
+    checkStepBody(step);
+    invalidUnless(!steps.has(step.id));
+    steps.set(step.id, step);
+  }
+  invalidUnless(unique(plan.groups.map((group) => group.group)));
+  const grouped = new Set<string>();
+  for (const group of plan.groups) {
+    invalidUnless(unique(group.steps));
+    for (const id of group.steps) {
+      const step = steps.get(id);
+      invalidUnless(step !== undefined);
+      // A group that holds a fixed obligation cannot be deselected (REQ-VERIFY-005).
+      invalidUnless(!step!.fixed || group.fixed);
+      grouped.add(id);
+    }
+  }
+  invalidUnless(grouped.size === steps.size);
+}
+
+function checkScaffold(scaffold: PlanScaffold): void {
+  const groups = scaffold.groups.map((group) => group.group);
+  invalidUnless(unique(groups));
+  for (const group of scaffold.groups)
+    invalidUnless(sortedUnique(group.members) && unique(group.steps));
+  const { inventory } = scaffold;
+  invalidUnless(sortedUnique(inventory.kinds.map((entry) => entry.testKind)));
+  invalidUnless(
+    addsUp(
+      inventory.kinds.map((entry) => entry.cases),
+      inventory.total,
+    ),
+  );
+  // The inventory names each group of the scaffold exactly once.
+  const counted = inventory.groups.map((entry) => entry.group);
+  invalidUnless(unique(counted) && counted.length === groups.length);
+  invalidUnless(counted.every((group) => groups.includes(group)));
+}
+
+const excludeReasons: ReadonlySet<string> = new Set(['unaffected', 'covered']);
+
+function checkApproval(approval: PlanApproval): void {
+  invalidUnless(unique(approval.decisions.map((decision) => decision.group)));
+  for (const decision of approval.decisions) {
+    invalidUnless(excludeReasons.has(decision.reason) === (decision.decision === 'exclude'));
+    invalidUnless(unique(decision.evidence.map((entry) => entry.path + '\n' + entry.line)));
+  }
+  // A team approval names the architect's model profile (REQ-VERIFY-024).
+  invalidUnless(approval.mode !== 'team' || approval.approver.profile !== null);
+  invalidUnless((approval.growth.approver !== null) === (approval.growth.decision === 'approved'));
+}
+
+function checkStepRecord(record: StepRecord): void {
+  if (record.origin === 'reused') {
+    invalidUnless(record.receipt === null && record.original !== null);
+    invalidUnless(record.outcome === 'passed');
+    return;
+  }
+  invalidUnless(record.receipt !== null && record.original === null);
+  const { cases, exit, report } = record.receipt;
+  if (cases !== null) {
+    invalidUnless(record.class === 'test');
+    invalidUnless(addsUp([cases.passed, cases.failed, cases.skipped], cases.total));
+  }
+  if (record.outcome !== 'passed') return;
+  invalidUnless(exit === 0);
+  // A run without a usable result or cases cannot pass (claim 18).
+  if (record.class === 'test')
+    invalidUnless(report !== null && cases !== null && cases.passed > 0 && cases.failed === 0);
+}
+
+function checkGreenRecord(green: GreenRecord): void {
+  invalidUnless(sortedUnique(green.steps.map((entry) => entry.step)));
+  invalidUnless(unique(green.steps.map((entry) => entry.record)));
+}
+
+function objectIds(record: VerifyRecords[VerifyRecordKind]): string[] {
+  switch (record.kind) {
+    case 'base-plan':
+      return [record.base];
+    case 'plan-scaffold':
+    case 'plan-approval':
+    case 'dispatch':
+    case 'green-record':
+      return bindingIds(record.binding);
+    case 'step-record':
+      return record.original === null
+        ? []
+        : [record.original.head, record.original.tree, record.original.base];
+    case 'marker':
+      return [record.lastGreen, record.running?.candidate].filter((id) => typeof id === 'string');
+    default:
+      return [];
+  }
+}
+
+function timestamps(record: VerifyRecords[VerifyRecordKind]): string[] {
+  switch (record.kind) {
+    case 'plan-approval':
+      return [record.approvedAt];
+    case 'dispatch':
+      return [record.startedAt];
+    case 'step-record':
+      return record.receipt === null ? [] : [record.receipt.endedAt];
+    case 'green-record':
+      return [record.finishedAt];
+    case 'marker':
+      return [record.updatedAt, ...(record.running === null ? [] : [record.running.since])];
+    default:
+      return [];
+  }
+}
+
+function strings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  if (Array.isArray(value)) return value.flatMap(strings);
+  if (isRecord(value)) return Object.values(value).flatMap(strings);
+  return [];
+}
+
+const semantics: { readonly [K in VerifyRecordKind]?: (record: VerifyRecords[K]) => void } = {
+  'contract-head': checkContractHead,
+  step: checkStepBody,
+  'base-plan': checkBasePlan,
+  'plan-scaffold': checkScaffold,
+  'plan-approval': checkApproval,
+  'step-record': checkStepRecord,
+  'green-record': checkGreenRecord,
+};
+
+function checkSemantics<K extends VerifyRecordKind>(record: VerifyRecords[K]): void {
+  // Every string is well-formed Unicode; a lone surrogate names no file and no value.
+  invalidUnless(strings(record).every((value) => value.isWellFormed()));
+  invalidUnless(timestamps(record).every(isUtcTimestamp));
+  // One repository uses one object format: all Git object IDs of a record share a length.
+  invalidUnless(new Set(objectIds(record).map((id) => id.length)).size <= 1);
+  (semantics[record.kind as K] as ((value: VerifyRecords[K]) => void) | undefined)?.(record);
+}
+
+/**
+ * Reads one verify record of the named kind exactly: size, JSON syntax, duplicate and reserved
+ * keys, fixed secret shapes, the exact `schemaVersion` token, `kind`, the closed structure, then
+ * the rules of the design note. Anything else refuses; a refused record is never read as empty.
+ */
+export function parseVerifyRecord<K extends VerifyRecordKind>(
+  text: string,
+  kind: K,
+): VerifyRecords[K] {
+  const matches = schemas.get(kind);
+  if (matches === undefined) throw new TypeError('Unknown verify record kind');
+  const document = decodeJsonText(text, maximumRecordLength, refuse);
+  readSchemaVersion(document, [1], refuse);
+  invalidUnless(isRecord(document) && document.kind === kind && matches(document));
+  const record: VerifyRecords[K] = JSON.parse(text);
+  checkSemantics<K>(record);
+  return record;
+}

@@ -1,0 +1,14 @@
+{
+  "schemaVersion": 1,
+  "kind": "contract-head",
+  "package": "M9.1",
+  "scope": ["docs/toy.md", "packages/toy/"],
+  "risks": ["toy-risk"],
+  "criteria": [
+    {
+      "id": "toy-criterion",
+      "tests": ["packages/toy/test/alpha.test.ts"]
+    }
+  ],
+  "protective": true
+}
