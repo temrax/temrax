@@ -6,11 +6,16 @@ JUnit reporter, its executable cases listed before the run by `vitest list --jso
 process; the entry layer composes it with `@temrax/stack-node`. Design:
 [docs/design/stack-runners.md](../../docs/design/stack-runners.md).
 
-- **Tests:** for a project that lists `vitest` among its dependencies (as a version string), the
-  files Vitest's default pattern finds, as candidates; none for any other project; unknown for a
-  broken manifest, a Vitest that is not installed inside the checkout, or a Vitest that applies but
-  finds no candidate.
-- **Command (whole suite):** `node node_modules/vitest/vitest.mjs run --reporter=junit
+- **Tests:** read from where Vitest is declared (`@temrax/core/workspaces`): the root manifest, the
+  workspace declaration in its fixed form and every member's manifest. When only the root declares
+  `vitest`, the files Vitest's default pattern finds below the root, as candidates; when only
+  members do, the same per declaring member, each its own suite run in the member with its own
+  Vitest; none only when every manifest was read, none declares Vitest and no undeclared folder
+  holds a Vitest configuration or workspace file. Anything else is unknown with a reason
+  (`readVitestSuites`): a broken manifest, an unread workspace declaration, Vitest at the root and
+  in a member, a configuration file without a declaration, nested members, a Vitest not installed
+  where it is declared, or a suite that finds no candidate.
+- **Command (whole suite, in the suite's folder):** `node node_modules/vitest/vitest.mjs run --reporter=junit
 --reporter=json --outputFile.junit=<report> --outputFile.json=<label>.results.json --retry=0
 --allowOnly=false`; listing `… list --json=<listing> --allowOnly=false`. Vitest's configuration
   selects the files; each listed file must be a member, else the inventory fails.

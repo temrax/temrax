@@ -21,7 +21,11 @@ in `@temrax/schema/junit`.
 **Tier 1 (REQ-STACK-003).** Every change affects every runner's whole suite: `affected` answers all
 test files, one group per runner, and names the changed paths no layout rule maps as `unknown`.
 A runner that cannot read the project, an empty suite or a file two runners claim is `unavailable`,
-never an empty selection. Test steps take the whole tree as input; the adapter offers no reuse.
+never an empty selection; so is a whole-suite runner whose obligation keeps no member. A runner
+that cannot read the project names its reason: `nodeStack(...).diagnose()` lists each such runner
+with it, for the operator, since the protocol answers only `unavailable`. Test steps take the whole
+tree as input; the adapter offers no reuse. An obligation that names a workspace member `folder`
+runs there, with its report and listing below `<folder>/.temrax/reports/`.
 Tier 2 (runner-aware selection) and tier 3 (reuse, after bench evidence) are later packages.
 
 **Layout.** `test` for a file a composed runner runs; `configuration` for manifests, lock files,
