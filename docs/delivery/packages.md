@@ -83,3 +83,9 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M3.3 | Resources `none` and `postgres-docker` | REQ-SLOTS-002, REQ-CORE-007, REQ-CORE-012                                                                           | delivered | [#56](https://github.com/temrax/temrax/pull/56) |
 | M3.4 | `temrax slot`, doctor and P3 evidence  | REQ-SLOTS-001, REQ-SLOTS-002, REQ-SLOTS-003, REQ-SLOTS-004, REQ-SUP-005, REQ-CORE-005, REQ-NFR-004                  | delivered | [#58](https://github.com/temrax/temrax/pull/58) |
 | M3.5 | Slots into own use and pin-5           | REQ-DIST-006, REQ-CONFIG-008, REQ-SLOTS-001, REQ-SUP-005                                                            | delivered | [#59](https://github.com/temrax/temrax/pull/59) |
+
+## M4
+
+| ID   | Title            | Requirements                                                                                                                                                                                     | Status      | PR  |
+| ---- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------- | --- |
+| M4.2 | Verify contracts | REQ-CORE-002, REQ-CORE-003, REQ-CORE-004, REQ-CORE-007, REQ-CONFIG-008, REQ-CONFIG-009, REQ-STACK-001, REQ-STACK-004, REQ-STACK-009, REQ-VCS-007, REQ-VERIFY-004, REQ-VERIFY-006, REQ-VERIFY-018 | in_progress | –   |
