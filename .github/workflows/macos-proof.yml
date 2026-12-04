@@ -1,0 +1,41 @@
+name: macOS proof
+
+# Not a required check: the macOS feasibility proof of process supervision on GitHub-hosted Apple
+# Silicon and Intel runners. It runs only when the proof itself changes, so other pull requests do
+# not wait for macOS runners. The proof compiles a disposable probe with the runner's compiler.
+on:
+  pull_request:
+    paths:
+      - 'scripts/macos-proof/**'
+      - '.github/workflows/macos-proof.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: macos-proof-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  macos-proof:
+    name: macos-proof (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26, macos-26-intel]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Prove macOS process supervision
+        run: node scripts/macos-proof/run.ts
