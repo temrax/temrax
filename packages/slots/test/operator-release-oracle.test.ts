@@ -847,7 +847,8 @@ function assertOneNotice(calls: readonly Notice[], window: boolean): void {
 
 test('queued: not called when admitted at once', async (t) => {
   const root = stateRoot(t);
-  const { slots } = open(root);
+  // A long deadline: an admission at once never races a slow host's first round.
+  const { slots } = open(root, { deadlineMs: 60000 });
   const notice = spy(root);
   const hold = await slots.acquire(
     { request: 'load', lanes: 1 },
@@ -950,8 +951,11 @@ const waitCases: readonly WaitCase[] = [
 for (const item of waitCases)
   test(`queued: ${item.name} gives window ${item.window}, once, until the deadline`, async (t) => {
     const root = stateRoot(t);
-    const { slots } = open(root, { load: 2, deadlineMs: 500 });
-    const end = await item.block(slots, root);
+    // The blocker is admitted at once through a world with a long deadline; the waiting request
+    // joins the queue in its first round, well inside its own 2 s, and is refused at that deadline.
+    const { slots: blockers } = open(root, { load: 2, deadlineMs: 60000 });
+    const { slots } = open(root, { load: 2, deadlineMs: 2000 });
+    const end = await item.block(blockers, root);
     const notice = spy(root);
     await assert.rejects(
       slots.acquire(item.request, { label: 'second', queued: notice.queued }),
