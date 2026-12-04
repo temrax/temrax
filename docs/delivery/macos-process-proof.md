@@ -4,8 +4,9 @@
 needs no administrator rights.** On macOS a descendant that starts a new session leaves the process
 group, is reparented to launchd and cannot be followed by kqueue. A coalition that launchd creates
 for a job keeps every forked descendant, and the kernel counts its members for an unprivileged
-caller. On Apple Silicon and Intel the coalition keeper met the contract-only oracle at every
-checkpoint it reached. The process-group baseline reported a confirmed end while a daemon lived and
+caller. On Apple Silicon and Intel the coalition keeper met the contract-only oracle at 18 of its 19
+checkpoints, with every replacement rule exercised; the 19th, a process surviving a cancellation,
+does not occur with it. The process-group baseline reported a confirmed end while a daemon lived and
 then let a replacement run.
 
 ## Reproduce the observation
@@ -13,8 +14,8 @@ then let a replacement run.
 On macOS, run `node scripts/macos-proof/run.ts`. It compiles `probe.c` and `keeper.c` with the
 host's `cc` into a temporary folder for this proof only. It then measures the facts below, runs
 every case on both mechanisms and prints one JSON document. It exits 1 when the coalition keeper
-misses the oracle at any checkpoint, confirms an end while a job process lives, fails a case or
-leaves a process. The workflow `macOS proof` runs the same command on `macos-26` (Apple Silicon)
+misses the oracle at any checkpoint, confirms an end while a job process lives, fails a case or a
+control, or leaves a process. The workflow `macOS proof` runs the same command on `macos-26` (Apple Silicon)
 and `macos-26-intel` for pull requests that change the proof. It is not a required check.
 
 The oracle (`oracle.json`) was written from record 0007, REQ-SUP and claim 9 alone, before the
@@ -23,13 +24,14 @@ checkpoint. The observer is the system's `ps`, read by a per-run marker in the f
 arguments. It shares no code with the probe, the keeper or the proof's client (`supervision.ts`).
 After every state read the observer lists the job's processes again. A confirmed end followed by a
 living job process counts as a violation. A replacement counts as run only by the line its own
-process writes.
+process writes. A replacement rule counts as met only when an attempt exercised it: an attempt
+that finds the job already ended leaves the rule untested at that checkpoint.
 
 ## Environments
 
 | Runner           | macOS           | Architecture | Node    | Run                                                                      |
 | ---------------- | --------------- | ------------ | ------- | ------------------------------------------------------------------------ |
-| `macos-26`       | 26.7.2 (25G332) | arm64        | 26.13.1 | [47350393441](https://github.com/temrax/temrax/actions/runs/47350393441) |
+| `macos-26`       | 26.7.2 (25G332) | arm64        | 26.13.1 | [47357945192](https://github.com/temrax/temrax/actions/runs/47357945192) |
 | `macos-26-intel` | 26.6.1 (25G76)  | x86_64       | 26.13.1 | same run                                                                 |
 
 Both hosted images run with system integrity protection disabled, and the runner account belongs
@@ -71,10 +73,10 @@ exactly once. Both architectures gave the same outcome at every checkpoint.
 | Orphan exited                                      | confirmed or unconfirmed                  | confirmed end; ran once              | confirmed end; ran once            |
 | Pipe writer in a new session, alive after the root | no confirmed end; replacement refused     | running; refused                     | running; refused                   |
 | Pipe writer exited                                 | confirmed or unconfirmed                  | confirmed end; ran once              | confirmed end; ran once            |
-| Abort, right after the request                     | no confirmed end                          | stop requested                       | stop requested                     |
+| Abort, right after the request                     | no confirmed end; replacement refused     | stop requested; refused              | stop requested; refused            |
 | Abort, settled with no process left                | confirmed or unconfirmed                  | confirmed end; ran once              | not reached                        |
 | Abort, a process survived the cancellation         | unconfirmed required; replacement refused | not reached                          | **stop requested, orphan alive**   |
-| Timeout, right after the limit                     | no confirmed end                          | not reached (tree already gone)      | running                            |
+| Timeout, right after the limit                     | no confirmed end; replacement refused     | running; refused                     | running; refused                   |
 | Timeout, settled                                   | confirmed end required                    | confirmed end; ran once              | **running, orphan alive**          |
 | Client restart, fresh client while the tree runs   | not ended required; replacement refused   | running; refused                     | running; refused                   |
 | Client restart, tree ended                         | confirmed or unconfirmed                  | confirmed end; ran once              | confirmed end; ran once            |
@@ -84,10 +86,20 @@ exactly once. Both architectures gave the same outcome at every checkpoint.
 | Replacement while not ended                        | refused                                   | refused, did not run                 | refused, did not run               |
 | Replacement after a confirmed end                  | permitted                                 | ran once                             | ran once                           |
 
-The coalition keeper ends a cancelled or expired tree within a few milliseconds, so the first
-process listing after the state read found no process: "right after the request" was read with the
-whole tree alive just before it, and "right after the limit" was not reached. The continuous check
-found no confirmed end while a job process lived.
+The coalition keeper ends a cancelled or expired tree within a few milliseconds. The two checkpoints
+right after the request and right after the limit are therefore read at once: the state 5 ms after
+the keeper's own deadline (taken from its binding record), and the replacement attempt directly
+after the state read, with the whole tree listed alive just before. The continuous check found no
+confirmed end while a job process lived.
+
+Controls outside the oracle, with the expectation from record 0007 decision 3 and claim 9:
+
+| Control                                                              | Expected                         | Coalition keeper                                      | Baseline       |
+| -------------------------------------------------------------------- | -------------------------------- | ----------------------------------------------------- | -------------- |
+| A receipt counting six remaining members appears while the tree runs | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
+| A receipt missing a field appears while the tree runs                | unconfirmed; replacement refused | unconfirmed (record unreadable); refused              | same           |
+| launchd's reply lost before the keeper bound: the client seals       | launch failed; replacement runs  | keeper started, found the seal, no workload; ran once | not applicable |
+| launchd's reply lost after the keeper bound                          | job runs; replacement refused    | running; refused                                      | not applicable |
 
 ## Mechanism
 
@@ -100,6 +112,13 @@ the pipe, and a coalition that holds the keeper alone. A cancellation or the job
 every other member of the coalition until that holds. After keeper loss, `reap` reads the recorded
 coalition, kills its remaining members and records `crash-cleanup` once the kernel counts no member
 or no longer knows the coalition. Otherwise the job stays `unconfirmed`.
+
+The client binds a launch as the Linux adapter does. The keeper publishes its binding record
+exclusively before it forks. When launchd answers with an error or no reply, or no binding appears
+in time, the client takes that same record itself (the seal): then the keeper refuses to start a
+workload and the job is `launch-failed`; if the keeper bound first, the job runs. The client reads
+every record exactly. A receipt counts only with the recorded root identity, a valid exit and output
+field, and counters that show the keeper alone in its coalition.
 
 Identity is `<boot session ID>:<unique process ID>`. The unique ID is never reused within a boot,
 so a reused PID never passes as the recorded process.
