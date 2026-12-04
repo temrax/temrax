@@ -61,6 +61,14 @@ export interface Row {
   readonly note?: string;
 }
 
+/** A held checkpoint counts only with the keeper stopped in time and the whole tree listed. */
+function heldCounts(
+  held: { readonly inTime: boolean; readonly tree: readonly string[] },
+  living: readonly string[],
+): boolean {
+  return held.inTime && [...living].sort().join(',') === [...held.tree].sort().join(',');
+}
+
 function outcomeOf(state: State): Outcome {
   if (state.state === 'confirmed-end' || state.state === 'crash-cleanup') return 'confirmed-end';
   if (state.state === 'unconfirmed') return 'unconfirmed';
@@ -194,9 +202,7 @@ class Scenario {
       replacement.runs === (wanted === 'permitted' ? 1 : 0);
     // A held checkpoint counts only when the keeper was stopped in time and the independent
     // listing still shows the whole tree.
-    const heldAsNamed =
-      !options.held ||
-      (options.held.inTime && living.join(',') === [...options.held.tree].sort().join(','));
+    const heldAsNamed = !options.held || heldCounts(options.held, living);
     const notes = [
       ...(options.note ? [options.note] : []),
       ...(heldAsNamed ? [] : ['the keeper was not held in time or the tree was not alive']),
@@ -568,6 +574,71 @@ async function receiptBesideReadError(s: Scenario): Promise<ControlRow> {
   );
 }
 
+/** The keeper's own receipt, then a read-error record beside it: the end is no longer proven. */
+async function readErrorAfterReceipt(s: Scenario): Promise<ControlRow> {
+  const ticket = await s.start('short');
+  const ended = await s.watch(ticket, 15000, true);
+  const folder = folderOf(ticket);
+  const staged = join(folder, '.forged-read-error');
+  writeFileSync(staged, ticket.token, { flag: 'wx' });
+  linkSync(staged, join(folder, 'read-error'));
+  unlinkSync(staged);
+  const state = inspect(s.tools, ticket);
+  const replacement = await s.tryReplacement();
+  return controlRow(
+    'read-error-after-receipt',
+    forgedBasis,
+    { outcome: 'unconfirmed', replacement: 'refused' },
+    state,
+    replacement,
+    s.living(),
+    'before the read error the same job read ' + ended.state,
+    ended.state === 'confirmed-end',
+  );
+}
+
+/** The twin: the keeper's own receipt alone proves the end and permits one replacement. */
+async function receiptAlone(s: Scenario): Promise<ControlRow> {
+  const ticket = await s.start('short');
+  const state = await s.watch(ticket, 15000, true);
+  const replacement = await s.tryReplacement();
+  return controlRow(
+    'receipt-alone',
+    'record 0007 decision 3 and claim 9: a confirmed end permits a replacement',
+    { outcome: 'confirmed-end', replacement: 'permitted' },
+    state,
+    replacement,
+    s.living(),
+  );
+}
+
+/**
+ * Self-checks of the held-checkpoint rule with invented inputs: only a hold in time with the
+ * whole tree listed counts; a late hold or a missing process does not.
+ */
+export function heldRuleChecks() {
+  const tree = ['child', 'grandchild', 'orphan', 'root'];
+  const checks: [string, boolean, boolean][] = [
+    ['held in time, whole tree listed', heldCounts({ inTime: true, tree }, tree), true],
+    [
+      'held after the deadline, whole tree listed',
+      heldCounts({ inTime: false, tree }, tree),
+      false,
+    ],
+    [
+      'held in time, a process missing',
+      heldCounts({ inTime: true, tree }, ['child', 'grandchild', 'root']),
+      false,
+    ],
+  ];
+  return checks.map(([name, observed, expected]) => ({
+    name,
+    expected,
+    observed,
+    pass: observed === expected,
+  }));
+}
+
 /** A refusal record appears while the bound tree runs: malformed, or well formed but too late. */
 async function forgedRefusal(
   s: Scenario,
@@ -659,6 +730,8 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
     ['refusal-malformed', (scenario) => forgedRefusal(scenario, 'malformed')],
     ['refusal-contradicting', (scenario) => forgedRefusal(scenario, 'contradicting')],
     ['receipt-beside-read-error', receiptBesideReadError],
+    ['read-error-after-receipt', readErrorAfterReceipt],
+    ['receipt-alone', receiptAlone],
     ...(mode === 'coalition'
       ? ([
           ['lost-reply-before-bind', (scenario) => lostReply(scenario, 'before-bind')],
@@ -699,6 +772,7 @@ export async function runCases(tools: Tools, mode: Mode, base: string) {
     failed: rows.filter((row) => !row.pass).map((row) => row.case + '/' + row.checkpoint),
     controls,
     controlsFailed: controls.filter((row) => !row.pass).map((row) => row.control),
+    heldRule: heldRuleChecks(),
     violations,
     errors,
     leaks,

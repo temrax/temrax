@@ -37,6 +37,7 @@ try {
     coalition.failed.length > 0 ||
     !coalition.coverage.complete ||
     coalition.controlsFailed.length > 0 ||
+    coalition.heldRule.some((check) => !check.pass) ||
     coalition.violations.length > 0 ||
     coalition.errors.length > 0 ||
     coalition.leaks.length > 0;
