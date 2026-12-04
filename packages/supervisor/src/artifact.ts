@@ -42,6 +42,8 @@ export interface HelperBuilder {
   identity(): string;
   /** Creates a missing folder (and its missing parents) so that only the user may write it. */
   createFolder(folder: string): void;
+  /** Makes the user the owner of a folder this process has just created inside the store. */
+  ownFolder(folder: string): void;
   /** Refuses a folder that is redirected or that another user owns or may write. */
   checkFolder(folder: string): void;
   /** Builds into the empty folder `temporary` and returns the built file; throws `HelperFailure`. */
@@ -152,6 +154,8 @@ export function provisionHelper(builder: HelperBuilder): HelperArtifact {
   const temporary = mkdtempSync(join(variant, 'build-'));
   let published = false;
   try {
+    // The build folder becomes the version folder: the user owns it, as the store's check requires.
+    builder.ownFolder(temporary);
     const file = builder.build(temporary);
     writeFileSync(join(temporary, SUM), digest(readFileSync(file)), { flag: 'wx', mode: 0o600 });
     builder.verify(file);

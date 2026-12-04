@@ -48,6 +48,8 @@ export const posixBuilder: HelperBuilder = {
   createFolder: (folder) => {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
   },
+  // A folder this process creates is the user's.
+  ownFolder: () => {},
   checkFolder: checkPrivateFolder,
   build(temporary) {
     const output = join(temporary, 'keeper');

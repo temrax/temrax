@@ -37,13 +37,19 @@ import type { HelperBuilder } from '../src/artifact.ts';
 import { nativeExecution } from '../src/execution.ts';
 import { HelperFailure, recordFirstCause } from '../src/helper.ts';
 import { hostSupervisor, identityProbe, jobArtifact, provisionCurrentHelper } from '../src/host.ts';
-import { checkOwnedFolder, createOwnedFolder, windowsBuilder } from '../src/windows/compiler.ts';
+import {
+  checkOwnedFolder,
+  createOwnedFolder,
+  ownFolder,
+  windowsBuilder,
+} from '../src/windows/compiler.ts';
 import { checkPrivateFolder, posixBuilder } from '../src/posix/compiler.ts';
 
 const windows = process.platform === 'win32';
 const supported = { skip: !(windows || process.platform === 'linux') };
 const realCheck = windows ? checkOwnedFolder : checkPrivateFolder;
 const realCreate = windows ? createOwnedFolder : posixBuilder.createFolder;
+const realOwn = windows ? ownFolder : posixBuilder.ownFolder;
 
 const failure = (call: string) =>
   new HelperFailure({
@@ -72,6 +78,7 @@ function invented(
     executable: 'helper.bin',
     identity: () => identity,
     createFolder: realCreate,
+    ownFolder: realOwn,
     checkFolder: realCheck,
     build(temporary) {
       counts.build++;
@@ -197,12 +204,13 @@ test('two concurrent provisions give one usable version', supported, async (t) =
   const go = join(store, 'go');
   const script = [
     `const { provisionHelper } = await import(${JSON.stringify(new URL('../src/artifact.ts', import.meta.url).href)});`,
-    `const { checkOwnedFolder, createOwnedFolder } = await import(${JSON.stringify(new URL('../src/windows/compiler.ts', import.meta.url).href)});`,
+    `const { checkOwnedFolder, createOwnedFolder, ownFolder } = await import(${JSON.stringify(new URL('../src/windows/compiler.ts', import.meta.url).href)});`,
     `const { checkPrivateFolder, posixBuilder } = await import(${JSON.stringify(new URL('../src/posix/compiler.ts', import.meta.url).href)});`,
     `const fs = await import('node:fs'); const path = await import('node:path'); const crypto = await import('node:crypto');`,
     `while (!fs.existsSync(${JSON.stringify(go)})) await new Promise((r) => setTimeout(r, 5));`,
     `const builder = { variant: 'invented-x64', executable: 'helper.bin', identity: () => 'concurrent',`,
     ` createFolder: process.platform === 'win32' ? createOwnedFolder : posixBuilder.createFolder,`,
+    ` ownFolder: process.platform === 'win32' ? ownFolder : posixBuilder.ownFolder,`,
     ` checkFolder: process.platform === 'win32' ? checkOwnedFolder : checkPrivateFolder,`,
     ` build(dir) { const f = path.join(dir, 'helper.bin'); fs.writeFileSync(f, crypto.randomBytes(64)); const until = Date.now() + 200; while (Date.now() < until); return f; },`,
     ` verify() {} };`,

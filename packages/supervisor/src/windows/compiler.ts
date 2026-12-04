@@ -83,11 +83,27 @@ function currentUser(windows: string): string {
 export function createOwnedFolder(folder: string): void {
   const created = mkdirSync(folder, { recursive: true });
   if (created === undefined) return;
+  ownFolder(created);
   const windows = systemRoot();
   step(
     'owner-private',
     join(windows, 'System32', 'icacls.exe'),
     [created, '/inheritance:r', '/grant:r', '*' + currentUser(windows) + ':(OI)(CI)F'],
+    quiet,
+  );
+}
+
+/**
+ * Makes the user the owner of a folder this process just created. An elevated process gives new
+ * folders to the administrators group; the store's check accepts only the user as owner. Setting
+ * oneself as owner needs no privilege.
+ */
+export function ownFolder(folder: string): void {
+  const windows = systemRoot();
+  step(
+    'owner-set',
+    join(windows, 'System32', 'icacls.exe'),
+    [folder, '/setowner', '*' + currentUser(windows)],
     quiet,
   );
 }
@@ -138,6 +154,7 @@ export const windowsBuilder: HelperBuilder = {
   executable: 'keeper.exe',
   identity: () => compilerOf(systemRoot()).identity,
   createFolder: createOwnedFolder,
+  ownFolder,
   checkFolder: checkOwnedFolder,
   build(temporary) {
     const { compiler } = compilerOf(systemRoot());
