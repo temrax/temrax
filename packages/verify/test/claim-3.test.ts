@@ -1,0 +1,329 @@
+// Claim 3: evidence is reused only for identical effective inputs. The execution witness is the
+// toy slot API: every command a hold is asked to run is recorded, independently of the journal and
+// the records. Each refusal with its reason beside the eligible twin that is reused without a fresh
+// execution mark. Paths, digests and the grant are invented.
+import assert from 'node:assert/strict';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { parseVerifyRecord, type BasePlan } from '@temrax/schema/verify';
+import {
+  admitPlan,
+  executePlan,
+  planBinding,
+  planScaffold,
+  type AdmittedPlan,
+  type ExecutionInput,
+  type ExecutionRun,
+  type ReuseGrant,
+} from '../src/index.ts';
+import { ends, executionWorld, toyReport, type ExecutionWorld } from './support/execution.ts';
+import { buildStep, testStep, toyGroups } from './support/world.ts';
+
+const green = toyReport({ passed: 3, failed: 0 });
+const red = toyReport({ passed: 2, failed: 1 });
+const allGreen = { build: ends(0), alpha: ends(0, green), beta: ends(0, green) };
+// An invented grant: the toy adapter's name and version, a made-up evidence digest.
+const grant: ReuseGrant = { adapter: 'toy-stack', version: 1, evidence: 'f'.repeat(64) };
+const runId = (n: number) => n.toString(16).padStart(32, '0');
+
+function executed(run: ExecutionRun) {
+  assert.equal(run.outcome, 'executed', JSON.stringify(run));
+  return run as Extract<ExecutionRun, { outcome: 'executed' }>;
+}
+const resultOf = (run: ReturnType<typeof executed>, world: ExecutionWorld, member: string) =>
+  run.obligations.find((entry) => entry.step === world.stepOf(member).id)!;
+const reasonOf = (run: ReturnType<typeof executed>, world: ExecutionWorld, member: string) =>
+  run.reuse.fresh.find((entry) => entry.step === world.stepOf(member).id)?.reason ?? null;
+const reusedOf = (run: ReturnType<typeof executed>, world: ExecutionWorld, member: string) => {
+  const result = resultOf(run, world, member);
+  return result.outcome === 'passed' ? result.reused : null;
+};
+const callsOf = (world: ExecutionWorld, member: string) =>
+  world.witnessed.filter((call) => call.member === member).length;
+
+/** The execution input of run `n` with the plan's records and a reuse request. */
+function withReuse(
+  world: ExecutionWorld,
+  scripts: Parameters<ExecutionWorld['input']>[0],
+  n: number,
+  overrides: Partial<ExecutionInput> = {},
+  plan: { admission: AdmittedPlan; basePlan: BasePlan } | null = null,
+): ExecutionInput {
+  // The reports of an earlier run are in the evidence store; a verify command clears its report
+  // folder before the next run (a project ignores it), so the checkout starts clean.
+  rmSync(join(world.world.toy.repository, '.toy-reports'), { recursive: true, force: true });
+  return world.input(scripts, {
+    run: runId(n),
+    ...(plan === null ? {} : { admission: plan.admission }),
+    records: {
+      basePlan: plan?.basePlan ?? world.world.plan,
+      contract: world.world.contract,
+      approvals: world.world.store,
+    },
+    reuse: { grant, resume: null },
+    ...overrides,
+  });
+}
+
+/** Commits `files` on the candidate and admits the plan of the new head. */
+async function readmit(world: ExecutionWorld, files: Readonly<Record<string, string>>) {
+  const toy = world.world.toy;
+  // The earlier run's reports are not part of the change.
+  rmSync(join(toy.repository, '.toy-reports'), { recursive: true, force: true });
+  toy.commit(files, 'Toy follow-up');
+  const { plan, inventory } = await world.world.planNow();
+  const binding = planBinding({
+    head: toy.run('rev-parse', 'HEAD'),
+    tree: toy.run('rev-parse', 'HEAD^{tree}'),
+    base: world.world.base,
+    contract: world.world.contract,
+    profile: world.admission.binding.profile,
+    basePlan: plan,
+  });
+  const scaffold = planScaffold({ binding, basePlan: plan, inventory });
+  const approval = await world.world.approve({}, scaffold, plan);
+  const admitted = await admitPlan(world.world.admission({ basePlan: plan, inventory, approval }));
+  assert.equal(admitted.outcome, 'admitted');
+  return { admission: admitted as AdmittedPlan, basePlan: plan };
+}
+
+test('an eligible original is reused without a fresh execution mark; the record names it', async (t) => {
+  const world = await executionWorld(t);
+  const first = executed(await executePlan(withReuse(world, allGreen, 1)));
+  assert.equal(first.reuse.state, 'granted');
+  assert.equal(world.witnessed.length, 3);
+  assert.equal(reasonOf(first, world, 'beta'), 'no_original');
+  const second = executed(await executePlan(withReuse(world, allGreen, 2)));
+  assert.equal(second.verdict, 'passed');
+  // No command ran: the witness saw nothing new.
+  assert.equal(world.witnessed.length, 3);
+  for (const member of ['build', 'alpha', 'beta']) {
+    const reused = reusedOf(second, world, member);
+    assert.ok(reused, member);
+    assert.equal(reused.run, runId(1));
+    const record = parseVerifyRecord(
+      Buffer.from((await world.store.get(reused.record))!).toString('utf8'),
+      'step-record',
+    );
+    assert.equal(record.origin, 'reused');
+    assert.equal(record.run, runId(2));
+    assert.equal(record.original?.record, reused.original);
+    assert.equal(record.original?.run, runId(1));
+    assert.equal(record.original?.head, world.admission.binding.head);
+  }
+});
+
+test('without a covering tier-3 grant nothing is reused, a resume included', async (t) => {
+  const world = await executionWorld(t);
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  const cases: [Partial<ExecutionInput>, string][] = [
+    [{ reuse: { grant: null, resume: null } }, 'tier_unqualified'],
+    [{ reuse: { grant: null, resume: runId(1) } }, 'tier_unqualified'],
+    [{ reuse: { grant: { ...grant, version: 2 }, resume: null } }, 'tier_unqualified'],
+    [{ reuse: { grant: { ...grant, adapter: 'other-stack' }, resume: null } }, 'tier_unqualified'],
+    [
+      { reuse: { grant: { ...grant, evidence: 'not a digest' }, resume: null } },
+      'tier_unqualified',
+    ],
+    [{ reuse: undefined }, 'not_requested'],
+  ];
+  let n = 2;
+  for (const [overrides, state] of cases) {
+    const before = world.witnessed.length;
+    const run = executed(await executePlan(withReuse(world, allGreen, n++, overrides)));
+    assert.equal(run.reuse.state, state);
+    assert.equal(world.witnessed.length, before + 3);
+    assert.ok(
+      run.obligations.every((entry) => entry.outcome === 'passed' && entry.reused === null),
+    );
+  }
+});
+
+test("one changed byte within a step's inputs refuses its original; outside them it stands", async (t) => {
+  const world = await executionWorld(t);
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  // A change outside the tests' input scope (`toy/`): the tests reuse; the build, bound to the
+  // whole repository, runs.
+  const outside = await readmit(world, { 'docs/toy.md': '# Toy\n\nThe toy library!\n' });
+  const second = executed(await executePlan(withReuse(world, allGreen, 2, {}, outside)));
+  assert.ok(reusedOf(second, world, 'alpha'));
+  assert.ok(reusedOf(second, world, 'beta'));
+  assert.equal(reasonOf(second, world, 'build'), 'inputs_changed');
+  assert.equal(callsOf(world, 'build'), 2);
+  // One byte inside the scope: every step runs fresh again.
+  const inside = await readmit(world, { 'toy/src/alpha.ts': 'export const alpha = 5;\n' });
+  const third = executed(await executePlan(withReuse(world, allGreen, 3, {}, inside)));
+  for (const member of ['alpha', 'beta', 'build'])
+    assert.equal(reasonOf(third, world, member), 'inputs_changed', member);
+  assert.equal(callsOf(world, 'alpha'), 2);
+  assert.equal(callsOf(world, 'beta'), 2);
+});
+
+test('a newer overlapping failure refuses an older original; a newer pass does not', async (t) => {
+  const world = await executionWorld(t);
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  // Run 2 without reuse: the beta test fails twice.
+  executed(
+    await executePlan(
+      withReuse(world, { ...allGreen, beta: ends(1, red) }, 2, { reuse: undefined }),
+    ),
+  );
+  const third = executed(await executePlan(withReuse(world, allGreen, 3)));
+  assert.equal(reasonOf(third, world, 'beta'), 'newer_failure');
+  assert.equal(
+    third.obligations.find((e) => e.step === world.stepOf('beta').id)?.outcome,
+    'passed',
+  );
+  // The build passed again in run 2: its newest original is that one.
+  assert.equal(reusedOf(third, world, 'build')?.run, runId(2));
+  // Twin: after run 3 passed beta fresh, run 4 reuses that newest pass.
+  const fourth = executed(await executePlan(withReuse(world, allGreen, 4)));
+  assert.equal(reusedOf(fourth, world, 'beta')?.run, runId(3));
+});
+
+test('a newer failure of another obligation over the same test overlaps', async (t) => {
+  const image = testStep('toy/test/beta.test.ts', {
+    label: 'toy-image',
+    command: { tool: 'node', args: ['--test', 'toy/test/beta.test.ts', 'toy-image'], cwd: '.' },
+    needs: { window: false, capture: true },
+  });
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-beta' ? { group: group.group, steps: [...group.steps, image] } : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const obligations = world.obligations((step) =>
+    step.needs.capture ? { report: { path: '.toy-reports/toy-image.json', stdout: false } } : {},
+  );
+  const scripts = { ...allGreen, 'toy-image': ends(0, green) };
+  executed(await executePlan(withReuse(world, scripts, 1, { obligations })));
+  // Run 2 without reuse: the image obligation over the same test fails.
+  executed(
+    await executePlan(
+      withReuse(world, { ...scripts, 'toy-image': ends(1, red) }, 2, {
+        obligations,
+        reuse: undefined,
+      }),
+    ),
+  );
+  const third = executed(await executePlan(withReuse(world, scripts, 3, { obligations })));
+  assert.equal(reasonOf(third, world, 'beta'), 'newer_failure');
+});
+
+test('an incomplete receipt refuses reuse; an unreadable journal folder refuses every reuse', async (t) => {
+  const world = await executionWorld(t);
+  const first = executed(await executePlan(withReuse(world, allGreen, 1)));
+  const beta = resultOf(first, world, 'beta');
+  assert.ok(beta.outcome === 'passed');
+  const record = parseVerifyRecord(
+    Buffer.from((await world.store.get(beta.attempts[0]!.record!))!).toString('utf8'),
+    'step-record',
+  );
+  // The report the receipt names is gone from the store.
+  const report = record.receipt!.report!;
+  rmSync(join(world.storeFolder, report.slice(0, 2), report));
+  const second = executed(await executePlan(withReuse(world, allGreen, 2)));
+  assert.equal(reasonOf(second, world, 'beta'), 'incomplete_receipt');
+  assert.ok(reusedOf(second, world, 'alpha'));
+  // An execution record changed on disk: nothing in the journal folder is trusted any more.
+  const execution = beta.attempts[0]!.execution;
+  writeFileSync(join(world.storeFolder, execution.slice(0, 2), execution), '{}');
+  const third = executed(await executePlan(withReuse(world, allGreen, 3)));
+  assert.equal(third.reuse.state, 'journal_unreadable');
+  assert.ok(
+    third.obligations.every((entry) => entry.outcome === 'passed' && entry.reused === null),
+  );
+});
+
+test('same-name obligations with different members never share an original', async (t) => {
+  // The alpha and beta steps have the same label and different members.
+  const world = await executionWorld(t);
+  assert.equal(world.stepOf('alpha').label, world.stepOf('beta').label);
+  const obligations = world.obligations((step) =>
+    step.id === world.stepOf('alpha').id
+      ? { qualification: { outcome: 'blocked', reason: 'runner_unqualified' } }
+      : {},
+  );
+  executed(await executePlan(withReuse(world, allGreen, 1, { obligations })));
+  const second = executed(await executePlan(withReuse(world, allGreen, 2)));
+  assert.equal(reasonOf(second, world, 'alpha'), 'no_original');
+  assert.equal(callsOf(world, 'alpha'), 1);
+  assert.ok(reusedOf(second, world, 'beta'));
+});
+
+test('results of another host are never taken over', async (t) => {
+  const world = await executionWorld(t);
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  const base = withReuse(world, allGreen, 2);
+  const other = executed(
+    await executePlan({ ...base, host: { ...base.host, host: 'c'.repeat(64) } }),
+  );
+  for (const member of ['build', 'alpha', 'beta'])
+    assert.equal(reasonOf(other, world, member), 'other_host', member);
+  assert.equal(world.witnessed.length, 6);
+});
+
+test('an original that passed only on its retry is never reused', async (t) => {
+  const world = await executionWorld(t);
+  executed(
+    await executePlan(withReuse(world, { ...allGreen, beta: [ends(1, red), ends(0, green)] }, 1)),
+  );
+  const second = executed(await executePlan(withReuse(world, allGreen, 2)));
+  assert.notEqual(reasonOf(second, world, 'beta'), null);
+  assert.equal(reusedOf(second, world, 'beta'), null);
+  assert.ok(reusedOf(second, world, 'alpha'));
+});
+
+test('outputs changed on disk refuse the reuse of the step that wrote them', async (t) => {
+  const groups = toyGroups().map((group) =>
+    group.group === 'toy-build'
+      ? { group: group.group, steps: [buildStep({ outputs: ['toy-build-output/'] })] }
+      : group,
+  );
+  const world = await executionWorld(t, { groups });
+  const writes = ends(0, undefined, (root) => {
+    rmSync(join(root, 'toy-build-output'), { recursive: true, force: true });
+    mkdirSync(join(root, 'toy-build-output'), { recursive: true });
+    writeFileSync(join(root, 'toy-build-output/app.js'), 'built\n');
+  });
+  executed(await executePlan(withReuse(world, { ...allGreen, build: writes }, 1)));
+  const twin = executed(await executePlan(withReuse(world, { ...allGreen, build: writes }, 2)));
+  assert.ok(reusedOf(twin, world, 'build'));
+  writeFileSync(join(world.world.toy.repository, 'toy-build-output/app.js'), 'changed\n');
+  const changed = executed(await executePlan(withReuse(world, { ...allGreen, build: writes }, 3)));
+  assert.equal(reasonOf(changed, world, 'build'), 'outputs_changed');
+});
+
+test('a resume takes originals of the named run only', async (t) => {
+  const world = await executionWorld(t);
+  executed(await executePlan(withReuse(world, allGreen, 1)));
+  const resumed = executed(
+    await executePlan(withReuse(world, allGreen, 2, { reuse: { grant, resume: runId(1) } })),
+  );
+  assert.ok(resumed.obligations.every((entry) => entry.outcome === 'passed' && entry.reused));
+  const unknown = executed(
+    await executePlan(withReuse(world, allGreen, 3, { reuse: { grant, resume: runId(9) } })),
+  );
+  assert.ok(unknown.obligations.every((entry) => entry.outcome === 'passed' && !entry.reused));
+});
+
+test("records that are not the binding's refuse before anything starts", async (t) => {
+  const world = await executionWorld(t);
+  const other = {
+    ...world.world.plan,
+    changed: [...world.world.plan.changed, 'docs/other.md'].sort(),
+  };
+  for (const records of [
+    { basePlan: other, contract: world.world.contract, approvals: world.world.store },
+    {
+      basePlan: world.world.plan,
+      contract: { ...world.world.contract, risks: [] },
+      approvals: world.world.store,
+    },
+  ])
+    assert.deepEqual(await executePlan(withReuse(world, allGreen, 1, { records })), {
+      outcome: 'refused',
+      reason: 'unbound_records',
+    });
+  assert.equal(world.witnessed.length, 0);
+});

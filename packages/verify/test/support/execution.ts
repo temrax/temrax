@@ -201,6 +201,8 @@ export async function executionWorld(
       ...change(step),
     }));
   const run = '0123456789abcdef0123456789abcdef';
+  // A toy clock that moves on by a millisecond at every reading, across all runs of the world.
+  let clock = 0;
   const input: ExecutionWorld['input'] = (scripts, overrides = {}) => {
     const queues = new Map(
       Object.entries(scripts).map(([member, script]) => [
@@ -278,7 +280,7 @@ export async function executionWorld(
       store,
       journal: journalRoot,
       host,
-      now: () => new Date('2026-12-04T10:00:00.000Z'),
+      now: () => new Date(Date.parse('2026-12-04T10:00:00.000Z') + clock++),
       ...overrides,
     };
   };

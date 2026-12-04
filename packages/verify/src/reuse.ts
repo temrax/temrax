@@ -294,14 +294,15 @@ async function refusalOf(
   // No newer dispatch of an overlapping obligation that did not pass: not ended, stopped, red,
   // retried or still open; in any earlier run or this one.
   for (const later of input.index) {
-    if (later.started <= candidate.started || later.digest === candidate.digest) continue;
+    // Not older than the original: a start at the same instant counts as newer (fail closed).
+    if (later.started < candidate.started || later.digest === candidate.digest) continue;
     if (later.step === null || !overlaps(step, later.step)) continue;
     const end = later.terminal;
     if (end?.entry !== 'end' || end.record.outcome !== 'passed' || end.execution.tree !== 'intact')
       return 'newer_failure';
   }
   for (const later of input.runDispatches)
-    if (later.started > candidate.started && overlaps(step, later.step) && !later.passed)
+    if (later.started >= candidate.started && overlaps(step, later.step) && !later.passed)
       return 'newer_failure';
   return null;
 }

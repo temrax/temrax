@@ -838,7 +838,7 @@ async function dispatchOnce(
     binding,
     approval: input.admission.approval,
     effective: {
-      inputs: inputsDigest(binding.tree, step, context.tracked),
+      inputs: inputsDigest(step, context.tracked),
       environment: sha256(canonicalJson(sortedEntries(environment))),
       tool: toolDigest(tool),
     },
@@ -1016,10 +1016,12 @@ async function dispatchOnce(
 }
 
 /**
- * The digest of a step's effective inputs: the bound tree, the step's input scope and every
- * tracked file and link within it by mode and object. Ignored files are not part of it.
+ * The digest of a step's effective inputs: its input scope and every tracked file and link within it
+ * by path, mode and object (REQ-VERIFY-007). A change outside the scope leaves it as it was, so the
+ * tree's own object ID is not part of it. Ignored files are not part of it either: a tier-3 adapter
+ * declares what its steps read among the tracked files (record 0004 decision 5).
  */
-function inputsDigest(tree: string, step: StepBody, tracked: readonly TrackedEntry[]): string {
+function inputsDigest(step: StepBody, tracked: readonly TrackedEntry[]): string {
   const within = (path: string) =>
     step.inputs === 'repository' ||
     step.inputs.some((prefix) =>
@@ -1028,7 +1030,7 @@ function inputsDigest(tree: string, step: StepBody, tracked: readonly TrackedEnt
   const entries = tracked
     .filter((entry) => entry.mode !== '040000' && within(entry.path))
     .map((entry) => [entry.path, entry.mode, entry.object]);
-  return sha256(canonicalJson({ tree, inputs: step.inputs, entries }));
+  return sha256(canonicalJson({ inputs: step.inputs, entries }));
 }
 
 // Approval reasons that protect a known-failing step: a consumer of the change (`affected`), a
@@ -1094,7 +1096,7 @@ async function reuseOriginal(
     current: {
       binding,
       effective: {
-        inputs: inputsDigest(binding.tree, step, context.tracked),
+        inputs: inputsDigest(step, context.tracked),
         environment: sha256(canonicalJson(sortedEntries(input.environment))),
         tool: toolDigest(tool),
       },
