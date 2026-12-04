@@ -15,6 +15,7 @@ import { readApproval, type ApprovalStore } from './approval-store.ts';
 import { planBinding } from './binding.ts';
 import { recordDigest } from './canonical.ts';
 import {
+  changedPaths,
   hasLine,
   isAncestor,
   isWorkingTreeClean,
@@ -22,6 +23,7 @@ import {
   treeOf,
   type GitRepository,
 } from './git.ts';
+import { mixedChangeGuard, type GuardVerdict, type PathClass } from './guard.ts';
 import { planScaffold } from './plan.ts';
 import {
   baseConfiguration,
@@ -46,12 +48,17 @@ export interface AdmissionInput {
   readonly basePlan: BasePlan;
   /** The case inventory counted for this base plan. */
   readonly inventory: CaseInventory;
+  /** The trusted stack adapter's layout of exactly the base plan's changed paths. */
+  readonly layout: readonly PathClass[];
   /** The stack adapter and runner plugins that will take part, beside the verifier and Git. */
   readonly checkers?: readonly CheckerSource[];
 }
 
-type Invalid = Extract<ApprovalVerdict, { valid: false }>;
 type Refused<R> = { readonly outcome: 'refused'; readonly reason: R };
+/** Each refusal of the approval rules, with its own fields. */
+type ApprovalRefusal<V> = V extends { valid: false }
+  ? { readonly outcome: 'refused' } & Omit<V, 'valid'>
+  : never;
 export type Admission =
   | {
       readonly outcome: 'admitted';
@@ -70,7 +77,8 @@ export type Admission =
       | 'selection_unknown'
       | 'unbound_plan'
     >
-  | (Refused<Invalid['reason']> & Omit<Invalid, 'valid'>);
+  | Exclude<GuardVerdict, { outcome: 'passed' }>
+  | ApprovalRefusal<ApprovalVerdict>;
 
 /** Checks the checkers before Git runs at all: the Git executable is one of them. */
 function provenanceRefusal(input: AdmissionInput): Admission | null {
@@ -110,6 +118,16 @@ export async function admitPlan(input: AdmissionInput): Promise<Admission> {
     input.store.ref !== configuration.settings.git.approvalRef
   )
     return { outcome: 'refused', reason: 'untrusted_configuration' };
+  // The plan must describe exactly this change, as Git reports it.
+  const changed = await changedPaths(candidate, base, head);
+  if (
+    changed.length !== basePlan.changed.length ||
+    changed.some((path, index) => path !== basePlan.changed[index])
+  )
+    return { outcome: 'refused', reason: 'stale_plan', fields: ['changed'] };
+  // A change mixing product code with rules starts nothing (REQ-VERIFY-017).
+  const guard = mixedChangeGuard(basePlan.changed, input.layout);
+  if (guard.outcome !== 'passed') return guard;
   // An unmapped change under `block` stops before any approval is read (REQ-VERIFY-003).
   if (basePlan.selection === 'unknown' && basePlan.unknownPolicy === 'block')
     return { outcome: 'refused', reason: 'selection_unknown' };

@@ -51,8 +51,15 @@ test('the plan reads the base configuration, never the candidate changing its se
   assert.notEqual(configuration.digest, sha256(candidateText));
   const { plan, inventory } = await world.planNow({ unknown: ['tools/unmapped.txt'] });
   assert.equal(plan.unknownPolicy, 'block');
+  // Planned with the base's rules, the candidate's own rule change beside its product code is a
+  // mixed change and starts nothing.
   const refused = await admitPlan(world.admission({ basePlan: plan, inventory }));
-  assert.equal((refused as { reason?: string }).reason, 'selection_unknown');
+  assert.deepEqual(refused, {
+    outcome: 'refused',
+    reason: 'mixed_change',
+    rules: ['temrax.config.json'],
+    product: ['toy/src/alpha.ts'],
+  });
   // A plan computed from the candidate's own configuration text is refused at the start.
   const own = basePlan({
     ...plan,

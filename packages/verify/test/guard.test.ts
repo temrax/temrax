@@ -36,6 +36,14 @@ test('rule paths: configuration, CI, hooks and agent rule texts, whatever their 
     ['.GitHub/workflows/ci.yml', 'ci'],
     ['.github ./workflows/ci.yml', 'ci'],
     ['docs/agents.md', 'rule_text'],
+    // A root folder's own name: a link of that name replaces the whole folder.
+    ['.temrax', 'configuration'],
+    ['.github', 'ci'],
+    ['.githooks', 'hooks'],
+    ['.husky', 'hooks'],
+    ['.claude', 'rule_text'],
+    ['.codex', 'rule_text'],
+    ['.Agents.', 'rule_text'],
   ] as const)
     assert.equal(ruleKindOf(path), kind, path);
   for (const path of [
@@ -44,7 +52,7 @@ test('rule paths: configuration, CI, hooks and agent rule texts, whatever their 
     'toy/temrax.config.json',
     'github/workflows/ci.yml',
     'docs/.github/notes.md',
-    '.github',
+    'docs/.claude',
     'AGENTS.md.txt',
   ])
     assert.equal(ruleKindOf(path), null, path);
@@ -62,6 +70,8 @@ test('a change mixing product code with rules is refused with both path lists', 
     '.githooks/pre-commit',
     'AGENTS.md',
     '.claude/settings.json',
+    // A tracked link `.claude` to a folder of rules: Git reports the link alone.
+    '.claude',
   ])
     assert.equal(guard('toy/test/alpha.test.ts', rule).outcome, 'refused', rule);
 });

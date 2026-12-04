@@ -26,6 +26,7 @@ import {
   toyFiles,
   toyGroups,
   toyInventory,
+  toyLayout,
   toyProfile,
   toyRepository,
   type ToyRepository,
@@ -171,6 +172,7 @@ export async function toyWorld(
     profile: toyProfile,
     basePlan: plan,
     inventory,
+    layout: toyLayout((overrides.basePlan ?? plan).changed),
     ...overrides,
   });
   return {

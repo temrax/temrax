@@ -113,7 +113,8 @@ export async function gitText(target: GitRepository, args: readonly string[], in
   return decodeText(answer.stdout);
 }
 
-const decoder = new TextDecoder('utf-8', { fatal: true });
+// A byte-order mark is kept, never dropped: bytes and text must stay the same record.
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 export function decodeText(bytes: Uint8Array): string {
   try {
     return decoder.decode(bytes);

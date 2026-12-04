@@ -2,12 +2,18 @@
 // mappings cannot be deselected. Each refusal has its permitted twin; the correctly bound and
 // approved plan starts.
 import assert from 'node:assert/strict';
-import { writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import { join, sep } from 'node:path';
 import test from 'node:test';
 import { approvalOf, decisions, toyWorld } from './support/approved.ts';
-import { admitPlan, planBinding, planScaffold, type Admission } from '../src/index.ts';
-import { toyContract, toyInventory, toyProfile } from './support/world.ts';
+import { admitPlan, basePlan, planBinding, planScaffold, type Admission } from '../src/index.ts';
+import {
+  temporaryFolder,
+  toyContract,
+  toyGroups,
+  toyInventory,
+  toyProfile,
+} from './support/world.ts';
 
 function assertRefused(admission: Admission, reason: string, detail?: Record<string, unknown>) {
   assert.equal(admission.outcome, 'refused', JSON.stringify(admission));
@@ -266,4 +272,48 @@ test('evidence must name an existing, non-blank line of a versioned file at the 
       evidence: [{ path, line }],
     });
   assert.equal(admittedSteps(await withEvidence('docs/toy.md', 4)), 3);
+});
+
+test('the plan must describe exactly this change; a mixed change or an incomplete layout starts nothing', async (t) => {
+  const world = await toyWorld(t);
+  const narrowed = basePlan({
+    base: world.base,
+    configuration: { digest: world.plan.configuration, unknownPolicy: world.plan.unknownPolicy },
+    adapter: world.plan.adapter,
+    changed: ['toy/src/alpha.ts'],
+    unknown: [],
+    groups: toyGroups(),
+  });
+  const inventory = toyInventory(narrowed.groups.map((group) => group.group));
+  assertRefused(await admitPlan(world.admission({ basePlan: narrowed, inventory })), 'stale_plan', {
+    fields: ['changed'],
+  });
+  assertRefused(
+    await admitPlan(world.admission({ layout: [{ path: 'docs/toy.md', class: null }] })),
+    'layout_incomplete',
+  );
+  world.toy.commit({ 'AGENTS.md': '# Toy rules\n' }, 'Toy rule beside product code');
+  const mixed = await world.planNow();
+  assertRefused(
+    await admitPlan(world.admission({ basePlan: mixed.plan, inventory: mixed.inventory })),
+    'mixed_change',
+    { rules: ['AGENTS.md'], product: ['toy/src/alpha.ts'] },
+  );
+});
+
+test('a file-system monitor named in the repository configuration never runs', async (t) => {
+  const world = await toyWorld(t);
+  const outside = temporaryFolder(t, 'monitor');
+  const marker = join(outside, 'marker');
+  const monitor = join(outside, 'monitor.sh');
+  // The shell Git runs the monitor with reads forward slashes on every platform.
+  const forward = (path: string) => path.split(sep).join('/');
+  writeFileSync(monitor, `#!/bin/sh\necho ran > "${forward(marker)}"\necho 2\n`, { mode: 0o755 });
+  world.toy.run('config', 'core.fsmonitor', forward(monitor));
+  // Positive control: Git itself, as configured, runs the monitor.
+  world.toy.run('status', '--porcelain');
+  assert.equal(existsSync(marker), true);
+  rmSync(marker);
+  assert.equal(admittedSteps(await admitPlan(world.admission())), 3);
+  assert.equal(existsSync(marker), false);
 });

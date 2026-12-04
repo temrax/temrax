@@ -36,7 +36,8 @@ const rootFiles: ReadonlyMap<string, RuleKind> = new Map([
 export function ruleKindOf(path: string): RuleKind | null {
   const segments = folded(path);
   const [first] = segments;
-  if (segments.length > 1 && rootFolders.has(first!)) return rootFolders.get(first!)!;
+  // The root folder itself counts too: a link of that name replaces the whole folder.
+  if (rootFolders.has(first!)) return rootFolders.get(first!)!;
   if (segments.length === 1 && rootFiles.has(first!)) return rootFiles.get(first!)!;
   if (ruleTextNames.has(segments.at(-1)!)) return 'rule_text';
   return null;

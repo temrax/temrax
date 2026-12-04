@@ -145,7 +145,14 @@ export async function storeApproval(store: ApprovalStore, records: ApprovalRecor
     ).trim();
     const parents = tip === null ? [] : ['-p', tip];
     const commit = (
-      await gitText(store, ['commit-tree', tree, ...parents, '-m', 'temrax plan approval'])
+      await gitText(store, [
+        'commit-tree',
+        '--no-gpg-sign',
+        tree,
+        ...parents,
+        '-m',
+        'temrax plan approval',
+      ])
     ).trim();
     if (!objectIdPattern.test(tree) || !objectIdPattern.test(commit))
       throw new VerifyRefusal('git_failed');

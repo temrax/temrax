@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { CaseInventory, ContractHead } from '@temrax/schema/verify';
-import type { AdapterGroup, StepDraft } from '../../src/index.ts';
+import type { AdapterGroup, PathClass, StepDraft } from '../../src/index.ts';
 
 export const gitExecutable = execFileSync(
   process.platform === 'win32' ? 'where.exe' : 'which',
@@ -167,3 +167,11 @@ export function toyInventory(groups: readonly string[], cases = 3): CaseInventor
 }
 
 export const toyProfile = 'e'.repeat(64);
+
+/** A toy layout as a stack adapter answers it: toy sources and tests are mapped, the rest is not. */
+export function toyLayout(changed: readonly string[]): PathClass[] {
+  return changed.map((path) => ({
+    path,
+    class: path.startsWith('toy/src/') ? 'source' : path.startsWith('toy/test/') ? 'test' : null,
+  }));
+}

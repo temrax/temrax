@@ -200,3 +200,40 @@ test('concurrent writers both land: the ref moves by compare-and-set and a loser
   for (const digest of digests) assert.notEqual(await readApproval(world.store, digest), null);
   assert.notEqual(await readApproval(world.store, recordDigest(approvalOf(world.scaffold))), null);
 });
+
+test('a byte-order mark before canonical bytes is another byte form and refused', async (t) => {
+  const world = await toyWorld(t);
+  const approval = approvalOf(world.scaffold, { approvedAt: '2026-12-04T15:00:00Z' });
+  const marked = String.fromCharCode(0xfeff) + canonicalText(approval);
+  plant(world, `100644 blob ${blob(world, marked)}\t${sha256(Buffer.from(marked, 'utf8'))}`);
+  await assert.rejects(
+    readApproval(world.store, sha256(Buffer.from(marked, 'utf8'))),
+    refusedWith('forged_record'),
+  );
+});
+
+test('an approval with two decisions for one group is neither stored nor read', async (t) => {
+  const world = await toyWorld(t);
+  const approval = approvalOf(world.scaffold, { approvedAt: '2026-12-04T16:00:00Z' });
+  const twice = { ...approval, decisions: [...approval.decisions, approval.decisions[0]!] };
+  await assert.rejects(
+    storeApproval(world.store, {
+      contract: world.contract,
+      basePlan: world.plan,
+      scaffold: world.scaffold,
+      approval: twice,
+    }),
+    refusedWith('invalid_plan'),
+  );
+  const text = canonicalText(twice);
+  plant(world, `100644 blob ${blob(world, text)}\t${sha256(text)}`);
+  await assert.rejects(readApproval(world.store, sha256(text)), refusedWith('forged_record'));
+  // The twin with one decision per group is stored and read.
+  const digest = await storeApproval(world.store, {
+    contract: world.contract,
+    basePlan: world.plan,
+    scaffold: world.scaffold,
+    approval,
+  });
+  assert.deepEqual(await readApproval(world.store, digest), approval);
+});

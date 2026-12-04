@@ -91,7 +91,8 @@ it.
 
 `readApproval(store, digest)` and `readStoredRecord(store, digest, kind)` return `null` when the
 ref or the entry does not exist (or the digest has another form), and refuse `forged_record` when
-the blob's bytes do not hash to its name or are not the canonical text of a record of the kind. A
+the blob's bytes do not hash to its name or are not exactly the canonical text of a record of the
+kind (a leading byte-order mark included). A
 symbolic approval ref (even to a missing target), a ref to anything but a commit, a tree entry of
 another mode, type or name form, or a ref name Git refuses is `approval_store_broken`.
 
@@ -105,9 +106,10 @@ invented identity.
 `admitPlan(input)` is the one way a plan starts. Its input is the candidate repository (its working
 tree and the full path of the Git executable), the approval store, the digest of the approval the
 caller names (or `null`), the expected base, the contract head, the environment profile digest, the
-base plan computed for this candidate and base, the case inventory, and the further checkers that
-will take part (`checkers`: the stack adapter and runner plugins; none by default). The first
-failing rule decides:
+base plan computed for this candidate and base, the case inventory, the trusted stack adapter's
+layout of exactly the base plan's changed paths (`layout`), and the further checkers that will take
+part (`checkers`: the stack adapter and runner plugins; none by default). The first failing rule
+decides:
 
 1. `candidate_source` or `unresolvable_source`: `checkProvenance` over this verifier
    (`verifierLocation`), the Git executables of the candidate and the store and the further
@@ -118,9 +120,13 @@ failing rule decides:
 4. `base_not_ancestor`: the base is not an ancestor of the head.
 5. `untrusted_configuration`: the base plan's configuration digest or unknown policy is not the
    base's (`baseConfiguration`), or the store's ref is not the base's `git.approvalRef`.
-6. `selection_unknown`: the selection is `unknown` and the unknown policy is `block`.
-7. `unbound_plan`: no approval is named, or the store does not hold it.
-8. Any refusal of `checkApproval`, with its fields.
+6. `stale_plan` with `fields` `['changed']`: the base plan's changed paths are not exactly the paths
+   Git reports between base and head.
+7. `mixed_change` (with `rules` and `product`) or `layout_incomplete`: `mixedChangeGuard` over the
+   base plan's changed paths and the layout.
+8. `selection_unknown`: the selection is `unknown` and the unknown policy is `block`.
+9. `unbound_plan`: no approval is named, or the store does not hold it.
+10. Any refusal of `checkApproval`, with its fields.
 
 An admitted plan carries the binding, the scaffold and approval digests and the steps of the groups
 the approval runs, sorted by identity. Anything thrown (a failed Git call, a broken store, a forged
@@ -145,9 +151,10 @@ refuses `candidate_source`; a path that is not absolute or does not resolve refu
 
 `ruleKindOf(path)` names the rule paths of this installation, compared without case and with
 trailing dots and spaces of each name removed: `configuration` (`temrax.config.json` and
-`temrax.pin.json` at the root, anything below `.temrax/`), `ci` (below `.github/`), `hooks` (below
-`.githooks/` or `.husky/`) and `rule_text` (below `.claude/`, `.codex/` or `.agents/`, and any file
-named `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` or `CLAUDE.local.md` in any folder).
+`temrax.pin.json` at the root, `.temrax` and anything below it), `ci` (`.github` and below), `hooks`
+(`.githooks` or `.husky` and below) and `rule_text` (`.claude`, `.codex` or `.agents` and below,
+and any file named `AGENTS.md`, `AGENTS.override.md`, `CLAUDE.md` or `CLAUDE.local.md` in any
+folder). A root folder's own name counts, since a link of that name replaces the folder.
 
 `mixedChangeGuard(changed, layout)` takes the changed paths and the stack adapter's layout of exactly
 those paths (each path once with a path class or `null`). A layout that misses a changed path, names
