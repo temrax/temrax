@@ -164,52 +164,66 @@ function inspectWith(exe: string, t: Ticket): State {
   if (!keeper || owner![0] !== t.token) return unknown('identity-mismatch');
   // Check identity first. Evidence read after confirmed death can no longer race a writer.
   const live = living(exe, keeper);
-  const intent = fields(folder, 'intent'),
-    rootRecord = fields(folder, 'root'),
-    receipt = fields(folder, 'receipt');
-  const readError = fields(folder, 'read-error');
-  if (readError)
-    return unknown(
-      readError.length === 2 && readError[0] === t.token && /^[0-9]+$/.test(readError[1]!)
-        ? 'pipe-read-failed'
-        : 'record-unreadable',
-    );
-  const root = identity(rootRecord);
-  if (intent && (intent.length !== 2 || intent[0] !== t.token || intent[1] !== 'launch'))
-    return unknown('record-unreadable');
-  if (rootRecord && (!root || rootRecord[0] !== t.token)) return unknown('record-unreadable');
-  if (receipt) {
-    if (!intent || receipt[0] !== t.token) return unknown('record-unreadable');
-    // A fast root may publish its identity and exit between the two reads.
-    const terminalRoot = fields(folder, 'root');
-    if (terminalRoot && (!identity(terminalRoot) || terminalRoot[0] !== t.token))
-      return unknown('record-unreadable');
-    return confirmed(receipt, identity(terminalRoot));
+  // A failed identity call stays the cause of every unproven answer read after it.
+  const seen = live instanceof HelperFailure ? live : undefined;
+  let decided: State;
+  try {
+    decided = ((): State => {
+      const intent = fields(folder, 'intent'),
+        rootRecord = fields(folder, 'root'),
+        receipt = fields(folder, 'receipt');
+      const readError = fields(folder, 'read-error');
+      if (readError)
+        return unknown(
+          readError.length === 2 && readError[0] === t.token && /^[0-9]+$/.test(readError[1]!)
+            ? 'pipe-read-failed'
+            : 'record-unreadable',
+        );
+      const root = identity(rootRecord);
+      if (intent && (intent.length !== 2 || intent[0] !== t.token || intent[1] !== 'launch'))
+        return unknown('record-unreadable');
+      if (rootRecord && (!root || rootRecord[0] !== t.token)) return unknown('record-unreadable');
+      if (receipt) {
+        if (!intent || receipt[0] !== t.token) return unknown('record-unreadable');
+        // A fast root may publish its identity and exit between the two reads.
+        const terminalRoot = fields(folder, 'root');
+        if (terminalRoot && (!identity(terminalRoot) || terminalRoot[0] !== t.token))
+          return unknown('record-unreadable');
+        return confirmed(receipt, identity(terminalRoot));
+      }
+      if (!intent && root) return unknown('record-unreadable');
+      if (live === 3) {
+        if (!intent) return { state: 'launch-failed' };
+        if (!request) return unknown('witness-lost');
+        const cleanup = native(exe, ['cleanup', request.token]);
+        // Only 0 confirms an empty job; any other answer or none keeps its cause.
+        if (!cleanup.ran || cleanup.status !== 0)
+          return unknown('cleanup-pending', cleanup.failure());
+        const ended = root ? living(exe, root) : 3;
+        if (ended instanceof HelperFailure) return unknown('cleanup-pending', ended);
+        if (ended !== 3) return unknown('cleanup-pending');
+        return { state: 'crash-cleanup' };
+      }
+      if (live instanceof HelperFailure) return unknown('identity-unavailable', live);
+      const empty = fields(folder, 'empty');
+      if (empty)
+        return unknown(
+          empty.length === 2 && empty[0] === t.token && empty[1] === 'zero-members'
+            ? 'writer-outstanding'
+            : 'record-unreadable',
+        );
+      return {
+        state: isStopRequested(folder, t.token) ? 'stop-requested' : root ? 'running' : 'reserved',
+        root,
+      };
+    })();
+  } catch (error) {
+    if (seen !== undefined) return unknown('record-unreadable', seen);
+    throw error;
   }
-  if (!intent && root) return unknown('record-unreadable');
-  if (live === 3) {
-    if (!intent) return { state: 'launch-failed' };
-    if (!request) return unknown('witness-lost');
-    const cleanup = native(exe, ['cleanup', request.token]);
-    // Only 0 confirms an empty job; any other answer or none keeps its cause.
-    if (!cleanup.ran || cleanup.status !== 0) return unknown('cleanup-pending', cleanup.failure());
-    const ended = root ? living(exe, root) : 3;
-    if (ended instanceof HelperFailure) return unknown('cleanup-pending', ended);
-    if (ended !== 3) return unknown('cleanup-pending');
-    return { state: 'crash-cleanup' };
-  }
-  if (live instanceof HelperFailure) return unknown('identity-unavailable', live);
-  const empty = fields(folder, 'empty');
-  if (empty)
-    return unknown(
-      empty.length === 2 && empty[0] === t.token && empty[1] === 'zero-members'
-        ? 'writer-outstanding'
-        : 'record-unreadable',
-    );
-  return {
-    state: isStopRequested(folder, t.token) ? 'stop-requested' : root ? 'running' : 'reserved',
-    root,
-  };
+  return seen !== undefined && decided.state === 'unconfirmed' && decided.helper === undefined
+    ? { ...decided, helper: seen.record }
+    : decided;
 }
 function isStopRequested(folder: string, token: string) {
   try {
@@ -261,13 +275,15 @@ export function cancel(ticket: Ticket): State {
         state.reason,
       ))
   ) {
+    // A helper failure already seen is the answer: neither a second inspection nor a marker that
+    // cannot be written replaces it.
+    const seen = state.state === 'unconfirmed' && state.helper !== undefined;
     try {
       mkdirSync(join(directory(ticket), 'cancel-' + ticket.token));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' && !seen) throw error;
     }
-    // A helper failure already seen is the answer: a second inspection never hides it.
-    if (state.state === 'unconfirmed' && state.helper !== undefined) return state;
+    if (seen) return state;
     return inspect(ticket);
   }
   return state;

@@ -25,6 +25,7 @@ import { createInbox } from '@temrax/observer';
 import { noneAdapter } from '@temrax/resources/none';
 import { postgresDockerAdapter } from '@temrax/resources/postgres-docker';
 import { openSlots, SlotRefusal } from '@temrax/slots';
+import type { HelperFailureRecord } from '@temrax/supervisor/host';
 import type {
   AcquireRequest,
   Hold,
@@ -405,12 +406,21 @@ async function runOperation(
 // Releases the hold; a refusal (a run without a confirmed end, a lease not ended) keeps it.
 async function releaseHold(
   hold: Hold,
-): Promise<{ released: true } | { released: false; releaseRefused: string }> {
+): Promise<
+  | { released: true }
+  | { released: false; releaseRefused: string; releaseHelper?: HelperFailureRecord }
+> {
   try {
     await hold.release();
     return { released: true };
   } catch (error) {
-    if (error instanceof SlotRefusal) return { released: false, releaseRefused: error.code };
+    // A helper failure behind the refusal keeps its cause beside the run's own.
+    if (error instanceof SlotRefusal)
+      return {
+        released: false,
+        releaseRefused: error.code,
+        ...(error.helper === null ? {} : { releaseHelper: error.helper }),
+      };
     throw error;
   }
 }

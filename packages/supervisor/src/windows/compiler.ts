@@ -148,8 +148,16 @@ export function prepare(slot: string) {
       if (!['EEXIST', 'EPERM', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? ''))
         throw error;
     }
-    return verified(cache);
-  } finally {
+    const exe = verified(cache);
     rmSync(temp, { recursive: true, force: true });
+    return exe;
+  } catch (error) {
+    // A cleanup that fails too never replaces the build's own failure.
+    try {
+      rmSync(temp, { recursive: true, force: true });
+    } catch {
+      // The temporary folder stays; the build's failure is the cause.
+    }
+    throw error;
   }
 }

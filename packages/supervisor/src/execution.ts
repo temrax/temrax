@@ -231,12 +231,12 @@ export function executionWith(
         // Never cancel a prior reservation when this start was refused as occupied.
         throw new UnconfirmedEnd(helperRecordOf(error));
       }
-      // A launch that failed on its helper was settled by its one cancellation: no second one.
-      if (
-        launchFailure !== undefined &&
-        (error === launchFailure || error instanceof UnconfirmedEnd)
-      )
-        throw error;
+      // A launch that failed on its helper was settled by its one cancellation: no second one,
+      // and nothing after it revises its proof (a confirmed end stays confirmed).
+      if (launchFailure !== undefined) {
+        if (error === launchFailure || error instanceof UnconfirmedEnd) throw error;
+        throw new Error('supervisor-execution-failed');
+      }
       // Request the end of the tree; what it answers never replaces an earlier answer.
       let state: State | undefined;
       try {
@@ -246,9 +246,7 @@ export function executionWith(
       }
       if (error instanceof UnconfirmedEnd) throw error;
       if (state === undefined || !ending.has(state.state))
-        throw new UnconfirmedEnd(
-          launchFailure?.record ?? (state && helperOfState(state)) ?? helperRecordOf(error),
-        );
+        throw new UnconfirmedEnd((state && helperOfState(state)) ?? helperRecordOf(error));
       throw new Error('supervisor-execution-failed');
     } finally {
       busy = false;

@@ -129,7 +129,12 @@ export type RunOutcome =
     };
 export type CancelOutcome =
   | { readonly outcome: 'ended' }
-  | { readonly outcome: 'unconfirmed'; readonly reason: 'end_unconfirmed' }
+  | {
+      readonly outcome: 'unconfirmed';
+      readonly reason: 'end_unconfirmed';
+      /** The helper failure that left the end unproven, when one did. */
+      readonly helper?: HelperFailureRecord;
+    }
   | { readonly outcome: 'refused'; readonly reason: 'not_held' };
 export interface Hold {
   readonly acquisition: string;
@@ -765,8 +770,13 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
             });
             jobRecorded = true;
             stop ||= cancelled;
-          } catch {
-            // Retried next round; the reservation keeps every other operation from seeing an end.
+          } catch (error) {
+            // A helper failure behind the refused state read is not retried away: the wait ends
+            // with its cause and the hold keeps the job (the job's own time limit still applies).
+            if (error instanceof SlotRefusal && error.helper !== null)
+              return { outcome: 'unconfirmed', reason: error.code, helper: error.helper };
+            // Otherwise retried next round; the reservation keeps every other operation from
+            // seeing an end.
           }
         }
         if (launchFailure !== undefined) {
@@ -873,7 +883,11 @@ export function openSlotsWith(options: SlotsOptions, seams: SlotSeams): Slots {
       const job = latestJob(found.hold);
       if (typeof job === 'object') {
         try {
-          if (isTerminal(supervisor.cancel(job))) return { outcome: 'ended' };
+          const state = supervisor.cancel(job);
+          if (isTerminal(state)) return { outcome: 'ended' };
+          // A helper failure is not waited out: the end stays unconfirmed, with its cause.
+          if (state.state === 'unconfirmed' && state.helper !== undefined)
+            return { outcome: 'unconfirmed', reason: 'end_unconfirmed', helper: state.helper };
         } catch {
           // Unprovable this round; the wait continues until the cancel wait passes.
         }

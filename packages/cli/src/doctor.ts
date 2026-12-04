@@ -757,8 +757,16 @@ export async function slotStateChecks(
       checks.push(check(id, 'blocked', 'state_unreadable', { location }));
       continue;
     }
-    const ask = (holder: { readonly pid: number; readonly created: string }): HolderState =>
-      identity.state(holder);
+    // Each answer with the helper failure behind it, when one caused an unknown answer.
+    const ask = (holder: {
+      readonly pid: number;
+      readonly created: string;
+    }): { holderState: HolderState; helper?: HelperFailureRecord } => {
+      const before = identity.lastFailure?.() ?? null;
+      const holderState = identity.state(holder);
+      const after = holderState === 'unknown' ? (identity.lastFailure?.() ?? null) : null;
+      return after !== null && after !== before ? { holderState, helper: after } : { holderState };
+    };
     const holds = [
       ...state.load.map((hold) => ({ hold, entry: 'load' as const })),
       ...(state.window === null ? [] : [{ hold: state.window, entry: 'window' as const }]),
@@ -767,7 +775,7 @@ export async function slotStateChecks(
       entry,
       label: hold.label,
       slots: entry === 'load' ? (hold as { slots: readonly number[] }).slots : [],
-      holderState: ask(hold.holder),
+      ...ask(hold.holder),
       cancelRequested: hold.cancel !== null,
     }));
     const now = Date.now();
@@ -775,7 +783,7 @@ export async function slotStateChecks(
       acquisition: contender.acquisition,
       label: contender.label,
       request: contender.request,
-      holderState: ask(contender.holder),
+      ...ask(contender.holder),
       deadlinePassed: Date.parse(contender.deadline) <= now,
     }));
     const states = [...holds, ...waiting].map((entry) => entry.holderState);
@@ -792,8 +800,6 @@ export async function slotStateChecks(
       steps.push(
         `The process of a hold or waiting contender of the slot state ${location} could not be identified; Temrax keeps it until the host answers.`,
       );
-    // An unknown answer the helper's failure caused names that failure.
-    const helper = reason === 'holder_unknown' ? (identity.lastFailure?.() ?? null) : null;
     checks.push(
       check(id, reason === null ? 'passed' : 'blocked', reason, {
         location,
@@ -801,7 +807,6 @@ export async function slotStateChecks(
         holds,
         waiting,
         reaped: state.reaped.length,
-        ...(helper === null ? {} : { helper }),
       }),
     );
   }

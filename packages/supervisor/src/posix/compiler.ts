@@ -25,8 +25,15 @@ export function prepare(slot: string): string {
     if (result.error !== undefined || result.status !== 0)
       throw classifyHelper(callCause('compile', 'cc', result), since);
     renameSync(output, target);
-    return target;
-  } finally {
     rmSync(temporary, { recursive: true, force: true });
+    return target;
+  } catch (error) {
+    // A cleanup that fails too never replaces the build's own failure.
+    try {
+      rmSync(temporary, { recursive: true, force: true });
+    } catch {
+      // The temporary folder stays; the build's failure is the cause.
+    }
+    throw error;
   }
 }

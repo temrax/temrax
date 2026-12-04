@@ -77,6 +77,17 @@ test('the Code Integrity reader takes only exactly readable enforced-block recor
       ),
       // An event cut off before its end proves nothing, even when every field is there.
       blockEvent({ time, file: '\\Device\\X\\cut.exe', flat }).replace('</Event>', ''),
+      // A field name spelt with a reference names a field twice; a comment can hide a field.
+      blockEvent({
+        time,
+        file: '\\Device\\X\\spelt.exe',
+        flat,
+        extra: `<Data Name='Policy&#78;ame'>x</Data>`,
+      }),
+      blockEvent({ time, file: '\\Device\\X\\comment.exe', flat }).replace(
+        '<System>',
+        '<System><!-- <EventID>3077</EventID> -->',
+      ),
     ].join('\r\n'),
   );
   assert.deepEqual(records, [
@@ -117,6 +128,12 @@ test('a helper that ran is never a policy block; its status is the cause', () =>
   assert.equal(stopped.record.evidence, 'not_queried');
   assert.equal(stopped.record.cause.detail, 'fixture first line');
   assert.equal(stopped.record.cause.signal, 'SIGTERM');
+  // A diagnostic in any language, with any path, is kept as it was written.
+  const localized = callCause('compile', 'fixture-cc', {
+    status: 1,
+    stderr: 'Fehler: Datei „C:\\Prüfung\\ä.cs“ nicht gefunden\n',
+  });
+  assert.equal(localized.detail, 'Fehler: Datei „C:\\Prüfung\\ä.cs“ nicht gefunden');
 });
 
 test(
@@ -370,6 +387,32 @@ test('release rule: an unconfirmed state the helper caused carries its cause', a
     return true;
   });
   assert.equal(occupied.cancels, 0);
+});
+
+test('release rule: an output failure after a settled launch never cancels again', async (t) => {
+  const slot = slotFolder(t);
+  const ticket = { slot, generation: 1, token: randomUUID() };
+  const confirmed: State = {
+    state: 'confirmed-end',
+    root: { pid: 17, created: 'fixture-birth' },
+    exitCode: 0,
+    output: 'incomplete',
+    lostBytes: 3,
+  };
+  const fake = fakeSupervisor(
+    async (_slot, input) => {
+      input.capture!.closed();
+      throw new LaunchUnconfirmed(ticket, failure());
+    },
+    [confirmed, { state: 'unconfirmed', reason: 'identity-unavailable' }],
+  );
+  await assert.rejects(
+    executionWith(fake.supervisor, slot)(command(slot)),
+    (error) =>
+      !(error instanceof UnconfirmedEnd) &&
+      (error as Error).message === 'supervisor-execution-failed',
+  );
+  assert.equal(fake.cancels, 1);
 });
 
 test('release rule: a confirmed end after a failed launch report is the job result', async (t) => {

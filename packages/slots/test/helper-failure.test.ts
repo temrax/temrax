@@ -169,6 +169,40 @@ test('a state read that fails after a proven failed launch never replaces its ou
   });
 });
 
+test('a state write refused for a helper failure ends the wait with that cause; the hold stays', async (t) => {
+  const failure = new HelperFailure(record('policy_blocked'));
+  let started = false;
+  const supervisor = failingSupervisor(() => new Error('unused'), {
+    state: 'running',
+    root: { pid: 17, created: '133000000000000000' },
+  });
+  supervisor.start = async (slot: string) => {
+    started = true;
+    return supervisor.reserve(slot) as never;
+  };
+  const root = stateRoot(t);
+  const inner = fileSlotBackend(join(root, 'location'), realProbe());
+  // Once the job runs, the state lock's owner cannot be judged: the helper was refused.
+  const backend = {
+    kind: 'file' as const,
+    read: inner.read,
+    compareAndSet: (expected: string | null, next: string) =>
+      started
+        ? Promise.reject(new SlotRefusal('policy_blocked', failure.record))
+        : inner.compareAndSet(expected, next),
+  };
+  const api = openSlotsWith(
+    { stateRoot: root, settings: settings({ load: 1 }), backend },
+    { identity: realProbe(), supervisor, pollMs: 20, lockWaitMs: 300 },
+  );
+  const hold = await api.acquire({ request: 'load' }, label);
+  assert.deepEqual(await hold.run(run), {
+    outcome: 'unconfirmed',
+    reason: 'policy_blocked',
+    helper: failure.record,
+  });
+});
+
 test('a cancellation that throws after a failed launch keeps the job with the launch cause', async (t) => {
   const failure = new HelperFailure(record('helper_start_failed'));
   const supervisor = failingSupervisor(

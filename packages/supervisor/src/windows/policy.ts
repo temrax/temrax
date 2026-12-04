@@ -84,7 +84,9 @@ function eventData(part: string): Map<string, string> | undefined {
   const values = new Map<string, string>();
   for (const [, name, raw] of part.matchAll(DATA)) {
     const value = unescape(raw!);
-    if (values.has(name!) || value === undefined) return undefined;
+    // Field names are plain words as the log writes them: no reference can spell a name twice.
+    if (!/^[A-Za-z0-9 ]{1,64}$/u.test(name!) || values.has(name!) || value === undefined)
+      return undefined;
     values.set(name!, value);
   }
   return values;
@@ -95,6 +97,9 @@ export function blockRecords(xml: string): BlockRecord[] {
   const records: BlockRecord[] = [];
   for (const chunk of xml.split(/(?=<Event[\s>])/u)) {
     if (!chunk.startsWith('<Event')) continue;
+    // Comments, character data sections and processing instructions are no part of an event the
+    // log writes; an event holding one proves nothing.
+    if (/<!|<\?/u.test(chunk)) continue;
     const parts = EVENT.exec(chunk);
     const values = parts === null ? undefined : eventData(parts[2]!);
     if (parts === null || values === undefined) continue;

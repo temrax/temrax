@@ -68,13 +68,12 @@ export interface CallReport {
   readonly stderr?: unknown;
 }
 
-const printable = /^[\x20-\x7e]{1,200}$/u;
-
+// The first non-empty line, kept as data (any language, any path); bounded, never dropped.
 function firstLine(value: unknown): string | null {
   const text = Buffer.isBuffer(value) ? value.toString('utf8') : value;
   if (typeof text !== 'string') return null;
   const line = text.split(/\r?\n/u).find((entry) => entry.trim() !== '');
-  return line !== undefined && printable.test(line.trim()) ? line.trim() : null;
+  return line === undefined ? null : line.trim().slice(0, 4096).toWellFormed();
 }
 
 /** The cause of one call, read exactly from what Node returned or threw. */
