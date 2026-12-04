@@ -49,8 +49,12 @@ jobs:
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: pnpm typecheck
 
-  test:
-    name: test (${{ matrix.line }})
+  # The package, hook and script tests on Linux, once per supported Node version. The test files
+  # run in three parts on three runners per version; Node's own `--test-shard` sorts the matched
+  # files and gives each to exactly one part. The required checks are the jobs `test (24.12)` and
+  # `test (26)` below. The part list and the `/3` of the shard option change together.
+  test-part:
+    name: test (${{ matrix.line }}, part ${{ matrix.part }} of 3)
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -58,6 +62,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        line: ['24.12', '26']
+        part: [1, 2, 3]
         include:
           # Lowest supported Node version and the reference line.
           - line: '24.12'
@@ -86,11 +92,20 @@ jobs:
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
           tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
           echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
-      - name: Run the test suite
-        run: pnpm test
+      - name: Run this part of the test suite
+        # The patterns are those of the `test` script in package.json, which `pnpm test` cannot
+        # shard. The comparison fails the part when that script changes, so a new pattern cannot go
+        # unrun here.
+        shell: bash
+        run: |
+          patterns=('test/*.test.mjs' 'packages/*/test/**/*.test.ts' '.githooks/test/**/*.test.ts' 'scripts/test/**/*.test.ts')
+          expected="node --test$(printf ' "%s"' "${patterns[@]}")"
+          test "$(node -p 'require("./package.json").scripts.test')" = "$expected"
+          node --test --test-shard=${{ matrix.part }}/3 "${patterns[@]}"
 
       - name: Trace the offline mechanics suite
-        if: matrix.line == '26'
+        # Runs once, in the first part of the Node 26 line.
+        if: matrix.line == '26' && matrix.part == 1
         shell: bash
         run: |
           if ! command -v strace >/dev/null; then
@@ -98,6 +113,30 @@ jobs:
             sudo apt-get install -y strace
           fi
           bash packages/bench/test/offline.sh
+
+  # The required checks of the Linux tests: green only when all parts of both Node versions
+  # succeeded. It runs whatever the parts' result, so a part that failed, was cancelled or was
+  # skipped fails it. A matrix job reports one result for all its parts, so a failed part of one
+  # version fails both checks.
+  test:
+    name: test (${{ matrix.line }})
+    needs: test-part
+    if: ${{ always() }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 5
+    permissions: {}
+    strategy:
+      fail-fast: false
+      matrix:
+        line: ['24.12', '26']
+    steps:
+      - name: Require every part to succeed
+        shell: bash
+        env:
+          PARTS: ${{ needs.test-part.result }}
+        run: |
+          echo "test parts: $PARTS"
+          test "$PARTS" = success
 
   secrets:
     name: secrets
@@ -236,10 +275,11 @@ jobs:
 
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
   # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The test
-  # files run in four parts on four runners; Node's own `--test-shard` sorts the matched files and
-  # gives each to exactly one part. The required check is the job `windows-test` below.
+  # files run in eight parts on eight runners; Node's own `--test-shard` sorts the matched files and
+  # gives each to exactly one part. The required check is the job `windows-test` below. The part
+  # list and the `/8` of the shard option change together.
   windows-test-part:
-    name: windows-test (part ${{ matrix.part }} of 4)
+    name: windows-test (part ${{ matrix.part }} of 8)
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -247,7 +287,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [1, 2, 3, 4]
+        part: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -296,9 +336,9 @@ jobs:
           $folder = node -e "process.stdout.write(require('node:fs').realpathSync.native(require('node:os').tmpdir()))"
           $env:TEMP = $folder
           $env:TMP = $folder
-          node --test --test-shard=${{ matrix.part }}/4 "packages/*/test/**/*.test.ts"
+          node --test --test-shard=${{ matrix.part }}/8 "packages/*/test/**/*.test.ts"
 
-  # The required check of the Windows package tests: green only when all four parts succeeded. It
+  # The required check of the Windows package tests: green only when all eight parts succeeded. It
   # runs whatever the parts' result, so a part that failed, was cancelled or was skipped fails it.
   windows-test:
     name: windows-test
