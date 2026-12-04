@@ -1,5 +1,6 @@
 // An invented world for the CLI tests: a home folder, a temporary folder and a Git repository
 // with two commits, all below one folder of the test's own. Every name, model and key is invented.
+import '../../../supervisor/test/support/helper-store.ts';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,

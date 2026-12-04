@@ -1,0 +1,448 @@
+// The supervisor's native helper as one versioned artifact per user and platform variant. A
+// version is built once into the user's helper store and never rewritten in place; each job
+// records the version it started with, and every later answer about that job runs exactly that
+// version. Process instances, containment, job state and the first cause stay per job (record 0007
+// decisions 3 and 4): the store holds executables, references and failed builds, nothing else.
+import { createHash, randomUUID } from 'node:crypto';
+import {
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isPathText } from '@temrax/core';
+import { firstCause, HelperFailure, recordFirstCause } from './helper.ts';
+
+/** The environment variable that places the helper store; without it, `~/.temrax/helpers`. */
+export const HELPER_STORE_VARIABLE = 'TEMRAX_HELPER_STORE';
+
+/** One published version of the helper. */
+export interface HelperArtifact {
+  /** The executable inside the version folder. */
+  readonly path: string;
+  /** SHA-256 of the executable, as recorded when it was published. */
+  readonly sha256: string;
+  /** The version key: the digest of the platform variant, source, compiler identity and flags. */
+  readonly key: string;
+}
+
+/** The platform's part of provisioning: what makes a version, and how it is built and checked. */
+export interface HelperBuilder {
+  /** Platform and architecture, as the store's folder names it: `win32-x64`, `linux-arm64`… */
+  readonly variant: string;
+  /** The executable's file name in a version folder. */
+  readonly executable: string;
+  /** Source, compiler identity and flags of a build, as text; throws when the compiler is unknown. */
+  identity(): string;
+  /** Refuses a folder that is redirected or that another user owns or may write. */
+  checkFolder(folder: string): void;
+  /** Builds into the empty folder `temporary` and returns the built file; throws `HelperFailure`. */
+  build(temporary: string): string;
+  /** Runs the built file once without effect; throws `HelperFailure` when it does not answer. */
+  verify(file: string): void;
+}
+
+const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+const KEY_FORMAT = 'temrax-helper/1';
+const versionName = /^[0-9a-f]{64}$/;
+const SUM = 'sha256';
+const REFERENCES = 'refs';
+const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const absent = (error: unknown) => code(error) === 'ENOENT';
+
+/**
+ * The helper store of this user: the absolute folder `TEMRAX_HELPER_STORE` names, or
+ * `.temrax/helpers` in the home folder. A value that is not an absolute, normalized path refuses.
+ */
+export function helperStore(): string {
+  const configured = process.env[HELPER_STORE_VARIABLE];
+  // The home folder under its own path name, so the store's folders pass the redirection check.
+  if (configured === undefined) return join(realpathSync.native(homedir()), '.temrax', 'helpers');
+  if (
+    !isPathText(configured) ||
+    configured.includes('\0') ||
+    !isAbsolute(configured) ||
+    resolve(configured) !== configured
+  )
+    throw new Error('invalid-helper-store');
+  return configured;
+}
+
+// The store folders this process has checked. A store folder is checked once per process (a job
+// directory at every call, as before); every version is checked against its digest at every use.
+const checked = new Set<string>();
+
+// A folder of the store, created private when missing, and checked like a job directory.
+function storeFolder(path: string, builder: HelperBuilder): string {
+  if (checked.has(path)) return path;
+  mkdirSync(path, { recursive: true, mode: 0o700 });
+  builder.checkFolder(path);
+  checked.add(path);
+  return path;
+}
+
+/** The store folder of `builder`'s platform variant, checked. */
+export function variantFolder(builder: HelperBuilder): string {
+  const store = storeFolder(helperStore(), builder);
+  return storeFolder(join(store, builder.variant), builder);
+}
+
+/** The version key of `builder`'s current source and compiler on this platform variant. */
+export function versionKey(builder: HelperBuilder): string {
+  return digest(JSON.stringify([KEY_FORMAT, builder.variant, builder.identity()]));
+}
+
+// The published version in `folder`, read exactly; `undefined` when there is none. A folder that
+// exists but is not a complete version (a link, a missing or changed file) refuses: it is never
+// run and never rebuilt in place.
+function readVersion(folder: string, key: string, executable: string): HelperArtifact | undefined {
+  try {
+    if (!lstatSync(folder).isDirectory()) throw new Error('invalid-helper-artifact');
+  } catch (error) {
+    if (absent(error)) return undefined;
+    throw error;
+  }
+  try {
+    const file = join(folder, executable);
+    const sum = join(folder, SUM);
+    if (!lstatSync(file).isFile() || !lstatSync(sum).isFile()) throw new Error('not-a-file');
+    const recorded = readFileSync(sum, 'utf8');
+    if (!versionName.test(recorded) || digest(readFileSync(file)) !== recorded)
+      throw new Error('changed');
+    return { path: file, sha256: recorded, key };
+  } catch {
+    throw new Error('invalid-helper-artifact');
+  }
+}
+
+/**
+ * The current version of the helper for this user and platform variant: the published one, or a
+ * new one built into a temporary folder, run once, and published by renaming that folder to its
+ * key. Of concurrent provisions one rename wins and every caller gets that version. A failed build
+ * is recorded beside the versions and answers every later provision of that key; it is never
+ * rebuilt behind the caller's back.
+ */
+export function provisionHelper(builder: HelperBuilder): HelperArtifact {
+  const variant = variantFolder(builder);
+  const key = versionKey(builder);
+  const version = join(variant, key);
+  let found = readVersion(version, key, builder.executable);
+  if (found === undefined && restoreRetired(variant, key))
+    found = readVersion(version, key, builder.executable);
+  if (found !== undefined) return found;
+  const failed = join(variant, 'failed-' + key);
+  if (exists(failed)) {
+    const record = firstCause(failed);
+    throw record === undefined ? new Error('helper-build-failed') : new HelperFailure(record);
+  }
+  const temporary = mkdtempSync(join(variant, 'build-'));
+  let published = false;
+  try {
+    const file = builder.build(temporary);
+    writeFileSync(join(temporary, SUM), digest(readFileSync(file)), { flag: 'wx', mode: 0o600 });
+    builder.verify(file);
+    try {
+      renameSync(temporary, version);
+      published = true;
+    } catch (error) {
+      // Another provision published this version first; its version is the answer.
+      if (!['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(code(error) ?? '')) throw error;
+    }
+  } catch (error) {
+    if (error instanceof HelperFailure) recordFailedBuild(temporary, failed, error);
+    else removeQuietly(temporary);
+    throw error;
+  }
+  if (!published) removeQuietly(temporary);
+  const artifact = readVersion(version, key, builder.executable) ?? missing();
+  // A new version makes older ones removable once no live job references them.
+  if (published)
+    try {
+      pruneHelpers(variant, key);
+    } catch {
+      // Pruning keeps what it cannot decide; the new version stands.
+    }
+  return artifact;
+}
+
+const missing = (): never => {
+  throw new Error('invalid-helper-artifact');
+};
+
+function exists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if (absent(error)) return false;
+    throw error;
+  }
+}
+
+function removeQuietly(path: string): void {
+  try {
+    rmSync(path, { recursive: true, force: true });
+  } catch {
+    // What cannot be removed stays; it is never run.
+  }
+}
+
+// The failed build's folder becomes the record of that failure (first failure wins).
+function recordFailedBuild(temporary: string, failed: string, failure: HelperFailure): void {
+  recordFirstCause(temporary, failure.record);
+  try {
+    renameSync(temporary, failed);
+  } catch {
+    removeQuietly(temporary);
+  }
+}
+
+// A version a pruning moved aside and has not removed yet is put back rather than rebuilt.
+function restoreRetired(variant: string, key: string): boolean {
+  for (const name of readdirSync(variant)) {
+    if (!name.startsWith('retired-' + key + '-')) continue;
+    try {
+      renameSync(join(variant, name), join(variant, key));
+      return true;
+    } catch {
+      // Another provision restored it, or the pruning removed it.
+    }
+  }
+  return false;
+}
+
+/** The artifact record a job keeps in its generation folder: the version it started with. */
+export interface ArtifactRecord {
+  readonly path: string;
+  readonly sha256: string;
+}
+
+const ARTIFACT_RECORD = 'artifact';
+const MAX_RECORD_BYTES = 64 * 1024;
+
+/** Writes the artifact record into a staged generation folder, before it is published. */
+export function writeArtifactRecord(folder: string, artifact: HelperArtifact): void {
+  writeFileSync(
+    join(folder, ARTIFACT_RECORD),
+    JSON.stringify({ path: artifact.path, sha256: artifact.sha256 }),
+    { flag: 'wx', flush: true, mode: 0o600 },
+  );
+}
+
+/**
+ * The artifact record of the generation in `folder`, read exactly; `undefined` when the generation
+ * has none (it started before artifacts were recorded). A record of another form throws.
+ */
+export function readArtifactRecord(folder: string): ArtifactRecord | undefined {
+  const file = join(folder, ARTIFACT_RECORD);
+  let bytes: Buffer;
+  try {
+    if (!lstatSync(file).isFile()) throw new Error('record-unreadable');
+    bytes = readFileSync(file);
+  } catch (error) {
+    if (absent(error)) return undefined;
+    throw new Error('record-unreadable');
+  }
+  let value: unknown;
+  try {
+    if (bytes.length > MAX_RECORD_BYTES) throw new Error('too-large');
+    value = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+  } catch {
+    throw new Error('record-unreadable');
+  }
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    Array.isArray(value) ||
+    Object.keys(value).length !== 2 ||
+    !Object.hasOwn(value, 'path') ||
+    !Object.hasOwn(value, 'sha256')
+  )
+    throw new Error('record-unreadable');
+  const { path, sha256 } = value as Record<string, unknown>;
+  if (
+    typeof path !== 'string' ||
+    !isAbsolute(path) ||
+    typeof sha256 !== 'string' ||
+    !versionName.test(sha256)
+  )
+    throw new Error('record-unreadable');
+  return { path, sha256 };
+}
+
+/**
+ * The recorded artifact, checked: its file still has the recorded digest. A changed or missing
+ * file throws `artifact-unavailable`; it is never replaced by another version.
+ */
+export function recordedArtifact(record: ArtifactRecord): string {
+  try {
+    if (!lstatSync(record.path).isFile() || digest(readFileSync(record.path)) !== record.sha256)
+      throw new Error('changed');
+  } catch {
+    throw new Error('artifact-unavailable');
+  }
+  return record.path;
+}
+
+const referenceOf = (artifact: HelperArtifact, token: string) =>
+  join(dirname(dirname(artifact.path)), REFERENCES, token);
+
+/**
+ * Registers the job that will reserve the generation folder `job` as a user of `artifact` (a
+ * reference beside the versions, named by the job's token), then confirms that the version is
+ * still the published one. Called before the reservation; pruning never removes a version a live
+ * job references. A start that does not reserve removes its reference with `releaseArtifact`.
+ */
+export function useArtifact(artifact: HelperArtifact, job: string, token: string): void {
+  const file = referenceOf(artifact, token);
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  writeFileSync(file, JSON.stringify({ key: artifact.key, job }), {
+    flag: 'wx',
+    flush: true,
+    mode: 0o600,
+  });
+  try {
+    recordedArtifact(artifact);
+  } catch (error) {
+    releaseArtifact(artifact, token);
+    throw error;
+  }
+}
+
+/** Removes the reference of a start that did not reserve its generation. */
+export function releaseArtifact(artifact: HelperArtifact, token: string): void {
+  removeQuietly(referenceOf(artifact, token));
+}
+
+const tokenName = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
+
+// Whether the job a reference names has ended by its own records: its job directory is gone, its
+// keeper wrote a receipt, or its reservation was retired. A generation folder not yet reserved
+// belongs to a starting job; anything unreadable counts as live.
+function referenceEnded(token: string, job: string): boolean {
+  let folder;
+  try {
+    folder = lstatSync(job);
+  } catch (error) {
+    if (!absent(error)) return false;
+    try {
+      lstatSync(dirname(job));
+      return false;
+    } catch (parent) {
+      return absent(parent);
+    }
+  }
+  if (!folder.isDirectory()) return false;
+  const firstLine = (name: string) => {
+    try {
+      const file = join(job, name);
+      if (!lstatSync(file).isFile()) return undefined;
+      return readFileSync(file, 'utf8').split('\n');
+    } catch {
+      return undefined;
+    }
+  };
+  const receipt = firstLine('receipt');
+  if (receipt !== undefined && receipt[0] === token) return true;
+  const keeper = firstLine('keeper');
+  return (
+    keeper !== undefined && keeper.length === 2 && keeper[0] === token && keeper[1] === 'retired'
+  );
+}
+
+/** What the references of a variant say: the keys live jobs use, or `null` when one is unreadable. */
+function liveKeys(variant: string, removeEnded: boolean): Set<string> | null {
+  const references = join(variant, REFERENCES);
+  let names: string[];
+  try {
+    names = readdirSync(references);
+  } catch (error) {
+    return absent(error) ? new Set() : null;
+  }
+  const keys = new Set<string>();
+  for (const name of names) {
+    const file = join(references, name);
+    let value: unknown;
+    try {
+      if (!tokenName.test(name) || !lstatSync(file).isFile()) return null;
+      value = JSON.parse(readFileSync(file, 'utf8'));
+    } catch {
+      return null;
+    }
+    const record = value as { key?: unknown; job?: unknown };
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      Object.keys(value).length !== 2 ||
+      typeof record.key !== 'string' ||
+      !versionName.test(record.key) ||
+      typeof record.job !== 'string' ||
+      !isAbsolute(record.job)
+    )
+      return null;
+    if (referenceEnded(name, record.job)) {
+      if (removeEnded) removeQuietly(file);
+    } else keys.add(record.key);
+  }
+  return keys;
+}
+
+/** How old a version must be before a pruning may remove it: a week. */
+export const PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+/**
+ * Removes the versions of a platform variant other than `current` that no live job references and
+ * that were published at least `minimumAgeMs` ago, and the references of ended jobs. (The age
+ * keeps two installed Temrax versions from removing each other's helper at every build.) A version
+ * is first moved aside, then the references are read again: a job that registered meanwhile keeps
+ * it (it is put back). An unreadable reference keeps every version.
+ */
+export function pruneHelpers(
+  variant: string,
+  current: string,
+  minimumAgeMs: number = PRUNE_AGE_MS,
+): string[] {
+  const removed: string[] = [];
+  const before = liveKeys(variant, true);
+  if (before === null) return removed;
+  const now = Date.now();
+  const young = (name: string) => {
+    try {
+      return now - lstatSync(join(variant, name)).mtimeMs < minimumAgeMs;
+    } catch {
+      return true;
+    }
+  };
+  for (const name of readdirSync(variant)) {
+    const retiredKey = /^retired-([0-9a-f]{64})-/.exec(name)?.[1];
+    const key = versionName.test(name) ? name : retiredKey;
+    if (key === undefined || key === current || before.has(key) || young(name)) continue;
+    const aside = retiredKey === undefined ? join(variant, `retired-${key}-${randomUUID()}`) : null;
+    if (aside !== null)
+      try {
+        renameSync(join(variant, name), aside);
+      } catch {
+        continue;
+      }
+    const after = liveKeys(variant, false);
+    if (after === null || after.has(key)) {
+      if (aside !== null)
+        try {
+          renameSync(aside, join(variant, name));
+        } catch {
+          // A provision restored or rebuilt it; the aside copy stays until a later pruning.
+        }
+      continue;
+    }
+    removeQuietly(aside ?? join(variant, name));
+    removed.push(key);
+  }
+  return removed;
+}

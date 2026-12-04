@@ -18,12 +18,16 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { cancel, inspect, recover, start } from '../../packages/supervisor/src/windows/index.ts';
 import type { Command, Ticket } from '../../packages/supervisor/src/windows/index.ts';
+import { jobArtifact } from '../../packages/supervisor/src/host.ts';
 import { fixture, observe, sameProcess, systemTool } from './process-table.ts';
 
 const exec = promisify(execFile);
 const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), 'temrax-job-proof-'));
 const run = randomUUID();
 const slot = join(scratch, 'slot');
+// The proof's own helper store: the supervisor provisions its helper there, not in the user's.
+const helpers = join(scratch, 'helpers');
+process.env.TEMRAX_HELPER_STORE = helpers;
 const client = fileURLToPath(new URL('./adapter-client.ts', import.meta.url));
 const command = (args: readonly string[]): Command => ({
   executable: process.execPath,
@@ -64,6 +68,8 @@ function protect() {
   ]);
   mkdirSync(slot);
   execFileSync(systemTool('icacls.exe'), [slot, '/setowner', '*' + sid]);
+  mkdirSync(helpers);
+  execFileSync(systemTool('icacls.exe'), [helpers, '/setowner', '*' + sid]);
 }
 async function direct(spec: Command) {
   const ticket = await start(slot, spec);
@@ -274,11 +280,13 @@ async function proof() {
       );
       const observed = observe(crashRun);
       assert(observed.has('orphan') && observed.has('grandchild'));
-      witness = exec(crashWitness, [slot, String(crashTree.generation), crashTree.token, mode], {
-        cwd: work,
-        windowsHide: true,
-        timeout: 50000,
-      }).then(() => {});
+      // The witness stops only the helper running the version this job recorded.
+      const recorded = jobArtifact(crashTree)!.path;
+      witness = exec(
+        crashWitness,
+        [slot, String(crashTree.generation), crashTree.token, mode, recorded],
+        { cwd: work, windowsHide: true, timeout: 50000 },
+      ).then(() => {});
       // Keep the native witness outcome available even if it fails before the ready file appears.
       void witness.catch(() => {});
       await until(() => existsSync(join(work, 'helper.exited')), 'Helper crash was not witnessed');

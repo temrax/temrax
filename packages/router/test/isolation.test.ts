@@ -2,6 +2,7 @@
 // router entry makes, and the test judges those imports, never the text of a folder name. No
 // specifier names the observer or the telemetry package, and every loaded file lies below the real
 // folder of the router or of one of its declared packages.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';

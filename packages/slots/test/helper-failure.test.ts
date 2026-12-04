@@ -1,6 +1,7 @@
 // Helper failures through the slot API (claim 9): a run whose helper failed before anything was
 // reserved, or whose reservation was retired, lets the hold go; a run that may have started keeps
 // it. The helper failure's cause travels with the refusal or outcome. Values are invented.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { randomUUID } from 'node:crypto';

@@ -1,5 +1,6 @@
 // `temrax doctor`: disposable files only, qualification only on a passed probe, WSL interop and
 // keeper prerequisites reported, unconfirmed jobs reported and never released.
+import { freshHelperStore } from '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import childProcess from 'node:child_process';
 import { randomUUID } from 'node:crypto';
@@ -17,6 +18,7 @@ import test from 'node:test';
 import { nativeExecution, UnconfirmedEnd } from '@temrax/supervisor/execution';
 import type { Execution } from '@temrax/supervisor/execution';
 import { start as startPosix, inspect as inspectPosix } from '@temrax/supervisor/posix';
+import { provisionCurrentHelper } from '@temrax/supervisor/host';
 import { resolveConfig } from '@temrax/core/config';
 import { readProfiles } from '@temrax/router';
 import type { ProviderAdapter, ToolCall } from '@temrax/router';
@@ -656,29 +658,41 @@ test('without --probe-profiles no model is called and the client is not qualifie
   assert.ok(stub.calls().every((call) => call.args.includes('--version')));
 });
 
-test('doctor runs the helper verbs from the artifact the product builds', async (t) => {
+test('doctor runs the helper verbs from the artifact the product uses', async (t) => {
   const world = makeWorld(t);
   await run(['doctor'], world.host);
   const helper = find(report(world), 'native.helper');
   assert.equal(helper?.status, 'passed');
-  const [disposable] = helper!.detail.artifacts as { place: string; steps: string[] }[];
-  assert.equal(disposable?.place, 'disposable');
+  const [store] = helper!.detail.artifacts as {
+    place: string;
+    steps: string[];
+    executable: string;
+    sha256: string;
+  }[];
+  assert.equal(store?.place, 'store');
   assert.deepEqual(
-    disposable?.steps,
+    store?.steps,
     process.platform === 'win32'
-      ? ['build', 'birth', 'identity', 'cleanup', 'job']
-      : ['build', 'job'],
+      ? ['provision', 'birth', 'identity', 'cleanup', 'job']
+      : ['provision', 'job'],
   );
+  // The artifact every new job uses: the current version in the helper store.
+  const current = provisionCurrentHelper();
+  assert.equal(store?.executable, current.path);
+  assert.equal(store?.sha256, current.sha256);
 });
 
 test('a helper whose process creation is refused is named by its class; nothing is kept', async (t) => {
   const world = makeWorld(t);
-  // Windows refuses the helper's first verb; Linux finds no compiler to build it. Both as Node
-  // reports a process that was never created.
+  // A store of the test's own: Windows has its version and refuses the helper's first verb; Linux
+  // has none and its compiler cannot be started to build one. Both as Node reports a process that
+  // was never created.
+  freshHelperStore(t);
+  if (process.platform === 'win32') provisionCurrentHelper();
   const refused = (file: string, args?: readonly string[]) =>
     process.platform === 'win32'
       ? basename(file) === 'keeper.exe' && args?.[0] === 'birth'
-      : file === 'cc';
+      : file === 'cc' && args?.[0] !== '-v';
   const original = childProcess.spawnSync;
   childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
     refused(file, args)
@@ -859,7 +873,7 @@ test('doctor reports a slot state location that is no real folder instead of ski
     process.platform === 'win32' ? 'junction' : 'dir',
   );
   const steps: string[] = [];
-  const checks = await slotStateChecks(state, join(world.home, '.temrax', 'toy-identity'), steps);
+  const checks = await slotStateChecks(state, steps);
   assert.deepEqual(
     checks.map((entry) => [entry.id, entry.status, entry.reason]),
     [
@@ -874,7 +888,7 @@ test('doctor reports a slot state location that is no real folder instead of ski
   const otherState = placesOf(other.home).state;
   mkdirSync(otherState, { recursive: true });
   writeFileSync(join(otherState, 'execution'), 'toy');
-  const folder = await slotStateChecks(otherState, join(other.home, '.temrax', 'toy-identity'), []);
+  const folder = await slotStateChecks(otherState, []);
   assert.deepEqual(
     folder.map((entry) => [entry.id, entry.status, entry.reason]),
     [['slots', 'blocked', 'state_unreadable']],

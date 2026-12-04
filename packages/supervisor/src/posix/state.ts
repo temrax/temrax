@@ -17,6 +17,8 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { release } from 'node:os';
 import { decodeNativePath, isPathText } from '@temrax/core';
 import { withFirstCause } from '../helper.ts';
+import { releaseArtifact, useArtifact, writeArtifactRecord } from '../artifact.ts';
+import type { HelperArtifact } from '../artifact.ts';
 import type { Ticket, State } from '../windows/index.ts';
 
 export type { Ticket, State };
@@ -263,6 +265,7 @@ export function reserve(
   command: Command,
   requestId: string,
   timeout: number,
+  artifact: HelperArtifact,
 ): { ticket: Ticket; launch: boolean } {
   if (!uuid.test(requestId)) throw new Error('invalid-request-id');
   const fingerprint = commandDigest(command, [
@@ -292,11 +295,15 @@ export function reserve(
     JSON.stringify({ id: requestId, token: ticket.token, command: fingerprint, parent }),
     { flag: 'wx', flush: true, mode: 0o600 },
   );
+  // The generation records the keeper version it starts with.
+  writeArtifactRecord(staged, artifact);
+  useArtifact(artifact, directory(ticket), ticket.token);
   try {
     renameSync(staged, directory(ticket));
   } catch (error) {
+    releaseArtifact(artifact, ticket.token);
     if (!['EEXIST', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error;
-    return reserve(slot, command, requestId, timeout);
+    return reserve(slot, command, requestId, timeout, artifact);
   }
   return { ticket, launch: true };
 }

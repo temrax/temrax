@@ -30,9 +30,10 @@ export async function start(
   const timeout = validateCommand(command);
   mkdirSync(slot, { recursive: true, mode: 0o700 });
   slot = canonicalPath(resolve(slot));
-  // Before the reservation exists: a build failure proves the job never started.
-  const executable = prepare(slot);
-  const { ticket, launch } = reserve(slot, command, requestId, timeout);
+  // Before the reservation exists: a helper failure proves the job never started.
+  const artifact = prepare();
+  const executable = artifact.path;
+  const { ticket, launch } = reserve(slot, command, requestId, timeout, artifact);
   if (!launch) return ticket;
   try {
     return await launchReserved(executable, ticket, command, timeout);

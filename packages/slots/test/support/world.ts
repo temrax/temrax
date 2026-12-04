@@ -1,3 +1,4 @@
+import '../../../supervisor/test/support/helper-store.ts';
 import { rmSync } from 'node:fs';
 import type { TestContext } from 'node:test';
 import { executionDefaults, type ExecutionSettings } from '@temrax/core/execution';

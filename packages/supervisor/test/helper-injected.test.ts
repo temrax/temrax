@@ -1,6 +1,7 @@
 // Injected helper failures through the real supervisor, per class and both sides of the release
 // rule (claim 9): a job proven not started leaves its job directory free for the next job; a job
 // that may have started stays an unconfirmed end and blocks it. Paths are the test's own.
+import './support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';

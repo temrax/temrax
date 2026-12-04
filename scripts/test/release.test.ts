@@ -3,6 +3,7 @@
 // a released version; the shipped file list is derived from the sources; a changed tarball or a
 // private package never reaches npm. Every package name, version and file below is invented
 // unless it is read from this repository.
+import '../../packages/supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

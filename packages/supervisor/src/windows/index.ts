@@ -22,7 +22,14 @@ import {
   withFirstCause,
 } from '../helper.ts';
 import type { HelperFailureRecord } from '../helper.ts';
-import { prepare } from './compiler.ts';
+import {
+  readArtifactRecord,
+  recordedArtifact,
+  releaseArtifact,
+  useArtifact,
+  writeArtifactRecord,
+} from '../artifact.ts';
+import { checkOwnedFolder, prepareArtifact, provision } from './compiler.ts';
 
 export interface Ticket {
   readonly slot: string;
@@ -245,10 +252,31 @@ function isStopRequested(folder: string, token: string) {
     return false;
   }
 }
+// The helper a job started with: its generation's artifact record, checked against the recorded
+// digest. A generation reserved before artifacts were recorded is answered, as before, by the
+// helper of the current source.
+function helperOf(t: Ticket): string {
+  const record = readArtifactRecord(directory(t));
+  return record === undefined ? provision().path : recordedArtifact(record);
+}
+// A job whose recorded helper is gone or changed is never inspected with another one: unproven.
+function inspectRecorded(t: Ticket): State {
+  let exe: string;
+  try {
+    exe = helperOf(t);
+  } catch (error) {
+    if (error instanceof Error && error.message === 'artifact-unavailable')
+      return unknown('artifact-unavailable');
+    throw error;
+  }
+  return inspectWith(exe, t);
+}
 export function reap(ticket: Ticket): State {
   let state: State;
   try {
-    state = inspectWith(prepare(ticket.slot), ticket);
+    // The job directory is checked at every call, as before.
+    checkOwnedFolder(ticket.slot);
+    state = validTicket(ticket) ? inspectRecorded(ticket) : unknown('invalid-ticket');
   } catch (error) {
     // A helper that cannot be built or run answers nothing about the job: unproven, cause kept.
     state =
@@ -283,7 +311,7 @@ function history(slot: string): Ticket[] {
   return tickets;
 }
 export function recover(slot: string): Ticket | undefined {
-  prepare(slot);
+  checkOwnedFolder(slot);
   return history(resolve(slot)).at(-1);
 }
 export function cancel(ticket: Ticket): State {
@@ -323,7 +351,8 @@ export async function start(
   const timeout = command.timeoutMs ?? 3600000;
   if (!Number.isSafeInteger(timeout) || timeout <= 0 || timeout > 2147483647)
     throw new Error('invalid-deadline');
-  const exe = prepare(slot);
+  const artifact = prepareArtifact(slot);
+  const exe = artifact.path;
   slot = resolve(slot);
   const fingerprint = commandDigest(command, [
     command.executable,
@@ -349,8 +378,9 @@ export async function start(
     throw new Error('invalid-command');
   const previous = prior.at(-1);
   if (previous) {
-    // The earlier job's answer with its first cause, as every other inspection gives it.
-    const state = withFirstCause(directory(previous), inspectWith(exe, previous));
+    // The earlier job's answer with its first cause, as every other inspection gives it, from the
+    // helper that job started with.
+    const state = withFirstCause(directory(previous), inspectRecorded(previous));
     if (!['confirmed-end', 'crash-cleanup', 'launch-failed'].includes(state.state))
       // The earlier job may still run; its kept cause, if any, travels with the refusal.
       throw Object.assign(new Error('occupied'), {
@@ -372,9 +402,13 @@ export async function start(
     [requestId, ticket.token, fingerprint, process.pid, birth.stdout].join('\n'),
     { flag: 'wx', flush: true },
   );
+  // The generation records the helper version it starts with; every later answer runs that one.
+  writeArtifactRecord(staged, artifact);
+  useArtifact(artifact, folder, ticket.token);
   try {
     renameSync(staged, folder);
   } catch (error) {
+    releaseArtifact(artifact, ticket.token);
     if (
       !['EEXIST', 'ENOTEMPTY', 'EPERM', 'EACCES'].includes(
         (error as NodeJS.ErrnoException).code ?? '',

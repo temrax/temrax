@@ -5,6 +5,7 @@
 // the test step run through the supervisor with the project's own Python, as the core will run
 // them. The run needs a Python with pytest (`TEMRAX_PYTHON`); without one it is skipped and named,
 // never passed.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

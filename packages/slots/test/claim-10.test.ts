@@ -3,6 +3,7 @@
 // slot API. Every case runs real Node processes through the slot API and the host's supervisor,
 // on Windows and Linux alike. The counter is the contenders' token folders (support/contender.ts),
 // taken by exclusive folder creation and never derived from the slot state.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readdirSync, rmdirSync, writeFileSync } from 'node:fs';

@@ -2,6 +2,7 @@
 // everything they import, through the supervisor's host entry) name neither PowerShell nor WSL.
 // The import closure is read from the sources as text, workspace imports resolved through each
 // package's own export map; a third-party import would fail the check as well.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';

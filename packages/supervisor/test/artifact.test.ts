@@ -1,0 +1,510 @@
+// The helper as one versioned artifact per user and platform variant: provisioning, the job's
+// artifact record, recovery by the recorded version and pruning. Store logic runs with an invented
+// builder on every platform; the real supervisor cases run on Windows and Linux. Paths are the
+// test's own.
+import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes, randomUUID } from 'node:crypto';
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, sep } from 'node:path';
+import test from 'node:test';
+import type { TestContext } from 'node:test';
+import {
+  helperStore,
+  provisionHelper,
+  pruneHelpers,
+  readArtifactRecord,
+  recordedArtifact,
+  releaseArtifact,
+  useArtifact,
+  variantFolder,
+  versionKey,
+  writeArtifactRecord,
+} from '../src/artifact.ts';
+import type { HelperBuilder } from '../src/artifact.ts';
+import { nativeExecution } from '../src/execution.ts';
+import { HelperFailure, recordFirstCause } from '../src/helper.ts';
+import { hostSupervisor, jobArtifact, provisionCurrentHelper } from '../src/host.ts';
+import { checkOwnedFolder } from '../src/windows/compiler.ts';
+import { checkPrivateFolder } from '../src/posix/compiler.ts';
+
+const windows = process.platform === 'win32';
+const supported = { skip: !(windows || process.platform === 'linux') };
+const realCheck = windows ? checkOwnedFolder : checkPrivateFolder;
+
+const failure = (call: string) =>
+  new HelperFailure({
+    outcome: 'helper_start_failed',
+    cause: {
+      call,
+      executable: 'invented-compiler',
+      code: null,
+      errno: null,
+      status: 1,
+      signal: null,
+      detail: 'invented failure',
+    },
+    evidence: 'not_queried',
+    policy: null,
+  });
+
+// An invented builder: its "helper" is random bytes; it counts builds and verifications.
+function invented(
+  identity = 'invented source 1',
+  behaviour: { build?: 'fail' | 'partial'; verify?: 'fail' } = {},
+) {
+  const counts = { build: 0, verify: 0 };
+  const builder: HelperBuilder = {
+    variant: 'invented-x64',
+    executable: 'helper.bin',
+    identity: () => identity,
+    checkFolder: realCheck,
+    build(temporary) {
+      counts.build++;
+      const file = join(temporary, 'helper.bin');
+      writeFileSync(file, randomBytes(64));
+      if (behaviour.build === 'partial') {
+        writeFileSync(join(temporary, 'half-written'), 'x');
+        throw failure('compile');
+      }
+      if (behaviour.build === 'fail') throw failure('compile');
+      return file;
+    },
+    verify() {
+      counts.verify++;
+      if (behaviour.verify === 'fail') throw failure('verify');
+    },
+  };
+  return { builder, counts };
+}
+
+const entries = (folder: string) => readdirSync(folder).sort();
+
+test(
+  'one version per variant and key is built once and reused; another key sits beside it',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const first = invented();
+    const a = provisionHelper(first.builder);
+    const b = provisionHelper(first.builder);
+    assert.deepEqual(a, b);
+    assert.deepEqual(first.counts, { build: 1, verify: 1 });
+    const variant = variantFolder(first.builder);
+    assert.equal(variant, join(helperStore(), 'invented-x64'));
+    assert.equal(a.path, join(variant, versionKey(first.builder), 'helper.bin'));
+    assert.deepEqual(entries(join(variant, a.key)), ['helper.bin', 'sha256']);
+    const before = { bytes: readFileSync(a.path), time: statSync(a.path).mtimeMs };
+    // Another source or compiler is another version, side by side; the first is never rewritten.
+    const second = invented('invented source 2');
+    const c = provisionHelper(second.builder);
+    assert.notEqual(c.key, a.key);
+    assert.deepEqual(entries(variant), [a.key, c.key].sort());
+    assert.deepEqual(readFileSync(a.path), before.bytes);
+    assert.equal(statSync(a.path).mtimeMs, before.time);
+  },
+);
+
+test(
+  'a failed build is recorded and answers later provisions; a good build publishes',
+  supported,
+  (t) => {
+    for (const behaviour of [
+      { build: 'fail' },
+      { build: 'partial' },
+      { verify: 'fail' },
+    ] as const) {
+      freshHelperStore(t);
+      const { builder, counts } = invented('invented source', behaviour);
+      const variant = variantFolder(builder);
+      const key = versionKey(builder);
+      assert.throws(() => provisionHelper(builder), HelperFailure);
+      // Nothing published, the half-built file never became a version, no temporary folder stays.
+      assert.deepEqual(entries(variant), ['failed-' + key]);
+      const recorded = (error: unknown) =>
+        error instanceof HelperFailure &&
+        error.record.cause.call === (behaviour.build === undefined ? 'verify' : 'compile');
+      assert.throws(() => provisionHelper(builder), recorded);
+      // Not rebuilt: the recorded failure is the answer.
+      assert.equal(counts.build, 1);
+    }
+    freshHelperStore(t);
+    const good = invented('invented source');
+    provisionHelper(good.builder);
+    assert.deepEqual(entries(variantFolder(good.builder)), [versionKey(good.builder)]);
+  },
+);
+
+test(
+  'a partial, changed or linked version is refused and never rebuilt in place',
+  supported,
+  (t) => {
+    const damages: [string, (version: string) => void][] = [
+      ['missing digest', (version) => rmSync(join(version, 'sha256'))],
+      ['missing helper', (version) => rmSync(join(version, 'helper.bin'))],
+      ['changed helper', (version) => writeFileSync(join(version, 'helper.bin'), 'invented other')],
+      [
+        'digest of another form',
+        (version) => writeFileSync(join(version, 'sha256'), 'AB'.repeat(32)),
+      ],
+    ];
+    for (const [, damage] of damages) {
+      freshHelperStore(t);
+      const { builder, counts } = invented();
+      const artifact = provisionHelper(builder);
+      const version = join(variantFolder(builder), artifact.key);
+      damage(version);
+      const left = entries(version);
+      assert.throws(() => provisionHelper(builder), /invalid-helper-artifact/);
+      assert.equal(counts.build, 1);
+      assert.deepEqual(entries(version), left);
+    }
+    // A version folder that is a link to a complete version elsewhere is refused too.
+    freshHelperStore(t);
+    const { builder } = invented();
+    const artifact = provisionHelper(builder);
+    const variant = variantFolder(builder);
+    const elsewhere = join(helperStore(), 'elsewhere');
+    execFileSync(process.execPath, [
+      '-e',
+      `require('node:fs').renameSync(process.argv[1], process.argv[2])`,
+      join(variant, artifact.key),
+      elsewhere,
+    ]);
+    symlinkSync(elsewhere, join(variant, artifact.key), windows ? 'junction' : 'dir');
+    assert.throws(() => provisionHelper(builder), /invalid-helper-artifact/);
+  },
+);
+
+test('two concurrent provisions give one usable version', supported, async (t) => {
+  const store = freshHelperStore(t);
+  const go = join(store, 'go');
+  const script = [
+    `const { provisionHelper } = await import(${JSON.stringify(new URL('../src/artifact.ts', import.meta.url).href)});`,
+    `const { checkOwnedFolder } = await import(${JSON.stringify(new URL('../src/windows/compiler.ts', import.meta.url).href)});`,
+    `const { checkPrivateFolder } = await import(${JSON.stringify(new URL('../src/posix/compiler.ts', import.meta.url).href)});`,
+    `const fs = await import('node:fs'); const path = await import('node:path'); const crypto = await import('node:crypto');`,
+    `while (!fs.existsSync(${JSON.stringify(go)})) await new Promise((r) => setTimeout(r, 5));`,
+    `const builder = { variant: 'invented-x64', executable: 'helper.bin', identity: () => 'concurrent',`,
+    ` checkFolder: process.platform === 'win32' ? checkOwnedFolder : checkPrivateFolder,`,
+    ` build(dir) { const f = path.join(dir, 'helper.bin'); fs.writeFileSync(f, crypto.randomBytes(64)); const until = Date.now() + 200; while (Date.now() < until); return f; },`,
+    ` verify() {} };`,
+    `process.stdout.write(JSON.stringify(provisionHelper(builder)));`,
+  ].join('\n');
+  const runs = [0, 1, 2].map(
+    () =>
+      new Promise<string>((resolve, reject) => {
+        const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+          stdio: ['ignore', 'pipe', 'inherit'],
+          windowsHide: true,
+        });
+        let out = '';
+        child.stdout.on('data', (chunk) => (out += chunk));
+        child.on('exit', (code) => (code === 0 ? resolve(out) : reject(new Error('exit ' + code))));
+      }),
+  );
+  writeFileSync(go, '');
+  const answers = (await Promise.all(runs)).map((text) => JSON.parse(text));
+  assert.equal(new Set(answers.map((answer) => JSON.stringify(answer))).size, 1);
+  const variant = join(store, 'invented-x64');
+  assert.deepEqual(entries(variant), [answers[0].key]);
+  assert.equal(recordedArtifact(answers[0]), answers[0].path);
+});
+
+test(
+  'the store refuses a folder others may write and a redirected one; a private one passes',
+  supported,
+  (t) => {
+    const store = privateTestFolder('temrax-helper-store-');
+    t.after(() => rmSync(store, { recursive: true, force: true }));
+    const open = join(store, 'open');
+    mkdirSync(open);
+    if (windows)
+      execFileSync(
+        join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+        [open, '/grant', '*S-1-1-0:(OI)(CI)M'],
+        {
+          stdio: 'ignore',
+          windowsHide: true,
+        },
+      );
+    else chmodSync(open, 0o777);
+    const previous = process.env.TEMRAX_HELPER_STORE;
+    t.after(() => {
+      process.env.TEMRAX_HELPER_STORE = previous;
+    });
+    process.env.TEMRAX_HELPER_STORE = open;
+    assert.throws(() => provisionHelper(invented().builder));
+    assert.equal(existsSync(join(open, 'invented-x64')), false);
+    const linked = join(store, 'linked');
+    const target = join(store, 'target');
+    mkdirSync(target);
+    symlinkSync(target, linked, windows ? 'junction' : 'dir');
+    process.env.TEMRAX_HELPER_STORE = linked;
+    assert.throws(() => provisionHelper(invented().builder));
+    for (const value of ['relative-folder', [store, 'x', '..', 'private'].join(sep)]) {
+      process.env.TEMRAX_HELPER_STORE = value;
+      assert.throws(() => helperStore(), /invalid-helper-store/);
+    }
+    process.env.TEMRAX_HELPER_STORE = join(store, 'private');
+    assert.ok(existsSync(provisionHelper(invented().builder).path));
+  },
+);
+
+test(
+  'a job records its version exactly; another form or a changed file is refused',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const artifact = provisionHelper(invented().builder);
+    const folder = privateTestFolder('temrax-artifact-record-');
+    t.after(() => rmSync(folder, { recursive: true, force: true }));
+    assert.equal(readArtifactRecord(folder), undefined);
+    writeArtifactRecord(folder, artifact);
+    const record = readArtifactRecord(folder)!;
+    assert.deepEqual(record, { path: artifact.path, sha256: artifact.sha256 });
+    assert.equal(recordedArtifact(record), artifact.path);
+    assert.throws(
+      () => recordedArtifact({ ...record, sha256: 'ab'.repeat(32) }),
+      /artifact-unavailable/,
+    );
+    for (const text of [
+      JSON.stringify({ ...record, extra: 1 }),
+      JSON.stringify({ path: 'relative', sha256: record.sha256 }),
+      JSON.stringify({ path: record.path, sha256: record.sha256.toUpperCase() }),
+      JSON.stringify([record.path, record.sha256]),
+      'not json',
+    ]) {
+      writeFileSync(join(folder, 'artifact'), text);
+      assert.throws(() => readArtifactRecord(folder), /record-unreadable/);
+    }
+  },
+);
+
+// A job directory with one generation that references `artifact` as a job would.
+function referencingJob(t: TestContext, artifact: ReturnType<typeof provisionHelper>) {
+  const jobs = privateTestFolder('temrax-artifact-job-');
+  t.after(() => rmSync(jobs, { recursive: true, force: true }));
+  const token = randomUUID();
+  const generation = join(jobs, 'generation-1');
+  useArtifact(artifact, generation, token);
+  mkdirSync(generation);
+  return { jobs, token, generation };
+}
+
+test('pruning removes only versions no live job references', supported, (t) => {
+  freshHelperStore(t);
+  const old = provisionHelper(invented('invented old').builder);
+  const ended = provisionHelper(invented('invented ended').builder);
+  const unused = provisionHelper(invented('invented unused').builder);
+  const current = provisionHelper(invented('invented current').builder);
+  const variant = variantFolder(invented().builder);
+  const live = referencingJob(t, old);
+  const finished = referencingJob(t, ended);
+  writeFileSync(join(finished.generation, 'receipt'), finished.token + '\nconfirmed-end');
+  // A starting job (its generation not reserved yet) keeps its version too.
+  const starting = provisionHelper(invented('invented starting').builder);
+  const jobs = privateTestFolder('temrax-artifact-job-');
+  t.after(() => rmSync(jobs, { recursive: true, force: true }));
+  useArtifact(starting, join(jobs, 'generation-1'), randomUUID());
+  // Versions younger than the pruning age stay whatever references them.
+  assert.deepEqual(pruneHelpers(variant, current.key), []);
+  const removed = pruneHelpers(variant, current.key, 0);
+  assert.deepEqual(removed.sort(), [ended.key, unused.key].sort());
+  assert.deepEqual(
+    entries(variant).filter((name) => /^[0-9a-f]{64}$/.test(name)),
+    [old.key, current.key, starting.key].sort(),
+  );
+  // The ended job's reference is gone; the live ones stay.
+  assert.equal(readdirSync(join(variant, 'refs')).length, 2);
+  // Once the live job ends (its reservation retired), its version goes too.
+  writeFileSync(join(live.generation, 'keeper'), live.token + '\nretired');
+  assert.deepEqual(pruneHelpers(variant, current.key, 0), [old.key]);
+  assert.ok(existsSync(starting.path));
+  // An unreadable reference keeps every version.
+  writeFileSync(join(variant, 'refs', randomUUID()), 'not json');
+  rmSync(join(jobs), { recursive: true, force: true });
+  assert.deepEqual(pruneHelpers(variant, current.key, 0), []);
+  assert.ok(existsSync(starting.path));
+});
+
+test(
+  'a version moved aside by a pruning is put back, not rebuilt; a released start leaves no reference',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const { builder, counts } = invented();
+    const artifact = provisionHelper(builder);
+    const variant = variantFolder(builder);
+    execFileSync(process.execPath, [
+      '-e',
+      `require('node:fs').renameSync(process.argv[1], process.argv[2])`,
+      join(variant, artifact.key),
+      join(variant, `retired-${artifact.key}-${randomUUID()}`),
+    ]);
+    assert.deepEqual(provisionHelper(builder), artifact);
+    assert.equal(counts.build, 1);
+    const token = randomUUID();
+    useArtifact(artifact, join(variant, 'no-job', 'generation-1'), token);
+    assert.ok(existsSync(join(variant, 'refs', token)));
+    releaseArtifact(artifact, token);
+    assert.equal(existsSync(join(variant, 'refs', token)), false);
+    // A version changed after provisioning is refused at registration, and leaves no reference.
+    writeFileSync(artifact.path, 'invented other');
+    const other = randomUUID();
+    assert.throws(
+      () => useArtifact(artifact, join(variant, 'no-job', 'generation-1'), other),
+      /artifact-unavailable/,
+    );
+    assert.equal(existsSync(join(variant, 'refs', other)), false);
+  },
+);
+
+// The real supervisor: jobs record the version they start with and share it; their state stays
+// their own.
+
+const job = (cwd: string, script = 'process.stdout.write("ran")') => ({
+  executable: process.execPath,
+  cwd,
+  args: ['-e', script],
+  env: {},
+  input: '',
+});
+
+test(
+  'jobs in two job directories share one version and record it; their first causes stay apart',
+  supported,
+  async (t) => {
+    const store = freshHelperStore(t);
+    const one = privateTestFolder('temrax-artifact-jobs-');
+    const two = privateTestFolder('temrax-artifact-jobs-');
+    t.after(() => {
+      rmSync(one, { recursive: true, force: true, maxRetries: 5 });
+      rmSync(two, { recursive: true, force: true, maxRetries: 5 });
+    });
+    const first = await nativeExecution(one)(job(one));
+    const second = await nativeExecution(two)(job(two));
+    assert.equal(first.confirmedEnd && second.confirmedEnd, true);
+    const current = provisionCurrentHelper();
+    for (const folder of [one, two]) {
+      const ticket = hostSupervisor.recover(folder)!;
+      assert.deepEqual(jobArtifact(ticket), { path: current.path, sha256: current.sha256 });
+    }
+    // One version in the store; no job directory holds a helper of its own.
+    const variant = join(store, windows ? 'win32-x64' : `linux-${process.arch}`);
+    assert.deepEqual(
+      entries(variant).filter((name) => /^[0-9a-f]{64}$/.test(name)),
+      [current.key],
+    );
+    for (const folder of [one, two])
+      assert.deepEqual(
+        entries(folder).filter((name) => /^(compiler|keeper)-/.test(name)),
+        [],
+      );
+    // A first cause recorded for one job is that job's alone.
+    recordFirstCause(join(one, 'generation-1'), failure('stream').record);
+    assert.equal(existsSync(join(two, 'generation-1', 'helper-failure')), false);
+  },
+);
+
+test(
+  'Windows recovery runs the recorded version: a changed one leaves the end unproven and blocks',
+  { skip: !windows },
+  async (t) => {
+    freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-recover-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const done = await nativeExecution(folder)(job(folder));
+    assert.equal(done.confirmedEnd, true);
+    const ticket = hostSupervisor.recover(folder)!;
+    // Another store with no version: inspection runs the recorded one and provisions nothing.
+    const other = freshHelperStore(t);
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+    assert.deepEqual(readdirSync(other), []);
+    // A fresh process (a restarted supervisor) reads the same record.
+    const fresh = execFileSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { hostSupervisor } = await import(${JSON.stringify(new URL('../src/host.ts', import.meta.url).href)});` +
+          `const t = hostSupervisor.recover(process.argv[1]); process.stdout.write(hostSupervisor.inspect(t).state);`,
+        folder,
+      ],
+      { encoding: 'utf8', windowsHide: true },
+    );
+    assert.equal(fresh, 'confirmed-end');
+    // The recorded version changed: never run, never replaced by another; the directory blocks.
+    const record = jobArtifact(ticket)!;
+    const bytes = readFileSync(record.path);
+    writeFileSync(record.path, Buffer.concat([bytes, Buffer.from('invented')]));
+    assert.deepEqual(hostSupervisor.inspect(ticket), {
+      state: 'unconfirmed',
+      reason: 'artifact-unavailable',
+    });
+    await assert.rejects(
+      hostSupervisor.start(folder, { executable: process.execPath, cwd: folder, args: ['-e', ''] }),
+      /occupied/,
+    );
+    writeFileSync(record.path, bytes);
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+    const next = await nativeExecution(folder)(job(folder));
+    assert.equal(next.confirmedEnd, true);
+  },
+);
+
+test(
+  'Linux keepers run from the recorded version; recovery reads the job record',
+  { skip: process.platform !== 'linux' },
+  async (t) => {
+    freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-recover-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const ticket = await hostSupervisor.start(folder, {
+      executable: process.execPath,
+      cwd: folder,
+      args: ['-e', 'setTimeout(() => {}, 2000)'],
+    });
+    const keeper = readFileSync(join(folder, 'generation-1', 'keeper'), 'utf8').split('\n');
+    const record = jobArtifact(ticket)!;
+    assert.equal(readFileSync(`/proc/${keeper[1]}/exe`).equals(readFileSync(record.path)), true);
+    assert.equal(
+      execFileSync('readlink', [`/proc/${keeper[1]}/exe`], { encoding: 'utf8' }).trim(),
+      record.path,
+    );
+    // Another store: the running job is still answered from its own records.
+    freshHelperStore(t);
+    assert.notEqual(hostSupervisor.inspect(ticket).state, 'unconfirmed');
+    const until = Date.now() + 10000;
+    while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+  },
+);
+
+test(
+  'Windows: a generation reserved before artifacts were recorded is inspected with the current version',
+  { skip: !windows },
+  async (t) => {
+    freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-legacy-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const done = await nativeExecution(folder)(job(folder));
+    assert.equal(done.confirmedEnd, true);
+    rmSync(join(folder, 'generation-1', 'artifact'));
+    const ticket = hostSupervisor.recover(folder)!;
+    assert.equal(jobArtifact(ticket), undefined);
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+  },
+);

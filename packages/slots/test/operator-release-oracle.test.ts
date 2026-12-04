@@ -2,6 +2,7 @@
 // from the package README alone. An oracle decides each expected outcome from the holder's state,
 // the hold's latest job as a steered supervisor reports it and the lease answers; it never asks the
 // implementation what it would do. Holder states come from the host's real identity probe.
+import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';

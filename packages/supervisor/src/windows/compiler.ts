@@ -1,18 +1,11 @@
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import type { ExecFileSyncOptions } from 'node:child_process';
-import {
-  lstatSync,
-  mkdtempSync,
-  readFileSync,
-  realpathSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
+import { readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { provisionHelper } from '../artifact.ts';
+import type { HelperArtifact, HelperBuilder } from '../artifact.ts';
 import { callCause, classifyHelper } from '../helper.ts';
 import { keeperSource } from './keeper.ts';
 import { win32Source } from './win32.ts';
@@ -28,6 +21,7 @@ const flags = [
   '/reference:System.dll',
   '/reference:System.Core.dll',
 ];
+const quiet = { windowsHide: true, timeout: 15000 } as const;
 
 // One build step. A failure keeps what Node reported and is classified as a helper failure.
 function step(
@@ -60,104 +54,118 @@ function step(
   }
 }
 
-// The build folder of the helper for this source, compiler and flags below `slot`.
-function cacheOf(slot: string, windows: string): { compiler: string; cache: string } {
-  const compiler = join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
-  const version = statSync(compiler, { bigint: true }).mtimeNs.toString();
-  const cache = join(
-    slot,
-    'compiler-' +
-      digest(JSON.stringify([source, compiler, digest(readFileSync(compiler)), version, flags])),
-  );
-  return { compiler, cache };
-}
-
-function verified(cache: string): string {
-  if (!lstatSync(cache).isDirectory()) throw new Error('invalid-compiler-cache');
-  const exe = join(cache, 'keeper.exe');
-  const sum = join(cache, 'sha256');
-  if (
-    !lstatSync(exe).isFile() ||
-    !lstatSync(sum).isFile() ||
-    digest(readFileSync(exe)) !== readFileSync(sum, 'utf8')
-  ) {
-    throw new Error('invalid-compiler-cache');
-  }
-  return exe;
-}
-
-/**
- * The helper already built below `slot` for this source and compiler, or `undefined` when none is
- * there or it does not match its recorded digest. Builds and writes nothing.
- */
-export function builtHelper(slot: string): string | undefined {
+function systemRoot(): string {
   const windows = process.env.SystemRoot;
-  if (process.platform !== 'win32' || !isAbsolute(slot) || !windows || !isAbsolute(windows))
-    return undefined;
-  try {
-    return verified(cacheOf(resolve(slot), windows).cache);
-  } catch {
-    return undefined;
-  }
-}
-
-export function prepare(slot: string) {
-  if (process.platform !== 'win32' || process.arch !== 'x64' || !isAbsolute(slot)) {
+  if (process.platform !== 'win32' || process.arch !== 'x64' || !windows || !isAbsolute(windows))
     throw new Error('unsupported-windows-slot');
-  }
-  slot = resolve(slot);
-  if (realpathSync.native(slot).toLowerCase() !== slot.toLowerCase())
-    throw new Error('redirected-slot');
-  const windows = process.env.SystemRoot;
-  if (!windows || !isAbsolute(windows)) throw new Error('unsupported-windows-slot');
-  const quiet = { windowsHide: true, timeout: 15000 } as const;
-  const user = step(
+  return windows;
+}
+
+// The user's security identifier, asked once per process: it cannot change while the process runs.
+let user: string | undefined;
+function currentUser(windows: string): string {
+  if (user !== undefined) return user;
+  const answer = step(
     'owner',
     join(windows, 'System32', 'whoami.exe'),
     ['/user', '/fo', 'csv', '/nh'],
     quiet,
   );
-  const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(user)?.[1];
+  const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(answer)?.[1];
   if (!sid) throw new Error('unknown-owner');
+  return (user = sid);
+}
+
+/**
+ * Refuses a folder under another path name (a link, a junction, a short name) and one that is not
+ * owned by the user or that anyone but the user, the system and administrators may write. Job
+ * directories and the helper store's folders are checked alike.
+ */
+export function checkOwnedFolder(folder: string): void {
+  const windows = systemRoot();
+  if (!isAbsolute(folder)) throw new Error('unsupported-windows-slot');
+  folder = resolve(folder);
+  if (realpathSync.native(folder).toLowerCase() !== folder.toLowerCase())
+    throw new Error('redirected-slot');
   step(
     'owner-check',
     join(windows, 'System32', 'cscript.exe'),
-    ['//nologo', '//E:JScript', directoryCheck, slot, sid],
+    ['//nologo', '//E:JScript', directoryCheck, folder, currentUser(windows)],
     quiet,
   );
-  const { compiler, cache } = cacheOf(slot, windows);
-  try {
-    return verified(cache);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
-  const temp = mkdtempSync(join(slot, 'build-'));
-  try {
-    const input = join(temp, 'keeper.cs');
-    const output = join(temp, 'keeper.exe');
+}
+
+// The compiler's identity: its path, the digest of its bytes and its modification time. The digest
+// is read again whenever the file's size, time or file ID changes.
+let compilerDigest: { stamp: string; sha256: string } | undefined;
+function compilerOf(windows: string): { compiler: string; identity: string } {
+  const compiler = join(windows, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
+  const stat = statSync(compiler, { bigint: true });
+  const stamp = [compiler, stat.size, stat.mtimeNs, stat.ino].join('|');
+  if (compilerDigest?.stamp !== stamp)
+    compilerDigest = { stamp, sha256: digest(readFileSync(compiler)) };
+  return {
+    compiler,
+    identity: JSON.stringify([
+      source,
+      compiler,
+      compilerDigest.sha256,
+      stat.mtimeNs.toString(),
+      flags,
+    ]),
+  };
+}
+
+/** The Windows helper (`keeper.exe`), built from its embedded source with the inbox C# compiler. */
+export const windowsBuilder: HelperBuilder = {
+  variant: 'win32-x64',
+  executable: 'keeper.exe',
+  identity: () => compilerOf(systemRoot()).identity,
+  checkFolder: checkOwnedFolder,
+  build(temporary) {
+    const { compiler } = compilerOf(systemRoot());
+    const input = join(temporary, 'keeper.cs');
+    const output = join(temporary, 'keeper.exe');
     writeFileSync(input, source, { flag: 'wx' });
     step('compile', compiler, [...flags, '/out:' + output, input], {
       ...quiet,
-      cwd: temp,
-      env: { ...process.env, TEMP: temp, TMP: temp },
+      cwd: temporary,
+      env: { ...process.env, TEMP: temporary, TMP: temporary },
     });
-    writeFileSync(join(temp, 'sha256'), digest(readFileSync(output)), { flag: 'wx' });
-    try {
-      renameSync(temp, cache);
-    } catch (error) {
-      if (!['EEXIST', 'EPERM', 'ENOTEMPTY'].includes((error as NodeJS.ErrnoException).code ?? ''))
-        throw error;
-    }
-    const exe = verified(cache);
-    rmSync(temp, { recursive: true, force: true });
-    return exe;
-  } catch (error) {
-    // A cleanup that fails too never replaces the build's own failure.
-    try {
-      rmSync(temp, { recursive: true, force: true });
-    } catch {
-      // The temporary folder stays; the build's failure is the cause.
-    }
-    throw error;
-  }
+    return output;
+  },
+  verify(file) {
+    // The built helper answers its `birth` verb for this process before it is published.
+    const since = Date.now();
+    const result = spawnSync(file, ['birth', String(process.pid)], {
+      windowsHide: true,
+      timeout: 5000,
+      encoding: 'utf8',
+    });
+    if (result.error !== undefined || result.status !== 0)
+      throw classifyHelper(callCause('verify', file, result), since);
+    if (!/^[1-9]\d{16,17}$/.test(result.stdout))
+      throw classifyHelper(callCause('verify', file, result, 'unreadable-answer'), since);
+  },
+};
+
+/** The current helper version for this user, provisioned in the helper store. */
+export function provision(): HelperArtifact {
+  systemRoot();
+  return provisionHelper(windowsBuilder);
+}
+
+/**
+ * Checks the job directory `slot` (as before) and returns the current helper version's executable
+ * from the helper store; nothing is built into the job directory.
+ */
+export function prepare(slot: string): string {
+  return prepareArtifact(slot).path;
+}
+
+/** As `prepare`, with the version's digest and key. */
+export function prepareArtifact(slot: string): HelperArtifact {
+  if (!isAbsolute(slot)) throw new Error('unsupported-windows-slot');
+  checkOwnedFolder(slot);
+  return provision();
 }
