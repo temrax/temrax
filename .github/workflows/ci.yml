@@ -190,6 +190,50 @@ jobs:
           TEMRAX_DOCKER_EVIDENCE: '1'
         run: node --test "packages/resources/test/**/*.test.ts" packages/bench/test/resources-docker.test.ts
 
+  # Not a required check: the public synthetic suite (packages/bench/synthetic) on the second stack,
+  # Python with pytest. The suite's Python is one pinned release; pytest and its dependencies are
+  # installed by their digests from .github/python/requirements.txt into a virtual environment of
+  # the job. The tests that need them read TEMRAX_PYTHON (elsewhere they are skipped and named):
+  # the suite's real run through the stack adapter and the supervisor, the pytest runner against
+  # pytest itself, and the stack adapter test.
+  synthetic-suite:
+    name: synthetic-suite
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: 3.14.10
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Install pytest with checked digests
+        shell: bash
+        env:
+          PYTHON: ${{ steps.python.outputs.python-path }}
+        run: |
+          "$PYTHON" -m venv "$RUNNER_TEMP/suite-python"
+          "$RUNNER_TEMP/suite-python/bin/python" -m pip install --disable-pip-version-check \
+            --no-deps --only-binary=:all: --require-hashes -r .github/python/requirements.txt
+      - name: Run the synthetic suite and the pytest runner against pytest
+        shell: bash
+        run: |
+          export TEMRAX_PYTHON="$RUNNER_TEMP/suite-python/bin/python"
+          node --test packages/cli/test/synthetic-suite.test.ts \
+            packages/runner-pytest/test/real-pytest.test.ts packages/cli/test/stack-adapter.test.ts
+
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
   # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The test
   # files run in four parts on four runners; Node's own `--test-shard` sorts the matched files and
