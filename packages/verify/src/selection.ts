@@ -53,6 +53,11 @@ export interface ImpactInput {
   readonly contract: ContractHead;
   /** The groups that must stay whole (a fixed step, or a risk class the contract names). */
   readonly whole: readonly string[];
+  /**
+   * The runner of each group's test steps, or `null` when a group has none or several: a graph
+   * narrows only the groups of its own runner.
+   */
+  readonly runners: ReadonlyMap<string, string | null>;
 }
 
 const byText = (one: string, other: string) => (one < other ? -1 : one > other ? 1 : 0);
@@ -120,31 +125,25 @@ export function selectImpact(input: ImpactInput): ImpactSelection {
   const found: TestGraph[] = input.graphs.flatMap((lookup) =>
     lookup.outcome === 'found' ? [lookup.graph] : [],
   );
-  const modules = new Set(found.flatMap((graph) => graph.modules.map((module) => module.path)));
-  // A changed path no graph knows could reach any test some other way: nothing is narrowed.
-  if (found.length === 0 || !changed.every((path) => modules.has(path)))
-    return {
-      outcome: 'selected',
-      selection: 'complete',
-      reason: null,
-      unknown: [],
-      groups,
-      narrowed: [],
-      whole: names,
-    };
-
   const tree = new Set(input.treePaths);
-  const reach = reachOfTests(found, (path) => tree.has(path));
   const changedSet = new Set(changed);
   const criteriaSet = new Set(criteria);
   const keepWhole = new Set(input.whole);
+  const views = new Map<string, RunnerView | null>();
+  const viewOf = (runner: string): RunnerView | null => {
+    if (!views.has(runner)) views.set(runner, runnerView(runner, found, tree, changed));
+    return views.get(runner)!;
+  };
   const planned: StepGroup[] = [];
   const narrowed: string[] = [];
   const whole: string[] = [];
   for (const group of groups) {
-    const members = keepWhole.has(group.group)
-      ? group.members
-      : group.members.filter((member) => mustRun(member, reach, changedSet, criteriaSet));
+    const runner = input.runners.get(group.group) ?? null;
+    const view = keepWhole.has(group.group) || runner === null ? null : viewOf(runner);
+    const members =
+      view === null
+        ? group.members
+        : group.members.filter((member) => mustRun(member, view.reach, changedSet, criteriaSet));
     if (members.length < group.members.length) narrowed.push(group.group);
     else whole.push(group.group);
     if (members.length > 0) planned.push({ group: group.group, members });
@@ -158,6 +157,32 @@ export function selectImpact(input: ImpactInput): ImpactSelection {
     narrowed,
     whole,
   };
+}
+
+interface RunnerView {
+  readonly reach: ReturnType<typeof reachOfTests>;
+}
+
+/**
+ * What the graphs of one runner say about a change, or `null` when they cannot narrow: no graph of
+ * that runner, no changed path, a changed path among the paths that configure the runner, or a
+ * changed path that no test of these graphs reaches (no module of theirs, or one no test loads,
+ * which a test could still read at run time).
+ */
+function runnerView(
+  runner: string,
+  found: readonly TestGraph[],
+  tree: ReadonlySet<string>,
+  changed: readonly string[],
+): RunnerView | null {
+  const graphs = found.filter((graph) => graph.runner === runner);
+  if (graphs.length === 0 || changed.length === 0) return null;
+  const configuration = new Set(graphs.flatMap((graph) => graph.configuration));
+  if (changed.some((path) => configuration.has(path))) return null;
+  const reach = reachOfTests(graphs, (path) => tree.has(path));
+  const reached = new Set([...reach.values()].flatMap((one) => [...one.modules]));
+  if (!changed.every((path) => reached.has(path))) return null;
+  return { reach };
 }
 
 export interface ChangePlanInput {
@@ -215,8 +240,9 @@ async function stepsOf(
 /**
  * The base plan of a change, from the stack adapter's answers and the test graphs: `describe`,
  * `affected`, the whole groups' `steps`, the graphs (only when a path changed and none is unmapped),
- * the selection, then `steps` of the narrowed groups (kept whole when the adapter cannot plan them
- * narrower), and the base plan with the fixed steps as the group `fixed`.
+ * the selection; on an unknown selection the broad run (`affected` over every path of the tree and
+ * its `steps`); else `steps` of the narrowed groups (kept whole when the adapter cannot plan them
+ * narrower); and the base plan with the fixed steps as the group `fixed`.
  */
 export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
   const { adapter, contract } = input;
@@ -253,6 +279,15 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
           cache: input.graphs.cache,
         }),
       );
+  // The runner of each group's test steps: a graph narrows only the groups of its own runner.
+  const runners = new Map(
+    [...wholeSteps].map(([group, steps]) => {
+      const named = new Set(
+        steps.filter((step) => step.class === 'test').map((step) => step.runner),
+      );
+      return [group, named.size === 1 ? ([...named][0] ?? null) : null] as const;
+    }),
+  );
   const selected = selectImpact({
     changed,
     treePaths: input.treePaths,
@@ -260,9 +295,28 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
     graphs,
     contract,
     whole,
+    runners,
   });
   if (selected.outcome === 'blocked') return selected;
   let selection: ImpactSelected = selected;
+  let planSteps = wholeSteps;
+  if (selected.selection === 'unknown') {
+    // The broad run is the adapter's answer for every path of the tree: every test is changed
+    // there, so every test is affected. It must hold every member the change's answer named.
+    const broad = await adapter.affected(sortedSet(input.treePaths));
+    if (broad.outcome !== 'answered') return refused;
+    const universe = broad.output.groups
+      .map(({ group, members }) => ({ group, members: sortedSet(members) }))
+      .sort((one, other) => byText(one.group, other.group));
+    if (universe.length === 0) return blocked('selection_unknown', selected.unknown, []);
+    const held = new Set(universe.flatMap((group) => group.members));
+    if (selected.groups.some((group) => group.members.some((member) => !held.has(member))))
+      return refused;
+    const broadSteps = await stepsOf(adapter, universe);
+    if (broadSteps === null) return refused;
+    selection = { ...selected, groups: universe, whole: universe.map((group) => group.group) };
+    planSteps = broadSteps;
+  }
 
   const narrowed = selected.groups.filter((group) => selected.narrowed.includes(group.group));
   const narrowSteps: ReadonlyMap<string, readonly StepDraft[]> | null =
@@ -291,7 +345,7 @@ export async function planChange(input: ChangePlanInput): Promise<ChangePlan> {
   for (const group of selection.groups)
     groups.push({
       group: group.group,
-      steps: narrowSteps?.get(group.group) ?? wholeSteps.get(group.group)!,
+      steps: narrowSteps?.get(group.group) ?? planSteps.get(group.group)!,
     });
   const plan = basePlan({
     base: input.base,

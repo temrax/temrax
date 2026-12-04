@@ -46,6 +46,7 @@ export function toyGraph(overrides: Partial<TestGraph> = {}): TestGraph {
     runnerVersion: 1,
     tests: toyTests,
     modules,
+    configuration: ['package.json'],
     ...overrides,
   };
 }

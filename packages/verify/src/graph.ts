@@ -19,6 +19,11 @@ export interface TestGraph {
   readonly runnerVersion: number;
   readonly tests: readonly string[];
   readonly modules: readonly GraphModule[];
+  /**
+   * The paths that decide how the runner finds and loads its tests (its configuration and what that
+   * loads, manifests, lock files, compiler settings): a change to one narrows nothing.
+   */
+  readonly configuration: readonly string[];
 }
 
 export type TestGraphRefusalCode = 'invalid_json' | 'invalid_document' | 'unsupported_version';
@@ -71,7 +76,7 @@ export function readTestGraph(text: string): TestGraph {
   if (typeof text !== 'string' || Buffer.byteLength(text, 'utf8') > maximumGraphLength)
     throw new TestGraphRefusal('invalid_document');
   // A byte-order mark is no part of canonical text.
-  if (text.startsWith('﻿')) throw new TestGraphRefusal('invalid_document');
+  if (text.startsWith('\uFEFF')) throw new TestGraphRefusal('invalid_document');
   let value: unknown;
   try {
     value = JSON.parse(text);
@@ -92,6 +97,7 @@ export function readTestGraph(text: string): TestGraph {
   invalidUnless(canonical === text);
   invalidUnless(
     hasExactly(value, [
+      'configuration',
       'kind',
       'modules',
       'runner',
@@ -112,6 +118,7 @@ export function readTestGraph(text: string): TestGraph {
       runnerVersion <= 2147483647,
   );
   const tests = pathList(value.tests);
+  const configuration = pathList(value.configuration);
   invalidUnless(Array.isArray(value.modules) && value.modules.length <= maximumModules);
   const modules: GraphModule[] = [];
   for (const entry of value.modules as unknown[]) {
@@ -131,6 +138,7 @@ export function readTestGraph(text: string): TestGraph {
     runnerVersion,
     tests,
     modules,
+    configuration,
   };
 }
 

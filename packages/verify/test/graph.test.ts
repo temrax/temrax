@@ -10,6 +10,7 @@ import {
   graphFor,
   maximumGraphLength,
   readTestGraph,
+  sha256,
   TestGraphRefusal,
   testGraphText,
   VerifyRefusal,
@@ -52,12 +53,12 @@ test('claim 8: text that is not exactly a canonical graph refuses', () => {
     ['white space', JSON.stringify(JSON.parse(valid), null, 1), 'invalid_document'],
     [
       'keys out of order',
-      valid.replace('{"kind":"test-graph",', '{').replace('}', ',"kind":"test-graph"}'),
+      valid.replace('"kind":"test-graph",', '').slice(0, -1) + ',"kind":"test-graph"}',
       'invalid_document',
     ],
     [
       'a repeated key',
-      valid.replace('{"kind":"test-graph",', '{"kind":"test-graph","kind":"test-graph",'),
+      valid.replace('"kind":"test-graph",', '"kind":"test-graph","kind":"test-graph",'),
       'invalid_document',
     ],
     ['an array', '[]', 'invalid_document'],
@@ -131,6 +132,17 @@ test('claim 8: text that is not exactly a canonical graph refuses', () => {
     [
       'a module field less',
       changed((graph) => delete (modulesOf(graph)[0] as Partial<{ open: unknown }>).open),
+      'invalid_document',
+    ],
+    ['no configuration', changed((graph) => delete graph.configuration), 'invalid_document'],
+    [
+      'configuration unsorted',
+      changed((graph) => (graph.configuration = ['z.json', 'package.json'])),
+      'invalid_document',
+    ],
+    [
+      'configuration not a path',
+      changed((graph) => (graph.configuration = ['../package.json'])),
       'invalid_document',
     ],
   ];
@@ -238,6 +250,13 @@ test('graph cache: a broken, foreign or altered entry is never used; the graph i
     ['version 2', canonicalJson({ ...record, schemaVersion: 2 })],
     ['an extra field', canonicalJson({ ...record, note: 'toy' })],
     ['a byte-order mark', '\uFEFF' + stored],
+    [
+      'no digest',
+      canonicalJson(
+        Object.fromEntries(Object.entries(record).filter(([name]) => name !== 'digest')),
+      ),
+    ],
+    ['another digest', canonicalJson({ ...record, digest: 'f'.repeat(64) })],
   ];
   for (const [label, text] of broken) {
     writeFileSync(entry, text);
@@ -250,9 +269,17 @@ test('graph cache: a broken, foreign or altered entry is never used; the graph i
     assert.equal(source.produced.length, asked + 1, label);
     assert.equal(readFileSync(entry, 'utf8'), stored, label);
   }
-  // Twin: an altered graph under the right key is a valid entry of other content: the cache cannot
-  // tell, so the entry is the cache's own (written only by `graphFor` from a produced graph).
+  // A graph altered under the right key without its digest is no entry either.
   writeFileSync(entry, canonicalJson({ ...record, graph: emptied }));
+  const altered = await graphFor({ key, source, cache });
+  assert.equal(altered.outcome === 'found' && altered.origin, 'produced');
+  assert.equal(readFileSync(entry, 'utf8'), stored);
+  // The limit, as the README states it: the folder is verifier state; a writer with the user's
+  // rights who also writes the digest forges an entry the cache cannot tell from its own.
+  writeFileSync(
+    entry,
+    canonicalJson({ ...record, graph: emptied, digest: sha256(testGraphText(emptied)) }),
+  );
   assert.deepEqual(await graphFor({ key, source, cache }), {
     outcome: 'found',
     graph: emptied,

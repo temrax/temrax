@@ -1,7 +1,8 @@
 // The graph cache (REQ-VERIFY-002, claim 4): a runner's test graph for one tree, kept on disk outside
-// the candidate under the exact inputs it was produced for. An entry is used only for exactly its
-// key; anything else on disk is no entry and the graph is produced again. A stale or foreign graph is
-// never used.
+// the candidate under the exact inputs it was produced for, with the digest of the graph as written.
+// An entry is used only for exactly its key and digest; anything else on disk is no entry and the
+// graph is produced again. The folder is verifier state: a process with the user's rights can forge
+// an entry with its digest, as it can change the installation (record 0009 decision 6, no sandbox).
 import { randomBytes } from 'node:crypto';
 import {
   closeSync,
@@ -19,6 +20,7 @@ import { canonicalJson, sha256 } from './canonical.ts';
 import {
   maximumGraphLength,
   readTestGraph,
+  testGraphText,
   TestGraphRefusal,
   type TestGraph,
   type TestGraphRefusalCode,
@@ -103,10 +105,13 @@ function cachedGraph(folder: string, key: GraphKey): TestGraph | null {
     const value: unknown = JSON.parse(text);
     if (!isPlainRecord(value) || canonicalJson(value) !== text) return null;
     const keys = Object.keys(value).sort();
-    if (keys.join(',') !== 'graph,key,kind,schemaVersion') return null;
+    if (keys.join(',') !== 'digest,graph,key,kind,schemaVersion') return null;
     if (value.schemaVersion !== 1 || value.kind !== 'test-graph-cache') return null;
     if (canonicalJson(value.key) !== canonicalJson(keyRecord(key))) return null;
-    const graph = readTestGraph(canonicalJson(value.graph));
+    const graphText = canonicalJson(value.graph);
+    // The digest the cache wrote over the graph: an entry altered without it is no entry.
+    if (value.digest !== sha256(graphText)) return null;
+    const graph = readTestGraph(graphText);
     return boundTo(graph, key) ? graph : null;
   } catch {
     // Unreadable, not UTF-8, not JSON, a refused graph: no entry.
@@ -118,7 +123,13 @@ function storeGraph(folder: string, key: GraphKey, graph: TestGraph): void {
   const name = graphCacheEntryName(key);
   const temporary = join(folder, `${name}.${process.pid}.${randomBytes(8).toString('hex')}.tmp`);
   try {
-    const entry = { schemaVersion: 1, kind: 'test-graph-cache', key: keyRecord(key), graph };
+    const entry = {
+      schemaVersion: 1,
+      kind: 'test-graph-cache',
+      key: keyRecord(key),
+      graph,
+      digest: sha256(testGraphText(graph)),
+    };
     writeFileSync(temporary, canonicalJson(entry), { flag: 'wx' });
     renameSync(temporary, join(folder, name));
   } catch {
