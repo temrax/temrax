@@ -244,7 +244,7 @@ test('the evidence defaults are complete, frozen and valid in version 4', () => 
     git: { approvalRef: 'refs/temrax/approvals', markerRef: 'refs/temrax/marker' },
     collection: { recommendAfter: 10 },
     store: { destination: 'local' },
-    stack: { adapter: 'node', checks: [] },
+    stack: { adapter: 'node' },
   });
   assert.ok(Object.isFrozen(evidenceDefaults));
   for (const part of Object.values(evidenceDefaults)) assert.ok(Object.isFrozen(part));

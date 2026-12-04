@@ -112,7 +112,8 @@ export interface EvidenceSettings {
   readonly git: { readonly approvalRef: string; readonly markerRef: string };
   readonly collection: { readonly recommendAfter: number };
   readonly store: { readonly destination: EvidenceDestination };
-  readonly stack: { readonly adapter: string; readonly checks: readonly CheckKind[] };
+  /** `checks` absent: no kind required. */
+  readonly stack: { readonly adapter: string; readonly checks?: readonly CheckKind[] };
 }
 interface SharedSections {
   readonly router?: Partial<RouterConfig>;

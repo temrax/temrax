@@ -83,7 +83,7 @@ the section, and `evidenceSettings(config)` gives versions 1 to 3 the defaults.
 | `collection.recommendAfter` | merges after which an aggregate run is recommended (1–10000)                                               | 10                      |
 | `store.destination`         | evidence store, `local` or `ci-artifact` (REQ-VERIFY-018)                                                  | `local`                 |
 | `stack.adapter`             | identifier of the installed stack adapter                                                                  | `node`                  |
-| `stack.checks`              | build and static kinds the adapter must plan (`build`, `format`, `lint`, `typecheck`, each once; claim 11) | none                    |
+| `stack.checks`              | build and static kinds the adapter must plan (`build`, `format`, `lint`, `typecheck`, each once; claim 11) | absent (none required)  |
 
 Refs are `refs/` and 1 to 16 lowercase segments of letters and digits joined by single `.`, `_` or `-`,
 at most 255 characters, never below `heads/`, `tags/`, `remotes/` or `notes/`, never ending a segment

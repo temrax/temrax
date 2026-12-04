@@ -62,7 +62,7 @@ export const evidenceDefaults: EvidenceSettings = Object.freeze({
   git: Object.freeze({ approvalRef: 'refs/temrax/approvals', markerRef: 'refs/temrax/marker' }),
   collection: Object.freeze({ recommendAfter: 10 }),
   store: Object.freeze({ destination: 'local' }),
-  stack: Object.freeze({ adapter: 'node', checks: Object.freeze([]) }),
+  stack: Object.freeze({ adapter: 'node' }),
 });
 
 const refuse = (code: ConfigRefusal['code']) => new ConfigRefusal(code);
