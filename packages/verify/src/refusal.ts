@@ -1,0 +1,19 @@
+/** Why verification refused to plan, store, read or admit; a refusal never starts anything. */
+export type VerifyRefusalCode =
+  | 'invalid_plan'
+  | 'forged_record'
+  | 'approval_store_broken'
+  | 'store_conflict'
+  | 'git_failed'
+  | 'candidate_source'
+  | 'unresolvable_source';
+
+export class VerifyRefusal extends Error {
+  readonly code: VerifyRefusalCode;
+
+  constructor(code: VerifyRefusalCode) {
+    super(code);
+    this.name = 'VerifyRefusal';
+    this.code = code;
+  }
+}

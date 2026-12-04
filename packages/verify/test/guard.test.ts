@@ -1,0 +1,115 @@
+// The mixed-change guard (REQ-VERIFY-017): product code together with rules, configuration, rule
+// text or CI is refused with the guard reason; a pure rule change and a pure product change pass.
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { mixedChangeGuard, ruleKindOf, type PathClass } from '../src/index.ts';
+
+// A toy layout as a stack adapter answers it: sources and tests are mapped, the rest is not.
+function layoutOf(changed: readonly string[]): PathClass[] {
+  return changed.map((path) => ({
+    path,
+    class: /^packages\/[^/]+\/src\//.test(path)
+      ? 'source'
+      : /^packages\/[^/]+\/test\//.test(path)
+        ? 'test'
+        : null,
+  }));
+}
+const guard = (...changed: string[]) => mixedChangeGuard(changed, layoutOf(changed));
+
+test('rule paths: configuration, CI, hooks and agent rule texts, whatever their case', () => {
+  for (const [path, kind] of [
+    ['temrax.config.json', 'configuration'],
+    ['temrax.pin.json', 'configuration'],
+    ['.temrax/settings.json', 'configuration'],
+    ['.github/workflows/ci.yml', 'ci'],
+    ['.github/pull_request_template.md', 'ci'],
+    ['.githooks/pre-commit', 'hooks'],
+    ['.husky/pre-push', 'hooks'],
+    ['AGENTS.md', 'rule_text'],
+    ['packages/toy/AGENTS.md', 'rule_text'],
+    ['docs/CLAUDE.md', 'rule_text'],
+    ['AGENTS.override.md', 'rule_text'],
+    ['CLAUDE.local.md', 'rule_text'],
+    ['.claude/settings.json', 'rule_text'],
+    ['.codex/hooks.json', 'rule_text'],
+    ['.agents/skills/toy/SKILL.md', 'rule_text'],
+    // Windows opens these as the names above.
+    ['Temrax.Config.JSON', 'configuration'],
+    ['temrax.config.json.', 'configuration'],
+    ['.GitHub/workflows/ci.yml', 'ci'],
+    ['.github ./workflows/ci.yml', 'ci'],
+    ['docs/agents.md', 'rule_text'],
+  ] as const)
+    assert.equal(ruleKindOf(path), kind, path);
+  for (const path of [
+    'packages/toy/src/alpha.ts',
+    'docs/toy.md',
+    'packages/toy/temrax.config.json',
+    'github/workflows/ci.yml',
+    'docs/.github/notes.md',
+    '.github',
+    'AGENTS.md.txt',
+  ])
+    assert.equal(ruleKindOf(path), null, path);
+});
+
+test('a change mixing product code with rules is refused with both path lists', () => {
+  assert.deepEqual(guard('packages/toy/src/alpha.ts', '.github/workflows/ci.yml', 'docs/toy.md'), {
+    outcome: 'refused',
+    reason: 'mixed_change',
+    rules: ['.github/workflows/ci.yml'],
+    product: ['packages/toy/src/alpha.ts'],
+  });
+  for (const rule of [
+    'temrax.config.json',
+    '.githooks/pre-commit',
+    'AGENTS.md',
+    '.claude/settings.json',
+  ])
+    assert.equal(guard('packages/toy/test/alpha.test.ts', rule).outcome, 'refused', rule);
+});
+
+test('a pure rule change passes, with unmapped documents beside it', () => {
+  assert.deepEqual(guard('temrax.config.json', 'temrax.pin.json', 'docs/toy.md'), {
+    outcome: 'passed',
+  });
+  assert.deepEqual(guard('.github/workflows/ci.yml', 'AGENTS.md'), { outcome: 'passed' });
+  // A rule path the adapter happens to map stays a rule path.
+  assert.deepEqual(
+    mixedChangeGuard(
+      ['.github/workflows/ci.yml'],
+      [{ path: '.github/workflows/ci.yml', class: 'config' }],
+    ),
+    { outcome: 'passed' },
+  );
+});
+
+test('a pure product change passes, with unmapped documents beside it', () => {
+  assert.deepEqual(
+    guard('packages/toy/src/alpha.ts', 'packages/toy/test/alpha.test.ts', 'docs/toy.md'),
+    {
+      outcome: 'passed',
+    },
+  );
+  assert.deepEqual(guard(), { outcome: 'passed' });
+});
+
+test('a layout that misses, adds or repeats a path is incomplete and refuses', () => {
+  const changed = ['packages/toy/src/alpha.ts', 'AGENTS.md'];
+  const layout = layoutOf(changed);
+  for (const broken of [
+    layout.slice(1),
+    [...layout, { path: 'other.txt', class: null }],
+    [...layout, layout[0]!],
+    [layout[0]!, { path: 'agents.md', class: null }],
+  ])
+    assert.deepEqual(mixedChangeGuard(changed, broken), {
+      outcome: 'refused',
+      reason: 'layout_incomplete',
+    });
+  assert.deepEqual(mixedChangeGuard([...changed, changed[0]!], layout), {
+    outcome: 'refused',
+    reason: 'layout_incomplete',
+  });
+});

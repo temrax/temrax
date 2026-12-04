@@ -1,0 +1,192 @@
+// A toy candidate with its base plan, scaffold and a stored approval, and the call that admits it.
+import type { TestContext } from 'node:test';
+import type {
+  BasePlan,
+  CaseInventory,
+  ContractHead,
+  GroupDecision,
+  PlanApproval,
+  PlanScaffold,
+} from '@temrax/schema/verify';
+import {
+  admitPlan,
+  baseConfiguration,
+  basePlan,
+  changedPaths,
+  planBinding,
+  planScaffold,
+  recordDigest,
+  storeApproval,
+  type AdapterGroup,
+  type AdmissionInput,
+  type ApprovalStore,
+} from '../../src/index.ts';
+import {
+  toyContract,
+  toyFiles,
+  toyGroups,
+  toyInventory,
+  toyProfile,
+  toyRepository,
+  type ToyRepository,
+} from './world.ts';
+
+export type Choice = 'run' | 'exclude';
+
+/** One decision per group; evidence is a non-blank line of a versioned toy file. */
+export function decisions(
+  scaffold: PlanScaffold,
+  choices: Readonly<Record<string, Choice>> = {},
+): GroupDecision[] {
+  return scaffold.groups.map((group): GroupDecision => {
+    const evidence = [{ path: 'docs/toy.md', line: 3 }];
+    return choices[group.group] === 'exclude'
+      ? { group: group.group, decision: 'exclude', reason: 'unaffected', evidence }
+      : {
+          group: group.group,
+          decision: 'run',
+          reason: group.fixed ? 'fixed' : 'affected',
+          evidence,
+        };
+  });
+}
+
+export function approvalOf(
+  scaffold: PlanScaffold,
+  overrides: Partial<PlanApproval> = {},
+): PlanApproval {
+  const digest = recordDigest(scaffold);
+  return {
+    schemaVersion: 1,
+    kind: 'plan-approval',
+    binding: scaffold.binding,
+    scaffold: digest,
+    mode: 'single-user',
+    approver: { role: 'architect', profile: 'toy-architect' },
+    decisions: decisions(scaffold),
+    growth: { initial: digest, previous: null, decision: 'within', approver: null },
+    approvedAt: '2026-12-04T09:30:00Z',
+    ...overrides,
+  };
+}
+
+export interface ToyWorld {
+  readonly toy: ToyRepository;
+  /** The commit before the base. */
+  readonly ancestor: string;
+  readonly base: string;
+  readonly head: string;
+  readonly store: ApprovalStore;
+  readonly contract: ContractHead;
+  readonly plan: BasePlan;
+  readonly scaffold: PlanScaffold;
+  readonly inventory: CaseInventory;
+  /** Plans the candidate as it is now against a base, with the base's configuration. */
+  planNow(options?: PlanOptions): Promise<{ plan: BasePlan; inventory: CaseInventory }>;
+  /** Stores an approval of the original scaffold, changed by `overrides`, and returns its digest. */
+  approve(
+    overrides?: Partial<PlanApproval>,
+    scaffold?: PlanScaffold,
+    plan?: BasePlan,
+  ): Promise<string>;
+  admission(overrides?: Partial<AdmissionInput>): AdmissionInput;
+}
+
+export interface PlanOptions {
+  readonly base?: string;
+  readonly unknown?: readonly string[];
+  readonly groups?: readonly AdapterGroup[];
+  readonly adapterVersion?: number;
+}
+
+export interface WorldOptions {
+  readonly unknownPolicy?: 'broad' | 'block';
+  readonly unknown?: readonly string[];
+  readonly contract?: ContractHead;
+}
+
+/** Base, a candidate commit on top of it, the base plan, its scaffold and the stored approval. */
+export async function toyWorld(
+  context: TestContext,
+  options: WorldOptions = {},
+): Promise<ToyWorld> {
+  const toy = toyRepository(context, toyFiles(options.unknownPolicy ?? 'broad'));
+  const ancestor = toy.run('rev-parse', 'HEAD');
+  const base = toy.commit({ 'packages/toy/src/beta.ts': 'export const beta = 3;\n' }, 'Toy base');
+  const head = toy.commit(
+    {
+      'packages/toy/src/alpha.ts': 'export const alpha = 4;\n',
+      'docs/toy.md': toyFiles()['docs/toy.md'] + 'More.\n',
+    },
+    'Toy candidate',
+  );
+  const target = { repository: toy.repository, git: toy.git };
+  const contract = options.contract ?? toyContract();
+  const planNow = async (plan: PlanOptions = {}) => {
+    const at = plan.base ?? base;
+    const configuration = await baseConfiguration(target, at);
+    const now = basePlan({
+      base: at,
+      configuration: {
+        digest: configuration.digest,
+        unknownPolicy: configuration.settings.verify.unknown,
+      },
+      adapter: { name: 'toy-stack', version: plan.adapterVersion ?? 1 },
+      changed: await changedPaths(target, at, 'HEAD'),
+      unknown: plan.unknown ?? options.unknown ?? [],
+      groups: plan.groups ?? toyGroups(),
+    });
+    return { plan: now, inventory: toyInventory(now.groups.map((group) => group.group)) };
+  };
+  const { plan, inventory } = await planNow();
+  const binding = planBinding({
+    head,
+    tree: toy.run('rev-parse', 'HEAD^{tree}'),
+    base,
+    contract,
+    profile: toyProfile,
+    basePlan: plan,
+  });
+  const scaffold = planScaffold({ binding, basePlan: plan, inventory });
+  const configuration = await baseConfiguration(target, base);
+  const store: ApprovalStore = { ...target, ref: configuration.settings.git.approvalRef };
+  const approve = (
+    overrides: Partial<PlanApproval> = {},
+    approved = scaffold,
+    approvedPlan = plan,
+  ) =>
+    storeApproval(store, {
+      contract,
+      basePlan: approvedPlan,
+      scaffold: approved,
+      approval: approvalOf(approved, overrides),
+    });
+  const digest = await approve();
+  const admission = (overrides: Partial<AdmissionInput> = {}): AdmissionInput => ({
+    candidate: target,
+    store,
+    approval: digest,
+    base,
+    contract,
+    profile: toyProfile,
+    basePlan: plan,
+    inventory,
+    ...overrides,
+  });
+  return {
+    toy,
+    ancestor,
+    base,
+    head,
+    store,
+    contract,
+    plan,
+    scaffold,
+    inventory,
+    planNow,
+    approve,
+    admission,
+  };
+}
+
+export { admitPlan };

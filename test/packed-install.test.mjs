@@ -30,6 +30,7 @@ const folders = [
   'supervisor',
   'resources',
   'slots',
+  'verify',
   'router',
   'cli',
 ];
