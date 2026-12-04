@@ -42,3 +42,36 @@ export {
   type RuleKind,
 } from './guard.ts';
 export { changedPaths, type GitRepository } from './git.ts';
+export {
+  isGraphPath,
+  maximumGraphLength,
+  reachOfTests,
+  readTestGraph,
+  TestGraphRefusal,
+  testGraphText,
+  type GraphModule,
+  type Reach,
+  type TestGraph,
+  type TestGraphRefusalCode,
+} from './graph.ts';
+export {
+  graphCacheEntryName,
+  graphFor,
+  type GraphCache,
+  type GraphFailure,
+  type GraphKey,
+  type GraphLookup,
+  type GraphRequest,
+} from './graph-cache.ts';
+export {
+  planChange,
+  selectImpact,
+  type ChangePlan,
+  type ChangePlanInput,
+  type ImpactBlocked,
+  type ImpactBlockReason,
+  type ImpactInput,
+  type ImpactReason,
+  type ImpactSelected,
+  type ImpactSelection,
+} from './selection.ts';
