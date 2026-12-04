@@ -92,20 +92,23 @@ for await (const line of createInterface({ input: process.stdin })) {
       say(`release-refused ${code(error)}`);
     }
   }
-  if (command === 'run') {
-    // A protected run that sleeps the given milliseconds; its outcome is reported when it ends.
-    const sleep = Number(rest[0]);
-    void hold
-      .run({
-        executable: process.execPath,
-        cwd: plan.witness,
-        args: ['-e', `setTimeout(() => {}, ${sleep})`],
-      })
-      .then(
-        (outcome) => say(`run ${JSON.stringify(outcome)}`),
-        (error) => say(`run-refused ${code(error)}`),
-      );
-    // The run is started once the record names its job.
+  if (command === 'run' || command === 'run-until') {
+    // A protected run that sleeps the given milliseconds, or (`run-until <file>`) first creates
+    // `<file>.started`, proof that the job launched, and lasts until the test creates the file; its
+    // outcome is reported when it ends.
+    const args =
+      command === 'run'
+        ? ['-e', `setTimeout(() => {}, ${Number(rest[0])})`]
+        : [
+            '-e',
+            "const fs = require('node:fs'); const f = process.argv[1]; fs.writeFileSync(f + '.started', ''); setInterval(() => fs.existsSync(f) && process.exit(0), 50);",
+            rest.join(' '),
+          ];
+    void hold.run({ executable: process.execPath, cwd: plan.witness, args }).then(
+      (outcome) => say(`run ${JSON.stringify(outcome)}`),
+      (error) => say(`run-refused ${code(error)}`),
+    );
+    // The record shows the run once its start is reserved, which may be before the job launched.
     for (;;) {
       const status = await api.status();
       if (status.holds.some((item) => item.acquisition === hold.acquisition && item.running)) break;

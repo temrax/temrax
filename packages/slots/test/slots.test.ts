@@ -27,6 +27,17 @@ function open(t: TestContext, slots: Parameters<typeof settings>[0] = {}, extra 
   const location = slotStateLocation(root, effective.slots.stateDir);
   return { api, root, location, effective };
 }
+/**
+ * A second API on the same state root whose acquisition deadline is 60 s: for the acquisitions a
+ * test expects to be admitted at once, so a short deadline under test never races a slow host's
+ * first round. The 60 s only end a wait that a defect would leave hanging.
+ */
+function beside(root: string, slots: Parameters<typeof settings>[0] = {}) {
+  return openSlotsWith(
+    { stateRoot: root, settings: settings({ ...slots, acquisitionDeadlineMs: 60000 }) },
+    { identity: realProbe(), pollMs: 20, lockWaitMs: 300 },
+  );
+}
 async function refused(promise: Promise<unknown>, code: string) {
   await assert.rejects(promise, (error) => error instanceof SlotRefusal && error.code === code);
 }
@@ -69,8 +80,9 @@ test('the twin within capacity: N contenders are admitted at once on distinct sl
 });
 
 test('N+1: the contender beyond N waits until its deadline and leaves the queue', async (t) => {
-  const { api } = open(t, { load: 2, acquisitionDeadlineMs: 300 });
-  const holds = [await api.acquire(load, label), await api.acquire(load, label)];
+  const { api, root } = open(t, { load: 2, acquisitionDeadlineMs: 300 });
+  const holders = beside(root, { load: 2 });
+  const holds = [await holders.acquire(load, label), await holders.acquire(load, label)];
   const started = Date.now();
   await refused(api.acquire(load, label), 'deadline_passed');
   assert.ok(Date.now() - started >= 300);
@@ -81,8 +93,10 @@ test('N+1: the contender beyond N waits until its deadline and leaves the queue'
 test('a waiting contender is admitted when a holder releases', async (t) => {
   const { api } = open(t, { load: 1 });
   const holder = await api.acquire(load, label);
-  const waiter = pending(api.acquire(load, label));
-  await settle();
+  // The waiter is checked once its own notice says it joined the queue, not after a fixed pause.
+  let joined = false;
+  const waiter = pending(api.acquire(load, { ...label, queued: () => void (joined = true) }));
+  await until(() => joined || waiter.settled, 60000);
   assert.equal(waiter.settled, false);
   assert.equal((await api.status()).waiting.length, 1);
   await holder.release();
@@ -172,7 +186,7 @@ test('an aborted wait leaves the queue with the reason cancelled', async (t) => 
   await holder.release();
 });
 
-test('the slot parameters act separately (REQ-SUP-005)', async (t) => {
+test('the slot parameters act separately (REQ-SUP-005)', { timeout: 120000 }, async (t) => {
   // Slot count and lanes.
   const a = open(t, { load: 3, lanes: 1 });
   await refused(a.api.acquire({ request: 'load', lanes: 2 }, label), 'invalid_request');
@@ -183,15 +197,22 @@ test('the slot parameters act separately (REQ-SUP-005)', async (t) => {
     [1, 2, 3],
   );
   for (const hold of three) await hold.release();
-  // Acquisition deadline alone decides how long a contender waits.
-  const b = open(t, { load: 1, acquisitionDeadlineMs: 250, runtimeLimitMs: 60000 });
-  const held = await b.api.acquire(load, label);
+  // Acquisition deadline alone decides how long a contender waits: at least its own deadline, and
+  // not the 600 s runtime limit beside it, which the test timeout of 120 s would show. The holder
+  // comes through a second API on the same state, so the short deadline applies to the waiter only.
+  const b = open(t, { load: 1, acquisitionDeadlineMs: 250, runtimeLimitMs: 600000 });
+  const calledAt = Date.now();
+  const held = await beside(b.root, { load: 1, runtimeLimitMs: 600000 }).acquire(load, label);
+  const admittedBy = Date.now();
   const started = Date.now();
   await refused(b.api.acquire(load, label), 'deadline_passed');
   const waited = Date.now() - started;
-  assert.ok(waited >= 250 && waited < 5000, String(waited));
-  // Runtime limit alone sets the hold's deadline.
-  assert.ok(Math.abs(held.deadline - Date.now() - 60000) < 5000);
+  assert.ok(waited >= 250, String(waited));
+  // Runtime limit alone sets the hold's deadline: the limit counted from the admission.
+  assert.ok(
+    held.deadline >= calledAt + 600000 && held.deadline <= admittedBy + 600000,
+    `deadline ${held.deadline - calledAt} ms after the call`,
+  );
   // The cancel wait alone bounds how long cancel waits for an end it cannot confirm.
   const c = open(t, { load: 1, cancelWaitMs: 300 });
   const idle = await c.api.acquire(load, label);
@@ -293,7 +314,7 @@ const holdOf = (n: number, holder: { pid: number; created: string }, slots = [1]
 
 test('only reap releases the slot of an ended holder; a living holder is kept', async (t) => {
   const calls: string[] = [];
-  const { api, location } = open(
+  const { api, location, root } = open(
     t,
     { load: 2, acquisitionDeadlineMs: 300 },
     {
@@ -320,7 +341,7 @@ test('only reap releases the slot of an ended holder; a living holder is kept', 
     { acquisition: acquisition(2), entry: 'load', reason: 'holder_living' },
   ]);
   assert.deepEqual(calls, ['reap toy null']);
-  const after = await api.acquire(load, label);
+  const after = await beside(root, { load: 2 }).acquire(load, label);
   assert.deepEqual(after.slots, [1]);
   const status = await api.status();
   assert.deepEqual(
@@ -490,7 +511,8 @@ test('an earlier contender blocks while it lives and waits, not after its own de
     ),
   );
   await refused(waiting.api.acquire(load, label), 'deadline_passed');
-  const expired = open(t, { load: 1, acquisitionDeadlineMs: 300 });
+  // Admitted at once: its own deadline is long, so only the expired contender could hold it back.
+  const expired = open(t, { load: 1, acquisitionDeadlineMs: 60000 });
   writeRecord(
     expired.location,
     JSON.stringify(
@@ -507,7 +529,7 @@ test('a contender past its deadline is refused even when room appeared while it 
     { stateRoot: root, settings: effective },
     { identity: realProbe(), pollMs: 5000, lockWaitMs: 300 },
   );
-  const holder = await api.acquire(load, label);
+  const holder = await beside(root, { load: 1 }).acquire(load, label);
   const waiter = pending(sleepy.acquire(load, label));
   await settle();
   await holder.release();
