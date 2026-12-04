@@ -1,8 +1,9 @@
 // Claim 8 coverage of every field of every verify record: (1) a structural walker mutates every
 // node of every example (each object loses each key and gains one, each value takes a wrong type
 // and an empty or control-character form) and expects a refusal; (2) a bounds table gives each
-// collection and integer bound of the schemas its refused and permitted twins, and a meta-test
-// checks the table against the bounds the published schema files declare.
+// collection and integer bound of the schemas its refused and permitted twins, refused in isolation
+// or naming the stated rule that also refuses them, and a meta-test checks the table against the
+// bounds the published schema files declare.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -13,8 +14,17 @@ import {
   VerifyRecordRefusal,
   type VerifyRecordKind,
 } from '@temrax/schema/verify';
+import {
+  applyMutation,
+  assertBoundsComplete,
+  checkBounds,
+  declaredBounds,
+  structuralMutations,
+  type Bound as BoundOf,
+  type Json,
+} from './support/coverage.ts';
 
-type Json = any;
+type Bound = BoundOf<VerifyRecordKind>;
 const read = (kind: VerifyRecordKind): Json =>
   JSON.parse(readFileSync(new URL(`./fixtures/verify-v1/${kind}.json`, import.meta.url), 'utf8'));
 const schemaOf = (kind: VerifyRecordKind): Json =>
@@ -56,82 +66,21 @@ function reidentify(kind: VerifyRecordKind, record: Json): Json {
   return record;
 }
 
-type Path = (string | number)[];
-function* nodes(value: Json, path: Path = []): Generator<[Path, Json]> {
-  yield [path, value];
-  if (Array.isArray(value))
-    for (const [index, item] of value.entries()) yield* nodes(item, [...path, index]);
-  else if (value !== null && typeof value === 'object')
-    for (const [key, child] of Object.entries(value)) yield* nodes(child, [...path, key]);
-}
-function mutate(
-  kind: VerifyRecordKind,
-  path: Path,
-  change: (parent: Json, key: string | number) => void,
-): string {
-  const record = read(kind);
-  const parent = path.slice(0, -1).reduce((node, key) => node[key], record);
-  change(parent, path.at(-1)!);
-  // A changed `id` must stay changed; every other change keeps identities consistent.
-  if (path.at(-1) !== 'id') reidentify(kind, record);
-  return json(record);
-}
-
 test('claim 8 structure: every node of every example refuses a missing key, an extra key and a wrong type', () => {
   let mutations = 0;
   for (const kind of verifyRecordKinds) {
     const example = read(kind);
-    for (const [path, value] of nodes(example)) {
-      const label = `${kind} ${path.join('.')}`;
-      const expectRefused = (text: string, what: string) => {
-        mutations++;
-        assert.equal(outcome(text, kind), 'invalid_document', `${label}: ${what}`);
-      };
-      if (value !== null && typeof value === 'object' && !Array.isArray(value)) {
-        for (const key of Object.keys(value))
-          expectRefused(
-            mutate(kind, [...path, key], (parent, at) => delete parent[at]),
-            `without ${key}`,
-          );
-        expectRefused(
-          mutate(kind, [...path, 'extra'], (parent) => (parent.extra = null)),
-          'extra key',
-        );
-      }
-      if (path.length === 0 || path[0] === 'schemaVersion' || path[0] === 'kind') continue;
-      const replace = (replacement: Json, what: string) =>
-        expectRefused(
-          mutate(kind, path, (parent, at) => (parent[at] = replacement)),
-          what,
-        );
-      if (Array.isArray(value)) {
-        replace({}, 'object for list');
-        replace('list', 'string for list');
-        if (value.length > 0) replace([...value, {}], 'object item');
-        else replace([{}], 'object item');
-      } else if (value !== null && typeof value === 'object') {
-        replace([], 'list for object');
-        replace('object', 'string for object');
-      } else {
-        replace({}, 'object for value');
-        // `repository` stands for a list of path prefixes, so a list is its permitted twin.
-        if (value !== 'repository') replace([], 'list for value');
-        if (typeof value === 'string') {
-          replace('', 'empty string');
-          replace('toy\u0001', 'control character');
-          replace(7, 'number for string');
-        } else if (typeof value === 'number') {
-          replace(-1, 'negative');
-          replace(0.5, 'fraction');
-          replace(String(value), 'string for number');
-        } else if (typeof value === 'boolean') {
-          replace(String(value), 'string for boolean');
-          replace(value ? 1 : 0, 'number for boolean');
-        } else {
-          replace(false, 'boolean for null');
-          replace(0, 'number for null');
-        }
-      }
+    // `repository` stands for a list of path prefixes, so a list is its permitted twin.
+    for (const mutation of structuralMutations(
+      example,
+      (path) => path[0] === 'schemaVersion' || path[0] === 'kind',
+      (value) => value === 'repository',
+    )) {
+      const record = applyMutation(example, mutation);
+      // A changed `id` must stay changed; every other change keeps identities consistent.
+      if (mutation.path.at(-1) !== 'id') reidentify(kind, record);
+      mutations++;
+      assert.equal(outcome(json(record), kind), 'invalid_document', `${kind} ${mutation.label}`);
     }
   }
   assert.ok(mutations > 1000, String(mutations));
@@ -163,20 +112,6 @@ function plan(steps: Json[], groups: (ids: string[]) => Json[]) {
   return record;
 }
 
-interface Bound {
-  readonly kind: VerifyRecordKind;
-  readonly path: string;
-  readonly min: number;
-  readonly max: number;
-  /** The example of `kind` with the bounded collection or integer at size or value `n`. */
-  readonly at: (n: number) => Json;
-  /** Other fields a stated rule makes change together with the bounded one (a sum's partner). */
-  readonly partners?: readonly string[];
-  /** The rule that refuses every value above `max` too, so no twin isolates this bound. */
-  readonly impliedAbove?: string;
-  /** The rule that refuses every value below `min` too, so no twin isolates this bound. */
-  readonly impliedBelow?: string;
-}
 const B = 2 ** 53 - 1;
 const I32 = 2147483647;
 const U32 = 4294967295;
@@ -565,115 +500,31 @@ const bounds: Bound[] = [
   },
 ];
 
-/** Every array and integer bound a schema declares, by the path of the field it bounds. */
-function declaredBounds(kind: VerifyRecordKind): Map<string, [number, number, string]> {
-  const schema = schemaOf(kind);
-  const found = new Map<string, [number, number, string]>();
-  function walk(node: Json, path: string, seen: Set<string>): void {
-    if (node.$ref) {
-      const name = node.$ref.replace('#/$defs/', '');
-      if (seen.has(name)) return;
-      return walk(schema.$defs[name], path, new Set([...seen, name]));
-    }
-    for (const branch of [...(node.anyOf ?? []), ...(node.oneOf ?? [])]) walk(branch, path, seen);
-    if (node.type === 'array') {
-      found.set(path, [node.minItems, node.maxItems, 'array']);
-      walk(node.items, path + '[]', seen);
-    }
-    if (node.type === 'integer' && path !== 'schemaVersion')
-      found.set(path, [node.minimum, node.maximum, 'integer']);
-    for (const [key, child] of Object.entries(node.properties ?? {}))
-      walk(child, path === '' ? key : path + '.' + key, seen);
-  }
-  walk(schema, '', new Set());
-  return found;
-}
-
-/** The paths at which two documents differ; array items share the path `name[]`. */
-function differences(left: Json, right: Json, path = ''): string[] {
-  const at = (key: string) => (path === '' ? key : path + '.' + key);
-  const isObject = (value: Json) =>
-    value !== null && typeof value === 'object' && !Array.isArray(value);
-  if (Array.isArray(left) && Array.isArray(right)) {
-    const found = left.length === right.length ? [] : [path];
-    for (let index = 0; index < Math.min(left.length, right.length); index++)
-      found.push(...differences(left[index], right[index], path + '[]'));
-    return found;
-  }
-  if (isObject(left) && isObject(right)) {
-    const found: string[] = [];
-    for (const key of new Set([...Object.keys(left), ...Object.keys(right)]))
-      if (!Object.hasOwn(left, key) || !Object.hasOwn(right, key)) found.push(at(key));
-      else found.push(...differences(left[key], right[key], at(key)));
-    return found;
-  }
-  return Object.is(left, right) ? [] : [path];
-}
 // Fields a changed step body changes by its identity: its own id, and the groups that name it.
 const identityFields: Partial<Record<VerifyRecordKind, readonly string[]>> = {
   step: ['id'],
   'base-plan': ['steps[].id', 'groups[].steps[]'],
 };
-/**
- * The refused twin differs from the permitted twin only in the bounded field, the identity it
- * implies and the named sum partners, all of which stay within their own bounds: so the bound
- * itself, not another rule, refuses it.
- */
-function assertIsolated(row: Bound, permitted: Json, refusedTwin: Json): void {
-  const within = (path: string, root: string) =>
-    path === root || path.startsWith(root + '.') || path.startsWith(root + '[]');
-  for (const path of differences(permitted, refusedTwin))
-    assert.ok(
-      within(path, row.path) ||
-        (identityFields[row.kind] ?? []).includes(path) ||
-        (row.partners ?? []).some((partner) => within(path, partner)),
-      `${row.kind} ${row.path}: the twin also changes ${path}`,
-    );
-}
 
 test('the bounds table names every bound the published schemas declare, with the same limits', () => {
-  for (const kind of verifyRecordKinds) {
-    const declared = new Map(
-      [...declaredBounds(kind)].map(([path, [min, max]]) => [path, [min, max]] as const),
-    );
-    const tabled = new Map(
-      bounds
-        .filter((row) => row.kind === kind)
-        .map((row) => [row.path, [row.min, row.max]] as const),
-    );
-    assert.deepEqual(new Map([...tabled].sort()), new Map([...declared].sort()), kind);
-  }
+  for (const kind of verifyRecordKinds)
+    assertBoundsComplete(bounds, kind, declaredBounds(schemaOf(kind)));
 });
 
 test('claim 8 bounds: each limit refuses one past it, in isolation, and accepts the limit', () => {
   const types = new Map(
     verifyRecordKinds.flatMap((kind) =>
-      [...declaredBounds(kind)].map(([path, [, , type]]) => [kind + ' ' + path, type] as const),
+      [...declaredBounds(schemaOf(kind))].map(
+        ([path, [, , type]]) => [kind + ' ' + path, type] as const,
+      ),
     ),
   );
-  let isolated = 0;
-  for (const row of bounds) {
-    const label = `${row.kind} ${row.path}`;
-    const atMin = row.at(row.min);
-    const atMax = row.at(row.max);
-    assert.equal(outcome(json(atMin), row.kind), 'accept', `${label} at ${row.min}`);
-    assert.equal(outcome(json(atMax), row.kind), 'accept', `${label} at ${row.max}`);
-    // A list cannot be shorter than empty; every other lower bound has a refused twin below it.
-    if (row.min > 0 || types.get(label) === 'integer') {
-      const below = row.at(row.min - 1);
-      assert.equal(outcome(json(below), row.kind), 'invalid_document', `${label} below`);
-      if (row.impliedBelow === undefined) {
-        assertIsolated(row, atMin, below);
-        isolated++;
-      }
-    }
-    const above = row.at(row.max + 1);
-    assert.equal(outcome(json(above), row.kind), 'invalid_document', `${label} above`);
-    if (row.impliedAbove === undefined) {
-      assertIsolated(row, atMax, above);
-      isolated++;
-    }
-  }
+  const isolated = checkBounds(
+    bounds,
+    types,
+    (document, kind) => outcome(json(document), kind),
+    (kind) => identityFields[kind] ?? [],
+  );
   // Implied bounds are the exception: each names the stated rule that also refuses its twins.
   const implied = bounds.flatMap((row) =>
     [row.impliedAbove, row.impliedBelow].filter((text) => text !== undefined),
