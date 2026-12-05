@@ -431,7 +431,12 @@ test(
       const removed = pruneHelpers(variant, current.key, checker, minimum, clock(whole));
       assert.equal(removed.includes(version.key), pruned, label);
       assert.equal(existsSync(join(variant, version.key)), !pruned, label);
+      // Each case stands alone: a kept version is removed by hand, so that no later provisioning
+      // (whose own pruning reads the real clock) or injected call depends on it.
+      rmSync(join(variant, version.key), { recursive: true, force: true });
     }
+    const versions = () => entries(variant).filter((name) => /^[0-9a-f]{64}$/.test(name));
+    assert.deepEqual(versions(), [current.key]);
     // Never a version a live job references, whatever the age.
     const referenced = published('invented referenced', instant);
     const live = referencingJob(t, referenced.version);
