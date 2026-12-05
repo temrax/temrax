@@ -45,12 +45,23 @@ export function ghCommand(options: GhCommandOptions = {}): GhRunner {
     run: (args, input, limit) =>
       new Promise<GhAnswer>((resolve) => {
         const chunks: Buffer[] = [];
+        const began = performance.now();
+        const none: GhAnswer = Object.freeze({ exit: null, stdout: new Uint8Array() });
         let size = 0;
-        let stopped = false;
+        let settled = false;
         let child: ReturnType<typeof spawn>;
+        // The call settles once: at its end, or as no answer at its limit, whatever still holds
+        // its pipes (a grandchild may keep stdout open long after the program ended).
+        const settle = (answer: GhAnswer) => {
+          if (settled) return;
+          settled = true;
+          clearTimeout(timer);
+          resolve(answer);
+        };
         const stop = () => {
-          stopped = true;
+          settle(none);
           child.kill('SIGKILL');
+          child.stdout?.destroy();
         };
         try {
           child = spawn(program, [...prefix, ...args], {
@@ -60,7 +71,7 @@ export function ghCommand(options: GhCommandOptions = {}): GhRunner {
             windowsHide: true,
           });
         } catch {
-          resolve({ exit: null, stdout: new Uint8Array() });
+          resolve(none);
           return;
         }
         const timer = setTimeout(stop, timeout);
@@ -69,21 +80,16 @@ export function ghCommand(options: GhCommandOptions = {}): GhRunner {
           if (size > limit) stop();
           else chunks.push(chunk);
         });
+        child.stdout!.on('error', () => settle(none));
         child.stdin!.on('error', () => {});
         child.stdin!.end(input ?? undefined);
         // A program that cannot start, or a pipe that fails, is a failed call; a later `close`
         // cannot turn it into an answer.
-        child.on('error', () => {
-          stopped = true;
-          clearTimeout(timer);
-          resolve({ exit: null, stdout: new Uint8Array() });
-        });
+        child.on('error', () => settle(none));
         child.on('close', (code) => {
-          clearTimeout(timer);
-          resolve({
-            exit: stopped || code === null ? null : code,
-            stdout: new Uint8Array(Buffer.concat(chunks)),
-          });
+          // An answer that ends at or after the limit is no answer, however complete it looks.
+          if (code === null || performance.now() - began >= timeout) settle(none);
+          else settle({ exit: code, stdout: new Uint8Array(Buffer.concat(chunks)) });
         });
       }),
   });

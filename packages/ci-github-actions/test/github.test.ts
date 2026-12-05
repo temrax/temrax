@@ -211,6 +211,9 @@ writeFileSync(
     "if (mode === 'big') process.stdout.write('x'.repeat(5000));",
     "if (mode === 'fail') process.exitCode = 4;",
     "if (mode === 'hang') setTimeout(() => {}, 60000);",
+    // A complete answer, then a grandchild that keeps the inherited stdout open for 3 s.
+    "if (mode === 'grandchild') { const { spawn } = await import('node:child_process'); spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: ['ignore', 'inherit', 'ignore'], detached: true }).unref(); process.stdout.write('{}'); }",
+    "if (mode === 'quick') process.stdout.write('{}');",
   ].join('\n'),
 );
 const command = (mode: string, timeout = 30_000) =>
@@ -231,6 +234,26 @@ test('gh: the program gets the argument vector and stdin as given, without a she
   } finally {
     delete process.env.GH_HOST;
   }
+});
+
+test('gh: a call settles at its limit even while a grandchild holds its output open', async () => {
+  const began = performance.now();
+  const held = await command('grandchild', 500).run([], null, 4096);
+  const elapsed = performance.now() - began;
+  assert.equal(held.exit, null);
+  assert.ok(elapsed < 2500, 'settled after ' + Math.round(elapsed) + ' ms');
+  // Twin: the same answer without a grandchild ends before the limit and counts.
+  const quick = await command('quick', 10_000).run([], null, 4096);
+  assert.equal(quick.exit, 0);
+  assert.equal(new TextDecoder().decode(quick.stdout), '{}');
+});
+
+test('gh: an answer that ends at or after the limit is no answer, however complete', async () => {
+  // The event loop is held past the limit while the program ends with a complete answer, so
+  // its end and the limit are both due when the loop runs again.
+  const pending = command('quick', 200).run([], null, 4096);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
+  assert.equal((await pending).exit, null);
 });
 
 test('gh: a failure, a stop, too much output or a missing program is no answer', async () => {
