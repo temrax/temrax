@@ -556,6 +556,14 @@ const routerResults = (request: ObserveRequest): ResultKind => ({
     readable ? [routerResultSource, routerProbeGateSource] : [routerResultSource],
 });
 
+// The live verify result source: the `verify-result` adapter restricted to the verify result format
+// version 1, the only format `temrax verify run` writes. A file of the earlier recorded format
+// found among live results is an unknown format version here, a gap and never an outcome.
+const liveVerifyResultSource: TelemetrySource = Object.freeze({
+  ...verifyResultSource,
+  formatVersions: Object.freeze(['1']),
+});
+
 // Verify results of `temrax verify run`: the candidate is read by the format's own reader; a file
 // it refuses is journaled without a delivery and becomes one gap of the source, never an outcome.
 const verifyResults = (request: ObserveRequest): ResultKind => ({
@@ -571,7 +579,7 @@ const verifyResults = (request: ObserveRequest): ResultKind => ({
       throw error;
     }
   },
-  sources: () => [verifyResultSource],
+  sources: () => [liveVerifyResultSource],
 });
 
 async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {

@@ -1,0 +1,184 @@
+// The listing part of `temrax verify` (REQ-VERIFY-016 before the start): a listing report is written
+// only at its own spelling inside the checkout, and a listing that did not run to a successful end
+// leaves its step without an inventory, whatever the adapter says of the missing report. A stub
+// adapter and stub executions; invented names and files in the test's own folder.
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test, { type TestContext } from 'node:test';
+import type { StackAdapter, StackResult } from '@temrax/core/evidence';
+import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
+import type { Host } from '../src/host.ts';
+import {
+  countInventory,
+  verifyPlaces,
+  writablePath,
+  type PlannedChange,
+  type Profile,
+} from '../src/verify-plan.ts';
+
+function folder(t: TestContext): string {
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'temrax-verify-plan-')));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+const foldsCase = process.platform === 'win32' || process.platform === 'darwin';
+
+test('a report path is writable only at its own spelling, without a link on its way', (t) => {
+  const checkout = folder(t);
+  mkdirSync(join(checkout, '.temrax', 'reports'), { recursive: true });
+  assert.equal(writablePath(checkout, '.temrax/reports/list.json'), true);
+  assert.equal(writablePath(checkout, 'missing/deeper/list.json'), true);
+  writeFileSync(join(checkout, '.temrax', 'reports', 'list.json'), 'old');
+  assert.equal(writablePath(checkout, '.temrax/reports/list.json'), true);
+  for (const path of ['../list.json', './list.json', 'a//b.json', '.temrax/../list.json'])
+    assert.equal(writablePath(checkout, path), false, path);
+  // A folder where the file must be, and a file where a folder must be.
+  assert.equal(writablePath(checkout, '.temrax/reports'), false);
+  assert.equal(writablePath(checkout, '.temrax/reports/list.json/inner.json'), false);
+  if (foldsCase) {
+    // The existing file is spelled otherwise: it is another entry and is never removed.
+    writeFileSync(join(checkout, '.temrax', 'reports', 'OTHER.JSON'), 'kept');
+    assert.equal(writablePath(checkout, '.temrax/reports/other.json'), false);
+    assert.equal(writablePath(checkout, '.TEMRAX/reports/list.json'), false);
+  }
+  let linked = true;
+  try {
+    symlinkSync(join(checkout, '.temrax', 'reports', 'list.json'), join(checkout, 'link.json'));
+    symlinkSync(join(checkout, '.temrax'), join(checkout, 'linked'), 'junction');
+  } catch {
+    linked = false;
+  }
+  if (linked) {
+    assert.equal(writablePath(checkout, 'link.json'), false);
+    assert.equal(writablePath(checkout, 'linked/reports/list.json'), false);
+  } else t.diagnostic('links cannot be created here; the link cases did not run');
+});
+
+const step = (id: string) => ({ id, class: 'test', members: [`${id}.test.mjs`] });
+const listing = {
+  tool: 'example',
+  args: ['--list'],
+  cwd: '.',
+  report: '.temrax/reports/list.json',
+  stdout: true,
+};
+
+/** A planned change with one listed and one unlisted test step and an adapter that answers from
+ * the reports it gets: `listed` for a report given, `not_listable` otherwise. */
+function planned(checkout: string): { change: PlannedChange; asked: string[][] } {
+  const asked: string[][] = [];
+  const adapter = {
+    async inventory(_steps: unknown, reports: readonly { step: string }[] = []) {
+      asked.push(reports.map((entry) => entry.step));
+      const listed = new Set(reports.map((entry) => entry.step));
+      return {
+        outcome: 'answered',
+        output: {
+          steps: ['listed', 'plain'].map((id) =>
+            listed.has(id)
+              ? {
+                  step: id,
+                  outcome: 'listed',
+                  files: [{ path: `${id}.test.mjs`, testKind: 'unit', cases: 2 }],
+                }
+              : { step: id, outcome: 'not_listable', files: null },
+          ),
+        },
+      } satisfies StackResult<'inventory'>;
+    },
+  } as unknown as StackAdapter;
+  const change = {
+    candidate: { repository: checkout, git: 'git' },
+    basePlan: { steps: [step('listed'), step('plain')] },
+    facts: new Map([
+      ['listed', { listing }],
+      ['plain', { listing: null }],
+    ]),
+    adapter,
+  } as unknown as PlannedChange;
+  return { change, asked };
+}
+
+const ended = (code: number | null, confirmedEnd = true): ExecutionResult => ({
+  started: true,
+  code,
+  stdout: '{"listed":true}',
+  stderr: '',
+  aborted: false,
+  expired: false,
+  confirmedEnd,
+});
+
+async function inventoryWith(
+  t: TestContext,
+  result: ExecutionResult | null,
+  tools: readonly string[] = ['example'],
+) {
+  const checkout = folder(t);
+  const { change, asked } = planned(checkout);
+  const execution: Execution = async () => {
+    if (result === null) throw new Error('not expected to start');
+    return result;
+  };
+  const host = { execution: () => execution } as unknown as Host;
+  const profile: Profile = {
+    environment: {},
+    tools: new Map(tools.map((name) => [name, { executable: process.execPath, args: [] }])),
+  };
+  const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+  assert.equal(answer.outcome, 'answered');
+  const steps = answer.outcome === 'answered' ? answer.output.steps : [];
+  return { outcomes: steps.map((entry) => [entry.step, entry.outcome]), asked, checkout };
+}
+
+test('a listing that ended with exit code 0 is the inventory; its failing twins have none', async (t) => {
+  const passed = await inventoryWith(t, ended(0));
+  assert.deepEqual(passed.outcomes, [
+    ['listed', 'listed'],
+    ['plain', 'not_listable'],
+  ]);
+  assert.deepEqual(passed.asked, [['listed']]);
+  // Exit 1 after a valid listing, an unconfirmed end, no exit code, and no tool: failed, never the
+  // adapter's `not_listable` for a missing report.
+  for (const [label, result, tools] of [
+    ['exit 1', ended(1), ['example']],
+    ['unconfirmed', ended(0, false), ['example']],
+    ['no exit code', ended(null), ['example']],
+    ['no tool', null, []],
+  ] as const) {
+    const twin = await inventoryWith(t, result, tools);
+    assert.deepEqual(
+      twin.outcomes,
+      [
+        ['listed', 'failed'],
+        ['plain', 'not_listable'],
+      ],
+      label,
+    );
+  }
+});
+
+test('a listing whose report path is a link or an alias does not run and has no inventory', async (t) => {
+  const checkout = folder(t);
+  const { change } = planned(checkout);
+  let starts = 0;
+  const host = {
+    execution: () => async () => {
+      starts += 1;
+      return ended(0);
+    },
+  } as unknown as Host;
+  const profile: Profile = {
+    environment: {},
+    tools: new Map([['example', { executable: process.execPath, args: [] }]]),
+  };
+  mkdirSync(join(checkout, '.temrax'), { recursive: true });
+  // The reports folder is a file: the path cannot be written.
+  writeFileSync(join(checkout, '.temrax', 'reports'), 'not a folder');
+  const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
+  assert.equal(answer.outcome === 'answered' && answer.output.steps[0]!.outcome, 'failed');
+  assert.equal(starts, 0);
+});

@@ -438,6 +438,13 @@ test('verify results are read, bound to their delivery, and a foreign or partial
   put('open', result(project.open));
   put('partial', result(project.merged).slice(0, 120));
   put('later', result(project.merged).replace('"schemaVersion": 1', '"schemaVersion": 2'));
+  // A record of the earlier recorded format naming the open line: among live results it is no
+  // result of `temrax verify`, so it is a gap, never an outcome and never bound.
+  const recorded = readFileSync(
+    new URL('../../telemetry/test/fixtures/verify-result-recorded.json', import.meta.url),
+    'utf8',
+  ).replace('6'.repeat(40), project.open);
+  put('recorded', recorded);
   // Another name below the folder is not a verify result and is not read.
   writeFileSync(join(results, 'merged', 'result.json'), result(project.merged));
   const before = world.listing(results);
@@ -454,16 +461,16 @@ test('verify results are read, bound to their delivery, and a foreign or partial
   const report = reportOf(project.repository, line);
   assert.deepEqual(
     report.run!.sources.find((source) => source.adapter === 'verify-result'),
-    { adapter: 'verify-result', read: 4, refused: 0 },
+    { adapter: 'verify-result', read: 5, refused: 0 },
   );
   const [toy] = report.deliveries;
   assert.equal(toy!.delivery, 'TOY.1');
   // The passed result of its merged head is journaled with TOY.1.
   assert.equal((toy!.coverage.sources as Record<string, boolean>)['verify-result'], true);
   const verifyGaps = report.gaps.filter((gap) => gap.adapter === 'verify-result');
-  assert.deepEqual(verifyGaps.map((gap) => gap.key).sort(), [
-    'source/invalid_record',
-    'source/unknown_format_version',
+  assert.deepEqual(verifyGaps.map((gap) => [gap.key, gap.records]).sort(), [
+    ['source/invalid_record', 1],
+    ['source/unknown_format_version', 2],
   ]);
   // The results folder is only read.
   assert.deepEqual(world.listing(results), before);

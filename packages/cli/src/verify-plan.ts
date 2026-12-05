@@ -307,9 +307,10 @@ export function writablePath(checkout: string, relative: string, folder = false)
       return false;
     }
     if (stats.isSymbolicLink()) return false;
-    const last = index === segments.length - 1;
-    if (last && !folder) return stats.isFile();
-    if (!stats.isDirectory()) return false;
+    const file = index === segments.length - 1 && !folder;
+    if (file ? !stats.isFile() : !stats.isDirectory()) return false;
+    // The entry must be at the spelling its name gives: a file or folder whose name differs only in
+    // case (or by a short-name alias) is another entry and is never removed or written.
     let resolved;
     try {
       resolved = realpathSync.native(current);
@@ -322,10 +323,33 @@ export function writablePath(checkout: string, relative: string, folder = false)
 }
 
 /**
+ * The answer with every step in `unlisted` marked `failed`: a step whose listing did not run to a
+ * successful end has no inventory, whatever the adapter says of a missing report (an adapter may
+ * answer `not_listable` for it, which would count no listed case and pass).
+ */
+export function withFailedListings(
+  answer: StackResult<'inventory'>,
+  unlisted: ReadonlySet<string>,
+): StackResult<'inventory'> {
+  if (answer.outcome !== 'answered' || unlisted.size === 0) return answer;
+  return {
+    outcome: 'answered',
+    output: {
+      steps: answer.output.steps.map((entry) =>
+        unlisted.has(entry.step)
+          ? { step: entry.step, outcome: 'failed' as const, files: null }
+          : entry,
+      ),
+    },
+  };
+}
+
+/**
  * The stack adapter's inventory of the base plan's test steps. A step whose listing exists runs it
- * first through the supervisor with the profile; a listing that cannot run safely, whose tool the
- * profile does not have or whose end is not confirmed passes no report, so the adapter answers that
- * step `failed` and the run blocks `inventory_missing`.
+ * first through the supervisor with the profile. A listing that cannot run safely, whose tool the
+ * profile does not have, whose end is not confirmed or whose exit code is not 0 is `failed`, so the
+ * plan cannot be counted and a run blocks `inventory_missing`; only a step without a listing is
+ * left to the adapter's `listed` or `not_listable`.
  */
 export async function countInventory(
   host: Host,
@@ -336,10 +360,13 @@ export async function countInventory(
   const checkout = planned.candidate.repository;
   const tests = planned.basePlan.steps.filter((step) => step.class === 'test');
   const reports: { step: string; report: string }[] = [];
+  const unlisted = new Set<string>();
   const execution = host.execution(join(places.jobs, 'listing'));
   for (const step of tests) {
     const listing = planned.facts.get(step.id)?.listing ?? null;
     if (listing === null) continue;
+    // Every way out of this loop body but the last line leaves the step without an inventory.
+    unlisted.add(step.id);
     const tool = profile.tools.get(listing.tool);
     if (tool === undefined) continue;
     const cwd = listing.cwd === '.' ? '' : listing.cwd;
@@ -356,13 +383,21 @@ export async function countInventory(
       env: { ...profile.environment },
       input: '',
     });
-    if (!result.started || !result.confirmedEnd || result.aborted || result.expired) continue;
+    if (
+      !result.started ||
+      !result.confirmedEnd ||
+      result.aborted ||
+      result.expired ||
+      result.code !== 0
+    )
+      continue;
     if (listing.stdout) {
       // Checked again right before the write: nothing may have put a link on the way.
       if (!writablePath(checkout, listing.report)) continue;
       writeFileSync(reportFile, result.stdout, { flag: 'w' });
     }
     reports.push({ step: step.id, report: listing.report });
+    unlisted.delete(step.id);
   }
-  return planned.adapter.inventory(tests, reports);
+  return withFailedListings(await planned.adapter.inventory(tests, reports), unlisted);
 }

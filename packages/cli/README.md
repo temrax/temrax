@@ -316,7 +316,8 @@ read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
    whole suite); the adapter's `steps` answer gives each step's qualification, report and listing.
    A step whose runner lists its cases runs its listing through the supervisor with the step
    environment; its report path must be writable inside the checkout (no link on its way, no case
-   alias). The `inventory` answer counts the cases. A plan that cannot be made exits 1 with
+   alias). A listing that cannot run that way, has no tool or does not end confirmed with exit code
+   0 leaves its step `failed` in the inventory. The `inventory` answer counts the cases. A plan that cannot be made exits 1 with
    `stage` `plan` and its reason; `plan` and `approve` exit 1 with `inventory_missing` when the
    cases cannot be counted. `plan` stores nothing and names the scaffold digest an approval binds.
 2. **Approve**: a single-user approval by the role `architect` with `--approver-profile`, every

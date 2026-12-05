@@ -4,9 +4,11 @@
 // that could not run says why. No network, no port; every name and value is invented.
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { StackAdapter } from '@temrax/core/evidence';
 import type { Execution } from '@temrax/supervisor/execution';
 import { run } from '../src/cli.ts';
 import type { Check, DoctorReport } from '../src/doctor.ts';
+import { runnersCheck } from '../src/doctor-verify.ts';
 import { EXIT } from '../src/outcome.ts';
 import { gitPath, makeWorld, type World } from './support/world.ts';
 
@@ -204,4 +206,66 @@ test('claim 8 at the doctor command line: the verify options are read exactly', 
   // Without the option, doctor has no verify check.
   assert.equal(await run(['doctor'], world.host), EXIT.passed);
   assert.deepEqual(verifyChecks(world), []);
+});
+
+test('the runners check passes only when the steps answer covers every planned test', async () => {
+  const draft = (group: string, members: string[], runner = 'node') => ({
+    group,
+    step: {
+      label: 'tests',
+      class: 'test',
+      testKind: 'unit',
+      runner,
+      members,
+      command: { tool: 'node', args: ['--test'], cwd: '.' },
+      inputs: [],
+      outputs: [],
+      resources: [],
+      needs: [],
+      fixed: false,
+      risks: [],
+      criteria: [],
+    },
+    qualification: { outcome: 'qualified', reason: null },
+    listing: null,
+    report: null,
+  });
+  const adapter = (steps: unknown[], tests = ['a.test.mjs', 'b.test.mjs']) =>
+    ({
+      affected: async () => ({
+        outcome: 'answered',
+        output: {
+          tests: tests.map((path) => ({ path, testKind: 'unit' })),
+          groups: [{ group: 'node', members: ['a.test.mjs', 'b.test.mjs'] }],
+          unknown: [],
+        },
+      }),
+      steps: async () => ({ outcome: 'answered', output: { steps } }),
+    }) as unknown as StackAdapter;
+  const outcome = async (steps: unknown[], tests?: string[]) => {
+    const result = await runnersCheck(adapter(steps, tests), ['a.test.mjs', 'b.test.mjs']);
+    return [result.status, result.reason, result.detail.uncovered ?? null];
+  };
+  assert.deepEqual(await outcome([draft('node', ['a.test.mjs', 'b.test.mjs'])]), [
+    'passed',
+    null,
+    null,
+  ]);
+  // A subset of the group's members: the left-out test is never qualified by omission.
+  assert.deepEqual(await outcome([draft('node', ['a.test.mjs'])]), [
+    'blocked',
+    'steps_incomplete',
+    ['b.test.mjs'],
+  ]);
+  // An affected test no group holds.
+  assert.deepEqual(
+    await outcome([draft('node', ['a.test.mjs', 'b.test.mjs'])], ['a.test.mjs', 'c.test.mjs']),
+    ['blocked', 'steps_incomplete', ['c.test.mjs']],
+  );
+  // A step for a group that was not asked for.
+  const foreign = await runnersCheck(
+    adapter([draft('node', ['a.test.mjs', 'b.test.mjs']), draft('other', ['a.test.mjs'])]),
+    [],
+  );
+  assert.deepEqual([foreign.status, foreign.detail.foreignGroups], ['blocked', ['other']]);
 });

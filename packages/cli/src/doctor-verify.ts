@@ -194,10 +194,16 @@ const answerReason = (result: { outcome: string; reason: string }) =>
 
 /**
  * The runners' qualification of every step the adapter plans for the whole tree: each runner with
- * its qualified and blocked steps. Blocked when any step is not qualified or the adapter cannot
- * plan the whole tree.
+ * its qualified and blocked steps. Blocked when any step is not qualified, or the adapter cannot
+ * plan the whole tree: its `steps` answer must name only requested groups, and the test steps of
+ * each group must hold every member of the group and every affected test the group holds; an
+ * affected test no group holds blocks too. A test the answer leaves out is never qualified by
+ * omission.
  */
-async function runnersCheck(adapter: StackAdapter, paths: readonly string[]): Promise<Check> {
+export async function runnersCheck(
+  adapter: StackAdapter,
+  paths: readonly string[],
+): Promise<Check> {
   const id = 'verify.runners';
   const affected = await adapter.affected(paths);
   if (affected.outcome !== 'answered')
@@ -212,6 +218,28 @@ async function runnersCheck(adapter: StackAdapter, paths: readonly string[]): Pr
       stage: 'steps',
       outcome: answer.outcome,
       cause: answer.reason,
+    });
+  const requested = new Map(
+    affected.output.groups.map((group) => [group.group, new Set(group.members)]),
+  );
+  const covered = new Map<string, Set<string>>();
+  for (const entry of answer.output.steps) {
+    const members = covered.get(entry.group) ?? new Set<string>();
+    covered.set(entry.group, members);
+    if (entry.step.class === 'test') for (const member of entry.step.members) members.add(member);
+  }
+  const held = new Set([...requested.values()].flatMap((members) => [...members]));
+  const uncovered = [
+    ...[...requested].flatMap(([group, members]) =>
+      [...members].filter((member) => !(covered.get(group)?.has(member) ?? false)),
+    ),
+    ...affected.output.tests.map((test) => test.path).filter((path) => !held.has(path)),
+  ];
+  const foreign = [...covered.keys()].filter((group) => !requested.has(group));
+  if (uncovered.length > 0 || foreign.length > 0)
+    return check(id, 'blocked', 'steps_incomplete', {
+      uncovered: [...new Set(uncovered)].sort(),
+      foreignGroups: foreign.sort(),
     });
   const runners = new Map<string, { qualified: number; blocked: Map<string, number> }>();
   const seen = new Set<string>();

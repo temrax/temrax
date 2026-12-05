@@ -43,9 +43,12 @@ reaches a step.
 **Listings.** For a test step whose runner lists its cases, the CLI runs the adapter's listing
 command through the supervisor with the profile's environment, saves its standard output at the
 report path when the listing says so, and passes the reports to `inventory`. The report path is
-checked first: every existing entry on its way is a real folder inside the checkout, no link, and
-the report itself is no link. A listing that fails leaves the inventory `failed`, so the run blocks
-`inventory_missing`; it is never zero.
+checked first and again before the write: every existing entry on its way is a real folder inside
+the checkout and the report itself a regular file, each at the spelling its name gives (no link, no
+case or short-name alias). A step whose listing cannot run safely, has no tool in the profile, ends
+without a confirmed end or with an exit code other than 0 is `failed` in the inventory, whatever the
+adapter answers for a missing report, so the plan cannot be counted (`inventory_missing`); it is
+never zero and never `not_listable`.
 
 **State.** Below the CLI's state folder: `verify/evidence` (the local evidence store),
 `verify/journal`, `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
@@ -66,7 +69,8 @@ the library offers and later packages put behind the command.
 `--verify-base <object ID>`): `verify.configuration` (version, whether the evidence section is
 configured or the defaults, adapter, check kinds, effect level, store), `verify.adapter` (the
 installed adapter's `describe` answer through the supervisor: adapter, version, runners),
-`verify.runners` (the adapter's `steps` qualification of every step of the whole suite, by runner),
+`verify.runners` (the adapter's `steps` qualification of every step of the whole suite, by runner;
+blocked `steps_incomplete` when the test steps leave a member or an affected test uncovered),
 `verify.reuse` (`not_run` `no_grant`: no grant exists). A check that could not run is `not_run`
 with its cause (`launcher_unqualified`, `configuration_refused`); `passed` only from an answer read.
 
@@ -78,5 +82,6 @@ Adapter `verify-result` version 2 reads the verify result format version 1 (`sch
 as status, `complete` = `plan.bound`, `gateValid` and the candidate, at the time the run ended, so
 a predicate can place it before the merge. `temrax observe
 --verify-results <folder>` reads every `verify-result.json` below each folder within its bound and
-binds it to the delivery of its candidate, as router results are bound. A file that is not exactly
-a result is a gap of the source, never a verdict.
+binds it to the delivery of its candidate, as router results are bound. The live reader takes only format
+version 1: a file that is not exactly a result, a recorded-format file included, is a gap of the
+source, never a verdict.
