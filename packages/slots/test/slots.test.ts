@@ -9,6 +9,7 @@ import {
   type BoundResource,
   type ResourceAdapter,
   type ExecutionSettings,
+  type SlotBackend,
 } from '@temrax/core/execution';
 import { parseSlotState } from '@temrax/schema/slot-state';
 import { openSlotsWith, type Slots } from '../src/slots.ts';
@@ -528,15 +529,51 @@ test('an earlier contender blocks while it lives and waits, not after its own de
 });
 
 test('a contender past its deadline is refused even when room appeared while it slept', async (t) => {
-  const { api, root, effective } = open(t, { load: 1, acquisitionDeadlineMs: 400 });
+  // The contender's deadline is long enough for it to reach its sleep on a slow host; nothing below
+  // races it. It sleeps in `delay(min(pollMs, deadline - now))`, so that its next state read is the
+  // one after its wake. The test observes that sleep by the contender's own state reads (the read
+  // after its queue notice is the last one before the sleep), makes room while it sleeps, holds the
+  // read after its wake until the deadline has passed (a lower bound on the clock), and only then
+  // lets the contender read the freed state: a late wake with room is what the case is about.
+  const { api, root, effective } = open(t, { load: 1, acquisitionDeadlineMs: 1000 });
+  const file = fileSlotBackend(slotStateLocation(root, effective.slots.stateDir), realProbe(), {
+    lockWaitMs: 300,
+  });
+  let queued = false;
+  let asleep = false;
+  let woke = false;
+  let wakeRead!: () => void;
+  const late = new Promise<void>((resolve) => (wakeRead = resolve));
+  const backend: SlotBackend = {
+    kind: file.kind,
+    async read() {
+      if (asleep) {
+        woke = true;
+        await late;
+      }
+      const text = await file.read();
+      // Everything the contender does after this read, up to its sleep, runs before this callback.
+      if (queued && !asleep) setImmediate(() => void (asleep = true));
+      return text;
+    },
+    compareAndSet: (expected, next) => file.compareAndSet(expected, next),
+  };
   const sleepy = openSlotsWith(
-    { stateRoot: root, settings: effective },
-    { identity: realProbe(), pollMs: 5000, lockWaitMs: 300 },
+    { stateRoot: root, settings: effective, backend },
+    { identity: realProbe(), pollMs: 20000, lockWaitMs: 300 },
   );
   const holder = await beside(root, { load: 1 }).acquire(load, label);
-  const waiter = pending(sleepy.acquire(load, label));
-  await settle();
+  const waiter = pending(sleepy.acquire(load, { ...label, queued: () => void (queued = true) }));
+  await until(() => asleep || waiter.settled, 60000);
+  assert.equal(waiter.settled, false, 'the contender reached its sleep before its deadline');
   await holder.release();
+  // The sleep ends at the deadline; the 10 s only end a wait a defect (a sleep of the whole poll
+  // interval) would leave hanging.
+  await until(() => woke, 10000);
+  const entry = (await api.status()).waiting[0];
+  assert.ok(entry, 'the contender is in the queue');
+  await until(() => Date.now() > Date.parse(entry.deadline));
+  wakeRead();
   await until(() => waiter.settled);
   assert.ok(waiter.error instanceof SlotRefusal && waiter.error.code === 'deadline_passed');
   assert.equal((await api.status()).holds.length, 0);
