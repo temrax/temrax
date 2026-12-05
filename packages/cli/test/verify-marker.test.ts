@@ -8,7 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import { gitMarkerStore, readMarker, startAggregate } from '@temrax/verify';
+import { canonicalJson, gitMarkerStore, readMarker, startAggregate } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { gitPath, makeWorld, type World } from './support/world.ts';
@@ -483,4 +483,58 @@ test('aggregate: a failure anywhere after the start ends the command with its ow
   const stored = (await readMarker(markers)).marker;
   // Started (revision 1) and freed (revision 2); the last green commit stays.
   assert.deepEqual([stored?.revision, stored?.running, stored?.lastGreen], [2, null, null]);
+});
+
+test('aggregate: a marker whose revision leaves no room for start and finish starts nothing; its twin starts and finishes', async (t) => {
+  const seeded = async (world: MarkerWorld, revision: number) => {
+    const markers = gitMarkerStore({
+      repository: world.repository,
+      git: gitPath(),
+      ref: MARKER_REF,
+    });
+    const text = canonicalJson({
+      schemaVersion: 1,
+      kind: 'marker',
+      revision,
+      lastGreen: null,
+      running: null,
+      updatedAt: '2030-01-01T00:00:00.000Z',
+    });
+    assert.equal(await markers.compareAndSet(null, text), true);
+  };
+  const aggregate = async (world: MarkerWorld) => {
+    const approval = await approve(world);
+    return run(
+      [
+        'verify',
+        'aggregate',
+        ...world.shared(),
+        '--approval',
+        approval,
+        '--assign-candidate',
+        world.candidate,
+      ],
+      world.host,
+    );
+  };
+  // Start would write the last safe revision, its finish one past it: nothing starts or runs.
+  const full = markerWorld(t);
+  await seeded(full, Number.MAX_SAFE_INTEGER - 1);
+  assert.equal(await aggregate(full), EXIT.domainBlocked);
+  assert.deepEqual(
+    [full.line().stage, full.line().reason, full.line().counts],
+    ['aggregate', 'marker_exhausted', undefined],
+  );
+  const kept = await marker(full);
+  assert.deepEqual([kept?.revision, kept?.running], [Number.MAX_SAFE_INTEGER - 1, null]);
+  // One revision lower, start and finish fit: the green run moves the marker to the last safe one.
+  const room = markerWorld(t);
+  await seeded(room, Number.MAX_SAFE_INTEGER - 2);
+  assert.equal(await aggregate(room), EXIT.passed);
+  assert.deepEqual(room.line().aggregate.end, { outcome: 'advanced', lastGreen: room.candidate });
+  const moved = await marker(room);
+  assert.deepEqual(
+    [moved?.revision, moved?.running, moved?.lastGreen],
+    [Number.MAX_SAFE_INTEGER, null, room.candidate],
+  );
 });

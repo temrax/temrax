@@ -16,6 +16,7 @@ import {
   gitMarkerStore,
   isWorkingTreeClean,
   localEvidenceStore,
+  readMarker,
   recheck,
   releaseAggregate,
   resolveCommit,
@@ -91,12 +92,16 @@ const markerStore = (candidate: GitRepository, configuration: BaseConfiguration)
 /** Why the window of an aggregate run did not start, beside the reasons `startAggregate` gives. */
 export type WindowStart =
   | Awaited<ReturnType<typeof startAggregate>>
-  | { readonly outcome: 'refused'; readonly reason: 'holder_unavailable' | VerifyRefusal['code'] };
+  | {
+      readonly outcome: 'refused';
+      readonly reason: 'holder_unavailable' | 'marker_exhausted' | VerifyRefusal['code'];
+    };
 
 /**
  * Starts the window of an aggregate run of `planned` (HEAD against the assignment's start) through
  * the base's marker store: refused without the owner's assignment of exactly that window, while a
- * run is marked running, or when the marker store cannot be read.
+ * run is marked running, when the marker store cannot be read, or when the marker could not record
+ * the run's end (its revision leaves no room for the start and the finish).
  */
 export async function startWindow(input: {
   readonly planned: PlannedChange;
@@ -112,10 +117,16 @@ export async function startWindow(input: {
   } catch {
     return { outcome: 'refused', reason: 'holder_unavailable' };
   }
+  const markers = markerStore(planned.candidate, planned.configuration);
   try {
+    // A start writes one revision and its finish one more; a marker whose revision leaves no room
+    // for both could not be freed after the start, so nothing starts.
+    const stored = await readMarker(markers);
+    if (stored.marker !== null && stored.marker.revision > Number.MAX_SAFE_INTEGER - 2)
+      return { outcome: 'refused', reason: 'marker_exhausted' };
     return await startAggregate({
       repository: planned.candidate,
-      markers: markerStore(planned.candidate, planned.configuration),
+      markers,
       candidate: planned.head,
       assignment: input.assignment,
       run: input.run,
