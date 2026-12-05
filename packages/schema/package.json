@@ -39,7 +39,11 @@
     "./stack-response-v1.schema.json": "./stack-response-v1.schema.json",
     "./verify-result": "./src/verify-result.ts",
     "./verify-result-v1.schema.json": "./verify-result-v1.schema.json",
-    "./junit": "./src/junit.ts"
+    "./junit": "./src/junit.ts",
+    "./ci": "./src/ci.ts",
+    "./ci-dispatch-v1.schema.json": "./ci-dispatch-v1.schema.json",
+    "./ci-shard-result-v1.schema.json": "./ci-shard-result-v1.schema.json",
+    "./json-text": "./src/json-text.ts"
   },
   "files": [
     "dist"
@@ -100,6 +104,16 @@
       "./junit": {
         "types": "./dist/src/junit.d.ts",
         "default": "./dist/src/junit.js"
+      },
+      "./ci": {
+        "types": "./dist/src/ci.d.ts",
+        "default": "./dist/src/ci.js"
+      },
+      "./ci-dispatch-v1.schema.json": "./dist/ci-dispatch-v1.schema.json",
+      "./ci-shard-result-v1.schema.json": "./dist/ci-shard-result-v1.schema.json",
+      "./json-text": {
+        "types": "./dist/src/json-text.d.ts",
+        "default": "./dist/src/json-text.js"
       }
     }
   }

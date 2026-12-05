@@ -52,6 +52,15 @@ importers:
         specifier: workspace:0.0.0
         version: link:../verify
 
+  packages/ci-github-actions:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
+      '@temrax/schema':
+        specifier: workspace:0.0.0
+        version: link:../schema
+
   packages/cli:
     dependencies:
       '@temrax/core':

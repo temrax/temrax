@@ -43,6 +43,7 @@ function readDirections(register: string) {
             'runner-playwright',
             'stack-python',
             'runner-pytest',
+            'ci-github-actions',
           ]
         : number === 15
           ? ['temrax', 'mcp']
