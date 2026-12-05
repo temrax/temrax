@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CI record: Shard result, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "ci-shard-result" },
+    "repository": { "$ref": "#/$defs/repository" },
+    "head": { "$ref": "#/$defs/commit" },
+    "nonce": { "$ref": "#/$defs/nonce" },
+    "run": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" },
+    "shard": { "type": "integer", "minimum": 1, "maximum": 32 },
+    "shards": { "type": "integer", "minimum": 1, "maximum": 32 },
+    "obligations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": { "$ref": "#/$defs/digest" },
+          "outcome": { "enum": ["passed", "failed", "blocked"] },
+          "evidence": {
+            "type": "array",
+            "maxItems": 64,
+            "items": { "$ref": "#/$defs/digest" }
+          }
+        },
+        "required": ["step", "outcome", "evidence"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "repository",
+    "head",
+    "nonce",
+    "run",
+    "shard",
+    "shards",
+    "obligations"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.\\.?$)[A-Za-z0-9._-]{1,100}$"
+    },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "nonce": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

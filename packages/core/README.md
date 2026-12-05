@@ -40,6 +40,10 @@ Both canonical and requested names are checked. Missing final Markdown files are
 
 Core's tests run a stub stack adapter as a child process over stdio, a stub runner, and stub marker and evidence stores against these interfaces.
 
+## CI seam
+
+`@temrax/core/ci` holds the provider-neutral `CiAdapter` (REQ-VCS-008; see the [design note](../../docs/design/ci-github-actions.md)): `dispatch(head, obligations)` starts one CI run for verify step IDs at a commit and returns the `ci-dispatch` record the caller keeps; `collect(dispatch, store)` observes that run once and returns `pending` (no run found yet, or not ended) or `completed` with every dispatched obligation once (`passed`, `failed`, or `blocked` with a `CiBlockedReason`) and `green` only for a run that concluded with success and whose every obligation passed with evidence; the accepted evidence is written to `store`. A refused call throws `CiRefusal` with a fixed code and stores nothing. The records are read with `parseCiRecord` from `@temrax/schema/ci`; `@temrax/ci-github-actions` implements the seam for GitHub Actions.
+
 ## Project files
 
 `@temrax/core/project-files` holds what stack and runner adapters share without importing each

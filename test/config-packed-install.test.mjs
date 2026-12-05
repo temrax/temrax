@@ -74,6 +74,8 @@ test('configuration works from packed JavaScript and schemas across the installe
         'stack-request-v1.schema.json',
         'stack-response-v1.schema.json',
         'verify-result-v1.schema.json',
+        'ci-dispatch-v1.schema.json',
+        'ci-shard-result-v1.schema.json',
       ])
         cpSync(join(original, file), join(copy, file));
     }
