@@ -432,6 +432,11 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   let planned: PlannedChange;
   let inventory: Awaited<ReturnType<typeof countInventory>>;
   let count: CaseCount;
+  const runId = randomBytes(16).toString('hex');
+  // An aggregate run starts only on the owner's assignment of exactly its window, through the
+  // marker store, and before anything of the candidate runs (a listing imports its tests): nothing
+  // runs when the start is refused, and every way out after the start frees its own marker.
+  let window: AggregateToken | null = null;
   try {
     planned = await planCandidate({
       host,
@@ -442,8 +447,27 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       profileDigest,
       places,
     });
-    inventory = await countInventory(host, planned, profile, places);
-    count = countCases(planned.basePlan, inventory);
+    if (operation === 'aggregate') {
+      const started = await startWindow({
+        planned,
+        assignment: { candidate: request.assigned!, since: request.base },
+        run: runId,
+      });
+      if (started.outcome !== 'started') {
+        host.write(
+          JSON.stringify({
+            ...head,
+            exit: EXIT.domainBlocked,
+            outcome: 'blocked',
+            stage: 'aggregate',
+            reason: started.reason,
+            plan: planView(planned, request.contract),
+          }),
+        );
+        return EXIT.domainBlocked;
+      }
+      window = started.token;
+    }
   } catch (error) {
     if (error instanceof PlanStopped) {
       host.write(
@@ -458,6 +482,15 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       );
       return EXIT.domainBlocked;
     }
+    if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
+      throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+    throw error;
+  }
+  try {
+    inventory = await countInventory(host, planned, profile, places);
+    count = countCases(planned.basePlan, inventory);
+  } catch (error) {
+    await freeWindow();
     if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
       throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
     throw error;
@@ -530,44 +563,15 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
 
   // `run` and `aggregate`: the inventory answer goes to the run as it is; a missing one blocks it
   // there.
-  const layout = await planned.adapter.layout(planned.basePlan.changed);
-  const settings = executionSettings(planned.configuration.config);
   const approvals = approvalStore(planned);
   const journal = await journalFolder(candidate, approvals.ref, places);
-  mkdirSync(journal, { recursive: true });
-  const runId = randomBytes(16).toString('hex');
-
-  // An aggregate run starts only on the owner's assignment of exactly its window, through the
-  // marker store; nothing runs when the start is refused.
-  let window: AggregateToken | null = null;
-  if (operation === 'aggregate') {
-    const started = await startWindow({
-      planned,
-      assignment: { candidate: request.assigned!, since: request.base },
-      run: runId,
-    });
-    if (started.outcome !== 'started') {
-      host.write(
-        JSON.stringify({
-          ...head,
-          exit: EXIT.domainBlocked,
-          outcome: 'blocked',
-          stage: 'aggregate',
-          reason: started.reason,
-          plan: view,
-        }),
-      );
-      return EXIT.domainBlocked;
-    }
-    window = started.token;
-  }
   let verification: Verification;
   try {
-    verification = await verifyCandidate(runId);
+    const layout = await planned.adapter.layout(planned.basePlan.changed);
+    mkdirSync(journal, { recursive: true });
+    verification = await verifyCandidate(runId, layout);
   } catch (error) {
-    // A run that ended without a result frees its own marker; the last green commit stays.
-    if (window !== null)
-      await finishWindow(planned, places, journal, window, null).catch(() => null);
+    await freeWindow();
     throw error;
   }
   const end =
@@ -602,7 +606,23 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   );
   return exit;
 
-  function verifyCandidate(run: string): Promise<Verification> {
+  /** A run that ended without a result frees its own marker; the last green commit stays. */
+  async function freeWindow(): Promise<void> {
+    if (window !== null)
+      await finishWindow(
+        planned,
+        places,
+        await journalFolder(candidate, approvalStore(planned).ref, places),
+        window,
+        null,
+      ).catch(() => null);
+  }
+
+  function verifyCandidate(
+    run: string,
+    layout: Awaited<ReturnType<PlannedChange['adapter']['layout']>>,
+  ): Promise<Verification> {
+    const settings = executionSettings(planned.configuration.config);
     return runVerification({
       admission: {
         candidate,
