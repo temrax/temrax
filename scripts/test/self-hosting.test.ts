@@ -1,13 +1,15 @@
 // The repository's own self-hosting records: the pin record has its form, the configuration passes
 // the configuration loader, the starter accepts it for both authors, the observer observes with free
-// text off, slots observe with one review slot, and the stage table in
+// text off, slots observe with one review slot, verify observes in a slot folder of its own, and the
+// stage table in
 // docs/delivery/self-hosting.md equals the stage records.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { resolveConfig } from '../../packages/core/src/config.ts';
-import { executionSettings } from '../../packages/core/src/execution.ts';
+import { evidenceSettings } from '../../packages/core/src/evidence.ts';
+import { executionSettings, verifyExecutionSettings } from '../../packages/core/src/execution.ts';
 import { observationSettings } from '../../packages/core/src/observation.ts';
 import { predicateById } from '../../packages/observer/src/predicates.ts';
 import { AUTHORS, parsePin, reviewRole, slotStage } from '../pinned-review.ts';
@@ -57,7 +59,7 @@ test('the observer observes: its stage record, free text off and a predicate it 
 test('slots observe: their stage record, one review slot in a state folder of its own, a starter that takes it', () => {
   const text = read('temrax.config.json');
   const config = resolveConfig({ project: text });
-  assert.equal(config.schemaVersion, 3);
+  assert.equal(config.schemaVersion, 4);
   const slots = (config.delivery?.stages ?? [])
     .filter((record) => record.component === 'slots')
     .at(-1);
@@ -71,6 +73,37 @@ test('slots observe: their stage record, one review slot in a state folder of it
   assert.ok(settings.slots.acquisitionDeadlineMs <= 2 * config.router.timeoutMs);
   assert.ok(settings.slots.acquisitionDeadlineMs >= config.router.timeoutMs);
   assert.deepEqual(settings.resources, []);
+});
+
+test('verify observes: its stage record, a slot folder of its own, the checks this repository can pass', () => {
+  const text = read('temrax.config.json');
+  const config = resolveConfig({ project: text });
+  const verify = (config.delivery?.stages ?? [])
+    .filter((record) => record.component === 'verify')
+    .at(-1);
+  assert.equal(verify?.stage, 'observing');
+  assert.equal(verify?.evidence, 'docs/delivery/verify-evidence.md');
+  const evidence = evidenceSettings(config);
+  assert.equal(evidence.verify.effectLevel, verify?.stage);
+  assert.equal(evidence.stack.adapter, 'node');
+  assert.deepEqual(evidence.stack.checks, ['typecheck', 'format']);
+  // Verify never shares the review slot: its folder differs from the starter's, every other slot
+  // value is the starter's.
+  const reviews = executionSettings(config);
+  const own = verifyExecutionSettings(config);
+  assert.equal(reviews.slots.stateDir, 'pinned-review');
+  assert.equal(own.slots.stateDir, 'verify');
+  assert.deepEqual({ ...own.slots, stateDir: reviews.slots.stateDir }, reviews.slots);
+  assert.deepEqual(own.resources, reviews.resources);
+  // The starter keeps taking the review folder, whatever verify names.
+  assert.equal(slotStage(JSON.parse(text)), 'observing');
+});
+
+test('the report folder of verify and its runners is ignored, so a second run starts clean', () => {
+  const lines = read('.gitignore')
+    .split(/\r?\n/u)
+    .map((line) => line.trim());
+  assert.ok(lines.includes('.temrax/'));
 });
 
 test('the stage table equals the stage records', () => {

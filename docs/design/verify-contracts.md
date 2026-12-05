@@ -90,9 +90,9 @@ Refs are `refs/` and 1 to 16 lowercase segments of letters and digits joined by 
 at most 255 characters, never below `heads/`, `tags/`, `remotes/` or `notes/`, never ending a segment
 in `.lock`; approval ref, marker ref and the observation namespace's ref root never equal or contain
 one another (REQ-VERIFY-021), checked where a layer states them and always in the effective result.
-Version 5 and above are `unsupported_version`. **This repository's file stays version 3**: the
-`pin-5` reader refuses version 4, so the pinned router keeps reading version 3 at every review base;
-a test asserts it. The file moves with `pin-6` (M4.12).
+Version 5 and above are `unsupported_version`. **This repository's file is version 4 since `pin-6`** (M4.12): the
+`pin-5` reader refuses version 4, so a return to `pin-5` needs the file back at version 3 first; a
+test asserts the file's evidence values.
 
 ## Stack-adapter protocol (`temrax-stack`, version 1)
 

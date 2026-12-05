@@ -7,8 +7,9 @@ read from the base commit of each pull request:
 
 - [`temrax.pin.json`](../../temrax.pin.json): the pin, a tag and its commit (REQ-DIST-006).
 - [`temrax.config.json`](../../temrax.config.json): the stage plan (`delivery.stages`), the
-  review configuration of the router, since configuration version 2 the observation settings, and
-  since version 3 the slot settings of pinned reviews.
+  review configuration of the router, since configuration version 2 the observation settings,
+  since version 3 the slot settings of pinned reviews, and since version 4 the evidence settings of
+  verify.
 
 ## Stage plan
 
@@ -25,11 +26,12 @@ Both are rule pull requests. The table equals the configuration records; a test 
 | `router`    | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
 | `observer`  | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
 | `slots`     | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
+| `verify`    | 4           | observing | 2026-12-06 | `pin-6`  | [verify-evidence.md](verify-evidence.md), [verify in own use](#verify-in-own-use)                                          |
 
 <!-- stage-plan:end -->
 
-Not yet built, so not in the plan: `verify` (4), `review` and `gate` (5), the procedure pack with
-the client adapters (6) and the team gate (7). The supervisor is no step of its own; it runs under
+Not yet built, so not in the plan: `review` and `gate` (5), the procedure pack with the client
+adapters (6) and the team gate (7). The supervisor is no step of its own; it runs under
 the router.
 
 **The router is required.** Since `pin-3` the pinned router is the required review route of
@@ -290,6 +292,72 @@ Version 3 changes no router or observation field. The loader of `pin-5` reads it
 A return to `pin-4` therefore needs the file back at version 2 first (without `execution`); the
 starter then records `slot_code_unavailable`, since the `pin-4` clone has no slot code, and
 runs reviews without a slot, or leaves slots out once their stage is lowered.
+
+## Verify in own use
+
+Since `pin-6` verification takes part in Temrax's own work at stage `observing`
+([verify-evidence.md](verify-evidence.md)). Every own pull request gets one `temrax verify` run of
+the pinned installation beside the full suite. The run decides nothing: it is no required check, no
+CI job and no condition of a merge, so the required checks and the ready-to-merge time stay as they
+were. The aim of this stage is the parallel-run count below.
+
+The `evidence` section of [`temrax.config.json`](../../temrax.config.json) (configuration version 4) names four values; every other field keeps its default (unknown inputs `broad`, growth approval
+above 20 percent, the default approval and marker refs, a local evidence store):
+
+| Field                | Value                 | Meaning                                                                                                                                                           |
+| -------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify.effectLevel` | `observing`           | a run records its verdict and never blocks; its result carries `gateValid: null`                                                                                  |
+| `verify.stateDir`    | `verify`              | verify's own slot state folder, apart from `pinned-review`: a verify run never waits for a pinned review, and a pinned review never waits for a verify run        |
+| `stack.adapter`      | `node`                | Temrax's tests run on `node --test`; the plan is the whole suite (tier 1, no test graph)                                                                          |
+| `stack.checks`       | `typecheck`, `format` | the kinds the adapter must plan completely; `build` and `lint` are not named, since this repository emits nothing and has no linter, and the adapter refuses them |
+
+The slot values (`load` 1 and a one-hour acquisition deadline) stay those of `execution.slots`:
+two verify runs on one host wait for each other, a verify run and a pinned review do not. The
+starter of the pinned review keeps `execution.slots.stateDir`; the field is read from the base
+configuration only.
+
+**Who, when and how.** The implementer of a pull request runs verify on the pull request's head,
+through the pinned installation, beside `pnpm check` and before the last review round. A run takes
+three calls of the pinned clone, one JSON line each (`--repository` is the worktree at the head,
+`--base` the full object ID of the pull request's expected base on `main`, `--contract` a contract
+head file that lies outside every checkout):
+
+```text
+node <pinned clone>/packages/cli/src/main.ts verify plan    --repository <worktree> --base <base> --contract <file>
+node <pinned clone>/packages/cli/src/main.ts verify approve --repository <worktree> --base <base> --contract <file>
+                                                           --approver-profile <id> --evidence <path>:<line>
+node <pinned clone>/packages/cli/src/main.ts verify run     --repository <worktree> --base <base> --contract <file>
+                                                           --approval <digest of approve>
+```
+
+The rules come from the configuration at the base, never from the pull request. The tree must be
+clean: the report folder `.temrax/` of the node runner is ignored, so a second run or a recheck of
+the same checkout starts clean. On the verdict: a `passed` run and a green suite agree; any other
+result is recorded and named in the pull request, and the merge does not wait for it. A failed or
+blocked run never stops a merge while the stage is `observing`.
+
+**Where the result goes.** A run writes `verify-result.json` below the CLI's state folder
+(`verify/results/<run>`). `temrax observe --verify-results <that folder>` reads it, binds it to the
+delivery of its candidate and counts it as a verification result. At `observing` a result carries
+`gateValid: null`, and the product's default predicate never counts it as a valid gate, so the
+interim predicate of [the observer](#the-observer-in-own-use) stays.
+
+**What a run costs.** At tier 1 every move of `main` breaks the plan's binding to its base: a pull
+request that merges `main` after its run needs a new run, about 7.5 minutes of host time for this
+suite. That cost belongs to the stage; nothing waits for it.
+
+**The parallel-run count.** Raising verify to `required` needs five pull requests whose verify
+verdict equals the suite's verdict, a deterministic independent probe of each protective function at
+the revision to be required, and the owner's decision ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md),
+decision 7). A pull request counts only for the run at the head that merged:
+when `main` moved and the head merged it, the earlier run no longer binds. It counts when that run
+ends `passed` while the suite is green, or fails where the suite is red. A disagreement is recorded
+with its cause, counts for nothing and is looked into before the next pull request.
+
+**Back to `pin-5`.** The loader of `pin-5` refuses configuration version 4
+(`unsupported_version`), which would block every review under `required`. A return to `pin-5`
+therefore needs the file back at version 3 first: no `evidence` section, and the `verify` stage
+lowered in the same rule pull request. `pin-6` reads versions 1 to 4.
 
 ## Proof
 
@@ -727,6 +795,106 @@ let the review run without a slot, with the reason in `starter.json`; a tool clo
 and a stage plan without slots leave the review as it was; a stage plan with slots `required` is
 refused. The settings come from the base: a candidate that names another state folder and two
 slots changes nothing.
+
+## Raising the pin to `pin-6`
+
+`pin-6` names `9377a89`, the commit of `main` that follows the accepted verification phase (accepted
+at `ce9dda7`) by one change: [#94](https://github.com/temrax/temrax/pull/94) added the field
+`evidence.verify.stateDir`, which the installation must hold before verify enters own use. The
+accepted state `ce9dda7` does not read that field; `pin-5` (`2e76ef9`) stays the last good revision
+of the pinned router before it. With the raise, verification enters the stage plan at `observing`,
+the repository configuration moves to version 4 with the `evidence` section, and the report folder
+`.temrax/` is ignored; the router stays `required` with the same values. The evidence below was
+taken at exactly `9377a89`, in a tool clone of its own; the review of this change ran from `pin-5`.
+
+**What the router runs.** Between the two pins,
+
+```text
+git diff --stat 2e76ef9aab6e3842b30cdc98883d9612b372672a 9377a89a81a1631dee98eaeb086c75f0f8849c6d -- packages/router/src packages/supervisor/src packages/core/src packages/schema scripts/pinned-review.ts
+```
+
+lists the router unchanged and, beside it:
+
+- in `packages/supervisor/src`: the helper work of M4.13 (diagnostics) and M4.14 (one versioned
+  helper per user and platform, reused): the new modules `artifact.ts` and `helper.ts`, and changes
+  to `host.ts`, `execution.ts`, `io.ts`, `public-execution.ts`, `posix/` and `windows/` (the new
+  `policy.ts`). `temrax route` runs its Git reads and its native launcher through this code, so it
+  is the part of the run path that is more than an addition;
+- in `packages/core/src`: the version-4 branch of the configuration loader (`config.ts`), the
+  execution settings read from version 3 and above and the new `verifyExecutionSettings`
+  (`execution.ts`), and the new modules `evidence.ts`, `ci.ts`, `project-files.ts` and
+  `workspaces.ts`, which the router does not import;
+- in `packages/schema`: the version-4 schema and its reader and the verify, stack-protocol and CI
+  records;
+- in `scripts/pinned-review.ts`: the slot step of [#59](https://github.com/temrax/temrax/pull/59),
+  merged after the commit of `pin-5` and in use since then; the starter runs from the checkout of
+  `main`, not from the clone, and nothing changed in it since.
+
+| Path                        | Object at `2e76ef9` | Object at `9377a89` |
+| --------------------------- | ------------------- | ------------------- |
+| `packages/router/src`       | `190c8a2f…`         | equal               |
+| `packages/pricing/src`      | `41e2317f…`         | equal               |
+| `packages/cli/src/route.ts` | `e415f4ed…`         | equal               |
+| `packages/supervisor/src`   | `7464948f…`         | `6edede5a…`         |
+| `packages/core/src`         | `6a262aa8…`         | `ab72a1cd…`         |
+| `packages/schema`           | `b358221e…`         | `1767366c…`         |
+| `packages/slots/src`        | `9f6c24b8…`         | `016a9235…`         |
+
+The router imports the configuration loader and the supervisor's execution module, so both changes
+reach a review. The evidence is therefore the whole path: the suite, the configuration and claim
+counter-tests, and the five-pair replay instead of two.
+
+**Suite.** Run on `main` at `9377a89`: [run 47576953784](https://github.com/temrax/temrax/actions/runs/47576953784)
+passed all jobs, on Linux and on Windows Server, including the claim 9 counter-tests (the POSIX
+streaming oracle and the nine OS-observed cases of `scripts/windows-proof/adapter.ts`). The full
+suite was not run on the author's Windows host: every test with a helper store of its own builds an
+unsigned helper there, and Smart App Control blocks each one, one pop-up per block, until signed
+prebuilt helpers ship ([record 0017](../architecture/adr/0017-platform-scope-and-installation.md)). This is an
+architect decision for this change, recorded in the pull request. The counter-tests below that need
+no helper ran on the host.
+
+**Counter-tests at `9377a89`, each file alone.**
+
+| Counter-test                                                                    | Result      |
+| ------------------------------------------------------------------------------- | ----------- |
+| `core/test/slot-contracts-oracle.test.ts` (versions against its oracle)         | 5 of 5      |
+| `core/test/config.test.ts` (precedence and boundary oracle)                     | 25 of 25    |
+| `core/test/observation-oracle.test.ts`                                          | 4 of 4      |
+| `schema/test/config.test.ts`, `config-v2`, `config-v3`, `config-v4`             | 11, 7, 9, 8 |
+| `router/test/claim-5-gegenprobe.test.ts` (view and channels against the oracle) | 19 of 19    |
+| `router/test/claim-5.test.ts`                                                   | 66 of 66    |
+| `router/test/claim-19-oracle.test.ts` (independently written rows)              | 123 of 123  |
+| `router/test/claim-19.test.ts`                                                  | 29 of 29    |
+| claim 9: the POSIX streaming oracle and the Windows adapter cases               | CI, above   |
+
+**Replays.** The final round of each of the five pull requests #41 to #45 ran again through the
+router of a clone at `9377a89`, each with its recorded contract unchanged, the argument list the
+starter builds for a Claude author with the Codex fallback, and this change's configuration
+(version 4) as configuration folder. No other router job ran on the host. One attempt each on the
+OpenAI channel, `gpt-6.1-sol`, `xhigh`, `completed`, no switch to the Codex CLI. The clone stayed
+clean, and the first run built the helper once (no Code Integrity block).
+
+| Pair                   | Recorded (pin of its time)   | Replay                | Tokens in / out | Cost (USD)  |
+| ---------------------- | ---------------------------- | --------------------- | --------------- | ----------- |
+| #41 `91125c5..b244fe8` | `APPROVE` 0/0/0, 0.273       | `APPROVE` 0/0/0, 73 s | 140,674 / 3,790 | 0.166       |
+| #42 `99152a7..615d63e` | `APPROVE` 0/0/0, 0.108       | `APPROVE` 0/0/0, 20 s | 27,232 / 804    | 0.037       |
+| #43 `99152a7..a6937da` | `APPROVE` 0/0/0, 0.117       | `APPROVE` 0/0/0, 28 s | 154,138 / 1,354 | 0.218       |
+| #44 `42b5058..619e9cf` | `APPROVE` 0/0/0, 0.884 upper | `APPROVE` 0/0/0, 93 s | 468,269 / 4,644 | 0.542 upper |
+| #45 `42b5058..d51a401` | `APPROVE` 0/0/0, 0.142       | `APPROVE` 0/0/0, 41 s | 26,804 / 2,165  | 0.059       |
+
+For all five pairs the view hash, the request hash and the diff hash equal the recorded ones, and
+the omissions are none, as recorded. The five replays cost 1.02 USD.
+
+**The configuration in version 4.** The configuration loader of the `pin-6` clone, called as
+`temrax route` calls it (the file at a commit of this change, with the starter's route override),
+reads this change's file: version 4, a router part, models and observation section equal to the
+file's, the execution settings of version 3 unchanged (`pinned-review`), and the evidence section as
+set, with `verify` in the folder `verify`. The starter's pin, role and slot-stage checks accept it
+for both authors, and the slot code it loads from the `pin-6` clone reads the file and names the
+review folder `pinned-review`. The loader of `pin-5` refuses it (`unsupported_version`): a review
+started from `pin-5` against a base with this file would stop at the router. The review of this
+change itself is not affected, since its base is the version 3 file of `main`; the first base with
+the version 4 file is read by `pin-6`.
 
 ## Fallback while the router was observing
 

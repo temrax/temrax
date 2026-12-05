@@ -8,6 +8,9 @@ node_modules/
 .claude/worktrees/
 .local/
 
+# Reports and run state that `temrax verify` and its stack runners write inside a checkout
+.temrax/
+
 # Build output
 dist/
 build/
