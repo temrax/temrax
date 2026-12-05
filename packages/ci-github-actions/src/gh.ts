@@ -21,6 +21,8 @@ export interface GhCommandOptions {
   readonly prefix?: readonly string[];
   /** Milliseconds before the call is stopped. */
   readonly timeout?: number;
+  /** Monotonic milliseconds; `performance.now` unless a test fixes the clock. */
+  readonly clock?: () => number;
 }
 
 // Variables that would move a call to another host or repository, or write traffic to stderr.
@@ -40,12 +42,17 @@ export function ghEnvironment(source: NodeJS.ProcessEnv): Record<string, string>
 
 /** A `GhRunner` that starts the program directly with the adapter's argument vector. */
 export function ghCommand(options: GhCommandOptions = {}): GhRunner {
-  const { program = 'gh', prefix = [], timeout = 120_000 } = options;
+  const {
+    program = 'gh',
+    prefix = [],
+    timeout = 120_000,
+    clock = () => performance.now(),
+  } = options;
   return Object.freeze<GhRunner>({
     run: (args, input, limit) =>
       new Promise<GhAnswer>((resolve) => {
         const chunks: Buffer[] = [];
-        const began = performance.now();
+        const began = clock();
         const none: GhAnswer = Object.freeze({ exit: null, stdout: new Uint8Array() });
         let size = 0;
         let settled = false;
@@ -88,7 +95,7 @@ export function ghCommand(options: GhCommandOptions = {}): GhRunner {
         child.on('error', () => settle(none));
         child.on('close', (code) => {
           // An answer that ends at or after the limit is no answer, however complete it looks.
-          if (code === null || performance.now() - began >= timeout) settle(none);
+          if (code === null || clock() - began >= timeout) settle(none);
           else settle({ exit: code, stdout: new Uint8Array(Buffer.concat(chunks)) });
         });
       }),

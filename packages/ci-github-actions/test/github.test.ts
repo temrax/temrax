@@ -249,11 +249,21 @@ test('gh: a call settles at its limit even while a grandchild holds its output o
 });
 
 test('gh: an answer that ends at or after the limit is no answer, however complete', async () => {
-  // The event loop is held past the limit while the program ends with a complete answer, so
-  // its end and the limit are both due when the loop runs again.
-  const pending = command('quick', 200).run([], null, 4096);
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
-  assert.equal((await pending).exit, null);
+  // The program ends with a complete answer, but the clock says the limit has passed by then,
+  // as when the end is handled before the limit's own timer in the same turn of the loop.
+  const late = (offset: number) => {
+    let reads = 0;
+    return ghCommand({
+      program: process.execPath,
+      prefix: [standIn, 'quick'],
+      timeout: 60_000,
+      clock: () => (reads++ === 0 ? 1000 : 1000 + offset),
+    });
+  };
+  assert.equal((await late(60_000).run([], null, 4096)).exit, null);
+  assert.equal((await late(60_001).run([], null, 4096)).exit, null);
+  // Twin: one millisecond before the limit the answer counts.
+  assert.equal((await late(59_999).run([], null, 4096)).exit, 0);
 });
 
 test('gh: a failure, a stop, too much output or a missing program is no answer', async () => {
