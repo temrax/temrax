@@ -43,6 +43,7 @@ export {
 } from './guard.ts';
 export {
   changedPaths,
+  commonDirectory,
   resolveCommit,
   treeOf,
   treePaths,

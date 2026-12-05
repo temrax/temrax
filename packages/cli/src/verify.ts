@@ -11,6 +11,7 @@ import {
   mkdirSync,
   openSync,
   readSync,
+  realpathSync,
   writeFileSync,
 } from 'node:fs';
 import { hostname } from 'node:os';
@@ -23,6 +24,7 @@ import type { ContractHead, PlanApproval, PlanScaffold } from '@temrax/schema/ve
 import { hostSupervisor, jobArtifact, policyContext } from '@temrax/supervisor/host';
 import {
   canonicalJson,
+  commonDirectory,
   countCases,
   environmentProfileDigest,
   localEvidenceStore,
@@ -509,6 +511,11 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   const layout = await planned.adapter.layout(planned.basePlan.changed);
   const settings = executionSettings(planned.configuration.config);
   const approvals = approvalStore(planned);
+  // One journal folder per approval store (the repository's common Git directory and the base's
+  // approval ref): green runs of another repository are no basis here and are never read as one.
+  const store = `${realpathSync.native(await commonDirectory(candidate))}\n${approvals.ref}`;
+  const journal = join(places.journal, sha256(store).slice(0, 32));
+  mkdirSync(journal, { recursive: true });
   const slots = openSlots({ stateRoot, settings });
   const verification = await runVerification({
     admission: {
@@ -532,7 +539,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       tools: request.tools,
       environment,
       store: localEvidenceStore(places.evidence),
-      journal: places.journal,
+      journal,
       host: executionHost(host, stateRoot, settings.slots.stateDir),
       records: { basePlan: planned.basePlan, contract: request.contract, approvals },
       // No grant: the installation has no protected grant configuration, so nothing is reused.

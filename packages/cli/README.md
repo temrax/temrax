@@ -341,7 +341,8 @@ The step environment is a fixed list of variable names per platform (`stepEnviro
 `src/verify-plan.ts`: the system, temporary-folder and search-path variables, no credential name), each taken once from the
 CLI's environment (`environment_ambiguous` for two spellings with different values); nothing else
 reaches a step. State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
-store), `journal`, `results/<run pseudonym>/verify-result.json` (the recorded result, for
+store), `journal/<store key>` (one per approval store: the repository's common Git directory and the
+approval ref), `results/<run pseudonym>/verify-result.json` (the recorded result, for
 `temrax observe --verify-results`) and `jobs` (job directories of the adapter and the listings).
 A store destination other than `local` is refused (`store_unsupported`).
 

@@ -291,8 +291,10 @@ test('a run under an approval the store does not hold is blocked and recorded; r
   assert.equal(ran.counts.obligations, 0);
   const result = parseVerifyResult(readFileSync(ran.resultFile, 'utf8'));
   assert.deepEqual([result.plan.bound, result.gateValid], [false, false]);
-  // Nothing ran: no journal of a run.
-  assert.deepEqual(readdirSync(join(world.state, 'journal')), []);
+  // Nothing ran: the repository's journal folder holds no run.
+  const [folder, ...others] = readdirSync(join(world.state, 'journal'));
+  assert.deepEqual(others, []);
+  assert.deepEqual(readdirSync(join(world.state, 'journal', folder!)), []);
 });
 
 test('a base whose configuration the loader refuses stops the plan; nothing is planned', async (t) => {
@@ -360,4 +362,22 @@ test('claim 11: the configuration of the candidate steers neither the plan nor t
     ['blocked', 'unbound_plan', 'required', true, 'mixed_change'],
   );
   assert.deepEqual(ran.admission.rules, ['temrax.config.json']);
+});
+
+test('green runs of two repositories on one host do not disturb each other', async (t) => {
+  const first = verifyWorld(t);
+  const second = verifyWorld(t);
+  // One host: the second repository's commands share the first one's home and state.
+  const host = { ...second.host, home: first.home };
+  const green = async (world: VerifyWorld, on = world.host) => {
+    assert.equal(await run(['verify', 'approve', ...world.shared(), ...APPROVE], on), 0);
+    const approval = JSON.parse(world.lines.at(-1)!).approval;
+    assert.equal(await run(['verify', 'run', ...world.shared(), '--approval', approval], on), 0);
+    const ran = JSON.parse(world.lines.at(-1)!);
+    return [ran.outcome, ran.reason, ran.stopped];
+  };
+  assert.deepEqual(await green(first), ['passed', null, null]);
+  assert.deepEqual(await green(second, host), ['passed', null, null]);
+  // And again in the first, after the second's green run.
+  assert.deepEqual(await green(first), ['passed', null, null]);
 });

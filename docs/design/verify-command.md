@@ -53,7 +53,8 @@ adapter answers for a missing report, so the plan cannot be counted (`inventory_
 never zero and never `not_listable`.
 
 **State.** Below the CLI's state folder: `verify/evidence` (the local evidence store),
-`verify/journal`, `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
+`verify/journal/<store key>` (one journal folder per approval store, the repository's common Git
+directory and the approval ref, so a green run of another repository is never read as a basis), `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
 the same bytes the store holds, for `temrax observe`), `verify/jobs/<name>` (job directories of
 the adapter and the listings). Steps run in the slot state `temrax slot` uses, under the base's
 execution settings, so verify shares the host's load slots.
