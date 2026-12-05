@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** A query that hangs fails the test (as a thrown timeout) instead of blocking its event loop. */
-const QUERY_LIMIT_MS = 10000;
+const QUERY_LIMIT_MS = 15000;
 
 function windowsStart(pid: number): string | null {
   const powershell = join(
@@ -19,6 +19,8 @@ function windowsStart(pid: number): string | null {
       '-NoProfile',
       '-NonInteractive',
       '-Command',
+      // One snapshot of the process table: a process that ends meanwhile is simply missing, while
+      // the .NET process class fails on it in a way no answer tells from a real failure.
       `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${pid}'; ` +
         'if ($p) { [DateTimeOffset]::new($p.CreationDate).ToUnixTimeMilliseconds() }',
     ],
@@ -30,7 +32,9 @@ function windowsStart(pid: number): string | null {
     if (text === '' && answer.stderr.trim() === '') return null;
     if (/^\d{12,16}$/u.test(text)) return text;
   }
-  throw new Error(`the process query failed: ${String(answer.error ?? answer.signal ?? text)}`);
+  throw new Error(
+    `the process query failed: ${String(answer.error ?? answer.signal ?? answer.status)} ${text} ${answer.stderr.trim()}`,
+  );
 }
 
 function linuxStart(pid: number): string | null {

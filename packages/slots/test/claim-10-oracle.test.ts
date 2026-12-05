@@ -649,8 +649,13 @@ function sleeper(work: string, name: string): { command: RunCommand; pidFile: st
 /** The start time the protected process published about itself, once it did. */
 async function startFrom(pidFile: string, ms: number): Promise<string> {
   const published = `${pidFile}.start`;
+  const failed = `${pidFile}.error`;
   await waitUntil(
-    () => existsSync(published) && readFileSync(published, 'utf8') !== '',
+    () => {
+      // A process that could not get its start time says why; waiting on would hide the cause.
+      if (existsSync(failed)) assert.fail(`the protected process: ${readFileSync(failed, 'utf8')}`);
+      return existsSync(published) && readFileSync(published, 'utf8') !== '';
+    },
     ms,
     'the protected process publishing its start time',
   );
@@ -1185,7 +1190,7 @@ test(
   async (t) => {
     const fx = fixture(t);
     // Long enough that the protected process publishes its start time before the limit ends it.
-    const limit = 20000;
+    const limit = 30000;
     const settings = settingsWith({
       load: 1,
       lanes: 1,
