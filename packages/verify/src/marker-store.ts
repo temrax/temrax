@@ -20,6 +20,11 @@ import { VerifyRefusal } from './refusal.ts';
 export interface GitMarkerStoreInput extends GitRepository {
   /** The marker ref from the evidence settings, `git.markerRef`. */
   readonly ref: string;
+  /**
+   * Test seam: awaited after each listing that names no ref and before the ref's path is checked,
+   * where another writer's `update-ref` may move a new ref into place. Absent in use.
+   */
+  readonly afterListing?: () => Promise<void>;
 }
 
 const entryForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\tmarker$/u;
@@ -40,8 +45,11 @@ async function checkRef(store: GitMarkerStoreInput): Promise<void> {
   if (answer.code !== 0 || !store.ref.startsWith('refs/')) throw broken();
 }
 
-/** The commit the ref names, `null` before the first write; anything else is broken. */
-async function readTip(store: GitMarkerStoreInput): Promise<string | null> {
+/** How often the listing and the ref's path may disagree before the store counts as broken. */
+const readAttempts = 3;
+
+/** The ref's listing: its commit, `null` when Git lists no ref of that name; anything else is broken. */
+async function listTip(store: GitMarkerStoreInput): Promise<string | null> {
   // A symbolic ref, even one whose target is missing, is broken.
   const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
   if (symbolic.code !== 1) throw broken();
@@ -56,16 +64,37 @@ async function readTip(store: GitMarkerStoreInput): Promise<string | null> {
     if (target || type !== 'commit' || !objectIdPattern.test(object ?? '')) throw broken();
     return object!;
   }
-  // Git skips a loose ref it cannot read (a file of another content, a link) as if it were absent:
-  // anything at the ref's path, read without following a link, where the listing names no ref is
-  // broken, never an absent marker. Only a path that does not exist is absent.
+  return null;
+}
+
+/** Whether anything is at the ref's loose path, read without following a link. */
+async function pathTaken(store: GitMarkerStoreInput): Promise<boolean> {
   const file = (await gitText(store, ['rev-parse', '--git-path', store.ref])).trim();
   if (file.length === 0) throw broken();
   try {
     lstatSync(resolve(store.repository, file));
+    return true;
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
     throw broken();
+  }
+}
+
+/**
+ * The commit the ref names, `null` before the first write; anything else is broken. Git skips a
+ * loose ref it cannot read (a file of another content, a link) as if it were absent, so a ref the
+ * listing does not name is absent only when nothing is at its path. Another writer's `update-ref` can
+ * move a new ref into place between the listing and the path check: then the two disagree once and a
+ * new listing names the ref. The read decides only on a consistent answer — a listed ref, or no ref
+ * with nothing at its path — and a disagreement that persists over `readAttempts` readings is a
+ * broken store, never an absent marker.
+ */
+async function readTip(store: GitMarkerStoreInput): Promise<string | null> {
+  for (let attempt = 0; attempt < readAttempts; attempt += 1) {
+    const listed = await listTip(store);
+    if (listed !== null) return listed;
+    await store.afterListing?.();
+    if (!(await pathTaken(store))) return null;
   }
   throw broken();
 }
