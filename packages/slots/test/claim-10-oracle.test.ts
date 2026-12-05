@@ -23,7 +23,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executionDefaults, type ExecutionSettings } from '@temrax/core/execution';
 import { openSlots, SlotRefusal } from '../src/index.ts';
-import { processStart } from './support/process-stamp.ts';
+import { realProbe } from './support/probe.ts';
 
 type Slots = ReturnType<typeof openSlots>;
 type Hold = Awaited<ReturnType<Slots['acquire']>>;
@@ -72,14 +72,16 @@ function isAlive(pid: number): boolean {
   }
 }
 
+type Identity = Parameters<ReturnType<typeof realProbe>['state']>[0];
+
 /**
- * Whether the process that published `startId` as its own start time (see `sleeper`) is gone. The
- * system hands a freed PID to the next new process at once, so a PID that still answers may belong
- * to another process; only the same PID with the same start time means that the protected process
- * itself outlived its end.
+ * What the host's identity probe says about the protected process, by the identity it published
+ * about itself (see `sleeper`): `ended` only when the operating system proves that this PID with
+ * this start time is gone. The system hands a freed PID to the next new process at once, so "a
+ * process answers at this PID" is no proof that the protected process lives; the start time is.
  */
-function isGone(pid: number, startId: string): boolean {
-  return !isAlive(pid) || processStart(pid) !== startId;
+function lifeOf(identity: Identity): 'living' | 'ended' | 'unknown' {
+  return realProbe().state(identity);
 }
 
 /** The README asks for a state root only the user may write; on Linux a temporary folder is one. */
@@ -646,15 +648,20 @@ function sleeper(work: string, name: string): { command: RunCommand; pidFile: st
   };
 }
 
-/** The start time the protected process published about itself, once it did. */
-async function startFrom(pidFile: string, ms: number): Promise<string> {
-  const published = `${pidFile}.start`;
+/** The identity the protected process published about itself, once it did. */
+async function startFrom(pidFile: string, ms: number): Promise<Identity> {
+  const published = `${pidFile}.identity`;
+  const failed = `${pidFile}.error`;
   await waitUntil(
-    () => existsSync(published) && readFileSync(published, 'utf8') !== '',
+    () => {
+      // A process that could not get its start time says why; waiting on would hide the cause.
+      if (existsSync(failed)) assert.fail(`the protected process: ${readFileSync(failed, 'utf8')}`);
+      return existsSync(published) && readFileSync(published, 'utf8') !== '';
+    },
     ms,
-    'the protected process publishing its start time',
+    'the protected process publishing its identity',
   );
-  return readFileSync(published, 'utf8');
+  return JSON.parse(readFileSync(published, 'utf8')) as Identity;
 }
 
 async function pidFrom(pidFile: string, ms: number): Promise<number> {
@@ -1133,10 +1140,10 @@ test(
     const runRef = runner.send('run', { id: 'hold', command: protectedRun.command });
     const pid = await pidFrom(protectedRun.pidFile, 15000);
     assert.ok(isAlive(pid));
-    const startId = await startFrom(protectedRun.pidFile, 60000);
+    const identity = await startFrom(protectedRun.pidFile, 60000);
     assert.equal(await runner.refusedRelease('hold'), 'run_active');
     await sleep(300);
-    assert.ok(!isGone(pid, startId), 'the refused release ended the protected run');
+    assert.equal(lifeOf(identity), 'living', 'the refused release ended the protected run');
     await waiter.queued();
     waiter.assertWaiting();
 
@@ -1144,7 +1151,7 @@ test(
     const cancelled = await slots.cancel(acquisition);
     assert.equal(cancelled.outcome, 'ended', JSON.stringify(cancelled));
     assert.ok(Date.now() - cancelAt < 20000);
-    assert.ok(isGone(pid, startId), 'the protected process outlived its confirmed end');
+    assert.equal(lifeOf(identity), 'ended', 'the protected process outlived its confirmed end');
     const ended = await runner.waitRef(runRef, ANSWER_MS);
     assert.equal(ended.event, 'run_outcome', JSON.stringify(ended));
     assert.equal(ended.outcome?.outcome, 'ended');
@@ -1184,8 +1191,8 @@ test(
   { timeout: 120000 },
   async (t) => {
     const fx = fixture(t);
-    // Long enough that the protected process publishes its start time before the limit ends it.
-    const limit = 20000;
+    // Long enough that the protected process publishes its identity before the limit ends it.
+    const limit = 15000;
     const settings = settingsWith({
       load: 1,
       lanes: 1,
@@ -1202,8 +1209,8 @@ test(
     const run = sleeper(fx.work, 'limited');
     const outcome = hold.run(run.command);
     const pid = await pidFrom(run.pidFile, 15000);
-    const startId = await startFrom(run.pidFile, 60000);
-    assert.ok(!isGone(pid, startId), 'the published start time is not the running process');
+    const identity = await startFrom(run.pidFile, 60000);
+    assert.equal(lifeOf(identity), 'living', 'the published identity is not the running process');
     const result = await outcome;
     const endedAt = Date.now();
     assert.equal(result.outcome, 'ended', JSON.stringify(result));
@@ -1212,7 +1219,7 @@ test(
       endedAt >= hold.deadline - CLOCK_SLACK_MS,
       `ended ${hold.deadline - endedAt} ms early`,
     );
-    assert.ok(isGone(pid, startId), 'the protected process outlived its confirmed end');
+    assert.equal(lifeOf(identity), 'ended', 'the protected process outlived its confirmed end');
     await contender.release();
     oracle.check();
   },
