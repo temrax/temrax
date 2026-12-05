@@ -473,6 +473,34 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
   return [...keys].sort();
 }
 
+/**
+ * The absolute folder of the repository's common Git directory, where its refs live: the same for
+ * every worktree of one repository, as Git itself names it.
+ */
+export async function commonDirectory(target: GitRepository): Promise<string> {
+  const folder = (
+    await gitText(target, ['rev-parse', '--path-format=absolute', '--git-common-dir'])
+  ).replace(/\r?\n$/u, '');
+  if (folder.length === 0 || /[\r\n]/u.test(folder)) throw new VerifyRefusal('git_failed');
+  return folder;
+}
+
+/** Every path of the commit's tree as Git lists it recursively (no folders), sorted. */
+export async function treePaths(target: GitRepository, commit: string): Promise<string[]> {
+  const listing = await gitText(target, [
+    'ls-tree',
+    '-r',
+    '-z',
+    '--full-tree',
+    '--name-only',
+    commit,
+  ]);
+  return listing
+    .split('\0')
+    .filter((path) => path.length > 0)
+    .sort();
+}
+
 /** The paths that differ between two commits, a rename as both of its paths, sorted. */
 export async function changedPaths(target: GitRepository, from: string, to: string) {
   const listing = await gitText(target, [

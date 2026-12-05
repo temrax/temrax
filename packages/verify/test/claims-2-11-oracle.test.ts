@@ -262,7 +262,9 @@ const W = {
   HE: '',
   HE2: '',
 };
-const WORKTREE = fileURLToPath(new URL('../../../', import.meta.url));
+// The folder that holds the verifier this test loaded: the package's own folder in a source run, the
+// extracted package when the suite runs against the packed packages. Either holds the verifier.
+const INSTALLATION = path.resolve(verifierLocation, '..');
 
 function findGit(): string {
   const out =
@@ -2377,7 +2379,7 @@ describe('claim 11: checker provenance', () => {
     },
     {
       name: 'this installation checked as the candidate (verifier inside it)',
-      candidate: () => WORKTREE,
+      candidate: () => INSTALLATION,
       over: () => ({}),
       code: 'candidate_source',
     },
@@ -2467,7 +2469,7 @@ describe('claim 11: checker provenance', () => {
 
   test('admitPlan refusal: this installation as the candidate (verifier inside it) -> candidate_source', async () => {
     const s = sit();
-    const outcome = await admit(s, null, { repository: WORKTREE, skipCheckout: true });
+    const outcome = await admit(s, null, { repository: INSTALLATION, skipCheckout: true });
     assertProvenanceRefused(outcome, 'candidate_source');
   });
 

@@ -27,6 +27,7 @@ import {
 import { bundledCatalog } from '@temrax/pricing';
 import { parseResult, ResultRefusal } from '@temrax/schema';
 import { parseObserverEvent, type ObservationStream } from '@temrax/schema/observer-event';
+import { parseVerifyResult, VerifyResultRefusal } from '@temrax/schema/verify-result';
 import {
   attributeUsage,
   claudeTranscriptSource,
@@ -36,6 +37,7 @@ import {
   routerProbeGateSource,
   routerResultSource,
   TelemetryRecordRefusal,
+  verifyResultSource,
 } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
@@ -55,6 +57,7 @@ export const OBSERVE_OPTIONS = {
   '--claude-projects': 'value',
   '--codex-sessions': 'value',
   '--router-results': 'list',
+  '--verify-results': 'list',
   '--expect': 'list',
 } as const;
 
@@ -70,6 +73,8 @@ const CLIENT_RECORD_BYTES = 64 * 1024 * 1024;
 const RESULT_BYTES = 1024 * 1024;
 // The router's result file name: only files of exactly this name below a results folder are read.
 const RESULT_FILE = 'result.json';
+// The verify result file `temrax verify run` writes; only files of exactly this name are read.
+const VERIFY_RESULT_FILE = 'verify-result.json';
 const ROLLOUT_FILE = /^rollout-.*\.jsonl$/u;
 
 interface ObserveRequest {
@@ -86,6 +91,7 @@ interface ObserveRequest {
   readonly codexSessions: string;
   readonly codexGiven: boolean;
   readonly routerResults: readonly string[];
+  readonly verifyResults: readonly string[];
   readonly expected: readonly string[];
 }
 
@@ -164,6 +170,9 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
   const routerResults = options
     .values('--router-results')
     .map((value) => resolve(hostPath(host, value, '--router-results')));
+  const verifyResults = options
+    .values('--verify-results')
+    .map((value) => resolve(hostPath(host, value, '--verify-results')));
   const request: ObserveRequest = {
     platform: host.platform,
     repository,
@@ -179,6 +188,7 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
     codexSessions: codex.path,
     codexGiven: codex.given,
     routerResults,
+    verifyResults,
     expected,
   };
   for (const [path, name] of [
@@ -187,6 +197,7 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
     ...(claude.given ? [[claude.path, '--claude-projects']] : []),
     ...(codex.given ? [[codex.path, '--codex-sessions']] : []),
     ...routerResults.map((path) => [path, '--router-results']),
+    ...verifyResults.map((path) => [path, '--verify-results']),
   ] as const) {
     const state = rootState(host.platform, path);
     if (state === 'absent')
@@ -438,11 +449,25 @@ function readClients(
     }
 }
 
-// Router results: each is journaled with the delivery its reviewed commit binds to, or without
-// one when it names no candidate; a result whose candidate binds to no delivery yet is left for a
+/** How one kind of result file is found, bound to its candidate and read. */
+interface ResultKind {
+  readonly roots: readonly string[];
+  readonly file: string;
+  readonly bytes: number;
+  /** The adapter whose source counts the files read and refused. */
+  readonly adapter: string;
+  /** The candidate a result names (`null` for none), or `undefined` when the text is no result. */
+  candidate(text: string): string | null | undefined;
+  /** The sources that read a result file; `readable` is whether its own reader accepted it. */
+  sources(readable: boolean): readonly TelemetrySource[];
+}
+
+// Result files: each is journaled with the delivery its candidate commit binds to, or without one
+// when it names no candidate; a result whose candidate binds to no delivery yet is left for a
 // later run (its journal entry would otherwise change once the delivery merges) and counted.
-async function readRouterResults(
+async function readResults(
   request: ObserveRequest,
+  kind: ResultKind,
   merges: readonly DeliveryMerge[],
   collected: Collected,
   telemetry: { readonly stream: ObservationStream; readonly observedAt: string },
@@ -452,36 +477,38 @@ async function readRouterResults(
     readable: boolean;
     candidate: string | null;
   }[] = [];
-  const counts = tally(collected, routerResultSource.adapter);
-  for (const root of request.routerResults) {
+  const counts = tally(collected, kind.adapter);
+  for (const root of kind.roots) {
     if (rootState(request.platform, root) !== 'folder') {
       counts.refused += 1;
       continue;
     }
-    for (const found of entriesBelow(root, (name) => name === RESULT_FILE)) {
+    for (const found of entriesBelow(root, (name) => name === kind.file)) {
       if (found.kind === 'refused') {
         counts.refused += 1;
         continue;
       }
       let record;
       try {
-        record = readRecordFile(root, found.path, RESULT_BYTES);
+        record = readRecordFile(root, found.path, kind.bytes);
       } catch (error) {
         if (!(error instanceof TelemetryRecordRefusal)) throw error;
         counts.refused += 1;
         continue;
       }
       counts.read += 1;
-      let candidate: string | null = null;
-      let readable = false;
+      let text: string | null;
       try {
-        const result = parseResult(new TextDecoder('utf-8', { fatal: true }).decode(record.bytes));
-        candidate = result.binding === null ? null : result.binding.candidate;
-        readable = true;
-      } catch (error) {
-        if (!(error instanceof ResultRefusal) && !(error instanceof TypeError)) throw error;
+        text = new TextDecoder('utf-8', { fatal: true }).decode(record.bytes);
+      } catch {
+        text = null;
       }
-      records.push({ record, readable, candidate });
+      const candidate = text === null ? undefined : kind.candidate(text);
+      records.push({
+        record,
+        readable: candidate !== undefined,
+        candidate: candidate ?? null,
+      });
     }
   }
   const candidates = [
@@ -503,14 +530,57 @@ async function readRouterResults(
       continue;
     }
     const context = delivery === null ? {} : { delivery };
-    // A result of another format is one gap of the result source; its probe gates are not known.
-    for (const source of readable
-      ? [routerResultSource, routerProbeGateSource]
-      : [routerResultSource])
+    for (const source of kind.sources(readable))
       collected.lines.push(...readTelemetryRecord(source, record, { ...telemetry, context }));
   }
   return awaiting;
 }
+
+// Router results: a result of another format is one gap of the result source; its probe gates are
+// not known.
+const routerResults = (request: ObserveRequest): ResultKind => ({
+  roots: request.routerResults,
+  file: RESULT_FILE,
+  bytes: RESULT_BYTES,
+  adapter: routerResultSource.adapter,
+  candidate(text) {
+    try {
+      const result = parseResult(text);
+      return result.binding === null ? null : result.binding.candidate;
+    } catch (error) {
+      if (error instanceof ResultRefusal || error instanceof TypeError) return undefined;
+      throw error;
+    }
+  },
+  sources: (readable) =>
+    readable ? [routerResultSource, routerProbeGateSource] : [routerResultSource],
+});
+
+// The live verify result source: the `verify-result` adapter restricted to the verify result format
+// version 1, the only format `temrax verify run` writes. A file of the earlier recorded format
+// found among live results is an unknown format version here, a gap and never an outcome.
+const liveVerifyResultSource: TelemetrySource = Object.freeze({
+  ...verifyResultSource,
+  formatVersions: Object.freeze(['1']),
+});
+
+// Verify results of `temrax verify run`: the candidate is read by the format's own reader; a file
+// it refuses is journaled without a delivery and becomes one gap of the source, never an outcome.
+const verifyResults = (request: ObserveRequest): ResultKind => ({
+  roots: request.verifyResults,
+  file: VERIFY_RESULT_FILE,
+  bytes: RESULT_BYTES,
+  adapter: verifyResultSource.adapter,
+  candidate(text) {
+    try {
+      return parseVerifyResult(text).candidate;
+    } catch (error) {
+      if (error instanceof VerifyResultRefusal || error instanceof TypeError) return undefined;
+      throw error;
+    }
+  },
+  sources: () => [liveVerifyResultSource],
+});
 
 async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {
   const lines: string[] = [];
@@ -524,7 +594,7 @@ async function journalLinesOf(destination: { lines(): AsyncIterable<string> }) {
 
 /**
  * `temrax observe`: reads this host's telemetry of the repository (Claude Code transcripts and
- * Codex rollouts of its worktrees, router results), its deliveries and work windows from Git,
+ * Codex rollouts of its worktrees, router results, verify results), its deliveries and work windows from Git,
  * appends everything to the journal of one stream through the inbox and the collector, and writes
  * the report of that stream below the observation namespace. It needs no router, no network and no
  * procedure package, and it writes nothing outside the namespace.
@@ -564,7 +634,17 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     stream: request.stream,
   });
   collected.lines.push(...windows.lines);
-  const awaiting = await readRouterResults(request, merges.merges, collected, telemetry);
+  const awaiting = await readResults(
+    request,
+    routerResults(request),
+    merges.merges,
+    collected,
+    telemetry,
+  );
+  const verifyAwaiting =
+    request.verifyResults.length === 0
+      ? 0
+      : await readResults(request, verifyResults(request), merges.merges, collected, telemetry);
 
   // Every event goes through the inbox (filter, validation) and the collector (the journal's owner).
   const inbox = createInbox({ root: request.root, settings });
@@ -627,6 +707,9 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
       gaps: report.gaps.length,
       report: written.markdown,
       reportJson: written.json,
+      // The report's run facts name router results only; the verify results left for a later run
+      // are named here.
+      verifyResultsAwaitingBinding: verifyAwaiting,
     }),
   );
   return exit;

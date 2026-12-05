@@ -76,11 +76,22 @@ never read as zero, and nothing else of the result is carried.
 
 ## `verifyResultSource`
 
-Adapter `verify-result`, version 1, format version `recorded-1`: the recorded verify-result format,
-the verifier-neutral core of the record a verify wrote before Temrax's own verification exists
-(live verification is a named gap of this phase). It has no version field and is known by exactly
-these nine scalar keys, each checked; a record with another key set is an unknown format, and one
-with `schemaVersion` a later format this adapter version does not decode. A record that also
+Adapter `verify-result`, version 2, format versions `1` and `recorded-1`.
+
+**Format version `1`** is Temrax's own verify result format (`@temrax/schema/verify-result`), the
+file `temrax verify run` writes. A record with `schemaVersion` 1 is read with `parseVerifyResult`,
+the format's exact reader (bound 64 KiB, closed structure, the reasons that fit the verdict, the
+order of the times); anything it refuses (another kind, a missing or extra key, a partial file) is a
+gap `source`/`invalid_record`, and another `schemaVersion` an unknown format version. A result
+gives one `verification_outcome` at the time the run ended (`timing.endedAt`): the run as
+`SHA-256("verify-run\n" + run)` (the result's run is already a pseudonym), `status` the verdict,
+`complete` whether the run was bound to its approved plan (`plan.bound`), `gateValid` and the
+candidate. Nothing else of the result leaves it: no plan digest, count, tree, base or mode.
+
+**Format version `recorded-1`** is the recorded verify-result format, the verifier-neutral core of
+the record a verify wrote before Temrax's own verification existed. It has no version field and is
+known by exactly these nine scalar keys, each checked; a record with another key set is an unknown
+format, and one with `schemaVersion` is read as that version of the verify result format. A record that also
 carries the producing verifier's own plan, step list, test selection, window or working state is
 such another format: that content belongs to the verifier and is not read at all. Bound 1 MiB.
 

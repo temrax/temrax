@@ -420,3 +420,83 @@ test('a default telemetry root that is a link is refused and counted; a given on
     assert.ok(!existsSync(join(project.repository, '.temrax')), spelling);
   }
 });
+
+test('verify results are read, bound to their delivery, and a foreign or partial file is a gap', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  const fixture = readFileSync(
+    new URL('../../telemetry/test/fixtures/verify-result-v1.json', import.meta.url),
+    'utf8',
+  );
+  const result = (candidate: string) => fixture.replace('1'.repeat(40), candidate);
+  const results = join(world.root, 'verify-results');
+  const put = (folder: string, text: string) => {
+    mkdirSync(join(results, folder), { recursive: true });
+    writeFileSync(join(results, folder, 'verify-result.json'), text);
+  };
+  put('merged', result(project.merged));
+  put('open', result(project.open));
+  put('partial', result(project.merged).slice(0, 120));
+  put('later', result(project.merged).replace('"schemaVersion": 1', '"schemaVersion": 2'));
+  // A record of the earlier recorded format naming the open line: among live results it is no
+  // result of `temrax verify`, so it is a gap, never an outcome and never bound.
+  const recorded = readFileSync(
+    new URL('../../telemetry/test/fixtures/verify-result-recorded.json', import.meta.url),
+    'utf8',
+  ).replace('6'.repeat(40), project.open);
+  put('recorded', recorded);
+  // Another name below the folder is not a verify result and is not read.
+  writeFileSync(join(results, 'merged', 'result.json'), result(project.merged));
+  const before = world.listing(results);
+  assert.equal(
+    await run(
+      args(project, ['--verify-results', results, '--expect', 'verify-result']),
+      world.host,
+    ),
+    EXIT.passed,
+  );
+  const line = last(world);
+  // The result of the line that is not merged waits for its binding.
+  assert.equal(line.verifyResultsAwaitingBinding, 1);
+  const report = reportOf(project.repository, line);
+  assert.deepEqual(
+    report.run!.sources.find((source) => source.adapter === 'verify-result'),
+    { adapter: 'verify-result', read: 5, refused: 0 },
+  );
+  const [toy] = report.deliveries;
+  assert.equal(toy!.delivery, 'TOY.1');
+  // The passed result of its merged head is journaled with TOY.1.
+  assert.equal((toy!.coverage.sources as Record<string, boolean>)['verify-result'], true);
+  const verifyGaps = report.gaps.filter((gap) => gap.adapter === 'verify-result');
+  assert.deepEqual(verifyGaps.map((gap) => [gap.key, gap.records]).sort(), [
+    ['source/invalid_record', 1],
+    ['source/unknown_format_version', 2],
+  ]);
+  // The results folder is only read.
+  assert.deepEqual(world.listing(results), before);
+});
+
+test('gap 1 closed: under the default predicate a live verify result makes a delivery checked', async (t) => {
+  // The default predicate needs a green, bound, gate-valid verification before the merge and an
+  // approving review; the router approval of the merged head is there in both twins.
+  const fixture = readFileSync(
+    new URL('../../telemetry/test/fixtures/verify-result-v1.json', import.meta.url),
+    'utf8',
+  );
+  const deliveryOf = async (withResult: boolean) => {
+    const world = makeWorld(t);
+    const project = observed(world, { schemaVersion: 2 });
+    const results = join(world.root, 'verify-results');
+    mkdirSync(join(results, 'merged'), { recursive: true });
+    if (withResult)
+      writeFileSync(
+        join(results, 'merged', 'verify-result.json'),
+        fixture.replace('1'.repeat(40), project.merged),
+      );
+    assert.equal(await run(args(project, ['--verify-results', results]), world.host), EXIT.passed);
+    const [toy] = reportOf(project.repository, last(world)).deliveries;
+    return [toy!.delivery, toy!.state, toy!.reasons];
+  };
+  assert.deepEqual(await deliveryOf(false), ['TOY.1', 'not_checked', ['verification_missing']]);
+  assert.deepEqual(await deliveryOf(true), ['TOY.1', 'checked', []]);
+});

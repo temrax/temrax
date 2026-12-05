@@ -1,5 +1,5 @@
-// The verify-result source against its recorded example (the recorded format; live verify is a
-// named gap of this phase): claim 8 at the telemetry boundary and the closed reading of the record.
+// The verify-result source against its recorded examples (Temrax's verify result format version 1
+// and the earlier recorded format): claim 8 at the telemetry boundary and the closed reading of each.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
@@ -28,7 +28,7 @@ test('the recorded example gives one verification outcome with a pseudonymous ru
   assert.equal(event!.kind, 'verification_outcome');
   assert.deepEqual(event!.source, {
     adapter: 'verify-result',
-    adapterVersion: 1,
+    adapterVersion: 2,
     formatVersion: 'recorded-1',
   });
   assert.deepEqual(event!.context, { ...telemetry.context, client: 'verify' });
@@ -120,14 +120,105 @@ test('claim 8: the valid twin is read; an invalid twin and an unknown version ar
     twin((record) => delete record.tree),
   ])
     assert.deepEqual(gapsOf(read(record)), [gap('source', 'unknown_format_version', null)]);
-  // A versioned verify result is a later format this adapter version does not decode.
+  // A versioned record is read as that version of the verify result format, never as recorded.
   assert.deepEqual(gapsOf(read({ ...fixtureObject(name), schemaVersion: 1 })), [
-    gap('source', 'unknown_format_version', '1'),
+    gap('source', 'invalid_record', '1'),
+  ]);
+  assert.deepEqual(gapsOf(read({ ...fixtureObject(name), schemaVersion: 2 })), [
+    gap('source', 'unknown_format_version', '2'),
   ]);
 });
 
 test('a router result is not mistaken for a verify result', () => {
   assert.deepEqual(gapsOf(read(fixtureText('router-result-v1.json'))), [
-    gap('source', 'unknown_format_version', '1'),
+    gap('source', 'invalid_record', '1'),
+  ]);
+});
+
+const live = 'verify-result-v1.json';
+const liveTwin = (change: (record: Record<string, any>) => void) => {
+  const record = fixtureObject(live);
+  change(record);
+  return record;
+};
+
+test('a verify result of format version 1 gives one outcome; only its read fields leave it', () => {
+  const [event, ...rest] = eventsOf(read(fixtureText(live)));
+  assert.deepEqual(rest, []);
+  assert.equal(event!.kind, 'verification_outcome');
+  assert.deepEqual(event!.source, {
+    adapter: 'verify-result',
+    adapterVersion: 2,
+    formatVersion: '1',
+  });
+  // The run's end is the event's time, so a predicate can place it before or after a merge.
+  assert.equal(event!.occurredAt, '2026-12-04T10:03:12.500Z');
+  assert.deepEqual(event!.context, { ...telemetry.context, client: 'verify' });
+  assert.deepEqual(event!.payload, {
+    run: sha256('verify-run\n' + 'a'.repeat(64)),
+    status: 'passed',
+    complete: true,
+    gateValid: true,
+    candidate: '1'.repeat(40),
+  });
+  // Nothing of the plan digests, counts, tree, base or timing reaches the event.
+  const text = JSON.stringify(event);
+  for (const digit of ['2', '3', '4', '5', '6']) assert.ok(!text.includes(digit.repeat(40)), digit);
+});
+
+test('verdicts, the gate and the binding of a version 1 result are read as written', () => {
+  const outcome = (change: (record: Record<string, any>) => void) =>
+    eventsOf(read(liveTwin(change)))[0]!.payload as Record<string, unknown>;
+  const failed = outcome((record) => {
+    record.verdict = 'failed';
+    record.reason = 'red_evidence';
+    record.gateValid = false;
+    record.counts.passed = 4;
+    record.counts.failed = 1;
+  });
+  assert.deepEqual([failed.status, failed.gateValid, failed.complete], ['failed', false, true]);
+  const blocked = outcome((record) => {
+    record.verdict = 'blocked';
+    record.reason = 'unbound_plan';
+    record.mode = 'required';
+    record.gateValid = false;
+    record.counts = {
+      obligations: 0,
+      fresh: 0,
+      reused: 0,
+      passed: 0,
+      failed: 0,
+      blocked: 0,
+      cases: null,
+    };
+    record.plan = { basePlan: '4'.repeat(64), scaffold: null, approval: null, bound: false };
+  });
+  assert.deepEqual([blocked.status, blocked.complete], ['blocked', false]);
+  const observing = outcome((record) => (record.gateValid = null));
+  assert.equal(observing.gateValid, null);
+});
+
+test('claim 8 for version 1: foreign, partial and invalid files are gaps, never outcomes', () => {
+  assert.equal(eventsOf(read(fixtureObject(live)))[0]!.kind, 'verification_outcome');
+  const text = fixtureText(live);
+  const invalid: (string | object)[] = [
+    liveTwin((record) => (record.verdict = 'green')),
+    liveTwin((record) => (record.reason = 'red_evidence')),
+    liveTwin((record) => (record.candidate = 'not-a-commit')),
+    liveTwin((record) => (record.kind = 'green-record')),
+    liveTwin((record) => (record.note = 'example')),
+    liveTwin((record) => delete record.plan),
+    liveTwin((record) => (record.counts.cases = -1)),
+    liveTwin((record) => (record.timing.endedAt = '2026-12-04T09:00:00Z')),
+    // A record of another kind with the same version.
+    { schemaVersion: 1, kind: 'green-record' },
+  ];
+  for (const record of invalid)
+    assert.deepEqual(gapsOf(read(record)), [gap('source', 'invalid_record', '1')]);
+  // Partial files: cut anywhere, the text is no JSON object, so not even its version is known.
+  for (const partial of [text.slice(0, text.length - 2), text.slice(0, text.indexOf('"counts"'))])
+    assert.deepEqual(gapsOf(read(partial)), [gap('source', 'invalid_record', null)]);
+  assert.deepEqual(gapsOf(read(liveTwin((record) => (record.schemaVersion = 2)))), [
+    gap('source', 'unknown_format_version', '2'),
   ]);
 });

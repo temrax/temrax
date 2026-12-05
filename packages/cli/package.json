@@ -42,7 +42,8 @@
     "@temrax/stack-node": "workspace:0.0.0",
     "@temrax/stack-python": "workspace:0.0.0",
     "@temrax/supervisor": "workspace:0.0.0",
-    "@temrax/telemetry": "workspace:0.0.0"
+    "@temrax/telemetry": "workspace:0.0.0",
+    "@temrax/verify": "workspace:0.0.0"
   },
   "devDependencies": {
     "@temrax/bench": "workspace:0.0.0"
