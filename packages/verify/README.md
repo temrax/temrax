@@ -704,7 +704,10 @@ text, `null` when the ref does not exist; a symbolic ref, a ref to anything but 
 at the ref's path, read without following a link, that Git does not list (it skips a loose ref it
 cannot read, a link, a folder), any other tree, or bytes that are not a canonical marker record is
 `marker_store_broken`, and so is a ref name Git refuses or one outside
-`refs/`. `compareAndSet(expected, next)` refuses `invalid_marker` for a
+`refs/`. The tip is decided only on a consistent reading: a listed ref, or no listed ref with nothing
+at its path. Another writer's `update-ref` can move a new ref into place between the two reads; the
+reading then repeats, and a disagreement that persists over three readings is `marker_store_broken`.
+`compareAndSet(expected, next)` refuses `invalid_marker` for a
 `next` or `expected` that is no canonical marker record; it writes only while the stored text is
 exactly `expected` (`null`: no ref): a new commit on the tip and `update-ref` with the old value, so
 of writers that read the same marker exactly one writes (`true`); a lost race is `false`, never a
