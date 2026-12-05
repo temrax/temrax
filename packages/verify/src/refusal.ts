@@ -6,7 +6,9 @@ export type VerifyRefusalCode =
   | 'store_conflict'
   | 'git_failed'
   | 'candidate_source'
-  | 'unresolvable_source';
+  | 'unresolvable_source'
+  | 'marker_store_broken'
+  | 'invalid_marker';
 
 export class VerifyRefusal extends Error {
   readonly code: VerifyRefusalCode;

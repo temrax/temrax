@@ -1,0 +1,191 @@
+// The recheck (REQ-VERIFY-009): whether a green record applies to a merge commit, decided without
+// execution. It has no slot API and starts no step; it reads Git, the stores and the green run's
+// journal, and asks the stack adapter bound to the merge tree only `layout` and `affected`. A move
+// of the base holds only when no moved path has a test impact; anything else is stale.
+import { readEvidence, type EvidenceStore, type StackAdapter } from '@temrax/core/evidence';
+import type { BasePlan, GreenRecord, StepRecord } from '@temrax/schema/verify';
+import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
+import { canonicalJson, readCanonicalRecord } from './canonical.ts';
+import {
+  changedPaths,
+  gitText,
+  isAncestor,
+  resolveCommit,
+  treeOf,
+  untrustedConfigurationKeys,
+  type GitRepository,
+} from './git.ts';
+import { ruleKindOf } from './guard.ts';
+
+import {
+  baseConfiguration,
+  checkProvenance,
+  verifierLocation,
+  type CheckerSource,
+} from './provenance.ts';
+import { VerifyRefusal } from './refusal.ts';
+import {
+  completeReceipt,
+  indexJournals,
+  readReuseList,
+  recordedCompletion,
+  type IndexedDispatch,
+} from './reuse.ts';
+import { checkGreenRecord, type GreenRecordSources } from './green-record.ts';
+
+export interface RecheckInput {
+  /** The repository holding the merge commit, its base and the green run's commits; read only. */
+  readonly repository: GitRepository;
+  /** The approval store holding the green run's plan records. */
+  readonly store: ApprovalStore;
+  readonly evidence: EvidenceStore;
+  /** Absolute folder of the run journals that holds the green run's journal. */
+  readonly journal: string;
+  /** The green record's digest. */
+  readonly green: string;
+  /** The merge commit and the base it merges onto, full object IDs. */
+  readonly candidate: string;
+  readonly base: string;
+  /** The trusted stack adapter, bound to the merge commit's tree. */
+  readonly adapter: StackAdapter;
+  /** The stack adapter and runner plugins that take part, beside the verifier and Git. */
+  readonly checkers?: readonly CheckerSource[];
+}
+export type RecheckReason =
+  | 'candidate_source'
+  | 'unresolvable_source'
+  | 'unsafe_git_configuration'
+  | 'green_missing'
+  | 'unbound_record'
+  | 'uncovered_step'
+  | 'receipt_broken'
+  | 'unbound_candidate'
+  | 'head_not_merged'
+  | 'base_not_ancestor'
+  | 'moved_own_path'
+  | 'tree_mismatch'
+  | 'rule_path_moved'
+  | 'configuration_changed'
+  | 'adapter_refused'
+  | 'test_impact';
+export type Recheck =
+  | {
+      readonly outcome: 'holds';
+      readonly green: GreenRecord;
+      /** The paths the base moved by since the green run, sorted. */
+      readonly moved: readonly string[];
+    }
+  | {
+      readonly outcome: 'stale';
+      readonly reason: RecheckReason;
+      /** The paths, keys or step identities the reason names, sorted. */
+      readonly detail: readonly string[];
+    };
+
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const stale = (reason: RecheckReason, detail: readonly string[] = []): Recheck => ({
+  outcome: 'stale',
+  reason,
+  detail: [...detail].sort(),
+});
+
+/** Decides whether the green record `input.green` applies to the merge commit `input.candidate`. */
+export async function recheck(input: RecheckInput): Promise<Recheck> {
+  const { repository } = input;
+  try {
+    checkProvenance(repository.repository, [
+      { role: 'verifier', location: verifierLocation },
+      { role: 'git', location: repository.git },
+      { role: 'git', location: input.store.git },
+      ...(input.checkers ?? []),
+    ]);
+  } catch (error) {
+    if (
+      error instanceof VerifyRefusal &&
+      (error.code === 'candidate_source' || error.code === 'unresolvable_source')
+    )
+      return stale(error.code);
+    throw error;
+  }
+  const keys = await untrustedConfigurationKeys(repository);
+  if (keys.length > 0) return stale('unsafe_git_configuration', keys);
+
+  const checked = await checkGreenRecord(input, input.green);
+  if (checked.outcome === 'invalid') return stale(checked.reason, checked.detail);
+  const { green, plan } = checked;
+  const { binding } = green;
+  if (
+    (await resolveCommit(repository, binding.head)) !== binding.head ||
+    (await treeOf(repository, binding.head)) !== binding.tree
+  )
+    return stale('unbound_record');
+
+  // The merge commit: the green head's tree with the paths the base moved by taken from the base.
+  if (
+    (await resolveCommit(repository, input.candidate)) !== input.candidate ||
+    (await resolveCommit(repository, input.base)) !== input.base ||
+    input.candidate.length !== binding.head.length
+  )
+    return stale('unbound_candidate');
+  // The candidate is the green head itself, or the merge of exactly that head onto the base: a
+  // commit on top of the head (an empty one included) was never verified.
+  if (input.candidate !== binding.head) {
+    const parents = (
+      await gitText(repository, [
+        'rev-list',
+        '--parents',
+        '--max-count=1',
+        '--end-of-options',
+        input.candidate,
+      ])
+    )
+      .trim()
+      .split(' ')
+      .slice(1)
+      .sort();
+    const expected = [binding.head, input.base].sort();
+    if (parents.length !== 2 || parents[0] !== expected[0] || parents[1] !== expected[1])
+      return stale('head_not_merged');
+  }
+  if (!(await isAncestor(repository, binding.base, input.base))) return stale('base_not_ancestor');
+  const moved = await changedPaths(repository, binding.base, input.base);
+  const own = new Set(plan.changed);
+  const overlap = moved.filter((path) => own.has(path));
+  if (overlap.length > 0) return stale('moved_own_path', overlap);
+  const movedSet = new Set(moved);
+  const fromHead = await changedPaths(repository, binding.head, input.candidate);
+  const fromBase = await changedPaths(repository, input.base, input.candidate);
+  const foreign = [
+    ...fromHead.filter((path) => !movedSet.has(path)),
+    ...fromBase.filter((path) => !own.has(path)),
+  ];
+  if (foreign.length > 0) return stale('tree_mismatch', [...new Set(foreign)]);
+  if (moved.length === 0) return { outcome: 'holds', green, moved };
+
+  // A move holds only without test impact: no rule path, the same configuration bytes, every moved
+  // path mapped, and the adapter names no test, group or unknown path for them.
+  const rules = moved.filter((path) => ruleKindOf(path) !== null);
+  if (rules.length > 0) return stale('rule_path_moved', rules);
+  let configuration: string | null;
+  try {
+    configuration = (await baseConfiguration(repository, input.base)).digest;
+  } catch {
+    configuration = null;
+  }
+  if (configuration !== plan.configuration) return stale('configuration_changed');
+  const layout = await input.adapter.layout(moved);
+  if (layout.outcome !== 'answered') return stale('adapter_refused');
+  const classes = new Map(layout.output.classes.map((entry) => [entry.path, entry.class]));
+  if (classes.size !== moved.length || moved.some((path) => !classes.has(path)))
+    return stale('adapter_refused');
+  const unmapped = moved.filter((path) => classes.get(path) === null);
+  if (unmapped.length > 0) return stale('test_impact', unmapped);
+  const affected = await input.adapter.affected(moved);
+  if (affected.outcome !== 'answered') return stale('adapter_refused');
+  const { tests, groups, unknown } = affected.output;
+  if (tests.length > 0 || groups.length > 0 || unknown.length > 0)
+    return stale('test_impact', [
+      ...new Set([...tests.map((test) => test.path), ...unknown, ...groups.map((g) => g.group)]),
+    ]);
+  return { outcome: 'holds', green, moved };
+}

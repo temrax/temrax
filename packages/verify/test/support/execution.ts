@@ -110,6 +110,8 @@ export interface ExecutionWorld {
   refuseRelease: { error: unknown };
   /** Called while a hold is acquired (the wait), with the request; and the holds' runtime limit. */
   onAcquire: { run: (request: string) => void; deadline: number | null };
+  /** The entry an exclusive request's hold names; the window by default. */
+  windowEntry: { entry: 'window' | 'load' };
   readonly acquired: { readonly request: string; readonly acquisition: string }[];
   /** Obligations for every admitted step: qualified, with a toy report for test steps. */
   obligations(
@@ -200,6 +202,7 @@ export async function executionWorld(
   const released: string[] = [];
   const refuseRelease: { error: unknown } = { error: undefined };
   const onAcquire: ExecutionWorld['onAcquire'] = { run: () => {}, deadline: null };
+  const windowEntry: ExecutionWorld['windowEntry'] = { entry: 'window' };
   const acquired: { request: string; acquisition: string }[] = [];
   const checkout = world.toy.repository;
   const obligations: ExecutionWorld['obligations'] = (change = () => ({})) =>
@@ -230,7 +233,7 @@ export async function executionWorld(
         onAcquire.run(request.request);
         const hold: Hold = {
           acquisition,
-          entry: request.request === 'exclusive' ? 'window' : 'load',
+          entry: request.request === 'exclusive' ? windowEntry.entry : 'load',
           slots: request.request === 'exclusive' ? [] : [1],
           deadline: onAcquire.deadline ?? Date.now() + 60000,
           environment: {},
@@ -311,6 +314,7 @@ export async function executionWorld(
     released,
     refuseRelease,
     onAcquire,
+    windowEntry,
     acquired,
     obligations,
     input,

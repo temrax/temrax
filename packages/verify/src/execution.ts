@@ -148,7 +148,11 @@ export type BlockReason =
   | 'interrupted'
   | 'slot_refused'
   | 'tree_changed'
-  | 'profile_changed';
+  | 'profile_changed'
+  /** A step that needs the window got a hold that is not the window (REQ-VERIFY-023). */
+  | 'window_missing'
+  /** The evidence store refused a write; nothing more runs (fail closed). */
+  | 'evidence_unwritable';
 /** One dispatch of an obligation, as journalled. */
 export interface Attempt {
   readonly attempt: 1 | 2;
@@ -539,6 +543,8 @@ const blockedReasons: Readonly<
   slot_refused: 'interrupted',
   tree_changed: 'stale_plan',
   profile_changed: 'stale_plan',
+  window_missing: 'window_missing',
+  evidence_unwritable: 'interrupted',
 };
 
 function verdictOf(results: readonly ObligationResult[], released: boolean): RunVerdict {
@@ -795,17 +801,31 @@ async function holdFor(context: RunContext, step: StepBody): Promise<Hold | null
         ...(context.input.signal ? { signal: context.input.signal } : {}),
       },
     );
-    context.hold = { hold, window };
+    // The hold says what it is: only the window's entry counts as the window.
+    context.hold = { hold, window: hold.entry === 'window' };
     return hold;
   } catch {
     return null;
   }
 }
 
+/** An evidence store that refused a write, or answered another digest than the bytes have. */
+class StoreFailure extends Error {
+  constructor() {
+    super('evidence_unwritable');
+    this.name = 'StoreFailure';
+  }
+}
+
 async function store(context: RunContext, bytes: string | Uint8Array): Promise<string> {
   const data = typeof bytes === 'string' ? Buffer.from(bytes, 'utf8') : bytes;
-  const digest = await context.input.store.put(data);
-  if (digest !== sha256(data)) throw new Error('evidence-store-digest-mismatch');
+  let digest: string;
+  try {
+    digest = await context.input.store.put(data);
+  } catch {
+    throw new StoreFailure();
+  }
+  if (digest !== sha256(data)) throw new StoreFailure();
   return digest;
 }
 
@@ -830,12 +850,35 @@ async function runObligation(
     return { step: step.id, outcome: 'known_failing' };
   // Under a covering grant every decision reads the journals again: one unreadable at the start
   // names its reason for each obligation, and one completed since may serve.
+  const attempts: Attempt[] = [];
+  try {
+    return await reuseOrDispatch(context, obligation, tool, attempts);
+  } catch (error) {
+    // A store that refuses a write blocks the obligation and stops the run: a dispatch whose record
+    // was not stored never starts, and one whose results were not stored stays an open start.
+    if (!(error instanceof StoreFailure)) throw error;
+    context.stop = true;
+    return blocked('evidence_unwritable', attempts);
+  }
+}
+
+async function reuseOrDispatch(
+  context: RunContext,
+  obligation: Obligation,
+  tool: ToolCommand,
+  attempts: Attempt[],
+): Promise<ObligationResult> {
+  const { step } = obligation;
+  const blocked = (reason: BlockReason): ObligationResult => ({
+    step: step.id,
+    outcome: 'blocked',
+    reason,
+    attempts,
+  });
   if (context.reuseState === 'granted' || context.reuseState === 'journal_unreadable') {
     const reused = await reuseOriginal(context, obligation, tool);
     if (reused !== null) return reused;
   }
-
-  const attempts: Attempt[] = [];
   for (const attempt of [1, 2] as const) {
     const done = await dispatchOnce(context, obligation, tool, attempt);
     if (done.attempt !== null) attempts.push(done.attempt);
@@ -862,7 +905,7 @@ async function runObligation(
         };
       case 'blocked':
         if (done.stop) context.stop = true;
-        return blocked(done.reason, attempts);
+        return blocked(done.reason);
     }
   }
   throw new Error('unreachable');
@@ -897,6 +940,9 @@ async function dispatchOnce(
   // The hold first: acquiring it may wait, and nothing may pass between the checks and the start.
   const hold = await holdFor(context, step);
   if (hold === null) return { kind: 'blocked', attempt: null, reason: 'slot_refused', stop: true };
+  // A measurement runs only in the exclusive window, held to its confirmed end (REQ-VERIFY-023).
+  if (step.needs.window && context.hold?.window !== true)
+    return { kind: 'blocked', attempt: null, reason: 'window_missing', stop: false };
   // The binding is checked once the hold is there, right before the command starts, on every attempt.
   const before = await boundState(context, 'before');
   if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
