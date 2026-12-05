@@ -180,7 +180,7 @@ test('a loose marker ref Git cannot read is broken, never an absent marker', asy
 
 test('anything at the marker ref path that Git does not list is broken: a folder, a link', async (t) => {
   const { toy, markers } = repository(t);
-  const { mkdirSync, rmSync, symlinkSync } = await import('node:fs');
+  const { mkdirSync, rmSync, symlinkSync, unlinkSync } = await import('node:fs');
   const { dirname, join } = await import('node:path');
   const file = join(toy.repository, '.git', ...ref.split('/'));
   mkdirSync(file, { recursive: true });
@@ -198,7 +198,8 @@ test('anything at the marker ref path that Git does not list is broken: a folder
   if (linked) {
     await assert.rejects(markers.read(), { code: 'marker_store_broken' });
     await assert.rejects(markers.compareAndSet(null, markerOf()), { code: 'marker_store_broken' });
-    rmSync(file);
+    // The link itself goes (rmSync leaves a dangling link in place on some Node versions).
+    unlinkSync(file);
   }
   assert.equal(await markers.read(), null);
 });
