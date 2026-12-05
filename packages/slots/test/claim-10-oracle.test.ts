@@ -1203,6 +1203,7 @@ test(
     const outcome = hold.run(run.command);
     const pid = await pidFrom(run.pidFile, 15000);
     const startId = await startFrom(run.pidFile, 60000);
+    assert.ok(!isGone(pid, startId), 'the published start time is not the running process');
     const result = await outcome;
     const endedAt = Date.now();
     assert.equal(result.outcome, 'ended', JSON.stringify(result));
