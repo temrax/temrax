@@ -26,7 +26,7 @@ Both are rule pull requests. The table equals the configuration records; a test 
 | `router`    | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
 | `observer`  | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
 | `slots`     | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
-| `verify`    | 4           | observing | 2026-12-05 | `pin-6`  | [verify-evidence.md](verify-evidence.md), [verify in own use](#verify-in-own-use)                                          |
+| `verify`    | 4           | observing | 2026-12-06 | `pin-6`  | [verify-evidence.md](verify-evidence.md), [verify in own use](#verify-in-own-use)                                          |
 
 <!-- stage-plan:end -->
 

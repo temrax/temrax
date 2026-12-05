@@ -98,7 +98,7 @@
       {
         "component": "verify",
         "stage": "observing",
-        "date": "2026-12-05",
+        "date": "2026-12-06",
         "evidence": "docs/delivery/verify-evidence.md",
         "decision": "owner decision after the M4 acceptance, pin pin-6, pull request #96"
       }
