@@ -336,3 +336,39 @@ test('only the run itself ends its marker; without a bound green record the mark
   marker = (await readMarker(markers)).marker!;
   assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
 });
+
+test('a start that loses the race while the first marker moves into place sees the run, never a broken store', async (t) => {
+  const { c0, m3, repository, markers } = history(t);
+  const assignment = { candidate: m3, since: c0 };
+  let first = true;
+  const racing = gitMarkerStore({
+    ...repository,
+    ref: 'refs/temrax/marker',
+    afterListing: async () => {
+      if (!first) return;
+      first = false;
+      const winner = await startAggregate({
+        repository,
+        markers,
+        candidate: m3,
+        assignment,
+        run: run(20),
+        holder,
+        host,
+      });
+      assert.equal(winner.outcome, 'started');
+    },
+  });
+  const loser = await startAggregate({
+    repository,
+    markers: racing,
+    candidate: m3,
+    assignment,
+    run: run(21),
+    holder,
+    host,
+  });
+  assert.ok(loser.outcome === 'refused');
+  assert.ok(['aggregate_running', 'marker_moved'].includes(loser.reason), loser.reason);
+  assert.equal((await readMarker(markers)).marker!.running?.run, run(20));
+});
