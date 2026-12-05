@@ -3,7 +3,7 @@
 // base's configuration read from Git (claim 11), the stack adapter runs from this installation
 // through the supervisor, and every step runs in a slot hold. Command-line arguments and the
 // contract file are the external boundary; calls between Temrax modules are trusted.
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes } from 'node:crypto';
 import {
   closeSync,
   fstatSync,
@@ -11,10 +11,8 @@ import {
   mkdirSync,
   openSync,
   readSync,
-  realpathSync,
   writeFileSync,
 } from 'node:fs';
-import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { ConfigRefusal } from '@temrax/core/config';
 import { executionSettings } from '@temrax/core/execution';
@@ -24,7 +22,6 @@ import type { ContractHead, PlanApproval, PlanScaffold } from '@temrax/schema/ve
 import { hostSupervisor, jobArtifact, policyContext } from '@temrax/supervisor/host';
 import {
   canonicalJson,
-  commonDirectory,
   countCases,
   environmentProfileDigest,
   localEvidenceStore,
@@ -35,6 +32,7 @@ import {
   runVerification,
   storeApproval,
   VerifyRefusal,
+  type AggregateToken,
   type ApprovalStore,
   type CaseCount,
   type ExecutionHost,
@@ -49,6 +47,15 @@ import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
+import {
+  finishWindow,
+  hostPseudonym,
+  isMarkerOperation,
+  journalFolder,
+  MARKER_OPERATIONS,
+  startWindow,
+  verifyMarker,
+} from './verify-marker.ts';
 import {
   countInventory,
   obligationsOf,
@@ -84,8 +91,11 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--growth-approved': 'flag',
   },
   run: { ...SHARED, '--approval': 'value' },
+  // The aggregate run of the window `--base`..HEAD, on the owner's assignment of exactly that window.
+  aggregate: { ...SHARED, '--approval': 'value', '--assign-candidate': 'value' },
+  ...MARKER_OPERATIONS,
 };
-type Operation = 'plan' | 'approve' | 'run';
+type Operation = 'plan' | 'approve' | 'run' | 'aggregate';
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const DIGEST = /^[0-9a-f]{64}$/u;
@@ -112,6 +122,8 @@ interface VerifyRequest {
   readonly tools: ReadonlyMap<string, ToolCommand>;
   readonly approving: Approving | null;
   readonly approval: string | null;
+  /** The candidate of the owner's assignment of an aggregate run; `null` for other operations. */
+  readonly assigned: string | null;
 }
 
 function matching(options: ParsedOptions, name: string, pattern: RegExp, what: string) {
@@ -222,14 +234,16 @@ function verifyRequest(host: Host, operation: Operation, options: ParsedOptions)
       approved: options.flag('--growth-approved'),
     };
   }
-  const approval = operation === 'run' ? requiredValue(options, '--approval') : null;
+  const runs = operation === 'run' || operation === 'aggregate';
+  const approval = runs ? requiredValue(options, '--approval') : null;
   if (approval !== null && !DIGEST.test(approval))
     throw new CliRefusal('invalid_option', 'option --approval takes an approval digest');
+  const assigned = operation === 'aggregate' ? requiredValue(options, '--assign-candidate') : null;
+  if (assigned !== null && !OBJECT_ID.test(assigned))
+    throw new CliRefusal('invalid_option', 'option --assign-candidate takes a full object ID');
   const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
-  return { operation, repository, git, base, contract, tools, approving, approval };
+  return { operation, repository, git, base, contract, tools, approving, approval, assigned };
 }
-
-const sha256 = (text: string) => createHash('sha256').update(text).digest('hex');
 
 /** The scaffold of a counted plan at the checkout's head, as an approval binds it. */
 function scaffoldOf(
@@ -327,7 +341,7 @@ function executionHost(host: Host, stateRoot: string, stateDir: string): Executi
     platform: host.platform,
     arch: process.arch,
     // A pseudonym of this host: reuse refuses results of another host (claim 3).
-    host: sha256(`temrax-verify-host\n${hostname()}`),
+    host: hostPseudonym(),
     helper(acquisition) {
       const ticket = hostSupervisor.recover(join(jobRoot, acquisition));
       const artifact = ticket === undefined ? undefined : jobArtifact(ticket);
@@ -385,8 +399,10 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       'invalid_option',
       `verify takes one of the operations ${Object.keys(VERIFY_OPERATIONS).join(', ')}`,
     );
+  const options = parseOptions(rest, VERIFY_OPERATIONS[name]!);
+  if (isMarkerOperation(name)) return verifyMarker(host, name, options);
   const operation = name as Operation;
-  const request = verifyRequest(host, operation, parseOptions(rest, VERIFY_OPERATIONS[operation]!));
+  const request = verifyRequest(host, operation, options);
   const environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)
     throw new CliRefusal(
@@ -507,47 +523,58 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
     return EXIT.passed;
   }
 
-  // `run`: the inventory answer goes to the run as it is; a missing one blocks it there.
+  // `run` and `aggregate`: the inventory answer goes to the run as it is; a missing one blocks it
+  // there.
   const layout = await planned.adapter.layout(planned.basePlan.changed);
   const settings = executionSettings(planned.configuration.config);
   const approvals = approvalStore(planned);
-  // One journal folder per approval store (the repository's common Git directory and the base's
-  // approval ref): green runs of another repository are no basis here and are never read as one.
-  const store = `${realpathSync.native(await commonDirectory(candidate))}\n${approvals.ref}`;
-  const journal = join(places.journal, sha256(store).slice(0, 32));
+  const journal = await journalFolder(candidate, approvals.ref, places);
   mkdirSync(journal, { recursive: true });
-  const slots = openSlots({ stateRoot, settings });
-  const verification = await runVerification({
-    admission: {
-      candidate,
-      store: approvals,
-      approval: request.approval,
-      base: planned.base,
-      contract: request.contract,
-      profile: profileDigest,
-      basePlan: planned.basePlan,
-      layout: layout.outcome === 'answered' ? layout.output.classes : [],
-      checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
-    },
-    inventory,
-    execution: {
-      run: randomBytes(16).toString('hex'),
-      obligations: obligationsOf(planned),
-      checkout: candidate,
-      adapter: planned.adapter,
-      slots,
-      tools: request.tools,
-      environment,
-      store: localEvidenceStore(places.evidence),
-      journal,
-      host: executionHost(host, stateRoot, settings.slots.stateDir),
-      records: { basePlan: planned.basePlan, contract: request.contract, approvals },
-      // No grant: the installation has no protected grant configuration, so nothing is reused.
-      reuse: { grant: null, resume: null },
-    },
-  });
+  const runId = randomBytes(16).toString('hex');
+
+  // An aggregate run starts only on the owner's assignment of exactly its window, through the
+  // marker store; nothing runs when the start is refused.
+  let window: AggregateToken | null = null;
+  if (operation === 'aggregate') {
+    const started = await startWindow({
+      planned,
+      assignment: { candidate: request.assigned!, since: request.base },
+      run: runId,
+    });
+    if (started.outcome !== 'started') {
+      host.write(
+        JSON.stringify({
+          ...head,
+          exit: EXIT.domainBlocked,
+          outcome: 'blocked',
+          stage: 'aggregate',
+          reason: started.reason,
+          plan: view,
+        }),
+      );
+      return EXIT.domainBlocked;
+    }
+    window = started.token;
+  }
+  let verification: Verification;
+  try {
+    verification = await verifyCandidate(runId);
+  } catch (error) {
+    // A run that ended without a result frees its own marker; the last green commit stays.
+    if (window !== null)
+      await finishWindow(planned, places, journal, window, null).catch(() => null);
+    throw error;
+  }
+  const end =
+    window === null
+      ? null
+      : await finishWindow(planned, places, journal, window, verification.green);
   const file = writeResultFile(places, verification);
-  const exit = verification.blocks ? EXIT.domainBlocked : EXIT.passed;
+  // The aggregate run's answer allows only when the marker moved to its candidate.
+  const exit =
+    verification.blocks || (end !== null && end.outcome !== 'advanced')
+      ? EXIT.domainBlocked
+      : EXIT.passed;
   host.write(
     JSON.stringify({
       ...head,
@@ -555,8 +582,50 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       outcome: verification.result.verdict,
       plan: view,
       ...runView(verification, planned),
+      ...(window === null
+        ? {}
+        : {
+            aggregate: {
+              since: window.since,
+              candidate: window.candidate,
+              merges: window.merges.length,
+              end,
+            },
+          }),
       resultFile: file,
     }),
   );
   return exit;
+
+  function verifyCandidate(run: string): Promise<Verification> {
+    return runVerification({
+      admission: {
+        candidate,
+        store: approvals,
+        approval: request.approval,
+        base: planned.base,
+        contract: request.contract,
+        profile: profileDigest,
+        basePlan: planned.basePlan,
+        layout: layout.outcome === 'answered' ? layout.output.classes : [],
+        checkers: [{ role: 'adapter', location: stackAdapterProgram() }],
+      },
+      inventory,
+      execution: {
+        run,
+        obligations: obligationsOf(planned),
+        checkout: candidate,
+        adapter: planned.adapter,
+        slots: openSlots({ stateRoot, settings }),
+        tools: request.tools,
+        environment: profile.environment,
+        store: localEvidenceStore(places.evidence),
+        journal,
+        host: executionHost(host, stateRoot, settings.slots.stateDir),
+        records: { basePlan: planned.basePlan, contract: request.contract, approvals },
+        // No grant: the installation has no protected grant configuration, so nothing is reused.
+        reuse: { grant: null, resume: null },
+      },
+    });
+  }
 }

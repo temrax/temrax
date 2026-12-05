@@ -36,10 +36,12 @@ import {
   type ObservationReport,
 } from '@temrax/observer';
 import { parseResult } from '@temrax/schema';
+import { parseVerifyResult } from '@temrax/schema/verify-result';
 import { readRecordFile, readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
-import { MAIN, observed, PATTERN } from './support/observed.ts';
+import { createPrivateFolder } from '../src/places.ts';
+import { MAIN, observed, PATTERN, type Observed } from './support/observed.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import type { Stub, StubBehaviour } from './support/stub-cli.ts';
 import { gitPath, makeWorld } from './support/world.ts';
@@ -647,4 +649,249 @@ test('an invalid record is excluded and disclosed in the report while the delive
   assert.deepEqual(disclosed.figures.costPerCheckedDelivery, clean.figures.costPerCheckedDelivery);
   // The observer only read the router results.
   assert.deepEqual(results(), before);
+});
+
+// An invented project `temrax verify` runs on: the node runner over one passing test file, its
+// reports ignored by Git.
+const VERIFIED_PROJECT = {
+  'package.json': JSON.stringify({ scripts: { test: 'node --test "test/*.test.mjs"' } }),
+  'test/a.test.mjs':
+    "import test from 'node:test';\ntest('adds', () => {});\ntest('keeps', () => {});\n",
+  '.gitignore': '.temrax/\n',
+};
+const CONTRACT_HEAD = JSON.stringify({
+  schemaVersion: 1,
+  kind: 'contract-head',
+  package: 'EXAMPLE.1',
+  scope: 'repository',
+  risks: [],
+  criteria: [],
+  protective: false,
+});
+const APPROVER = ['--approver-profile', 'example-architect', '--evidence', 'package.json:1'];
+
+interface LiveRun {
+  /** The command's line without what differs by run: the run, its records and the result file. */
+  readonly line: Record<string, unknown>;
+  /** The result's text exactly as `temrax verify run` wrote it. */
+  readonly bytes: Buffer;
+  readonly file: string;
+}
+
+/** `temrax verify approve` and `run` of `repository`'s HEAD against `base` with `host`. */
+async function liveRun(
+  world: World,
+  host: World['host'],
+  repository: string,
+  base: string,
+  approval?: string,
+): Promise<LiveRun> {
+  const contract = join(world.root, 'contract-head.json');
+  writeFileSync(contract, CONTRACT_HEAD);
+  const shared = ['--repository', repository, '--base', base, '--contract', contract];
+  const lines = () => JSON.parse(world.lines.at(-1)!) as Record<string, any>;
+  let digest = approval;
+  if (digest === undefined) {
+    assert.equal(
+      await run(['verify', 'approve', ...shared, '--git', gitPath(), ...APPROVER], host),
+      0,
+    );
+    digest = lines().approval as string;
+  }
+  await run(['verify', 'run', ...shared, '--git', gitPath(), '--approval', digest], host);
+  const { recorded, green, resultFile, ...line } = lines();
+  assert.match(String(recorded), /^[0-9a-f]{64}$/u, 'the result was recorded');
+  return { line, bytes: readFileSync(resultFile), file: resultFile };
+}
+
+/** The result without what differs by run: the run pseudonym, its times and the approval digest. */
+function resultFacts(bytes: Buffer): Record<string, unknown> {
+  const { run: _run, timing: _timing, plan, ...facts } = parseVerifyResult(bytes.toString('utf8'));
+  return { ...facts, plan: { ...plan, approval: '<approval>' } };
+}
+
+test('claim 7: a real verify run is equal in every observer state, and its live result passes the observer unchanged', async (t) => {
+  const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: VERIFIED_PROJECT });
+  const repository = world.repository;
+  const outcomes = join(world.root, 'observer-outcomes.jsonl');
+  const context = {
+    stream: 'operational' as const,
+    observedAt: '2030-01-01T00:00:00.000Z',
+    context: {},
+  };
+  const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
+    healthy: ['written', 'collected'],
+    'destination-unwritable': ['failed', 'failed'],
+    'journal-corrupt': ['written', 'journal_broken'],
+    'inbox-failing': ['failed', 'failed'],
+    'invalid-record': ['written', 'collected'],
+  };
+  let reference: { line: Record<string, unknown>; facts: Record<string, unknown> } | null = null;
+  for (const state of ['absent', ...ALL_STATES] as const) {
+    // The observer state is set up in the repository the run verifies; its variables reach the
+    // CLI's environment (and, by the profile, no step).
+    const variables = prepare(repository, state, outcomes);
+    // Each run has a CLI state of its own, as a first run on a host has.
+    const home = join(world.root, `home-${state}`);
+    mkdirSync(home);
+    createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
+    const host = {
+      ...world.host,
+      home,
+      environment: { ...world.host.environment, ...variables },
+    };
+    const live = await liveRun(world, host, repository, world.base);
+    // An observing run: passed, its gate not valid for a decision (`gateValid` null).
+    const facts = resultFacts(live.bytes);
+    assert.deepEqual(
+      [live.line.outcome, live.line.mode, facts.verdict, facts.gateValid, facts.candidate],
+      ['passed', 'observing', 'passed', null, world.candidate],
+      state,
+    );
+    reference ??= { line: live.line, facts };
+    // Exit, verdict, counts, obligations, plan and the result's facts equal the run without an
+    // observer.
+    assert.deepEqual(live.line, reference.line, state);
+    assert.deepEqual(facts, reference.facts, state);
+    if (state === 'absent') continue;
+    // The observer reads the live result as the verify-result source and journals it.
+    const folder = join(live.file, '..');
+    const record = readRecordFile(folder, live.file, 1024 * 1024);
+    const lines = readTelemetryRecord(verifyResultSource, record, context);
+    for (const destination of DESTINATIONS) {
+      const settings = settingsOf(destination);
+      const inbox = createInbox({ root: repository, settings });
+      const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
+      const collected = await collect({
+        root: repository,
+        settings,
+        stream: 'operational',
+        destination: destinationOf(repository, destination),
+      });
+      assert.deepEqual(
+        [[...new Set(emitted)].join(','), collected.status],
+        expected[state],
+        `${state}, ${destination}`,
+      );
+      if (state === 'healthy') {
+        const journal = await readJournal(destinationOf(repository, destination));
+        const outcome = journal.entries.find(
+          (entry) => entry.event.kind === 'verification_outcome',
+        );
+        assert.ok(outcome?.event.kind === 'verification_outcome');
+        assert.deepEqual(
+          [
+            outcome.event.payload.status,
+            outcome.event.payload.gateValid,
+            outcome.event.payload.candidate,
+          ],
+          ['passed', null, world.candidate],
+        );
+      }
+    }
+    // The result file is byte-identical after the observer read it.
+    assert.deepEqual(readFileSync(live.file), live.bytes, state);
+  }
+});
+
+test('claim 7 under the default predicate: live results bound to a delivery, checked only when passed, bound and gate-valid', async (t) => {
+  // One delivery TOY.1 with an approving router review of its merged head; `temrax verify` runs on
+  // that head against the commit before it. What decides the delivery is the live result alone.
+  const delivery = async (
+    config: unknown,
+    results: (project: Observed, world: World) => Promise<Buffer[]>,
+  ) => {
+    const world = makeWorld(t);
+    const project = observed(world, config, VERIFIED_PROJECT);
+    const files = await results(project, world);
+    const folder = join(world.root, 'verify-results');
+    files.forEach((bytes, index) => {
+      mkdirSync(join(folder, `run-${index}`), { recursive: true });
+      writeFileSync(join(folder, `run-${index}`, 'verify-result.json'), bytes);
+    });
+    mkdirSync(folder, { recursive: true });
+    const argv = [
+      'observe',
+      '--repository',
+      project.repository,
+      '--main',
+      MAIN,
+      '--delivery-pattern',
+      PATTERN,
+      '--router-results',
+      project.runs,
+      '--verify-results',
+      folder,
+      '--expect',
+      'verify-result',
+    ];
+    assert.equal(await run(argv, world.host), EXIT.passed);
+    const line = JSON.parse(world.lines.at(-1)!) as Record<string, any>;
+    const report = JSON.parse(
+      readFileSync(join(project.repository, line.reportJson as string), 'utf8'),
+    ) as ObservationReport;
+    const toy = report.deliveries.find((entry) => entry.delivery === 'TOY.1')!;
+    return {
+      state: toy.state,
+      reasons: toy.reasons,
+      bound: (toy.coverage.sources as Record<string, boolean>)['verify-result'] === true,
+      awaiting: line.verifyResultsAwaitingBinding,
+      gaps: report.gaps
+        .filter((gap) => gap.adapter === 'verify-result')
+        .map((gap) => [gap.key, gap.records]),
+    };
+  };
+  const baseOf = (project: Observed) => git(project.worktree, 'rev-parse', 'HEAD~1');
+  const verified = (approval?: string) => async (project: Observed, world: World) => {
+    const live = await liveRun(world, world.host, project.worktree, baseOf(project), approval);
+    assert.equal(parseVerifyResult(live.bytes.toString('utf8')).candidate, project.merged);
+    return [live.bytes];
+  };
+
+  // Bound and checked: a passed run of the merged head in `required` mode has a valid gate.
+  const required = { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } };
+  assert.deepEqual(await delivery(required, verified()), {
+    state: 'checked',
+    reasons: [],
+    bound: true,
+    awaiting: 0,
+    gaps: [],
+  });
+  // Bound, not counted: the same passed run in `observing` mode carries `gateValid` null.
+  assert.deepEqual(await delivery({ schemaVersion: 4 }, verified()), {
+    state: 'not_checked',
+    reasons: ['verification_not_green'],
+    bound: true,
+    awaiting: 0,
+    gaps: [],
+  });
+  // Bound, refused: a run under an approval the store does not hold is blocked and recorded.
+  assert.deepEqual(await delivery(required, verified('e'.repeat(64))), {
+    state: 'not_checked',
+    reasons: ['verification_not_green'],
+    bound: true,
+    awaiting: 0,
+    gaps: [],
+  });
+  // No result, and a live result cut short: missing, and a gap that never counts.
+  assert.deepEqual(await delivery(required, async () => []), {
+    state: 'not_checked',
+    reasons: ['verification_missing'],
+    bound: false,
+    awaiting: 0,
+    gaps: [],
+  });
+  assert.deepEqual(
+    await delivery(required, async (project, world) => {
+      const [bytes] = await verified()(project, world);
+      return [bytes!.subarray(0, 200)];
+    }),
+    {
+      state: 'not_checked',
+      reasons: ['verification_missing'],
+      bound: false,
+      awaiting: 0,
+      gaps: [['source/invalid_record', 1]],
+    },
+  );
 });

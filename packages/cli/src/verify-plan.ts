@@ -169,47 +169,85 @@ const refusals = [VerifyRefusal, ConfigRefusal];
 const isRefusal = (error: unknown) => refusals.some((kind) => error instanceof kind);
 
 /**
- * The base's configuration and the change plan of the checkout's `HEAD` against `base`, with the
- * step facts of every planned step. Throws `PlanStopped` when there is nothing to count.
+ * The installed stack adapter the base's configuration names, with the base's check kinds, run out
+ * of process through the supervisor in the checkout with the profile's environment, bound to
+ * `tree`. The caller has checked that the adapter is installed and its check kinds are supported.
  */
-export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
-  const { candidate, base, host } = input;
+export function installedAdapter(
+  host: Host,
+  candidate: GitRepository,
+  configuration: BaseConfiguration,
+  tree: string,
+  input: { readonly profile: Pick<Profile, 'environment'>; readonly places: VerifyPlaces },
+): StackAdapter {
+  const adapter = configuration.settings.stack.adapter;
+  if (!isInstalledStack(adapter)) throw new PlanStopped('adapter_unknown');
+  return stackAdapter(
+    supervisedStackTransport({
+      execution: host.execution(join(input.places.jobs, 'adapter')),
+      node: host.node,
+      adapter,
+      checks: [...(configuration.settings.stack.checks ?? [])],
+      cwd: candidate.repository,
+      environment: input.profile.environment,
+    }),
+    tree,
+  );
+}
+
+/**
+ * The base's configuration at `base`, read from Git after the repository's own Git configuration
+ * was checked and the base resolved exactly. Throws `PlanStopped` otherwise.
+ */
+export async function readBase(candidate: GitRepository, base: string): Promise<BaseConfiguration> {
   // The repository's own Git configuration is read before any other Git call can act on it.
   const keys = await untrustedConfigurationKeys(candidate);
   if (keys.length > 0) throw new PlanStopped('unsafe_git_configuration', { keys });
-  const head = await resolveCommit(candidate, 'HEAD');
-  if (head === null) throw new PlanStopped('head_unresolved');
   if ((await resolveCommit(candidate, base)) !== base) throw new PlanStopped('base_unresolved');
-  let configuration: BaseConfiguration;
   try {
-    configuration = await baseConfiguration(candidate, base);
+    return await baseConfiguration(candidate, base);
   } catch (error) {
     if (!isRefusal(error)) throw error;
     throw new PlanStopped('configuration_refused', {
       code: (error as ConfigRefusal | VerifyRefusal).code,
     });
   }
+}
+
+/**
+ * The base's configuration at `base` with the checks every verify operation makes before an
+ * adapter runs: the repository's own Git configuration first, the base resolved exactly, a local
+ * store, an installed adapter and check kinds it supports. Throws `PlanStopped` otherwise.
+ */
+export async function checkedBase(
+  candidate: GitRepository,
+  base: string,
+): Promise<BaseConfiguration> {
+  const configuration = await readBase(candidate, base);
   const settings = configuration.settings;
   if (settings.store.destination !== 'local') throw new PlanStopped('store_unsupported');
-  const adapterName = settings.stack.adapter;
-  if (!isInstalledStack(adapterName)) throw new PlanStopped('adapter_unknown');
+  if (!isInstalledStack(settings.stack.adapter)) throw new PlanStopped('adapter_unknown');
   // Only the `node` adapter has build and static parts: a base that requires check kinds of another
   // adapter is refused, never planned without them.
   const checks = [...(settings.stack.checks ?? [])];
-  if (adapterName !== 'node' && checks.length > 0)
+  if (settings.stack.adapter !== 'node' && checks.length > 0)
     throw new PlanStopped('checks_unsupported', { checks });
+  return configuration;
+}
+
+/**
+ * The base's configuration and the change plan of the checkout's `HEAD` against `base`, with the
+ * step facts of every planned step. Throws `PlanStopped` when there is nothing to count.
+ */
+export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
+  const { candidate, base, host } = input;
+  const configuration = await checkedBase(candidate, base);
+  const head = await resolveCommit(candidate, 'HEAD');
+  if (head === null) throw new PlanStopped('head_unresolved');
+  const settings = configuration.settings;
+  const checks = [...(settings.stack.checks ?? [])];
   const tree = await treeOf(candidate, head);
-  const adapter = stackAdapter(
-    supervisedStackTransport({
-      execution: host.execution(join(input.places.jobs, 'adapter')),
-      node: host.node,
-      adapter: adapterName,
-      checks,
-      cwd: candidate.repository,
-      environment: input.profile.environment,
-    }),
-    tree,
-  );
+  const adapter = installedAdapter(host, candidate, configuration, tree, input);
   const planned = await planChange({
     adapter,
     base,
