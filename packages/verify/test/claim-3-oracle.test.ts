@@ -11,7 +11,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { test } from 'node:test';
+import { test, type TestContext } from 'node:test';
 import { temporaryFolder, toyFiles } from './support/world.ts';
 import {
   type Admitted,
@@ -20,10 +20,27 @@ import {
   groupsOf,
   type Action,
   scenario,
-  step,
+  check,
+  type Scenario,
   removeArtifact,
   receiptOf,
 } from './support/claim-3-oracle.ts';
+
+// The cases are registered here and not in the support module: Node's JUnit reporter names the file
+// that registers a case as its file, and the node runner of `temrax verify` takes evidence only from
+// the test files of the step (support/claim-3-oracle.ts must register nothing).
+/** Runs one row as a subtest: `act` starts the run, the row judges it. */
+async function step(
+  t: TestContext,
+  s: Scenario,
+  key: string,
+  act: () => Promise<unknown>,
+): Promise<void> {
+  await t.test(key, async () => {
+    await act();
+    await check(s, key);
+  });
+}
 
 test('claim 3 oracle: grant states and their twin', async (t) => {
   const s = await scenario(t, ['build', 'alpha', 'beta']);
