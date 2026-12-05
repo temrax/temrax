@@ -70,7 +70,12 @@ store, on the owner's assignment of exactly the window (`--assign-candidate` = `
 the marker's last green commit); `aggregate-status` and `aggregate-release` read the marker and
 free a running one by its run. Options and outputs are in the CLI documentation.
 
-Not here: `--ci-shard` (the CI adapter's shard command).
+**CI shard (M4.21).** `--ci-shard` is the shard job the CI adapter's workflow runs. It reads the
+dispatch record, the shard index and the CI variables exactly and binds its `ci-shard-result` to
+the record's repository, head, nonce, the run and the shard's steps; it executes nothing, because
+no step can pass admission in a CI checkout without the approval, base and contract head, so every
+obligation is reported `blocked` and a collection is never green. Running the steps in CI and the
+dispatch from the command are later work.
 
 ## Doctor
 

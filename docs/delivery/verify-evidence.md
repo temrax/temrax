@@ -12,7 +12,7 @@ the acceptance of milestone M4.
 - **Evidence commit:** `e5b7fd0`, `main` after [M4.11a](https://github.com/temrax/temrax/pull/87).
   Commits after it change only this record, the gap note it closes and the package row. Every run
   below ran at it: the suite, the case files, the counter-tests and the real workload. After it,
-  M4.21 put the recheck and the aggregate run behind `temrax verify` and added the claim 7 cases
+  M4.21 put the recheck, the aggregate run and the CI shard job behind `temrax verify` and added the claim 7 cases
   with live results; the claim 7 section names where those ran.
 - **CI at the evidence commit:** [run 47525630079](https://github.com/temrax/temrax/actions/runs/47525630079)
   on `main`, all 23 jobs passed.
@@ -285,9 +285,10 @@ checkout, read after the plans and checked unchanged.
    checkout refuses `dirty_tree` until it is removed.
 5. **Observing results are never gate-valid.** A result of effect level `observing` carries
    `gateValid` `null`, so the default predicate never counts it green.
-6. **Not in the command yet:** the CI shard, which the library offers (the recheck and the
-   aggregate run are in it since M4.21); a run that stops before a base plan exists records no
-   result.
+6. **No execution in CI yet:** since M4.21 the command has the recheck, the aggregate run and the
+   CI shard job, but the shard job runs no step (no plan approval reaches the CI checkout) and
+   reports every obligation `blocked`, so a CI collection is never green; a run that stops before a
+   base plan exists records no result.
 
 ## Open gaps
 

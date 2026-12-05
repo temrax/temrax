@@ -57,6 +57,7 @@ import {
   startWindow,
   verifyMarker,
 } from './verify-marker.ts';
+import { CI_SHARD, CI_SHARD_OPTIONS, ciShard } from './verify-ci-shard.ts';
 import {
   countInventory,
   obligationsOf,
@@ -95,6 +96,8 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   // The aggregate run of the window `--base`..HEAD, on the owner's assignment of exactly that window.
   aggregate: { ...SHARED, '--approval': 'value', '--assign-candidate': 'value' },
   ...MARKER_OPERATIONS,
+  // The shard job of a dispatched CI run, as the CI workflow template runs it.
+  [CI_SHARD]: CI_SHARD_OPTIONS,
 };
 type Operation = 'plan' | 'approve' | 'run' | 'aggregate';
 
@@ -402,6 +405,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
     );
   const options = parseOptions(rest, VERIFY_OPERATIONS[name]!);
   if (isMarkerOperation(name)) return verifyMarker(host, name, options);
+  if (name === CI_SHARD) return ciShard(host, options);
   const operation = name as Operation;
   const request = verifyRequest(host, operation, options);
   const environment = stepEnvironment(host.platform, host.environment);

@@ -34,7 +34,7 @@ export const USAGE = [
   '  doctor   qualify this host: launchers, clients, WSL, unconfirmed jobs, slots',
   '  observe  journal the telemetry of a repository on this host and write its report',
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
-  '  verify   plan, approve and run a verification; recheck a green record; the aggregate run',
+  '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
   '',
   'Commands of later phases (refused with command_not_in_phase):',
   '  gate, review, render',

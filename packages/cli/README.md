@@ -297,6 +297,7 @@ temrax verify aggregate --repository <dir> --base <commit> --contract <file> [to
 temrax verify recheck --repository <dir> --base <commit> --green <digest> [--git <file>]
 temrax verify aggregate-status  --repository <dir> --base <commit> [--git <file>]
 temrax verify aggregate-release --repository <dir> --base <commit> --run <run> [--git <file>]
+temrax verify --ci-shard --ci-out <folder name> [--git <file>]
 tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 ```
 
@@ -376,7 +377,19 @@ merges since it up to `HEAD`, whether `collection.recommendAfter` recommends a r
 starts one) and the running run. `aggregate-release` is the operator's release of the running
 marker of `--run` (exit 1 `not_running` or `marker_moved` otherwise); the last green commit stays.
 
-Not in this command yet: the CI shard (`--ci-shard`).
+**CI shard** (REQ-VCS-008): `--ci-shard` is the shard job of a run dispatched through
+`@temrax/ci-github-actions`, as its workflow template runs it. It reads the `ci-dispatch` record from
+`TEMRAX_CI_REQUEST` with the record reader, the shard index from `TEMRAX_CI_SHARD` (it must name a
+shard of the record) and the job's `GITHUB_WORKSPACE`, `GITHUB_SHA`, `GITHUB_REPOSITORY` and
+`GITHUB_RUN_ID`, each in a fixed form; the job must run the record's repository at its head, and the
+checkout must be exactly that head's tree (`ci_environment`, `ci_request_refused`, `ci_unbound`,
+exit 3, nothing written). `--ci-out` is one folder name inside the checkout. It then writes the
+shard's `ci-shard-result` with `writeShardResult`, bound to the record's repository, head and
+nonce, the run and exactly the steps dealt to the shard, and exits 1. **It executes nothing:** the
+record names steps by identity only, and the CI checkout holds no plan approval, base or contract
+head, so no step can pass admission there. Every obligation is reported `blocked` with no evidence,
+so a collection of the run is never green. Running a shard's steps in CI, and dispatching from this
+command, are later work.
 
 ## `temrax observe`
 
