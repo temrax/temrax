@@ -5,7 +5,8 @@
 // is a fake slot API whose holds record every `run` call; it is independent of journals and records.
 //
 // This module holds the expected states, the toy obligations and the fake slots, adapter and clock;
-// the scenarios are in claim-3-oracle.test.ts and claim-3-oracle-2.test.ts.
+// the scenarios are in claim-3-oracle.test.ts and claim-3-oracle-2.test.ts, which also register every
+// case (a support module never does: test/support-modules.test.mjs).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
@@ -20,7 +21,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { test, type TestContext } from 'node:test';
+import type { TestContext } from 'node:test';
 import {
   admitPlan,
   environmentProfileDigest,
@@ -1038,19 +1039,6 @@ export async function check(s: Scenario, key: string): Promise<void> {
       `${key}: reuse.fresh`,
     );
   }
-}
-
-/** Runs one row as a subtest: `act` starts the run, the row judges it. */
-export async function step(
-  t: TestContext,
-  s: Scenario,
-  key: string,
-  act: () => Promise<unknown>,
-): Promise<void> {
-  await t.test(key, async () => {
-    await act();
-    await check(s, key);
-  });
 }
 
 export function storeFile(s: Scenario, digest: string): string {
