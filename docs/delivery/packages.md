@@ -86,6 +86,8 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M4
 
+M4.14b (follow-up of M4.14, REQ-SUP-003, in progress): `pruneHelpers` compares whole milliseconds, so a minimum age of 0 prunes a version no live job references at once. The note stands instead of a row so that the table keeps its column widths for the packages that run in parallel.
+
 | ID     | Title                                                                           | Requirements                                                                                                                          | Status      | PR                                                                                               |
 | ------ | ------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------ |
 | M4.0   | Register and terms for M4                                                       | REQ-STACK-009, REQ-STACK-010, REQ-BENCH-001, REQ-BENCH-004, REQ-BENCH-006, REQ-BENCH-007, REQ-BENCH-011                               | delivered   | [#60](https://github.com/temrax/temrax/pull/60)                                                  |

@@ -529,20 +529,26 @@ export const PRUNE_AGE_MS = 7 * 24 * 60 * 60 * 1000;
  * keeps two installed Temrax versions from removing each other's helper at every build.) A version
  * is first moved aside, then the references are read again: a job that registered meanwhile keeps
  * it (it is put back). An unreadable reference keeps every version.
+ *
+ * The age is a whole number of milliseconds: the clock (`now`, injectable for tests) and the
+ * folder's modification time are both cut to whole milliseconds, and an age below zero (a time
+ * ahead of the clock) reads as zero. With a minimum age of 0 every version no live job references
+ * is therefore prunable at once; a positive minimum age still keeps a version younger than it.
  */
 export function pruneHelpers(
   variant: string,
   current: string,
   builder: HelperBuilder,
   minimumAgeMs: number = PRUNE_AGE_MS,
+  now: number = Date.now(),
 ): string[] {
   const removed: string[] = [];
   const before = liveKeys(variant, true, builder);
   if (before === null) return removed;
-  const now = Date.now();
   const young = (name: string) => {
     try {
-      return now - lstatSync(join(variant, name)).mtimeMs < minimumAgeMs;
+      const modified = Math.floor(lstatSync(join(variant, name)).mtimeMs);
+      return Math.max(0, now - modified) < minimumAgeMs;
     } catch {
       return true;
     }
