@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -91,16 +92,17 @@ const sleep = (ms: number) => [
   `setTimeout(() => process.stdout.write('slept'), ${ms})`,
 ];
 /**
- * A command that ends once the test creates `go` (an event the test decides), after at most 120 s
- * so that a failing test never leaves it behind.
+ * A command that runs while the file `latch` exists, after at most 120 s. The test creates the
+ * file before it starts the command and removes it when the command may end (an event the test
+ * decides); a failing test, or the removal of the test's folder, removes it too.
  */
-const gated = (go: string) => [
+const gated = (latch: string) => [
   node,
   '-e',
   `const { existsSync } = require('node:fs');
    const end = Date.now() + 120000;
    const poll = setInterval(() => {
-     if (existsSync(${JSON.stringify(go)}) || Date.now() > end) {
+     if (!existsSync(${JSON.stringify(latch)}) || Date.now() > end) {
        clearInterval(poll);
        process.stdout.write('slept');
      }
@@ -285,7 +287,8 @@ test('a run that waits emits the wait reason slot or host into the observation i
   let rounds = 0;
   const both = async (first: string[], second: string[]) => {
     // The holder holds until the waiter is in the queue (its own record says so), not for a time.
-    const go = join(world.root, `go-${(rounds += 1)}`);
+    const latch = join(world.root, `latch-${(rounds += 1)}`);
+    writeFileSync(latch, '');
     const holder = slot(
       world,
       'run',
@@ -295,7 +298,7 @@ test('a run that waits emits the wait reason slot or host into the observation i
       root,
       ...first,
       '--',
-      ...gated(go),
+      ...gated(latch),
     );
     let waiter!: ReturnType<typeof slot>;
     try {
@@ -323,8 +326,8 @@ test('a run that waits emits the wait reason slot or host into the observation i
           1,
       );
     } finally {
-      // Also when an observation failed: a failing test leaves no holder behind.
-      writeFileSync(go, '');
+      // Also when an observation failed: the holder is released and a failing test leaves none behind.
+      rmSync(latch, { force: true });
     }
     assert.equal((await holder).exit, EXIT.passed);
     return waiter;
@@ -458,8 +461,9 @@ test('the operator release: refused for a living holder, logged and released for
   );
   assert.deepEqual((await slot(world, 'status')).line.holds, []);
   // A living holder: this test process holds a load slot while a command runs.
-  const go = join(world.root, 'go-living');
-  const running = slot(world, 'run', '--cwd', world.root, '--', ...gated(go));
+  const latch = join(world.root, 'latch-living');
+  writeFileSync(latch, '');
+  const running = slot(world, 'run', '--cwd', world.root, '--', ...gated(latch));
   let held = '';
   try {
     await until(async () => {
@@ -471,7 +475,7 @@ test('the operator release: refused for a living holder, logged and released for
     assert.equal(living.exit, EXIT.domainBlocked);
     assert.deepEqual([living.line.outcome, living.line.reason], ['refused', 'holder_living']);
   } finally {
-    writeFileSync(go, '');
+    rmSync(latch, { force: true });
   }
   assert.equal((await running).exit, EXIT.passed);
   // Nothing more was logged.
