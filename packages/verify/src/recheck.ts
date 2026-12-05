@@ -15,8 +15,7 @@ import {
   type GitRepository,
 } from './git.ts';
 import { ruleKindOf } from './guard.ts';
-import { readExecutionRecord, type AnyExecutionRecord } from './execution-record.ts';
-import { loadJournal, type EndEntry, type InterruptedEntry } from './journal.ts';
+
 import {
   baseConfiguration,
   checkProvenance,
@@ -24,7 +23,13 @@ import {
   type CheckerSource,
 } from './provenance.ts';
 import { VerifyRefusal } from './refusal.ts';
-import { readReuseList } from './reuse.ts';
+import {
+  completeReceipt,
+  indexJournals,
+  readReuseList,
+  recordedCompletion,
+  type IndexedDispatch,
+} from './reuse.ts';
 import { readGreenRecord } from './verification.ts';
 
 export interface RecheckInput {
@@ -92,149 +97,74 @@ async function evidenceRecord<K extends 'step-record' | 'dispatch'>(
   return readCanonicalRecord(decoder.decode(bytes), kind);
 }
 
-/** A run's journal read exactly, with the terminal entry of each dispatch; `null` when unusable. */
-function journalOf(
-  root: string,
-  run: string,
-): ReadonlyMap<string, EndEntry | InterruptedEntry> | null {
+async function storedRecord(store: EvidenceStore, digest: string) {
   try {
-    const journal = loadJournal(root, run);
-    // A last line without its line end may have been a start: the journal is not complete.
-    if (journal.torn) return null;
-    return new Map(
-      journal.dispatches.flatMap((entry) =>
-        entry.terminal === null ? [] : [[entry.dispatch, entry.terminal] as const],
-      ),
-    );
+    return await evidenceRecord(store, digest, 'step-record');
   } catch {
     return null;
-  }
-}
-
-async function storedRecord<K extends 'step-record' | 'dispatch'>(
-  store: EvidenceStore,
-  digest: string,
-  kind: K,
-) {
-  try {
-    return await evidenceRecord(store, digest, kind);
-  } catch {
-    return null;
-  }
-}
-
-async function stored(store: EvidenceStore, digest: string): Promise<boolean> {
-  try {
-    return (await readEvidence(store, digest)) !== null;
-  } catch {
-    return false;
   }
 }
 
 /**
- * Whether a fresh step record is a complete receipt of `run`, as reuse requires one: its dispatch
- * of that run, step and attempt, ended in the run's journal with exactly this record and an
- * execution record that confirms the end with exit code 0, unstopped, the tree intact, the job
- * directory free and the inputs unchanged during the command; the report (always for a test) and
- * the outputs manifest it names still in the store with their digests.
+ * The steps of the green record whose step record is no complete receipt of its run, sorted. One
+ * authority judges journals and receipts, the one reuse judges originals by: `indexJournals` reads
+ * every run of the journal folder exactly (a torn or unreadable journal, a record that does not
+ * match its entry, a sequence that is not its dispatch's: nothing is known, every step is broken),
+ * and `recordedCompletion` and `completeReceipt` decide what a journalled end is.
  */
-async function freshReceiptHolds(
-  input: RecheckInput,
-  record: StepRecord,
-  digest: string,
-  run: string,
-  step: { readonly class: string; readonly outputs: readonly string[] },
-  bound: { readonly binding: string; readonly approval: string } | null,
-): Promise<boolean> {
-  if (record.origin !== 'fresh' || record.outcome !== 'passed' || record.run !== run) return false;
-  const { receipt } = record;
-  const dispatch = await storedRecord(input.evidence, receipt.dispatch, 'dispatch');
-  if (
-    dispatch === null ||
-    dispatch.run !== run ||
-    dispatch.step !== record.step ||
-    dispatch.attempt !== record.attempt ||
-    (bound !== null &&
-      (dispatch.approval !== bound.approval || canonicalJson(dispatch.binding) !== bound.binding))
-  )
-    return false;
-  const terminal = journalOf(input.journal, run)?.get(receipt.dispatch);
-  if (terminal?.entry !== 'end' || terminal.record !== digest) return false;
-  let execution: AnyExecutionRecord;
-  try {
-    const bytes = await readEvidence(input.evidence, terminal.execution);
-    if (bytes === null) return false;
-    execution = readExecutionRecord(decoder.decode(bytes));
-  } catch {
-    return false;
-  }
-  if (
-    execution.dispatch !== receipt.dispatch ||
-    execution.outcome !== 'ended' ||
-    execution.exit !== 0 ||
-    receipt.exit !== 0 ||
-    execution.cancel !== null ||
-    execution.tree !== 'intact' ||
-    execution.jobDirectory !== 'free' ||
-    execution.schemaVersion !== 2 ||
-    execution.inputs === null ||
-    execution.inputs.before !== execution.inputs.after ||
-    execution.inputs.before !== dispatch.effective.inputs ||
-    (step.class === 'test' && (receipt.report === null || receipt.cases === null)) ||
-    step.outputs.length > 0 !== (receipt.outputs !== null)
-  )
-    return false;
-  for (const artifact of [receipt.report, receipt.outputs])
-    if (artifact !== null && !(await stored(input.evidence, artifact))) return false;
-  return true;
-}
-
-/** The steps of the green record whose step record is no complete receipt of its run, sorted. */
 async function receiptsHold(
   input: RecheckInput,
   green: GreenRecord,
-  steps: ReadonlyMap<string, { readonly class: string; readonly outputs: readonly string[] }>,
+  steps: ReadonlySet<string>,
 ): Promise<string[]> {
-  const broken: string[] = [];
-  const bound = { binding: canonicalJson(green.binding), approval: green.approval };
-  // The run's journal must be read exactly, with no torn last line, whatever its records say.
-  if (journalOf(input.journal, green.run) === null) return green.steps.map((entry) => entry.step);
+  const index = await indexJournals(input.journal, '', input.evidence, input.store);
+  if (index === null) return green.steps.map((entry) => entry.step);
+  const byDispatch = new Map(index.map((entry) => [entry.digest, entry]));
   const reused = readReuseList(input.journal, green.run);
+  const bound = canonicalJson(green.binding);
+  // A passed fresh end of `run` with exactly the record `digest`: for a result of the green run a
+  // recorded completion (its inputs may have moved during the command, ignored caches for one: the
+  // run judged that result itself); for an original a result took over, a complete receipt, as
+  // reuse required it.
+  const ended = async (
+    entry: IndexedDispatch | undefined,
+    digest: string,
+    run: string,
+    judge: typeof recordedCompletion,
+  ) =>
+    entry !== undefined &&
+    entry.run === run &&
+    entry.terminal?.entry === 'end' &&
+    entry.terminal.recordDigest === digest &&
+    entry.terminal.record.outcome === 'passed' &&
+    entry.step !== null &&
+    (await judge(entry, entry.step, input.evidence));
+  const broken: string[] = [];
   for (const entry of green.steps) {
-    const step = steps.get(entry.step);
-    const record = await storedRecord(input.evidence, entry.record, 'step-record');
+    const record = await storedRecord(input.evidence, entry.record);
     let holds =
-      step !== undefined &&
+      steps.has(entry.step) &&
       record !== null &&
       record.step === entry.step &&
       record.run === green.run &&
       record.outcome === 'passed';
-    if (holds && record!.origin === 'fresh')
-      holds = await freshReceiptHolds(input, record!, entry.record, green.run, step!, bound);
-    else if (holds && record!.origin === 'reused') {
-      // A reused result: the run's reuse list names it with its original's dispatch, and the
-      // original is a complete receipt of its own run.
-      const original = await storedRecord(input.evidence, record!.original.record, 'step-record');
+    if (holds && record!.origin === 'fresh') {
+      // A fresh result: its dispatch of the green run, under the green binding and approval.
+      const indexed = byDispatch.get(record!.receipt.dispatch);
       holds =
-        original !== null &&
-        original.origin === 'fresh' &&
-        original.step === entry.step &&
-        original.run === record!.original.run &&
-        reused !== null &&
-        reused.some(
-          (line) =>
-            line.record === entry.record &&
-            line.step === entry.step &&
-            line.dispatch === original.receipt.dispatch,
-        ) &&
-        (await freshReceiptHolds(
-          input,
-          original,
-          record!.original.record,
-          original.run,
-          step!,
-          null,
-        ));
+        indexed !== undefined &&
+        indexed.dispatch.approval === green.approval &&
+        canonicalJson(indexed.dispatch.binding) === bound &&
+        (await ended(indexed, entry.record, green.run, recordedCompletion));
+    } else if (holds && record!.origin === 'reused') {
+      // A reused result: the run's reuse list names its original's dispatch, and that dispatch is a
+      // complete receipt of the original's run with exactly the original record.
+      const line = reused?.find((item) => item.record === entry.record && item.step === entry.step);
+      const indexed = line === undefined ? undefined : byDispatch.get(line.dispatch);
+      holds =
+        indexed !== undefined &&
+        indexed.dispatch.step === entry.step &&
+        (await ended(indexed, record!.original.record, record!.original.run, completeReceipt));
     }
     if (!holds) broken.push(entry.step);
   }
@@ -302,11 +232,7 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
   ];
   if (uncovered.length > 0 || new Set(named).size !== named.length)
     return stale('uncovered_step', uncovered);
-  const broken = await receiptsHold(
-    input,
-    green,
-    new Map(plan.steps.map((step) => [step.id, step])),
-  );
+  const broken = await receiptsHold(input, green, new Set(plan.steps.map((step) => step.id)));
   if (broken.length > 0) return stale('receipt_broken', broken);
 
   // The merge commit: the green head's tree with the paths the base moved by taken from the base.

@@ -192,7 +192,6 @@ test('the green record and its receipts are read exactly (claim 8)', async (t) =
   assert.deepEqual(uncovered.outcome === 'stale' && uncovered.detail, [record.steps[0]!.step]);
   // A green record that names another run: its step records are no receipts of that run.
   const other = await storeRecord(world.store, { ...record, run: 'a'.repeat(32) });
-  mkdirSync(join(world.journalRoot, 'a'.repeat(32)), { recursive: true });
   const foreign = await recheck(input({ green: other }));
   assert.equal(foreign.outcome === 'stale' && foreign.reason, 'receipt_broken');
   // A green record bound to another approval.
@@ -219,5 +218,16 @@ test('checkers from the candidate and unsafe repository configuration refuse bef
   assert.equal(unsafe.outcome === 'stale' && unsafe.reason, 'unsafe_git_configuration');
   assert.deepEqual(unsafe.outcome === 'stale' && unsafe.detail, ['filter.toy.clean']);
   world.world.toy.run('config', '--unset', 'filter.toy.clean');
+  assert.equal((await recheck(input())).outcome, 'holds');
+});
+
+test('a run folder without a journal leaves the journal folder unread and every receipt broken', async (t) => {
+  const { world, input, green } = await greenWorld(t);
+  const record = (await readGreenRecord(world.store, green))!;
+  mkdirSync(join(world.journalRoot, 'a'.repeat(32)), { recursive: true });
+  const unread = await recheck(input());
+  assert.equal(unread.outcome === 'stale' && unread.reason, 'receipt_broken');
+  assert.equal(unread.outcome === 'stale' && unread.detail.length, record.steps.length);
+  rmSync(join(world.journalRoot, 'a'.repeat(32)), { recursive: true });
   assert.equal((await recheck(input())).outcome, 'holds');
 });

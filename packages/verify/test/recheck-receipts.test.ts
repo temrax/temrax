@@ -67,7 +67,8 @@ test('a lost execution record or report breaks the receipt; the twin holds', asy
   lose(test.execution);
   const lost = await recheck(input);
   assert.equal(lost.outcome === 'stale' && lost.reason, 'receipt_broken');
-  assert.equal(lost.outcome === 'stale' && lost.detail.length, 1);
+  // A record the journal names is missing: the journal folder is not read exactly, nothing is known.
+  assert.equal(lost.outcome === 'stale' && lost.detail.length, record.steps.length);
 });
 
 test('a lost report breaks the receipt of a test step', async (t) => {
@@ -107,4 +108,69 @@ test('a reused result holds with its original and the reuse list, and breaks wit
   const without = await recheck(input);
   assert.equal(without.outcome === 'stale' && without.reason, 'receipt_broken');
   assert.deepEqual(without.outcome === 'stale' && without.detail, [...reused].sort());
+});
+
+test('a journal whose sequences are not its dispatches breaks every receipt', async (t) => {
+  const { record, input, world } = await green(t);
+  const file = join(world.journalRoot, record.run, 'journal');
+  const { readFileSync, writeFileSync } = await import('node:fs');
+  const lines = readFileSync(file, 'utf8')
+    .split('\n')
+    .slice(0, -1)
+    .map((line) => JSON.parse(line));
+  // Swap the first two dispatches with their terminal entries and number them again in order:
+  // a canonical journal the reader accepts, whose sequences no longer match the dispatches.
+  const [header, ...entries] = lines;
+  const pairs: unknown[][] = [];
+  for (const entry of entries) {
+    if (entry.entry === 'start') pairs.push([entry]);
+    else pairs.at(-1)!.push(entry);
+  }
+  assert.ok(pairs.length >= 2);
+  [pairs[0], pairs[1]] = [pairs[1]!, pairs[0]!];
+  const renumbered = pairs.flatMap((pair, index) =>
+    pair.map((entry) => ({ ...(entry as object), sequence: index + 1 })),
+  );
+  const canonical = (value: Record<string, unknown>) =>
+    JSON.stringify(Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1))));
+  writeFileSync(file, [header, ...renumbered].map((entry) => canonical(entry) + '\n').join(''));
+  assert.doesNotThrow(() => loadJournal(world.journalRoot, record.run));
+  const swapped = await recheck(input);
+  assert.equal(swapped.outcome === 'stale' && swapped.reason, 'receipt_broken');
+  assert.equal(swapped.outcome === 'stale' && swapped.detail.length, record.steps.length);
+});
+
+test('a result whose ignored caches moved during its command holds for its own run, never as an original', async (t) => {
+  const { ends, toyReport } = await import('./support/execution.ts');
+  const { completeReceipt, indexJournals, recordedCompletion } = await import('../src/reuse.ts');
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const world = await verificationWorld(t);
+  const answer = inventoryAnswer(world.world.plan);
+  const approval = await world.approveCounted(answer);
+  // The alpha command writes an ignored cache file, as a test runner's first run does.
+  const caching = ends(0, toyReport({ passed: 3, failed: 0 }), (checkout) => {
+    mkdirSync(join(checkout, 'toy-build-output'), { recursive: true });
+    writeFileSync(join(checkout, 'toy-build-output', 'cache.txt'), 'cache');
+  });
+  const verification = await world.verify(answer, approval.digest, {
+    ...passing(),
+    alpha: caching,
+  });
+  assert.equal(verification.result.verdict, 'passed');
+  const input: RecheckInput = {
+    repository: { repository: world.world.toy.repository, git: world.world.toy.git },
+    store: world.world.store,
+    evidence: world.store,
+    journal: world.journalRoot,
+    green: verification.green!,
+    candidate: world.world.head,
+    base: world.world.base,
+    adapter,
+  };
+  assert.equal((await recheck(input)).outcome, 'holds');
+  // The same end is a recorded completion, but no complete receipt another run could take over.
+  const index = (await indexJournals(world.journalRoot, '', world.store, world.world.store))!;
+  const alpha = index.find((entry) => entry.step?.members.includes('toy/test/alpha.test.ts'))!;
+  assert.equal(await recordedCompletion(alpha, alpha.step!, world.store), true);
+  assert.equal(await completeReceipt(alpha, alpha.step!, world.store), false);
 });

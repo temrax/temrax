@@ -13,29 +13,45 @@ import {
 } from '../src/index.ts';
 import { decisions } from './support/approved.ts';
 import { inventoryAnswer, passing, verificationWorld } from './support/verification.ts';
+import { buildStep, testStep, toyGroups } from './support/world.ts';
 
 /**
- * The trusted adapter asked for the breadth: its answer for every path of the tree names the toy
- * groups with their tests, and `extra` groups beside them; `refused` answers nothing.
+ * The trusted adapter the planner asks for the breadth of the whole tree: the toy build step is its
+ * fixed step, and every path affects the toy groups with their tests, beside `extra` groups (each
+ * planned with a test step over its members, or a static check when it has none); `refused`
+ * describes nothing.
  */
-function broadAdapter(
+function planningAdapter(
   extra: readonly { group: string; members: string[] }[] = [],
   refused = false,
 ): StackAdapter {
-  const unused = () => Promise.reject(new Error('only affected is asked'));
+  const unused = () => Promise.reject(new Error('not part of planning'));
+  const groups = [
+    { group: 'toy-alpha', members: ['toy/test/alpha.test.ts'] },
+    { group: 'toy-beta', members: ['toy/test/beta.test.ts'] },
+    ...extra,
+  ];
+  const drafts = new Map(toyGroups().map((group) => [group.group, group.steps]));
   return {
-    describe: unused,
     layout: unused,
-    steps: unused,
     inventory: unused,
     evidence: unused,
-    async affected(): Promise<StackResult<'affected'>> {
+    async describe(): Promise<StackResult<'describe'>> {
       if (refused) return { outcome: 'refused', reason: 'unavailable' };
-      const groups = [
-        { group: 'toy-alpha', members: ['toy/test/alpha.test.ts'] },
-        { group: 'toy-beta', members: ['toy/test/beta.test.ts'] },
-        ...extra,
-      ];
+      return {
+        outcome: 'answered',
+        output: {
+          adapter: 'toy-stack',
+          adapterVersion: 1,
+          pathClasses: ['source', 'test'],
+          testKinds: ['unit'],
+          runners: [{ runner: 'node', runnerVersion: 1 }],
+          riskClasses: ['toy-risk'],
+          fixed: [buildStep()],
+        },
+      };
+    },
+    async affected(): Promise<StackResult<'affected'>> {
       return {
         outcome: 'answered',
         output: {
@@ -44,6 +60,27 @@ function broadAdapter(
           ),
           groups,
           unknown: [],
+        },
+      };
+    },
+    async steps(asked): Promise<StackResult<'steps'>> {
+      return {
+        outcome: 'answered',
+        output: {
+          steps: asked.flatMap(({ group, members }) =>
+            (
+              drafts.get(group) ??
+              (members.length === 0
+                ? [buildStep({ label: group, class: 'static', fixed: false, outputs: [] })]
+                : [testStep(members[0]!, { members: [...members] })])
+            ).map((step) => ({
+              group,
+              step,
+              qualification: { outcome: 'qualified' as const, reason: null },
+              listing: null,
+              report: null,
+            })),
+          ),
         },
       };
     },
@@ -88,7 +125,7 @@ test('a green run over the whole window moves the marker to its candidate', asyn
     store: world.store,
     approvals: world.world.store,
     repository: { repository: world.world.toy.repository, git: world.world.toy.git },
-    adapter: broadAdapter(),
+    adapter: planningAdapter(),
     token: started.token,
     green: verification.green,
   });
@@ -118,7 +155,7 @@ test('a green run whose approval excluded a group checked less than the window: 
     store: world.store,
     approvals: world.world.store,
     repository: { repository: world.world.toy.repository, git: world.world.toy.git },
-    adapter: broadAdapter(),
+    adapter: planningAdapter(),
     token: started.token,
     green: verification.green,
   });
@@ -129,14 +166,16 @@ test('a green run whose approval excluded a group checked less than the window: 
 
 test('a green run whose plan misses part of the breadth of the whole tree leaves the marker', async (t) => {
   for (const [adapter, reason] of [
-    [broadAdapter([{ group: 'toy-gamma', members: ['toy/test/gamma.test.ts'] }]), 'narrowed'],
+    [planningAdapter([{ group: 'toy-gamma', members: ['toy/test/gamma.test.ts'] }]), 'narrowed'],
     [
-      broadAdapter([
+      planningAdapter([
         { group: 'toy-delta', members: ['toy/test/beta.test.ts', 'toy/test/delta.test.ts'] },
       ]),
       'narrowed',
     ],
-    [broadAdapter([], true), 'breadth_unknown'],
+    // A build or static check of a group without test members.
+    [planningAdapter([{ group: 'toy-lint', members: [] }]), 'narrowed'],
+    [planningAdapter([], true), 'breadth_unknown'],
   ] as const) {
     const { world, markers, start } = await aggregateWorld(t);
     const answer = inventoryAnswer(world.world.plan);

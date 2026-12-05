@@ -524,12 +524,12 @@ in earlier runs, newest first. A candidate stands for the obligation only when, 
    criteria decide what its evidence must show;
 2. its base plan names the same stack adapter and version, the ones the grant covers
    (`adapter_changed`);
-3. its receipt is complete: its execution record (version 2) says `ended` with exit code 0, no stop,
-   the tree intact, the job directory free, and the effective inputs right before and right after
-   the command both equal to those its dispatch recorded; for a test a report and case counts; the
-   report's bytes in the store whenever the obligation has a report, of any class; an outputs
-   manifest exactly when the step has outputs; and every artifact it names is in the store with its
-   digest (`incomplete_receipt`);
+3. its receipt is complete (`completeReceipt`): its execution record (version 2) says `ended`
+   with exit code 0, no stop, the tree intact, the job directory free, and the effective inputs
+   right before and right after the command both equal to those its dispatch recorded; for a test
+   a report and case counts; the report's bytes in the store whenever the obligation has a report,
+   of any class; an outputs manifest exactly when the step has outputs; and every artifact it names
+   is in the store with its digest (`incomplete_receipt`);
 4. it ran on the same host, platform and architecture (`other_host`; results of another host need
    separate evidence of equivalence);
 5. its binding names the same package, contract head and environment profile (`binding_changed`);
@@ -657,15 +657,18 @@ only `layout` and `affected`, and only when the base moved. The first failing ru
    the bound tree.
 4. `uncovered_step`: the green record does not name exactly the steps of the groups the approval
    runs, each once (a run that left a known-failing step out cannot be rechecked: it runs again).
-5. `receipt_broken`: the run's journal is not read exactly or ends in a torn line (every step);
-   or a step record is not in the evidence store, not of that step and run, or not passed; a fresh
-   one that is no complete receipt of the run: its dispatch of that run, step, attempt, binding and
-   approval, ended in the journal with exactly that record and an execution record (version 2) that
-   confirms the end with exit code 0, unstopped, the tree intact, the job directory free and the
-   inputs before and after the command equal to the dispatch's, the report (always for a test) and
-   the outputs manifest it names still in the store; a reused one whose original is no complete
-   receipt of its own run (the same rules, without the green binding) or that the run's reuse list
-   does not name with the original's dispatch.
+5. `receipt_broken`: receipts are judged by the authority reuse judges originals by. The journal
+   folder is indexed by `indexJournals` (every run read exactly: a torn or unreadable journal, a
+   record that does not match its entry, a sequence that is not its dispatch's, a missing record or
+   base plan leaves nothing known, and every step is broken). Then a step record is broken when it
+   is not in the evidence store, not of that step and run, or not passed; a fresh one whose dispatch
+   is not an indexed dispatch of the green run under the green binding and approval, ended with
+   exactly that record, passed and a recorded completion (`recordedCompletion`: rule 3 of reuse but
+   the stability of the inputs during the command, which decides only whether a result may stand
+   for another run; ignored caches a first run writes move them); a reused one whose original's
+   dispatch the run's reuse list does not name, or that is not an indexed end of the original's run
+   with exactly the original record, passed and a complete receipt (`completeReceipt`, rule 3 of
+   reuse, as reuse required it).
 6. `unbound_candidate`: the candidate or base is no commit (or of another object format).
 7. `base_not_ancestor`: the green run's base is not an ancestor of the base.
 8. `moved_own_path`: a path the base moved by (Git's difference from the green run's base) is a
@@ -687,9 +690,10 @@ only `layout` and `affected`, and only when the base moved. The first failing ru
 `gitMarkerStore({ repository, git, ref })` is the `git-ref` `MarkerStore` at `git.markerRef`. The
 ref names a commit whose tree holds exactly one entry, `marker`: mode `100644`, a blob (checked as
 an object, not only by its mode) with the canonical text of a marker record. `read()` gives that
-text, `null` when the ref does not exist; a symbolic ref, a ref to anything but a commit, a ref file
-Git does not list (it skips a loose ref it cannot read), any other tree, or bytes that are not a
-canonical marker record is `marker_store_broken`, and so is a ref name Git refuses or one outside
+text, `null` when the ref does not exist; a symbolic ref, a ref to anything but a commit, anything
+at the ref's path, read without following a link, that Git does not list (it skips a loose ref it
+cannot read, a link, a folder), any other tree, or bytes that are not a canonical marker record is
+`marker_store_broken`, and so is a ref name Git refuses or one outside
 `refs/`. `compareAndSet(expected, next)` refuses `invalid_marker` for a
 `next` or `expected` that is no canonical marker record; it writes only while the stored text is
 exactly `expected` (`null`: no ref): a new commit on the tip and `update-ref` with the old value, so
@@ -713,12 +717,14 @@ verification of the whole window from the last green marker to the candidate.
 - `finishAggregate` ends a started run only from its own `running` marker (else `marker_moved`,
   nothing written). A green record of this run bound to head = candidate and base = start
   (admission binds the changed paths to Git's difference of the two: the full breadth of the window)
-  whose approval runs every group, and whose plan holds whole every group and test the trusted stack
-  adapter bound to the candidate's tree names for every path of that tree (the broad answer: a merge
-  that a later one reverted leaves no trace in the window's difference, so the breadth is the whole
-  tree), moves `lastGreen` to the candidate (`advanced`); otherwise the marker is freed and
+  whose approval runs every group, and whose plan holds every step the planner plans for a change
+  of every path of the candidate's tree, by identity, moves `lastGreen` to the candidate
+  (`advanced`): `planChange` with the trusted stack adapter bound to that tree, the plan's own
+  configuration, profile and contract head, every path as changed and no test graph (a merge that a
+  later one reverted leaves no trace in the window's difference, so the breadth is the whole tree;
+  identity holds the members, so a narrowed step is another step). Otherwise the marker is freed and
   `lastGreen` stays (`kept`: `not_green`, `green_unbound`, `narrowed`, or `breadth_unknown` when
-  the adapter cannot answer).
+  the planner cannot plan the whole tree).
 - `releaseAggregate` is the operator's release of a `running` marker of a named run (a run that
   ended without finishing); `lastGreen` stays. Nothing releases a running marker on its own.
 

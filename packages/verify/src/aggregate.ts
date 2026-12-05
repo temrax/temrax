@@ -4,10 +4,11 @@
 // `collection.recommendAfter` only recommends. Only a green run bound to exactly its window moves
 // the marker, and only from its own `running` state.
 import type { EvidenceStore, MarkerStore, StackAdapter } from '@temrax/core/evidence';
-import type { BasePlan, Marker, MarkerHolder } from '@temrax/schema/verify';
+import type { BasePlan, Marker, MarkerHolder, PlanBinding } from '@temrax/schema/verify';
 import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
 import { canonicalText, checkedRecord, readCanonicalRecord } from './canonical.ts';
-import { gitText, isAncestor, resolveCommit, type GitRepository } from './git.ts';
+import { gitText, isAncestor, resolveCommit, treeOf, type GitRepository } from './git.ts';
+import { planChange } from './selection.ts';
 import { readGreenRecord } from './verification.ts';
 import { VerifyRefusal } from './refusal.ts';
 
@@ -183,51 +184,63 @@ export type AggregateEnd =
   | { readonly outcome: 'refused'; readonly reason: 'marker_moved' };
 
 /**
- * Whether the plan covers the full breadth of the candidate's tree: every group and test the stack
- * adapter names for every path of the tree (the broad answer, as a broad plan asks it) is planned
- * whole. A plan narrowed by the change of the window (a merge reverted later leaves no trace in the
- * window's difference) is `narrowed`; an adapter that cannot answer is `breadth_unknown`.
+ * Whether the plan covers the full breadth of the candidate's tree. The planner is the authority:
+ * `planChange` plans, with the trusted stack adapter bound to that tree and the plan's own
+ * configuration, profile and contract head, a change of every path of the tree (a merge that a later
+ * one reverted leaves no trace in the window's difference, so the breadth is the whole tree), without
+ * test graphs. Every step it plans must be a step of the plan, by identity (identity holds the
+ * members, so a narrowed step is another step). A plan that misses one is `narrowed`; a planner
+ * that cannot plan it is `breadth_unknown`.
  */
 async function breadth(
-  repository: GitRepository,
-  adapter: StackAdapter,
+  input: { readonly repository: GitRepository; readonly adapter: StackAdapter },
+  approvals: ApprovalStore,
   candidate: string,
   plan: BasePlan,
+  binding: PlanBinding,
 ): Promise<'narrowed' | 'breadth_unknown' | null> {
-  const listing = await gitText(repository, [
-    'ls-tree',
-    '-r',
-    '-z',
-    '--name-only',
-    '--full-tree',
-    candidate,
-  ]);
-  const paths = listing
-    .split('\0')
-    .filter((path) => path.length > 0)
-    .sort();
-  const answer = await adapter.affected(paths);
-  if (answer.outcome !== 'answered') return 'breadth_unknown';
-  const members = new Map<string, Set<string>>();
-  const steps = new Map(plan.steps.map((step) => [step.id, step]));
-  for (const group of plan.groups)
-    members.set(
-      group.group,
-      new Set(group.steps.flatMap((step) => steps.get(step)?.members ?? [])),
-    );
-  const planned = new Set([...members.values()].flatMap((set) => [...set]));
-  const whole = answer.output.groups.every((group) =>
-    group.members.every((member) => members.get(group.group)?.has(member) === true),
+  const contract = await readStoredRecord(approvals, binding.contract, 'contract-head').catch(
+    () => null,
   );
-  const tests = answer.output.tests.every((test) => planned.has(test.path));
-  return whole && tests ? null : 'narrowed';
+  if (contract === null) return 'breadth_unknown';
+  let broad: Awaited<ReturnType<typeof planChange>>;
+  try {
+    const listing = await gitText(input.repository, [
+      'ls-tree',
+      '-r',
+      '-z',
+      '--name-only',
+      '--full-tree',
+      candidate,
+    ]);
+    const paths = listing
+      .split('\0')
+      .filter((path) => path.length > 0)
+      .sort();
+    broad = await planChange({
+      adapter: input.adapter,
+      base: plan.base,
+      tree: await treeOf(input.repository, candidate),
+      treePaths: paths,
+      changed: paths,
+      configuration: { digest: plan.configuration, unknownPolicy: plan.unknownPolicy },
+      profile: binding.profile,
+      contract,
+      graphs: { sources: [], cache: null },
+    });
+  } catch {
+    return 'breadth_unknown';
+  }
+  if (broad.outcome !== 'planned') return 'breadth_unknown';
+  const held = new Set(plan.steps.map((step) => step.id));
+  return broad.basePlan.steps.every((step) => held.has(step.id)) ? null : 'narrowed';
 }
 
 /**
  * Ends a started run. Only from this run's own `running` marker: a green record of this run, bound
  * to head = candidate and base = start (admission binds the changed paths to Git's difference of
- * the two), whose approval runs every group and whose plan holds every group and test the stack
- * adapter names for the whole tree, moves `lastGreen` to the candidate; anything else frees
+ * the two), whose approval runs every group and whose plan holds every step the planner plans for a
+ * change of every path of the tree, moves `lastGreen` to the candidate; anything else frees
  * the marker and keeps `lastGreen`.
  */
 export async function finishAggregate(input: {
@@ -267,7 +280,7 @@ export async function finishAggregate(input: {
       ).catch(() => null);
       if (approval === null || plan === null) kept = 'green_unbound';
       else if (approval.decisions.some((entry) => entry.decision !== 'run')) kept = 'narrowed';
-      else kept = await breadth(input.repository, input.adapter, token.candidate, plan);
+      else kept = await breadth(input, input.approvals, token.candidate, plan, record.binding);
     }
   }
   const at = now().toISOString();

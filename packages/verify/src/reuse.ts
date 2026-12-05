@@ -257,6 +257,62 @@ export async function chooseOriginal(input: {
   return { outcome: 'refused', reason: reason ?? 'no_original' };
 }
 
+/**
+ * Whether an indexed dispatch ended in a recorded completion of the obligation `step`: a recorded
+ * end, a confirmed end with exit code 0, never stopped, the bound tree intact, the job directory
+ * free, a report and case counts for a test, an outputs manifest exactly when the step has outputs,
+ * and every artifact it names still in the store with its digest. The recheck judges the receipts
+ * of a green run by it.
+ */
+export async function recordedCompletion(
+  candidate: IndexedDispatch,
+  step: StepBody,
+  store: EvidenceStore,
+): Promise<boolean> {
+  if (candidate.terminal?.entry !== 'end') return false;
+  const { record, execution } = candidate.terminal;
+  const receipt = record.receipt!;
+  if (
+    !Number.isFinite(candidate.started) ||
+    execution.outcome !== 'ended' ||
+    execution.exit !== 0 ||
+    receipt.exit !== 0 ||
+    execution.cancel !== null ||
+    execution.tree !== 'intact' ||
+    execution.jobDirectory !== 'free' ||
+    (step.class === 'test' && (receipt.report === null || receipt.cases === null)) ||
+    step.outputs.length > 0 !== (receipt.outputs !== null)
+  )
+    return false;
+  for (const digest of [receipt.report, receipt.outputs])
+    if (digest !== null && (await storedText(store, digest)) === null) return false;
+  return true;
+}
+
+/**
+ * Whether an indexed dispatch ended in a complete receipt for the obligation `step`
+ * (REQ-VERIFY-008): a recorded completion whose inputs were the same right before and right after
+ * the command as its dispatch recorded (execution record version 2). Only such a result may stand
+ * for another run: reuse takes over originals, and the recheck the originals of reused results, by
+ * it.
+ */
+export async function completeReceipt(
+  candidate: IndexedDispatch,
+  step: StepBody,
+  store: EvidenceStore,
+): Promise<boolean> {
+  if (candidate.terminal?.entry !== 'end') return false;
+  const { execution } = candidate.terminal;
+  if (
+    execution.schemaVersion !== 2 ||
+    execution.inputs === null ||
+    execution.inputs.before !== execution.inputs.after ||
+    execution.inputs.before !== candidate.dispatch.effective.inputs
+  )
+    return false;
+  return recordedCompletion(candidate, step, store);
+}
+
 async function refusalOf(
   candidate: IndexedDispatch,
   input: Parameters<typeof chooseOriginal>[0],
@@ -273,30 +329,12 @@ async function refusalOf(
     candidate.adapter.version !== current.adapter.version
   )
     return 'adapter_changed';
-  const terminal = candidate.terminal as Extract<IndexedDispatch['terminal'], { entry: 'end' }>;
-  const { record, execution } = terminal;
+  if (!(await completeReceipt(candidate, step, store))) return 'incomplete_receipt';
+  const { record, execution } = candidate.terminal as Extract<
+    IndexedDispatch['terminal'],
+    { entry: 'end' }
+  >;
   const receipt = record.receipt!;
-  // A complete receipt: a confirmed end with exit code 0, never stopped, the bound tree intact, and
-  // every artifact it names still in the store with its digest (REQ-VERIFY-008).
-  if (
-    !Number.isFinite(candidate.started) ||
-    execution.outcome !== 'ended' ||
-    execution.exit !== 0 ||
-    receipt.exit !== 0 ||
-    execution.cancel !== null ||
-    execution.tree !== 'intact' ||
-    execution.jobDirectory !== 'free' ||
-    // Its inputs were the same right before and right after the command (version 2 only).
-    execution.schemaVersion !== 2 ||
-    execution.inputs === null ||
-    execution.inputs.before !== execution.inputs.after ||
-    execution.inputs.before !== candidate.dispatch.effective.inputs ||
-    (step.class === 'test' && (receipt.report === null || receipt.cases === null)) ||
-    step.outputs.length > 0 !== (receipt.outputs !== null)
-  )
-    return 'incomplete_receipt';
-  for (const digest of [receipt.report, receipt.outputs])
-    if (digest !== null && (await storedText(store, digest)) === null) return 'incomplete_receipt';
   // Results of another host are never taken over (equivalence evidence is later work).
   const environment = execution.environment;
   if (
