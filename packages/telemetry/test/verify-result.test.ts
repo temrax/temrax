@@ -146,7 +146,11 @@ test('a verify result of format version 1 gives one outcome; only its read field
   const [event, ...rest] = eventsOf(read(fixtureText(live)));
   assert.deepEqual(rest, []);
   assert.equal(event!.kind, 'verification_outcome');
-  assert.deepEqual(event!.source, { adapter: 'verify-result', adapterVersion: 2, formatVersion: '1' });
+  assert.deepEqual(event!.source, {
+    adapter: 'verify-result',
+    adapterVersion: 2,
+    formatVersion: '1',
+  });
   assert.deepEqual(event!.context, { ...telemetry.context, client: 'verify' });
   assert.deepEqual(event!.payload, {
     run: sha256('verify-run\n' + 'a'.repeat(64)),
@@ -157,8 +161,7 @@ test('a verify result of format version 1 gives one outcome; only its read field
   });
   // Nothing of the plan digests, counts, tree, base or timing reaches the event.
   const text = JSON.stringify(event);
-  for (const digit of ['2', '3', '4', '5', '6'])
-    assert.ok(!text.includes(digit.repeat(40)), digit);
+  for (const digit of ['2', '3', '4', '5', '6']) assert.ok(!text.includes(digit.repeat(40)), digit);
 });
 
 test('verdicts, the gate and the binding of a version 1 result are read as written', () => {
@@ -177,7 +180,15 @@ test('verdicts, the gate and the binding of a version 1 result are read as writt
     record.reason = 'unbound_plan';
     record.mode = 'required';
     record.gateValid = false;
-    record.counts = { obligations: 0, fresh: 0, reused: 0, passed: 0, failed: 0, blocked: 0, cases: null };
+    record.counts = {
+      obligations: 0,
+      fresh: 0,
+      reused: 0,
+      passed: 0,
+      failed: 0,
+      blocked: 0,
+      cases: null,
+    };
     record.plan = { basePlan: '4'.repeat(64), scaffold: null, approval: null, bound: false };
   });
   assert.deepEqual([blocked.status, blocked.complete], ['blocked', false]);

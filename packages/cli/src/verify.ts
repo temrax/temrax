@@ -4,7 +4,15 @@
 // through the supervisor, and every step runs in a slot hold. Command-line arguments and the
 // contract file are the external boundary; calls between Temrax modules are trusted.
 import { randomBytes, createHash } from 'node:crypto';
-import { closeSync, fstatSync, lstatSync, mkdirSync, openSync, readSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  writeFileSync,
+} from 'node:fs';
 import { hostname } from 'node:os';
 import { join } from 'node:path';
 import { ConfigRefusal } from '@temrax/core/config';
@@ -198,7 +206,10 @@ function verifyRequest(host: Host, operation: Operation, options: ParsedOptions)
     if (evidence.length === 0)
       throw new CliRefusal('missing_option', 'option --evidence is required');
     const exclude = options.values('--exclude');
-    if (exclude.some((group) => !IDENTIFIER.test(group)) || new Set(exclude).size !== exclude.length)
+    if (
+      exclude.some((group) => !IDENTIFIER.test(group)) ||
+      new Set(exclude).size !== exclude.length
+    )
       throw new CliRefusal('invalid_option', 'option --exclude takes distinct group names');
     approving = {
       profile,
@@ -209,13 +220,10 @@ function verifyRequest(host: Host, operation: Operation, options: ParsedOptions)
       approved: options.flag('--growth-approved'),
     };
   }
-  const approval =
-    operation === 'run' ? requiredValue(options, '--approval') : null;
+  const approval = operation === 'run' ? requiredValue(options, '--approval') : null;
   if (approval !== null && !DIGEST.test(approval))
     throw new CliRefusal('invalid_option', 'option --approval takes an approval digest');
-  const contract = readContract(
-    hostPath(host, requiredValue(options, '--contract'), '--contract'),
-  );
+  const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return { operation, repository, git, base, contract, tools, approving, approval };
 }
 
@@ -374,7 +382,10 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   const request = verifyRequest(host, operation, parseOptions(rest, VERIFY_OPERATIONS[operation]!));
   const environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)
-    throw new CliRefusal('environment_ambiguous', 'a variable of the step environment is given twice');
+    throw new CliRefusal(
+      'environment_ambiguous',
+      'a variable of the step environment is given twice',
+    );
   const profile: Profile = { environment, tools: request.tools };
   let profileDigest: string;
   try {
