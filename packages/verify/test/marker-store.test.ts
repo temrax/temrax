@@ -203,3 +203,69 @@ test('anything at the marker ref path that Git does not list is broken: a folder
   }
   assert.equal(await markers.read(), null);
 });
+
+test('a ref another writer moves into place between listing and path check is read, never broken', async (t) => {
+  const { toy, store } = repository(t);
+  const winner = markerOf({ lastGreen: toy.run('rev-parse', 'HEAD') });
+  // The interleaving forced: right after the first listing names no ref, another writer's
+  // update-ref moves the first marker into place.
+  let calls = 0;
+  const racing = gitMarkerStore({
+    ...store,
+    afterListing: async () => {
+      calls += 1;
+      if (calls === 1) assert.equal(await gitMarkerStore(store).compareAndSet(null, winner), true);
+    },
+  });
+  assert.equal(await racing.read(), winner);
+  assert.equal(calls, 1);
+  // The same interleaving inside a compare-and-set: a lost race, never a broken store.
+  const other = repository(t);
+  let first = true;
+  const late = gitMarkerStore({
+    ...other.store,
+    afterListing: async () => {
+      if (!first) return;
+      first = false;
+      assert.equal(await gitMarkerStore(other.store).compareAndSet(null, winner), true);
+    },
+  });
+  assert.equal(await late.compareAndSet(null, markerOf({ revision: 2 })), false);
+  assert.equal(await gitMarkerStore(other.store).read(), winner);
+});
+
+test('a file at the ref path that Git never lists stays broken over every reading', async (t) => {
+  const { toy, store } = repository(t);
+  const { mkdirSync, writeFileSync } = await import('node:fs');
+  const { dirname, join } = await import('node:path');
+  const file = join(toy.repository, '.git', ...ref.split('/'));
+  // The twin of the race: a foreign file appears at the same point and does not go away.
+  let calls = 0;
+  const reading = gitMarkerStore({
+    ...store,
+    afterListing: async () => {
+      calls += 1;
+      if (calls === 1) {
+        mkdirSync(dirname(file), { recursive: true });
+        writeFileSync(file, 'not an object id\n');
+      }
+    },
+  });
+  // The next reading's own check refuses the foreign file at once.
+  await assert.rejects(reading.read(), { code: 'marker_store_broken' });
+  assert.equal(calls, 1);
+  await assert.rejects(reading.compareAndSet(null, markerOf()), { code: 'marker_store_broken' });
+  // A folder at the path is skipped by every Git read: the disagreement persists over all readings.
+  const folder = repository(t);
+  const path = join(folder.toy.repository, '.git', ...ref.split('/'));
+  let seen = 0;
+  const persistent = gitMarkerStore({
+    ...folder.store,
+    afterListing: async () => {
+      seen += 1;
+      if (seen === 1) mkdirSync(path, { recursive: true });
+    },
+  });
+  await assert.rejects(persistent.read(), { code: 'marker_store_broken' });
+  assert.equal(seen, 3, 'it read again before it judged');
+});
