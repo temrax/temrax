@@ -192,16 +192,30 @@ the `synthetic-suite` job passed 13 of 13.
   qualified or the adapter's answer leaves a test uncovered (`cli/test/verify-plan.test.ts`,
   `cli/test/doctor-verify.test.ts`, in the suite).
 
-## Claim 7, verification part: gap 1 of the observer evidence closed
+## Claim 7, verification part: live results read; the observer-state replay still recorded
 
-The `verify-result` telemetry source, adapter version 2, reads the verify result format version 1
-with the format's own reader and keeps reading the recorded format `recorded-1`
-(`telemetry/test/verify-result.test.ts`, 10 of 10 at the evidence commit). `temrax observe
---verify-results` binds live results to deliveries; a file that is not exactly a result is a gap,
-never an outcome. Under the default predicate a delivery with a green, bound, gate-valid live
-result before its merge is `checked`, and its twin without the result is not (`cli/test/observe.test.ts`,
-in the suite). `cli/test/claim-7.test.ts` (4 of 4) keeps router and verification results equal
-with a healthy, an absent and a broken observer.
+**Row: partial.** Claim 7 asks that observation never blocks or alters verification evidence:
+verification results equal with a healthy, an absent and a broken observer, evidence reusable
+during namespace writes, an invalid record excluded and disclosed while delivery continues.
+
+- **Shown for live results** (the verify result format version 1 that `temrax verify run`
+  writes): the `verify-result` telemetry source, adapter version 2, reads them with the
+  format's own reader and keeps reading the recorded format `recorded-1`
+  (`telemetry/test/verify-result.test.ts`, 10 of 10 at the evidence commit); `temrax observe
+--verify-results` binds them to deliveries, and a foreign, partial or recorded-format file among
+  them is a gap, never an outcome; under the default predicate a delivery with a green, bound,
+  gate-valid live result before its merge is `checked`, and its twin without the result is not
+  (`cli/test/observe.test.ts`, in the suite). This closes gap 1 of the observer evidence as far as
+  it concerns reading: `temrax observe` now reads verification results.
+- **Shown for the recorded format only:** `cli/test/claim-7.test.ts` (4 of 4) replays the recorded
+  example `verify-result-recorded.json` through the observer in every state (absent, healthy,
+  unwritable destination, corrupt journal, failing inbox, invalid record) and checks the result
+  files byte-identical in each; its router cases compare results with a healthy, an absent and a
+  broken observer and keep the view binding during namespace writes.
+- **Missing:** the same replay with a live result of format version 1, and a comparison of a real
+  `temrax verify run` under each observer state. By construction `temrax verify` neither calls
+  the observer nor reads the namespace (it writes its result file, which `temrax observe` reads
+  later), but no test at the evidence commit shows it.
 
 Read of the real results on the Windows 11 host at the evidence commit: the five result files the
 host held (four `passed`, and one `blocked` from a run of the delivery package before its journal
@@ -262,3 +276,5 @@ checkout, read after the plans and checked unchanged.
 1. **Team mode** (claims 2 and 11 in part): team approval and the server's own plan are later
    phases.
 2. **Claim 3 enabled for no adapter:** a real grant needs bench acceptance evidence.
+3. **Claim 7 for live verification results** (verification part partial): the observer-state replay
+   with a live result of format version 1 and a real run under each observer state.

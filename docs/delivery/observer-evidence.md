@@ -247,10 +247,11 @@ Each gap names the rows it lowers to `partial`, or why it lowers none.
    On live input the default predicate therefore finds no delivery `checked`; Temrax's own
    measurement uses the interim predicate `merged-router-approval`. Lowers claim 7, REQ-OBS-001 and
    REQ-OBS-005.
-   **Closed in M4.11a** ([the verify command](../design/verify-command.md)): the source reads the
-   verify result format version 1 as adapter version 2, and `temrax observe --verify-results`
-   binds live results to deliveries; the [P4 evidence](verify-evidence.md) restates claim 7 for
-   verification.
+   **Closed for reading in M4.11a** ([the verify command](../design/verify-command.md)): the
+   source reads the verify result format version 1 as adapter version 2, and `temrax observe
+--verify-results` binds live results to deliveries. The replay through every observer state
+   still uses the recorded example; the [P4 evidence](verify-evidence.md) names claim 7 for
+   verification partial for that reason.
 2. **The namespace declaration and the router.** The router does not consult the declaration. Its
    view stays unaffected because it is built from the objects of the two named commits only: the
    namespace's files are ignored by Git (the observer writes `.gitignore` with `*`) and its refs lie
