@@ -73,17 +73,18 @@ any dispatch; the approval binds it through the scaffold digest and records the 
 fields are optional; the loader fills `evidenceDefaults` for version 4 only, overrides cannot touch
 the section, and `evidenceSettings(config)` gives versions 1 to 3 the defaults.
 
-| Field                       | Meaning                                                                                                    | Default                 |
-| --------------------------- | ---------------------------------------------------------------------------------------------------------- | ----------------------- |
-| `verify.unknown`            | `broad` or `block` for unmapped inputs (REQ-VERIFY-003)                                                    | `broad`                 |
-| `verify.growthApproval`     | case growth in percent above which an approver decides (0–100000)                                          | 20                      |
-| `verify.effectLevel`        | `observing` or `required` (REQ-CONFIG-008, REQ-VERIFY-022)                                                 | `observing`             |
-| `git.approvalRef`           | ref of plan approvals (REQ-VERIFY-006)                                                                     | `refs/temrax/approvals` |
-| `git.markerRef`             | ref of the marker store (REQ-VCS-007)                                                                      | `refs/temrax/marker`    |
-| `collection.recommendAfter` | merges after which an aggregate run is recommended (1–10000)                                               | 10                      |
-| `store.destination`         | evidence store, `local` or `ci-artifact` (REQ-VERIFY-018)                                                  | `local`                 |
-| `stack.adapter`             | identifier of the installed stack adapter                                                                  | `node`                  |
-| `stack.checks`              | build and static kinds the adapter must plan (`build`, `format`, `lint`, `typecheck`, each once; claim 11) | absent (none required)  |
+| Field                       | Meaning                                                                                                    | Default                    |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `verify.unknown`            | `broad` or `block` for unmapped inputs (REQ-VERIFY-003)                                                    | `broad`                    |
+| `verify.growthApproval`     | case growth in percent above which an approver decides (0–100000)                                          | 20                         |
+| `verify.effectLevel`        | `observing` or `required` (REQ-CONFIG-008, REQ-VERIFY-022)                                                 | `observing`                |
+| `verify.stateDir`           | slot state folder of verify runs, by the name rule of `execution.slots.stateDir` (REQ-SUP-005)             | `execution.slots.stateDir` |
+| `git.approvalRef`           | ref of plan approvals (REQ-VERIFY-006)                                                                     | `refs/temrax/approvals`    |
+| `git.markerRef`             | ref of the marker store (REQ-VCS-007)                                                                      | `refs/temrax/marker`       |
+| `collection.recommendAfter` | merges after which an aggregate run is recommended (1–10000)                                               | 10                         |
+| `store.destination`         | evidence store, `local` or `ci-artifact` (REQ-VERIFY-018)                                                  | `local`                    |
+| `stack.adapter`             | identifier of the installed stack adapter                                                                  | `node`                     |
+| `stack.checks`              | build and static kinds the adapter must plan (`build`, `format`, `lint`, `typecheck`, each once; claim 11) | absent (none required)     |
 
 Refs are `refs/` and 1 to 16 lowercase segments of letters and digits joined by single `.`, `_` or `-`,
 at most 255 characters, never below `heads/`, `tags/`, `remotes/` or `notes/`, never ending a segment

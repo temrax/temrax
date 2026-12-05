@@ -107,6 +107,20 @@ export function executionSettings(config: EffectiveConfig): ExecutionSettings {
 }
 
 /**
+ * The execution settings of verify runs: those of `executionSettings(config)`, with the slot state
+ * folder `evidence.verify.stateDir` where version 4 names one, so verify runs and other holders of
+ * `execution.slots` do not wait for each other. Absent, and in versions 1 to 3, the folder is
+ * `execution.slots.stateDir`. The schema reads both names by one rule; `slotStateLocation` checks
+ * the folder again where it is used.
+ */
+export function verifyExecutionSettings(config: EffectiveConfig): ExecutionSettings {
+  const settings = executionSettings(config);
+  const stateDir = config.schemaVersion === 4 ? config.evidence.verify.stateDir : undefined;
+  if (stateDir === undefined) return settings;
+  return Object.freeze({ ...settings, slots: Object.freeze({ ...settings.slots, stateDir }) });
+}
+
+/**
  * Pairs each configured resource with the supplied adapter of its provider, so a replacement
  * adapter, a stub included, needs no change to slots. A provider without an adapter, or an adapter
  * that names another provider, refuses `invalid_reference`.
