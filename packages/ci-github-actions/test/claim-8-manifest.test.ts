@@ -81,8 +81,9 @@ test('claim 8 at the shard manifest: a version other than 1 is refused at collec
     );
     assert.equal(store.entries.size, 0, `${name}: nothing is stored`);
   }
-  // The valid twin, also with the manifest written with white space, collects green.
-  for (const valid of [text, JSON.stringify(manifest, null, 2) + '\n']) {
+  // The valid twins collect green: the exact text, white space around it, and the integer 1 as the
+  // reader takes it written 1.0 (raw text through the collection, never an object).
+  for (const valid of [text, JSON.stringify(manifest, null, 2) + '\n', withVersion('1.0')]) {
     run.artifacts[0]!.bytes = archive(valid);
     const collection = await adapter.collect(record, memoryStore());
     assert.ok(collection.state === 'completed' && collection.green);
