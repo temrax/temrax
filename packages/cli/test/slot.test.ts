@@ -300,7 +300,7 @@ test('a run that waits emits the wait reason slot or host into the observation i
       '--',
       ...gated(latch),
     );
-    let waiter!: ReturnType<typeof slot>;
+    let waiter: ReturnType<typeof slot> | undefined;
     try {
       await until(
         async () =>
@@ -326,11 +326,13 @@ test('a run that waits emits the wait reason slot or host into the observation i
           1,
       );
     } finally {
-      // Also when an observation failed: the holder is released and a failing test leaves none behind.
+      // Also when an observation failed: the holder is released and every started command is
+      // drained before the folder goes; a failure of the test stays the test's own error.
       rmSync(latch, { force: true });
+      await Promise.allSettled([holder, waiter]);
     }
     assert.equal((await holder).exit, EXIT.passed);
-    return waiter;
+    return waiter!;
   };
   // Behind a load hold, a load request waits for a slot.
   const load = await both([], []);
@@ -476,6 +478,7 @@ test('the operator release: refused for a living holder, logged and released for
     assert.deepEqual([living.line.outcome, living.line.reason], ['refused', 'holder_living']);
   } finally {
     rmSync(latch, { force: true });
+    await Promise.allSettled([running]);
   }
   assert.equal((await running).exit, EXIT.passed);
   // Nothing more was logged.
