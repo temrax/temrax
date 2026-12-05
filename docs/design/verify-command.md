@@ -63,8 +63,14 @@ execution settings, so verify shares the host's load slots.
 configuration, so every obligation runs fresh and the result names `tier_unqualified`. The mechanism
 is shown with a demonstration grant only in the P4 evidence; no adapter has a real grant.
 
-Not here: `--ci-shard` (the CI adapter's shard command), the aggregate run and the recheck, which
-the library offers and later packages put behind the command.
+**Recheck and aggregate run (M4.21).** `recheck` puts `recheck` of `@temrax/verify` behind the
+command without execution (no slot, no listing, no step; the adapter answers `layout` and `affected`
+only); `aggregate` is `run` between `startAggregate` and `finishAggregate` of the base's marker
+store, on the owner's assignment of exactly the window (`--assign-candidate` = `HEAD`, `--base` =
+the marker's last green commit); `aggregate-status` and `aggregate-release` read the marker and
+free a running one by its run. Options and outputs are in the CLI documentation.
+
+Not here: `--ci-shard` (the CI adapter's shard command).
 
 ## Doctor
 

@@ -11,7 +11,9 @@ the acceptance of milestone M4.
 
 - **Evidence commit:** `e5b7fd0`, `main` after [M4.11a](https://github.com/temrax/temrax/pull/87).
   Commits after it change only this record, the gap note it closes and the package row. Every run
-  below ran at it: the suite, the case files, the counter-tests and the real workload.
+  below ran at it: the suite, the case files, the counter-tests and the real workload. After it,
+  M4.21 put the recheck and the aggregate run behind `temrax verify` and added the claim 7 cases
+  with live results; the claim 7 section names where those ran.
 - **CI at the evidence commit:** [run 47525630079](https://github.com/temrax/temrax/actions/runs/47525630079)
   on `main`, all 23 jobs passed.
 - **Stage:** verification is not in Temrax's own use at the evidence commit. It enters as
@@ -192,7 +194,7 @@ the `synthetic-suite` job passed 13 of 13.
   qualified or the adapter's answer leaves a test uncovered (`cli/test/verify-plan.test.ts`,
   `cli/test/doctor-verify.test.ts`, in the suite).
 
-## Claim 7, verification part: live results read; the observer-state replay still recorded
+## Claim 7, verification part: live results through every observer state
 
 **Row: partial.** Claim 7 asks that observation never blocks or alters verification evidence:
 verification results equal with a healthy, an absent and a broken observer, evidence reusable
@@ -203,19 +205,34 @@ during namespace writes, an invalid record excluded and disclosed while delivery
   format's own reader and keeps reading the recorded format `recorded-1`
   (`telemetry/test/verify-result.test.ts`, 10 of 10 at the evidence commit); `temrax observe
 --verify-results` binds them to deliveries, and a foreign, partial or recorded-format file among
-  them is a gap, never an outcome; under the default predicate a delivery with a green, bound,
-  gate-valid live result before its merge is `checked`, and its twin without the result is not
-  (`cli/test/observe.test.ts`, in the suite). This closes gap 1 of the observer evidence as far as
-  it concerns reading: `temrax observe` now reads verification results.
-- **Shown for the recorded format only:** `cli/test/claim-7.test.ts` (4 of 4) replays the recorded
-  example `verify-result-recorded.json` through the observer in every state (absent, healthy,
-  unwritable destination, corrupt journal, failing inbox, invalid record) and checks the result
-  files byte-identical in each; its router cases compare results with a healthy, an absent and a
-  broken observer and keep the view binding during namespace writes.
-- **Missing:** the same replay with a live result of format version 1, and a comparison of a real
-  `temrax verify run` under each observer state. By construction `temrax verify` neither calls
-  the observer nor reads the namespace (it writes its result file, which `temrax observe` reads
-  later), but no test at the evidence commit shows it.
+  them is a gap, never an outcome (`cli/test/observe.test.ts`, in the suite). This closes gap 1 of
+  the observer evidence as far as it concerns reading: `temrax observe` now reads verification
+  results.
+- **Shown with a real run in every observer state** (`cli/test/claim-7.test.ts`, added after the
+  evidence commit by M4.21; on the Windows 11 host and in the suite on Linux CI and Windows Server
+  CI of that pull request): one invented project is verified by `temrax verify approve` and `run`
+  with the observer absent, healthy, with an unwritable destination, a corrupt journal, a failing
+  inbox and invalid inbox records, each set up in the verified repository before the run. Exit,
+  verdict, counts, obligations and plan of every run equal those of the run without an observer,
+  and so does its result file in every field but the run pseudonym, its times and the approval
+  digest (each run stores its own approval). Each live result is then read as the
+  `verify-result` source, emitted and collected into the file and the Git-ref destination with
+  the outcome the state allows, and stays byte-identical; with a healthy observer the journal holds
+  its `verification_outcome` (`passed`, `gateValid` `null`, its candidate). The recorded example
+  `verify-result-recorded.json` is replayed the same way, and the router cases compare results with
+  a healthy, an absent and a broken observer and keep the view binding during namespace writes.
+- **Shown under the default predicate with live results** (same file): one delivery with an
+  approving router review of its merged head, and `temrax verify run` of that head. A passed run of
+  effect level `required` is bound to the delivery and makes it `checked`; the same passed run in
+  `observing` mode (`gateValid` `null`) is bound and not counted (`verification_not_green`); a run
+  under an approval the store does not hold is recorded `blocked`, bound and not counted
+  (`verification_not_green`); without a result the delivery is `verification_missing`; a live
+  result cut short is a gap (`source/invalid_record`), never an outcome, and the delivery is judged
+  as without it.
+- **Missing:** evidence reused while the namespace is written during a run: reuse is enabled for no
+  adapter (claim 3), and the observer states above are set up before each run, not written during
+  it. By construction `temrax verify` neither calls the observer nor reads the namespace (it writes
+  its result file, which `temrax observe` reads later).
 
 Read of the real results on the Windows 11 host at the evidence commit: the five result files the
 host held (four `passed`, and one `blocked` from a run of the delivery package before its journal
@@ -268,13 +285,14 @@ checkout, read after the plans and checked unchanged.
    checkout refuses `dirty_tree` until it is removed.
 5. **Observing results are never gate-valid.** A result of effect level `observing` carries
    `gateValid` `null`, so the default predicate never counts it green.
-6. **Not in the command yet:** the CI shard, the aggregate run and the recheck, which the library
-   offers; a run that stops before a base plan exists records no result.
+6. **Not in the command yet:** the CI shard, which the library offers (the recheck and the
+   aggregate run are in it since M4.21); a run that stops before a base plan exists records no
+   result.
 
 ## Open gaps
 
 1. **Team mode** (claims 2 and 11 in part): team approval and the server's own plan are later
    phases.
 2. **Claim 3 enabled for no adapter:** a real grant needs bench acceptance evidence.
-3. **Claim 7 for live verification results** (verification part partial): the observer-state replay
-   with a live result of format version 1 and a real run under each observer state.
+3. **Claim 7 for live verification results** (verification part partial): evidence reused while
+   the namespace is written during a run, which needs reuse enabled for an adapter (gap 2).

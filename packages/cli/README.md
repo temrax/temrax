@@ -292,6 +292,11 @@ temrax verify approve --repository <dir> --base <commit> --contract <file> [tool
                       [--growth-initial <digest>] [--growth-previous <digest>] [--growth-approved]
 temrax verify run     --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest>
+temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
+                      --approval <digest> --assign-candidate <commit>
+temrax verify recheck --repository <dir> --base <commit> --green <digest> [--git <file>]
+temrax verify aggregate-status  --repository <dir> --base <commit> [--git <file>]
+temrax verify aggregate-release --repository <dir> --base <commit> --run <run> [--git <file>]
 tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 ```
 
@@ -346,8 +351,32 @@ approval ref), `results/<run pseudonym>/verify-result.json` (the recorded result
 `temrax observe --verify-results`) and `jobs` (job directories of the adapter and the listings).
 A store destination other than `local` is refused (`store_unsupported`).
 
-Not in this command yet: the CI shard (`--ci-shard`), the aggregate run and the recheck.
 A run stopped before a base plan exists (the plan stage) records no verify result.
+
+**Recheck** (REQ-VERIFY-009, the `--check --execution-plan` of the requirement): whether the green
+record `--green` applies to the checkout's `HEAD`, the green head itself or the merge of exactly
+that head onto `--base`, decided by `recheck` of `@temrax/verify` without execution. It opens no
+slot, runs no listing and starts no step; the installed adapter is asked only `layout` and
+`affected` for the paths the base moved by. The rules come from `--base`; the checkout must be
+exactly `HEAD`'s tree (`dirty_tree` otherwise). Exit 0 `holds` with the moved paths, exit 1
+`stale` with the reason (`green_missing`, `head_not_merged`, `test_impact`, …) and its detail. At
+tier 1 (`node`, `python`) every move of the base has a test impact.
+
+**Aggregate run** (REQ-VERIFY-014, REQ-VERIFY-015 single-user part): `aggregate` is `run` over the
+window from `--base` to `HEAD` between `startAggregate` and `finishAggregate` of the marker store at
+the base's `git.markerRef`. It starts only on the owner's assignment of exactly that window:
+`--assign-candidate` must be `HEAD` and `--base` the marker's last green commit (or, before the
+first run, the assigned start), no other run may be marked running, and the marker is written by
+compare-and-set; a refused start exits 1 with `stage` `aggregate` and runs nothing. The marker
+moves to `HEAD` only for the run's own checked green record, bound to the window, whose approval
+runs every group and whose plan covers the whole tree; anything else frees the marker and keeps
+the last green commit. The output adds `aggregate` (window, number of merges, end); exit 0 only
+when the marker moved. `aggregate-status` prints the marker's revision, last green commit, the
+merges since it up to `HEAD`, whether `collection.recommendAfter` recommends a run (it never
+starts one) and the running run. `aggregate-release` is the operator's release of the running
+marker of `--run` (exit 1 `not_running` or `marker_moved` otherwise); the last green commit stays.
+
+Not in this command yet: the CI shard (`--ci-shard`).
 
 ## `temrax observe`
 

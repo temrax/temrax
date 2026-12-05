@@ -1,5 +1,6 @@
-// `temrax verify`: plan, approve and run a verification of a checkout through `@temrax/verify`
-// (REQ-CORE-005 verify part). Operations and options are allow-lists; every rule comes from the
+// `temrax verify`: plan, approve and run a verification of a checkout through `@temrax/verify`, and
+// the aggregate run of a window (REQ-CORE-005 verify part; the recheck and the marker operations are
+// in `verify-marker.ts`). Operations and options are allow-lists; every rule comes from the
 // base's configuration read from Git (claim 11), the stack adapter runs from this installation
 // through the supervisor, and every step runs in a slot hold. Command-line arguments and the
 // contract file are the external boundary; calls between Temrax modules are trusted.
