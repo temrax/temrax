@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 /** A query that hangs fails the test (as a thrown timeout) instead of blocking its event loop. */
-const QUERY_LIMIT_MS = 30000;
+const QUERY_LIMIT_MS = 10000;
 
 function windowsStart(pid: number): string | null {
   const powershell = join(
