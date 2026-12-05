@@ -7,8 +7,9 @@ read from the base commit of each pull request:
 
 - [`temrax.pin.json`](../../temrax.pin.json): the pin, a tag and its commit (REQ-DIST-006).
 - [`temrax.config.json`](../../temrax.config.json): the stage plan (`delivery.stages`), the
-  review configuration of the router, since configuration version 2 the observation settings, and
-  since version 3 the slot settings of pinned reviews.
+  review configuration of the router, since configuration version 2 the observation settings,
+  since version 3 the slot settings of pinned reviews, and since version 4 the evidence settings of
+  verify.
 
 ## Stage plan
 
@@ -25,11 +26,12 @@ Both are rule pull requests. The table equals the configuration records; a test 
 | `router`    | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
 | `observer`  | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
 | `slots`     | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
+| `verify`    | 4           | observing | 2026-12-05 | `pin-6`  | [verify-evidence.md](verify-evidence.md), [verify in own use](#verify-in-own-use)                                          |
 
 <!-- stage-plan:end -->
 
-Not yet built, so not in the plan: `verify` (4), `review` and `gate` (5), the procedure pack with
-the client adapters (6) and the team gate (7). The supervisor is no step of its own; it runs under
+Not yet built, so not in the plan: `review` and `gate` (5), the procedure pack with the client
+adapters (6) and the team gate (7). The supervisor is no step of its own; it runs under
 the router.
 
 **The router is required.** Since `pin-3` the pinned router is the required review route of

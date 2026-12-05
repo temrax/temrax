@@ -20,13 +20,28 @@ function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
     (layer === undefined || error.layer === layer);
 }
 
-test("T3: this repository's own configuration stays version 3 under the version-4 reader", () => {
+test("T3: this repository's own configuration is version 4 since pin-6, with the verify values", () => {
   const text = read('../../../temrax.config.json');
-  assert.equal(parseConfig(text).schemaVersion, 3);
+  assert.equal(parseConfig(text).schemaVersion, 4);
   const effective = resolveConfig({ project: text });
-  assert.equal(effective.schemaVersion, 3);
-  assert.equal(Object.hasOwn(effective, 'evidence'), false);
-  assert.equal(evidenceSettings(effective), evidenceDefaults);
+  assert.equal(effective.schemaVersion, 4);
+  // Verify observes, in a slot folder of its own and with the two check kinds this repository can
+  // pass; every other value is the default.
+  assert.deepEqual(evidenceSettings(effective), {
+    ...evidenceDefaults,
+    verify: { ...evidenceDefaults.verify, effectLevel: 'observing', stateDir: 'verify' },
+    stack: { adapter: 'node', checks: ['typecheck', 'format'] },
+  });
+  // The execution settings are the ones of version 3, unchanged.
+  assert.deepEqual(executionSettings(effective), {
+    slots: {
+      ...executionDefaults.slots,
+      load: 1,
+      acquisitionDeadlineMs: 3600000,
+      stateDir: 'pinned-review',
+    },
+    resources: [],
+  });
 });
 
 test('T2: version 1 to 3 projects resolve exactly as before, without evidence', () => {

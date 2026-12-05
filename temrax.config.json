@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 3,
+  "schemaVersion": 4,
   "router": {
     "route": "api-first",
     "assignments": [
@@ -48,6 +48,16 @@
       "stateDir": "pinned-review"
     }
   },
+  "evidence": {
+    "verify": {
+      "effectLevel": "observing",
+      "stateDir": "verify"
+    },
+    "stack": {
+      "adapter": "node",
+      "checks": ["typecheck", "format"]
+    }
+  },
   "delivery": {
     "stages": [
       {
@@ -84,6 +94,13 @@
         "date": "2026-12-04",
         "evidence": "docs/delivery/slots-evidence.md",
         "decision": "owner decision after the M3 acceptance, pin pin-5, pull request #59"
+      },
+      {
+        "component": "verify",
+        "stage": "observing",
+        "date": "2026-12-05",
+        "evidence": "docs/delivery/verify-evidence.md",
+        "decision": "owner decision after the M4 acceptance, pin pin-6, pull request #96"
       }
     ]
   }
