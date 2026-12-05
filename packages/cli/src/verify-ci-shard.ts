@@ -8,7 +8,7 @@
 // approval, base or contract head, so no step can pass admission there, and no step runs outside an
 // admitted plan. Every obligation of the shard is reported `blocked` with no evidence, so a
 // collection of the run is never green (fail closed); running a shard's steps in CI is later work.
-import { lstatSync, mkdirSync } from 'node:fs';
+import { lstatSync, mkdirSync, realpathSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { writeShardResult } from '@temrax/ci-github-actions';
 import { parseCiRecord, type CiShardResult } from '@temrax/schema/ci';
@@ -30,6 +30,14 @@ const COMMIT = /^[0-9a-f]{40}$/u;
 const RUN_ID = /^[1-9][0-9]{0,15}$/u;
 const SHARD = /^[1-9][0-9]?$/u;
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/u;
+
+function canonical(path: string): string | null {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return null;
+  }
+}
 
 function entryExists(path: string): boolean {
   try {
@@ -55,8 +63,13 @@ export async function ciShard(host: Host, options: ParsedOptions): Promise<ExitC
     throw new CliRefusal('invalid_option', 'option --ci-out takes a folder name in the checkout');
   const git = gitExecutable(host, options);
   const workspace = variable(host, 'GITHUB_WORKSPACE', null);
-  if (!isAbsolute(workspace) || workspace.includes('\0'))
-    throw new CliRefusal('ci_environment', 'the job variable GITHUB_WORKSPACE is no absolute path');
+  // One root for Git, the tree check and the artifact folder: the workspace as the operating system
+  // resolves it. A path with `..`, a link or another spelling on its way is refused, never resolved.
+  if (!isAbsolute(workspace) || workspace.includes('\0') || canonical(workspace) !== workspace)
+    throw new CliRefusal(
+      'ci_environment',
+      'the job variable GITHUB_WORKSPACE is no canonical path',
+    );
   const sha = variable(host, 'GITHUB_SHA', COMMIT);
   const repository = variable(host, 'GITHUB_REPOSITORY', REPOSITORY);
   const run = variable(host, 'GITHUB_RUN_ID', RUN_ID);

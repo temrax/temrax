@@ -16,7 +16,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { CiRefusal } from '@temrax/core/ci';
 import { actionsApi, artifactName, githubActionsCi } from '@temrax/ci-github-actions';
@@ -133,6 +133,8 @@ test('a result attributed to another run is refused at collection', async (t) =>
 
 test('a request, a CI variable or a checkout that does not belong is refused and nothing is written', async (t) => {
   const { world, record, shard } = await dispatchedWorld(t);
+  const alias = join(world.root, 'alias');
+  symlinkSync(world.repository, alias, 'junction');
   const other = { ...record, head: 'b2'.repeat(20) };
   const refused: [string, number, Record<string, string | undefined>, string][] = [
     ['another head', 1, { GITHUB_SHA: 'b2'.repeat(20) }, 'ci_unbound'],
@@ -162,6 +164,15 @@ test('a request, a CI variable or a checkout that does not belong is refused and
     ['a short head', 1, { GITHUB_SHA: record.head.slice(0, 12) }, 'ci_environment'],
     ['a run that is no number', 1, { GITHUB_RUN_ID: '12a' }, 'ci_environment'],
     ['a relative workspace', 1, { GITHUB_WORKSPACE: 'repository' }, 'ci_environment'],
+    // The workspace as written must be the one the operating system resolves: a `..` or a link on
+    // the way would let Git and the artifact folder see different folders.
+    [
+      'a workspace through a parent step',
+      1,
+      { GITHUB_WORKSPACE: `${world.repository}${sep}..${sep}repository` },
+      'ci_environment',
+    ],
+    ['a workspace through a link', 1, { GITHUB_WORKSPACE: alias }, 'ci_environment'],
   ];
   for (const [name, index, change, code] of refused) {
     const job = await shard(index, change);

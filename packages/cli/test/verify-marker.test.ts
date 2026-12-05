@@ -439,3 +439,48 @@ test('aggregate: a refused start runs no listing of the candidate; the accepted 
   const stored = (await readMarker(markers)).marker;
   assert.deepEqual([stored?.running, stored?.lastGreen], [null, null]);
 });
+
+test('aggregate: a failure anywhere after the start ends the command with its own marker freed', async (t) => {
+  // The listing's execution fails as a host failure would (no result at all): the command ends
+  // with a failure, and the marker it started is not left running.
+  const world = makeWorld(t, {
+    config: { schemaVersion: 4, evidence: { stack: { adapter: 'python' } } },
+    candidateFiles: {
+      'test_example.py': 'def test_example():\n    pass\n',
+      '.gitignore': '.temrax/\n',
+    },
+  });
+  const contract = world.file('contract.json', JSON.stringify(CONTRACT));
+  const host = {
+    ...world.host,
+    execution: (slot: string) =>
+      slot.endsWith('listing')
+        ? async () => {
+            throw new Error('invented host failure');
+          }
+        : world.host.execution(slot),
+  };
+  const line = [
+    'verify',
+    'aggregate',
+    '--repository',
+    world.repository,
+    '--base',
+    world.base,
+    '--contract',
+    contract,
+    '--git',
+    gitPath(),
+    '--python',
+    process.execPath,
+    '--approval',
+    'e'.repeat(64),
+    '--assign-candidate',
+    world.candidate,
+  ];
+  assert.equal(await run(line, host), EXIT.failed);
+  const markers = gitMarkerStore({ repository: world.repository, git: gitPath(), ref: MARKER_REF });
+  const stored = (await readMarker(markers)).marker;
+  // Started (revision 1) and freed (revision 2); the last green commit stays.
+  assert.deepEqual([stored?.revision, stored?.running, stored?.lastGreen], [2, null, null]);
+});

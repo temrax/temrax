@@ -437,6 +437,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   // marker store, and before anything of the candidate runs (a listing imports its tests): nothing
   // runs when the start is refused, and every way out after the start frees its own marker.
   let window: AggregateToken | null = null;
+  let journal: string | null = null;
   try {
     planned = await planCandidate({
       host,
@@ -447,6 +448,8 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       profileDigest,
       places,
     });
+    if (operation === 'run' || operation === 'aggregate')
+      journal = await journalFolder(candidate, approvalStore(planned).ref, places);
     if (operation === 'aggregate') {
       const started = await startWindow({
         planned,
@@ -486,136 +489,132 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
       throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
     throw error;
   }
+  if (window === null) return afterStart();
   try {
-    inventory = await countInventory(host, planned, profile, places);
-    count = countCases(planned.basePlan, inventory);
+    return await afterStart();
   } catch (error) {
     await freeWindow();
-    if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
-      throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
     throw error;
   }
-  const view = planView(planned, request.contract);
 
-  if (operation === 'plan' || operation === 'approve') {
-    if (count.outcome !== 'counted') {
-      host.write(
-        JSON.stringify({
-          ...head,
-          exit: EXIT.domainBlocked,
-          outcome: 'blocked',
-          stage: 'inventory',
-          reason: 'inventory_missing',
-          plan: view,
-          steps: count.steps,
-        }),
-      );
-      return EXIT.domainBlocked;
+  /** Counting, approving or running, after planning and, for an aggregate run, its start. */
+  async function afterStart(): Promise<ExitCode> {
+    try {
+      inventory = await countInventory(host, planned, profile, places);
+      count = countCases(planned.basePlan, inventory);
+    } catch (error) {
+      if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
+        throw new CliRefusal('verify_refused', `verification refused: ${error.code}`);
+      throw error;
     }
-    const scaffold = scaffoldOf(planned, request, profileDigest, count);
-    const cases = { total: count.inventory.total, notListable: count.notListable.length };
-    if (operation === 'plan') {
+    const view = planView(planned, request.contract);
+
+    if (operation === 'plan' || operation === 'approve') {
+      if (count.outcome !== 'counted') {
+        host.write(
+          JSON.stringify({
+            ...head,
+            exit: EXIT.domainBlocked,
+            outcome: 'blocked',
+            stage: 'inventory',
+            reason: 'inventory_missing',
+            plan: view,
+            steps: count.steps,
+          }),
+        );
+        return EXIT.domainBlocked;
+      }
+      const scaffold = scaffoldOf(planned, request, profileDigest, count);
+      const cases = { total: count.inventory.total, notListable: count.notListable.length };
+      if (operation === 'plan') {
+        host.write(
+          JSON.stringify({
+            ...head,
+            exit: EXIT.passed,
+            outcome: 'planned',
+            plan: view,
+            inventory: cases,
+            scaffold: recordDigest(scaffold),
+          }),
+        );
+        return EXIT.passed;
+      }
+      const approval = approvalOf(planned, request, scaffold);
+      let digest: string;
+      try {
+        digest = await storeApproval(approvalStore(planned), {
+          contract: request.contract,
+          basePlan: planned.basePlan,
+          scaffold,
+          approval,
+        });
+      } catch (error) {
+        if (error instanceof VerifyRefusal)
+          throw new CliRefusal('approval_refused', `the approval was not stored: ${error.code}`);
+        throw error;
+      }
       host.write(
         JSON.stringify({
           ...head,
           exit: EXIT.passed,
-          outcome: 'planned',
+          outcome: 'approved',
           plan: view,
           inventory: cases,
-          scaffold: recordDigest(scaffold),
+          scaffold: approval.scaffold,
+          approval: digest,
+          decisions: approval.decisions.map(({ group, decision, reason }) => ({
+            group,
+            decision,
+            reason,
+          })),
+          growth: { ...approval.growth, approver: approval.growth.approver !== null },
         }),
       );
       return EXIT.passed;
     }
-    const approval = approvalOf(planned, request, scaffold);
-    let digest: string;
-    try {
-      digest = await storeApproval(approvalStore(planned), {
-        contract: request.contract,
-        basePlan: planned.basePlan,
-        scaffold,
-        approval,
-      });
-    } catch (error) {
-      if (error instanceof VerifyRefusal)
-        throw new CliRefusal('approval_refused', `the approval was not stored: ${error.code}`);
-      throw error;
-    }
+
+    // `run` and `aggregate`: the inventory answer goes to the run as it is; a missing one blocks it
+    // there.
+    const layout = await planned.adapter.layout(planned.basePlan.changed);
+    mkdirSync(journal!, { recursive: true });
+    const verification = await verifyCandidate(runId, layout);
+    const end =
+      window === null
+        ? null
+        : await finishWindow(planned, places, journal!, window, verification.green);
+    const file = writeResultFile(places, verification);
+    // The aggregate run's answer allows only when the marker moved to its candidate.
+    const exit =
+      verification.blocks || (end !== null && end.outcome !== 'advanced')
+        ? EXIT.domainBlocked
+        : EXIT.passed;
     host.write(
       JSON.stringify({
         ...head,
-        exit: EXIT.passed,
-        outcome: 'approved',
+        exit,
+        outcome: verification.result.verdict,
         plan: view,
-        inventory: cases,
-        scaffold: approval.scaffold,
-        approval: digest,
-        decisions: approval.decisions.map(({ group, decision, reason }) => ({
-          group,
-          decision,
-          reason,
-        })),
-        growth: { ...approval.growth, approver: approval.growth.approver !== null },
+        ...runView(verification, planned),
+        ...(window === null
+          ? {}
+          : {
+              aggregate: {
+                since: window.since,
+                candidate: window.candidate,
+                merges: window.merges.length,
+                end,
+              },
+            }),
+        resultFile: file,
       }),
     );
-    return EXIT.passed;
+    return exit;
   }
-
-  // `run` and `aggregate`: the inventory answer goes to the run as it is; a missing one blocks it
-  // there.
-  const approvals = approvalStore(planned);
-  const journal = await journalFolder(candidate, approvals.ref, places);
-  let verification: Verification;
-  try {
-    const layout = await planned.adapter.layout(planned.basePlan.changed);
-    mkdirSync(journal, { recursive: true });
-    verification = await verifyCandidate(runId, layout);
-  } catch (error) {
-    await freeWindow();
-    throw error;
-  }
-  const end =
-    window === null
-      ? null
-      : await finishWindow(planned, places, journal, window, verification.green);
-  const file = writeResultFile(places, verification);
-  // The aggregate run's answer allows only when the marker moved to its candidate.
-  const exit =
-    verification.blocks || (end !== null && end.outcome !== 'advanced')
-      ? EXIT.domainBlocked
-      : EXIT.passed;
-  host.write(
-    JSON.stringify({
-      ...head,
-      exit,
-      outcome: verification.result.verdict,
-      plan: view,
-      ...runView(verification, planned),
-      ...(window === null
-        ? {}
-        : {
-            aggregate: {
-              since: window.since,
-              candidate: window.candidate,
-              merges: window.merges.length,
-              end,
-            },
-          }),
-      resultFile: file,
-    }),
-  );
-  return exit;
 
   /** A run that ended without a result frees its own marker; the last green commit stays. */
   async function freeWindow(): Promise<void> {
     if (window !== null)
-      await finishWindow(
-        planned,
-        places,
-        await journalFolder(candidate, approvalStore(planned).ref, places),
-        window,
-        null,
-      ).catch(() => null);
+      await finishWindow(planned, places, journal!, window, null).catch(() => null);
   }
 
   function verifyCandidate(
@@ -623,6 +622,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
     layout: Awaited<ReturnType<PlannedChange['adapter']['layout']>>,
   ): Promise<Verification> {
     const settings = executionSettings(planned.configuration.config);
+    const approvals = approvalStore(planned);
     return runVerification({
       admission: {
         candidate,
@@ -645,7 +645,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         tools: request.tools,
         environment: profile.environment,
         store: localEvidenceStore(places.evidence),
-        journal,
+        journal: journal!,
         host: executionHost(host, stateRoot, settings.slots.stateDir),
         records: { basePlan: planned.basePlan, contract: request.contract, approvals },
         // No grant: the installation has no protected grant configuration, so nothing is reused.
