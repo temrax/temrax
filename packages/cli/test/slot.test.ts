@@ -297,29 +297,35 @@ test('a run that waits emits the wait reason slot or host into the observation i
       '--',
       ...gated(go),
     );
-    await until(
-      async () =>
-        ((await slot(world, 'status', '--config-dir', root)).line.holds as unknown[]).length === 1,
-    );
-    const waiter = slot(
-      world,
-      'run',
-      '--cwd',
-      world.root,
-      '--config-dir',
-      root,
-      '--delivery',
-      'TOY.1',
-      ...second,
-      '--',
-      ...print('after'),
-    );
-    await until(
-      async () =>
-        ((await slot(world, 'status', '--config-dir', root)).line.waiting as unknown[]).length ===
-        1,
-    );
-    writeFileSync(go, '');
+    let waiter!: ReturnType<typeof slot>;
+    try {
+      await until(
+        async () =>
+          ((await slot(world, 'status', '--config-dir', root)).line.holds as unknown[]).length ===
+          1,
+      );
+      waiter = slot(
+        world,
+        'run',
+        '--cwd',
+        world.root,
+        '--config-dir',
+        root,
+        '--delivery',
+        'TOY.1',
+        ...second,
+        '--',
+        ...print('after'),
+      );
+      await until(
+        async () =>
+          ((await slot(world, 'status', '--config-dir', root)).line.waiting as unknown[]).length ===
+          1,
+      );
+    } finally {
+      // Also when an observation failed: a failing test leaves no holder behind.
+      writeFileSync(go, '');
+    }
     assert.equal((await holder).exit, EXIT.passed);
     return waiter;
   };
@@ -455,15 +461,18 @@ test('the operator release: refused for a living holder, logged and released for
   const go = join(world.root, 'go-living');
   const running = slot(world, 'run', '--cwd', world.root, '--', ...gated(go));
   let held = '';
-  await until(async () => {
-    const holds = (await slot(world, 'status')).line.holds as { acquisition: string }[];
-    held = holds[0]?.acquisition ?? '';
-    return held !== '';
-  });
-  const living = await slot(world, 'release', '--operator', held, '--reason', 'processes-ended');
-  assert.equal(living.exit, EXIT.domainBlocked);
-  assert.deepEqual([living.line.outcome, living.line.reason], ['refused', 'holder_living']);
-  writeFileSync(go, '');
+  try {
+    await until(async () => {
+      const holds = (await slot(world, 'status')).line.holds as { acquisition: string }[];
+      held = holds[0]?.acquisition ?? '';
+      return held !== '';
+    });
+    const living = await slot(world, 'release', '--operator', held, '--reason', 'processes-ended');
+    assert.equal(living.exit, EXIT.domainBlocked);
+    assert.deepEqual([living.line.outcome, living.line.reason], ['refused', 'holder_living']);
+  } finally {
+    writeFileSync(go, '');
+  }
   assert.equal((await running).exit, EXIT.passed);
   // Nothing more was logged.
   assert.equal(

@@ -563,20 +563,32 @@ test('a contender past its deadline is refused even when room appeared while it 
     { identity: realProbe(), pollMs: 20000, lockWaitMs: 300 },
   );
   const holder = await beside(root, { load: 1 }).acquire(load, label);
-  const waiter = pending(sleepy.acquire(load, { ...label, queued: () => void (queued = true) }));
-  await until(() => asleep || waiter.settled, 60000);
-  assert.equal(waiter.settled, false, 'the contender reached its sleep before its deadline');
-  await holder.release();
-  // The sleep ends at the deadline; the 10 s only end a wait a defect (a sleep of the whole poll
-  // interval) would leave hanging.
-  await until(() => woke, 10000);
-  const entry = (await api.status()).waiting[0];
-  assert.ok(entry, 'the contender is in the queue');
-  await until(() => Date.now() > Date.parse(entry.deadline));
-  wakeRead();
-  await until(() => waiter.settled);
-  assert.ok(waiter.error instanceof SlotRefusal && waiter.error.code === 'deadline_passed');
-  assert.equal((await api.status()).holds.length, 0);
+  const stop = new AbortController();
+  const waiter = pending(
+    sleepy.acquire(load, { ...label, queued: () => void (queued = true), signal: stop.signal }),
+  );
+  try {
+    await until(() => asleep || waiter.settled, 60000);
+    assert.equal(waiter.settled, false, 'the contender reached its sleep before its deadline');
+    await holder.release();
+    // The sleep ends at the deadline; the 10 s only end a wait a defect (a sleep of the whole poll
+    // interval) would leave hanging.
+    await until(() => woke, 10000);
+    const entry = (await api.status()).waiting[0];
+    assert.ok(entry, 'the contender is in the queue');
+    await until(() => Date.now() > Date.parse(entry.deadline));
+    wakeRead();
+    await until(() => waiter.settled);
+    assert.ok(waiter.error instanceof SlotRefusal && waiter.error.code === 'deadline_passed');
+    assert.equal((await api.status()).holds.length, 0);
+  } finally {
+    // A failing case leaves nothing behind: the gate opens, the contender is aborted and ends, and a
+    // hold it may have been given goes.
+    wakeRead();
+    stop.abort();
+    await until(() => waiter.settled);
+    await waiter.value?.release();
+  }
 });
 
 test('a hold runs or releases one step at a time in its process', async (t) => {
