@@ -63,6 +63,9 @@ importers:
 
   packages/cli:
     dependencies:
+      '@temrax/ci-github-actions':
+        specifier: workspace:0.0.0
+        version: link:../ci-github-actions
       '@temrax/core':
         specifier: workspace:0.0.0
         version: link:../core

@@ -44,6 +44,7 @@ export {
 export {
   changedPaths,
   commonDirectory,
+  isWorkingTreeClean,
   resolveCommit,
   treeOf,
   treePaths,

@@ -69,11 +69,22 @@ export interface Observed {
   files(folder: string): string[];
 }
 
-export function observed(world: World, config: unknown): Observed {
+/**
+ * The invented project. `lineFiles`, when given, are committed on the TOY.1 line in a commit of
+ * their own before its work commit (a project a verification can run on, for example).
+ */
+export function observed(
+  world: World,
+  config: unknown,
+  lineFiles: Readonly<Record<string, string>> = {},
+): Observed {
   const repository = join(world.root, 'observed');
   mkdirSync(repository);
   git(repository, null, 'init', '--quiet', '--initial-branch=main');
   writeFileSync(join(repository, 'temrax.config.json'), `${JSON.stringify(config)}\n`);
+  // A verification reads the base's configuration from Git: with line files it is committed.
+  const files = Object.entries(lineFiles);
+  if (files.length > 0) git(repository, null, 'add', '--', 'temrax.config.json');
   commit(repository, '2030-01-01T00:00:00Z', 'README.md', 'toy\n', 'toy start');
   const worktree = join(world.root, 'wt-toy-one');
   git(
@@ -90,6 +101,21 @@ export function observed(world: World, config: unknown): Observed {
   const registry =
     '| ID | Title | Status | PR |\n| --- | --- | --- | --- |\n| TOY.1 | toy | delivered | [#11](https://example.invalid/pull/11) |\n';
   commit(worktree, '2030-01-01T01:20:00Z', REGISTRY, registry, 'TOY.1 Claim');
+  if (files.length > 0) {
+    for (const [file, text] of files) {
+      put(worktree, file, text);
+      git(worktree, null, 'add', '--', file);
+    }
+    git(
+      worktree,
+      '2030-01-01T01:25:00Z',
+      'commit',
+      '--quiet',
+      '--no-gpg-sign',
+      '-m',
+      'TOY.1 Setup',
+    );
+  }
   commit(worktree, '2030-01-01T01:30:00Z', 'one.txt', 'one\n', 'TOY.1 Work');
   const merged = git(worktree, null, 'rev-parse', 'HEAD');
   git(repository, '2030-01-03T00:00:00Z', 'merge', '--squash', '--quiet', 'toy/one');

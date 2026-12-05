@@ -292,6 +292,12 @@ temrax verify approve --repository <dir> --base <commit> --contract <file> [tool
                       [--growth-initial <digest>] [--growth-previous <digest>] [--growth-approved]
 temrax verify run     --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest>
+temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
+                      --approval <digest> --assign-candidate <commit>
+temrax verify recheck --repository <dir> --base <commit> --green <digest> [--git <file>]
+temrax verify aggregate-status  --repository <dir> --base <commit> [--git <file>]
+temrax verify aggregate-release --repository <dir> --base <commit> --run <run> [--git <file>]
+temrax verify --ci-shard --ci-out <folder name> [--git <file>]
 tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 ```
 
@@ -346,8 +352,44 @@ approval ref), `results/<run pseudonym>/verify-result.json` (the recorded result
 `temrax observe --verify-results`) and `jobs` (job directories of the adapter and the listings).
 A store destination other than `local` is refused (`store_unsupported`).
 
-Not in this command yet: the CI shard (`--ci-shard`), the aggregate run and the recheck.
 A run stopped before a base plan exists (the plan stage) records no verify result.
+
+**Recheck** (REQ-VERIFY-009, the `--check --execution-plan` of the requirement): whether the green
+record `--green` applies to the checkout's `HEAD`, the green head itself or the merge of exactly
+that head onto `--base`, decided by `recheck` of `@temrax/verify` without execution. It opens no
+slot, runs no listing and starts no step; the installed adapter is asked only `layout` and
+`affected` for the paths the base moved by. The rules come from `--base`; the checkout must be
+exactly `HEAD`'s tree (`dirty_tree` otherwise). Exit 0 `holds` with the moved paths, exit 1
+`stale` with the reason (`green_missing`, `head_not_merged`, `test_impact`, …) and its detail. At
+tier 1 (`node`, `python`) every move of the base has a test impact.
+
+**Aggregate run** (REQ-VERIFY-014, REQ-VERIFY-015 single-user part): `aggregate` is `run` over the
+window from `--base` to `HEAD` between `startAggregate` and `finishAggregate` of the marker store at
+the base's `git.markerRef`. It starts only on the owner's assignment of exactly that window:
+`--assign-candidate` must be `HEAD` and `--base` the marker's last green commit (or, before the
+first run, the assigned start), no other run may be marked running, and the marker is written by
+compare-and-set; a refused start exits 1 with `stage` `aggregate` and runs nothing. The marker
+moves to `HEAD` only for the run's own checked green record, bound to the window, whose approval
+runs every group and whose plan covers the whole tree; anything else frees the marker and keeps
+the last green commit. The output adds `aggregate` (window, number of merges, end); exit 0 only
+when the marker moved. `aggregate-status` prints the marker's revision, last green commit, the
+merges since it up to `HEAD`, whether `collection.recommendAfter` recommends a run (it never
+starts one) and the running run. `aggregate-release` is the operator's release of the running
+marker of `--run` (exit 1 `not_running` or `marker_moved` otherwise); the last green commit stays.
+
+**CI shard** (REQ-VCS-008): `--ci-shard` is the shard job of a run dispatched through
+`@temrax/ci-github-actions`, as its workflow template runs it. It reads the `ci-dispatch` record from
+`TEMRAX_CI_REQUEST` with the record reader, the shard index from `TEMRAX_CI_SHARD` (it must name a
+shard of the record) and the job's `GITHUB_WORKSPACE`, `GITHUB_SHA`, `GITHUB_REPOSITORY` and
+`GITHUB_RUN_ID`, each in a fixed form; the job must run the record's repository at its head, and the
+checkout must be exactly that head's tree (`ci_environment`, `ci_request_refused`, `ci_unbound`,
+exit 3, nothing written). `--ci-out` is one folder name inside the checkout. It then writes the
+shard's `ci-shard-result` with `writeShardResult`, bound to the record's repository, head and
+nonce, the run and exactly the steps dealt to the shard, and exits 1. **It executes nothing:** the
+record names steps by identity only, and the CI checkout holds no plan approval, base or contract
+head, so no step can pass admission there. Every obligation is reported `blocked` with no evidence,
+so a collection of the run is never green. Running a shard's steps in CI, and dispatching from this
+command, are later work.
 
 ## `temrax observe`
 
