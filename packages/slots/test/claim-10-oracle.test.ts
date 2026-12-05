@@ -22,7 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executionDefaults, type ExecutionSettings } from '@temrax/core/execution';
 import { openSlots, SlotRefusal } from '../src/index.ts';
-import { processStamp } from './support/process-stamp.ts';
+import { writerStamp } from './support/process-stamp.ts';
 
 type Slots = ReturnType<typeof openSlots>;
 type Hold = Awaited<ReturnType<Slots['acquire']>>;
@@ -72,14 +72,14 @@ function isAlive(pid: number): boolean {
 }
 
 /**
- * Whether the process that had `stamp` at `pid` is gone. The system hands a freed PID to the next
- * new process at once, so a PID that still answers may belong to another process; only the same
- * start time and command line mean that the protected process itself outlived its end. No stamp
- * means the process was already gone when it was first looked at (a process that took its PID
- * over has no `pidFile` in its command line and gives no stamp either).
+ * Whether the process that wrote `pidFile` and had `stamp` (its start time, see `writerStamp`) is
+ * gone. The system hands a freed PID to the next new process at once, so a PID that still answers
+ * may belong to another process; only the same start time means that the protected process itself
+ * outlived its end. No stamp means the process was already gone when it was first looked at (a
+ * process that took its PID over started after the file was written and gives no stamp either).
  */
 function isGone(pid: number, pidFile: string, stamp: string | null): boolean {
-  return stamp === null || !isAlive(pid) || processStamp(pid, pidFile) !== stamp;
+  return stamp === null || !isAlive(pid) || writerStamp(pid, pidFile) !== stamp;
 }
 
 /** The README asks for a state root only the user may write; on Linux a temporary folder is one. */
@@ -1119,7 +1119,7 @@ test(
     const runRef = runner.send('run', { id: 'hold', command: protectedRun.command });
     const pid = await pidFrom(protectedRun.pidFile, 15000);
     assert.ok(isAlive(pid));
-    const stamp = processStamp(pid, protectedRun.pidFile);
+    const stamp = writerStamp(pid, protectedRun.pidFile);
     assert.ok(stamp !== null, 'the protected process is not known to the operating system');
     assert.equal(await runner.refusedRelease('hold'), 'run_active');
     await sleep(300);
@@ -1194,7 +1194,7 @@ test(
     const run = sleeper(fx.work, 'limited');
     const outcome = hold.run(run.command);
     const pid = await pidFrom(run.pidFile, 15000);
-    const stamp = processStamp(pid, run.pidFile);
+    const stamp = writerStamp(pid, run.pidFile);
     const result = await outcome;
     const endedAt = Date.now();
     assert.equal(result.outcome, 'ended', JSON.stringify(result));
