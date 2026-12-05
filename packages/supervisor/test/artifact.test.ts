@@ -11,12 +11,14 @@ import {
   chmodSync,
   copyFileSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
   statSync,
   symlinkSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { basename, dirname, join, sep } from 'node:path';
@@ -384,6 +386,65 @@ test('pruning removes only versions no live job references', supported, (t) => {
   assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), []);
   assert.ok(existsSync(starting.path));
 });
+
+test(
+  'pruning compares whole milliseconds: age 0 prunes at once, a positive age keeps',
+  supported,
+  (t) => {
+    freshHelperStore(t);
+    const current = provisionHelper(invented('invented current').builder);
+    const variant = variantFolder(checker);
+    // A version provisioned at an instant with a fraction of a millisecond, and a clock injected
+    // as the whole millisecond of that instant: no timing luck, no real clock.
+    const published = (label: string, instantMs: number) => {
+      const version = provisionHelper(invented(label).builder);
+      const instantSeconds = instantMs / 1000;
+      utimesSync(join(variant, version.key), instantSeconds, instantSeconds);
+      return { version, whole: Math.floor(lstatSync(join(variant, version.key)).mtimeMs) };
+    };
+    const instant = 1_700_000_000_000.6;
+    const cases: {
+      label: string;
+      clock: (whole: number) => number;
+      minimum: number;
+      pruned: boolean;
+    }[] = [
+      { label: 'same millisecond, minimum 0', clock: (w) => w, minimum: 0, pruned: true },
+      { label: 'same millisecond, minimum 1', clock: (w) => w, minimum: 1, pruned: false },
+      { label: 'one below the minimum', clock: (w) => w + 999, minimum: 1000, pruned: false },
+      { label: 'exactly the minimum', clock: (w) => w + 1000, minimum: 1000, pruned: true },
+      {
+        label: 'time ahead of the clock, minimum 0',
+        clock: (w) => w - 5000,
+        minimum: 0,
+        pruned: true,
+      },
+      {
+        label: 'time ahead of the clock, minimum 1',
+        clock: (w) => w - 5000,
+        minimum: 1,
+        pruned: false,
+      },
+    ];
+    for (const { label, clock, minimum, pruned } of cases) {
+      const { version, whole } = published(`invented ${label}`, instant);
+      const removed = pruneHelpers(variant, current.key, checker, minimum, clock(whole));
+      assert.equal(removed.includes(version.key), pruned, label);
+      assert.equal(existsSync(join(variant, version.key)), !pruned, label);
+      // Each case stands alone: a kept version is removed by hand, so that no later provisioning
+      // (whose own pruning reads the real clock) or injected call depends on it.
+      rmSync(join(variant, version.key), { recursive: true, force: true });
+    }
+    const versions = () => entries(variant).filter((name) => /^[0-9a-f]{64}$/.test(name));
+    assert.deepEqual(versions(), [current.key]);
+    // Never a version a live job references, whatever the age.
+    const referenced = published('invented referenced', instant);
+    const live = referencingJob(t, referenced.version);
+    assert.deepEqual(pruneHelpers(variant, current.key, checker, 0, referenced.whole), []);
+    assert.ok(existsSync(join(variant, referenced.version.key)));
+    rmSync(live.jobs, { recursive: true, force: true });
+  },
+);
 
 test(
   'a version moved aside by a pruning is put back, not rebuilt; a released start leaves no reference',
