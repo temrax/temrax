@@ -8,6 +8,7 @@
 // approval, base or contract head, so no step can pass admission there, and no step runs outside an
 // admitted plan. Every obligation of the shard is reported `blocked` with no evidence, so a
 // collection of the run is never green (fail closed); running a shard's steps in CI is later work.
+import { lstatSync, mkdirSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { writeShardResult } from '@temrax/ci-github-actions';
 import { parseCiRecord, type CiShardResult } from '@temrax/schema/ci';
@@ -29,6 +30,16 @@ const COMMIT = /^[0-9a-f]{40}$/u;
 const RUN_ID = /^[1-9][0-9]{0,15}$/u;
 const SHARD = /^[1-9][0-9]?$/u;
 const REPOSITORY = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}\/[A-Za-z0-9._-]{1,100}$/u;
+
+function entryExists(path: string): boolean {
+  try {
+    lstatSync(path);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
 
 /** A variable of the job's environment by its exact name; anything else is refused. */
 function variable(host: Host, name: string, form: RegExp | null): string {
@@ -73,6 +84,12 @@ export async function ciShard(host: Host, options: ParsedOptions): Promise<ExitC
   if (!(await isWorkingTreeClean(checkout, record.head)))
     throw new CliRefusal('ci_unbound', 'the checkout is not exactly the dispatched tree');
 
+  // The artifact folder is made fresh inside the checkout: an entry already at its name (a link the
+  // tree holds, a file, an earlier folder) could lead the writes elsewhere and is refused.
+  const folder = join(workspace, out);
+  if (entryExists(folder))
+    throw new CliRefusal('ci_unbound', 'the artifact folder exists already in the checkout');
+
   const result: CiShardResult = {
     schemaVersion: 1,
     kind: 'ci-shard-result',
@@ -84,7 +101,8 @@ export async function ciShard(host: Host, options: ParsedOptions): Promise<ExitC
     shards: record.shards.length,
     obligations: steps.map((step) => ({ step, outcome: 'blocked', evidence: [] })),
   };
-  writeShardResult(join(workspace, out), JSON.stringify(result));
+  mkdirSync(folder, { mode: 0o700 });
+  writeShardResult(folder, JSON.stringify(result));
   host.write(
     JSON.stringify({
       command: 'verify',

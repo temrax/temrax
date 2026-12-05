@@ -28,7 +28,9 @@ const binding = { repository, workflow: 'temrax-verify.yml', ref: 'main', shards
 
 /** A world whose candidate the invented GitHub's branch points at, and one dispatched run. */
 async function dispatchedWorld(t: TestContext) {
-  const world = makeWorld(t, { candidateFiles: { '.gitignore': `${OUT}/\n` } });
+  const world = makeWorld(t, {
+    candidateFiles: { '.gitignore': `${OUT}/\n`, 'tracked-entry': 'invented\n' },
+  });
   const stub = new GitHubStub();
   stub.branches.set('main', world.candidate);
   // The invented GitHub runs every dispatch at the branch's head.
@@ -163,6 +165,10 @@ test('a request, a CI variable or a checkout that does not belong is refused and
     const job = await shard(1, {}, argv);
     assert.deepEqual([job.exit, job.wrote], [EXIT.refused, false], name);
   }
+  // An entry of the tree at the folder's name is never written through.
+  const entry = await shard(1, {}, ['--ci-out', 'tracked-entry', '--git', gitPath()]);
+  assert.deepEqual([entry.exit, entry.line.refusal], [EXIT.refused, 'ci_unbound']);
+  assert.equal(readFileSync(join(world.repository, 'tracked-entry'), 'utf8'), 'invented\n');
   // The checkout must be exactly the dispatched head's tree.
   writeFileSync(join(world.repository, 'stray.txt'), 'invented\n');
   assert.deepEqual(
