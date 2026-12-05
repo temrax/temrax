@@ -121,15 +121,22 @@ function decodeVerification(
   if (formatVersion === resultFormat) {
     const result = readResult(record);
     return [
-      eventLine(frame, 'verification_outcome', 'outcome', {
-        // The result's run is already a pseudonym; it is pseudonymized once more like a recorded run.
-        run: sha256(`verify-run\n${result.run}`),
-        status: result.verdict,
-        // Whether the run was bound to its approved plan: a run that stopped before is not complete.
-        complete: result.plan.bound,
-        gateValid: result.gateValid,
-        candidate: result.candidate,
-      }),
+      eventLine(
+        frame,
+        'verification_outcome',
+        'outcome',
+        {
+          // The result's run is already a pseudonym; it is pseudonymized once more like a recorded run.
+          run: sha256(`verify-run\n${result.run}`),
+          status: result.verdict,
+          // Whether the run was bound to its approved plan: a run that stopped before is not complete.
+          complete: result.plan.bound,
+          gateValid: result.gateValid,
+          candidate: result.candidate,
+        },
+        // When the run ended: the predicate places a verification before or after a merge by it.
+        result.timing.endedAt,
+      ),
     ];
   }
   const verification = readRecorded(record);

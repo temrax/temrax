@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import type { TestContext } from 'node:test';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Host } from '../../src/host.ts';
@@ -126,8 +126,10 @@ export function makeWorld(
   writeFileSync(join(repository, 'example.ts'), 'export const example = 1;\n');
   const base = commitAll(repository, 'invented base');
   writeFileSync(join(repository, 'example.ts'), 'export const example = 2;\n');
-  for (const [name, content] of Object.entries(options.candidateFiles ?? {}))
+  for (const [name, content] of Object.entries(options.candidateFiles ?? {})) {
+    mkdirSync(dirname(join(repository, name)), { recursive: true });
     writeFileSync(join(repository, name), content);
+  }
   const candidate = commitAll(repository, 'invented candidate');
   const lines: string[] = [];
   const output = { stdout: '', stderr: '' };

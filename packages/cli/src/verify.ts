@@ -344,6 +344,11 @@ function runView(verification: Verification, planned: PlannedChange) {
     mode: verification.result.mode,
     blocks: verification.blocks,
     stopped: verification.stopped,
+    // Why admission refused the start, with its fields (the binding fields, groups or keys).
+    admission:
+      verification.admission === null || verification.admission.outcome === 'admitted'
+        ? null
+        : verification.admission,
     counts: verification.result.counts,
     reuse: run?.outcome === 'executed' ? run.reuse.state : null,
     obligations:

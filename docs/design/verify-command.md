@@ -75,7 +75,8 @@ with its cause (`launcher_unqualified`, `configuration_refused`); `passed` only 
 Adapter `verify-result` version 2 reads the verify result format version 1 (`schemaVersion` 1,
 `kind` `verify-result`) with `parseVerifyResult`, the format's own exact reader, and keeps reading
 `recorded-1`. A version 1 result gives one `verification_outcome`: the run pseudonym, the verdict
-as status, `complete` = `plan.bound`, `gateValid` and the candidate. `temrax observe
+as status, `complete` = `plan.bound`, `gateValid` and the candidate, at the time the run ended, so
+a predicate can place it before the merge. `temrax observe
 --verify-results <folder>` reads every `verify-result.json` below each folder within its bound and
 binds it to the delivery of its candidate, as router results are bound. A file that is not exactly
 a result is a gap of the source, never a verdict.

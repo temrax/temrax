@@ -151,6 +151,8 @@ test('a verify result of format version 1 gives one outcome; only its read field
     adapterVersion: 2,
     formatVersion: '1',
   });
+  // The run's end is the event's time, so a predicate can place it before or after a merge.
+  assert.equal(event!.occurredAt, '2026-12-04T10:03:12.500Z');
   assert.deepEqual(event!.context, { ...telemetry.context, client: 'verify' });
   assert.deepEqual(event!.payload, {
     run: sha256('verify-run\n' + 'a'.repeat(64)),

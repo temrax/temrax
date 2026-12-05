@@ -1,6 +1,6 @@
 # The `temrax` command
 
-`temrax <command> [options]` is the primary contract of Temrax. This phase delivers four commands:
+`temrax <command> [options]` is the primary contract of Temrax. This phase delivers five commands:
 
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
@@ -8,8 +8,9 @@
 - `observe` journals the telemetry of a repository on this host and writes its observation report.
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
   API's `status`, `cancel`, `reap` and the operator's release.
+- `verify` plans, approves and runs the verification of a checkout against its base.
 
-`verify`, `gate`, `review` and `render` belong to later phases. They answer with
+`gate`, `review` and `render` belong to later phases. They answer with
 the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
 from an unknown command (`unknown_command`) and from a failed run. `temrax` without a command
 prints the usage and exits 0.
@@ -141,6 +142,7 @@ temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <d
               [--launcher native|wsl] [--wsl-… as for route]
               [--claude-model <model> --claude-effort <effort>]
               [--codex-model <model> --codex-effort <effort>] [--probe-profiles]
+              [--verify-repository <dir> [--verify-base <commit>]]
 ```
 
 `doctor` works with disposable files only: one folder of its own below the system's temporary
@@ -174,9 +176,15 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                         |
 | `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block                                                                                                                                           |
 | `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; for the Codex CLI the detail holds the summary of its trace                                                                                                                                                                                                                                                                              |
+| `verify.configuration`                | With `--verify-repository`: the repository's own Git configuration holds no key that could steer Git, and `temrax.config.json` at `--verify-base` (default the checkout's `HEAD`) is read through Git and resolved; the detail names its version, whether the evidence section is `configured` or the `defaults`, the adapter, the check kinds, the effect level, the unknown policy, the store and the approval ref            |
+| `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                      |
+| `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                   |
+| `verify.reuse`                        | Never passes: `not_run` `no_grant`, since reuse needs a tier-3 grant from protected installation configuration and no adapter has one                                                                                                                                                                                                                                                                                           |
 
 A check is `passed`, `blocked` with a reason, or `not_run` with a reason (`launcher_unqualified`,
-`not_requested`). The **support matrix** lists only the launchers whose probe passed on this host
+`not_requested`, `configuration_refused`, `no_grant`). A verify check passes only from an answer it
+read: without a qualified native launcher no adapter starts, and an adapter answer whose end the
+supervisor did not confirm blocks (`adapter_no_answer`) and keeps the disposable folder. The **support matrix** lists only the launchers whose probe passed on this host
 and only the clients whose read-profile probe passed. The profile probe calls the model once per
 client; without `--probe-profiles` no model is called.
 
@@ -275,19 +283,81 @@ it in `<state folder>.jobs`, those of resource calls in `<state folder>.lanes`.
 | 2    | The slot job is blocked: not admitted (`deadline_passed`, `resource_refused`, `state_busy`, `state_unreadable` and the other slot refusals), the run's end not confirmed, the launch failed, or the hold kept because it could not be released (`releaseRefused`) |
 | 3    | Refused before any slot was asked for: options, configuration, or a request the configuration does not allow (`invalid_request`, `window_not_offered`)                                                                                                            |
 
+## `temrax verify`
+
+```text
+temrax verify plan    --repository <dir> --base <commit> --contract <file> [tools]
+temrax verify approve --repository <dir> --base <commit> --contract <file> [tools]
+                      --approver-profile <id> --evidence <path>:<line>... [--exclude <group>]...
+                      [--growth-initial <digest>] [--growth-previous <digest>] [--growth-approved]
+temrax verify run     --repository <dir> --base <commit> --contract <file> [tools]
+                      --approval <digest>
+tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
+```
+
+`verify` composes `@temrax/verify`; the design note is
+[verify-command.md](../../docs/design/verify-command.md). `--repository` is the candidate checkout,
+its `HEAD` the candidate; `--base` is the expected base as a full object ID. `--contract` names a
+contract head file: a regular file of at most 64 KiB of UTF-8, read with the record reader of
+`@temrax/schema/verify` (`contract_unreadable`, `contract_refused`). Git and the tools are fully
+qualified paths, never looked up on the search path; Git defaults to its usual place, `node` to the
+Node that runs the CLI, and `python` and `playwright` are absent unless given. `--evidence`,
+`--exclude` are list options.
+
+Every rule comes from `temrax.config.json` at the base, read through Git (claim 11): the stack
+adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect
+level, the growth threshold, the store, the approval ref and the slot settings. The candidate's own
+configuration plays no part, and a candidate that changes it together with product code is refused
+at admission (`mixed_change`). Before any other Git call the repository's own Git configuration is
+read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
+
+1. **Plan** (all three operations): the installed adapter runs out of process through the
+   supervisor; `planChange` plans the change between base and `HEAD` (tier 1: no test graph, the
+   whole suite); the adapter's `steps` answer gives each step's qualification, report and listing.
+   A step whose runner lists its cases runs its listing through the supervisor with the step
+   environment; its report path must be writable inside the checkout (no link on its way, no case
+   alias). The `inventory` answer counts the cases. A plan that cannot be made exits 1 with
+   `stage` `plan` and its reason; `plan` and `approve` exit 1 with `inventory_missing` when the
+   cases cannot be counted. `plan` stores nothing and names the scaffold digest an approval binds.
+2. **Approve**: a single-user approval by the role `architect` with `--approver-profile`, every
+   group decided `run` (reason `fixed`, `risk`, `broad` or `affected`) except those
+   `--exclude` names (`unaffected`); a group the plan does not have or a mandatory group is
+   refused. Every decision names the `--evidence` lines, which admission checks at the bound head.
+   The growth basis is the scaffold itself unless `--growth-initial` and `--growth-previous` name
+   earlier scaffolds; `--growth-approved` records the approver's word on growth. The approval is
+   stored under the approval ref with the records it names and its digest is printed.
+3. **Run**: `runVerification` under `--approval`: admission, case growth, execution of every
+   obligation in a slot hold of this host's slot state (the one `temrax slot` uses), the green
+   record and the verify result. Reuse is asked for without a grant: the result names
+   `tier_unqualified` and every obligation runs fresh. The output names the verdict, reason, mode,
+   whether it blocks, where a blocked run stopped and why admission refused, the counts, each
+   obligation, the recorded digest and the green record. Exit 0 unless the result blocks (a run of
+   effect level `required` that did not pass): an observing run exits 0 whatever its verdict.
+
+The step environment is a fixed list of variable names per platform (`stepEnvironment` in
+`src/verify-plan.ts`: the system, temporary-folder and search-path variables, no credential name), each taken once from the
+CLI's environment (`environment_ambiguous` for two spellings with different values); nothing else
+reaches a step. State lies below `<home>/.temrax/state/verify`: `evidence` (the local evidence
+store), `journal`, `results/<run pseudonym>/verify-result.json` (the recorded result, for
+`temrax observe --verify-results`) and `jobs` (job directories of the adapter and the listings).
+A store destination other than `local` is refused (`store_unsupported`).
+
+Not in this command yet: the CI shard (`--ci-shard`), the aggregate run and the recheck.
+A run stopped before a base plan exists (the plan stage) records no verify result.
+
 ## `temrax observe`
 
 ```text
 temrax observe --repository <dir> [--root <dir>] [--config-dir <dir>]
                [--stream operational|evaluation] [--main <ref>] [--registry <path>]
                [--delivery-pattern <pattern>] [--claude-projects <dir>] [--codex-sessions <dir>]
-               [--router-results <dir>]... [--expect <adapter>]...
+               [--router-results <dir>]... [--verify-results <dir>]... [--expect <adapter>]...
 ```
 
 `observe` stands alone (REQ-PROD-002): it needs no router, no key, no network and no procedure
 package. It reads this host's telemetry of one repository and the repository's own Git records,
-appends them to the journal of one stream and writes that stream's report. `--router-results` and
-`--expect` are list options and may be given more than once; every other option once.
+appends them to the journal of one stream and writes that stream's report. `--router-results`,
+`--verify-results` and `--expect` are list options and may be given more than once; every other option once.
 
 1. **Configuration** from `temrax.config.json` in `--config-dir`, by default in the repository
    folder; the file is read, never changed. Version 2: its `observation` section (destination,
@@ -318,6 +388,12 @@ appends them to the journal of one stream and writes that stream's report. `--ro
      change when the delivery merges. The probe gates a result shows are a cost gap
      (`router-probe-gate`), since result version 1 records no probe cost; a result of another
      format is one gap of the result source, and its probe gates are not known.
+   - verify results (`verify-result.json`, as `temrax verify run` writes them) below each
+     `--verify-results` folder, bound to deliveries like router results by the candidate the
+     result names; a file the verify result reader refuses (another format, a partial or foreign
+     file) is journaled without a delivery as one gap of the `verify-result` source, never as an
+     outcome. The results waiting for their binding are named in the command's output line
+     (`verifyResultsAwaitingBinding`).
      Only sessions started in a current worktree are read: a session of a worktree removed before
      the first run cannot be placed and is in neither figure. Once `observe` runs while the
      worktrees exist, the append-only journal keeps their sessions after a worktree is removed.
