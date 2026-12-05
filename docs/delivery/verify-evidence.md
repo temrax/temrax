@@ -33,8 +33,9 @@ the acceptance of milestone M4.
 - **CI at the evidence commit:** [run 47551615127](https://github.com/temrax/temrax/actions/runs/47551615127)
   on `main`, all 23 jobs passed.
 - **Stage:** verification is not in Temrax's own use at the evidence commit. It enters as
-  `observing` with `pin-6` after this acceptance, beside the full suite and never in the path of the
-  required checks.
+  `observing` with `pin-6` after this acceptance (M4.12), beside the full suite and never in the
+  path of the required checks; the procedure is [verify in own
+  use](self-hosting.md#verify-in-own-use).
 - **Acceptance rule:** every claim P4 owns has its evidence at the stated level; each protective
   claim (2, 3, 4, 11, 18) has green case pairs and its counter-test (Gegenprobe), an oracle written
   independently of the implementation, rerun at the evidence commit; claim 14 has a real run on the

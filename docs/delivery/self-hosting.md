@@ -293,6 +293,72 @@ A return to `pin-4` therefore needs the file back at version 2 first (without `e
 starter then records `slot_code_unavailable`, since the `pin-4` clone has no slot code, and
 runs reviews without a slot, or leaves slots out once their stage is lowered.
 
+## Verify in own use
+
+Since `pin-6` verification takes part in Temrax's own work at stage `observing`
+([verify-evidence.md](verify-evidence.md)). Every own pull request gets one `temrax verify` run of
+the pinned installation beside the full suite. The run decides nothing: it is no required check, no
+CI job and no condition of a merge, so the required checks and the ready-to-merge time stay as they
+were. The aim of this stage is the parallel-run count below.
+
+The `evidence` section of [`temrax.config.json`](../../temrax.config.json) (configuration version 4) names four values; every other field keeps its default (unknown inputs `broad`, growth approval
+above 20 percent, the default approval and marker refs, a local evidence store):
+
+| Field                | Value                 | Meaning                                                                                                                                                           |
+| -------------------- | --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `verify.effectLevel` | `observing`           | a run records its verdict and never blocks; its result carries `gateValid: null`                                                                                  |
+| `verify.stateDir`    | `verify`              | verify's own slot state folder, apart from `pinned-review`: a verify run never waits for a pinned review, and a pinned review never waits for a verify run        |
+| `stack.adapter`      | `node`                | Temrax's tests run on `node --test`; the plan is the whole suite (tier 1, no test graph)                                                                          |
+| `stack.checks`       | `typecheck`, `format` | the kinds the adapter must plan completely; `build` and `lint` are not named, since this repository emits nothing and has no linter, and the adapter refuses them |
+
+The slot values (`load` 1 and a one-hour acquisition deadline) stay those of `execution.slots`:
+two verify runs on one host wait for each other, a verify run and a pinned review do not. The
+starter of the pinned review keeps `execution.slots.stateDir`; the field is read from the base
+configuration only.
+
+**Who, when and how.** The implementer of a pull request runs verify on the pull request's head,
+through the pinned installation, beside `pnpm check` and before the last review round. A run takes
+three calls of the pinned clone, one JSON line each (`--repository` is the worktree at the head,
+`--base` the full object ID of the pull request's expected base on `main`, `--contract` a contract
+head file that lies outside every checkout):
+
+```text
+node <pinned clone>/packages/cli/src/main.ts verify plan    --repository <worktree> --base <base> --contract <file>
+node <pinned clone>/packages/cli/src/main.ts verify approve --repository <worktree> --base <base> --contract <file>
+                                                           --approver-profile <id> --evidence <path>:<line>
+node <pinned clone>/packages/cli/src/main.ts verify run     --repository <worktree> --base <base> --contract <file>
+                                                           --approval <digest of approve>
+```
+
+The rules come from the configuration at the base, never from the pull request. The tree must be
+clean: the report folder `.temrax/` of the node runner is ignored, so a second run or a recheck of
+the same checkout starts clean. On the verdict: a `passed` run and a green suite agree; any other
+result is recorded and named in the pull request, and the merge does not wait for it. A failed or
+blocked run never stops a merge while the stage is `observing`.
+
+**Where the result goes.** A run writes `verify-result.json` below the CLI's state folder
+(`verify/results/<run>`). `temrax observe --verify-results <that folder>` reads it, binds it to the
+delivery of its candidate and counts it as a verification result. At `observing` a result carries
+`gateValid: null`, and the product's default predicate never counts it as a valid gate, so the
+interim predicate of [the observer](#the-observer-in-own-use) stays.
+
+**What a run costs.** At tier 1 every move of `main` breaks the plan's binding to its base: a pull
+request that merges `main` after its run needs a new run, about 7.5 minutes of host time for this
+suite. That cost belongs to the stage; nothing waits for it.
+
+**The parallel-run count.** Raising verify to `required` needs five pull requests whose verify
+verdict equals the suite's verdict, a deterministic independent probe of each protective function at
+the revision to be required, and the owner's decision ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md),
+decision 7). A pull request counts only for the run at the head that merged:
+when `main` moved and the head merged it, the earlier run no longer binds. It counts when that run
+ends `passed` while the suite is green, or fails where the suite is red. A disagreement is recorded
+with its cause, counts for nothing and is looked into before the next pull request.
+
+**Back to `pin-5`.** The loader of `pin-5` refuses configuration version 4
+(`unsupported_version`), which would block every review under `required`. A return to `pin-5`
+therefore needs the file back at version 3 first: no `evidence` section, and the `verify` stage
+lowered in the same rule pull request. `pin-6` reads versions 1 to 4.
+
 ## Proof
 
 One review through the router at `1024260` (`main` with the in-attempt budget, the applicable
