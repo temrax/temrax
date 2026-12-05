@@ -3,6 +3,7 @@
 // the runners' qualification of the whole suite, and the reuse grants. Each check reports what it
 // read; one that could not run is `not_run` with its cause, never `passed`.
 import { identifyStep, stackAdapter, type StackAdapter } from '@temrax/core/evidence';
+import { verifyExecutionSettings } from '@temrax/core/execution';
 import type { Execution } from '@temrax/supervisor/execution';
 import {
   baseConfiguration,
@@ -99,6 +100,8 @@ async function configurationCheck(
       unknown: settings.verify.unknown,
       store: settings.store.destination,
       approvalRef: settings.git.approvalRef,
+      // The slot state folder verify runs take from this commit.
+      slotStateDir: verifyExecutionSettings(config).slots.stateDir,
     };
     if (settings.store.destination !== 'local')
       return { ...failed('store_unsupported', detail), commit };

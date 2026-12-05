@@ -49,6 +49,7 @@ test('doctor reports the verify state of a repository from what it read', async 
       unknown: 'broad',
       store: 'local',
       approvalRef: 'refs/temrax/approvals',
+      slotStateDir: 'default',
     },
   });
   assert.equal(adapter!.status, 'passed');

@@ -278,6 +278,9 @@
         },
         "effectLevel": {
           "$ref": "#/$defs/effectLevel"
+        },
+        "stateDir": {
+          "$ref": "#/$defs/stateDir"
         }
       },
       "required": [],

@@ -75,7 +75,8 @@
     "verify": {
       "unknown": "block",
       "growthApproval": 35,
-      "effectLevel": "required"
+      "effectLevel": "required",
+      "stateDir": "toy-verify"
     },
     "git": {
       "approvalRef": "refs/toy/approvals",
