@@ -210,29 +210,28 @@ export async function basisRun(
   const runs = readdirSync(journal, { withFileTypes: true }).filter(
     (entry) => entry.isDirectory() && runFolder.test(entry.name),
   );
-  let newest: { record: GreenRecord; digest: string } | null = null;
+  // Every pointer's record is checked before its scaffold or time is trusted: only a green record the
+  // run wrote, every receipt of it journalled and complete, is a basis, and a record or pointer that
+  // cannot stand refuses. It never lends its counts, and it never hides a basis by naming another
+  // scaffold.
+  let newest: { record: GreenRecord; plan: BasePlan; digest: string } | null = null;
   for (const run of runs) {
     const digest = readGreenPointer(journal, run.name);
     if (digest === null) continue;
-    const record = await readGreenRecord(store, digest);
-    if (record === null || record.run !== run.name) throw new JournalRefusal('invalid_journal');
+    const checked = await checkGreenRecord({ store: approvals, evidence: store, journal }, digest);
+    if (checked.outcome !== 'valid' || checked.green.run !== run.name)
+      throw new JournalRefusal('invalid_journal');
+    const record = checked.green;
     if (record.scaffold !== scaffold) continue;
     if (
       newest === null ||
       record.finishedAt > newest.record.finishedAt ||
       (record.finishedAt === newest.record.finishedAt && digest > newest.digest)
     )
-      newest = { record, digest };
+      newest = { record, plan: checked.plan, digest };
   }
   if (newest === null) return null;
-  // Only a green record the run wrote, every receipt of it journalled and complete, is a basis: a
-  // record or pointer that cannot stand refuses, it never lends its counts.
-  const checked = await checkGreenRecord(
-    { store: approvals, evidence: store, journal },
-    newest.digest,
-  );
-  if (checked.outcome !== 'valid') throw new JournalRefusal('invalid_journal');
-  return { plan: checked.plan, cases: await greenRunCases(store, checked.green, checked.plan) };
+  return { plan: newest.plan, cases: await greenRunCases(store, newest.record, newest.plan) };
 }
 
 interface Outcome {

@@ -243,3 +243,40 @@ test('a basis green record that is not what its run wrote lends no counts', asyn
   const judged = await world.verify(unlisted(plan2), second.digest, passing({ alpha: 800 }), plan2);
   assert.equal(judged.result.reason, 'growth_unapproved');
 });
+
+test('a pointer whose record names another scaffold hides no basis of the same approval', async (t) => {
+  const { readFileSync } = await import('node:fs');
+  const { canonicalText, readGreenRecord } = await import('../src/index.ts');
+  const world = await verificationWorld(t, { verify: { growthApproval: 20 } });
+  const unlisted = inventoryAnswer(world.world.plan, {
+    alpha: 'not_listable',
+    beta: 'not_listable',
+  });
+  const own = await world.approveCounted(unlisted);
+  const run1 = newRun();
+  const first = await world.verify(
+    unlisted,
+    own.digest,
+    passing({ alpha: 5, beta: 5 }),
+    undefined,
+    run1,
+  );
+  assert.ok(first.green !== null);
+  // A canonical copy of the first run's record naming another scaffold, and its pointer turned to it:
+  // a scaffold filter that trusted it would skip the basis and take the first-run exception.
+  const record = (await readGreenRecord(world.store, first.green!))!;
+  const copy = await world.store.put(
+    Buffer.from(canonicalText({ ...record, scaffold: 'e'.repeat(64) }), 'utf8'),
+  );
+  const pointer = join(world.journalRoot, run1, 'green');
+  const genuine = readFileSync(pointer, 'utf8');
+  writeFileSync(pointer, `{"green":"${copy}"}\n`);
+  const refused = await world.verify(unlisted, own.digest, passing({ alpha: 50, beta: 5 }));
+  assert.equal(refused.result.verdict, 'blocked');
+  assert.equal(refused.result.reason, 'inventory_missing');
+  assert.equal(refused.green, null);
+  // The twin: the genuine pointer makes the first run the basis, and the growth is judged.
+  writeFileSync(pointer, genuine);
+  const judged = await world.verify(unlisted, own.digest, passing({ alpha: 50, beta: 5 }));
+  assert.equal(judged.result.reason, 'growth_unapproved');
+});
