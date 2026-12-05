@@ -25,10 +25,10 @@ const collection = await ci.collect(record, evidenceStore); // once per observat
   bodies on stdin; no argument may hold a value in the form of a secret. Answers are read exactly;
   a failed call refuses `call_failed`, an answer outside its form `invalid_response`, a list longer
   than one page (100) `too_many_entries`.
-- `ghCommand({ program?, prefix?, timeout? })`: starts `gh` directly (no shell) with the caller's
+- `ghCommand({ program?, prefix?, timeout?, clock? })`: starts `gh` directly (no shell) with the caller's
   environment minus `GH_HOST`, `GH_REPO`, `GH_DEBUG` and `DEBUG`, and `GH_PROMPT_DISABLED=1`; its
   stderr is never read; a stop, a timeout (default 120 s) or more output than the call's limit is
-  no answer. `gh` authenticates itself; this package never reads, stores or passes a token.
+  no answer; the call settles at its limit even while a grandchild still holds its output open, and an answer that ends at or after the limit is no answer, however complete. `gh` authenticates itself; this package never reads, stores or passes a token.
 - `githubActionsCi(binding, api, { nonce? })`: `binding` is `repository`, `workflow`, `ref` (the
   branch) and `shards` (1 to 32) from trusted configuration, in the fixed forms of the
   `ci-dispatch` record. `dispatch(head, obligations)` deals the sorted step IDs onto at most
