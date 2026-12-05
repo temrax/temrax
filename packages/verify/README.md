@@ -606,7 +606,9 @@ at both moments; `within` is checked:
    first). The plan's own scaffold is a basis too: a rerun under the same approval is
    compared with its own earlier green run; only its first run, which has none, sets the basis. Any
    other basis plan without a green run is `inventory_missing`; then only growth `approved` passes.
-   Growth is `growth_unapproved`. Either way no green record is written.
+   A basis green record counts only when it is a green record of its run (`checkGreenRecord`,
+   below); a pointer or record that is not refuses (`inventory_missing`), it never lends its
+   counts. Growth is `growth_unapproved`. Either way no green record is written.
 
 ## Verification runs and observing mode (REQ-VERIFY-022)
 
@@ -639,6 +641,17 @@ records the blocked result instead when the store takes it (`recorded` is `null`
 `readGreenPointer` reads it exactly (a regular file of exactly that line, else `invalid_journal`;
 `null` without one) and `readGreenRecord` the record (canonical, or `forged_record`).
 
+## Green records
+
+`checkGreenRecord({ store, evidence, journal }, digest)` is the one authority wherever a green
+record is trusted: the recheck, the end of an aggregate run and the basis of case growth. It answers
+`valid` (the record, its approval and base plan) or `invalid` with the first rule that fails:
+`green_missing` (no green record of that digest; bytes that are not its canonical text throw
+`forged_record`); `unbound_record` (its approval, scaffold, base plan or contract head is not in
+the approval store or not bound to its binding); `uncovered_step` (it does not name exactly the
+steps of the groups the approval runs, each once: a run that left a known-failing step out has no
+green record that stands); `receipt_broken` (rule 5 of the recheck, `receiptsHold`).
+
 ## Recheck (REQ-VERIFY-009)
 
 `recheck(input)` decides whether a green record applies to a merge commit (`candidate`) on a base
@@ -650,40 +663,37 @@ only `layout` and `affected`, and only when the base moved. The first failing ru
 1. `candidate_source` or `unresolvable_source`: `checkProvenance` as at admission;
    `unsafe_git_configuration`: the repository's own configuration holds a key outside the inert
    list.
-2. `green_missing`: the evidence store holds no green record of that digest (bytes that are not
-   its canonical text throw `forged_record`).
-3. `unbound_record`: its approval, scaffold, base plan or contract head is not in the approval
-   store, or they are not bound to the green record's binding, or the bound head is no commit with
-   the bound tree.
-4. `uncovered_step`: the green record does not name exactly the steps of the groups the approval
-   runs, each once (a run that left a known-failing step out cannot be rechecked: it runs again).
-5. `receipt_broken`: receipts are judged by the authority reuse judges originals by. The journal
-   folder is indexed by `indexJournals` (every run read exactly: a torn or unreadable journal, a
-   record that does not match its entry, a sequence that is not its dispatch's, a missing record or
-   base plan leaves nothing known, and every step is broken). Then a step record is broken when it
-   is not in the evidence store, not of that step and run, or not passed; a fresh one whose dispatch
-   is not an indexed dispatch of the green run under the green binding and approval, ended with
-   exactly that record, passed and a recorded completion (`recordedCompletion`: rule 3 of reuse but
-   the stability of the inputs during the command, which decides only whether a result may stand
-   for another run; ignored caches a first run writes move them); a reused one whose original's
-   dispatch the run's reuse list does not name, or that is not an indexed end of the original's run
-   with exactly the original record, passed and a complete receipt (`completeReceipt`, rule 3 of
-   reuse, as reuse required it).
-6. `unbound_candidate`: the candidate or base is no commit (or of another object format).
-7. `base_not_ancestor`: the green run's base is not an ancestor of the base.
-8. `moved_own_path`: a path the base moved by (Git's difference from the green run's base) is a
-   changed path of the plan.
-9. `tree_mismatch`: the merge commit is not the green head with exactly the moved paths taken from
+2. to 5. `checkGreenRecord` (above): `green_missing`, `unbound_record` (also: the bound head is no
+   commit with the bound tree), `uncovered_step` (a run that left a known-failing step out cannot be
+   rechecked: it runs again), `receipt_broken`: receipts are judged by the authority reuse judges
+   originals by. The journal folder is indexed by `indexJournals` (every run read exactly: a torn or
+   unreadable journal, a record that does not match its entry, a sequence that is not its
+   dispatch's, a missing record or base plan leaves nothing known, and every step is broken). Then a
+   step record is broken when it is not in the evidence store, not of that step and run, or not
+   passed; a fresh one whose dispatch is not an indexed dispatch of the green run under the green
+   binding and approval, ended with exactly that record, passed and a recorded completion
+   (`recordedCompletion`: rule 3 of reuse but the stability of the inputs during the command, which
+   decides only whether a result may stand for another run; ignored caches a first run writes move
+   them); a reused one whose original's dispatch the run's reuse list does not name, or that is not
+   an indexed end of the original's run with exactly the original record, passed and a complete
+   receipt (`completeReceipt`, rule 3 of reuse, as reuse required it). 3. `unbound_candidate`: the
+   candidate or base is no commit (or of another object format); `head_not_merged`: the candidate is
+   neither the green head nor a merge whose parents are exactly the green head and the base (a
+   commit on top of the green head, an empty one included, was never verified). 4.
+   `base_not_ancestor`: the green run's base is not an ancestor of the base. 5. `moved_own_path`: a
+   path the base moved by (Git's difference from the green run's base) is a changed path of the
+   plan.
+3. `tree_mismatch`: the merge commit is not the green head with exactly the moved paths taken from
    the base (it differs from the head outside the moved paths, or from the base outside the plan's
    changed paths).
-10. Without a moved path the record **holds**.
-11. `rule_path_moved`: a moved path is a rule path (`ruleKindOf`); `configuration_changed`: the
-    base's configuration bytes are not the plan's.
-12. `adapter_refused`: `layout` of the moved paths is refused, unreadable or does not name each
-    once; `test_impact`: a moved path is unmapped; `adapter_refused` again for `affected`;
-    `test_impact` when `affected` names any test, group or unknown path for them. Graph narrowing
-    is not used here: a narrowed group was still affected.
-13. Otherwise the record **holds** (`holds` with the record and the moved paths).
+4. Without a moved path the record **holds**.
+5. `rule_path_moved`: a moved path is a rule path (`ruleKindOf`); `configuration_changed`: the
+   base's configuration bytes are not the plan's.
+6. `adapter_refused`: `layout` of the moved paths is refused, unreadable or does not name each
+   once; `test_impact`: a moved path is unmapped; `adapter_refused` again for `affected`;
+   `test_impact` when `affected` names any test, group or unknown path for them. Graph narrowing
+   is not used here: a narrowed group was still affected.
+7. Otherwise the record **holds** (`holds` with the record and the moved paths).
 
 ## Marker store (REQ-VCS-007)
 
@@ -715,7 +725,9 @@ verification of the whole window from the last green marker to the candidate.
   `nothing_to_check`; `since_not_ancestor`. Then the marker moves to `running` for this run by
   compare-and-set; when another writer was first it refuses `aggregate_running` or `marker_moved`.
 - `finishAggregate` ends a started run only from its own `running` marker (else `marker_moved`,
-  nothing written). A green record of this run bound to head = candidate and base = start
+  nothing written). A green record of this run that `checkGreenRecord` accepts (every obligation of
+  its approval with a receipt of the run: a known-failing step left out does not count), bound to
+  head = candidate and base = start
   (admission binds the changed paths to Git's difference of the two: the full breadth of the window)
   whose approval runs every group, and whose plan holds every step the planner plans for a change
   of every path of the candidate's tree, by identity, moves `lastGreen` to the candidate

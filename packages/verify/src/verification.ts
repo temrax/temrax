@@ -54,6 +54,7 @@ import {
   type RunCases,
 } from './growth.ts';
 import { resolveCommit, treeOf } from './git.ts';
+import { checkGreenRecord, readGreenRecord } from './green-record.ts';
 import { JournalRefusal } from './journal.ts';
 import { baseConfiguration } from './provenance.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -168,19 +169,6 @@ export function readGreenPointer(journal: string, run: string): string | null {
   return match[1]!;
 }
 
-/** A green record from the evidence store, read exactly; `null` when the store holds none. */
-export async function readGreenRecord(
-  store: EvidenceStore,
-  digest: string,
-): Promise<GreenRecord | null> {
-  const bytes = await readEvidence(store, digest);
-  if (bytes === null) return null;
-  return readCanonicalRecord(
-    new TextDecoder('utf-8', { fatal: true }).decode(bytes),
-    'green-record',
-  );
-}
-
 /** The cases of a green run's test steps, from its step records (a reuse from its original's). */
 export async function greenRunCases(
   store: EvidenceStore,
@@ -237,9 +225,14 @@ export async function basisRun(
       newest = { record, digest };
   }
   if (newest === null) return null;
-  const plan = await readStoredRecord(approvals, newest.record.binding.basePlan, 'base-plan');
-  if (plan === null) return null;
-  return { plan, cases: await greenRunCases(store, newest.record, plan) };
+  // Only a green record the run wrote, every receipt of it journalled and complete, is a basis: a
+  // record or pointer that cannot stand refuses, it never lends its counts.
+  const checked = await checkGreenRecord(
+    { store: approvals, evidence: store, journal },
+    newest.digest,
+  );
+  if (checked.outcome !== 'valid') throw new JournalRefusal('invalid_journal');
+  return { plan: checked.plan, cases: await greenRunCases(store, checked.green, checked.plan) };
 }
 
 interface Outcome {

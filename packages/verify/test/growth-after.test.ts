@@ -186,3 +186,60 @@ test('the plan run again under its own approval is compared with its own earlier
   const same = await world.verify(unlisted, own.digest, passing({ alpha: 5, beta: 5 }));
   assert.equal(same.result.verdict, 'passed');
 });
+
+test('a basis green record that is not what its run wrote lends no counts', async (t) => {
+  const { readFileSync } = await import('node:fs');
+  const { canonicalText, readGreenRecord } = await import('../src/index.ts');
+  const world = await verificationWorld(t, { verify: { growthApproval: 20 } });
+  const unlisted = (plan = world.world.plan) =>
+    inventoryAnswer(plan, { alpha: 'not_listable', beta: 'not_listable' });
+  const first = await world.approveCounted(unlisted());
+  const run1 = newRun();
+  const green = await world.verify(unlisted(), first.digest, passing(), undefined, run1);
+  assert.ok(green.green !== null);
+  // A step record with many more cases, stored but never journalled, put into a replacement green
+  // record of the same run and scaffold, and the run's pointer turned to it.
+  const record = (await readGreenRecord(world.store, green.green!))!;
+  const alpha = world.stepOf('alpha').id;
+  const entry = record.steps.find((item) => item.step === alpha)!;
+  const original = JSON.parse(Buffer.from((await world.store.get(entry.record))!).toString('utf8'));
+  const inflated = {
+    ...original,
+    receipt: { ...original.receipt, cases: { total: 900, passed: 900, failed: 0, skipped: 0 } },
+  };
+  const forgedStep = await world.store.put(Buffer.from(canonicalText(inflated), 'utf8'));
+  const forged = await world.store.put(
+    Buffer.from(
+      canonicalText({
+        ...record,
+        steps: record.steps.map((item) =>
+          item.step === alpha ? { step: alpha, record: forgedStep } : item,
+        ),
+      }),
+      'utf8',
+    ),
+  );
+  const pointer = join(world.journalRoot, run1, 'green');
+  const genuine = readFileSync(pointer, 'utf8');
+  writeFileSync(pointer, `{"green":"${forged}"}\n`);
+  const plan2 = await nextCandidate(world, '7');
+  const growth = {
+    initial: first.scaffoldDigest,
+    previous: first.scaffoldDigest,
+    decision: 'within' as const,
+    approver: null,
+  };
+  const second = await world.approveCounted(unlisted(plan2), { growth }, plan2);
+  const refused = await world.verify(
+    unlisted(plan2),
+    second.digest,
+    passing({ alpha: 800 }),
+    plan2,
+  );
+  assert.equal(refused.result.verdict, 'blocked');
+  assert.equal(refused.result.reason, 'inventory_missing');
+  // The twin: with the genuine pointer the same growth is judged against the real counts.
+  writeFileSync(pointer, genuine);
+  const judged = await world.verify(unlisted(plan2), second.digest, passing({ alpha: 800 }), plan2);
+  assert.equal(judged.result.reason, 'growth_unapproved');
+});

@@ -160,7 +160,6 @@ export {
   casesOf,
   greenRunCases,
   readGreenPointer,
-  readGreenRecord,
   runVerification,
   type Verification,
   type VerificationInput,
@@ -182,3 +181,11 @@ export {
   type Assignment,
   type StoredMarker,
 } from './aggregate.ts';
+export {
+  checkGreenRecord,
+  readGreenRecord,
+  receiptsHold,
+  type GreenRecordCheck,
+  type GreenRecordSources,
+} from './green-record.ts';
+export { completeReceipt, recordedCompletion } from './reuse.ts';

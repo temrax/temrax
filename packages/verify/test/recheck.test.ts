@@ -152,14 +152,21 @@ test('the merge must be the head with exactly the moved paths of the base', asyn
   toy.run('checkout', '--quiet', '--detach', head);
   const overlap = await recheck(input({ candidate: head, base: own }));
   assert.equal(overlap.outcome === 'stale' && overlap.reason, 'moved_own_path');
-  // A merge with one more change than the move brought.
+  // A merge with one more change than the move brought: the right parents, another tree.
   const docs = moveBase({ 'docs/other.md': '# Other\n' });
-  toy.run('checkout', '--quiet', '--detach', docs.merge);
-  const extra = toy.commit({ 'toy/src/beta.ts': 'export const beta = 7;\n' }, 'Extra');
+  toy.run('checkout', '--quiet', '--detach', docs.moved);
+  toy.run('-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-ff', '--no-commit', head);
+  const extra = toy.commit({ 'toy/src/beta.ts': 'export const beta = 7;\n' }, 'Merge with more');
   toy.run('checkout', '--quiet', '--detach', head);
   const mismatch = await recheck(input({ candidate: extra, base: docs.moved }));
   assert.equal(mismatch.outcome === 'stale' && mismatch.reason, 'tree_mismatch');
   assert.deepEqual(mismatch.outcome === 'stale' && mismatch.detail, ['toy/src/beta.ts']);
+  // A commit on top of the true merge is no merge of the head.
+  toy.run('checkout', '--quiet', '--detach', docs.merge);
+  const onTop = toy.commit({ 'toy/src/beta.ts': 'export const beta = 7;\n' }, 'Extra');
+  toy.run('checkout', '--quiet', '--detach', head);
+  const above = await recheck(input({ candidate: onTop, base: docs.moved }));
+  assert.equal(above.outcome === 'stale' && above.reason, 'head_not_merged');
   // The head itself against a moved base lacks the move.
   const lacking = await recheck(input({ candidate: head, base: docs.moved }));
   assert.equal(lacking.outcome === 'stale' && lacking.reason, 'tree_mismatch');
@@ -230,4 +237,28 @@ test('a run folder without a journal leaves the journal folder unread and every 
   assert.equal(unread.outcome === 'stale' && unread.detail.length, record.steps.length);
   rmSync(join(world.journalRoot, 'a'.repeat(32)), { recursive: true });
   assert.equal((await recheck(input())).outcome, 'holds');
+});
+
+test('the candidate is the green head or its merge onto the base, never a commit on top of it', async (t) => {
+  const { world, input, moveBase } = await greenWorld(t);
+  const { toy, head, base } = world.world;
+  // An empty commit on the green head: the same tree, but never verified.
+  toy.run('checkout', '--quiet', '--detach', head);
+  const empty = toy.commit({}, 'Empty on top');
+  const onTop = await recheck(input({ candidate: empty, base }));
+  assert.equal(onTop.outcome === 'stale' && onTop.reason, 'head_not_merged');
+  // The empty commit merged onto a base moved by documentation alone.
+  toy.run('checkout', '--quiet', '--detach', base);
+  const moved = toy.commit({ 'docs/other.md': '# Other\n' }, 'Main moves');
+  toy.run('-c', 'commit.gpgsign=false', 'merge', '--quiet', '--no-ff', '--no-edit', empty);
+  const merged = toy.run('rev-parse', 'HEAD');
+  toy.run('checkout', '--quiet', '--detach', head);
+  const viaEmpty = await recheck(input({ candidate: merged, base: moved }));
+  assert.equal(viaEmpty.outcome === 'stale' && viaEmpty.reason, 'head_not_merged');
+  // The twin: the merge of the green head itself onto such a base holds.
+  const docs = moveBase({ 'docs/other.md': '# Other\n' });
+  assert.equal(
+    (await recheck(input({ candidate: docs.merge, base: docs.moved }))).outcome,
+    'holds',
+  );
 });

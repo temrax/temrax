@@ -3,11 +3,12 @@
 // journal, and asks the stack adapter bound to the merge tree only `layout` and `affected`. A move
 // of the base holds only when no moved path has a test impact; anything else is stale.
 import { readEvidence, type EvidenceStore, type StackAdapter } from '@temrax/core/evidence';
-import type { GreenRecord, StepRecord } from '@temrax/schema/verify';
+import type { BasePlan, GreenRecord, StepRecord } from '@temrax/schema/verify';
 import { readApproval, readStoredRecord, type ApprovalStore } from './approval-store.ts';
 import { canonicalJson, readCanonicalRecord } from './canonical.ts';
 import {
   changedPaths,
+  gitText,
   isAncestor,
   resolveCommit,
   treeOf,
@@ -30,7 +31,7 @@ import {
   recordedCompletion,
   type IndexedDispatch,
 } from './reuse.ts';
-import { readGreenRecord } from './verification.ts';
+import { checkGreenRecord, type GreenRecordSources } from './green-record.ts';
 
 export interface RecheckInput {
   /** The repository holding the merge commit, its base and the green run's commits; read only. */
@@ -59,6 +60,7 @@ export type RecheckReason =
   | 'uncovered_step'
   | 'receipt_broken'
   | 'unbound_candidate'
+  | 'head_not_merged'
   | 'base_not_ancestor'
   | 'moved_own_path'
   | 'tree_mismatch'
@@ -87,90 +89,6 @@ const stale = (reason: RecheckReason, detail: readonly string[] = []): Recheck =
   detail: [...detail].sort(),
 });
 
-async function evidenceRecord<K extends 'step-record' | 'dispatch'>(
-  store: EvidenceStore,
-  digest: string,
-  kind: K,
-) {
-  const bytes = await readEvidence(store, digest);
-  if (bytes === null) return null;
-  return readCanonicalRecord(decoder.decode(bytes), kind);
-}
-
-async function storedRecord(store: EvidenceStore, digest: string) {
-  try {
-    return await evidenceRecord(store, digest, 'step-record');
-  } catch {
-    return null;
-  }
-}
-
-/**
- * The steps of the green record whose step record is no complete receipt of its run, sorted. One
- * authority judges journals and receipts, the one reuse judges originals by: `indexJournals` reads
- * every run of the journal folder exactly (a torn or unreadable journal, a record that does not
- * match its entry, a sequence that is not its dispatch's: nothing is known, every step is broken),
- * and `recordedCompletion` and `completeReceipt` decide what a journalled end is.
- */
-async function receiptsHold(
-  input: RecheckInput,
-  green: GreenRecord,
-  steps: ReadonlySet<string>,
-): Promise<string[]> {
-  const index = await indexJournals(input.journal, '', input.evidence, input.store);
-  if (index === null) return green.steps.map((entry) => entry.step);
-  const byDispatch = new Map(index.map((entry) => [entry.digest, entry]));
-  const reused = readReuseList(input.journal, green.run);
-  const bound = canonicalJson(green.binding);
-  // A passed fresh end of `run` with exactly the record `digest`: for a result of the green run a
-  // recorded completion (its inputs may have moved during the command, ignored caches for one: the
-  // run judged that result itself); for an original a result took over, a complete receipt, as
-  // reuse required it.
-  const ended = async (
-    entry: IndexedDispatch | undefined,
-    digest: string,
-    run: string,
-    judge: typeof recordedCompletion,
-  ) =>
-    entry !== undefined &&
-    entry.run === run &&
-    entry.terminal?.entry === 'end' &&
-    entry.terminal.recordDigest === digest &&
-    entry.terminal.record.outcome === 'passed' &&
-    entry.step !== null &&
-    (await judge(entry, entry.step, input.evidence));
-  const broken: string[] = [];
-  for (const entry of green.steps) {
-    const record = await storedRecord(input.evidence, entry.record);
-    let holds =
-      steps.has(entry.step) &&
-      record !== null &&
-      record.step === entry.step &&
-      record.run === green.run &&
-      record.outcome === 'passed';
-    if (holds && record!.origin === 'fresh') {
-      // A fresh result: its dispatch of the green run, under the green binding and approval.
-      const indexed = byDispatch.get(record!.receipt.dispatch);
-      holds =
-        indexed !== undefined &&
-        indexed.dispatch.approval === green.approval &&
-        canonicalJson(indexed.dispatch.binding) === bound &&
-        (await ended(indexed, entry.record, green.run, recordedCompletion));
-    } else if (holds && record!.origin === 'reused') {
-      // A reused result: the run's reuse list names its original's dispatch, and that dispatch is a
-      // complete receipt of the original's run with exactly the original record.
-      const line = reused?.find((item) => item.record === entry.record && item.step === entry.step);
-      const indexed = line === undefined ? undefined : byDispatch.get(line.dispatch);
-      holds =
-        indexed !== undefined &&
-        indexed.dispatch.step === entry.step &&
-        (await ended(indexed, record!.original.record, record!.original.run, completeReceipt));
-    }
-    if (!holds) broken.push(entry.step);
-  }
-  return broken;
-}
-
 /** Decides whether the green record `input.green` applies to the merge commit `input.candidate`. */
 export async function recheck(input: RecheckInput): Promise<Recheck> {
   const { repository } = input;
@@ -192,48 +110,15 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
   const keys = await untrustedConfigurationKeys(repository);
   if (keys.length > 0) return stale('unsafe_git_configuration', keys);
 
-  // The green record and the plan records it names, exactly.
-  const green = await readGreenRecord(input.evidence, input.green);
-  if (green === null) return stale('green_missing');
+  const checked = await checkGreenRecord(input, input.green);
+  if (checked.outcome === 'invalid') return stale(checked.reason, checked.detail);
+  const { green, plan } = checked;
   const { binding } = green;
-  const approval = await readApproval(input.store, green.approval);
-  const scaffold = await readStoredRecord(input.store, green.scaffold, 'plan-scaffold');
-  const plan = await readStoredRecord(input.store, binding.basePlan, 'base-plan');
-  const contract = await readStoredRecord(input.store, binding.contract, 'contract-head');
-  const bound = canonicalJson(binding);
-  if (
-    approval === null ||
-    scaffold === null ||
-    plan === null ||
-    contract === null ||
-    approval.scaffold !== green.scaffold ||
-    canonicalJson(approval.binding) !== bound ||
-    canonicalJson(scaffold.binding) !== bound ||
-    plan.base !== binding.base
-  )
-    return stale('unbound_record');
   if (
     (await resolveCommit(repository, binding.head)) !== binding.head ||
     (await treeOf(repository, binding.head)) !== binding.tree
   )
     return stale('unbound_record');
-
-  // Every obligation the approval runs has its step record, and each is a receipt of the run.
-  const runs = new Set(
-    approval.decisions.filter((entry) => entry.decision === 'run').map((entry) => entry.group),
-  );
-  const expected = new Set(
-    plan.groups.filter((group) => runs.has(group.group)).flatMap((group) => group.steps),
-  );
-  const named = green.steps.map((entry) => entry.step);
-  const uncovered = [
-    ...[...expected].filter((step) => !named.includes(step)),
-    ...named.filter((step) => !expected.has(step)),
-  ];
-  if (uncovered.length > 0 || new Set(named).size !== named.length)
-    return stale('uncovered_step', uncovered);
-  const broken = await receiptsHold(input, green, new Set(plan.steps.map((step) => step.id)));
-  if (broken.length > 0) return stale('receipt_broken', broken);
 
   // The merge commit: the green head's tree with the paths the base moved by taken from the base.
   if (
@@ -242,6 +127,26 @@ export async function recheck(input: RecheckInput): Promise<Recheck> {
     input.candidate.length !== binding.head.length
   )
     return stale('unbound_candidate');
+  // The candidate is the green head itself, or the merge of exactly that head onto the base: a
+  // commit on top of the head (an empty one included) was never verified.
+  if (input.candidate !== binding.head) {
+    const parents = (
+      await gitText(repository, [
+        'rev-list',
+        '--parents',
+        '--max-count=1',
+        '--end-of-options',
+        input.candidate,
+      ])
+    )
+      .trim()
+      .split(' ')
+      .slice(1)
+      .sort();
+    const expected = [binding.head, input.base].sort();
+    if (parents.length !== 2 || parents[0] !== expected[0] || parents[1] !== expected[1])
+      return stale('head_not_merged');
+  }
   if (!(await isAncestor(repository, binding.base, input.base))) return stale('base_not_ancestor');
   const moved = await changedPaths(repository, binding.base, input.base);
   const own = new Set(plan.changed);

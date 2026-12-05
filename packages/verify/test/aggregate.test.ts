@@ -45,7 +45,8 @@ function history(context: TestContext) {
   const markers = gitMarkerStore({ ...repository, ref: 'refs/temrax/marker' });
   const approvals: ApprovalStore = { ...repository, ref: 'refs/temrax/approvals' };
   const store = localEvidenceStore(temporaryFolder(context, 'evidence'));
-  return { toy, c0, m1, s1, m2, m3, repository, markers, approvals, store };
+  const journal = temporaryFolder(context, 'journal');
+  return { toy, c0, m1, s1, m2, m3, repository, markers, approvals, store, journal };
 }
 
 test('the merges since the marker are the first-parent commits after it, as written by hand', async (t) => {
@@ -221,7 +222,7 @@ function greenOf(token: { run: string; candidate: string; since: string }): Gree
 }
 
 test('only the run itself ends its marker; without a bound green record the marker stays', async (t) => {
-  const { c0, m3, repository, markers, approvals, store } = history(t);
+  const { c0, m3, repository, markers, approvals, store, journal } = history(t);
   const started = await startAggregate({
     repository,
     markers,
@@ -239,6 +240,7 @@ test('only the run itself ends its marker; without a bound green record the mark
     markers,
     store,
     approvals,
+    journal,
     repository,
     adapter: unused,
     token,
@@ -253,6 +255,7 @@ test('only the run itself ends its marker; without a bound green record the mark
       markers,
       store,
       approvals,
+      journal,
       repository,
       adapter: unused,
       token,
@@ -291,6 +294,7 @@ test('only the run itself ends its marker; without a bound green record the mark
       markers,
       store,
       approvals,
+      journal,
       repository,
       adapter: unused,
       token: again.token,
@@ -321,6 +325,7 @@ test('only the run itself ends its marker; without a bound green record the mark
       markers,
       store,
       approvals,
+      journal,
       repository,
       adapter: unused,
       token: stuck.token,

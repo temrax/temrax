@@ -124,6 +124,7 @@ test('a green run over the whole window moves the marker to its candidate', asyn
     markers,
     store: world.store,
     approvals: world.world.store,
+    journal: world.journalRoot,
     repository: { repository: world.world.toy.repository, git: world.world.toy.git },
     adapter: planningAdapter(),
     token: started.token,
@@ -154,6 +155,7 @@ test('a green run whose approval excluded a group checked less than the window: 
     markers,
     store: world.store,
     approvals: world.world.store,
+    journal: world.journalRoot,
     repository: { repository: world.world.toy.repository, git: world.world.toy.git },
     adapter: planningAdapter(),
     token: started.token,
@@ -190,6 +192,7 @@ test('a green run whose plan misses part of the breadth of the whole tree leaves
       markers,
       store: world.store,
       approvals: world.world.store,
+      journal: world.journalRoot,
       repository: { repository: world.world.toy.repository, git: world.world.toy.git },
       adapter,
       token: started.token,
@@ -199,4 +202,51 @@ test('a green run whose plan misses part of the breadth of the whole tree leaves
     const marker = (await readMarker(markers)).marker!;
     assert.deepEqual([marker.lastGreen, marker.running], [null, null]);
   }
+});
+
+test('a green run that left a known-failing obligation out leaves the marker', async (t) => {
+  const { world, markers, start } = await aggregateWorld(t);
+  const answer = inventoryAnswer(world.world.plan);
+  const { scaffold } = await world.approveCounted(answer);
+  // Every group runs, the beta group only for breadth: nothing protects a known-failing step there.
+  const broadly = await world.world.approve(
+    {
+      decisions: decisions(scaffold).map((entry) =>
+        entry.group === 'toy-beta' && entry.decision === 'run'
+          ? { ...entry, reason: 'broad' }
+          : entry,
+      ),
+    },
+    scaffold,
+  );
+  const run = 'd4'.repeat(16);
+  const started = await start(run);
+  assert.equal(started.outcome, 'started');
+  if (started.outcome !== 'started') return;
+  // The beta step is on the known-failing list and nothing protects it: it is not run.
+  const beta = world.stepOf('beta');
+  const records = {
+    basePlan: world.world.plan,
+    contract: world.world.contract,
+    approvals: world.world.store,
+  };
+  const verification = await world.verify(answer, broadly, passing(), undefined, run, {
+    knownFailing: [beta.id],
+    records,
+  });
+  assert.equal(verification.result.verdict, 'passed');
+  assert.ok(verification.green !== null);
+  assert.ok(!world.witnessed.some((call) => call.member === 'beta'), 'beta never ran');
+  const end = await finishAggregate({
+    markers,
+    store: world.store,
+    approvals: world.world.store,
+    journal: world.journalRoot,
+    repository: { repository: world.world.toy.repository, git: world.world.toy.git },
+    adapter: planningAdapter(),
+    token: started.token,
+    green: verification.green,
+  });
+  assert.deepEqual(end, { outcome: 'kept', reason: 'green_unbound' });
+  assert.equal((await readMarker(markers)).marker!.lastGreen, null);
 });

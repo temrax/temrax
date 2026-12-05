@@ -9,7 +9,7 @@ import { readApproval, readStoredRecord, type ApprovalStore } from './approval-s
 import { canonicalText, checkedRecord, readCanonicalRecord } from './canonical.ts';
 import { gitText, isAncestor, resolveCommit, treeOf, type GitRepository } from './git.ts';
 import { planChange } from './selection.ts';
-import { readGreenRecord } from './verification.ts';
+import { checkGreenRecord, readGreenRecord } from './green-record.ts';
 import { VerifyRefusal } from './refusal.ts';
 
 /** The owner's assignment of one aggregate run: the window from `since` to `candidate`. */
@@ -247,6 +247,8 @@ export async function finishAggregate(input: {
   readonly markers: MarkerStore;
   readonly store: EvidenceStore;
   readonly approvals: ApprovalStore;
+  /** Absolute folder of the run journals that holds the run's journal. */
+  readonly journal: string;
   /** The repository and the trusted stack adapter bound to the candidate's tree. */
   readonly repository: GitRepository;
   readonly adapter: StackAdapter;
@@ -272,15 +274,17 @@ export async function finishAggregate(input: {
     )
       kept = 'green_unbound';
     else {
-      const approval = await readApproval(input.approvals, record.approval).catch(() => null);
-      const plan = await readStoredRecord(
-        input.approvals,
-        record.binding.basePlan,
-        'base-plan',
+      // A green record the run wrote: every obligation of its approval with a receipt of the run (a
+      // known-failing step left out, a broken receipt: the window was not checked whole).
+      const checked = await checkGreenRecord(
+        { store: input.approvals, evidence: input.store, journal: input.journal },
+        input.green,
       ).catch(() => null);
-      if (approval === null || plan === null) kept = 'green_unbound';
-      else if (approval.decisions.some((entry) => entry.decision !== 'run')) kept = 'narrowed';
-      else kept = await breadth(input, input.approvals, token.candidate, plan, record.binding);
+      if (checked === null || checked.outcome !== 'valid') kept = 'green_unbound';
+      else if (checked.approval.decisions.some((entry) => entry.decision !== 'run'))
+        kept = 'narrowed';
+      else
+        kept = await breadth(input, input.approvals, token.candidate, checked.plan, record.binding);
     }
   }
   const at = now().toISOString();

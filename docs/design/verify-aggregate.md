@@ -56,12 +56,14 @@ green run, passed, judged by the authority reuse judges originals by (`indexJour
 journal folder: dispatch and its sequence, journal end, execution record; `recordedCompletion`:
 report and outputs in the store, a confirmed and unstopped end; a reused one through the reuse list
 to an original that is a `completeReceipt`, whose inputs did not move during its command); a torn
-journal breaks them all; the old base an ancestor of the new base; the moved paths (old to new base)
-disjoint from the plan's changed paths; the merge tree equal to the head's tree with the moved paths
-taken from the new base. Without movement it holds. With movement it holds only when no moved path
-is a rule path, the new base's configuration bytes are the plan's, every moved path has a path
-class, and `affected` names no test, group or unknown path for them; any of these is test impact
-(`stale`). Graph narrowing is not used here: a narrowed group was still affected.
+journal breaks them all; the candidate the green head or a merge whose parents are exactly the green
+head and the new base (a commit on top of the head, an empty one included, was never verified); the
+old base an ancestor of the new base; the moved paths (old to new base) disjoint from the plan's
+changed paths; the merge tree equal to the head's tree with the moved paths taken from the new base.
+Without movement it holds. With movement it holds only when no moved path is a rule path, the new
+base's configuration bytes are the plan's, every moved path has a path class, and `affected` names
+no test, group or unknown path for them; any of these is test impact (`stale`). Graph narrowing is
+not used here: a narrowed group was still affected.
 
 ## Marker store (REQ-VCS-007) and aggregate run (REQ-VERIFY-014, -015)
 
@@ -75,7 +77,9 @@ class, and `affected` names no test, group or unknown path for them; any of thes
 - `startAggregate`: needs the owner's assignment (candidate and start); a window other than the
   assigned one, a running marker or a start that is no ancestor refuses; the marker moves to
   `running` by compare-and-set, so of two starts exactly one runs.
-- `finishAggregate`: only from this run's own `running` marker. A green record bound to head =
+- `finishAggregate`: only from this run's own `running` marker. A green record that
+  `checkGreenRecord` accepts (every obligation of the approval with a receipt; a known-failing step
+  left out does not count), bound to head =
   candidate and base = start (admission binds the changed paths to Git's difference of the two, the
   window's difference), whose approval runs every group and whose plan holds, by identity, every
   step `planChange` plans with the trusted adapter for a change of every path of the tree (a merge
