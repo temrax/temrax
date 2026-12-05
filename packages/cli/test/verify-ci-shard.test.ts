@@ -6,7 +6,16 @@
 // not belong is refused before anything is written. Every name and value is invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { CiRefusal } from '@temrax/core/ci';
@@ -27,19 +36,21 @@ const OUT = 'temrax-ci-artifact';
 const binding = { repository, workflow: 'temrax-verify.yml', ref: 'main', shards: 2 };
 
 /** A world whose candidate the invented GitHub's branch points at, and one dispatched run. */
-async function dispatchedWorld(t: TestContext) {
+async function dispatchedWorld(t: TestContext, setup?: (world: World) => string) {
   const world = makeWorld(t, {
     candidateFiles: { '.gitignore': `${OUT}/\n`, 'tracked-entry': 'invented\n' },
   });
   const stub = new GitHubStub();
-  stub.branches.set('main', world.candidate);
+  // The head dispatched: the candidate, or what `setup` committed on it.
+  const dispatchedHead = setup?.(world) ?? world.candidate;
+  stub.branches.set('main', dispatchedHead);
   // The invented GitHub runs every dispatch at the branch's head.
   const adapter = githubActionsCi(binding, actionsApi(repository, stub), {
     nonce: () => 'c0ffee'.padEnd(32, '0'),
   });
-  const record = await adapter.dispatch(world.candidate, STEPS);
+  const record = await adapter.dispatch(dispatchedHead, STEPS);
   const ciRun = stub.runs.at(-1)!;
-  assert.equal(ciRun.head, world.candidate);
+  assert.equal(ciRun.head, dispatchedHead);
   const variables = (index: number, change: Record<string, string | undefined> = {}) => ({
     ...world.host.environment,
     GITHUB_WORKSPACE: world.repository,
@@ -204,3 +215,36 @@ test('a request, a CI variable or a checkout that does not belong is refused and
     [record.head, record.nonce, 1, record.shards[0]!.length],
   );
 });
+
+test(
+  'a link the dispatched tree holds at the folder name is never written through',
+  { skip: process.platform === 'win32' ? 'a link in a Git tree needs POSIX links' : false },
+  async (t) => {
+    let outside = '';
+    const { world, shard } = await dispatchedWorld(t, (world) => {
+      outside = join(world.root, 'outside');
+      mkdirSync(outside);
+      symlinkSync('../outside', join(world.repository, 'linked-out'));
+      const git = (args: string[]) =>
+        execFileSync(gitPath(), ['-C', world.repository, ...args], {
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            GIT_CONFIG_NOSYSTEM: '1',
+            GIT_CONFIG_GLOBAL: '/dev/null',
+            GIT_AUTHOR_NAME: 'Example Author',
+            GIT_AUTHOR_EMAIL: 'author@example.invalid',
+            GIT_COMMITTER_NAME: 'Example Author',
+            GIT_COMMITTER_EMAIL: 'author@example.invalid',
+          },
+        }).trim();
+      git(['add', 'linked-out']);
+      git(['commit', '--quiet', '--message', 'invented link']);
+      return git(['rev-parse', 'HEAD']);
+    });
+    const job = await shard(1, {}, ['--ci-out', 'linked-out', '--git', gitPath()]);
+    assert.deepEqual([job.exit, job.line.refusal], [EXIT.refused, 'ci_unbound']);
+    assert.deepEqual(readdirSync(outside), [], 'nothing was written outside the checkout');
+    assert.ok(lstatSync(join(world.repository, 'linked-out')).isSymbolicLink());
+  },
+);
