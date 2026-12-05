@@ -90,6 +90,8 @@ test('each shard job binds its request and reports its obligations blocked; the 
       [job.line.outcome, job.line.reason, job.line.shard, job.line.obligations],
       ['blocked', 'execution_unavailable', index, record.shards[index - 1]!.length],
     );
+    // The operator reads plainly that nothing ran.
+    assert.match(job.line.message, /^CI execution is not available yet: no step of this shard ran/);
     // The workflow uploads the folder as the shard's artifact.
     stub.addArtifact(
       ciRun,

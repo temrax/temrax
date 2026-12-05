@@ -285,10 +285,11 @@ checkout, read after the plans and checked unchanged.
    checkout refuses `dirty_tree` until it is removed.
 5. **Observing results are never gate-valid.** A result of effect level `observing` carries
    `gateValid` `null`, so the default predicate never counts it green.
-6. **No execution in CI yet:** since M4.21 the command has the recheck, the aggregate run and the
-   CI shard job, but the shard job runs no step (no plan approval reaches the CI checkout) and
-   reports every obligation `blocked`, so a CI collection is never green; a run that stops before a
-   base plan exists records no result.
+6. **CI execution is not available yet.** Since M4.21 the command has the recheck, the aggregate
+   run and the CI shard job, but the shard job runs no step (no plan approval reaches the CI
+   checkout): every shard reports every obligation `blocked`, with no evidence, so a CI collection
+   is never green. Execution in CI (admission carried into the CI job) and the dispatch from the
+   command are later work. A run that stops before a base plan exists records no result.
 
 ## Open gaps
 

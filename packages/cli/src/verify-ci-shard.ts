@@ -123,6 +123,8 @@ export async function ciShard(host: Host, options: ParsedOptions): Promise<ExitC
       exit: EXIT.domainBlocked,
       outcome: 'blocked',
       reason: 'execution_unavailable',
+      message:
+        'CI execution is not available yet: no step of this shard ran, and every obligation is reported blocked',
       shard: index,
       shards: record.shards.length,
       obligations: steps.length,
