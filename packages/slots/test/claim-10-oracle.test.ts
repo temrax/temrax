@@ -22,6 +22,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { executionDefaults, type ExecutionSettings } from '@temrax/core/execution';
 import { openSlots, SlotRefusal } from '../src/index.ts';
+import { processStamp } from './support/process-stamp.ts';
 
 type Slots = ReturnType<typeof openSlots>;
 type Hold = Awaited<ReturnType<Slots['acquire']>>;
@@ -68,6 +69,16 @@ function isAlive(pid: number): boolean {
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'EPERM';
   }
+}
+
+/**
+ * Whether the process that had `stamp` at `pid` is gone. The system hands a freed PID to the next
+ * new process at once, so a PID that still answers may belong to another process; only the same
+ * start time and command line mean that the protected process itself outlived its end. No stamp
+ * means the process was already gone when it was first looked at.
+ */
+function isGone(pid: number, stamp: string | null): boolean {
+  return stamp === null || !isAlive(pid) || processStamp(pid) !== stamp;
 }
 
 /** The README asks for a state root only the user may write; on Linux a temporary folder is one. */
@@ -1107,9 +1118,11 @@ test(
     const runRef = runner.send('run', { id: 'hold', command: protectedRun.command });
     const pid = await pidFrom(protectedRun.pidFile, 15000);
     assert.ok(isAlive(pid));
+    const stamp = processStamp(pid);
+    assert.ok(stamp !== null, 'the protected process is not known to the operating system');
     assert.equal(await runner.refusedRelease('hold'), 'run_active');
     await sleep(300);
-    assert.ok(isAlive(pid), 'the refused release ended the protected run');
+    assert.ok(!isGone(pid, stamp), 'the refused release ended the protected run');
     await waiter.queued();
     waiter.assertWaiting();
 
@@ -1117,7 +1130,7 @@ test(
     const cancelled = await slots.cancel(acquisition);
     assert.equal(cancelled.outcome, 'ended', JSON.stringify(cancelled));
     assert.ok(Date.now() - cancelAt < 20000);
-    assert.equal(isAlive(pid), false, 'the protected process outlived its confirmed end');
+    assert.ok(isGone(pid, stamp), 'the protected process outlived its confirmed end');
     const ended = await runner.waitRef(runRef, ANSWER_MS);
     assert.equal(ended.event, 'run_outcome', JSON.stringify(ended));
     assert.equal(ended.outcome?.outcome, 'ended');
@@ -1174,6 +1187,7 @@ test(
     const run = sleeper(fx.work, 'limited');
     const outcome = hold.run(run.command);
     const pid = await pidFrom(run.pidFile, 15000);
+    const stamp = processStamp(pid);
     const result = await outcome;
     const endedAt = Date.now();
     assert.equal(result.outcome, 'ended', JSON.stringify(result));
@@ -1182,7 +1196,7 @@ test(
       endedAt >= hold.deadline - CLOCK_SLACK_MS,
       `ended ${hold.deadline - endedAt} ms early`,
     );
-    assert.equal(isAlive(pid), false, 'the protected process outlived its confirmed end');
+    assert.ok(isGone(pid, stamp), 'the protected process outlived its confirmed end');
     await contender.release();
     oracle.check();
   },
