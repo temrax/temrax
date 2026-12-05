@@ -108,6 +108,9 @@ importers:
       '@temrax/telemetry':
         specifier: workspace:0.0.0
         version: link:../telemetry
+      '@temrax/verify':
+        specifier: workspace:0.0.0
+        version: link:../verify
     devDependencies:
       '@temrax/bench':
         specifier: workspace:0.0.0

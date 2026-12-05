@@ -1,0 +1,368 @@
+// What `temrax verify` composes before a run: the candidate's Git facts, the base's configuration,
+// the installed stack adapter through the supervisor, the change plan, the step facts the adapter
+// gives for the planned groups and the case inventory with the listings run through the
+// supervisor. Every rule is `@temrax/verify`'s; this module only wires the trusted parts.
+import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { ConfigRefusal } from '@temrax/core/config';
+import {
+  identifyStep,
+  stackAdapter,
+  type Qualification,
+  type StackAdapter,
+  type StackResult,
+} from '@temrax/core/evidence';
+import type { StepReport } from '@temrax/schema/stack-protocol';
+import type { BasePlan, ContractHead } from '@temrax/schema/verify';
+import type { CheckKind } from '@temrax/stack-node';
+import {
+  baseConfiguration,
+  changedPaths,
+  planChange,
+  resolveCommit,
+  treeOf,
+  treePaths,
+  untrustedConfigurationKeys,
+  VerifyRefusal,
+  type BaseConfiguration,
+  type GitRepository,
+  type ImpactSelected,
+  type Obligation,
+  type ToolCommand,
+} from '@temrax/verify';
+import type { Host } from './host.ts';
+import { isInstalledStack, supervisedStackTransport } from './stacks.ts';
+
+/** Where verify keeps its state below the CLI's state folder. */
+export interface VerifyPlaces {
+  readonly root: string;
+  readonly evidence: string;
+  readonly journal: string;
+  readonly results: string;
+  readonly jobs: string;
+}
+
+export function verifyPlaces(state: string): VerifyPlaces {
+  const root = join(state, 'verify');
+  return {
+    root,
+    evidence: join(root, 'evidence'),
+    journal: join(root, 'journal'),
+    results: join(root, 'results'),
+    jobs: join(root, 'jobs'),
+  };
+}
+
+/** The environment profile: the explicit environment of every step and the tools by name. */
+export interface Profile {
+  readonly environment: Readonly<Record<string, string>>;
+  readonly tools: ReadonlyMap<string, ToolCommand>;
+}
+
+// The variables a step receives, each as the platform spells it; nothing else of the CLI's own
+// environment reaches a step. No credential name is among them.
+const WINDOWS_NAMES = [
+  'ComSpec',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'LOCALAPPDATA',
+  'NUMBER_OF_PROCESSORS',
+  'OS',
+  'PATH',
+  'PATHEXT',
+  'PROCESSOR_ARCHITECTURE',
+  'SystemDrive',
+  'SystemRoot',
+  'TEMP',
+  'TMP',
+  'USERPROFILE',
+  'windir',
+] as const;
+const POSIX_NAMES = ['HOME', 'LANG', 'LC_ALL', 'LOGNAME', 'PATH', 'TMPDIR', 'USER'] as const;
+
+/**
+ * The explicit environment: each name of the platform's list once, under its listed spelling.
+ * Windows names compare without case; two spellings with different values are ambiguous (`null`).
+ */
+export function stepEnvironment(
+  platform: NodeJS.Platform,
+  environment: Readonly<Record<string, string | undefined>>,
+): Record<string, string> | null {
+  const names: readonly string[] = platform === 'win32' ? WINDOWS_NAMES : POSIX_NAMES;
+  const chosen: Record<string, string> = {};
+  for (const name of names) {
+    const values = new Set<string>();
+    for (const [key, value] of Object.entries(environment)) {
+      if (value === undefined) continue;
+      if (platform === 'win32' ? key.toLowerCase() === name.toLowerCase() : key === name)
+        values.add(value);
+    }
+    if (values.size > 1) return null;
+    const [value] = values;
+    if (value !== undefined) chosen[name] = value;
+  }
+  return chosen;
+}
+
+/** Why planning stopped before a plan could be counted. */
+export type PlanStop =
+  | 'unsafe_git_configuration'
+  | 'head_unresolved'
+  | 'base_unresolved'
+  | 'configuration_refused'
+  | 'store_unsupported'
+  | 'adapter_unknown'
+  | 'adapter_refused'
+  | 'selection_unknown'
+  | 'uncovered'
+  | 'steps_incomplete';
+
+export class PlanStopped extends Error {
+  readonly stop: PlanStop;
+  readonly detail: Readonly<Record<string, unknown>>;
+  constructor(stop: PlanStop, detail: Readonly<Record<string, unknown>> = {}) {
+    super(stop);
+    this.name = 'PlanStopped';
+    this.stop = stop;
+    this.detail = detail;
+  }
+}
+
+/** What the adapter's `steps` answer (and `describe`, for fixed steps) said of one planned step. */
+export interface StepFacts {
+  readonly qualification: Qualification;
+  readonly report: StepReport | null;
+  readonly listing: StackStepEntry['listing'];
+}
+type StackStepEntry = Extract<
+  StackResult<'steps'>,
+  { outcome: 'answered' }
+>['output']['steps'][number];
+
+export interface PlannedChange {
+  readonly candidate: GitRepository;
+  readonly head: string;
+  readonly tree: string;
+  readonly base: string;
+  readonly configuration: BaseConfiguration;
+  readonly adapter: StackAdapter;
+  readonly basePlan: BasePlan;
+  readonly selection: ImpactSelected;
+  readonly facts: ReadonlyMap<string, StepFacts>;
+  readonly checks: readonly CheckKind[];
+}
+
+export interface PlanInput {
+  readonly host: Host;
+  readonly candidate: GitRepository;
+  readonly base: string;
+  readonly contract: ContractHead;
+  readonly profile: Profile;
+  readonly profileDigest: string;
+  readonly places: VerifyPlaces;
+}
+
+const refusals = [VerifyRefusal, ConfigRefusal];
+const isRefusal = (error: unknown) => refusals.some((kind) => error instanceof kind);
+
+/**
+ * The base's configuration and the change plan of the checkout's `HEAD` against `base`, with the
+ * step facts of every planned step. Throws `PlanStopped` when there is nothing to count.
+ */
+export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
+  const { candidate, base, host } = input;
+  // The repository's own Git configuration is read before any other Git call can act on it.
+  const keys = await untrustedConfigurationKeys(candidate);
+  if (keys.length > 0) throw new PlanStopped('unsafe_git_configuration', { keys });
+  const head = await resolveCommit(candidate, 'HEAD');
+  if (head === null) throw new PlanStopped('head_unresolved');
+  if ((await resolveCommit(candidate, base)) !== base) throw new PlanStopped('base_unresolved');
+  let configuration: BaseConfiguration;
+  try {
+    configuration = await baseConfiguration(candidate, base);
+  } catch (error) {
+    if (!isRefusal(error)) throw error;
+    throw new PlanStopped('configuration_refused', {
+      code: (error as ConfigRefusal | VerifyRefusal).code,
+    });
+  }
+  const settings = configuration.settings;
+  if (settings.store.destination !== 'local') throw new PlanStopped('store_unsupported');
+  const adapterName = settings.stack.adapter;
+  if (!isInstalledStack(adapterName)) throw new PlanStopped('adapter_unknown');
+  // Only the `node` adapter has build and static parts; for another adapter the kinds are none.
+  const checks = adapterName === 'node' ? [...(settings.stack.checks ?? [])] : [];
+  const tree = await treeOf(candidate, head);
+  const adapter = stackAdapter(
+    supervisedStackTransport({
+      execution: host.execution(join(input.places.jobs, 'adapter')),
+      node: host.node,
+      adapter: adapterName,
+      checks,
+      cwd: candidate.repository,
+      environment: input.profile.environment,
+    }),
+    tree,
+  );
+  const planned = await planChange({
+    adapter,
+    base,
+    tree,
+    treePaths: await treePaths(candidate, head),
+    changed: await changedPaths(candidate, base, head),
+    configuration: { digest: configuration.digest, unknownPolicy: settings.verify.unknown },
+    profile: input.profileDigest,
+    contract: input.contract,
+    // Tier 1: no graph source is installed, so nothing is narrowed and the whole suite is planned.
+    graphs: { sources: [], cache: null },
+  });
+  if (planned.outcome !== 'planned') {
+    const stop: PlanStop =
+      planned.reason === 'adapter_refused'
+        ? 'adapter_refused'
+        : planned.reason === 'uncovered'
+          ? 'uncovered'
+          : 'selection_unknown';
+    throw new PlanStopped(stop, { unknown: planned.unknown, tests: planned.tests });
+  }
+  const facts = await stepFacts(adapter, planned.basePlan, planned.selection);
+  return {
+    candidate,
+    head,
+    tree,
+    base,
+    configuration,
+    adapter,
+    basePlan: planned.basePlan,
+    selection: planned.selection,
+    facts,
+    checks,
+  };
+}
+
+/**
+ * The adapter's facts of every step of the base plan: its `steps` answer for the selected groups
+ * and, for the fixed steps of `describe`, no listing and no report. A step of the plan the adapter
+ * says nothing of stops the plan; facts are never invented.
+ */
+async function stepFacts(
+  adapter: StackAdapter,
+  basePlan: BasePlan,
+  selection: ImpactSelected,
+): Promise<ReadonlyMap<string, StepFacts>> {
+  const facts = new Map<string, StepFacts>();
+  const answer = await adapter.steps(selection.groups);
+  if (answer.outcome !== 'answered') throw new PlanStopped('adapter_refused');
+  const described = await adapter.describe();
+  if (described.outcome !== 'answered') throw new PlanStopped('adapter_refused');
+  for (const entry of answer.output.steps)
+    facts.set(identifyStep(entry.step).id, {
+      qualification: entry.qualification,
+      report: entry.report,
+      listing: entry.listing,
+    });
+  for (const draft of described.output.fixed) {
+    const id = identifyStep(draft).id;
+    if (!facts.has(id))
+      facts.set(id, {
+        qualification: { outcome: 'qualified', reason: null },
+        report: null,
+        listing: null,
+      });
+  }
+  const missing = basePlan.steps.filter((step) => !facts.has(step.id)).map((step) => step.id);
+  if (missing.length > 0) throw new PlanStopped('steps_incomplete', { steps: missing });
+  return facts;
+}
+
+/** The obligations of every step of the base plan, with the adapter's facts. */
+export function obligationsOf(planned: PlannedChange): Obligation[] {
+  return planned.basePlan.steps.map((step) => {
+    const facts = planned.facts.get(step.id)!;
+    return { step, qualification: facts.qualification, report: facts.report };
+  });
+}
+
+/**
+ * Whether `relative` (a repository-relative POSIX path) may be written inside `checkout`: every
+ * existing entry on its way is a real folder, no link, at the path its name gives (no case alias),
+ * and the last entry, when it exists, is a regular file. A path that leaves the checkout is never
+ * safe.
+ */
+export function writablePath(checkout: string, relative: string, folder = false): boolean {
+  const segments = relative.split('/');
+  if (segments.some((segment) => segment === '' || segment === '.' || segment === '..'))
+    return false;
+  const real = realpathSync.native(checkout);
+  let current = checkout;
+  let expected = real;
+  for (const [index, segment] of segments.entries()) {
+    current = join(current, segment);
+    expected = join(expected, segment);
+    let stats;
+    try {
+      stats = lstatSync(current);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      return false;
+    }
+    if (stats.isSymbolicLink()) return false;
+    const last = index === segments.length - 1;
+    if (last && !folder) return stats.isFile();
+    if (!stats.isDirectory()) return false;
+    let resolved;
+    try {
+      resolved = realpathSync.native(current);
+    } catch {
+      return false;
+    }
+    if (resolved !== expected) return false;
+  }
+  return true;
+}
+
+/**
+ * The stack adapter's inventory of the base plan's test steps. A step whose listing exists runs it
+ * first through the supervisor with the profile; a listing that cannot run safely, whose tool the
+ * profile does not have or whose end is not confirmed passes no report, so the adapter answers that
+ * step `failed` and the run blocks `inventory_missing`.
+ */
+export async function countInventory(
+  host: Host,
+  planned: PlannedChange,
+  profile: Profile,
+  places: VerifyPlaces,
+): Promise<StackResult<'inventory'>> {
+  const checkout = planned.candidate.repository;
+  const tests = planned.basePlan.steps.filter((step) => step.class === 'test');
+  const reports: { step: string; report: string }[] = [];
+  const execution = host.execution(join(places.jobs, 'listing'));
+  for (const step of tests) {
+    const listing = planned.facts.get(step.id)?.listing ?? null;
+    if (listing === null) continue;
+    const tool = profile.tools.get(listing.tool);
+    if (tool === undefined) continue;
+    const cwd = listing.cwd === '.' ? '' : listing.cwd;
+    if (cwd !== '' && !writablePath(checkout, cwd, true)) continue;
+    if (!writablePath(checkout, listing.report)) continue;
+    const reportFile = join(checkout, ...listing.report.split('/'));
+    rmSync(reportFile, { force: true });
+    mkdirSync(join(reportFile, '..'), { recursive: true });
+    if (!writablePath(checkout, listing.report)) continue;
+    const result = await execution({
+      executable: tool.executable,
+      cwd: cwd === '' ? checkout : join(checkout, ...cwd.split('/')),
+      args: [...tool.args, ...listing.args],
+      env: { ...profile.environment },
+      input: '',
+    });
+    if (!result.started || !result.confirmedEnd || result.aborted || result.expired) continue;
+    if (listing.stdout) {
+      // Checked again right before the write: nothing may have put a link on the way.
+      if (!writablePath(checkout, listing.report)) continue;
+      writeFileSync(reportFile, result.stdout, { flag: 'w' });
+    }
+    reports.push({ step: step.id, report: listing.report });
+  }
+  return planned.adapter.inventory(tests, reports);
+}

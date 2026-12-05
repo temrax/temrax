@@ -41,7 +41,14 @@ export {
   type PathClass,
   type RuleKind,
 } from './guard.ts';
-export { changedPaths, type GitRepository } from './git.ts';
+export {
+  changedPaths,
+  resolveCommit,
+  treeOf,
+  treePaths,
+  untrustedConfigurationKeys,
+  type GitRepository,
+} from './git.ts';
 export {
   isGraphPath,
   maximumGraphLength,

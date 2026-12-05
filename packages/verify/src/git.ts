@@ -473,6 +473,22 @@ export async function untrustedConfigurationKeys(target: GitRepository): Promise
   return [...keys].sort();
 }
 
+/** Every path of the commit's tree as Git lists it recursively (no folders), sorted. */
+export async function treePaths(target: GitRepository, commit: string): Promise<string[]> {
+  const listing = await gitText(target, [
+    'ls-tree',
+    '-r',
+    '-z',
+    '--full-tree',
+    '--name-only',
+    commit,
+  ]);
+  return listing
+    .split('\0')
+    .filter((path) => path.length > 0)
+    .sort();
+}
+
 /** The paths that differ between two commits, a rename as both of its paths, sorted. */
 export async function changedPaths(target: GitRepository, from: string, to: string) {
   const listing = await gitText(target, [

@@ -1,0 +1,81 @@
+# The `verify` command, doctor for verify state and the live verify-result source
+
+Design note of M4.11a (REQ-CORE-005 verify part, REQ-CORE-010, REQ-VERIFY-021, claims 7, 8 and 11).
+It composes what `@temrax/verify` already decides; it adds no rule of its own.
+
+## Command
+
+`temrax verify <operation> [options]`, one JSON line on standard output, exit codes as every
+command (`0` the domain answer allows, `1` it blocks, `3` refused before any work, `4` failure).
+Every option comes from a fixed allow-list per operation (`parseOptions`): no positional argument,
+no `--name=value`, no unknown or repeated option; nothing of the command line reaches another
+program unparsed.
+
+| Operation | Does                                                                                         |
+| --------- | -------------------------------------------------------------------------------------------- |
+| `plan`    | plans the change between `--base` and the checkout's `HEAD` and counts its cases; stores nothing |
+| `approve` | plans the same way, then stores a single-user plan approval of that scaffold under `git.approvalRef` |
+| `run`     | plans and counts again, then `runVerification` under the approval `--approval` names            |
+
+Shared options: `--repository` (the candidate checkout, a fully qualified path), `--base` (a full
+object ID), `--contract` (a contract head file, read exactly: a regular file of at most 64 KiB of
+UTF-8, read with the record reader of `@temrax/schema/verify`), `--git`, `--node`, `--python`,
+`--playwright` (tools, each a fully qualified path; Git and tools are never searched on `PATH`;
+`node` defaults to the Node that runs the CLI, the others are absent unless given). `approve` adds
+`--approver-profile`, `--evidence <path>:<line>` (one or more, named by every decision),
+`--exclude <group>` (a list; a mandatory group is refused before anything is stored),
+`--growth-initial`, `--growth-previous` (scaffold digests; the initial basis defaults to the
+scaffold itself) and `--growth-approved`. `run` adds `--approval`.
+
+**Rules from the base, never from the candidate (claim 11).** The stack adapter, the required check
+kinds (`evidence.stack.checks`), the unknown policy, the effect level, the growth threshold, the
+store destination, the approval ref and the slot settings all come from `temrax.config.json` at
+the base commit (`baseConfiguration`). The installed adapter runs out of process through the
+supervisor with the fixed argument vector of `supervisedStackTransport`, which carries the base's
+check kinds. A destination other than `local` is refused (`store_unsupported`): the CI-artifact
+store belongs to the CI adapter's shard command, which this package does not add.
+
+**Profile.** The explicit environment is a fixed list of variable names per platform, each read once
+from the CLI's own environment (two spellings with different values refuse `environment_ambiguous`);
+the tools are `node`, `python` and `playwright` as given. Nothing else of the CLI's environment
+reaches a step.
+
+**Listings.** For a test step whose runner lists its cases, the CLI runs the adapter's listing
+command through the supervisor with the profile's environment, saves its standard output at the
+report path when the listing says so, and passes the reports to `inventory`. The report path is
+checked first: every existing entry on its way is a real folder inside the checkout, no link, and
+the report itself is no link. A listing that fails leaves the inventory `failed`, so the run blocks
+`inventory_missing`; it is never zero.
+
+**State.** Below the CLI's state folder: `verify/evidence` (the local evidence store),
+`verify/journal`, `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
+the same bytes the store holds, for `temrax observe`), `verify/jobs/<name>` (job directories of
+the adapter and the listings). Steps run in the slot state `temrax slot` uses, under the base's
+execution settings, so verify shares the host's load slots.
+
+**Reuse (claim 3).** `run` asks for reuse with no grant: the installation has no protected grant
+configuration, so every obligation runs fresh and the result names `tier_unqualified`. The mechanism
+is shown with a demonstration grant only in the P4 evidence; no adapter has a real grant.
+
+Not here: `--ci-shard` (the CI adapter's shard command), the aggregate run and the recheck, which
+the library offers and later packages put behind the command.
+
+## Doctor
+
+`temrax doctor --verify-repository <path>` adds verify checks for that checkout's `HEAD` (or
+`--verify-base <object ID>`): `verify.configuration` (version, whether the evidence section is
+configured or the defaults, adapter, check kinds, effect level, store), `verify.adapter` (the
+installed adapter's `describe` answer through the supervisor: adapter, version, runners),
+`verify.runners` (the adapter's `steps` qualification of every step of the whole suite, by runner),
+`verify.reuse` (`not_run` `no_grant`: no grant exists). A check that could not run is `not_run`
+with its cause (`launcher_unqualified`, `configuration_refused`); `passed` only from an answer read.
+
+## Telemetry
+
+Adapter `verify-result` version 2 reads the verify result format version 1 (`schemaVersion` 1,
+`kind` `verify-result`) with `parseVerifyResult`, the format's own exact reader, and keeps reading
+`recorded-1`. A version 1 result gives one `verification_outcome`: the run pseudonym, the verdict
+as status, `complete` = `plan.bound`, `gateValid` and the candidate. `temrax observe
+--verify-results <folder>` reads every `verify-result.json` below each folder within its bound and
+binds it to the delivery of its candidate, as router results are bound. A file that is not exactly
+a result is a gap of the source, never a verdict.

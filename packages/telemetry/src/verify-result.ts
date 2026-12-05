@@ -1,5 +1,6 @@
 import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
 import type { VerificationOutcomePayload } from '@temrax/schema/observer-event';
+import { parseVerifyResult, VerifyResultRefusal } from '@temrax/schema/verify-result';
 import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
 import {
   isCountToken,
@@ -10,10 +11,13 @@ import {
 } from './record.ts';
 
 const adapter = 'verify-result';
-const adapterVersion = 1;
+// Version 2 reads Temrax's own verify result format version 1 beside the recorded format.
+const adapterVersion = 2;
 // The recorded verify-result format carries no version of its own; it is known by its exact key
-// set. A record with a `schemaVersion` is a later format this adapter version does not read.
+// set. A record with a `schemaVersion` names its format by that version: `1` is the verify result
+// format of `@temrax/schema/verify-result`, any other is a format this adapter version does not read.
 const recordedFormat = 'recorded-1';
+const resultFormat = '1';
 const maximumRecordBytes = 1024 * 1024;
 
 const commit = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
@@ -88,13 +92,24 @@ function readRecorded(record: TelemetryRecord): RecordedVerification {
   return document as unknown as RecordedVerification;
 }
 
+/** A verify result of format version 1, read by the format's own exact reader; anything else refuses. */
+function readResult(record: TelemetryRecord) {
+  try {
+    return parseVerifyResult(new TextDecoder('utf-8', { fatal: true }).decode(record.bytes));
+  } catch (error) {
+    if (error instanceof VerifyResultRefusal || error instanceof TypeError)
+      throw new TelemetryRecordRefusal();
+    throw error;
+  }
+}
+
 function decodeVerification(
   record: TelemetryRecord,
   formatVersion: string,
   telemetry: TelemetryContext,
 ): string[] {
-  if (formatVersion !== recordedFormat) throw new TelemetryRecordRefusal();
-  const verification = readRecorded(record);
+  if (formatVersion !== recordedFormat && formatVersion !== resultFormat)
+    throw new TelemetryRecordRefusal();
   const frame: RecordFrame = {
     adapter,
     adapterVersion,
@@ -103,6 +118,21 @@ function decodeVerification(
     telemetry,
     client: 'verify',
   };
+  if (formatVersion === resultFormat) {
+    const result = readResult(record);
+    return [
+      eventLine(frame, 'verification_outcome', 'outcome', {
+        // The result's run is already a pseudonym; it is pseudonymized once more like a recorded run.
+        run: sha256(`verify-run\n${result.run}`),
+        status: result.verdict,
+        // Whether the run was bound to its approved plan: a run that stopped before is not complete.
+        complete: result.plan.bound,
+        gateValid: result.gateValid,
+        candidate: result.candidate,
+      }),
+    ];
+  }
+  const verification = readRecorded(record);
   // An exit record written without Git context names no candidate and cannot be attributed.
   if (verification.candidate === null)
     return [
@@ -125,16 +155,17 @@ function decodeVerification(
 }
 
 /**
- * A recorded verify result (the verifier-neutral core of the record a verify wrote before Temrax's
- * own verification exists; live verification is a named gap of this phase) as one
- * `verification_outcome`. Nine scalar keys, all checked; the verdict, the gate state, whether
- * verify ran its plan (a base count present) and the candidate commit are read, the run id leaves
- * only as a SHA-256 pseudonym, and nothing else leaves the record.
+ * A verify result as one `verification_outcome`: Temrax's own verify result format version 1
+ * (read exactly by its reader: the verdict, the gate state, whether the run was bound, the
+ * candidate; the run only as a pseudonym), or the recorded format `recorded-1` (the
+ * verifier-neutral core of the record an earlier verify wrote: nine scalar keys, all checked; the
+ * verdict, the gate state, whether verify ran its plan and the candidate commit are read, the run id
+ * leaves only as a SHA-256 pseudonym). Nothing else leaves a record.
  */
 export const verifyResultSource: TelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
-  formatVersions: Object.freeze([recordedFormat]),
+  formatVersions: Object.freeze([recordedFormat, resultFormat]),
   observeVersion,
   decode: decodeVerification,
 });

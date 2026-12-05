@@ -33,6 +33,12 @@ import { parseOptions } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import {
+  ADAPTER_NO_ANSWER,
+  VERIFY_DOCTOR_OPTIONS,
+  verifyChecks,
+  verifyDoctorRequest,
+} from './doctor-verify.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { probeAdapter, probeFolders } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
@@ -54,6 +60,7 @@ export const DOCTOR_OPTIONS = {
   '--codex-model': 'value',
   '--codex-effort': 'value',
   '--probe-profiles': 'flag',
+  ...VERIFY_DOCTOR_OPTIONS,
 } as const;
 
 export type CheckStatus = 'passed' | 'blocked' | 'not_run';
@@ -409,6 +416,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
   if (probeProfiles && specs.length === 0)
     throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
   const git = options.value('--git');
+  const verifyRequest = verifyDoctorRequest(host, options);
   const places = placesOf(host.home);
   const checks: Check[] = [];
   const steps: string[] = [];
@@ -504,6 +512,14 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // The slot state of `temrax slot`, on every platform.
     checks.push(...(await slotStateChecks(places.state, steps)));
 
+    // Verify state of a repository, when asked: configuration, adapter, runners, reuse grants.
+    if (verifyRequest !== null)
+      checks.push(
+        ...(await verifyChecks(host, verifyRequest, nativePassed, (name) =>
+          host.execution(work.slot(name)),
+        )),
+      );
+
     // The read-profile probe of each client, under its launcher, in disposable folders.
     const clients: string[] = [];
     for (const spec of specs) {
@@ -538,7 +554,9 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     work.retained = checks.some(
       (entry) =>
         (!entry.id.startsWith('jobs.') && entry.reason === 'end_unconfirmed') ||
-        entry.reason === INSPECTION_UNCONFIRMED,
+        entry.reason === INSPECTION_UNCONFIRMED ||
+        // An adapter answer whose end was not confirmed: its job directory may hold a live process.
+        entry.reason === ADAPTER_NO_ANSWER,
     );
     if (linuxWork !== null && !work.retained) {
       const removed = await host.wslShell(settings.wsl!, `rm -rf '${linuxWork}'\n`);
