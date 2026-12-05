@@ -10,6 +10,7 @@ import {
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -89,6 +90,23 @@ const sleep = (ms: number) => [
   node,
   '-e',
   `setTimeout(() => process.stdout.write('slept'), ${ms})`,
+];
+/**
+ * A command that runs while the file `latch` exists, after at most 120 s. The test creates the
+ * file before it starts the command and removes it when the command may end (an event the test
+ * decides); a failing test, or the removal of the test's folder, removes it too.
+ */
+const gated = (latch: string) => [
+  node,
+  '-e',
+  `const { existsSync } = require('node:fs');
+   const end = Date.now() + 120000;
+   const poll = setInterval(() => {
+     if (!existsSync(${JSON.stringify(latch)}) || Date.now() > end) {
+       clearInterval(poll);
+       process.stdout.write('slept');
+     }
+   }, 20);`,
 ];
 const until = async (accepts: () => Promise<boolean>, ms = 20000) => {
   const deadline = Date.now() + ms;
@@ -266,7 +284,11 @@ test('a run that waits emits the wait reason slot or host into the observation i
           .sort()
           .map((name) => JSON.parse(readFileSync(join(inbox, name), 'utf8')))
       : [];
+  let rounds = 0;
   const both = async (first: string[], second: string[]) => {
+    // The holder holds until the waiter is in the queue (its own record says so), not for a time.
+    const latch = join(world.root, `latch-${(rounds += 1)}`);
+    writeFileSync(latch, '');
     const holder = slot(
       world,
       'run',
@@ -276,27 +298,41 @@ test('a run that waits emits the wait reason slot or host into the observation i
       root,
       ...first,
       '--',
-      ...sleep(1500),
+      ...gated(latch),
     );
-    await until(
-      async () =>
-        ((await slot(world, 'status', '--config-dir', root)).line.holds as unknown[]).length === 1,
-    );
-    const waiter = await slot(
-      world,
-      'run',
-      '--cwd',
-      world.root,
-      '--config-dir',
-      root,
-      '--delivery',
-      'TOY.1',
-      ...second,
-      '--',
-      ...print('after'),
-    );
+    let waiter: ReturnType<typeof slot> | undefined;
+    try {
+      await until(
+        async () =>
+          ((await slot(world, 'status', '--config-dir', root)).line.holds as unknown[]).length ===
+          1,
+      );
+      waiter = slot(
+        world,
+        'run',
+        '--cwd',
+        world.root,
+        '--config-dir',
+        root,
+        '--delivery',
+        'TOY.1',
+        ...second,
+        '--',
+        ...print('after'),
+      );
+      await until(
+        async () =>
+          ((await slot(world, 'status', '--config-dir', root)).line.waiting as unknown[]).length ===
+          1,
+      );
+    } finally {
+      // Also when an observation failed: the holder is released and every started command is
+      // drained before the folder goes; a failure of the test stays the test's own error.
+      rmSync(latch, { force: true });
+      await Promise.allSettled([holder, waiter]);
+    }
     assert.equal((await holder).exit, EXIT.passed);
-    return waiter;
+    return waiter!;
   };
   // Behind a load hold, a load request waits for a slot.
   const load = await both([], []);
@@ -427,16 +463,23 @@ test('the operator release: refused for a living holder, logged and released for
   );
   assert.deepEqual((await slot(world, 'status')).line.holds, []);
   // A living holder: this test process holds a load slot while a command runs.
-  const running = slot(world, 'run', '--cwd', world.root, '--', ...sleep(4000));
+  const latch = join(world.root, 'latch-living');
+  writeFileSync(latch, '');
+  const running = slot(world, 'run', '--cwd', world.root, '--', ...gated(latch));
   let held = '';
-  await until(async () => {
-    const holds = (await slot(world, 'status')).line.holds as { acquisition: string }[];
-    held = holds[0]?.acquisition ?? '';
-    return held !== '';
-  });
-  const living = await slot(world, 'release', '--operator', held, '--reason', 'processes-ended');
-  assert.equal(living.exit, EXIT.domainBlocked);
-  assert.deepEqual([living.line.outcome, living.line.reason], ['refused', 'holder_living']);
+  try {
+    await until(async () => {
+      const holds = (await slot(world, 'status')).line.holds as { acquisition: string }[];
+      held = holds[0]?.acquisition ?? '';
+      return held !== '';
+    });
+    const living = await slot(world, 'release', '--operator', held, '--reason', 'processes-ended');
+    assert.equal(living.exit, EXIT.domainBlocked);
+    assert.deepEqual([living.line.outcome, living.line.reason], ['refused', 'holder_living']);
+  } finally {
+    rmSync(latch, { force: true });
+    await Promise.allSettled([running]);
+  }
   assert.equal((await running).exit, EXIT.passed);
   // Nothing more was logged.
   assert.equal(

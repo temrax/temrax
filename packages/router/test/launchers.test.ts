@@ -50,15 +50,21 @@ const environment = (): Record<string, string> =>
   process.platform === 'win32'
     ? { SystemRoot: process.env.SystemRoot!, PATH: process.env.PATH! }
     : { PATH: '/usr/bin:/bin' };
+// The system tools by absolute path: a bare name finds Git's own `whoami` first on a Git Bash PATH.
+const system = (tool: string) => join(process.env.SystemRoot!, 'System32', tool);
 function scratch() {
   const folder = mkdtempSync(join(tmpdir(), 'temrax-launcher-'));
   if (process.platform === 'win32') {
     const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(
-      execFileSync('whoami.exe', ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
+      execFileSync(system('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
     )![1]!;
-    execFileSync('icacls.exe', [folder, '/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'], {
-      stdio: 'ignore',
-    });
+    execFileSync(
+      system('icacls.exe'),
+      [folder, '/inheritance:r', '/grant:r', '*' + sid + ':(OI)(CI)F'],
+      {
+        stdio: 'ignore',
+      },
+    );
   }
   const slot = join(folder, 'slot');
   mkdirSync(slot);
