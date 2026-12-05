@@ -20,9 +20,10 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { executionDefaults, type ExecutionSettings } from '@temrax/core/execution';
 import { openSlots, SlotRefusal } from '../src/index.ts';
-import { writerStamp } from './support/process-stamp.ts';
+import { processStart } from './support/process-stamp.ts';
 
 type Slots = ReturnType<typeof openSlots>;
 type Hold = Awaited<ReturnType<Slots['acquire']>>;
@@ -72,14 +73,13 @@ function isAlive(pid: number): boolean {
 }
 
 /**
- * Whether the process that wrote `pidFile` and had `stamp` (its start time, see `writerStamp`) is
- * gone. The system hands a freed PID to the next new process at once, so a PID that still answers
- * may belong to another process; only the same start time means that the protected process itself
- * outlived its end. No stamp means the process was already gone when it was first looked at (a
- * process that took its PID over started after the file was written and gives no stamp either).
+ * Whether the process that published `startId` as its own start time (see `sleeper`) is gone. The
+ * system hands a freed PID to the next new process at once, so a PID that still answers may belong
+ * to another process; only the same PID with the same start time means that the protected process
+ * itself outlived its end.
  */
-function isGone(pid: number, pidFile: string, stamp: string | null): boolean {
-  return stamp === null || !isAlive(pid) || writerStamp(pid, pidFile) !== stamp;
+function isGone(pid: number, startId: string): boolean {
+  return !isAlive(pid) || processStart(pid) !== startId;
 }
 
 /** The README asks for a state root only the user may write; on Linux a temporary folder is one. */
@@ -633,14 +633,28 @@ async function compareStatus(
   return status;
 }
 
+/** The protected process: it writes its PID and then its own start time (`support/sleeper.ts`). */
 function sleeper(work: string, name: string): { command: RunCommand; pidFile: string } {
   const pidFile = join(work, `${name}.pid`);
-  const script =
-    "require('node:fs').writeFileSync(process.argv[1], String(process.pid)); setTimeout(() => {}, 60000);";
   return {
     pidFile,
-    command: { executable: process.execPath, cwd: work, args: ['-e', script, pidFile] },
+    command: {
+      executable: process.execPath,
+      cwd: work,
+      args: [fileURLToPath(new URL('./support/sleeper.ts', import.meta.url)), pidFile],
+    },
   };
+}
+
+/** The start time the protected process published about itself, once it did. */
+async function startFrom(pidFile: string, ms: number): Promise<string> {
+  const published = `${pidFile}.start`;
+  await waitUntil(
+    () => existsSync(published) && readFileSync(published, 'utf8') !== '',
+    ms,
+    'the protected process publishing its start time',
+  );
+  return readFileSync(published, 'utf8');
 }
 
 async function pidFrom(pidFile: string, ms: number): Promise<number> {
@@ -1119,14 +1133,10 @@ test(
     const runRef = runner.send('run', { id: 'hold', command: protectedRun.command });
     const pid = await pidFrom(protectedRun.pidFile, 15000);
     assert.ok(isAlive(pid));
-    const stamp = writerStamp(pid, protectedRun.pidFile);
-    assert.ok(stamp !== null, 'the protected process is not known to the operating system');
+    const startId = await startFrom(protectedRun.pidFile, 60000);
     assert.equal(await runner.refusedRelease('hold'), 'run_active');
     await sleep(300);
-    assert.ok(
-      !isGone(pid, protectedRun.pidFile, stamp),
-      'the refused release ended the protected run',
-    );
+    assert.ok(!isGone(pid, startId), 'the refused release ended the protected run');
     await waiter.queued();
     waiter.assertWaiting();
 
@@ -1134,10 +1144,7 @@ test(
     const cancelled = await slots.cancel(acquisition);
     assert.equal(cancelled.outcome, 'ended', JSON.stringify(cancelled));
     assert.ok(Date.now() - cancelAt < 20000);
-    assert.ok(
-      isGone(pid, protectedRun.pidFile, stamp),
-      'the protected process outlived its confirmed end',
-    );
+    assert.ok(isGone(pid, startId), 'the protected process outlived its confirmed end');
     const ended = await runner.waitRef(runRef, ANSWER_MS);
     assert.equal(ended.event, 'run_outcome', JSON.stringify(ended));
     assert.equal(ended.outcome?.outcome, 'ended');
@@ -1177,7 +1184,8 @@ test(
   { timeout: 120000 },
   async (t) => {
     const fx = fixture(t);
-    const limit = 5000;
+    // Long enough that the protected process publishes its start time before the limit ends it.
+    const limit = 20000;
     const settings = settingsWith({
       load: 1,
       lanes: 1,
@@ -1194,7 +1202,7 @@ test(
     const run = sleeper(fx.work, 'limited');
     const outcome = hold.run(run.command);
     const pid = await pidFrom(run.pidFile, 15000);
-    const stamp = writerStamp(pid, run.pidFile);
+    const startId = await startFrom(run.pidFile, 60000);
     const result = await outcome;
     const endedAt = Date.now();
     assert.equal(result.outcome, 'ended', JSON.stringify(result));
@@ -1203,7 +1211,7 @@ test(
       endedAt >= hold.deadline - CLOCK_SLACK_MS,
       `ended ${hold.deadline - endedAt} ms early`,
     );
-    assert.ok(isGone(pid, run.pidFile, stamp), 'the protected process outlived its confirmed end');
+    assert.ok(isGone(pid, startId), 'the protected process outlived its confirmed end');
     await contender.release();
     oracle.check();
   },
