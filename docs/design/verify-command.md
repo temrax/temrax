@@ -32,7 +32,9 @@ kinds (`evidence.stack.checks`), the unknown policy, the effect level, the growt
 store destination, the approval ref and the slot settings all come from `temrax.config.json` at
 the base commit (`baseConfiguration`). The installed adapter runs out of process through the
 supervisor with the fixed argument vector of `supervisedStackTransport`, which carries the base's
-check kinds. A destination other than `local` is refused (`store_unsupported`): the CI-artifact
+check kinds; required kinds of an adapter without build and static parts (any but `node`) are refused
+(`checks_unsupported`), never dropped. One step that several groups name is one obligation: its
+facts from the adapter must agree, else the plan stops (`steps_conflicting`). A destination other than `local` is refused (`store_unsupported`): the CI-artifact
 store belongs to the CI adapter's shard command, which this package does not add.
 
 **Profile.** The explicit environment is a fixed list of variable names per platform, each read once

@@ -7,11 +7,13 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { StackAdapter, StackResult } from '@temrax/core/evidence';
+import { identifyStep, type StackAdapter, type StackResult } from '@temrax/core/evidence';
 import type { Execution, ExecutionResult } from '@temrax/supervisor/execution';
 import type { Host } from '../src/host.ts';
 import {
   countInventory,
+  PlanStopped,
+  stepFacts,
   verifyPlaces,
   writablePath,
   type PlannedChange,
@@ -181,4 +183,55 @@ test('a listing whose report path is a link or an alias does not run and has no 
   const answer = await countInventory(host, change, profile, verifyPlaces(folder(t)));
   assert.equal(answer.outcome === 'answered' && answer.output.steps[0]!.outcome, 'failed');
   assert.equal(starts, 0);
+});
+
+test('one step named by several groups is one obligation: conflicting facts stop the plan', async () => {
+  const draft = {
+    label: 'tests',
+    class: 'test',
+    testKind: 'unit',
+    runner: 'node',
+    members: ['a.test.mjs'],
+    command: { tool: 'node', args: ['--test'], cwd: '.' },
+    inputs: [],
+    outputs: [],
+    resources: [],
+    needs: [],
+    fixed: false,
+    risks: [],
+    criteria: [],
+  };
+  const qualified = { outcome: 'qualified', reason: null };
+  const blocked = { outcome: 'blocked', reason: 'runner_unqualified' };
+  const adapter = (qualifications: object[]) =>
+    ({
+      steps: async () => ({
+        outcome: 'answered',
+        output: {
+          steps: qualifications.map((qualification, index) => ({
+            group: `group-${index}`,
+            step: draft,
+            qualification,
+            listing: null,
+            report: null,
+          })),
+        },
+      }),
+      describe: async () => ({ outcome: 'answered', output: { fixed: [] } }),
+    }) as unknown as StackAdapter;
+  const id = identifyStep(draft as never).id;
+  const basePlan = { steps: [{ id }] } as never;
+  const selection = { groups: [] } as never;
+  for (const order of [
+    [qualified, blocked, qualified],
+    [blocked, qualified],
+  ])
+    await assert.rejects(stepFacts(adapter(order), basePlan, selection), (error) => {
+      assert.ok(error instanceof PlanStopped);
+      assert.equal(error.stop, 'steps_conflicting');
+      return true;
+    });
+  // Agreeing facts of the same step are one obligation, kept as the adapter gave them.
+  const facts = await stepFacts(adapter([blocked, blocked]), basePlan, selection);
+  assert.deepEqual(facts.get(id)?.qualification, blocked);
 });

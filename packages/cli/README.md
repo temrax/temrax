@@ -308,7 +308,9 @@ Every rule comes from `temrax.config.json` at the base, read through Git (claim 
 adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect
 level, the growth threshold, the store, the approval ref and the slot settings. The candidate's own
 configuration plays no part, and a candidate that changes it together with product code is refused
-at admission (`mixed_change`). Before any other Git call the repository's own Git configuration is
+at admission (`mixed_change`). Required check kinds of an adapter that has no build and static parts (any but `node`) stop
+the plan (`checks_unsupported`), and so do conflicting facts the adapter gives for one step that
+several groups name (`steps_conflicting`); doctor blocks on both too. Before any other Git call the repository's own Git configuration is
 read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
 
 1. **Plan** (all three operations): the installed adapter runs out of process through the

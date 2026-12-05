@@ -268,4 +268,59 @@ test('the runners check passes only when the steps answer covers every planned t
     [],
   );
   assert.deepEqual([foreign.status, foreign.detail.foreignGroups], ['blocked', ['other']]);
+  // One step named by two groups with conflicting qualifications, in both orders.
+  const twoGroups = (first: object, second: object) =>
+    ({
+      affected: async () => ({
+        outcome: 'answered',
+        output: {
+          tests: [{ path: 'a.test.mjs', testKind: 'unit' }],
+          groups: [
+            { group: 'node', members: ['a.test.mjs'] },
+            { group: 'other', members: ['a.test.mjs'] },
+          ],
+          unknown: [],
+        },
+      }),
+      steps: async () => ({
+        outcome: 'answered',
+        output: {
+          steps: [
+            { ...draft('node', ['a.test.mjs']), qualification: first },
+            { ...draft('other', ['a.test.mjs']), qualification: second },
+          ],
+        },
+      }),
+    }) as unknown as StackAdapter;
+  const qualified = { outcome: 'qualified', reason: null };
+  const blocked = { outcome: 'blocked', reason: 'runner_unqualified' };
+  for (const [first, second] of [
+    [qualified, blocked],
+    [blocked, qualified],
+  ]) {
+    const result = await runnersCheck(twoGroups(first!, second!), ['a.test.mjs']);
+    assert.deepEqual([result.status, result.reason], ['blocked', 'steps_conflicting']);
+  }
+  const agreeing = await runnersCheck(twoGroups(qualified, qualified), ['a.test.mjs']);
+  assert.deepEqual(
+    [agreeing.status, agreeing.detail.runners],
+    ['passed', [{ runner: 'node', qualified: 1, blocked: {} }]],
+  );
+});
+
+test('check kinds the configured adapter cannot run are refused, never dropped', async (t) => {
+  const world = makeWorld(t, {
+    config: { schemaVersion: 4, evidence: { stack: { adapter: 'python', checks: ['lint'] } } },
+    candidateFiles: PROJECT,
+  });
+  assert.equal(await run(doctor(world), world.host), EXIT.domainBlocked);
+  assert.deepEqual(
+    verifyChecks(world).map((entry) => [entry.id, entry.status, entry.reason]),
+    [
+      ['verify.configuration', 'blocked', 'checks_unsupported'],
+      ['verify.adapter', 'not_run', 'configuration_refused'],
+      ['verify.runners', 'not_run', 'configuration_refused'],
+      ['verify.reuse', 'not_run', 'no_grant'],
+    ],
+  );
 });

@@ -17,6 +17,7 @@ import type { BasePlan, ContractHead } from '@temrax/schema/verify';
 import type { CheckKind } from '@temrax/stack-node';
 import {
   baseConfiguration,
+  canonicalJson,
   changedPaths,
   planChange,
   resolveCommit,
@@ -112,7 +113,9 @@ export type PlanStop =
   | 'configuration_refused'
   | 'store_unsupported'
   | 'adapter_unknown'
+  | 'checks_unsupported'
   | 'adapter_refused'
+  | 'steps_conflicting'
   | 'selection_unknown'
   | 'uncovered'
   | 'steps_incomplete';
@@ -190,8 +193,11 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   if (settings.store.destination !== 'local') throw new PlanStopped('store_unsupported');
   const adapterName = settings.stack.adapter;
   if (!isInstalledStack(adapterName)) throw new PlanStopped('adapter_unknown');
-  // Only the `node` adapter has build and static parts; for another adapter the kinds are none.
-  const checks = adapterName === 'node' ? [...(settings.stack.checks ?? [])] : [];
+  // Only the `node` adapter has build and static parts: a base that requires check kinds of another
+  // adapter is refused, never planned without them.
+  const checks = [...(settings.stack.checks ?? [])];
+  if (adapterName !== 'node' && checks.length > 0)
+    throw new PlanStopped('checks_unsupported', { checks });
   const tree = await treeOf(candidate, head);
   const adapter = stackAdapter(
     supervisedStackTransport({
@@ -245,7 +251,7 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
  * and, for the fixed steps of `describe`, no listing and no report. A step of the plan the adapter
  * says nothing of stops the plan; facts are never invented.
  */
-async function stepFacts(
+export async function stepFacts(
   adapter: StackAdapter,
   basePlan: BasePlan,
   selection: ImpactSelected,
@@ -255,12 +261,20 @@ async function stepFacts(
   if (answer.outcome !== 'answered') throw new PlanStopped('adapter_refused');
   const described = await adapter.describe();
   if (described.outcome !== 'answered') throw new PlanStopped('adapter_refused');
-  for (const entry of answer.output.steps)
-    facts.set(identifyStep(entry.step).id, {
+  for (const entry of answer.output.steps) {
+    const id = identifyStep(entry.step).id;
+    const fact = {
       qualification: entry.qualification,
       report: entry.report,
       listing: entry.listing,
-    });
+    };
+    const known = facts.get(id);
+    // One step named in several groups is one obligation: its facts must agree, else neither
+    // answer is taken (a blocked qualification is never overwritten by a qualified one).
+    if (known !== undefined && canonicalJson(known) !== canonicalJson(fact))
+      throw new PlanStopped('steps_conflicting', { step: id });
+    facts.set(id, fact);
+  }
   for (const draft of described.output.fixed) {
     const id = identifyStep(draft).id;
     if (!facts.has(id))

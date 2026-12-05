@@ -314,6 +314,16 @@ test('a base whose configuration the loader refuses stops the plan; nothing is p
   });
   assert.equal(await run(['verify', 'plan', ...ci.shared()], ci.host), EXIT.domainBlocked);
   assert.equal(ci.line().reason, 'store_unsupported');
+  // Required check kinds the configured adapter has no part for are refused, never dropped.
+  const python = verifyWorld(t, {
+    schemaVersion: 4,
+    evidence: { stack: { adapter: 'python', checks: ['lint'] } },
+  });
+  assert.equal(await run(['verify', 'plan', ...python.shared()], python.host), EXIT.domainBlocked);
+  assert.deepEqual(
+    [python.line().reason, python.line().detail],
+    ['checks_unsupported', { checks: ['lint'] }],
+  );
 });
 
 test('a repository configuration that could steer Git stops the plan before Git reads anything else', async (t) => {

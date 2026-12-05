@@ -6,6 +6,7 @@ import { identifyStep, stackAdapter, type StackAdapter } from '@temrax/core/evid
 import type { Execution } from '@temrax/supervisor/execution';
 import {
   baseConfiguration,
+  canonicalJson,
   resolveCommit,
   treeOf,
   treePaths,
@@ -103,6 +104,9 @@ async function configurationCheck(
       return { ...failed('store_unsupported', detail), commit };
     if (!isInstalledStack(settings.stack.adapter))
       return { ...failed('adapter_unknown', detail), commit };
+    // Only the `node` adapter has build and static parts; required kinds of another are refused.
+    if (settings.stack.adapter !== 'node' && (settings.stack.checks ?? []).length > 0)
+      return { ...failed('checks_unsupported', detail), commit };
     return { check: check(id, 'passed', null, detail), configuration, commit };
   } catch (error) {
     const code = refusalCode(error);
@@ -154,7 +158,7 @@ export async function verifyChecks(
             execution: slot(`verify-adapter-${(lane += 1)}`),
             node: host.node,
             adapter: adapterName,
-            checks: adapterName === 'node' ? [...(settings.stack.checks ?? [])] : [],
+            checks: [...(settings.stack.checks ?? [])],
             cwd: request.candidate.repository,
             environment,
           }).exchange(text),
@@ -242,11 +246,19 @@ export async function runnersCheck(
       foreignGroups: foreign.sort(),
     });
   const runners = new Map<string, { qualified: number; blocked: Map<string, number> }>();
-  const seen = new Set<string>();
+  // One step named in several groups is one obligation: its qualifications must agree.
+  const seen = new Map<string, string>();
   for (const entry of answer.output.steps) {
     const step = identifyStep(entry.step);
-    if (step.class !== 'test' || seen.has(step.id)) continue;
-    seen.add(step.id);
+    if (step.class !== 'test') continue;
+    const qualification = canonicalJson(entry.qualification);
+    const known = seen.get(step.id);
+    if (known !== undefined) {
+      if (known !== qualification)
+        return check(id, 'blocked', 'steps_conflicting', { step: step.id });
+      continue;
+    }
+    seen.set(step.id, qualification);
     const runner = step.runner!;
     const counts = runners.get(runner) ?? { qualified: 0, blocked: new Map<string, number>() };
     runners.set(runner, counts);
