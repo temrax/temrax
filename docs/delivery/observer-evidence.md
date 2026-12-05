@@ -249,7 +249,8 @@ Each gap names the rows it lowers to `partial`, or why it lowers none.
    REQ-OBS-005.
    **Closed in M4.11a** ([the verify command](../design/verify-command.md)): the source reads the
    verify result format version 1 as adapter version 2, and `temrax observe --verify-results`
-   binds live results to deliveries; the P4 evidence restates claim 7 for verification.
+   binds live results to deliveries; the [P4 evidence](verify-evidence.md) restates claim 7 for
+   verification.
 2. **The namespace declaration and the router.** The router does not consult the declaration. Its
    view stays unaffected because it is built from the objects of the two named commits only: the
    namespace's files are ignored by Git (the observer writes `.gitignore` with `*`) and its refs lie
