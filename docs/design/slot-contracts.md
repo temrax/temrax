@@ -97,7 +97,9 @@ lowercase name (as the observation namespace, at most 32 characters, no Windows 
 cannot climb out, name a drive or reach the supervisor's job directories below `<stateRoot>/slots/`.
 The folder holds slot-state records only and is never handed to the supervisor as a job directory;
 a hold's job directory is derived from its `acquisition` outside it (M3.2). A test checks the
-location against the CLI's real places.
+location against the CLI's real places. Verify runs take their folder from
+`evidence.verify.stateDir` of configuration version 4 when it names one (same name rule), with every
+other slot parameter of `execution.slots`; absent, they share `slots.stateDir`.
 
 ## Threat model
 

@@ -56,8 +56,11 @@ never zero and never `not_listable`.
 `verify/journal/<store key>` (one journal folder per approval store, the repository's common Git
 directory and the approval ref, so a green run of another repository is never read as a basis), `verify/results/<run pseudonym>/verify-result.json` (the result's canonical text,
 the same bytes the store holds, for `temrax observe`), `verify/jobs/<name>` (job directories of
-the adapter and the listings). Steps run in the slot state `temrax slot` uses, under the base's
-execution settings, so verify shares the host's load slots.
+the adapter and the listings). Steps run under the base's execution settings, in the slot state
+folder `evidence.verify.stateDir` of the base's configuration version 4 when it names one, so verify
+runs and the other holders of `execution.slots.stateDir` (the pinned-review starter, `temrax slot`)
+never wait for each other; absent, verify shares `execution.slots.stateDir` and its load slots. No
+option and no candidate file names the folder.
 
 **Reuse (claim 3).** `run` asks for reuse with no grant: the installation has no protected grant
 configuration, so every obligation runs fresh and the result names `tier_unqualified`. The mechanism
@@ -81,7 +84,8 @@ dispatch from the command are later work.
 
 `temrax doctor --verify-repository <path>` adds verify checks for that checkout's `HEAD` (or
 `--verify-base <object ID>`): `verify.configuration` (version, whether the evidence section is
-configured or the defaults, adapter, check kinds, effect level, store), `verify.adapter` (the
+configured or the defaults, adapter, check kinds, effect level, store, the slot state folder verify
+runs take), `verify.adapter` (the
 installed adapter's `describe` answer through the supervisor: adapter, version, runners),
 `verify.runners` (the adapter's `steps` qualification of every step of the whole suite, by runner;
 blocked `steps_incomplete` when the test steps leave a member or an affected test uncovered),

@@ -97,6 +97,11 @@ export interface EvidenceConfig {
     /** Case growth in percent above which an approver decides (REQ-VERIFY-016). */
     readonly growthApproval?: number;
     readonly effectLevel?: EffectLevel;
+    /**
+     * The slot state folder of verify runs, by the name rule of `execution.slots.stateDir`; absent,
+     * verify runs share that folder. Every other slot parameter stays the one of `execution.slots`.
+     */
+    readonly stateDir?: string;
   };
   readonly git?: { readonly approvalRef?: string; readonly markerRef?: string };
   readonly collection?: { readonly recommendAfter?: number };
@@ -108,6 +113,8 @@ export interface EvidenceSettings {
     readonly unknown: UnknownPolicy;
     readonly growthApproval: number;
     readonly effectLevel: EffectLevel;
+    /** Absent: verify runs use `execution.slots.stateDir`. */
+    readonly stateDir?: string;
   };
   readonly git: { readonly approvalRef: string; readonly markerRef: string };
   readonly collection: { readonly recommendAfter: number };

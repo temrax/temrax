@@ -16,7 +16,7 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { ConfigRefusal } from '@temrax/core/config';
-import { executionSettings } from '@temrax/core/execution';
+import { verifyExecutionSettings } from '@temrax/core/execution';
 import { openSlots, slotJobRoot } from '@temrax/slots';
 import { VerifyRecordRefusal, parseVerifyRecord } from '@temrax/schema/verify';
 import type { ContractHead, PlanApproval, PlanScaffold } from '@temrax/schema/verify';
@@ -621,7 +621,8 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
     run: string,
     layout: Awaited<ReturnType<PlannedChange['adapter']['layout']>>,
   ): Promise<Verification> {
-    const settings = executionSettings(planned.configuration.config);
+    // The slot state folder of verify runs, from the base configuration only.
+    const settings = verifyExecutionSettings(planned.configuration.config);
     const approvals = approvalStore(planned);
     return runVerification({
       admission: {
