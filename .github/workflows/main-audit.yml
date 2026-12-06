@@ -1,0 +1,53 @@
+name: Main audit
+
+# Every push to `main`: the whole history up to the pushed commit is scanned with gitleaks and the
+# general search list of the Git hooks, so a green run means every landed commit, its final squash
+# message included, is audited. The full scan takes seconds; there is no incremental evidence to
+# trust. There is deliberately no concurrency group: a waiting run is never replaced by a newer
+# one, and overlapping runs only repeat a scan.
+on:
+  push:
+    branches:
+      - main
+
+permissions: {}
+
+# The same pinned gitleaks release and digest as ci.yml; the two change together.
+env:
+  GITLEAKS_VERSION: 8.30.1
+  GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+
+jobs:
+  main-audit:
+    name: main-audit
+    runs-on: ${{ vars.CI_RUNNER == 'ubuntu-latest' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - name: Install gitleaks with a checked digest
+        shell: bash
+        run: |
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl --fail --silent --show-error --location --output "$RUNNER_TEMP/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/${archive}"
+          echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/$archive" | sha256sum --check --strict
+          tar --extract --gzip --file "$RUNNER_TEMP/$archive" --directory "$RUNNER_TEMP" gitleaks
+      - name: Scan the whole history for secrets
+        shell: bash
+        run: '"$RUNNER_TEMP/gitleaks" git --redact --no-banner --verbose .'
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Scan the whole history with the general search list
+        # The private part of the list stays on the authors' hosts; CI runs the general part.
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: PATH="$RUNNER_TEMP:$PATH" node .githooks/temrax-hook.ts scan-history HEAD

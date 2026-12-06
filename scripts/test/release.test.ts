@@ -149,6 +149,16 @@ test('CI never requests an OIDC token, reads a secret or publishes', () => {
     '  release-dry-run:\n    permissions:\n      id-token: write\n',
   );
   assert.ok(checkCiWorkflow(oidc).includes('ci.yml requests an OIDC token'));
+  // The job `secrets` in a condition is no secret; the secrets context is.
+  assert.ok(ciYml.includes("needs.secrets.result == 'success'"));
+  for (const form of ['${{ secrets.NPM }}', '${{secrets.NPM}}', 'x: secrets.NPM']) {
+    const secret = changed(
+      ciYml,
+      '  release-dry-run:\n',
+      `  release-dry-run:\n    env:\n      T: ${form}\n`,
+    );
+    assert.ok(checkCiWorkflow(secret).includes('ci.yml uses a secret or token'), form);
+  }
   const real = changed(
     ciYml,
     'publish --from "$RUNNER_TEMP/release" --dry-run',

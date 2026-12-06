@@ -780,7 +780,8 @@ export function checkCiWorkflow(text: string): string[] {
   const lines = meaningful(text);
   const problems: string[] = [];
   if (/id-token/.test(text)) problems.push('ci.yml requests an OIDC token');
-  if (/\bsecrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|_authToken/.test(text))
+  // `needs.secrets.result` and `outputs.secrets` name the job `secrets`, not the secrets context.
+  if (/(?<![\w.-])secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|_authToken/.test(text))
     problems.push('ci.yml uses a secret or token');
   if (/pull_request_target/.test(text)) problems.push('ci.yml runs on pull_request_target');
   problems.push(...pinProblems(lines).map((line) => `ci.yml: ${line}`));

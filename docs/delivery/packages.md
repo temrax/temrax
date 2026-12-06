@@ -149,6 +149,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## CI efficiency
 
-| ID   | Title                                                             | Requirements | Status    | PR                                               |
-| ---- | ----------------------------------------------------------------- | ------------ | --------- | ------------------------------------------------ |
-| CI-0 | The release scope counts package tests, fixtures and test support | none         | delivered | [110](https://github.com/temrax/temrax/pull/110) |
+| ID   | Title                                                             | Requirements | Status      | PR                                               |
+| ---- | ----------------------------------------------------------------- | ------------ | ----------- | ------------------------------------------------ |
+| CI-0 | The release scope counts package tests, fixtures and test support | none         | delivered   | [110](https://github.com/temrax/temrax/pull/110) |
+| CI-1 | Merge queue with one gate: plan, ci-gate, main audit, pr submit   | none         | in_progress |                                                  |

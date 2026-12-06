@@ -76,6 +76,7 @@ node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete
 node scripts/checked-gh.ts issue create --title "<title>" --body-file <file>
 node scripts/checked-gh.ts issue comment <number> --body-file <file>
 node scripts/checked-gh.ts pr update-branch <number>
+node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
 ```
 
 Every call targets the repository of the checkout's `origin` by name; `GH_REPO` and `GH_HOST` are
@@ -87,7 +88,7 @@ API write: each write agents need is a verb of its own. `gh` gets a checked copy
 relative path and never gets a terminal to prompt on; its output is passed on line by line, and a
 line that hits the search list is withheld. A merge is always a squash merge; each invocation reads the pull request state first. An already merged pull request succeeds without a second merge. For an open pull request the command checks the display name of the
 merging account on the host of the target repository, which a squash merge writes as author name,
-and refuses the merge on a hit without printing the name. Exit codes: that of `gh` when it ran,
+and refuses the merge on a hit without printing the name. `pr submit` marks a draft ready and puts exactly the expected head into the merge queue of `main` (GraphQL `enqueuePullRequest` with `expectedHeadOid`), after the same account check; a head already queued or a merged pull request changes nothing, and another head on the pull request or in the queue is refused. There is no `--admin`. Exit codes: that of `gh` when it ran,
 1 for findings (nothing posted), 2 for a refused verb or option or a failed precondition.
 
 Claude Code (`.claude/settings.json`) and Codex (`.codex/hooks.json`) run `scripts/gh-guard.ts`
