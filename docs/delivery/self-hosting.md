@@ -36,8 +36,10 @@ the router.
 
 **The router is required where a review is required.** Since `pin-3` the pinned router is the
 required review route of Temrax's own pull requests that need a review. Which ones do follows their
-risk (start text, section "Delivery"): tests, docs, CI and scripts outside the shipped packages
-merge on green CI without a review; product code and protective functions need one. Such a pull
+risk (start text, section "Delivery"): tests, docs, other scripts and CI changes outside the shipped
+packages merge on green CI without a review; product code, protective functions and the tooling
+that enforces these rules (the review starter, the GitHub guard, the hooks and the required checks
+of CI) need one. Such a pull
 request merges only when a pinned review covers its expected base and its current head with no open
 blocker or major finding. A second review runs only when the maintainer asks for it. Before that the router was `observing`
 for three trial pull requests in a row (#39, #40 and #41), and each `result.json` was read for its

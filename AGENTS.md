@@ -56,11 +56,13 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
 3. **Review and CI.** The review effort follows the risk of the change. A review comes from a
    model family other than every author of the package, at the commit pair, with an English
    contract and English findings. Minor findings are listed in the pull request, not fixed.
-   - Tests, docs, CI and scripts outside the shipped packages: no review; CI decides.
+   - Tests, docs, other scripts and CI changes outside the shipped packages: no review; CI decides.
    - Product code: one review and one round. Blockers and majors are fixed, then the pull request
      merges on green CI. A second review only when the maintainer asks for it.
    - Protective functions (supervision end and abort, slots, router confinement and data release,
-     schema readers): one review, at most one narrow round over the fixes, and a counter-test
+     schema readers) and the tooling that enforces these rules (the review starter, the GitHub
+     guard, the hooks and the required checks of CI): one review, at most one narrow round over the
+     fixes, and a counter-test
      with an independently written oracle. A second review only when the maintainer asks for it.
 4. **Merge** as squash, by the delivering agent, when all of these hold: the head contains the
    current `main`; the required checks are green at exactly that head; where a review is
