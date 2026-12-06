@@ -130,6 +130,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## Platform prototypes
 
-| ID   | Title                                                                      | Requirements | Status    | PR                                               |
-| ---- | -------------------------------------------------------------------------- | ------------ | --------- | ------------------------------------------------ |
-| P-PY | Windows keeper as a Python script on the signed CPython embeddable runtime | REQ-SUP-001  | delivered | [102](https://github.com/temrax/temrax/pull/102) |
+| ID    | Title                                                                      | Requirements | Status    | PR                                               |
+| ----- | -------------------------------------------------------------------------- | ------------ | --------- | ------------------------------------------------ |
+| P-PY  | Windows keeper as a Python script on the signed CPython embeddable runtime | REQ-SUP-001  | delivered | [102](https://github.com/temrax/temrax/pull/102) |
+| P-FFI | Windows keeper as a Node script over the built-in `node:ffi`               | REQ-SUP-001  | delivered | [103](https://github.com/temrax/temrax/pull/103) |
