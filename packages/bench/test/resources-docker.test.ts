@@ -327,14 +327,19 @@ test(
 
     // Parallel holders on a running container. A holder whose setup meets another holder's change
     // to the shared maintenance database rows waits for it instead of failing with `tuple
-    // concurrently updated`: the rival holder is a session that keeps its change uncommitted
-    // under the builder lock for a few seconds, so the lease's own change starts while it is open.
+    // concurrently updated`. The rival holder is a session that keeps its change uncommitted under
+    // the builder lock until some session waits for one of its locks, and commits only then; it
+    // fails if none waits within a minute. So the lease's own setup provably overlaps the open
+    // change: without the builder lock around it, the lease waits for the rival's row and fails
+    // when the rival commits; with it, the lease waits for the lock and succeeds.
     const rival = spawn(
       docker,
       [
         'container',
         'exec',
         '--interactive',
+        '--env',
+        'PGAPPNAME=temrax-rival',
         container,
         'psql',
         '--no-psqlrc',
@@ -357,14 +362,24 @@ test(
       `SELECT pg_advisory_lock(${builderLock});\n` +
         'BEGIN;\n' +
         'REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC;\n' +
-        'SELECT pg_sleep(5);\n' +
+        'DO $$\n' +
+        'DECLARE\n' +
+        "  deadline timestamptz := clock_timestamp() + interval '60 seconds';\n" +
+        'BEGIN\n' +
+        '  WHILE NOT EXISTS (SELECT FROM pg_locks l WHERE NOT l.granted\n' +
+        '      AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))) LOOP\n' +
+        "    IF clock_timestamp() > deadline THEN RAISE EXCEPTION 'no session waited'; END IF;\n" +
+        '    PERFORM pg_sleep(0.05);\n' +
+        '  END LOOP;\n' +
+        'END\n' +
+        '$$;\n' +
         'COMMIT;\n' +
         `SELECT pg_advisory_unlock(${builderLock});\n`,
     );
     const open = () =>
       sql(
-        "SELECT count(*) FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' " +
-          "AND query LIKE 'SELECT pg_sleep(5)%'",
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'temrax-rival' " +
+          "AND state = 'active' AND query LIKE 'DO%'",
       );
     for (let i = 0; i < 100 && open() === '0'; i++)
       await new Promise((resolve) => setTimeout(resolve, 100));
