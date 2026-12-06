@@ -296,8 +296,8 @@ runs reviews without a slot, or leaves slots out once their stage is lowered.
 ## Verify in own use
 
 Since `pin-6` verification takes part in Temrax's own work at stage `observing`
-([verify-evidence.md](verify-evidence.md)). Every own pull request gets one `temrax verify` run of
-the pinned installation beside the full suite. The run decides nothing: it is no required check, no
+([verify-evidence.md](verify-evidence.md)). Every own pull request is to get one `temrax verify` run
+of the pinned installation beside the full suite, on hosts where the run can end (see below). The run decides nothing: it is no required check, no
 CI job and no condition of a merge, so the required checks and the ready-to-merge time stay as they
 were. The aim of this stage is the parallel-run count below.
 
@@ -315,6 +315,17 @@ The slot values (`load` 1 and a one-hour acquisition deadline) stay those of `ex
 two verify runs on one host wait for each other, a verify run and a pinned review do not. The
 starter of the pinned review keeps `execution.slots.stateDir`; the field is read from the base
 configuration only.
+
+**Hosts with Smart App Control: no own-use runs yet.** Tier 1 plans the whole suite, and many of its
+tests build a helper of their own at run time, or a compiled toy executable. On a Windows host with
+Smart App Control on, Windows blocks each of these unsigned files, one by one, and a verify run
+only waits out their timeouts: it cannot end green there, and each block shows a security notice
+to the user ([record 0017](../architecture/adr/0017-platform-scope-and-installation.md): signed
+prebuilt helpers are still to come). Verify runs of own pull requests on such a host therefore wait for a follow-up
+package: tests that build helpers or compiled toy executables are skipped there by default, with an
+opt-in for an announced evidence run. Until that package merges, the stage row of `verify` stays
+`observing` with no run counted, and the count below starts with that package. Everything
+else in this section is the procedure for a host where the run can end.
 
 **Who, when and how.** The implementer of a pull request runs verify on the pull request's head,
 through the pinned installation, beside `pnpm check` and before the last review round. A run takes
@@ -344,9 +355,9 @@ interim predicate of [the observer](#the-observer-in-own-use) stays.
 
 **What a run costs.** At tier 1 every move of `main` breaks the plan's binding to its base: a pull
 request that merges `main` after its run needs a new run, about 7.5 minutes of host time for this
-suite. That cost belongs to the stage; nothing waits for it.
+suite (441 s in the accepted evidence), where the run can end. That cost belongs to the stage; nothing waits for it.
 
-**The parallel-run count.** Raising verify to `required` needs five pull requests whose verify
+**The parallel-run count.** It has not started (see above). Raising verify to `required` needs five pull requests whose verify
 verdict equals the suite's verdict, a deterministic independent probe of each protective function at
 the revision to be required, and the owner's decision ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md),
 decision 7). A pull request counts only for the run at the head that merged:
@@ -884,6 +895,18 @@ clean, and the first run built the helper once (no Code Integrity block).
 
 For all five pairs the view hash, the request hash and the diff hash equal the recorded ones, and
 the omissions are none, as recorded. The five replays cost 1.02 USD.
+
+**A verify run does not wait for a pinned review.** Two real `temrax verify run` calls of this
+change's head ran through the `pin-6` clone with the version 4 file at their base, each while a load
+slot of the review folder `pinned-review` was held: in the first by the pinned review of this
+change (held for 141 s), in the second by a stand-in holder (about 330 s), behind which a starter check
+queued and waited 319 s, which shows the folder was held. The second run took its own slot in the
+folder `verify` eight seconds after it started, with the other folder held and no queue; the
+first run's format and type-check obligations passed while the review held its slot. Neither run
+gives a verdict for the pull request. The first ended `blocked` (`stale_plan`, `tree_changed`),
+because the checkout was edited while it ran, which verify refuses as it should. The second was stopped
+after 31 minutes: on that host Smart App Control blocks the tests' freshly built helpers and the
+run only waits out their timeouts (see [verify in own use](#verify-in-own-use)).
 
 **The configuration in version 4.** The configuration loader of the `pin-6` clone, called as
 `temrax route` calls it (the file at a commit of this change, with the starter's route override),
