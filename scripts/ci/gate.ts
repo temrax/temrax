@@ -1,5 +1,5 @@
-// `ci-gate`: decides whether a CI run met the obligations of its event. It is meant to become the
-// one required check of `main` once the merge queue is on.
+// `ci-gate`: decides whether a CI run met the obligations of its event. It is the one required
+// check of `main`.
 //
 //   node scripts/ci/gate.ts
 //
@@ -10,11 +10,13 @@
 //   - pull_request in queue mode: admission to the merge queue only. The plan confirmed an open,
 //     non-draft pull request into `main` at its current head. No suite ran and the gate claims none.
 //   - pull_request in legacy mode, and merge_group: every obligation the plan named for this commit
-//     ran and succeeded.
+//     ran and succeeded. The plan names them from the change set (scripts/ci/select.ts); `static`
+//     and `secrets` are the minimum of every such run.
 //
 // The gate is red when the planner did not succeed; when its contract is unreadable, names another
 // event or commit, misses an obligation, names an unknown one, falls short of the event's minimum or
-// disagrees with the job outputs the jobs were started by; when a required job did not succeed
+// disagrees with the job outputs the jobs were started by (the flags, the Linux test files and their
+// matrix); when a required job did not succeed
 // (failed, cancelled, skipped or missing); when a job ran that the plan did not require; and when the
 // gate sees a job it does not know or misses one. "Every need is success or skipped" is never
 // enough: a job skipped by mistake would pass.
@@ -46,7 +48,7 @@ export interface Admission {
 
 /** What the plan job promises for one run; written by scripts/ci/plan.ts. */
 export interface Contract {
-  readonly version: 1;
+  readonly version: 2;
   readonly event: PlannedEvent;
   /** The commit of the run (`github.sha`): the merge commit of a pull request, the group head. */
   readonly sha: string;
@@ -55,6 +57,8 @@ export interface Contract {
   /** Pull requests in queue mode only. */
   readonly admission: Admission | null;
   readonly jobs: Readonly<Record<Obligation, boolean>>;
+  /** The Linux test files `test-part` runs; null for the whole suite or when it does not run. */
+  readonly linuxTests: readonly string[] | null;
   readonly treeCheck: boolean;
   /** Why each job is or is not required, for the run summary. */
   readonly reasons: readonly string[];
@@ -75,6 +79,7 @@ const CONTRACT_KEYS = [
   'mode',
   'admission',
   'jobs',
+  'linuxTests',
   'treeCheck',
   'reasons',
 ];
@@ -88,6 +93,58 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
   return own.length === keys.length && keys.every((key) => Object.hasOwn(record, key));
 }
 
+/** The Node lines of the Linux tests; ci.yml maps each to its exact version. */
+export const NODE_LINES = ['24.12', '26'] as const;
+/** The parts of the whole Linux suite per Node line; a selection never gets more. */
+export const WHOLE_SUITE_PARTS = 3;
+/** At most this many selected test files share one part of a Node line. */
+const TESTS_PER_PART = 15;
+const TEST_FILE = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[\w.@+-]+(?:\/[\w.@+-]+)*\.test\.(?:ts|mjs)$/;
+
+/** Whether a path may stand in the Linux tests of a contract: a test file of plain words. */
+export function isContractTestPath(path: string): boolean {
+  return TEST_FILE.test(path);
+}
+
+function linuxTestsProblem(linuxTests: unknown): string | undefined {
+  if (linuxTests === null) return undefined;
+  if (
+    !Array.isArray(linuxTests) ||
+    linuxTests.length === 0 ||
+    !linuxTests.every((test, at) => {
+      const before: unknown = linuxTests[at - 1];
+      return (
+        typeof test === 'string' &&
+        isContractTestPath(test) &&
+        (at === 0 || (typeof before === 'string' && before < test))
+      );
+    })
+  )
+    return 'the Linux tests of the plan contract are not a sorted list of test files';
+  return undefined;
+}
+
+/** The parts of one Node line for a selection of Linux tests (null: the whole suite). */
+export function linuxPartsOf(linuxTests: readonly string[] | null): number {
+  if (linuxTests === null) return WHOLE_SUITE_PARTS;
+  return Math.min(WHOLE_SUITE_PARTS, Math.max(1, Math.ceil(linuxTests.length / TESTS_PER_PART)));
+}
+
+/** The job output `test-files`: the selected files as JSON, empty for the whole suite. */
+export function testFilesOutput(contract: Contract): string {
+  return contract.linuxTests === null ? '' : JSON.stringify(contract.linuxTests);
+}
+
+/** The job output `test-matrix`: the strategy matrix of `test-part`. */
+export function testMatrixOutput(contract: Contract): string {
+  const parts = linuxPartsOf(contract.linuxTests);
+  return JSON.stringify({
+    line: NODE_LINES,
+    part: Array.from({ length: parts }, (_, at) => at + 1),
+    parts: [parts],
+  });
+}
+
 /** Reads a contract exactly; returns the reason when it is not one. */
 export function readContract(text: string): Contract | string {
   let value: unknown;
@@ -98,8 +155,8 @@ export function readContract(text: string): Contract | string {
   }
   if (!isRecord(value) || !hasExactKeys(value, CONTRACT_KEYS))
     return 'the plan contract does not have exactly the contract fields';
-  if (value.version !== 1) return 'the plan contract has another version';
-  const { event, sha, mode, admission, jobs, treeCheck, reasons } = value;
+  if (value.version !== 2) return 'the plan contract has another version';
+  const { event, sha, mode, admission, jobs, linuxTests, treeCheck, reasons } = value;
   if (event !== 'pull_request' && event !== 'merge_group' && event !== 'push')
     return 'the plan contract names an unknown event';
   if (typeof sha !== 'string' || !FULL_SHA.test(sha))
@@ -123,21 +180,28 @@ export function readContract(text: string): Contract | string {
   if (unknown !== undefined) return `the plan contract names an unknown obligation: ${unknown}`;
   const missing = OBLIGATIONS.find((name) => typeof jobs[name] !== 'boolean');
   if (missing !== undefined) return `the plan contract misses the obligation ${missing}`;
+  const tests = linuxTestsProblem(linuxTests);
+  if (tests !== undefined) return tests;
   if (typeof treeCheck !== 'boolean') return 'the plan contract has no tree-check decision';
   if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string'))
     return 'the reasons of the plan contract are unreadable';
   return value as unknown as Contract;
 }
 
-/** The obligations an event requires whatever the planner selects; the gate holds the plan to it. */
+/**
+ * The obligations an event requires whatever the planner selects; the gate holds the plan to it.
+ * The preflight checks every change; the rest follows the change set (scripts/ci/select.ts).
+ */
 export function minimumOf(event: PlannedEvent, mode: Mode | null): readonly Obligation[] {
   if (event === 'merge_group' || (event === 'pull_request' && mode === 'legacy'))
-    return OBLIGATIONS;
+    return ['static', 'secrets'];
   return [];
 }
 
 /** The shape of the contract for its event: mode and admission belong to certain events only. */
 function shapeProblem(contract: Contract): string | undefined {
+  if (contract.linuxTests !== null && !contract.jobs['test-part'])
+    return 'the plan names Linux tests but does not require test-part';
   switch (contract.event) {
     case 'merge_group':
       if (contract.mode !== null) return 'a merge group plan names a mode';
@@ -209,6 +273,11 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
   for (const name of minimumOf(contract.event, contract.mode))
     if (!contract.jobs[name])
       problems.push(`the plan leaves out ${name}, which every ${contract.event} run requires`);
+  // GitHub leaves an empty output out of the needs context: a missing output reads as empty.
+  if ((outputs['test-files'] ?? '') !== testFilesOutput(contract))
+    problems.push('the job output test-files disagrees with the plan contract');
+  if (outputs['test-matrix'] !== testMatrixOutput(contract))
+    problems.push('the job output test-matrix disagrees with the plan contract');
   for (const name of OBLIGATIONS) {
     const required = contract.jobs[name];
     if (outputs[name] !== String(required))

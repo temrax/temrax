@@ -3,7 +3,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
-import { OBLIGATIONS, judge, readContract, type Contract, type Obligation } from '../ci/gate.ts';
+import {
+  OBLIGATIONS,
+  judge,
+  linuxPartsOf,
+  readContract,
+  testMatrixOutput,
+  type Contract,
+  type Obligation,
+} from '../ci/gate.ts';
 import {
   PlanRefused,
   admit,
@@ -13,6 +21,7 @@ import {
   type PlanInput,
   type PlanSources,
 } from '../ci/plan.ts';
+import type { RepositoryTree } from '../ci/select.ts';
 
 const SHA = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -27,6 +36,17 @@ const QUEUE_RULES = [
   },
 ];
 
+/** An invented tree: a glossary with its contract test, and a package. */
+const TREE: RepositoryTree = {
+  files: [
+    'docs/glossary.md',
+    'test/glossary.test.mjs',
+    'packages/router/test/own-view.test.ts',
+    'packages/toy/src/toy.ts',
+  ],
+  read: (path) => (path === 'test/glossary.test.mjs' ? "readFileSync('../docs/glossary.md')" : ''),
+};
+
 const LEGACY_RULES = [
   {
     type: 'required_status_checks',
@@ -38,6 +58,8 @@ function sources(
   options: {
     rules?: unknown;
     pullRequest?: unknown;
+    /** The change set; undefined (unreadable) gives the full set. */
+    changes?: readonly string[];
   } = {},
 ): PlanSources & { readonly asked: string[] } {
   const asked: string[] = [];
@@ -59,6 +81,11 @@ function sources(
         }
       );
     },
+    changedPaths: async (base, head) => {
+      asked.push(`changes ${base.slice(0, 1)}..${head.slice(0, 1)}`);
+      return options.changes;
+    },
+    tree: () => TREE,
   };
 }
 
@@ -111,9 +138,10 @@ function needsOf(
 ): Record<string, unknown> {
   const outputs: Record<string, string> = {};
   if (contract !== null)
+    // GitHub leaves an output with an empty value out of the needs context.
     for (const line of outputLines(contract)) {
       const at = line.indexOf('=');
-      outputs[line.slice(0, at)] = line.slice(at + 1);
+      if (at < line.length - 1) outputs[line.slice(0, at)] = line.slice(at + 1);
     }
   const needs: Record<string, unknown> = { plan: { result: 'success', outputs, ...plan } };
   for (const name of OBLIGATIONS)
@@ -130,15 +158,34 @@ function gate(needs: Record<string, unknown>, event: string, sha = SHA) {
 
 // ---- Plan ----------------------------------------------------------------------------------
 
-test('plan: a merge group owes the full set in either mode and reads nothing from the API', async () => {
+test('plan: a merge group with an unreadable change set owes the full set and asks no API', async () => {
   for (const modeSetting of ['', 'legacy', 'queue', 'unknown']) {
     const seen = sources();
     const contract = await plan({ ...mergeGroupEvent(), modeSetting }, seen);
     assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS]);
     assert.equal(contract.mode, null);
     assert.equal(contract.admission, null);
-    assert.deepEqual(seen.asked, []);
+    assert.equal(contract.linuxTests, null);
+    assert.deepEqual(seen.asked, ['changes c..a']);
   }
+});
+
+test('plan: a merge group owes what its change set selects, from the group base to its head', async () => {
+  const text = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
+  assert.deepEqual(requiredJobs(text), ['static', 'secrets', 'test-part']);
+  assert.deepEqual(text.linuxTests, [
+    'packages/router/test/own-view.test.ts',
+    'test/glossary.test.mjs',
+  ]);
+  assert.match(text.reasons.join('\n'), /docs\/glossary\.md/);
+  const product = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
+  assert.deepEqual(
+    requiredJobs(product),
+    OBLIGATIONS.filter((name) => name !== 'resources-docker'),
+  );
+  assert.equal(product.linuxTests, null);
+  const empty = await plan(mergeGroupEvent(), sources({ changes: [] }));
+  assert.deepEqual(requiredJobs(empty), [...OBLIGATIONS]);
 });
 
 test('plan: a merge group for another branch or another commit is refused', async () => {
@@ -151,15 +198,17 @@ test('plan: a merge group for another branch or another commit is refused', asyn
   await assert.rejects(plan({ ...mergeGroupEvent(), event: {} }, sources()), PlanRefused);
 });
 
-test('plan: legacy mode runs a ready pull request in full and reads no rules', async () => {
+test('plan: legacy mode plans a ready pull request from its change set and reads no rules', async () => {
   for (const modeSetting of ['', 'legacy']) {
     const seen = sources();
     const contract = await plan(pullRequestEvent({ modeSetting }), seen);
     assert.equal(contract.mode, 'legacy');
     assert.equal(contract.admission, null);
     assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS]);
-    assert.deepEqual(seen.asked, []);
+    assert.deepEqual(seen.asked, ['changes c..a']);
   }
+  const text = await plan(pullRequestEvent(), sources({ changes: ['docs/glossary.md'] }));
+  assert.deepEqual(requiredJobs(text), ['static', 'secrets', 'test-part']);
 });
 
 test('plan: queue mode with proof does admission only on a pull request', async () => {
@@ -290,14 +339,14 @@ test('gate: an unknown or missing obligation, or one below the event minimum, is
     readContract(JSON.stringify(missing)) as string,
     /misses the obligation windows-proof/,
   );
-  // A plan that leaves out Windows on a merge group contradicts the event, even with matching jobs.
-  const narrowed: Contract = {
-    ...contract,
-    jobs: { ...contract.jobs, 'windows-test-part': false },
-  };
-  const verdict = gate(needsOf(narrowed), 'merge_group');
-  assert.equal(verdict.passed, false);
-  assert.match(verdict.problems.join('\n'), /leaves out windows-test-part/);
+  // A plan that leaves out the preflight on a merge group contradicts the event, even with
+  // matching job outputs.
+  for (const name of ['static', 'secrets'] as const) {
+    const narrowed: Contract = { ...contract, jobs: { ...contract.jobs, [name]: false } };
+    const verdict = gate(needsOf(narrowed), 'merge_group');
+    assert.equal(verdict.passed, false);
+    assert.match(verdict.problems.join('\n'), new RegExp(`leaves out ${name}`));
+  }
   // A plan whose job outputs disagree with its contract is red.
   const needs = needsOf(contract);
   (needs.plan as { outputs: Record<string, string> }).outputs['windows-proof'] = 'false';
@@ -344,4 +393,54 @@ test('gate: a pull request in queue mode is green on admission only, and says so
     gate(needsOf({ ...legacy, jobs: { ...legacy.jobs, static: false } }), 'pull_request').passed,
     false,
   );
+});
+
+test('gate: a selected run is green only when its Linux tests and matrix match the contract', async () => {
+  const contract = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
+  assert.deepEqual(gate(needsOf(contract), 'merge_group').problems, []);
+  assert.deepEqual(JSON.parse(testMatrixOutput(contract)), {
+    line: ['24.12', '26'],
+    part: [1],
+    parts: [1],
+  });
+  for (const output of ['test-files', 'test-matrix']) {
+    const needs = needsOf(contract);
+    (needs.plan as { outputs: Record<string, string> }).outputs[output] = '';
+    assert.equal(gate(needs, 'merge_group').passed, false, output);
+  }
+  // A skipped Windows run is green for a text change; running it anyway is red.
+  assert.equal(
+    gate(needsOf(contract, { 'windows-test-part': 'success' }), 'merge_group').passed,
+    false,
+  );
+  assert.equal(gate(needsOf(contract, { 'test-part': 'skipped' }), 'merge_group').passed, false);
+});
+
+test('gate: Linux tests must be a sorted list of test files, and only with test-part', async () => {
+  const contract = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
+  for (const linuxTests of [
+    [],
+    ['test/b.test.mjs', 'test/a.test.mjs'],
+    ['test/a.test.mjs', 'test/a.test.mjs'],
+    ['../outside.test.mjs'],
+    ['test/../x.test.mjs'],
+    ['docs/glossary.md'],
+    ['test/a b.test.mjs'],
+    [7],
+    'test/a.test.mjs',
+  ])
+    assert.match(
+      readContract(JSON.stringify({ ...contract, linuxTests })) as string,
+      /Linux tests/,
+      JSON.stringify(linuxTests),
+    );
+  const withoutPart = { ...contract, jobs: { ...contract.jobs, 'test-part': false } };
+  assert.match(
+    gate(needsOf(withoutPart), 'merge_group').problems.join('\n'),
+    /names Linux tests but does not require test-part/,
+  );
+  assert.equal(linuxPartsOf(null), 3);
+  assert.equal(linuxPartsOf(['test/a.test.mjs']), 1);
+  assert.equal(linuxPartsOf(Array.from({ length: 16 }, (_, at) => `test/${at}.test.mjs`)), 2);
+  assert.equal(linuxPartsOf(Array.from({ length: 99 }, (_, at) => `test/${at}.test.mjs`)), 3);
 });
