@@ -7,14 +7,18 @@
 // folder does not pass the supervisor's storage check (on Windows: owner and write access).
 import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import type { LeaseHolder, LeaseOutcome } from '@temrax/core/execution';
-import { postgresDockerAdapter, type ToolExecution } from '@temrax/resources/postgres-docker';
+import {
+  builderLock,
+  postgresDockerAdapter,
+  type ToolExecution,
+} from '@temrax/resources/postgres-docker';
 import { nativeExecution } from '@temrax/supervisor/execution';
 
 const wanted = process.env.TEMRAX_DOCKER_EVIDENCE === '1';
@@ -320,6 +324,86 @@ test(
       sql(`SELECT count(*) FROM pg_database WHERE datname = 'temrax_b_${c.acquisition}'`),
       '0',
     );
+
+    // Parallel holders on a running container. A holder whose setup meets another holder's change
+    // to the shared maintenance database rows waits for it instead of failing with `tuple
+    // concurrently updated`. The rival holder is a session that keeps its change uncommitted under
+    // the builder lock until some session waits for one of its locks, and commits only then; it
+    // fails if none waits within a minute. So the lease's own setup provably overlaps the open
+    // change: without the builder lock around it, the lease waits for the rival's row and fails
+    // when the rival commits; with it, the lease waits for the lock and succeeds.
+    const rival = spawn(
+      docker,
+      [
+        'container',
+        'exec',
+        '--interactive',
+        '--env',
+        'PGAPPNAME=temrax-rival',
+        container,
+        'psql',
+        '--no-psqlrc',
+        '--quiet',
+        '--set',
+        'ON_ERROR_STOP=1',
+        '--username',
+        'postgres',
+        '--dbname',
+        'postgres',
+        '--file',
+        '-',
+      ],
+      { stdio: ['pipe', 'ignore', 'pipe'] },
+    );
+    let rivalError = '';
+    rival.stderr.setEncoding('utf8').on('data', (chunk: string) => (rivalError += chunk));
+    const rivalEnd = new Promise<number | null>((resolve) => rival.on('close', resolve));
+    rival.stdin.end(
+      `SELECT pg_advisory_lock(${builderLock});\n` +
+        'BEGIN;\n' +
+        'REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC;\n' +
+        'DO $$\n' +
+        'DECLARE\n' +
+        "  deadline timestamptz := clock_timestamp() + interval '60 seconds';\n" +
+        'BEGIN\n' +
+        '  WHILE NOT EXISTS (SELECT FROM pg_locks l WHERE NOT l.granted\n' +
+        '      AND pg_backend_pid() = ANY (pg_blocking_pids(l.pid))) LOOP\n' +
+        "    IF clock_timestamp() > deadline THEN RAISE EXCEPTION 'no session waited'; END IF;\n" +
+        '    PERFORM pg_sleep(0.05);\n' +
+        '  END LOOP;\n' +
+        'END\n' +
+        '$$;\n' +
+        'COMMIT;\n' +
+        `SELECT pg_advisory_unlock(${builderLock});\n`,
+    );
+    const open = () =>
+      sql(
+        "SELECT count(*) FROM pg_stat_activity WHERE application_name = 'temrax-rival' " +
+          "AND state = 'active' AND query LIKE 'DO%'",
+      );
+    for (let i = 0; i < 100 && open() === '0'; i++)
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(open(), '1', rivalError);
+    const e = holder();
+    const leaseE = leased(
+      await timed('lease while another holder changes the shared rows', () =>
+        adapter.lease({ resource, holder: e, deadline: deadline() }),
+      ),
+    );
+    assert.equal(await rivalEnd, 0, rivalError);
+    // Four holders at once on the running container: one shared template, four clones.
+    const many = [holder(), holder(), holder(), holder()];
+    const leases = (
+      await timed('four parallel leases', () =>
+        Promise.all(many.map((h) => adapter.lease({ resource, holder: h, deadline: deadline() }))),
+      )
+    ).map(leased);
+    assert.equal(new Set(leases.map((found) => found.lease)).size, 4);
+    for (const [index, h] of [e, ...many].entries())
+      assert.deepEqual(await adapter.release(resource, h, [leaseE, ...leases][index]!.lease), {
+        outcome: 'ended',
+      });
+    assert.deepEqual((await adapter.status(resource)).leases, []);
 
     // A stopped shared container is started again, never recreated.
     plain(['container', 'stop', container]);
