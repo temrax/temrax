@@ -120,11 +120,12 @@ export interface Stub {
   behave(behaviour: StubBehaviour): void;
 }
 
-function compileStarter(folder: string): string {
+// Compiles the starter as `<name>.exe` in `folder`; it runs `stub.cjs` beside it.
+export function compileStarter(folder: string, name = 'claude'): string {
   const system = process.env.SystemRoot!;
   writeFileSync(join(folder, 'starter.cs'), STARTER);
   writeFileSync(join(folder, 'node.txt'), process.execPath);
-  const executable = join(folder, 'claude.exe');
+  const executable = join(folder, `${name}.exe`);
   execFileSync(
     join(system, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'),
     [
