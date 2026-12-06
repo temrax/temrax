@@ -29,7 +29,9 @@ const SPACE = /[ \t\r\n]+/y;
 const NAME = /[A-Za-z_$][A-Za-z0-9_$]*/y;
 const STRING = /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"/y;
 const INTEGER = /(?:0|[1-9][0-9]*)(?![0-9A-Za-z_$.])/y;
-const MARKS = new Set(['(', ')', '{', '}', ',', ':', ';', '=', '.']);
+// Brackets are tokens so that a list or a computed name reads as the form it breaks, not as an
+// unknown character; no audited form contains one.
+const MARKS = new Set(['(', ')', '{', '}', '[', ']', ',', ':', ';', '=', '.']);
 
 function tokenize(source: string): Token[] {
   const tokens: Token[] = [];
@@ -213,6 +215,11 @@ function readCall(cursor: Cursor): string {
   return line;
 }
 
+const isName = (token: Token | undefined, text: string) =>
+  token?.kind === 'name' && token.text === text;
+const isMark = (token: Token | undefined, text: string) =>
+  token?.kind === 'mark' && token.text === text;
+
 // Names a script may not give the result of its command: words of the language, and the two
 // globals the audited forms rely on.
 const RESERVED = new Set(
@@ -257,11 +264,6 @@ function readStatements(cursor: Cursor): string {
   throw new Unaudited('statement');
 }
 
-const isName = (token: Token | undefined, text: string) =>
-  token?.kind === 'name' && token.text === text;
-const isMark = (token: Token | undefined, text: string) =>
-  token?.kind === 'mark' && token.text === text;
-
 // Another tool named anywhere in a script (`tools.<other>` or the tool list) is that reason, not a
 // statement form.
 function namesAnotherTool(tokens: readonly Token[]): boolean {
@@ -287,24 +289,26 @@ function audited(read: () => string): CommandAudit {
 // settings, then exactly one of the two statement forms around one `exec_command` call.
 export function auditScript(script: string): CommandAudit {
   return audited(() => {
-    let source = script;
-    const pragma = PRAGMA.exec(source);
-    if (pragma !== null) {
-      let settings: Token[];
-      try {
-        settings = tokenize(pragma[1]!);
-      } catch {
-        throw new Unaudited('pragma');
-      }
-      const cursor = new Cursor(settings);
-      readObject(cursor, PRAGMA_RULES);
-      if (cursor.peek() !== undefined) throw new Unaudited('pragma');
-      source = source.slice(pragma[0].length);
-    }
-    const tokens = tokenize(source);
+    const pragma = PRAGMA.exec(script);
+    if (pragma !== null) checkPragma(pragma[1]!);
+    const tokens = tokenize(pragma === null ? script : script.slice(pragma[0].length));
     if (namesAnotherTool(tokens)) throw new Unaudited('tool');
     return readStatements(new Cursor(tokens));
   });
+}
+
+// The settings of the pragma: JSON, as the client reads them, and within it one object of the
+// integer settings, each at most once.
+function checkPragma(settings: string): void {
+  try {
+    JSON.parse(settings);
+    const cursor = new Cursor(tokenize(settings));
+    readObject(cursor, PRAGMA_RULES);
+    cursor.end();
+  } catch (error) {
+    if (error instanceof Unaudited || error instanceof SyntaxError) throw new Unaudited('pragma');
+    throw error;
+  }
 }
 
 // The JSON arguments of a direct `exec_command` call: one object under the same allow-list.
