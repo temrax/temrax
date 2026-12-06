@@ -125,6 +125,8 @@ importers:
         specifier: workspace:0.0.0
         version: link:../schema
 
+  packages/keeper-win32-x64: {}
+
   packages/observer:
     dependencies:
       '@temrax/core':

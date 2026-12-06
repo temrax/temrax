@@ -1,0 +1,31 @@
+# Windows keeper on the CPython embeddable runtime
+
+The platform package of the Windows supervisor for x64 (record 0017, amendment of 2026-12-06). It
+carries `keeper.py`, the supervisor's keeper, and under `runtime/` the files of the official
+CPython embeddable distribution for Windows x64, unchanged and signed by their publisher. Temrax
+ships no native binary of its own on Windows: the only executable images are the runtime's.
+
+The package never attests itself. The supervisor pins the archive, every runtime file and
+`keeper.py` by SHA-256 (`packages/supervisor/src/windows/runtime-pin.ts`) and refuses any other
+file.
+
+## The runtime in a checkout
+
+A Git checkout carries `keeper.py`, not the runtime. One explicit step puts the pinned runtime into
+`runtime/`:
+
+```sh
+node scripts/keeper-runtime.ts install [--cache <absolute folder>]
+```
+
+It is the only step that downloads the runtime. It reads the archive from `--cache` when its digest
+is the pinned one, or else downloads it from python.org and keeps it there; a cached archive with
+another digest is refused, never replaced. It checks the archive's digest, reads the archive in
+memory, checks every entry against the pinned names and digests, writes them into a temporary
+sibling folder and renames that folder to `runtime/`. Run again, it leaves a folder that holds
+exactly the pinned files as it is, and refuses one that differs, naming the files; remove it and
+run the step again. No job path downloads or builds the runtime.
+
+## Size
+
+The pinned runtime, CPython 3.15.2, is a 13.7 MB archive and 26.5 MB in 39 files.
