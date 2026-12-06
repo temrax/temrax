@@ -17,13 +17,23 @@ const HEAD = 'c'.repeat(40);
 const scratch = mkdtempSync(path.join(tmpdir(), 'temrax-tree-check-'));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
+/** The head of a pull request from a branch of this repository, as the API shows it. */
+function headOf(sha: string, overrides: Record<string, unknown> = {}) {
+  return {
+    sha,
+    ref: 'feature',
+    repo: { full_name: 'owner/name', owner: { login: 'owner' } },
+    ...overrides,
+  };
+}
+
 function pullRequest(overrides: Record<string, unknown> = {}) {
   return {
     number: 7,
     merged_at: '2026-12-06T10:00:00Z',
     merge_commit_sha: PUSHED,
-    base: { ref: 'main' },
-    head: { sha: HEAD },
+    base: { ref: 'main', repo: { full_name: 'owner/name' } },
+    head: headOf(HEAD),
     ...overrides,
   };
 }
@@ -36,7 +46,10 @@ function run(overrides: Record<string, unknown> = {}) {
     status: 'completed',
     conclusion: 'success',
     created_at: '2026-12-06T09:00:00Z',
-    pull_requests: [{ number: 7, base: { ref: 'main' } }],
+    head_branch: 'feature',
+    head_repository: { full_name: 'owner/name' },
+    // GitHub leaves this list empty for the runs of the pull request event.
+    pull_requests: [],
     ...overrides,
   };
 }
@@ -47,6 +60,7 @@ function runList(...runs: unknown[]) {
 
 interface Scenario {
   pullRequests: () => unknown;
+  branchPullRequests: () => unknown;
   runs: () => unknown;
   parents: string[];
   trees: Record<string, string>;
@@ -59,6 +73,7 @@ interface Scenario {
 function scenario(changes: Partial<Scenario> = {}): { evidence: Evidence; state: Scenario } {
   const state: Scenario = {
     pullRequests: () => [pullRequest()],
+    branchPullRequests: () => [{ number: 7 }],
     runs: () => runList(run()),
     parents: [PARENT],
     trees: { [PUSHED]: 'tree-1', [HEAD]: 'tree-1' },
@@ -69,6 +84,7 @@ function scenario(changes: Partial<Scenario> = {}): { evidence: Evidence; state:
   };
   const evidence: Evidence = {
     pullRequestsOf: async () => state.pullRequests(),
+    pullRequestsOfBranch: async () => state.branchPullRequests(),
     runsOf: async () => state.runs(),
     parentsOf: () => state.parents,
     fetchPullRequestHead: (number, headSha) => void state.fetched.push([number, headSha]),
@@ -131,15 +147,40 @@ test('runs of another head or another event do not count', async () => {
   assert.equal(verdict.verified, false);
 });
 
-test('a run of another pull request, another base or without a pull request does not count', async () => {
-  for (const pull_requests of [
-    [{ number: 8, base: { ref: 'main' } }],
-    [{ number: 7, base: { ref: 'release' } }],
+test('a run of another branch or another repository does not count', async () => {
+  for (const other of [{ head_branch: 'other' }, { head_repository: { full_name: 'fork/name' } }])
+    assert.equal((await verdictOf({ runs: () => runList(run(other)) })).verified, false);
+});
+
+test('a head branch with another pull request gets the full run', async () => {
+  for (const branchPullRequests of [
+    [{ number: 7 }, { number: 3 }],
+    [{ number: 3 }],
     [],
-    undefined,
+    () => 'not a list',
   ])
     assert.equal(
-      (await verdictOf({ runs: () => runList(run({ pull_requests })) })).verified,
+      (
+        await verdictOf({
+          branchPullRequests:
+            typeof branchPullRequests === 'function'
+              ? branchPullRequests
+              : () => branchPullRequests,
+        })
+      ).verified,
+      false,
+    );
+});
+
+test('a pull request from a fork or with an unreadable head branch gets the full run', async () => {
+  for (const head of [
+    headOf(HEAD, { repo: { full_name: 'fork/name', owner: { login: 'fork' } } }),
+    headOf(HEAD, { ref: undefined }),
+    headOf(HEAD, { repo: null }),
+    headOf(HEAD, { repo: { full_name: 'owner/name' } }),
+  ])
+    assert.equal(
+      (await verdictOf({ pullRequests: () => [pullRequest({ head })] })).verified,
       false,
     );
 });
@@ -326,8 +367,10 @@ function buildRemote(name: string, squashContent: string): Remote {
 function liveScenario(remote: Remote, answers: { runs?: unknown } = {}): Evidence {
   const fetcher: Fetcher = async (url) => {
     const body = url.includes('/commits/')
-      ? [pullRequest({ merge_commit_sha: remote.squash, head: { sha: remote.head } })]
-      : (answers.runs ?? runList(run({ head_sha: remote.head })));
+      ? [pullRequest({ merge_commit_sha: remote.squash, head: headOf(remote.head) })]
+      : url.includes('/pulls?')
+        ? [{ number: 7 }]
+        : (answers.runs ?? runList(run({ head_sha: remote.head })));
     return { ok: true, status: 200, json: async () => body };
   };
   return liveEvidence({
@@ -368,7 +411,7 @@ test('real Git: a head that the API names wrongly gets the full run', async () =
       ok: true,
       status: 200,
       json: async () => [
-        pullRequest({ merge_commit_sha: remote.squash, head: { sha: remote.squash } }),
+        pullRequest({ merge_commit_sha: remote.squash, head: headOf(remote.squash) }),
       ],
     }),
     git: (args) => git(remote.checkout, ...args),
