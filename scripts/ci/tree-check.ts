@@ -162,7 +162,11 @@ function judgeLatestRun(answer: unknown, pullRequest: MergedPullRequest): Verdic
     return notVerified('the run list is incomplete');
   // Every entry must say which commit and event it is of: an unreadable one could be the newest.
   if (
-    runs.some((run) => textAt(run, 'head_sha') === undefined || textAt(run, 'event') === undefined)
+    runs.some((run) => {
+      const sha = textAt(run, 'head_sha');
+      const event = textAt(run, 'event');
+      return sha === undefined || !FULL_SHA.test(sha) || event === undefined || event === '';
+    })
   )
     return notVerified('a run of the list is unreadable');
   const candidates = runs.filter(

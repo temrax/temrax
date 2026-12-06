@@ -209,6 +209,10 @@ test('a newer run with unreadable binding data cannot hide behind an older green
     { head_branch: 'other' },
     { head_sha: undefined },
     { event: undefined },
+    { event: '' },
+    { head_sha: '' },
+    { head_sha: 'not-a-sha' },
+    { head_sha: 'C'.repeat(40) },
   ])
     assert.equal(
       (await verdictOf({ runs: () => runList(run({ id: 1 }), run({ ...newer, ...unreadable })) }))
