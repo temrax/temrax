@@ -67,7 +67,7 @@ the host). `keeper.py` and the standard library in `python315.zip` are no execut
 
 ## Results
 
-Hosted: [run 47603202906](https://github.com/temrax/temrax/actions/runs/47603202906),
+Hosted: [run 47604608332](https://github.com/temrax/temrax/actions/runs/47604608332),
 `windows-latest`, Windows build `10.0.26100`. Host: Windows 11 build `10.0.26300`, Smart App
 Control in enforce mode, Node `v24.14.0`.
 
@@ -125,12 +125,13 @@ once by the inbox compiler.
 
 | Environment             | `keeper.py` probe | `keeper.exe` probe | `keeper.py` job start | `keeper.exe` job start | `keeper.exe` build |
 | ----------------------- | ----------------: | -----------------: | --------------------: | ---------------------: | -----------------: |
-| Hosted, Node 26.13.1    |                55 |                 34 |                   325 |                    276 |                701 |
-| Hosted, Node 24.12.0    |                71 |                 41 |                   361 |                    322 |                831 |
+| Hosted, Node 26.13.1    |                79 |                 47 |                   420 |                    349 |                922 |
+| Hosted, Node 24.12.0    |                69 |                 40 |                   372 |                    305 |                829 |
 | Host, Smart App Control |                63 |                  – |                   374 |                      – |                  – |
 
-The Python keeper costs about 20 to 30 ms more per process start, which a job pays two or three
-times at start and once per later inspection. The C# keeper pays its build once per version and
+The Python keeper costs about 30 ms more per process start, which a job pays at its start (70 ms
+more in total here) and with every later inspection. Hosted runners vary by a quarter from run to
+run, so the figures compare within a row only. The C# keeper pays its build once per version and
 user instead, and on a host with Smart App Control that build is what gets blocked.
 
 ## Error codes
@@ -191,5 +192,5 @@ user instead, and on a host with Smart App Control that build is what gets block
 4. Nothing Temrax builds is executed: the only executable images are the signed files of the
    official runtime, and none was blocked under Smart App Control.
 
-The price is a 26.5 MB runtime per version, about 20 to 30 ms per helper process start, and the
+The price is a 26.5 MB runtime per version, about 30 ms per helper process start, and the
 port of a protective function with its own evidence before it can replace the C# keeper.
