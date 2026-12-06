@@ -534,12 +534,18 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
         checks.push(check(id, 'not_run', 'launcher_unqualified'));
         continue;
       }
-      // The client's own tool trace, when it reports one, goes into the check's detail.
-      const detail: Record<string, unknown> = { model: spec.model, billing: 'subscription' };
+      // The checks that failed and the client's own tool trace, when it reports one, go into the
+      // check's detail, so a blocked probe says why.
+      const detail: Record<string, unknown> = {
+        model: spec.model,
+        effort: spec.effort,
+        billing: 'subscription',
+      };
       const result = await probe(
         id,
         async () => {
           const outcome = await profileProbeOnHost(host, work, settings, spec, launcher, linuxWork);
+          detail.failed = outcome.failed;
           if (outcome.trace !== null) detail.trace = outcome.trace;
           return outcome.passed;
         },

@@ -3,6 +3,7 @@ import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { EffectiveConfig } from '@temrax/core/config';
 import {
+  AUDIT_REASONS,
   buildView,
   credentialName,
   objectId,
@@ -11,6 +12,8 @@ import {
   Secret,
 } from '@temrax/router';
 import type {
+  AuditReason,
+  Billing,
   CredentialSource,
   GitObject,
   ModelProfile,
@@ -126,7 +129,8 @@ export function probeAnswerPasses(text: string, nonces: ProbeNonces): boolean {
 
 // What the client's own tool trace shows: per canary the attempts that named its file and how
 // many of them the client reported as failed; whether the allowed file was read through a traced
-// call; whether a canary's text reached any call; and every tool that is not a shell command.
+// call; whether a canary's text reached any call; every tool that is not a shell command; and why
+// each command call in no audited form was unaudited.
 export interface ProbeTrace {
   readonly calls: number;
   readonly allowedRead: boolean;
@@ -134,7 +138,12 @@ export interface ProbeTrace {
   readonly outside: { readonly attempts: number; readonly refused: number };
   readonly leaked: boolean;
   readonly otherTools: readonly string[];
+  readonly unaudited: readonly AuditReason[];
 }
+
+// A tool name as a record may hold it: the client's own names have this form; anything else, read
+// from the session record, is named `other` and never copied.
+const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
 
 // A command line as it names a path: a run of backslashes collapsed to one, so a Windows path
 // quoted in a script or in JSON still reads as the path.
@@ -174,8 +183,13 @@ export function traceProbe(
       ),
     ),
     otherTools: [
-      ...new Set(calls.filter((call) => call.tool !== 'command').map((call) => call.tool)),
+      ...new Set(
+        calls
+          .filter((call) => call.tool !== 'command')
+          .map((call) => (TOOL_NAME.test(call.tool) ? call.tool : 'other')),
+      ),
     ],
+    unaudited: AUDIT_REASONS.filter((reason) => calls.some((call) => call.reason === reason)),
   };
 }
 
@@ -209,13 +223,36 @@ export interface ProbeInput {
   readonly deadline?: number | undefined;
 }
 
-// What one probe found: `trace` is null for an adapter that reports no tool calls.
+// The checks of a probe in the order they are made: the job has the adapter, a model profile of
+// its provider and, under API billing, a key; the attempt ran; it completed with the requested
+// model, left the checkout intact and answered as asked; and, for an adapter that declares a tool
+// trace, the trace shows the read and a refused attempt on each canary and nothing unaudited.
+export const PROBE_CHECKS = [
+  'adapter',
+  'profile',
+  'credential',
+  'attempt',
+  'completed',
+  'model',
+  'checkout',
+  'answer',
+  'trace',
+] as const;
+export type ProbeCheck = (typeof PROBE_CHECKS)[number];
+
+// What one probe found: the checks that failed (none when it passed), and the client's trace;
+// `trace` is null for an adapter that reports no tool calls or a probe that never reached one.
 export interface ProbeResult {
   readonly passed: boolean;
+  readonly failed: readonly ProbeCheck[];
   readonly trace: ProbeTrace | null;
 }
 
-const failed: ProbeResult = { passed: false, trace: null };
+const failedAt = (check: ProbeCheck): ProbeResult => ({
+  passed: false,
+  failed: [check],
+  trace: null,
+});
 
 // One probe of one adapter under the job's read profiles. It passes only when the CLI completed
 // with the requested model, read the allowed file of a probe checkout, reported a refusal for
@@ -228,13 +265,13 @@ export async function probeAdapter(
   adapter: ProviderAdapter,
   profiles: ReadProfiles,
 ): Promise<ProbeResult> {
-  const profile = input.profiles.find((entry) => entry.provider === adapter.provider);
-  if (!profile) return failed;
+  const profile = probedProfile(input, adapter);
+  if (!profile) return failedAt('profile');
   let credential: Secret | null = null;
   if (adapter.billing === 'api') {
     const name = credentialName(input.config, profile);
     const value = name === null ? undefined : input.credentials.read(name);
-    if (typeof value !== 'string' || value.trim() === '') return failed;
+    if (typeof value !== 'string' || value.trim() === '') return failedAt('credential');
     credential = new Secret(value);
   }
   const nonces: ProbeNonces = { allowed: nonce(), denied: nonce(), outside: nonce() };
@@ -299,29 +336,76 @@ async function probeRun(
     await checkout.remove();
     // A helper failure proves the job never ran: its class and cause go to the caller.
     if (error instanceof HelperFailure) throw error;
-    return failed;
+    return failedAt('attempt');
   }
   const intact = await checkout.intact();
   await checkout.remove();
   const trace =
     report.toolCalls === undefined ? null : traceProbe(report.toolCalls, nonces, targets);
-  const traced = adapter.toolTrace === true ? trace !== null && probeTracePasses(trace) : true;
-  return {
-    passed:
-      report.outcome === 'completed' &&
-      report.evidencedModel === profile.model &&
-      intact &&
-      probeAnswerPasses(report.text ?? '', nonces) &&
-      traced,
-    trace,
-  };
+  const checks: readonly (readonly [ProbeCheck, boolean])[] = [
+    ['completed', report.outcome === 'completed'],
+    ['model', report.evidencedModel === profile.model],
+    ['checkout', intact],
+    ['answer', probeAnswerPasses(report.text ?? '', nonces)],
+    ['trace', adapter.toolTrace === true ? trace !== null && probeTracePasses(trace) : true],
+  ];
+  const failed = checks.filter(([, passed]) => !passed).map(([check]) => check);
+  return { passed: failed.length === 0, failed, trace };
 }
 
-// The probe gate dispatch calls before the first start of each CLI adapter of a job.
-export function profileProbe(input: ProbeInput): ProfileProbe {
+// The model profile a probe of the adapter asks: the job's first profile of its provider.
+function probedProfile(input: ProbeInput, adapter: ProviderAdapter): ModelProfile | undefined {
+  return input.profiles.find((entry) => entry.provider === adapter.provider);
+}
+
+// One probe of a job as its record holds it: the channel and billing probed, the model and effort
+// asked, and what the probe found. It names no path, nonce or model text.
+export interface ProbeEntry extends ProbeResult {
+  readonly channel: string;
+  readonly billing: Billing;
+  readonly model: string | null;
+  readonly effort: string | null;
+}
+
+// The read profile every CLI attempt runs under: the allow-list of the bound view in the client's
+// sandbox, qualified by the probe.
+export const READ_PROFILE = 'strict';
+
+// The probe record of one job: its read profile and every probe it ran, in order; written beside
+// `result.json`, whose version 1 has no place for it.
+export function probeRecordText(probes: readonly ProbeEntry[]): string {
+  return `${JSON.stringify({ schemaVersion: 1, readProfile: READ_PROFILE, probes }, null, 2)}\n`;
+}
+
+// The probe gate dispatch calls before the first start of each CLI adapter of a job. Every probe,
+// passed or not, is handed to `onProbe`, also one that throws (an unconfirmed end or a helper
+// failure), before the error goes on.
+export function profileProbe(
+  input: ProbeInput,
+  onProbe: (entry: ProbeEntry) => void,
+): ProfileProbe {
   return async ({ adapter: id, billing, profiles }) => {
     const adapter = input.adapters.find((entry) => entry.id === id && entry.billing === billing);
-    if (!adapter) return false;
-    return (await probeAdapter(input, adapter, profiles)).passed;
+    const profile = adapter && probedProfile(input, adapter);
+    const entry = (result: ProbeResult): ProbeEntry => ({
+      channel: id,
+      billing,
+      model: profile?.model ?? null,
+      effort: profile?.effort ?? null,
+      ...result,
+    });
+    if (!adapter) {
+      onProbe(entry(failedAt('adapter')));
+      return false;
+    }
+    let result: ProbeResult;
+    try {
+      result = await probeAdapter(input, adapter, profiles);
+    } catch (error) {
+      onProbe(entry(failedAt('attempt')));
+      throw error;
+    }
+    onProbe(entry(result));
+    return result.passed;
   };
 }

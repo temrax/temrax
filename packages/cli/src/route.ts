@@ -27,7 +27,8 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
-import { probeFolders, profileProbe } from './probe.ts';
+import { probeFolders, probeRecordText, profileProbe } from './probe.ts';
+import type { ProbeEntry } from './probe.ts';
 import { cliBaseEnvironment, jobAdapters, launcherPaths } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
@@ -41,6 +42,7 @@ export const ROUTE_OPTIONS = {
   '--prompt-file': 'value',
   '--result': 'value',
   '--answer': 'value',
+  '--probe-record': 'value',
   '--config-dir': 'value',
   '--route': 'value',
   '--caller-provider': 'value',
@@ -71,6 +73,7 @@ interface RouteRequest {
   readonly prompt: string;
   readonly resultFile: string;
   readonly answerFile: string | null;
+  readonly probeRecordFile: string | null;
   readonly configDir: string | null;
   readonly routeOverride: Route | null;
   readonly callerProvider: string | null;
@@ -88,9 +91,15 @@ function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
   const resultFile = hostPath(host, requiredValue(options, '--result'), '--result');
   const answer = options.value('--answer');
   const answerFile = answer === undefined ? null : hostPath(host, answer, '--answer');
-  for (const file of [resultFile, answerFile])
+  const probeRecord = options.value('--probe-record');
+  const probeRecordFile =
+    probeRecord === undefined ? null : hostPath(host, probeRecord, '--probe-record');
+  for (const file of [resultFile, answerFile, probeRecordFile])
     if (file !== null && existsSync(file))
-      throw new CliRefusal('output_exists', 'the result and answer files must be new');
+      throw new CliRefusal(
+        'output_exists',
+        'the result, answer and probe record files must be new',
+      );
   const promptFile = hostPath(host, requiredValue(options, '--prompt-file'), '--prompt-file');
   let prompt: string;
   try {
@@ -114,6 +123,7 @@ function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
     prompt,
     resultFile,
     answerFile,
+    probeRecordFile,
     configDir: configDir === undefined ? null : hostPath(host, configDir, '--config-dir'),
     routeOverride: (route as Route | undefined) ?? null,
     callerProvider: caller ?? null,
@@ -167,7 +177,12 @@ export function resultExit(result: Result): ExitCode {
   return result.reportState === 'finished' ? EXIT.passed : EXIT.domainBlocked;
 }
 
-function summary(result: Result, request: RouteRequest, answerWritten: boolean) {
+function summary(
+  result: Result,
+  request: RouteRequest,
+  answerWritten: boolean,
+  probes: readonly ProbeEntry[],
+) {
   return {
     command: 'route',
     exit: resultExit(result),
@@ -182,6 +197,8 @@ function summary(result: Result, request: RouteRequest, answerWritten: boolean) 
       : {}),
     result: request.resultFile,
     answer: answerWritten ? request.answerFile : null,
+    probeRecord: request.probeRecordFile,
+    probes,
   };
 }
 
@@ -268,6 +285,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   );
   let result: Result;
   let text: string | null = null;
+  const probes: ProbeEntry[] = [];
   if (bound.result) result = bound.result;
   else {
     const credentials = cliCredentials({
@@ -306,15 +324,18 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
           priceCatalog: PRICE_CATALOG,
           cli: {
             checkoutRoot: places.checkouts,
-            probe: profileProbe({
-              adapters,
-              profiles,
-              config,
-              credentials,
-              checkoutRoot: places.checkouts,
-              folders,
-              resolvePath: launcherPaths(launchers),
-            }),
+            probe: profileProbe(
+              {
+                adapters,
+                profiles,
+                config,
+                credentials,
+                checkoutRoot: places.checkouts,
+                folders,
+                resolvePath: launcherPaths(launchers),
+              },
+              (entry) => probes.push(entry),
+            ),
             hostDeny: [
               request.repository,
               places.keyFile,
@@ -336,6 +357,8 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     writeFileSync(request.answerFile, text, { flag: 'wx' });
     answerWritten = true;
   }
-  host.write(JSON.stringify(summary(result, request, answerWritten)));
+  if (request.probeRecordFile !== null)
+    writeFileSync(request.probeRecordFile, probeRecordText(probes), { flag: 'wx' });
+  host.write(JSON.stringify(summary(result, request, answerWritten, probes)));
   return resultExit(result);
 }
