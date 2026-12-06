@@ -14,8 +14,10 @@ import {
   DOCUMENT_CONTRACTS,
   JOB_INPUTS,
   PACKAGING_TESTS,
+  REPOSITORY_READERS,
   isBroad,
   isRunnableTest,
+  reachesRoot,
   referencesOf,
   select,
   type RepositoryTree,
@@ -24,8 +26,8 @@ import {
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 // Built at run time: every pull request changes the package table, and a test naming it would be
 // one of its readers.
-const TABLE = ['docs', 'delivery', 'packages.md'].join('/');
-const SETTINGS = ['.github', 'repository-settings.json'].join('/');
+const TABLE = `${['docs', 'delivery', 'packages'].join('/')}.md`;
+const SETTINGS = `${['.github', 'repository-settings'].join('/')}.json`;
 
 // ---- The invented tree -----------------------------------------------------------------------
 
@@ -68,6 +70,13 @@ const FILES: Readonly<Record<string, string>> = {
   'scripts/ci/plan.ts': "readFileSync('docs/notes.md');\n",
   'scripts/build-package.ts': "copy('LICENSE');\n",
   '.claude/settings.json': '{}\n',
+  '.codex/hooks.json': '{}\n',
+  // A script test that names a settings file in parts.
+  'scripts/test/hooks-config.test.ts': "read(path.join(ROOT, '.codex', 'hooks.json'));\n",
+  // Tests that read the repository as a whole.
+  'packages/router/test/own-view.test.ts': "spawnSync('git', ['ls-files']);\n",
+  'test/support-modules.test.mjs': "walk(new URL('../', import.meta.url));\n",
+  'scripts/test/ci-select.test.ts': "execFileSync('git', ['ls-files']);\n",
   'CHANGELOG.md': '## 0.1.0\n',
   // A package test that imports a script: changed script code reaches Windows.
   'packages/router/test/launchers.test.ts': "import '../../../scripts/windows-proof/table.ts';\n",
@@ -104,6 +113,15 @@ const PREFLIGHT = ['static', 'secrets'];
 const LINUX = [...PREFLIGHT, 'test-part'];
 const PRODUCT = OBLIGATIONS.filter((name) => name !== 'resources-docker');
 const ALL = 'whole suite';
+// The repository readers: every change outside the packages runs the first; code runs all three.
+const EVERY_FILE = ['packages/router/test/own-view.test.ts'];
+const CODE_READERS = [
+  ...EVERY_FILE,
+  'scripts/test/ci-select.test.ts',
+  'test/support-modules.test.mjs',
+];
+const data = (...tests: string[]) => [...new Set([...tests, ...EVERY_FILE])].sort();
+const code = (...tests: string[]) => [...new Set([...tests, ...CODE_READERS])].sort();
 
 interface Row {
   readonly rule: string;
@@ -115,94 +133,100 @@ interface Row {
 
 const ROWS: readonly Row[] = [
   // 1. Text only: no runtime matrix, no Windows; executable documents run their own test.
-  { rule: '1 prose with no reader', changes: ['docs/notes.md'], jobs: PREFLIGHT, tests: [] },
+  { rule: '1 prose with no reader', changes: ['docs/notes.md'], jobs: LINUX, tests: data() },
   {
     rule: '1 architecture register',
     changes: ['docs/architecture/adr/0001.md'],
     jobs: LINUX,
-    tests: ['test/architecture-register.test.mjs', 'test/requirements-register.test.mjs'],
+    tests: data('test/architecture-register.test.mjs', 'test/requirements-register.test.mjs'),
   },
   {
     rule: '1 glossary',
     changes: ['docs/glossary.md'],
     jobs: LINUX,
-    tests: ['test/glossary.test.mjs'],
+    tests: data('test/glossary.test.mjs'),
   },
   {
     rule: '1 requirements register',
     changes: ['docs/requirements/core.md'],
     jobs: LINUX,
-    tests: ['test/requirements-register.test.mjs'],
+    tests: data('test/requirements-register.test.mjs'),
   },
   {
     rule: '1 the README example of the router, and its packaging',
     changes: ['packages/router/README.md'],
     jobs: LINUX,
-    tests: [
+    tests: data(
       'packages/core/test/packed.test.ts',
       'packages/router/test/readme-example.test.ts',
       'scripts/test/release.test.ts',
       'test/config-packed-install.test.mjs',
       'test/packed-install.test.mjs',
-    ].filter((file) => file in FILES),
+    ),
   },
   {
     rule: '1 a shipped licence: the packaging check',
     changes: ['LICENSE'],
     jobs: LINUX,
-    tests: [
+    tests: data(
       'packages/core/test/packed.test.ts',
       'scripts/test/release.test.ts',
       'test/config-packed-install.test.mjs',
       'test/packed-install.test.mjs',
-    ],
+    ),
   },
   {
     rule: '1 a root document read by a package test that reaches the root: Linux only',
     changes: ['docs/architecture/README.md'],
     jobs: LINUX,
-    tests: [
+    tests: data(
       'packages/bench/test/directions.test.ts',
       'test/architecture-register.test.mjs',
       'test/requirements-register.test.mjs',
-    ],
+    ),
   },
   // 2. Repository settings and delivery documents: the tests that read them, by search.
   {
-    rule: '2 repository settings with no reader',
+    rule: '2 repository settings with no reader but the repository readers',
     changes: [SETTINGS],
-    jobs: PREFLIGHT,
-    tests: [],
+    jobs: LINUX,
+    tests: data(),
   },
   {
     rule: '2 the package table, named only by an invented project in a package test',
     changes: [TABLE],
-    jobs: PREFLIGHT,
-    tests: [],
+    jobs: LINUX,
+    tests: data(),
   },
   {
     rule: '2 a delivery document a script test reads from the root',
     changes: ['docs/delivery/table.md'],
     jobs: LINUX,
-    tests: ['scripts/test/self-hosting.test.ts'],
+    tests: data('scripts/test/self-hosting.test.ts'),
   },
   {
     rule: '2 data read by a script: the script counts as changed code',
     changes: ['.claude/settings.json'],
     jobs: LINUX,
-    tests: ['scripts/test/guard.test.ts'],
+    tests: data('scripts/test/guard.test.ts'),
+  },
+  {
+    rule: '2 a settings file a test names in parts',
+    changes: ['.codex/hooks.json'],
+    jobs: LINUX,
+    tests: data('scripts/test/hooks-config.test.ts'),
   },
   {
     rule: '2 a script imported by a script: followed to the tests of both',
     changes: ['scripts/words.ts'],
     jobs: LINUX,
-    tests: ['scripts/test/guard.test.ts'],
+    tests: code('scripts/test/guard.test.ts'),
   },
   {
     rule: '2 a changed root test runs itself and what names it exactly, not a test/ pattern',
     changes: ['test/glossary.test.mjs'],
     jobs: LINUX,
-    tests: ['scripts/test/patterns.test.ts', 'test/glossary.test.mjs'],
+    tests: code('scripts/test/patterns.test.ts', 'test/glossary.test.mjs'),
   },
   // 3. Docker: the provider, its prerequisites and callers, not other packages.
   {
@@ -221,8 +245,8 @@ const ROWS: readonly Row[] = [
   {
     rule: '4 the Python requirements',
     changes: ['.github/python/requirements.txt'],
-    jobs: [...PREFLIGHT, 'synthetic-suite'],
-    tests: [],
+    jobs: [...LINUX, 'synthetic-suite'],
+    tests: data(),
   },
   // 5. Windows: shared runtime code and its test support; the job inputs of Windows.
   {
@@ -235,13 +259,13 @@ const ROWS: readonly Row[] = [
     rule: '5 the keeper runtime installer of both Windows jobs',
     changes: ['scripts/keeper-runtime.ts'],
     jobs: [...LINUX, 'windows-test-part', 'windows-proof'],
-    tests: ['scripts/test/keeper-runtime.test.ts'],
+    tests: code('scripts/test/keeper-runtime.test.ts'),
   },
   {
     rule: '5 a script the Windows proof runs',
     changes: ['scripts/windows-proof/run.ts'],
-    jobs: [...PREFLIGHT, 'windows-proof'],
-    tests: [],
+    jobs: [...LINUX, 'windows-proof'],
+    tests: code(),
   },
   {
     rule: '5 data a Windows proof script reads, imported by a package test: the full set',
@@ -376,9 +400,10 @@ test('guard: every repository path ci.yml runs is broad, a package path, a test 
       name.startsWith('packages/') ||
       isRunnableTest(name) ||
       // A test pattern's folder: the files below it are tests and their support.
-      TRACKED.filter((file) => file.startsWith(`${name}/`)).every(
-        (file) => file.startsWith('test/') || file.includes('/test/'),
-      ) ||
+      (TRACKED.some((file) => file.startsWith(`${name}/`)) &&
+        TRACKED.filter((file) => file.startsWith(`${name}/`)).every(
+          (file) => file.startsWith('test/') || file.includes('/test/'),
+        )) ||
       JOB_INPUTS.some((row) =>
         row.paths.endsWith('/') ? `${name}/`.startsWith(row.paths) : name === row.paths,
       );
@@ -431,12 +456,43 @@ test('guard: the Docker packages hold the provider, its prerequisites, its tests
   for (const folder of needed) assert.ok(DOCKER_PACKAGES.includes(folder), folder);
 });
 
-test('real tree: the settings and delivery table of a merge run only the preflight', () => {
+test('real tree: the settings and delivery table run the preflight and the whole-file reader', () => {
   const selection = select([SETTINGS, TABLE], REAL);
   assert.deepEqual(
     OBLIGATIONS.filter((name) => selection.jobs[name]),
-    ['static', 'secrets'],
+    ['static', 'secrets', 'test-part'],
   );
+  assert.deepEqual(selection.linuxTests, ['packages/router/test/own-view.test.ts']);
+});
+
+// Test-side files that reach the root and list folders or tracked files. Each is a repository
+// reader of the selector, or lists only what it names or what it made itself.
+const ENUMERATION =
+  /\bls-files\b|\breaddir(?:Sync)?\(|\bglob(?:Sync)?\(|\bopendir(?:Sync)?\(|\bwalk\(/;
+const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
+  'test/architecture-register.test.mjs': 'lists docs/architecture/, which it names',
+  'test/requirements-register.test.mjs': 'lists docs/requirements/, which it names',
+  'test/packed-install.test.mjs': 'lists its temporary consumer folder',
+  'test/config-packed-install.test.mjs': 'lists its temporary consumer folder',
+  'scripts/test/keeper-runtime.test.ts': 'lists its temporary folders',
+};
+
+test('guard: every test-side file that lists the repository is a repository reader or names what it lists', () => {
+  const readers = new Set(REPOSITORY_READERS.map((row) => row.test));
+  const found: string[] = [];
+  for (const file of TRACKED) {
+    if (!(file.startsWith('test/') || file.includes('/test/')) || !/\.(?:[cm]?[jt]s)$/.test(file))
+      continue;
+    const text = readFileSync(path.join(ROOT, file), 'utf8');
+    if (!ENUMERATION.test(text) || !reachesRoot(file, text)) continue;
+    found.push(file);
+    assert.ok(
+      readers.has(file) || file in LISTS_ONLY_ITS_OWN,
+      `${file} lists the repository: a repository reader, or a reason in LISTS_ONLY_ITS_OWN`,
+    );
+  }
+  for (const file of [...readers, ...Object.keys(LISTS_ONLY_ITS_OWN)])
+    assert.ok(found.includes(file), `${file} is listed but no longer lists the repository`);
 });
 
 test('real tree: documents run their contract tests on Linux, never Windows', () => {

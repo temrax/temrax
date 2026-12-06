@@ -266,6 +266,9 @@ const TREE: RepositoryTree = {
   files: [
     'docs/glossary.md',
     'test/glossary.test.mjs',
+    'packages/router/test/own-view.test.ts',
+    'scripts/test/ci-select.test.ts',
+    'test/support-modules.test.mjs',
     'scripts/windows-proof/run.ts',
     'packages/toy/src/toy.ts',
   ],
@@ -472,11 +475,11 @@ test('run: a text change in the queue runs the preflight and its contract test, 
   assert.equal(failing['ci-gate'], 'failure');
 });
 
-test('run: a change with no reader runs the preflight only; a Windows input runs its job', async () => {
+test('run: a settings change runs the preflight and Linux tests only; a Windows input runs its job', async () => {
   const settings = await run({ eventName: 'merge_group', changes: ['.github/settings.json'] });
   assert.deepEqual(
     Object.keys(settings).filter((name) => settings[name] !== 'skipped'),
-    ['plan', 'static', 'secrets', 'ci-gate'],
+    ['plan', 'static', 'secrets', 'test-part', 'test', 'ci-gate'],
   );
   assert.equal(settings['ci-gate'], 'success');
   const proof = await run({ eventName: 'merge_group', changes: ['scripts/windows-proof/run.ts'] });

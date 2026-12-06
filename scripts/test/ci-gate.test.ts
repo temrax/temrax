@@ -38,7 +38,12 @@ const QUEUE_RULES = [
 
 /** An invented tree: a glossary with its contract test, and a package. */
 const TREE: RepositoryTree = {
-  files: ['docs/glossary.md', 'test/glossary.test.mjs', 'packages/toy/src/toy.ts'],
+  files: [
+    'docs/glossary.md',
+    'test/glossary.test.mjs',
+    'packages/router/test/own-view.test.ts',
+    'packages/toy/src/toy.ts',
+  ],
   read: (path) => (path === 'test/glossary.test.mjs' ? "readFileSync('../docs/glossary.md')" : ''),
 };
 
@@ -167,7 +172,10 @@ test('plan: a merge group with an unreadable change set owes the full set and as
 test('plan: a merge group owes what its change set selects, from the group base to its head', async () => {
   const text = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
   assert.deepEqual(requiredJobs(text), ['static', 'secrets', 'test-part']);
-  assert.deepEqual(text.linuxTests, ['test/glossary.test.mjs']);
+  assert.deepEqual(text.linuxTests, [
+    'packages/router/test/own-view.test.ts',
+    'test/glossary.test.mjs',
+  ]);
   assert.match(text.reasons.join('\n'), /docs\/glossary\.md/);
   const product = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
   assert.deepEqual(

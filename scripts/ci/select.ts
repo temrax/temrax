@@ -19,10 +19,13 @@
 // repository scripts outside the broad ones. A candidate reads a path when a path-like word of its
 // text names it: relative to the candidate's folder (`../docs/glossary.md`), relative to the
 // repository root (`docs/architecture/README.md`, `CHANGELOG.md`), or inside the candidate's
-// package; a word naming a folder (`docs/architecture/`) reads everything below it. Product code of
-// the packages is not searched: it reads the files of the project it is given, not of this
-// repository, and any change to it is case 3 anyway. Broad files are not searched either: what
-// they read has a row of its own (LICENSE and NOTICE: the packaging check; the job inputs below).
+// package; quoted parts in a row (`join(root, '.claude', 'settings.json')`) are joined to one path;
+// a word naming a folder (`docs/architecture/`) reads everything below it. Tests that read the
+// repository as a whole (every tracked file, every source module) are rows of their own and run for
+// every change of the kind they read. Product code of the packages is not searched: it reads the
+// files of the project it is given, not of this repository, and any change to it is case 3 anyway.
+// Broad files are not searched either: what they read has a row of its own (LICENSE and NOTICE:
+// the packaging check; the job inputs below).
 //
 // From a changed data file (not code by its extension), the search follows the test-side files
 // that read it, and the test-side files that read those, and selects the runnable tests among them
@@ -112,6 +115,23 @@ export const JOB_INPUTS: readonly { readonly paths: string; readonly jobs: Oblig
   { paths: '.github/python/requirements.txt', jobs: ['synthetic-suite'] },
   { paths: 'scripts/keeper-runtime.ts', jobs: ['windows-test-part', 'windows-proof'] },
   { paths: 'scripts/windows-proof/', jobs: ['windows-proof'] },
+];
+
+/**
+ * Tests that read the repository as a whole rather than named paths: each runs for every change of
+ * the kind it reads. The selector test finds every test-side file that reaches the root and lists
+ * folders or tracked files, and holds it to this list or to a named exception.
+ */
+export const REPOSITORY_READERS: readonly {
+  readonly test: string;
+  readonly reads: 'every file' | 'code';
+}[] = [
+  // Every tracked file through the router's fixed secret recognizers.
+  { test: 'packages/router/test/own-view.test.ts', reads: 'every file' },
+  // Every source module below a test folder: no support module registers tests.
+  { test: 'test/support-modules.test.mjs', reads: 'code' },
+  // The selector's guards over the real tree: a new reader changes what a path selects.
+  { test: 'scripts/test/ci-select.test.ts', reads: 'code' },
 ];
 
 /**
@@ -205,11 +225,25 @@ interface Reference {
 }
 
 const PATH_WORDS = /[\w.@+-]*\/[\w.@+/-]*|[\w.@+-]*\.[\w.@+-]*[\w@+-]/g;
+/** Quoted strings in a row, separated by commas: the parts of a path given to `join`. */
+const QUOTED_RUN = /(?:(['"`])[^'"`\n]*\1\s*,\s*)+(['"`])[^'"`\n]*\2/g;
+const QUOTED = /(['"`])([^'"`\n]*)\1/g;
+const PATH_PART = /^[\w.@+/-]+$/;
+
+/** The path-like words of a text, and the paths its quoted parts in a row join to. */
+function pathWordsOf(text: string): string[] {
+  const words = [...text.matchAll(PATH_WORDS)].map(([word]) => word);
+  for (const [run] of text.matchAll(QUOTED_RUN)) {
+    const parts = [...run.matchAll(QUOTED)].map((match) => match[2] ?? '');
+    if (parts.every((part) => PATH_PART.test(part))) words.push(parts.join('/'));
+  }
+  return words;
+}
 
 /** A path-like word: whether it is relative to its file, the path it names, and a folder mark. */
 function wordsOf(text: string): { relative: boolean; path: string; folder: boolean }[] {
   const words = [];
-  for (const [word] of text.matchAll(PATH_WORDS)) {
+  for (const word of pathWordsOf(text)) {
     const trimmed = word.replace(/\.+$/, '');
     const path = trimmed.replace(/\/+$/, '');
     if (path !== '' && path !== '.' && path !== '..')
@@ -228,14 +262,10 @@ function wordsOf(text: string): { relative: boolean; path: string; folder: boole
  */
 export function referencesOf(file: string, text: string): Reference[] {
   const references: Reference[] = [];
-  const folderOfFile = posix.dirname(file);
   const ownPackage = packageOf(file);
   const words = wordsOf(text);
-  const resolve = (path: string) => posix.normalize(posix.join(folderOfFile, path));
-  const reachesRoot =
-    ownPackage === undefined ||
-    text.includes('process.cwd()') ||
-    words.some((word) => word.relative && resolve(word.path) === '.');
+  const resolve = (path: string) => posix.normalize(posix.join(posix.dirname(file), path));
+  const fromRoot = reachesRoot(file, text);
   const add = (path: string, folder: boolean) => {
     if (path !== '' && path !== '.' && !path.startsWith('..'))
       references.push({ path, folder: folder || path.includes('/') });
@@ -243,10 +273,21 @@ export function referencesOf(file: string, text: string): Reference[] {
   for (const word of words) {
     if (word.relative) add(resolve(word.path), word.folder);
     const bare = word.path.replace(/^(?:\.\.?\/)+/, '').replace(/^\/+/, '');
-    if (reachesRoot) add(bare, word.folder);
+    if (fromRoot) add(bare, word.folder);
     if (ownPackage !== undefined) add(`packages/${ownPackage}/${bare}`, word.folder);
   }
   return references;
+}
+
+/**
+ * Whether a file reaches the repository root: every file outside the packages; a package file
+ * through a relative word to the root, or through the working folder (the root when the suite runs).
+ */
+export function reachesRoot(file: string, text: string): boolean {
+  if (packageOf(file) === undefined || text.includes('process.cwd()')) return true;
+  return wordsOf(text).some(
+    (word) => word.relative && posix.normalize(posix.join(posix.dirname(file), word.path)) === '.',
+  );
 }
 
 function names(reference: Reference, path: string): boolean {
@@ -339,6 +380,8 @@ function addJobInputs(need: Need, paths: Iterable<string>): void {
 function addExplicitTests(need: Need, path: string): void {
   for (const row of DOCUMENT_CONTRACTS) if (isUnder(path, row.paths)) addTests(need, row.tests);
   if (isShippedProse(path) || SHIPPED_ROOT_FILES.has(path)) addTests(need, PACKAGING_TESTS);
+  for (const row of REPOSITORY_READERS)
+    if (row.reads === 'every file' || isCode(path)) addTests(need, [row.test]);
 }
 
 function addProductChange(need: Need, path: string, name: string): void {
