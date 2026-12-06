@@ -127,8 +127,10 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    version-4 configuration accepts; absent, `strict`. Under `strict` the probe of the Codex CLI is
    not repeated before every review: a passed probe is remembered in
    `<home>/.temrax/state/qualifications`, one record per key: the client's `--version` answer; the
-   digest of every file of its installation (natively every file in the executable's folder, so
-   the executable and the helper binaries beside it; in WSL every file of the package the launcher
+   digest of every file of its installation (natively every file below the installation root of
+   the executable's resolved path: the package around its `bin` folder when the folder above holds
+   a package manifest, with the resources and helper binaries beside `bin`, else the executable's
+   own folder; in WSL every file of the package the launcher
    link resolves to, with its vendored binaries, and the system's `/usr/bin/bwrap`); launcher,
    distribution and sandbox backend; model and effort; and the digest of how Temrax builds the
    profile, audits the trace, words the probe and judges it. The operating system's own isolation

@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, posix, relative, sep } from 'node:path';
+import { lstat, mkdir, readdir, readFile, realpath, rename, rm, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, posix, relative, sep } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
 import { codexBuilderDigest } from '@temrax/router';
 import type { ModelProfile, ProcessOutcome, ProfileProbe, ProviderAdapter } from '@temrax/router';
@@ -11,8 +11,9 @@ import type { ProbeEntry, ProbeInput } from './probe.ts';
 
 // What a remembered qualification of the `strict` read confinement is bound to: the client and how
 // it is launched, its sandbox backend, its version, the digest of every file of its installation
-// (natively the client's folder; in WSL the client's package with its vendored binaries, and the
-// system's bubblewrap), the model and effort asked, and the digest of how Temrax builds the profile,
+// (natively the installation root of the client's resolved executable, with the resources beside its
+// `bin` folder; in WSL the client's package with its vendored binaries, and the system's
+// bubblewrap), the model and effort asked, and the digest of how Temrax builds the profile,
 // audits the trace, words the probe and judges it. A change of any part is another key.
 // Not covered: the operating system's own isolation (the Windows process isolation, the Linux
 // kernel) and libraries outside the installation; the maximum age bounds how long a pass outlives
@@ -280,8 +281,37 @@ export async function hostInstallationDigest(root: string): Promise<string | nul
   }
 }
 
+// The manifests that mark the root of a native client's package around its `bin` folder: the
+// standalone layout (`bin`, `codex-resources`, `codex-path`) and an npm package.
+const PACKAGE_MANIFESTS = ['codex-package.json', 'package.json'] as const;
+
+/**
+ * The installation root of a native client: the folder of its executable's real path (links and
+ * junctions resolved); when that folder is `bin` and the folder above it holds a package manifest,
+ * that package root, so that the resources beside `bin` are part of it. Null when the executable
+ * cannot be resolved.
+ */
+export async function nativeInstallationRoot(executable: string): Promise<string | null> {
+  let folder: string;
+  try {
+    folder = dirname(await realpath(executable));
+  } catch {
+    return null;
+  }
+  if (basename(folder) !== 'bin') return folder;
+  const root = dirname(folder);
+  for (const manifest of PACKAGE_MANIFESTS) {
+    try {
+      if ((await lstat(join(root, manifest))).isFile()) return root;
+    } catch {
+      // Not this manifest.
+    }
+  }
+  return folder;
+}
+
 // How the parts of a key are learned: a command through the client's own launcher, and, natively,
-// the files of the client's folder.
+// the files of the client's installation root.
 export interface PartsSource {
   readonly executable: string;
   readonly launcher: 'native' | 'wsl';
@@ -340,10 +370,12 @@ export async function codexQualificationParts(
   const answer = await source.run(source.executable, ['--version']);
   const version = answer.code === 0 ? answer.stdout.trim() : '';
   if (!VERSION.test(version)) return null;
-  const installationSha256 =
-    source.launcher === 'native'
-      ? await hostDigest(dirname(source.executable))
-      : await wslInstallationDigest(source);
+  let installationSha256: string | null = null;
+  if (source.launcher === 'wsl') installationSha256 = await wslInstallationDigest(source);
+  else {
+    const root = await nativeInstallationRoot(source.executable);
+    if (root !== null) installationSha256 = await hostDigest(root);
+  }
   if (installationSha256 === null) return null;
   const parts: QualificationParts = {
     client: 'codex-cli',

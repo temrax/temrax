@@ -3,21 +3,31 @@
 // adapters, invented installations; files only below the test's own temporary folder; no process.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { resolveConfig } from '@temrax/core/config';
-import { readProfiles } from '@temrax/router';
+import { codexBuilderDigest, readProfiles } from '@temrax/router';
 import type { AttemptReport, ProcessOutcome, ProviderAdapter } from '@temrax/router';
-import { PROBE_CRITERIA_VERSION, probeFolders } from '../src/probe.ts';
+import { PROBE_CRITERIA_VERSION, probeFolders, probePrompt } from '../src/probe.ts';
 import type { ProbeEntry } from '../src/probe.ts';
 import {
   builderDigest,
   codexQualificationParts,
   hostInstallationDigest,
   listQualifications,
+  nativeInstallationRoot,
   parseQualification,
+  qualificationBuilder,
   qualificationKey,
   qualifiedProbe,
   readQualification,
@@ -195,6 +205,84 @@ test('natively the installation digest covers every file of the client folder', 
       await codexQualificationParts({ ...source, run: async () => version }, profile),
       null,
     );
+  // An executable that cannot be resolved has no installation to name.
+  assert.equal(
+    await codexQualificationParts({ ...source, executable: join(root, 'missing.exe') }, profile),
+    null,
+  );
+});
+
+test('natively the installation root is the package around bin, found through a link, with the resources beside bin', async (t) => {
+  const root = folder(t);
+  // The standalone layout: a release folder with its manifest, bin, codex-resources and codex-path,
+  // reached through a linked bin folder as the installer places it.
+  const release = join(root, 'releases', '0.167.1');
+  for (const part of ['bin', 'codex-resources', 'codex-path'])
+    mkdirSync(join(release, part), { recursive: true });
+  writeFileSync(join(release, 'codex-package.json'), '{"invented":true}');
+  writeFileSync(join(release, 'bin', 'codex.exe'), 'invented client');
+  writeFileSync(join(release, 'codex-resources', 'codex-command-runner.exe'), 'invented runner');
+  writeFileSync(join(release, 'codex-path', 'rg.exe'), 'invented search');
+  const programs = join(root, 'Programs', 'Codex');
+  mkdirSync(programs, { recursive: true });
+  symlinkSync(join(release, 'bin'), join(programs, 'bin'), 'junction');
+  const executable = join(programs, 'bin', 'codex.exe');
+  assert.equal(await nativeInstallationRoot(executable), realpathSync(release));
+  const source = {
+    executable,
+    launcher: 'native' as const,
+    distribution: null,
+    platform: 'win32' as NodeJS.Platform,
+    run: async () => answer('codex-cli 0.167.1\n'),
+  };
+  const profile = { model: 'example-model', effort: 'xhigh' };
+  const key = async () => (await codexQualificationParts(source, profile))?.installationSha256;
+  const first = await key();
+  assert.equal(first, await hostInstallationDigest(release));
+  // A file beside bin, not only one in it, changes the key's installation digest.
+  writeFileSync(join(release, 'codex-resources', 'codex-command-runner.exe'), 'runner, swapped');
+  const second = await key();
+  assert.notEqual(second, first);
+  writeFileSync(join(release, 'codex-path', 'rg.exe'), 'search, swapped');
+  assert.notEqual(await key(), second);
+  // A bin folder whose parent holds no package manifest is its own root; so is any other folder.
+  const loose = join(root, 'loose');
+  mkdirSync(join(loose, 'bin'), { recursive: true });
+  writeFileSync(join(loose, 'bin', 'codex.exe'), 'invented client');
+  writeFileSync(join(loose, 'beside.exe'), 'invented');
+  assert.equal(
+    await nativeInstallationRoot(join(loose, 'bin', 'codex.exe')),
+    realpathSync(join(loose, 'bin')),
+  );
+  assert.equal(await nativeInstallationRoot(join(loose, 'beside.exe')), realpathSync(loose));
+  // An npm package root is found by its manifest the same way.
+  writeFileSync(join(loose, 'package.json'), '{"invented":true}');
+  assert.equal(await nativeInstallationRoot(join(loose, 'bin', 'codex.exe')), realpathSync(loose));
+});
+
+test('the real key carries the argument builder digest, the probe prompt and the probe criteria version', async (t) => {
+  // An oracle from the sources themselves: a literal in place of any of them, or a criteria
+  // version raised without the builder following, is another digest.
+  const expected = builderDigest({
+    codex: codexBuilderDigest(),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }),
+    criteria: PROBE_CRITERIA_VERSION,
+  });
+  assert.equal(qualificationBuilder(), expected);
+  const bin = join(folder(t), 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'codex.exe'), 'invented client');
+  const parts = await codexQualificationParts(
+    {
+      executable: join(bin, 'codex.exe'),
+      launcher: 'native',
+      distribution: null,
+      platform: 'win32',
+      run: async () => answer('codex-cli 0.167.1\n'),
+    },
+    { model: 'example-model', effort: 'xhigh' },
+  );
+  assert.equal(parts?.builder, expected);
 });
 
 test('in WSL the installation digest covers the resolved package with its vendored binaries and the system bubblewrap', async () => {
