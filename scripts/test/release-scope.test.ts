@@ -16,6 +16,11 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 const RELEVANT = [
   'packages/router/src/dispatch.ts',
   'packages/cli/README.md',
+  // The suite runs the package tests against the packed packages: tests, support and fixtures count.
+  'packages/router/test/dispatch.test.ts',
+  'packages/router/test/support/fixture.ts',
+  'packages/router/test/fixtures/case.json',
+  'packages/router/src/dispatch.test.ts',
   'packages/pricing/price-catalog.json',
   'packages/bench/synthetic/case.py',
   'packages/router/package.json',
@@ -42,10 +47,6 @@ const RELEVANT = [
 ];
 
 const IRRELEVANT = [
-  'packages/router/test/dispatch.test.ts',
-  'packages/router/test/support/fixture.ts',
-  'packages/bench/test/offline.sh',
-  'packages/router/src/dispatch.test.ts',
   'docs/delivery/packages.md',
   'docs/design/x.md',
   'scripts/ci/tree-check.ts',
@@ -72,14 +73,27 @@ for (const file of IRRELEVANT)
     assert.equal(isReleaseRelevant(file), false);
   });
 
-test('a pull request that changes only tests and docs skips the job', () => {
+test('a pull request that changes only docs, other scripts and other workflows skips the job', () => {
   const verdict = decideReleaseScope([
-    'packages/router/test/a.test.ts',
     'docs/delivery/packages.md',
+    'scripts/test/release.test.ts',
     'scripts/ci/tree-check.ts',
+    '.github/workflows/macos-proof.yml',
   ]);
   assert.equal(verdict.relevant, false);
 });
+
+for (const [name, file] of [
+  ['a package test', 'packages/router/test/a.test.ts'],
+  ['a test support file', 'packages/router/test/support/helper.ts'],
+  ['a fixture', 'packages/router/test/fixtures/input.json'],
+] as const)
+  test(`a pull request that changes ${name} runs the job`, () => {
+    assert.deepEqual(decideReleaseScope(['docs/a.md', file]), {
+      relevant: true,
+      reason: `${file} is release-relevant`,
+    });
+  });
 
 test('one relevant path among many runs the job', () => {
   const verdict = decideReleaseScope(['docs/a.md', 'packages/cli/src/main.ts', 'docs/b.md']);
@@ -146,12 +160,20 @@ function verdictOf(pair: Pair) {
   );
 }
 
-test('real Git: a tests-and-docs change skips the job', () => {
+test('real Git: a docs-only change skips the job', () => {
+  const pair = pullRequest('docs-only', (folder) => {
+    write(folder, 'docs/guide.md', 'changed\n');
+    write(folder, 'docs/new.md', 'new\n');
+  });
+  assert.equal(verdictOf(pair).relevant, false);
+});
+
+test('real Git: a changed package test runs the job', () => {
   const pair = pullRequest('tests-docs', (folder) => {
     write(folder, 'packages/router/test/dispatch.test.ts', 'changed\n');
     write(folder, 'docs/guide.md', 'changed\n');
   });
-  assert.equal(verdictOf(pair).relevant, false);
+  assert.equal(verdictOf(pair).relevant, true);
 });
 
 test('real Git: deleting a product file runs the job', () => {
@@ -179,11 +201,11 @@ test('real Git: moving a doc into the product sources runs the job, because the 
 
 test('real Git: a rename with identical content shows both paths', () => {
   const pair = pullRequest('rename-same', (folder) => {
-    git(folder, 'mv', 'packages/router/test/dispatch.test.ts', 'docs/moved.md');
+    git(folder, 'mv', 'docs/guide.md', 'docs/moved.md');
   });
   assert.deepEqual(changedPaths(pair.base, pair.head, (args) => git(pair.folder, ...args)).sort(), [
+    'docs/guide.md',
     'docs/moved.md',
-    'packages/router/test/dispatch.test.ts',
   ]);
   assert.equal(verdictOf(pair).relevant, false);
 });
@@ -224,9 +246,9 @@ test('the command writes relevant=true and exits 0 when its environment is incom
   assert.equal(readFileSync(outputFile, 'utf8'), 'relevant=true\n');
 });
 
-test('the command writes relevant=false for a tests-only pull request', () => {
+test('the command writes relevant=false for a docs-only pull request', () => {
   const pair = pullRequest('command', (folder) => {
-    write(folder, 'packages/router/test/dispatch.test.ts', 'changed\n');
+    write(folder, 'docs/guide.md', 'changed\n');
   });
   const outputFile = path.join(scratch, 'command-output.txt');
   writeFileSync(outputFile, '');
