@@ -18,7 +18,9 @@ import {
 } from '../../.githooks/test/sandbox.ts';
 import {
   CommandRefused,
+  ENQUEUE_MUTATION,
   planCall,
+  readSubmitAnswer,
   runCheckedGh,
   targetOfOrigin,
   type MergingAccount,
@@ -27,6 +29,26 @@ import {
 const CHECKED_GH = path.resolve(import.meta.dirname, '..', 'checked-gh.ts');
 const EXIT_FINDINGS = 1;
 const COMMIT = 'a'.repeat(40);
+const OTHER_COMMIT = 'b'.repeat(40);
+
+/** The GraphQL answer on a pull request to submit; open, ready, not queued unless changed. */
+function submitAnswer(pullRequest: Record<string, unknown> = {}): string {
+  return JSON.stringify({
+    data: {
+      repository: {
+        pullRequest: {
+          id: 'PR_kwDOAbc123',
+          state: 'OPEN',
+          isDraft: false,
+          headRefOid: COMMIT,
+          baseRefName: 'main',
+          mergeQueueEntry: null,
+          ...pullRequest,
+        },
+      },
+    },
+  });
+}
 
 interface GhCall {
   readonly args: readonly string[];
@@ -52,6 +74,7 @@ function fixture(
   options: {
     render?: (text: string) => string;
     readState?: () => string;
+    readSubmit?: () => string;
     postStatus?: number;
   } = {},
 ): Fixture {
@@ -96,6 +119,7 @@ function fixture(
           );
         },
         readPrState: options.readState ?? (() => 'OPEN'),
+        readSubmitState: options.readSubmit ?? (() => submitAnswer()),
         readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
         readMergingAccount: () => account,
         say: (line) => output.push(line),
@@ -447,6 +471,99 @@ test('a merge with a clean display name runs gh as a squash merge; an empty name
   ]);
   assert.equal(f.run(args, { name: ' ', login: PRIVATE_WORD }), EXIT_FINDINGS);
   assert.equal(f.calls.length, 1);
+});
+
+// ---- pr submit ----
+
+const SUBMIT = ['pr', 'submit', '7', '--expected-head', COMMIT];
+const ENQUEUE_CALL = [
+  'api',
+  'graphql',
+  '--hostname=github.com',
+  '-f',
+  `query=${ENQUEUE_MUTATION}`,
+  '-f',
+  'id=PR_kwDOAbc123',
+  '-f',
+  `head=${COMMIT}`,
+];
+
+test('submit: a draft is marked ready, then exactly the expected head is enqueued', (t) => {
+  const f = fixture(t, { readSubmit: () => submitAnswer({ isDraft: true }) });
+  assert.equal(f.run(SUBMIT), 0);
+  assert.deepEqual(
+    f.calls.map((call) => call.args),
+    [['pr', 'ready', '7', '--repo=github.com/o/r'], ENQUEUE_CALL],
+  );
+  assert.match(ENQUEUE_MUTATION, /expectedHeadOid: \$head/);
+  assert.doesNotMatch(ENQUEUE_MUTATION, /jump/);
+});
+
+test('submit: a ready pull request is only enqueued; a failed ready step enqueues nothing', (t) => {
+  const ready = fixture(t);
+  assert.equal(ready.run(SUBMIT), 0);
+  assert.deepEqual(
+    ready.calls.map((call) => call.args),
+    [ENQUEUE_CALL],
+  );
+  const failing = fixture(t, { readSubmit: () => submitAnswer({ isDraft: true }), postStatus: 4 });
+  assert.equal(failing.run(SUBMIT), 4);
+  assert.equal(failing.calls.length, 1, 'nothing after the failed ready step');
+});
+
+test('submit: the same head again is a no-op; a merged pull request changes nothing', (t) => {
+  const queued = fixture(t, {
+    readSubmit: () => submitAnswer({ mergeQueueEntry: { headCommit: { oid: COMMIT } } }),
+  });
+  assert.equal(queued.run(SUBMIT), 0);
+  assert.equal(queued.calls.length, 0);
+  assert.match(queued.output.join('\n'), /already in the merge queue/);
+  const merged = fixture(t, { readSubmit: () => submitAnswer({ state: 'MERGED' }) });
+  assert.equal(merged.run(SUBMIT), 0);
+  assert.equal(merged.calls.length, 0);
+});
+
+test('submit: another head, on the pull request or in the queue, is refused before any write', (t) => {
+  const refusals: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
+    ['head moved', { headRefOid: OTHER_COMMIT }],
+    ['other head queued', { mergeQueueEntry: { headCommit: { oid: OTHER_COMMIT } } }],
+    ['closed', { state: 'CLOSED' }],
+    ['other base', { baseRefName: 'release' }],
+  ];
+  for (const [name, change] of refusals) {
+    const f = fixture(t, { readSubmit: () => submitAnswer(change) });
+    assert.throws(() => f.run(SUBMIT), CommandRefused, name);
+    assert.equal(f.calls.length, 0, name);
+  }
+});
+
+test('submit: an unreadable answer blocks; options are exact; there is no admin path', (t) => {
+  for (const answer of [
+    'not json',
+    JSON.stringify({ errors: [{ message: 'x' }] }),
+    submitAnswer({ id: 'MDExO..' }),
+    submitAnswer({ headRefOid: 'abc' }),
+    submitAnswer({ isDraft: 'false' }),
+    submitAnswer({ mergeQueueEntry: { headCommit: {} } }),
+    submitAnswer({ mergeQueueEntry: undefined }),
+  ])
+    assert.throws(() => readSubmitAnswer(answer), HookBlocked, answer);
+  const f = fixture(t);
+  for (const args of [
+    ['pr', 'submit', '7'],
+    ['pr', 'submit', '7', '--expected-head', 'abc'],
+    ['pr', 'submit', '7', '--expected-head', COMMIT, '--admin'],
+    ['pr', 'submit', 'x', '--expected-head', COMMIT],
+  ])
+    assert.throws(() => f.run(args), CommandRefused, args.join(' '));
+  assert.equal(f.calls.length, 0);
+});
+
+test('submit: the merging account is checked like a merge before anything is written', (t) => {
+  const f = fixture(t, { readSubmit: () => submitAnswer({ isDraft: true }) });
+  assert.equal(f.run(SUBMIT, { name: `Ada ${PRIVATE_WORD}`, login: 'ada-example' }), EXIT_FINDINGS);
+  assert.equal(f.calls.length, 0);
+  assert.doesNotMatch(f.output.join('\n'), new RegExp(PRIVATE_WORD, 'i'));
 });
 
 // End to end through the command line with a stub `gh` first on PATH. The stub is a shell script,

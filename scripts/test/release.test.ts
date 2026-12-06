@@ -145,18 +145,28 @@ test('the release workflow refuses tokens, secrets, unpinned actions and other r
 test('CI never requests an OIDC token, reads a secret or publishes', () => {
   const oidc = changed(
     ciYml,
-    '  release-dry-run:\n',
-    '  release-dry-run:\n    permissions:\n      id-token: write\n',
+    '  resources-docker:\n',
+    '  resources-docker:\n    permissions:\n      id-token: write\n',
   );
   assert.ok(checkCiWorkflow(oidc).includes('ci.yml requests an OIDC token'));
+  // The job `secrets` in a condition is no secret; the secrets context is.
+  assert.ok(ciYml.includes("needs.secrets.result == 'success'"));
+  for (const form of ['${{ secrets.NPM }}', '${{secrets.NPM}}', 'x: secrets.NPM']) {
+    const secret = changed(
+      ciYml,
+      '  resources-docker:\n',
+      `  resources-docker:\n    env:\n      T: ${form}\n`,
+    );
+    assert.ok(checkCiWorkflow(secret).includes('ci.yml uses a secret or token'), form);
+  }
   const real = changed(
     ciYml,
-    'publish --from "$RUNNER_TEMP/release" --dry-run',
-    'publish --from "$RUNNER_TEMP/release"',
+    '      - name: Run the resource tests against Docker\n',
+    '      - run: node scripts/release.ts publish --from x\n      - name: Run the resource tests against Docker\n',
   );
   assert.ok(checkCiWorkflow(real).includes('ci.yml publishes'));
-  const gone = ciYml.replace(/\n {2}release-dry-run:\n[\s\S]*?(?=\n {2}windows-proof:)/, '\n');
-  assert.ok(checkCiWorkflow(gone).includes('ci.yml lacks the release-dry-run job'));
+  // CI has no release job: the tag workflow packs, dry-runs and runs the suite before publishing.
+  assert.ok(!/release\.ts (?:pack|suite|publish)/.test(ciYml));
 });
 
 // ---- Release set and manifests ----

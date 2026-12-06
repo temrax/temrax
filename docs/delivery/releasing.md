@@ -39,13 +39,11 @@ argument.
 
 ## Workflows
 
-- `ci.yml` job `release-dry-run` (not a required check) runs `pack`, `publish --dry-run` and
-  `suite` on a pull request that changes anything below `packages/` (the shipped sources and the
-  package tests, fixtures and test support the suite runs), a manifest, the lock file or
-  workspace file, build configuration, the release tooling or this job (`scripts/ci/release-scope.ts`
-  decides from the pull request's own change list, and any doubt runs it), and on `main`, except
-  for the push of a verified squash merge (next item). It holds no token and no OIDC permission.
-- `ci.yml` job `tree-check` runs on a push to `main` only and reads only. When the pushed commit
+- `ci.yml` has no release job. `pack`, `publish --dry-run` and `suite` against the packed packages
+  run in `release.yml` on every tag, before `publish`, which needs both; nothing unchecked reaches
+  npm. `check-workflows` still holds `ci.yml` to the rules: no OIDC token, no secret, no publish.
+  The CI modes are in [merge-queue.md](merge-queue.md).
+- `ci.yml` job `tree-check` runs on a push to `main` in legacy mode only and reads only. When the pushed commit
   is the squash merge of a pull request, has exactly the tree of that pull request's head, contains
   the previous `main`, and the latest `CI` run of the pull request on that head succeeded, the push
   repeats a green run: only `static` and `secrets` (the history scan, which sees the new commit

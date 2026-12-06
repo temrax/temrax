@@ -5,6 +5,9 @@ on:
   # request is marked ready (`ready_for_review`) and on every push while it is ready.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
+  # The merge queue of `main`: the commit that would land, checked before it lands.
+  merge_group:
+    types: [checks_requested]
   push:
     branches:
       - main
@@ -16,24 +19,74 @@ env:
   GITLEAKS_VERSION: 8.30.1
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
+# A newer run of the same pull request cancels the older one. Draft runs and ready runs are in
+# separate groups, so a draft run, which does nothing, never cancels a ready run. Merge groups and
+# pushes have a group per commit and never cancel or replace one another.
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.sha }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && 'draft' || 'ready') || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # Runner choice: pull requests from forks always run on GitHub-hosted runners. Otherwise the
 # repository variable CI_RUNNER decides: only the exact value `ubuntu-latest` selects GitHub, any
 # other value selects the Ubicloud runner. The job names below are the required checks of `main`;
 # renaming one needs the ruleset and .github/repository-settings.json changed in the same PR.
+#
+# Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
+# contract; `ci-gate` (scripts/ci/gate.ts) holds the run to it. Every planned job skips only on an
+# explicit `false` from the plan, so a failed plan runs everything (and `ci-gate` is red). The
+# expensive jobs start only after `static` and `secrets` succeeded. The repository variable CI_MODE
+# switches between legacy mode (empty or `legacy`: everything as before the merge queue) and queue
+# mode (`queue`, only with the merge queue rule and `ci-gate` as the only required check active on
+# `main`): then a pull request run does admission only, the merge group runs the suites, and a push
+# to `main` runs nothing here (main-audit.yml audits the history). See docs/delivery/merge-queue.md.
 jobs:
-  # Push to main only. A squash merge adds a commit whose tree is usually the tree of the pull
-  # request head that was just green; then the test parts, the Windows parts and the not-required
-  # jobs would only repeat that run, and a successful `tree-check` with `verified` true skips them. `static` and `secrets` always run:
+  plan:
+    name: plan
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      contract: ${{ steps.plan.outputs.contract }}
+      mode: ${{ steps.plan.outputs.mode }}
+      tree-check: ${{ steps.plan.outputs.tree-check }}
+      static: ${{ steps.plan.outputs.static }}
+      secrets: ${{ steps.plan.outputs.secrets }}
+      test-part: ${{ steps.plan.outputs.test-part }}
+      resources-docker: ${{ steps.plan.outputs.resources-docker }}
+      synthetic-suite: ${{ steps.plan.outputs.synthetic-suite }}
+      windows-test-part: ${{ steps.plan.outputs.windows-test-part }}
+      windows-proof: ${{ steps.plan.outputs.windows-proof }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Plan the obligations of this run
+        id: plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CI_MODE: ${{ vars.CI_MODE }}
+        run: node scripts/ci/plan.ts
+
+  # Push to main in legacy mode only; it stays until the merge queue cutover. A squash merge adds a
+  # commit whose tree is usually the tree of the pull request head that was just green; then the
+  # test parts, the Windows parts and the other jobs would only repeat that run, and a successful
+  # `tree-check` with `verified` true skips them. `static` and `secrets` always run:
   # `secrets` scans the history, which holds the one new thing, the squash commit's message. Any
   # doubt (no pull request, another tree, no green run, an error) leaves `verified` false and
   # everything runs. The decision is scripts/ci/tree-check.ts. The job reads only.
   tree-check:
     name: tree-check
-    if: ${{ github.event_name == 'push' }}
+    needs: plan
+    if: ${{ !cancelled() && github.event_name == 'push' && needs.plan.outputs.tree-check != 'false' }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions:
@@ -61,7 +114,8 @@ jobs:
 
   static:
     name: static
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.static != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -93,8 +147,8 @@ jobs:
   # `test (26)` below. The part list and the `/3` of the shard option change together.
   test-part:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of 3)
-    needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, tree-check, static, secrets]
+    if: ${{ !cancelled() && needs.plan.outputs.test-part != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -160,8 +214,8 @@ jobs:
   # version fails both checks.
   test:
     name: test (${{ matrix.line }})
-    needs: [tree-check, test-part]
-    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, tree-check, test-part]
+    if: ${{ always() && needs.plan.outputs.test-part != 'false' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions: {}
@@ -180,7 +234,8 @@ jobs:
 
   secrets:
     name: secrets
-    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.secrets != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -213,76 +268,13 @@ jobs:
         shell: bash
         run: PATH="$RUNNER_TEMP:$PATH" node .githooks/temrax-hook.ts scan-history HEAD
 
-  # Pull requests only. `release-dry-run` has something to find only when the pull request changes the
-  # shipped sources, the manifests and lock file, the build configuration, the release tooling or the
-  # job itself; otherwise `relevant` is false and the job is skipped. Any doubt (an empty or
-  # unreadable change list, an error) leaves `relevant` true. The decision is
-  # scripts/ci/release-scope.ts. The job reads only.
-  release-scope:
-    name: release-scope
-    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    outputs:
-      relevant: ${{ steps.scope.outputs.relevant }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26.13.1
-      - name: Decide whether the pull request can change what release-dry-run checks
-        id: scope
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/ci/release-scope.ts
-
-  # Not a required check: shows what a release would publish, and publishes nothing. Skipped when a
-  # verified push repeats a green run (`tree-check`) and when a pull request leaves it nothing to
-  # find (`release-scope`); a failed or cancelled deciding job runs it.
-  release-dry-run:
-    name: release-dry-run
-    needs: [tree-check, release-scope]
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && !(needs.release-scope.result == 'success' && needs.release-scope.outputs.relevant == 'false') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify the checked-out commit
-        shell: bash
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26.13.1
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Build, pack and check every shipped file
-        shell: bash
-        run: node scripts/release.ts pack --out "$RUNNER_TEMP/release"
-      - name: Show what npm would publish, without publishing
-        shell: bash
-        run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run
-      - name: Run the suite against the packed packages
-        shell: bash
-        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"
-
-  # Not a required check: the resource provider postgres-docker against a real Docker with a Linux
+  # A gate obligation, not a required check of its own: the resource provider postgres-docker against a real Docker with a Linux
   # daemon, every adapter call through the supervisor. GitHub's runner image brings Docker; the test
   # pulls one PostgreSQL image pinned by digest and publishes one loopback port.
   resources-docker:
     name: resources-docker
-    needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, tree-check, static, secrets]
+    if: ${{ !cancelled() && needs.plan.outputs.resources-docker != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -305,7 +297,7 @@ jobs:
           TEMRAX_DOCKER_EVIDENCE: '1'
         run: node --test "packages/resources/test/**/*.test.ts" packages/bench/test/resources-docker.test.ts
 
-  # Not a required check: the public synthetic suite (packages/bench/synthetic) on the second stack,
+  # A gate obligation, not a required check of its own: the public synthetic suite (packages/bench/synthetic) on the second stack,
   # Python with pytest. The suite's Python is one pinned release; pytest and its dependencies are
   # installed by their digests from .github/python/requirements.txt into a virtual environment of
   # the job. The tests that need them read TEMRAX_PYTHON (elsewhere they are skipped and named):
@@ -313,8 +305,8 @@ jobs:
   # pytest itself, and the stack adapter test.
   synthetic-suite:
     name: synthetic-suite
-    needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, tree-check, static, secrets]
+    if: ${{ !cancelled() && needs.plan.outputs.synthetic-suite != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -358,8 +350,8 @@ jobs:
   # list and the `/8` of the shard option change together.
   windows-test-part:
     name: windows-test (part ${{ matrix.part }} of 8)
-    needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, tree-check, static, secrets]
+    if: ${{ !cancelled() && needs.plan.outputs.windows-test-part != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -433,8 +425,8 @@ jobs:
   # runs whatever the parts' result, so a part that failed, was cancelled or was skipped fails it.
   windows-test:
     name: windows-test
-    needs: [tree-check, windows-test-part]
-    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, tree-check, windows-test-part]
+    if: ${{ always() && needs.plan.outputs.windows-test-part != 'false' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions: {}
@@ -449,8 +441,8 @@ jobs:
 
   windows-proof:
     name: windows-proof
-    needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, tree-check, static, secrets]
+    if: ${{ !cancelled() && needs.plan.outputs.windows-proof != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 5
     permissions:
@@ -489,3 +481,39 @@ jobs:
           node-version: 24.12.0
       - name: Prove Windows job containment on the minimum runtime
         run: node scripts/windows-proof/adapter.ts
+
+  # The one required check of `main` after the merge queue cutover. It runs whatever the other jobs'
+  # result, so a failed, cancelled or skipped obligation cannot leave it skipped (a skipped required
+  # check would count as passed). On a pull request in queue mode, green means admission to the
+  # queue only; in legacy mode and on a merge group, green means every planned obligation passed.
+  # The contract is scripts/ci/gate.ts; its needs are `plan` and exactly the obligations there.
+  ci-gate:
+    name: ci-gate
+    needs:
+      - plan
+      - static
+      - secrets
+      - test-part
+      - resources-docker
+      - synthetic-suite
+      - windows-test-part
+      - windows-proof
+    if: ${{ always() && github.event_name != 'push' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Verify the checked-out commit
+        shell: bash
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Hold the run to the obligations of its event
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci/gate.ts

@@ -14,6 +14,7 @@
 //   node scripts/checked-gh.ts issue create --title <title> --body-file <file>
 //   node scripts/checked-gh.ts issue comment <number> --body-file <file>
 //   node scripts/checked-gh.ts pr update-branch <number>
+//   node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
 //
 // There is no generic API write: an endpoint can publish content in forms the text check does not
 // decode (base64 file content) or merge without the account check. Each write agents need is a
@@ -103,6 +104,8 @@ export interface GhSeams {
   readTarget(): Target;
   renderMarkdown(text: string, target: Target): string;
   readPrState(number: string, target: Target): string;
+  /** The GraphQL answer on the pull request and its merge queue entry (SUBMIT_QUERY), raw. */
+  readSubmitState(number: string, target: Target): string;
   readMergingAccount(host: string): MergingAccount;
   say(line: string): void;
   /** Folder that `gh` runs in; the checked copies are written below it. */
@@ -236,6 +239,16 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
     },
   ],
   [
+    'pr submit',
+    {
+      positionals: ['number'],
+      options: { '--expected-head': { kind: 'commit', ghOption: '--expected-head' } },
+      required: ['--expected-head'],
+      // Not a gh command: submitToQueue builds the calls of each step.
+      command: ([number]) => ['pr', 'submit', number ?? ''],
+    },
+  ],
+  [
     'pr update-branch',
     {
       positionals: ['number'],
@@ -256,6 +269,13 @@ export interface PlannedCall {
   readonly ghArgs: readonly string[];
   readonly renderArguments: readonly { name: string; text: string }[];
   readonly mergeNumber: string | undefined;
+  readonly submit: Submit | undefined;
+}
+
+/** A pull request to put into the merge queue at exactly this head. */
+export interface Submit {
+  readonly number: string;
+  readonly expectedHead: string;
 }
 
 function isValidPositional(kind: PositionalKind, value: string): boolean {
@@ -345,6 +365,10 @@ export function planCall(args: readonly string[]): PlannedCall {
     ghArgs,
     renderArguments,
     mergeNumber: verb === 'pr merge' ? positionals[0] : undefined,
+    submit:
+      verb === 'pr submit'
+        ? { number: positionals[0] ?? '', expectedHead: String(given.get('--expected-head')) }
+        : undefined,
   };
 }
 
@@ -438,6 +462,7 @@ export function runCheckedGh(
     if (hits.length) return reportFindings(hits, searchList, seams, false);
   }
 
+  if (plan.submit) return submitToQueue(plan.submit, target, searchList, seams);
   if (plan.mergeNumber) {
     const state = seams.readPrState(plan.mergeNumber, target);
     if (state === 'MERGED') {
@@ -445,11 +470,133 @@ export function runCheckedGh(
       return 0;
     }
     if (state !== 'OPEN') throw new CommandRefused('cannot confirm an open pull request');
-    const account = mergingAuthorName(seams.readMergingAccount(target.host));
-    const hits = scanText(searchList, account, 'merging account display name');
-    if (hits.length) return reportFindings(hits, searchList, seams, true);
+    const refused = checkMergingAccount(target, searchList, seams);
+    if (refused !== undefined) return refused;
   }
   return sendCheckedCopies(plan, target, contents, seams);
+}
+
+/** The exit code of a refusal when the merging account's name hits a list, else undefined. */
+function checkMergingAccount(
+  target: Target,
+  searchList: SearchList,
+  seams: GhSeams,
+): number | undefined {
+  const account = mergingAuthorName(seams.readMergingAccount(target.host));
+  const hits = scanText(searchList, account, 'merging account display name');
+  return hits.length ? reportFindings(hits, searchList, seams, true) : undefined;
+}
+
+// ---- pr submit: ready and into the merge queue at exactly the expected head ------------------
+
+const QUEUE_BRANCH = 'main';
+const NODE_ID = /^PR_[A-Za-z0-9_-]{1,80}$/;
+
+export const SUBMIT_QUERY =
+  'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) ' +
+  '{ pullRequest(number: $number) { id state isDraft headRefOid baseRefName ' +
+  'mergeQueueEntry { headCommit { oid } } } } }';
+
+export const ENQUEUE_MUTATION =
+  'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
+  '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { position } } }';
+
+/** What GitHub says about the pull request to submit. */
+export interface SubmitState {
+  readonly id: string;
+  readonly state: string;
+  readonly isDraft: boolean;
+  readonly head: string;
+  readonly base: string;
+  /** The head of its merge queue entry; null when it is not queued. */
+  readonly queuedHead: string | null;
+}
+
+function field(record: unknown, key: string): unknown {
+  return typeof record === 'object' && record !== null && !Array.isArray(record)
+    ? (record as Record<string, unknown>)[key]
+    : undefined;
+}
+
+/** Reads the GraphQL answer exactly; anything else blocks the submit. */
+export function readSubmitAnswer(answer: string): SubmitState {
+  let value: unknown;
+  try {
+    value = JSON.parse(answer);
+  } catch {
+    throw new HookBlocked('pull request state unknown (unexpected GraphQL answer)');
+  }
+  if (field(value, 'errors') !== undefined)
+    throw new HookBlocked('pull request state unknown (GraphQL errors)');
+  const pullRequest = field(field(field(value, 'data'), 'repository'), 'pullRequest');
+  const id = field(pullRequest, 'id');
+  const state = field(pullRequest, 'state');
+  const isDraft = field(pullRequest, 'isDraft');
+  const head = field(pullRequest, 'headRefOid');
+  const base = field(pullRequest, 'baseRefName');
+  const entry = field(pullRequest, 'mergeQueueEntry');
+  const queuedHead = entry === null ? null : field(field(entry, 'headCommit'), 'oid');
+  if (
+    typeof id !== 'string' ||
+    !NODE_ID.test(id) ||
+    typeof state !== 'string' ||
+    typeof isDraft !== 'boolean' ||
+    typeof head !== 'string' ||
+    !COMMIT.test(head) ||
+    typeof base !== 'string' ||
+    (queuedHead !== null && (typeof queuedHead !== 'string' || !COMMIT.test(queuedHead)))
+  )
+    throw new HookBlocked('pull request state unknown (unexpected GraphQL answer)');
+  return { id, state, isDraft, head, base, queuedHead };
+}
+
+/**
+ * Marks the pull request ready when it is a draft and puts exactly the expected head into the merge
+ * queue (`enqueuePullRequest` with `expectedHeadOid`, so GitHub refuses any other head). Submitting
+ * a head that is already queued, or a merged pull request, changes nothing. Another head than the
+ * expected one, on the pull request or in the queue, is refused. GitHub may refuse the enqueue while
+ * the pull request's required check is still running; then the same submit is sent again later.
+ */
+function submitToQueue(
+  submit: Submit,
+  target: Target,
+  searchList: SearchList,
+  seams: GhSeams,
+): number {
+  const state = readSubmitAnswer(seams.readSubmitState(submit.number, target));
+  if (state.state === 'MERGED') {
+    seams.say('pull request already merged');
+    return 0;
+  }
+  if (state.state !== 'OPEN') throw new CommandRefused('cannot confirm an open pull request');
+  if (state.base !== QUEUE_BRANCH)
+    throw new CommandRefused(`pr submit queues pull requests into ${QUEUE_BRANCH} only`);
+  if (state.head !== submit.expectedHead)
+    throw new CommandRefused('the head of the pull request is not the expected head');
+  if (state.queuedHead !== null) {
+    if (state.queuedHead !== submit.expectedHead)
+      throw new CommandRefused('the merge queue holds another head of the pull request');
+    seams.say('already in the merge queue at the expected head; nothing changed');
+    return 0;
+  }
+  const refused = checkMergingAccount(target, searchList, seams);
+  if (refused !== undefined) return refused;
+  const repository = `--repo=${target.host}/${target.repository}`;
+  if (state.isDraft) {
+    const status = seams.runGh(['pr', 'ready', submit.number, repository]);
+    if (status !== 0) return status;
+  }
+  return seams.runGh([
+    'api',
+    'graphql',
+    `--hostname=${target.host}`,
+    '-f',
+    `query=${ENQUEUE_MUTATION}`,
+    '-f',
+    `id=${state.id}`,
+    '-f',
+    `head=${submit.expectedHead}`,
+  ]);
 }
 
 function say(line: string): void {
@@ -541,6 +688,26 @@ function readPrState(number: string, target: Target): string {
   ).trim();
 }
 
+function readSubmitState(number: string, target: Target): string {
+  const [owner = '', name = ''] = target.repository.split('/');
+  return readGh(
+    [
+      'api',
+      'graphql',
+      `--hostname=${target.host}`,
+      '-f',
+      `query=${SUBMIT_QUERY}`,
+      '-f',
+      `owner=${owner}`,
+      '-f',
+      `name=${name}`,
+      '-F',
+      `number=${number}`,
+    ],
+    'pull request state',
+  );
+}
+
 function readTarget(): Target {
   const result = spawnSync('git', ['remote', 'get-url', 'origin'], {
     encoding: 'utf8',
@@ -575,6 +742,7 @@ function main(args: readonly string[]): number {
     readMergingAccount,
     renderMarkdown,
     readPrState,
+    readSubmitState,
     say,
     workingFolder: process.cwd(),
   });
