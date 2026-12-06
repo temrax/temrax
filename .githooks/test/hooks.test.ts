@@ -254,6 +254,67 @@ test('push: a secret in an earlier commit of a new branch is found', (t) => {
   assert.match(result.stderr, /\[Z0\]/);
 });
 
+// Pull request numbers are built at run time, so this file does not match the rule it tests.
+const squashSuffix = (digits: string): string => ` (${['#', digits].join('')})`;
+
+/** Commits without hooks, as GitHub does when it squashes a pull request. */
+function commitWithoutHooks(sandbox: Sandbox, file: string, content: string, message: string) {
+  sandbox.git(['config', 'core.hooksPath', path.join(sandbox.root, 'no-hooks')]);
+  const result = commitFile(sandbox, file, content, message);
+  sandbox.git(['config', 'core.hooksPath', HOOKS_FOLDER]);
+  assert.equal(result.status, 0, result.stderr);
+}
+
+test('commit-msg: the squash suffix on line 1 passes, the same suffix in the body blocks', (t) => {
+  const sandbox = hookedSandbox(t);
+
+  const subject = commitFile(sandbox, 'a.md', 'one\n', `Fix the scan${squashSuffix('100')}`);
+  const body = commitFile(sandbox, 'b.md', 'two\n', `Fix the scan\n\nSee${squashSuffix('100')}`);
+
+  assert.equal(subject.status, 0, subject.stderr);
+  assert.notEqual(body.status, 0);
+  assert.match(body.stderr, /\[Z10\] in commit message line 3/);
+});
+
+test('scan-history: a squash subject is clean, extra text after the suffix is a hit', (t) => {
+  const sandbox = hookedSandbox(t);
+  commitWithoutHooks(sandbox, 'a.md', 'one\n', `Fix the scan${squashSuffix('100')}`);
+  const clean = runHook(sandbox, ['scan-history', 'HEAD']);
+  commitWithoutHooks(sandbox, 'b.md', 'two\n', `Fix the scan${squashSuffix('101')} again`);
+
+  const hit = runHook(sandbox, ['scan-history', 'HEAD']);
+
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.notEqual(hit.status, 0);
+  assert.match(hit.stderr, /\[Z10\] in message of [0-9a-f]{12} line 1/);
+  assert.equal([...hit.stderr.matchAll(/\[Z10\]/g)].length, 1);
+});
+
+test('push: an existing branch that merged main is not blocked by main commits', (t) => {
+  const sandbox = hookedSandbox(t);
+  const remote = bareRemote(sandbox);
+  commitFile(sandbox, 'a.md', 'one\n');
+  sandbox.git(['branch', 'topic']);
+  assert.equal(sandbox.git(['push', '-q', remote, 'main', 'topic']).status, 0);
+  // main receives a commit that today's list would block, as an older squash did.
+  commitWithoutHooks(sandbox, 'b.md', 'two\n', `Old squash\n\nSee${squashSuffix('100')}`);
+  sandbox.git(['config', 'core.hooksPath', path.join(sandbox.root, 'no-hooks')]);
+  assert.equal(sandbox.git(['push', '-q', remote, 'main']).status, 0);
+  sandbox.git(['config', 'core.hooksPath', HOOKS_FOLDER]);
+  sandbox.git(['switch', '-q', 'topic']);
+  commitFile(sandbox, 'c.md', 'three\n', 'Topic work');
+  assert.equal(sandbox.git(['merge', '-q', '--no-edit', 'main']).status, 0);
+
+  const merged = sandbox.git(['push', '-q', remote, 'topic']);
+  commitWithoutHooks(sandbox, 'd.md', 'four\n', `Topic\n\nSee${squashSuffix('101')}`);
+  const ownHit = sandbox.git(['push', '-q', remote, 'topic']);
+
+  assert.equal(merged.status, 0, merged.stderr);
+  assert.notEqual(ownHit.status, 0);
+  assert.match(ownHit.stderr, /\[Z10\] in message of [0-9a-f]{12} line 3/);
+  assert.equal([...ownHit.stderr.matchAll(/\[Z10\]/g)].length, 1);
+});
+
 test('check-text and scan-history report clean input as clean', (t) => {
   const sandbox = hookedSandbox(t);
   commitFile(sandbox, 'a.md', 'one\n');

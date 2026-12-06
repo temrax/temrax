@@ -12,6 +12,10 @@ const NOREPLY_ADDRESS = /^(?:[0-9]+\+)?[a-z0-9][a-z0-9-]{0,38}@users\.noreply\.g
 // GitHub itself commits squash merges and pull request test merges with this public address.
 const GITHUB_SERVICE_ADDRESS = 'noreply@github.com';
 const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=ACMRTUX'];
+// GitHub ends the subject of a squash merge with ` (#<pull request number>)`. That exact trailing
+// form, once, on line 1 of a commit message is the only text the pull request number class skips.
+const PULL_REQUEST_NUMBER_CLASS = 'Z10';
+const SQUASH_SUFFIX = / \(#[1-9][0-9]*\)$/;
 
 interface TreeEntry {
   readonly path: string;
@@ -75,11 +79,39 @@ export function checkStagedChanges(searchList: SearchList): Finding[] {
   return findings;
 }
 
+/** The message without GitHub's squash suffix on line 1; any other message comes back unchanged. */
+function withoutSquashSuffix(message: string): string {
+  const lineEnd = message.search(/\r?\n/);
+  const subject = lineEnd === -1 ? message : message.slice(0, lineEnd);
+  const suffix = SQUASH_SUFFIX.exec(subject);
+  if (!suffix) return message;
+  return subject.slice(0, suffix.index) + message.slice(subject.length);
+}
+
+/**
+ * A commit message against the search list. Rules of the pull request number class read it
+ * without the squash suffix of line 1; every other rule reads the message as it is.
+ */
+export function scanCommitMessage(
+  searchList: SearchList,
+  message: string,
+  place: string,
+): Finding[] {
+  const isNumberRule = (rule: SearchList['rules'][number]) =>
+    rule.ruleClass === PULL_REQUEST_NUMBER_CLASS;
+  const otherRules = { ...searchList, rules: searchList.rules.filter((r) => !isNumberRule(r)) };
+  const numberRules = { ...searchList, rules: searchList.rules.filter(isNumberRule) };
+  return [
+    ...scanText(otherRules, message, place),
+    ...scanText(numberRules, withoutSquashSuffix(message), place),
+  ];
+}
+
 /** commit-msg: the whole file, because text after a scissors line survives some cleanup modes. */
 export function checkMessageText(searchList: SearchList, message: string): Finding[] {
   const gitleaks = new GitleaksBatch();
   gitleaks.add(message, 'commit message');
-  return [...scanText(searchList, message, 'commit message'), ...gitleaks.scan()];
+  return [...scanCommitMessage(searchList, message, 'commit message'), ...gitleaks.scan()];
 }
 
 function isAllowedAddress(address: string): boolean {
@@ -154,7 +186,7 @@ function checkCommit(
   const message = gitText(['log', '-1', '--format=%B', commit]);
   gitleaks.add(message, `message of ${label}`);
   const findings = [
-    ...scanText(searchList, message, `message of ${label}`),
+    ...scanCommitMessage(searchList, message, `message of ${label}`),
     ...identity.check(commit, label, gitleaks),
   ];
   const entries = parseRawEntries(
@@ -256,7 +288,11 @@ function refusedUpdate(update: PushUpdate): Finding | undefined {
   return undefined;
 }
 
-/** pre-push: ref names, push rules, and every commit the destination does not have yet. */
+/**
+ * pre-push: ref names, push rules, and every commit the destination does not have yet. For a new
+ * and an existing branch alike, commits reachable from any ref the destination advertises are
+ * left out, so a merged `main` is not scanned again in every push.
+ */
 export function checkPush(searchList: SearchList, destination: string, input: string): Finding[] {
   const findings: Finding[] = [];
   let knownCommits: string[] | undefined;
@@ -268,13 +304,9 @@ export function checkPush(searchList: SearchList, destination: string, input: st
       continue;
     }
     if (ZERO_OBJECT_ID.test(update.localObjectId)) continue; // deletion: nothing is sent
-    let range: string[];
-    if (ZERO_OBJECT_ID.test(update.remoteObjectId)) {
-      knownCommits ??= commitsKnownToDestination(destination);
-      range = [update.localObjectId, ...knownCommits.map((commit) => `^${commit}`)];
-    } else {
-      range = [`${update.remoteObjectId}..${update.localObjectId}`];
-    }
+    knownCommits ??= commitsKnownToDestination(destination);
+    const range = [update.localObjectId, ...knownCommits.map((commit) => `^${commit}`)];
+    if (!ZERO_OBJECT_ID.test(update.remoteObjectId)) range.push(`^${update.remoteObjectId}`);
     findings.push(...checkCommitRange(searchList, range));
   }
   return findings;
