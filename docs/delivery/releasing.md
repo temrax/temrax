@@ -40,7 +40,8 @@ argument.
 ## Workflows
 
 - `ci.yml` job `release-dry-run` (not a required check) runs `pack`, `publish --dry-run` and
-  `suite` on a pull request that changes the shipped sources, a manifest, the lock file or
+  `suite` on a pull request that changes anything below `packages/` (the shipped sources and the
+  package tests, fixtures and test support the suite runs), a manifest, the lock file or
   workspace file, build configuration, the release tooling or this job (`scripts/ci/release-scope.ts`
   decides from the pull request's own change list, and any doubt runs it), and on `main`, except
   for the push of a verified squash merge (next item). It holds no token and no OIDC permission.

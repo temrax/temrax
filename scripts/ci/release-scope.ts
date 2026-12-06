@@ -5,9 +5,10 @@
 // Environment: BASE_SHA and HEAD_SHA (the base and head commits of the pull request) and
 // GITHUB_OUTPUT (set by GitHub Actions). The job packs the release set, dry-runs the publication
 // and runs the suite against the packed packages, so it can only find something when the pull
-// request changes the shipped sources, the manifests and lock file, the build configuration, the
-// release tooling, or the job itself. A pull request that touches only tests, docs, other scripts
-// or other workflows leaves it nothing to find.
+// request changes anything below `packages/` (sources, and the tests, fixtures and test support the
+// suite runs), the manifests and lock file, the build configuration, the release tooling, or the
+// job itself. A pull request that touches only docs, other scripts or other workflows leaves it
+// nothing to find.
 //
 // The answer is `relevant=false` only when the pull request's own change list (base to head, with
 // renames split into a delete and an add, so both paths are read) is readable, non-empty and holds
@@ -55,9 +56,9 @@ export function isReleaseRelevant(path: string): boolean {
   const name = lower.slice(lower.lastIndexOf('/') + 1);
   if (RELEASE_FILES.has(lower)) return true;
   if (name === 'package.json' || /^tsconfig.*\.json$/.test(name)) return true;
-  if (!lower.startsWith('packages/')) return false;
-  // The tests of a package and their support files do not ship and are not run by the job.
-  return !/^packages\/[^/]+\/test\//.test(lower) && !/\.test\.(ts|mjs)$/.test(name);
+  // Everything below `packages/` counts, tests included: `suite` runs `packages/<folder>/test/**`
+  // against the packed packages, so a changed test, fixture or support file is an input of the job.
+  return lower.startsWith('packages/');
 }
 
 /** Decides from the changed paths; `undefined` stands for a change list that could not be read. */
