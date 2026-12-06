@@ -34,9 +34,7 @@ push to an empty destination would; CI runs it over the whole history with the g
 
 GitHub ends the subject of a squash merge with ` (#<number>)`. In a commit message, the pull
 request number class (Z10) skips exactly that suffix, once, at the end of line 1; every other rule
-still reads it, and the same text anywhere else is a hit. `pre-push` leaves out the commits the
-destination already advertises for a new and an existing branch alike, so a merged `main` is not
-scanned again.
+still reads it, and the same text anywhere else is a hit.
 
 ## Search list
 

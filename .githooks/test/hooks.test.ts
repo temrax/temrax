@@ -4,7 +4,6 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { pathToFileURL } from 'node:url';
 
 import {
   HOOKS_FOLDER,
@@ -291,14 +290,14 @@ test('scan-history: a squash subject is clean, extra text after the suffix is a 
   assert.equal([...hit.stderr.matchAll(/\[Z10\]/g)].length, 1);
 });
 
-test('push: an existing branch that merged main is not blocked by main commits', (t) => {
+test('push: an existing branch that merged a squash of main passes; other hits still block', (t) => {
   const sandbox = hookedSandbox(t);
   const remote = bareRemote(sandbox);
   commitFile(sandbox, 'a.md', 'one\n');
   sandbox.git(['branch', 'topic']);
   assert.equal(sandbox.git(['push', '-q', remote, 'main', 'topic']).status, 0);
-  // main receives a commit that today's list would block, as an older squash did.
-  commitWithoutHooks(sandbox, 'b.md', 'two\n', `Old squash\n\nSee${squashSuffix('100')}`);
+  // main receives a squash commit as GitHub writes it; the push range still scans it.
+  commitWithoutHooks(sandbox, 'b.md', 'two\n', `Squashed work${squashSuffix('100')}`);
   sandbox.git(['config', 'core.hooksPath', path.join(sandbox.root, 'no-hooks')]);
   assert.equal(sandbox.git(['push', '-q', remote, 'main']).status, 0);
   sandbox.git(['config', 'core.hooksPath', HOOKS_FOLDER]);
@@ -307,41 +306,19 @@ test('push: an existing branch that merged main is not blocked by main commits',
   assert.equal(sandbox.git(['merge', '-q', '--no-edit', 'main']).status, 0);
 
   const merged = sandbox.git(['push', '-q', remote, 'topic']);
-  commitWithoutHooks(sandbox, 'd.md', 'four\n', `Topic\n\nSee${squashSuffix('101')}`);
-  const ownHit = sandbox.git(['push', '-q', remote, 'topic']);
+  sandbox.git(['switch', '-q', 'main']);
+  commitWithoutHooks(sandbox, 'd.md', 'four\n', `Squashed work\n\nSee${squashSuffix('101')}`);
+  sandbox.git(['config', 'core.hooksPath', path.join(sandbox.root, 'no-hooks')]);
+  assert.equal(sandbox.git(['push', '-q', remote, 'main']).status, 0);
+  sandbox.git(['config', 'core.hooksPath', HOOKS_FOLDER]);
+  sandbox.git(['switch', '-q', 'topic']);
+  assert.equal(sandbox.git(['merge', '-q', '--no-edit', 'main']).status, 0);
+  const bodyHit = sandbox.git(['push', '-q', remote, 'topic']);
 
   assert.equal(merged.status, 0, merged.stderr);
-  assert.notEqual(ownHit.status, 0);
-  assert.match(ownHit.stderr, /\[Z10\] in message of [0-9a-f]{12} line 3/);
-  assert.equal([...ownHit.stderr.matchAll(/\[Z10\]/g)].length, 1);
-});
-
-test('push: a commit below an advertised ref of a shallow destination is never sent', (t) => {
-  // The hook leaves out what any advertised ref reaches. Git's own push sends the same set, so a
-  // commit the hook leaves out never reaches the destination, even when that one lacks it.
-  const sandbox = hookedSandbox(t);
-  commitFile(sandbox, 'a.md', 'one\n');
-  sandbox.git(['branch', 'topic']);
-  commitWithoutHooks(sandbox, 'b.md', 'two\n', `Below main\n\nSee${squashSuffix('100')}`);
-  const below = sandbox.git(['rev-parse', 'HEAD']).stdout.trim();
-  commitFile(sandbox, 'm.md', 'three\n', 'Main tip');
-  const remote = path.join(sandbox.root, 'shallow.git');
-  const source = pathToFileURL(sandbox.repository).href;
-  const clone = sandbox.git(
-    ['clone', '-q', '--bare', '--depth', '1', '--no-single-branch', source, remote],
-    { cwd: sandbox.root },
-  );
-  assert.equal(clone.status, 0, clone.stderr);
-  sandbox.git(['switch', '-q', 'topic']);
-  sandbox.git(['merge', '-q', '--ff-only', below]);
-  commitFile(sandbox, 'c.md', 'four\n', 'Topic work');
-
-  const push = sandbox.git(['push', '-q', remote, 'topic']);
-  const arrived = sandbox.git(['cat-file', '-e', `${below}^{commit}`], { cwd: remote });
-
-  assert.notEqual(push.status, 0);
-  assert.ok(!/\[Z10\]/.test(push.stderr), push.stderr);
-  assert.notEqual(arrived.status, 0, 'the commit below the advertised ref reached the destination');
+  assert.notEqual(bodyHit.status, 0);
+  assert.match(bodyHit.stderr, /\[Z10\] in message of [0-9a-f]{12} line 3/);
+  assert.equal([...bodyHit.stderr.matchAll(/\[Z10\]/g)].length, 1);
 });
 
 test('check-text and scan-history report clean input as clean', (t) => {

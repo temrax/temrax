@@ -283,11 +283,7 @@ function refusedUpdate(update: PushUpdate): Finding | undefined {
   return undefined;
 }
 
-/**
- * pre-push: ref names, push rules, and every commit the destination does not have yet. For a new
- * and an existing branch alike, commits reachable from any ref the destination advertises are
- * left out, so a merged `main` is not scanned again in every push.
- */
+/** pre-push: ref names, push rules, and every commit the destination does not have yet. */
 export function checkPush(searchList: SearchList, destination: string, input: string): Finding[] {
   const findings: Finding[] = [];
   let knownCommits: string[] | undefined;
@@ -299,9 +295,13 @@ export function checkPush(searchList: SearchList, destination: string, input: st
       continue;
     }
     if (ZERO_OBJECT_ID.test(update.localObjectId)) continue; // deletion: nothing is sent
-    knownCommits ??= commitsKnownToDestination(destination);
-    const range = [update.localObjectId, ...knownCommits.map((commit) => `^${commit}`)];
-    if (!ZERO_OBJECT_ID.test(update.remoteObjectId)) range.push(`^${update.remoteObjectId}`);
+    let range: string[];
+    if (ZERO_OBJECT_ID.test(update.remoteObjectId)) {
+      knownCommits ??= commitsKnownToDestination(destination);
+      range = [update.localObjectId, ...knownCommits.map((commit) => `^${commit}`)];
+    } else {
+      range = [`${update.remoteObjectId}..${update.localObjectId}`];
+    }
     findings.push(...checkCommitRange(searchList, range));
   }
   return findings;
