@@ -9,7 +9,7 @@ pull request to the queue. Until the cutover below, CI runs as before (legacy mo
 - `plan` (`scripts/ci/plan.ts`) decides which jobs a run owes and writes a contract. Each planned
   job skips only on an explicit `false` from the plan, so a failed plan runs everything.
 - `static` and `secrets` are the preflight: the expensive jobs (Linux and Windows tests,
-  `release-dry-run`, `resources-docker`, `synthetic-suite`, `windows-proof`) start only after both
+  `resources-docker`, `synthetic-suite`, `windows-proof`) start only after both
   succeeded. `secrets` scans the whole history, which on a merge group is the queue's history audit.
 - `ci-gate` (`scripts/ci/gate.ts`) holds the run to the contract. It runs whatever the other jobs'
   result, and it is red when the planner did not succeed, when the contract is unreadable, names
@@ -34,10 +34,8 @@ every job runs, and `ci-gate` is red.
 | `merge_group`      | the full set                                  | the full set; green `ci-gate` means it passed on the group   |
 | Push to `main`     | the full set, unless `tree-check` verifies    | nothing in `ci.yml`; `main-audit.yml` audits the history     |
 
-The full set is every job above. The one proven exception is `release-dry-run`, which the plan
-requires only when the change list holds something it can find (`scripts/ci/release-scope.ts`; any
-doubt requires it). The minimum the gate holds a plan to is every other job, on a merge group and on
-a pull request in legacy mode. A green `ci-gate` on a pull request in queue mode claims no suite;
+The full set is every job above; there is no selection yet. The minimum the gate holds a plan to
+is the full set, on a merge group and on a pull request in legacy mode. A green `ci-gate` on a pull request in queue mode claims no suite;
 its summary says so.
 
 Draft runs and ready runs of a pull request are in separate concurrency groups, so a draft run never

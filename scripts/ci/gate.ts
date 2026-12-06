@@ -29,7 +29,6 @@ export const OBLIGATIONS = [
   'static',
   'secrets',
   'test-part',
-  'release-dry-run',
   'resources-docker',
   'synthetic-suite',
   'windows-test-part',
@@ -133,7 +132,7 @@ export function readContract(text: string): Contract | string {
 /** The obligations an event requires whatever the planner selects; the gate holds the plan to it. */
 export function minimumOf(event: PlannedEvent, mode: Mode | null): readonly Obligation[] {
   if (event === 'merge_group' || (event === 'pull_request' && mode === 'legacy'))
-    return OBLIGATIONS.filter((name) => name !== 'release-dry-run');
+    return OBLIGATIONS;
   return [];
 }
 

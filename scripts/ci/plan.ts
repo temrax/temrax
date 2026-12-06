@@ -14,21 +14,19 @@
 // (main-audit.yml audits it), and the merge group does the work. CI_MODE `queue` without that proof
 // is a contradiction: the plan fails.
 //
-// Merge groups get the full set in either mode. The one proven exception, in both merge groups and
-// legacy pull requests, is `release-dry-run`, selected by scripts/ci/release-scope.ts from the
-// change list. Everything else is broad until a selector proves an input set.
+// Merge groups get the full set in either mode, and so do pull requests in legacy mode. There is no
+// selection yet: everything is broad until a selector proves the input set of a job.
 //
 // A failed plan writes no output. The jobs then run broad (they skip only on an explicit `false`)
 // and `ci-gate` is red.
 //
 // Threat model: the external boundary is the event file, the rules and pull request answers of the
-// GitHub API, the variable and the change list of Git; each is read exactly, and any doubt fails the
+// GitHub API and the variable; each is read exactly, and any doubt fails the
 // plan. The token only reads.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
 import { OBLIGATIONS, type Admission, type Contract, type Mode, type Obligation } from './gate.ts';
-import { changedPaths, decideReleaseScope } from './release-scope.ts';
 
 const MAIN_BRANCH = 'main';
 const MAIN_REF = `refs/heads/${MAIN_BRANCH}`;
@@ -48,8 +46,6 @@ export interface PlanSources {
   rulesOfMain(): Promise<unknown>;
   /** The pull request as GitHub has it now (`pulls/{number}`), raw. */
   pullRequest(number: number): Promise<unknown>;
-  /** The changed paths between two commits; throws when Git cannot tell. */
-  changedPaths(base: string, head: string): string[];
 }
 
 export interface PlanInput {
@@ -157,27 +153,11 @@ export function admit(answer: unknown, event: EventPullRequest): Admission {
   return { admitted: true, reason: `pull request #${event.number} is ready at its current head` };
 }
 
-function jobsWith(required: boolean, releaseDryRun: boolean): Record<Obligation, boolean> {
-  const jobs = Object.fromEntries(OBLIGATIONS.map((name) => [name, required])) as Record<
+function jobsWith(required: boolean): Record<Obligation, boolean> {
+  return Object.fromEntries(OBLIGATIONS.map((name) => [name, required])) as Record<
     Obligation,
     boolean
   >;
-  jobs['release-dry-run'] = releaseDryRun;
-  return jobs;
-}
-
-function releaseScope(
-  base: string,
-  head: string,
-  sources: PlanSources,
-): { relevant: boolean; reason: string } {
-  let paths: string[] | undefined;
-  try {
-    paths = sources.changedPaths(base, head);
-  } catch {
-    paths = undefined;
-  }
-  return decideReleaseScope(paths);
 }
 
 /** Makes the contract of one run; throws PlanRefused on any doubt. */
@@ -195,22 +175,21 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
           event: 'pull_request',
           mode,
           admission,
-          jobs: jobsWith(false, false),
+          jobs: jobsWith(false),
           treeCheck: false,
           reasons: [
             `queue mode: admission only (${admission.reason}); the merge group runs the suites`,
           ],
         };
       }
-      const scope = releaseScope(pullRequest.baseSha, pullRequest.headSha, sources);
       return {
         ...base,
         event: 'pull_request',
         mode,
         admission: null,
-        jobs: jobsWith(true, scope.relevant),
+        jobs: jobsWith(true),
         treeCheck: false,
-        reasons: ['legacy mode: the full set', `release-dry-run: ${scope.reason}`],
+        reasons: ['legacy mode: the full set'],
       };
     }
     case 'merge_group': {
@@ -220,19 +199,15 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         throw new PlanRefused(`the merge group is not for ${MAIN_BRANCH}`);
       const head = fullSha(textAt(group, 'head_sha'), 'the merge group head');
       if (head !== sha) throw new PlanRefused('the commit of the run is not the merge group head');
-      const scope = releaseScope(
-        fullSha(textAt(group, 'base_sha'), 'the merge group base'),
-        head,
-        sources,
-      );
+      fullSha(textAt(group, 'base_sha'), 'the merge group base');
       return {
         ...base,
         event: 'merge_group',
         mode: null,
         admission: null,
-        jobs: jobsWith(true, scope.relevant),
+        jobs: jobsWith(true),
         treeCheck: false,
-        reasons: ['merge group: the full set', `release-dry-run: ${scope.reason}`],
+        reasons: ['merge group: the full set'],
       };
     }
     case 'push': {
@@ -247,7 +222,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         event: 'push',
         mode,
         admission: null,
-        jobs: jobsWith(legacy, legacy),
+        jobs: jobsWith(legacy),
         treeCheck: legacy,
         reasons: [
           legacy
@@ -301,7 +276,6 @@ function liveSources(): PlanSources {
   return {
     rulesOfMain: () => read(`/rules/branches/${MAIN_BRANCH}?per_page=${RULES_PAGE}`),
     pullRequest: (number) => read(`/pulls/${number}`),
-    changedPaths: (base, head) => changedPaths(base, head, gitOutput),
   };
 }
 

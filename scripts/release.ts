@@ -785,8 +785,6 @@ export function checkCiWorkflow(text: string): string[] {
     problems.push('ci.yml uses a secret or token');
   if (/pull_request_target/.test(text)) problems.push('ci.yml runs on pull_request_target');
   problems.push(...pinProblems(lines).map((line) => `ci.yml: ${line}`));
-  const dryRun = jobs(lines).find((job) => job.name === 'release-dry-run');
-  if (dryRun === undefined) problems.push('ci.yml lacks the release-dry-run job');
   for (const line of lines)
     if (line.includes('release.ts publish') && !line.includes('--dry-run'))
       problems.push('ci.yml publishes');

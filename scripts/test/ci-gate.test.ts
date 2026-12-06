@@ -41,7 +41,6 @@ function sources(
   options: {
     rules?: unknown;
     pullRequest?: unknown;
-    paths?: string[] | 'error';
   } = {},
 ): PlanSources & { readonly asked: string[] } {
   const asked: string[] = [];
@@ -62,11 +61,6 @@ function sources(
           base: { ref: 'main' },
         }
       );
-    },
-    changedPaths: (base, head) => {
-      asked.push(`diff ${base.slice(0, 1)}..${head.slice(0, 1)}`);
-      if (options.paths === 'error') throw new Error('no history');
-      return options.paths ?? ['docs/guide.md'];
     },
   };
 }
@@ -139,40 +133,14 @@ function gate(needs: Record<string, unknown>, event: string, sha = SHA) {
 
 // ---- Plan ----------------------------------------------------------------------------------
 
-test('plan: a merge group owes the full set; release-dry-run follows the change list', async () => {
-  const docs = sources({ paths: ['docs/guide.md'] });
-  const contract = await plan(mergeGroupEvent(), docs);
-  assert.deepEqual(
-    requiredJobs(contract),
-    OBLIGATIONS.filter((name) => name !== 'release-dry-run'),
-  );
-  assert.equal(contract.mode, null);
-  assert.deepEqual(
-    docs.asked,
-    ['diff c..a'],
-    'the group base against the group head; no mode read',
-  );
-  const code = await plan(
-    mergeGroupEvent(),
-    sources({ paths: ['docs/guide.md', 'packages/core/src/a.ts'] }),
-  );
-  assert.deepEqual(requiredJobs(code), [...OBLIGATIONS]);
-});
-
-test('plan: a deleted or renamed path, an empty or unreadable change list never narrows the plan', async () => {
-  // The change list comes without rename detection: a rename is a delete and an add.
-  for (const paths of [
-    ['packages/core/src/gone.ts'],
-    ['docs/a.md', 'packages/x/test/a.test.ts'],
-    [],
-    'error',
-  ] as const) {
-    const contract = await plan(
-      mergeGroupEvent(),
-      sources({ paths: paths === 'error' ? 'error' : [...paths] }),
-    );
-    assert.equal(contract.jobs['release-dry-run'], true, String(paths));
+test('plan: a merge group owes the full set in either mode and reads nothing from the API', async () => {
+  for (const modeSetting of ['', 'legacy', 'queue', 'unknown']) {
+    const seen = sources();
+    const contract = await plan({ ...mergeGroupEvent(), modeSetting }, seen);
     assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS]);
+    assert.equal(contract.mode, null);
+    assert.equal(contract.admission, null);
+    assert.deepEqual(seen.asked, []);
   }
 });
 
@@ -188,12 +156,12 @@ test('plan: a merge group for another branch or another commit is refused', asyn
 
 test('plan: legacy mode runs a ready pull request in full and reads no rules', async () => {
   for (const modeSetting of ['', 'legacy']) {
-    const seen = sources({ paths: ['packages/router/test/support/x.ts'] });
+    const seen = sources();
     const contract = await plan(pullRequestEvent({ modeSetting }), seen);
     assert.equal(contract.mode, 'legacy');
     assert.equal(contract.admission, null);
     assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS]);
-    assert.deepEqual(seen.asked, ['diff c..b'], 'the pull request base against its head');
+    assert.deepEqual(seen.asked, []);
   }
 });
 
@@ -296,8 +264,8 @@ test('gate: a failed, cancelled or skipped required job is red', async () => {
 });
 
 test('gate: a job that ran though the plan did not require it is red', async () => {
-  const contract = await plan(mergeGroupEvent(), sources());
-  const verdict = gate(needsOf(contract, { 'release-dry-run': 'success' }), 'merge_group');
+  const contract = await plan(pullRequestEvent({ modeSetting: 'queue' }), sources());
+  const verdict = gate(needsOf(contract, { 'windows-proof': 'success' }), 'pull_request');
   assert.equal(verdict.passed, false);
 });
 

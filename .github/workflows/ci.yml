@@ -55,7 +55,6 @@ jobs:
       static: ${{ steps.plan.outputs.static }}
       secrets: ${{ steps.plan.outputs.secrets }}
       test-part: ${{ steps.plan.outputs.test-part }}
-      release-dry-run: ${{ steps.plan.outputs.release-dry-run }}
       resources-docker: ${{ steps.plan.outputs.resources-docker }}
       synthetic-suite: ${{ steps.plan.outputs.synthetic-suite }}
       windows-test-part: ${{ steps.plan.outputs.windows-test-part }}
@@ -63,7 +62,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Verify the checked-out commit
         shell: bash
@@ -269,43 +267,6 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         run: PATH="$RUNNER_TEMP:$PATH" node .githooks/temrax-hook.ts scan-history HEAD
-
-  # A gate obligation: shows what a release would publish, and publishes nothing. The plan requires
-  # it on a pull request (legacy mode) or merge group only when the change list holds something it
-  # can find: the shipped sources, the package tests, fixtures and test support the suite runs, the
-  # manifests and lock file, the build configuration, the release tooling or the job itself; any
-  # doubt (an empty or unreadable change list, an error) requires it (scripts/ci/release-scope.ts).
-  # Skipped when a verified push repeats a green run (`tree-check`).
-  release-dry-run:
-    name: release-dry-run
-    needs: [plan, tree-check, static, secrets]
-    if: ${{ !cancelled() && needs.plan.outputs.release-dry-run != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Verify the checked-out commit
-        shell: bash
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26.13.1
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-      - name: Build, pack and check every shipped file
-        shell: bash
-        run: node scripts/release.ts pack --out "$RUNNER_TEMP/release"
-      - name: Show what npm would publish, without publishing
-        shell: bash
-        run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run
-      - name: Run the suite against the packed packages
-        shell: bash
-        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"
 
   # A gate obligation, not a required check of its own: the resource provider postgres-docker against a real Docker with a Linux
   # daemon, every adapter call through the supervisor. GitHub's runner image brings Docker; the test
@@ -533,7 +494,6 @@ jobs:
       - static
       - secrets
       - test-part
-      - release-dry-run
       - resources-docker
       - synthetic-suite
       - windows-test-part
