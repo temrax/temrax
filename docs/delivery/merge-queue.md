@@ -27,12 +27,12 @@ queue mode, and it holds only when the active rules of `main` prove it: a merge 
 `ci-gate` as the only required check. `queue` without that proof is a contradiction: the plan fails,
 every job runs, and `ci-gate` is red.
 
-| Event              | Legacy mode                                   | Queue mode                                                   |
-| ------------------ | --------------------------------------------- | ------------------------------------------------------------ |
-| Draft pull request | nothing                                       | nothing                                                      |
-| Ready pull request | the full set; green `ci-gate` means it passed | admission only: open, not a draft, into `main`, current head |
-| `merge_group`      | the selected jobs                             | the selected jobs; green `ci-gate` means they passed         |
-| Push to `main`     | the full set, unless `tree-check` verifies    | nothing in `ci.yml`; `main-audit.yml` audits the history     |
+| Event              | Legacy mode                                   | Queue mode                                                                                              |
+| ------------------ | --------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| Draft pull request | nothing                                       | nothing                                                                                                 |
+| Ready pull request | the full set; green `ci-gate` means it passed | admission only: open, not a draft, into `main`, current head                                            |
+| `merge_group`      | the selected jobs                             | the selected jobs; green `ci-gate` means they passed                                                    |
+| Push to `main`     | the full set, unless `tree-check` verifies    | `plan` only (about 10 s, checks queue mode); all other jobs skipped; `main-audit.yml` scans the history |
 
 The minimum the gate holds a plan to is `static` and `secrets`, on a merge group and on a pull
 request in legacy mode. A green `ci-gate` on a pull request in queue mode claims no suite; its
