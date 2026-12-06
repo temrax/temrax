@@ -128,6 +128,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M4.26  | Helper-building tests skip on a Smart App Control host                                     | REQ-SUP-005, REQ-NFR-004                                                                                                              | delivered | [100](https://github.com/temrax/temrax/pull/100)                                                 |
 | M4.29  | The scan accepts GitHub's own squash suffix                                                | REQ-SEC-008                                                                                                                           | delivered | [101](https://github.com/temrax/temrax/pull/101)                                                 |
 | M4.30  | No second full CI run on `main` for a tree that was just green                             | –                                                                                                                                     | delivered | [104](https://github.com/temrax/temrax/pull/104)                                                 |
+| M4.30b | Tree check binds runs through the head branch                                              | –                                                                                                                                     | delivered | [106](https://github.com/temrax/temrax/pull/106)                                                 |
 | M4.31  | The release dry-run runs only for pull requests that can change it                         | –                                                                                                                                     | delivered | [107](https://github.com/temrax/temrax/pull/107)                                                 |
 
 ## Platform prototypes
@@ -136,3 +137,10 @@ M0.9 architecture register — reviewed 2026-11-30.
 | ----- | -------------------------------------------------------------------------- | ------------ | --------- | ------------------------------------------------ |
 | P-PY  | Windows keeper as a Python script on the signed CPython embeddable runtime | REQ-SUP-001  | delivered | [102](https://github.com/temrax/temrax/pull/102) |
 | P-FFI | Windows keeper as a Node script over the built-in `node:ffi`               | REQ-SUP-001  | delivered | [103](https://github.com/temrax/temrax/pull/103) |
+
+## Windows keeper on signed CPython
+
+| ID  | Title                                                                 | Requirements              | Status    | PR                                               |
+| --- | --------------------------------------------------------------------- | ------------------------- | --------- | ------------------------------------------------ |
+| K0  | Record 0017 amendment: the Windows keeper on signed CPython           | REQ-SUP-001, REQ-DIST-014 | delivered | [105](https://github.com/temrax/temrax/pull/105) |
+| K1a | Platform package, pins and setup step of the Windows keeper's runtime | REQ-SUP-001, REQ-DIST-014 | delivered | [108](https://github.com/temrax/temrax/pull/108) |

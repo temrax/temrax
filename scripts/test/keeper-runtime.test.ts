@@ -1,0 +1,301 @@
+// The setup step of the Windows keeper's runtime: it installs exactly the pinned files or refuses,
+// it never repairs or replaces what it finds, and only this step reaches the network. Archives here
+// are built by the test's own writer; no test downloads anything.
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { crc32, deflateRawSync } from 'node:zlib';
+import { install, parseArguments, readZip, runtimeProblems } from '../keeper-runtime.ts';
+import type { Fetcher } from '../keeper-runtime.ts';
+import {
+  KEEPER_RUNTIME,
+  KEEPER_SCRIPT,
+} from '../../packages/supervisor/src/windows/runtime-pin.ts';
+import type { RuntimePin } from '../../packages/supervisor/src/windows/runtime-pin.ts';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+
+interface Entry {
+  readonly name: string;
+  readonly content: Buffer;
+  readonly method?: number;
+  readonly flags?: number;
+}
+
+/** A ZIP archive with one central directory, written field by field from the format. */
+function zip(entries: readonly Entry[]): Buffer {
+  const locals: Buffer[] = [];
+  const centrals: Buffer[] = [];
+  let offset = 0;
+  for (const { name, content, method = 8, flags = 0 } of entries) {
+    const data = method === 8 ? deflateRawSync(content) : content;
+    const nameBytes = Buffer.from(name, 'latin1');
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(flags, 6);
+    local.writeUInt16LE(method, 8);
+    local.writeUInt32LE(crc32(content), 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(content.length, 22);
+    local.writeUInt16LE(nameBytes.length, 26);
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(flags, 8);
+    central.writeUInt16LE(method, 10);
+    central.writeUInt32LE(crc32(content), 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(content.length, 24);
+    central.writeUInt16LE(nameBytes.length, 28);
+    central.writeUInt32LE(offset, 42);
+    locals.push(local, nameBytes, data);
+    centrals.push(central, nameBytes);
+    offset += 30 + nameBytes.length + data.length;
+  }
+  const directory = Buffer.concat(centrals);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.length, 8);
+  end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(directory.length, 12);
+  end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
+
+const files: readonly Entry[] = [
+  { name: 'python.exe', content: Buffer.from('MZ an invented interpreter') },
+  { name: 'python315._pth', content: Buffer.from('python315.zip\n.\n'), method: 0 },
+  { name: 'lib.dll', content: Buffer.alloc(70_000, 7) },
+];
+const archive = zip(files);
+
+/** A pin for `entries` in `archive`, as the supervisor's pin module states one. */
+function pinFor(entries: readonly Entry[], bytes: Buffer): RuntimePin {
+  return {
+    version: '9.9.9',
+    archive: {
+      name: 'invented-embed.zip',
+      url: 'https://example.invalid/invented-embed.zip',
+      sha256: sha256(bytes),
+    },
+    files: entries
+      .map((entry) => ({
+        name: entry.name,
+        sha256: sha256(entry.content),
+        size: entry.content.length,
+      }))
+      .sort((a, b) => (a.name < b.name ? -1 : 1)),
+  };
+}
+const pin = pinFor(files, archive);
+
+function scratch(t: { after(fn: () => void): void }): string {
+  const folder = mkdtempSync(join(tmpdir(), 'temrax-keeper-runtime-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
+
+/** A fetcher that serves `bytes` and counts its calls. */
+function serving(bytes: Buffer): Fetcher & { calls: string[] } {
+  const calls: string[] = [];
+  return Object.assign(
+    async (url: string) => {
+      calls.push(url);
+      return bytes;
+    },
+    { calls },
+  );
+}
+
+test('readZip reads stored and deflated entries by name', () => {
+  const entries = readZip(archive);
+  assert.deepEqual([...entries.keys()].sort(), ['lib.dll', 'python.exe', 'python315._pth']);
+  for (const file of files) assert.deepEqual(entries.get(file.name), file.content);
+});
+
+test('readZip refuses what the embeddable distribution never holds', () => {
+  const plain = { name: 'a.dll', content: Buffer.from('a') };
+  const refused: [string, Buffer][] = [
+    ['no end record', Buffer.from('not an archive at all, just text')],
+    ['an encrypted entry', zip([{ ...plain, flags: 1 }])],
+    ['a nested name', zip([{ name: 'Lib/a.py', content: Buffer.from('a') }])],
+    ['a back-slashed name', zip([{ name: 'Lib\\a.py', content: Buffer.from('a') }])],
+    ['a parent name', zip([{ name: '..', content: Buffer.from('a') }])],
+    ['a hidden name', zip([{ name: '.pth', content: Buffer.from('a') }])],
+    ['a duplicate name', zip([plain, plain])],
+    ['an unknown method', zip([{ ...plain, method: 12 }])],
+    ['a truncated archive', archive.subarray(0, archive.length - 30)],
+  ];
+  for (const [what, bytes] of refused)
+    assert.throws(() => readZip(bytes), { message: 'archive-unreadable' }, what);
+  const wrongSize = Buffer.from(zip([plain]));
+  // The central directory's uncompressed size of the only entry, one byte too large.
+  const central = wrongSize.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  wrongSize.writeUInt32LE(2, central + 24);
+  assert.throws(() => readZip(wrongSize), { message: 'archive-unreadable' }, 'a wrong size');
+});
+
+test('install writes exactly the pinned files once, then leaves them as they are', async (t) => {
+  const folder = scratch(t);
+  const target = join(folder, 'runtime');
+  const cache = join(folder, 'cache');
+  const fetcher = serving(archive);
+  const first = await install({ target, cache, pin, fetcher });
+  assert.deepEqual(first, { state: 'installed', version: '9.9.9', files: 3, bytes: 70_042 });
+  assert.deepEqual(fetcher.calls, [pin.archive.url]);
+  assert.deepEqual(runtimeProblems(target, pin.files), []);
+  assert.deepEqual(readFileSync(join(cache, pin.archive.name)), archive);
+  assert.deepEqual(readdirSync(folder).sort(), ['cache', 'runtime'], 'no partial folder stays');
+  const second = await install({ target, cache, pin, fetcher });
+  assert.equal(second.state, 'present');
+  assert.equal(fetcher.calls.length, 1, 'a present runtime needs no archive');
+  // A second checkout installs from the cache without the network.
+  const other = join(folder, 'other');
+  assert.equal((await install({ target: other, cache, pin, fetcher })).state, 'installed');
+  assert.equal(fetcher.calls.length, 1);
+});
+
+test('install without a cache downloads and keeps no archive', async (t) => {
+  const folder = scratch(t);
+  const target = join(folder, 'runtime');
+  assert.equal((await install({ target, pin, fetcher: serving(archive) })).state, 'installed');
+  assert.deepEqual(readdirSync(folder), ['runtime']);
+});
+
+test('a present folder that differs is refused and left untouched', async (t) => {
+  const changes: [string, (target: string) => void, string][] = [
+    ['changed', (target) => writeFileSync(join(target, 'lib.dll'), 'other'), 'changed lib.dll'],
+    ['extra', (target) => writeFileSync(join(target, 'os.py'), ''), 'unexpected os.py'],
+    ['missing', (target) => rmSync(join(target, 'python.exe')), 'missing python.exe'],
+    ['folder', (target) => mkdirSync(join(target, 'Lib')), 'unexpected Lib'],
+  ];
+  for (const [what, change, problem] of changes) {
+    const folder = scratch(t);
+    const target = join(folder, 'runtime');
+    await install({ target, pin, fetcher: serving(archive) });
+    change(target);
+    const before = readdirSync(target).map((name) => [name, existsSync(join(target, name))]);
+    const fetcher = serving(archive);
+    await assert.rejects(
+      install({ target, pin, fetcher }),
+      (error: Error) => error.message.split('\n').includes(problem),
+      what,
+    );
+    assert.deepEqual(
+      readdirSync(target).map((name) => [name, existsSync(join(target, name))]),
+      before,
+      what,
+    );
+    assert.equal(fetcher.calls.length, 0, what);
+  }
+  const folder = scratch(t);
+  writeFileSync(join(folder, 'runtime'), 'a file in place of the folder');
+  await assert.rejects(install({ target: join(folder, 'runtime'), pin }), /not a folder/u);
+});
+
+test('an archive with another digest is refused, and a cached one is never replaced', async (t) => {
+  const folder = scratch(t);
+  const target = join(folder, 'runtime');
+  const cache = join(folder, 'cache');
+  const other = zip([...files, { name: 'extra.dll', content: Buffer.from('x') }]);
+  await assert.rejects(
+    install({ target, cache, pin, fetcher: serving(other) }),
+    /downloaded archive has digest/u,
+  );
+  assert.ok(!existsSync(target) && !existsSync(join(cache, pin.archive.name)));
+  mkdirSync(cache);
+  writeFileSync(join(cache, pin.archive.name), other);
+  const fetcher = serving(archive);
+  await assert.rejects(install({ target, cache, pin, fetcher }), /cached archive has another/u);
+  assert.deepEqual(readFileSync(join(cache, pin.archive.name)), other);
+  assert.equal(fetcher.calls.length, 0);
+  assert.ok(!existsSync(target));
+});
+
+test('an archive whose entries differ from the file pins installs nothing', async (t) => {
+  const cases: [string, Buffer, RuntimePin][] = [];
+  const extra = zip([...files, { name: 'extra.dll', content: Buffer.from('x') }]);
+  cases.push(['an extra entry', extra, { ...pinFor(files, extra) }]);
+  const short = zip(files.slice(1));
+  cases.push(['a missing entry', short, { ...pinFor(files, short) }]);
+  const changed = zip([{ ...files[0]!, content: Buffer.from('MZ another') }, ...files.slice(1)]);
+  cases.push(['a changed entry', changed, { ...pinFor(files, changed) }]);
+  for (const [what, bytes, wrongPin] of cases) {
+    const folder = scratch(t);
+    const target = join(folder, 'runtime');
+    await assert.rejects(
+      install({ target, pin: wrongPin, fetcher: serving(bytes) }),
+      /archive (holds other files|entry differs)/u,
+      what,
+    );
+    assert.deepEqual(readdirSync(folder), [], what + ': nothing written');
+  }
+});
+
+test('concurrent installs publish one folder and agree on it', async (t) => {
+  const folder = scratch(t);
+  const target = join(folder, 'runtime');
+  const results = await Promise.all(
+    [1, 2, 3].map(() => install({ target, pin, fetcher: serving(archive) })),
+  );
+  assert.ok(results.every((result) => ['installed', 'present'].includes(result.state)));
+  assert.ok(results.some((result) => result.state === 'installed'));
+  assert.deepEqual(runtimeProblems(target, pin.files), []);
+  assert.deepEqual(readdirSync(folder), ['runtime']);
+});
+
+test('the repository pins name the embeddable runtime and the committed keeper script', () => {
+  const names = KEEPER_RUNTIME.files.map((file) => file.name);
+  assert.equal(names.length, 39);
+  assert.deepEqual(names, [...new Set(names)].sort(), 'sorted, each name once');
+  for (const file of KEEPER_RUNTIME.files) {
+    assert.match(file.name, /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/u);
+    assert.match(file.sha256, /^[0-9a-f]{64}$/u);
+    assert.ok(Number.isSafeInteger(file.size) && file.size > 0);
+  }
+  for (const needed of ['python.exe', 'python315.dll', 'python315.zip', 'python315._pth'])
+    assert.ok(names.includes(needed), needed);
+  for (const needed of ['_ctypes.pyd', 'libffi-8.dll', 'vcruntime140.dll'])
+    assert.ok(names.includes(needed), needed);
+  const { version, archive: published } = KEEPER_RUNTIME;
+  assert.equal(published.name, `python-${version}-embed-amd64.zip`);
+  assert.equal(published.url, `https://www.python.org/ftp/python/${version}/${published.name}`);
+  assert.match(published.sha256, /^[0-9a-f]{64}$/u);
+  const script = readFileSync(join(root, 'packages/keeper-win32-x64', KEEPER_SCRIPT.name));
+  assert.equal(sha256(script), KEEPER_SCRIPT.sha256, 'the keeper pin follows keeper.py');
+  assert.equal(script.length, KEEPER_SCRIPT.size);
+});
+
+test('the command takes install with an optional absolute cache folder, nothing else', () => {
+  const absolute = resolve(tmpdir(), 'cache');
+  assert.deepEqual(parseArguments(['install']), { verb: 'install' });
+  assert.deepEqual(parseArguments(['install', '--cache', absolute]), {
+    verb: 'install',
+    cache: absolute,
+  });
+  for (const args of [
+    [],
+    ['fetch'],
+    ['install', '--cache'],
+    ['install', '--cache', 'relative'],
+    ['install', '--cache', absolute + '/../x'],
+    ['install', '--from', absolute],
+    ['install', '--cache', absolute, 'more'],
+  ])
+    assert.throws(() => parseArguments(args), /usage/u, args.join(' '));
+});

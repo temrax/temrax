@@ -45,20 +45,20 @@ The references in the last column connect related decisions. Their order does no
 
 The nine bounded contexts are Evidence, Routing, Review, Merge governance, Observation, Delivery procedure, Execution, Evaluation and Pricing. The shared kernel consists of `schema` and `core`. The entry layer supplies the adapters. This table defines the allowed dependencies in record 0002, decision 14.
 
-| Row | Building block                                                    | May depend on                                           |
-| --- | ----------------------------------------------------------------- | ------------------------------------------------------- |
-| 1   | `schema`                                                          | None                                                    |
-| 2   | `core`                                                            | `schema`                                                |
-| 3   | Stack, runner, VCS, CI, provider, resource and telemetry adapters | `schema`, `core`                                        |
-| 4   | `supervisor`, `pricing`                                           | `schema`, `core`                                        |
-| 5   | `slots`                                                           | `schema`, `core`, `supervisor`                          |
-| 6   | `router`                                                          | `schema`, `core`, `supervisor`, `pricing`               |
-| 7   | `review`                                                          | `schema`, `core`, `router`                              |
-| 8   | `verify`                                                          | `schema`, `core`, `supervisor`, `slots`                 |
-| 9   | `gate`                                                            | `schema`, `core`, `verify` (recheck), `review` (record) |
-| 10  | `observer`                                                        | `schema`, `core`, `pricing`                             |
-| 11  | `client-claude`, `client-codex`                                   | `schema`, `core`, `supervisor`                          |
-| 12  | `process-pack`                                                    | `schema`, `core`                                        |
-| 13  | `owner-sim`                                                       | `schema`, `core`                                        |
-| 14  | `bench`                                                           | Rows 1–13                                               |
-| 15  | CLI (including `render` and `doctor`) and MCP facade              | Rows 1–14. No component depends on the entry layer.     |
+| Row | Building block                                                               | May depend on                                            |
+| --- | ---------------------------------------------------------------------------- | -------------------------------------------------------- |
+| 1   | `schema`; `keeper-win32-x64`, the Windows platform package of the supervisor | None                                                     |
+| 2   | `core`                                                                       | `schema`                                                 |
+| 3   | Stack, runner, VCS, CI, provider, resource and telemetry adapters            | `schema`, `core`                                         |
+| 4   | `supervisor`, `pricing`                                                      | `schema`, `core`; the supervisor also `keeper-win32-x64` |
+| 5   | `slots`                                                                      | `schema`, `core`, `supervisor`                           |
+| 6   | `router`                                                                     | `schema`, `core`, `supervisor`, `pricing`                |
+| 7   | `review`                                                                     | `schema`, `core`, `router`                               |
+| 8   | `verify`                                                                     | `schema`, `core`, `supervisor`, `slots`                  |
+| 9   | `gate`                                                                       | `schema`, `core`, `verify` (recheck), `review` (record)  |
+| 10  | `observer`                                                                   | `schema`, `core`, `pricing`                              |
+| 11  | `client-claude`, `client-codex`                                              | `schema`, `core`, `supervisor`                           |
+| 12  | `process-pack`                                                               | `schema`, `core`                                         |
+| 13  | `owner-sim`                                                                  | `schema`, `core`                                         |
+| 14  | `bench`                                                                      | Rows 1–13                                                |
+| 15  | CLI (including `render` and `doctor`) and MCP facade                         | Rows 1–14. No component depends on the entry layer.      |
