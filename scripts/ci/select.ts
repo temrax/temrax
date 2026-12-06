@@ -40,7 +40,7 @@
 // that commit, as every workflow of a pull request does, and changing them is a broad input.
 import { posix } from 'node:path';
 
-import { OBLIGATIONS, type Obligation } from './gate.ts';
+import { OBLIGATIONS, isContractTestPath, type Obligation } from './gate.ts';
 
 /** The repository at the commit of the run. */
 export interface RepositoryTree {
@@ -428,9 +428,14 @@ export function select(changes: readonly string[] | undefined, tree: RepositoryT
   }
   const tracked = new Set(tree.files);
   const missing = [...total.linuxTests].find((test) => !tracked.has(test));
+  const unnamed = [...total.linuxTests].find((test) => !isContractTestPath(test));
   if (missing !== undefined && !total.wholeLinuxSuite) {
     total.wholeLinuxSuite = true;
     total.reasons.push(`the selected test ${missing} does not exist: the whole Linux suite`);
+  }
+  if (unnamed !== undefined && !total.wholeLinuxSuite) {
+    total.wholeLinuxSuite = true;
+    total.reasons.push(`the selected test ${unnamed} has no plain name: the whole Linux suite`);
   }
   if (total.wholeLinuxSuite || total.linuxTests.size > 0) total.jobs.add('test-part');
   const reasons =

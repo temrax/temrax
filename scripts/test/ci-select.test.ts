@@ -22,6 +22,10 @@ import {
 } from '../ci/select.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
+// Built at run time: every pull request changes the package table, and a test naming it would be
+// one of its readers.
+const TABLE = ['docs', 'delivery', 'packages.md'].join('/');
+const SETTINGS = ['.github', 'repository-settings.json'].join('/');
 
 // ---- The invented tree -----------------------------------------------------------------------
 
@@ -32,9 +36,9 @@ const FILES: Readonly<Record<string, string>> = {
   'docs/glossary.md': '# Glossary\n',
   'docs/architecture/adr/0001.md': '# ADR\n',
   'docs/requirements/core.md': '# Requirements\n',
-  'docs/delivery/packages.md': '| ID |\n',
+  [TABLE]: '| ID |\n',
   'docs/delivery/table.md': '| stage |\n',
-  '.github/repository-settings.json': '{}\n',
+  [SETTINGS]: '{}\n',
   '.github/python/requirements.txt': 'pytest==1\n',
   '.github/workflows/ci.yml': 'jobs: {}\n',
   'package.json': '{}\n',
@@ -72,8 +76,8 @@ const FILES: Readonly<Record<string, string>> = {
   'packages/router/src/router.ts': 'export {};\n',
   'packages/resources/src/postgres-docker.ts': 'export {};\n',
   'packages/core/test/packed.test.ts': "new URL('../../../', import.meta.url); 'LICENSE';\n",
-  // An invented project in a package test: `docs/delivery/packages.md` of a toy repository.
-  'packages/cli/test/support/observed.ts': "export const REGISTRY = 'docs/delivery/packages.md';\n",
+  // An invented project in a package test: the package table of a toy repository.
+  'packages/cli/test/support/observed.ts': `export const REGISTRY = '${TABLE}';\n`,
   'packages/cli/test/observe.test.ts': "import { REGISTRY } from './support/observed.ts';\n",
   // A package test that reaches the root and reads a document from there.
   'packages/bench/test/directions.test.ts':
@@ -166,13 +170,13 @@ const ROWS: readonly Row[] = [
   // 2. Repository settings and delivery documents: the tests that read them, by search.
   {
     rule: '2 repository settings with no reader',
-    changes: ['.github/repository-settings.json'],
+    changes: [SETTINGS],
     jobs: PREFLIGHT,
     tests: [],
   },
   {
     rule: '2 the package table, named only by an invented project in a package test',
-    changes: ['docs/delivery/packages.md'],
+    changes: [TABLE],
     jobs: PREFLIGHT,
     tests: [],
   },
@@ -303,6 +307,13 @@ test('select: a tree it cannot read, or an explicit test that does not exist, ru
   assert.equal(selection.jobs['test-part'], true);
   assert.equal(selection.linuxTests, null);
   assert.equal(selection.jobs['windows-test-part'], false);
+  // A test the contract could not name (a space) selects the whole suite, not a red gate.
+  const spaced: RepositoryTree = {
+    files: [...TOY.files, 'test/odd name.test.mjs'],
+    read: (file) => (file === 'test/odd name.test.mjs' ? "'../docs/notes.md'" : TOY.read(file)),
+  };
+  assert.equal(select(['docs/notes.md'], spaced).linuxTests, null);
+  assert.equal(select(['docs/notes.md'], spaced).jobs['test-part'], true);
 });
 
 test('referencesOf: relative words, root words, package words and folder words', () => {
@@ -314,7 +325,7 @@ test('referencesOf: relative words, root words, package words and folder words',
   ]);
   assert.ok(names('test/a.test.mjs', "'../docs/architecture/'").includes('docs/architecture/'));
   // A package file without a way to the root names paths of its own package only.
-  assert.deepEqual(names('packages/cli/test/x.ts', "'docs/delivery/packages.md'"), [
+  assert.deepEqual(names('packages/cli/test/x.ts', `'${TABLE}'`), [
     'packages/cli/docs/delivery/packages.md/',
   ]);
   // With the working folder or a relative word to the root, it names root paths too.
@@ -416,7 +427,7 @@ test('guard: the Docker packages hold the provider, its prerequisites, its tests
 });
 
 test('real tree: the settings and delivery table of a merge run only the preflight', () => {
-  const selection = select(['.github/repository-settings.json', 'docs/delivery/packages.md'], REAL);
+  const selection = select([SETTINGS, TABLE], REAL);
   assert.deepEqual(
     OBLIGATIONS.filter((name) => selection.jobs[name]),
     ['static', 'secrets'],

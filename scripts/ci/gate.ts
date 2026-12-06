@@ -101,6 +101,11 @@ export const WHOLE_SUITE_PARTS = 3;
 const TESTS_PER_PART = 15;
 const TEST_FILE = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[\w.@+-]+(?:\/[\w.@+-]+)*\.test\.(?:ts|mjs)$/;
 
+/** Whether a path may stand in the Linux tests of a contract: a test file of plain words. */
+export function isContractTestPath(path: string): boolean {
+  return TEST_FILE.test(path);
+}
+
 function linuxTestsProblem(linuxTests: unknown): string | undefined {
   if (linuxTests === null) return undefined;
   if (
@@ -110,7 +115,7 @@ function linuxTestsProblem(linuxTests: unknown): string | undefined {
       const before: unknown = linuxTests[at - 1];
       return (
         typeof test === 'string' &&
-        TEST_FILE.test(test) &&
+        isContractTestPath(test) &&
         (at === 0 || (typeof before === 'string' && before < test))
       );
     })
