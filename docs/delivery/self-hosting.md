@@ -945,6 +945,92 @@ started from `pin-5` against a base with this file would stop at the router. The
 change itself is not affected, since its base is the version 3 file of `main`; the first base with
 the version 4 file is read by `pin-6`.
 
+## Raising the pin to `pin-7`
+
+`pin-7` names `40cc4a3`, the commit of `main` that merged the Python keeper of the Windows
+supervisor ([pull request 111](https://github.com/temrax/temrax/pull/111)). `pin-6` (`9377a89`) stays the last
+good revision before it. Two things change for a pinned review:
+
+- **The keeper.** `pin-6` builds a C# `keeper.exe` on first use, which Smart App Control blocks on
+  a Windows host that enforces it. From `pin-7` the Windows supervisor runs `keeper.py` on the
+  pinned, signed CPython runtime of the platform package `@temrax/keeper-win32-x64`; the clone
+  procedure ([the pin](#the-pin)) installs that runtime once, and nothing is compiled.
+- **The Codex read channel.** `pin-6` qualifies the Codex CLI only through a probe at effort `low`.
+  `pin-7` has the exact grammar audit of the probe's script with its record (`--probe-record`,
+  M4.27a), the read profiles `strict` (the default) and `non-strict`, and a remembered
+  qualification that holds for `router.qualificationMaxAgeDays` days, 7 by default (M4.27b), so the
+  OpenAI reviewer's subscription fallback runs at the configured effort.
+
+**What the router runs.** Between the two pins,
+
+```text
+git diff --stat 9377a89a81a1631dee98eaeb086c75f0f8849c6d 40cc4a3403a268df7dce342ce30b7520506b5639 -- packages/router/src packages/supervisor/src packages/core/src packages/schema packages/cli/src/route.ts scripts/pinned-review.ts
+```
+
+lists the following. The starter `scripts/pinned-review.ts` is not among them: it runs from the
+checkout of `main`, and this change is where it moves.
+
+- in `packages/router/src`: the exact script audit of the Codex probe (`launchers/script-audit.ts`
+  and `launchers/evidence.ts`), the Codex adapter's read confinement and the types for both;
+- in `packages/cli/src` (`route.ts`, with `probe.ts` and `qualification.ts` beside it): the option
+  `--probe-record`, the read confinement `--read-confinement` and the configuration's
+  `router.readConfinement`, the remembered qualification, and output files that are checked before
+  the job starts;
+- in `packages/supervisor/src`: the Windows keeper. `windows/keeper.ts` and `win32.ts` are gone,
+  `compiler.ts` became `folders.ts`; `windows/provision.ts` and `windows/runtime-pin.ts` take their place, with changes to
+  `artifact.ts` and `host.ts`. `temrax route` runs its Git reads and its native launcher through this
+  code, so it is the part of the run path that is more than an addition;
+- in `packages/core/src` and `packages/schema`: configuration version 4 gains the optional router
+  fields `readConfinement` and `qualificationMaxAgeDays` (absent means `strict` and 7 days; no
+  version fills them in, and the per-run layer may set `readConfinement`).
+
+| Path                        | Object at `9377a89` | Object at `40cc4a3` |
+| --------------------------- | ------------------- | ------------------- |
+| `packages/router/src`       | `190c8a2f…`         | `8733ff55…`         |
+| `packages/pricing/src`      | `41e2317f…`         | equal               |
+| `packages/cli/src/route.ts` | `e415f4ed…`         | `8e2e86eb…`         |
+| `packages/supervisor/src`   | `6edede5a…`         | `9debd35e…`         |
+| `packages/core/src`         | `ab72a1cd…`         | `0a5360ea…`         |
+| `packages/schema`           | `1767366c…`         | `13143de0…`         |
+| `packages/slots/src`        | `016a9235…`         | equal               |
+
+**Configuration.** It stays at version 4, unchanged. The loader of the `pin-7` clone reads versions 1
+to 4 and the file of this repository: the starter loads it from the clone for the slot step, and
+`temrax route` reads it from the base commit. The new fields are absent here, so a pinned review
+runs at the read confinement `strict` and a qualification valid for 7 days.
+
+**Suite.** CI of this change and of `main` at `40cc4a3` ran the suite on Linux and on Windows
+Server, where the hosted Windows jobs install the runtime ([pull request 109](https://github.com/temrax/temrax/pull/109)).
+It was not run on the author's Windows host.
+
+**A pinned review through the new clone.** On the host, from a clone of its own made by the
+procedure above (`pin-7`, detached at `40cc4a3`, clean after the runtime install), `temrax route` ran
+one real review for a Claude author with the Codex CLI as OpenAI reviewer, as the starter builds
+it: role `review-of-claude`, `--probe-record`, the Codex CLI on the native launcher with its home
+below the user's home, and `--route subscription-only`, on which the Codex CLI is the reviewer. The pair was `9377a89..dd662c5` (a tests-only change from `main`), the contract the router's
+answer format and a threat model with both boundaries.
+
+- exit 0, 159 s, `finished`, `VERDICT: APPROVE`, no finding;
+- one attempt, `codex-cli`, `gpt-6.1-sol` at `xhigh` (the configured effort), `completed`, 485,770
+  tokens in and 5,345 out, 0.87 USD at the catalog's API rates, paid 0 (subscription);
+- one probe, `codex-cli` on the subscription at `xhigh`, `passed`, qualification `remembered`, in a
+  probe record with the read confinement `strict`;
+- the supervised work ran on the Python keeper from the user's helper store (variant
+  `win32-x64-python`); the host's Code Integrity log held no block (event 3077) during the run, and
+  the clone stayed clean.
+
+**The starter.** `--probe-record` is new in its argument list, and a Windows clone without the keeper
+runtime is refused (`keeper_runtime_missing`) before a slot or a model call, so `--check` names it.
+The tests assert both. A starter run needs the pin record of its base, so `--check` against the
+`pin-7` clone is run after the merge and the tag, and its result stands in the pull request.
+
+**Back to `pin-6`.** Three things change together, in one rule pull request: the pin record, the
+starter without `--probe-record` (the `pin-6` router has no such option and refuses it), and the
+clone `pin-6`, which exists. The configuration needs no change: `pin-6` reads versions 1 to 4, and
+neither new field is set. The return gives up what this raise gave: `pin-6` builds the C# keeper
+(the Windows host that enforces Smart App Control blocks it) and qualifies the Codex CLI only at
+effort `low`.
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job

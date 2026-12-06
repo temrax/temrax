@@ -148,6 +148,12 @@ M0.9 architecture register — reviewed 2026-11-30.
 | K1-CI | The Windows jobs install the pinned runtime of the Windows keeper     | REQ-SUP-001                            | delivered | [109](https://github.com/temrax/temrax/pull/109) |
 | K1b   | The Windows supervisor runs keeper.py on the pinned CPython runtime   | REQ-SUP-001, REQ-SUP-002, REQ-DIST-014 | delivered | [111](https://github.com/temrax/temrax/pull/111) |
 
+## Pinned review
+
+| ID    | Title                                                        | Requirements | Status      | PR                                               |
+| ----- | ------------------------------------------------------------ | ------------ | ----------- | ------------------------------------------------ |
+| PIN-7 | Raise the pin to pin-7: Python keeper and Codex read channel | REQ-DIST-006 | in_progress | [113](https://github.com/temrax/temrax/pull/113) |
+
 ## CI efficiency
 
 | ID   | Title                                                             | Requirements | Status    | PR                                               |
