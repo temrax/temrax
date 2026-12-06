@@ -12,6 +12,10 @@ const NOREPLY_ADDRESS = /^(?:[0-9]+\+)?[a-z0-9][a-z0-9-]{0,38}@users\.noreply\.g
 // GitHub itself commits squash merges and pull request test merges with this public address.
 const GITHUB_SERVICE_ADDRESS = 'noreply@github.com';
 const CHANGED_ENTRIES = ['--raw', '-z', '--no-renames', '--no-abbrev', '--diff-filter=ACMRTUX'];
+// GitHub ends the subject of a squash merge with ` (#<pull request number>)`. That exact trailing
+// form, once, on line 1 of a commit message is the only text the pull request number class skips.
+const PULL_REQUEST_NUMBER_CLASS = 'Z10';
+const SQUASH_SUFFIX = / \(#[1-9][0-9]*\)$/;
 
 interface TreeEntry {
   readonly path: string;
@@ -75,11 +79,34 @@ export function checkStagedChanges(searchList: SearchList): Finding[] {
   return findings;
 }
 
+/** Where GitHub's squash suffix starts on line 1, or undefined when line 1 does not end with it. */
+function squashSuffixStart(message: string): number | undefined {
+  const lineEnd = message.search(/\r?\n/);
+  const subject = lineEnd === -1 ? message : message.slice(0, lineEnd);
+  return SQUASH_SUFFIX.exec(subject)?.index;
+}
+
+/**
+ * A commit message against the search list. Every rule reads the message as it is; a match of the
+ * pull request number class that lies wholly inside the squash suffix of line 1 is not a hit.
+ */
+export function scanCommitMessage(
+  searchList: SearchList,
+  message: string,
+  place: string,
+): Finding[] {
+  const suffixStart = squashSuffixStart(message);
+  if (suffixStart === undefined) return scanText(searchList, message, place);
+  return scanText(searchList, message, place, undefined, (rule, line, start) => {
+    return rule.ruleClass === PULL_REQUEST_NUMBER_CLASS && line === 1 && start >= suffixStart;
+  });
+}
+
 /** commit-msg: the whole file, because text after a scissors line survives some cleanup modes. */
 export function checkMessageText(searchList: SearchList, message: string): Finding[] {
   const gitleaks = new GitleaksBatch();
   gitleaks.add(message, 'commit message');
-  return [...scanText(searchList, message, 'commit message'), ...gitleaks.scan()];
+  return [...scanCommitMessage(searchList, message, 'commit message'), ...gitleaks.scan()];
 }
 
 function isAllowedAddress(address: string): boolean {
@@ -154,7 +181,7 @@ function checkCommit(
   const message = gitText(['log', '-1', '--format=%B', commit]);
   gitleaks.add(message, `message of ${label}`);
   const findings = [
-    ...scanText(searchList, message, `message of ${label}`),
+    ...scanCommitMessage(searchList, message, `message of ${label}`),
     ...identity.check(commit, label, gitleaks),
   ];
   const entries = parseRawEntries(

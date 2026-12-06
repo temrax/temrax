@@ -32,6 +32,10 @@ hook and the Codex local environment run the bootstrap for every new session or 
 `temrax-hook.ts scan-history <revision>...` checks every commit reachable from the revisions as a
 push to an empty destination would; CI runs it over the whole history with the general part.
 
+GitHub ends the subject of a squash merge with ` (#<number>)`. In a commit message, the pull
+request number class (Z10) skips exactly that suffix, once, at the end of line 1; every other rule
+still reads it, and the same text anywhere else is a hit.
+
 ## Search list
 
 - `lists/general.txt`: the general part, patterns only, one rule per line:
