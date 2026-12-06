@@ -22,12 +22,16 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { fixture, sameProcess, systemTool } from '../windows-proof/process-table.ts';
 import { pythonAdapter } from './adapter.ts';
+import { ci, owned, summary } from './folders.ts';
 import { observe } from './process-table.ts';
 import { PYTHON_SHA256, PYTHON_URL, PYTHON_VERSION, pythonRuntime } from './runtime.ts';
 
 assert.equal(process.platform, 'win32');
 const exec = promisify(execFile);
-const ci = process.env.GITHUB_ACTIONS === 'true';
+const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), 'temrax-py-keeper-'));
+// The product's helper store for this run: it must stay absent, since no keeper.exe is built.
+const helperStore = join(scratch, 'helpers');
+process.env.TEMRAX_HELPER_STORE = helperStore;
 const runtime = await pythonRuntime();
 const python = runtime.python;
 process.env.TEMRAX_PY_KEEPER_PYTHON = python;
@@ -38,7 +42,6 @@ const here = (name: string) => fileURLToPath(new URL('./' + name, import.meta.ur
 const keeper = ['-I', '-S', '-B', here('keeper.py')];
 const witnessArgs = (...args: string[]) => ['-I', '-S', '-B', here('witness.py'), ...args];
 
-const scratch = mkdtempSync(join(realpathSync.native(tmpdir()), 'temrax-py-keeper-'));
 const run = randomUUID();
 const slot = join(scratch, 'slot');
 const signal = (name: string, folder = scratch) => writeFileSync(join(folder, name), '');
@@ -82,26 +85,6 @@ async function until(check: () => boolean, message: string, timeout = 20000) {
     if (Date.now() >= deadline) throw new Error(message);
     await delay(55);
   }
-}
-// The hosted runner is an elevated administrator: what it creates belongs to the Administrators
-// group, and the adapter accepts only folders its user owns. Only there the proof takes ownership
-// of its own scratch folders, as scripts/windows-proof/adapter.ts does; a host is left as it is.
-let sid: string | undefined;
-function owned(path: string, restrict = false) {
-  mkdirSync(path, { recursive: true });
-  if (!ci) return;
-  sid ??= /"(S-1-[0-9-]+)"\s*$/i.exec(
-    execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
-  )?.[1];
-  assert(sid);
-  execFileSync(systemTool('icacls.exe'), [path, '/setowner', '*' + sid]);
-  if (restrict)
-    execFileSync(systemTool('icacls.exe'), [
-      path,
-      '/inheritance:r',
-      '/grant:r',
-      `*${sid}:(OI)(CI)F`,
-    ]);
 }
 async function direct(spec: Command, into = slot) {
   const since = performance.now();
@@ -189,16 +172,6 @@ function timed(file: string, args: string[], count: number) {
   }
   return summary(times);
 }
-function summary(values: number[]) {
-  const sorted = [...values].sort((a, b) => a - b);
-  return {
-    count: sorted.length,
-    medianMs: Math.round(sorted[Math.floor(sorted.length / 2)]!),
-    minMs: Math.round(sorted[0]!),
-    maxMs: Math.round(sorted.at(-1)!),
-  };
-}
-
 async function proof() {
   started = performance.now();
   owned(scratch, true);
@@ -227,6 +200,9 @@ async function proof() {
   assert.equal(streamEnd.output, 'complete');
   assert.equal(Buffer.concat(streamed.stdout).toString(), 'out:ping:p-py');
   assert.equal(Buffer.concat(streamed.stderr).toString(), 'err');
+  // The job recorded python.exe as its helper; the witnesses below check the helper's image too.
+  const recorded = JSON.parse(readFileSync(join(folder(streamTicket), 'artifact'), 'utf8'));
+  assert.equal(recorded.path, python);
   passed(
     'stream launch',
     'Input, the given environment and both output channels passed through the keeper; confirmed end with exit code 3.',
@@ -530,6 +506,7 @@ async function proof() {
   assert.deepEqual(await start(slot, replacement, requestId), successor);
   await assert.rejects(start(slot, short, requestId), /request-conflict/);
   assert.equal(readFileSync(replacementMarker, 'utf8'), 'started\n');
+  assert.equal(existsSync(helperStore), false, 'a compiled helper was provisioned');
   passed(
     'one replacement after a confirmed end',
     'The replacement ran once; a retry of its request, also after a later generation, returned the original ticket and a conflicting retry was refused.',
@@ -546,6 +523,9 @@ let failure: unknown;
 try {
   const probe = timed(python, [...keeper, 'birth', String(process.pid)], 20);
   await proof();
+  const reference = ci
+    ? JSON.parse(execFileSync(process.execPath, [here('reference.ts')], { encoding: 'utf8' }))
+    : null;
   console.log(
     JSON.stringify(
       {
@@ -562,6 +542,8 @@ try {
         probeCall: probe,
         jobStart: summary(starts),
         cases,
+        helper: { executable: 'python.exe', script: 'keeper.py', compiledHelperBuilt: false },
+        referenceKeeperExe: reference,
         verdict: 'every case passed',
       },
       null,
