@@ -5,8 +5,8 @@
 // is a fake slot API whose holds record every `run` call; it is independent of journals and records.
 //
 // This module holds the expected states, the toy obligations and the fake slots, adapter and clock;
-// the scenarios are in claim-3-oracle.test.ts and claim-3-oracle-2.test.ts, which also register every
-// case (a support module never does: test/support-modules.test.mjs).
+// the scenarios are in claim-3-oracle.test.ts and claim-3-oracle-2.test.ts to claim-3-oracle-4.test.ts,
+// which also register every case (a support module never does: test/support-modules.test.mjs).
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import {
