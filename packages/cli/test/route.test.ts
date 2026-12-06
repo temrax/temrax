@@ -146,6 +146,24 @@ test('output files are checked before the job: two options naming one file, or a
   }
 });
 
+test('a read confinement override needs a version-4 configuration: on an older one nothing starts', async (t) => {
+  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+  const exit = await run(
+    routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'non-strict']),
+    world.host,
+  );
+  assert.equal(exit, EXIT.refused);
+  assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'config_refused');
+  assert.equal(stub.calls().length, 0);
+  assert.equal(
+    await run(
+      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'loose']),
+      world.host,
+    ),
+    EXIT.refused,
+  );
+});
+
 test('a finished review that requests changes exits 1, apart from a blocked job', async (t) => {
   const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: REQUEST_CHANGES' });
   const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
