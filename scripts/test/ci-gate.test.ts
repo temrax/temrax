@@ -141,9 +141,10 @@ function needsOf(
 ): Record<string, unknown> {
   const outputs: Record<string, string> = {};
   if (contract !== null)
+    // GitHub leaves an output with an empty value out of the needs context.
     for (const line of outputLines(contract)) {
       const at = line.indexOf('=');
-      outputs[line.slice(0, at)] = line.slice(at + 1);
+      if (at < line.length - 1) outputs[line.slice(0, at)] = line.slice(at + 1);
     }
   const needs: Record<string, unknown> = { plan: { result: 'success', outputs, ...plan } };
   for (const name of OBLIGATIONS)

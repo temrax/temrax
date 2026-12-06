@@ -348,9 +348,10 @@ async function run(scenario: Scenario): Promise<Record<string, string>> {
         event,
         modeSetting: scenario.mode ?? '',
       };
+      // GitHub leaves an output with an empty value out of the needs context.
       for (const line of outputLines(await plan(input, sourcesFor(scenario.changes)))) {
         const split = line.indexOf('=');
-        outputs[name][line.slice(0, split)] = line.slice(split + 1);
+        if (split < line.length - 1) outputs[name][line.slice(0, split)] = line.slice(split + 1);
       }
     }
     if (name === 'tree-check') outputs[name] = { verified: String(scenario.treeVerified ?? false) };

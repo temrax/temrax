@@ -320,7 +320,8 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
   for (const name of minimumOf(contract.event, contract.mode))
     if (!contract.jobs[name])
       problems.push(`the plan leaves out ${name}, which every ${contract.event} run requires`);
-  if (outputs['test-files'] !== testFilesOutput(contract))
+  // GitHub leaves an empty output out of the needs context: a missing output reads as empty.
+  if ((outputs['test-files'] ?? '') !== testFilesOutput(contract))
     problems.push('the job output test-files disagrees with the plan contract');
   if (outputs['test-matrix'] !== testMatrixOutput(contract))
     problems.push('the job output test-matrix disagrees with the plan contract');
