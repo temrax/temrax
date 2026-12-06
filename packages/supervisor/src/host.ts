@@ -7,7 +7,7 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import * as windows from './windows/index.ts';
 import * as posix from './posix/index.ts';
-import { provision, windowsBuilder } from './windows/compiler.ts';
+import { keeperArguments, provision, windowsBuilder } from './windows/provision.ts';
 import { prepare as preparePosix } from './posix/compiler.ts';
 import {
   checkedHelper,
@@ -34,7 +34,7 @@ export type { ArtifactRecord, HelperArtifact };
 export { HELPER_STORE_VARIABLE, helperStore };
 export { HelperFailure, helperFailureOf, helperRecordOf, LaunchUnconfirmed, settleFailedLaunch };
 export { policyContext } from './windows/policy.ts';
-export { processElevation } from './windows/compiler.ts';
+export { processElevation } from './windows/folders.ts';
 export type { PolicyContext } from './windows/policy.ts';
 export type {
   HelperCause,
@@ -86,10 +86,15 @@ export const terminalStates: readonly State['state'][] = [
   'crash-cleanup',
 ];
 
-// One call of the helper at `helper`: its answer, or the classified failure with its cause.
+// One call of the Windows keeper whose `python.exe` is `helper`: its answer, or the classified
+// failure with its cause.
 function helperCall(helper: string, args: readonly string[]) {
   const since = Date.now();
-  const result = spawnSync(helper, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+  const result = spawnSync(helper, keeperArguments(helper, args), {
+    windowsHide: true,
+    timeout: 5000,
+    encoding: 'utf8',
+  });
   return {
     status: result.error === undefined ? result.status : null,
     stdout: result.stdout,
@@ -101,8 +106,8 @@ function helperCall(helper: string, args: readonly string[]) {
 function windowsProbe(): IdentityProbe {
   let helper: HelperArtifact | undefined;
   let failure: HelperFailure | undefined;
-  // A failed build stays this probe's answer (and the store's record): it is never rebuilt behind
-  // the caller's back.
+  // A failed provisioning stays this probe's answer (a failed verification also the store's
+  // record): it is never repeated behind the caller's back.
   let unbuilt: unknown;
   const run = (args: readonly string[]) => {
     if (unbuilt !== undefined) throw unbuilt;
@@ -190,7 +195,7 @@ export function provisionCurrentHelper(): HelperArtifact {
 
 /**
  * Runs the helper verbs the supervisor needs from the current version in the helper store, the
- * artifact every new job uses; provisioning builds it when the store has none. Windows: `birth`
+ * artifact every new job uses; provisioning puts it there when the store has none. Windows: `birth`
  * and `identity` of the calling process and `cleanup` of a job that does not exist, all without
  * effect. Linux: provisioning ran the keeper once; running it again starts a job.
  */
@@ -245,7 +250,7 @@ export function exerciseHelper(): HelperExercise {
 
 /**
  * The identity probe of this host. On Windows it runs the current version of the supervisor's
- * native helper from the helper store, provisioned once per probe; Linux reads procfs.
+ * keeper from the helper store, provisioned once per probe; Linux reads procfs.
  */
 export function identityProbe(): IdentityProbe {
   return process.platform === 'win32' ? windowsProbe() : linuxProbe;

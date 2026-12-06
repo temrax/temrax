@@ -201,7 +201,10 @@ function fixturePackage(folder: string, fields: Partial<Manifest> = {}): Workspa
 test('every shipped manifest carries licence, repository, engines, exact pins and one CLI name', () => {
   const good = [
     fixturePackage('cli'),
-    fixturePackage('lantern', { dependencies: { 'toy-dep': '1.2.3' } }),
+    fixturePackage('lantern', {
+      dependencies: { 'toy-dep': '1.2.3' },
+      optionalDependencies: { '@temrax/keeper-win32-x64': 'workspace:0.1.0' },
+    }),
   ];
   assert.deepEqual(checkManifests(good, engine), []);
   const cases: [Partial<Manifest>, RegExp][] = [
@@ -221,6 +224,13 @@ test('every shipped manifest carries licence, repository, engines, exact pins an
     [{ dependencies: { 'toy-dep': '^1.2.3' } }, /exact version/],
     [{ dependencies: { typescript: '5.9.3' } }, /core dependency/],
     [{ peerDependencies: { 'toy-dep': '1.2.3' } }, /peerDependencies/],
+    [{ optionalDependencies: { 'toy-dep': '1.2.3' } }, /optional dependency/],
+    [{ optionalDependencies: { '@temrax/keeper-win32-x64': '0.0.0' } }, /optional dependency/],
+    [
+      { optionalDependencies: { '@temrax/keeper-win32-x64': 'workspace:0.0.9' } },
+      /optional dependency/,
+    ],
+    [{ optionalDependencies: { '@temrax/router': 'workspace:0.0.0' } }, /optional dependency/],
     [{ bin: { lantern: './src/main.ts' } }, /binaries/],
     [{ version: '0.2.0' }, /more than one version/],
   ];

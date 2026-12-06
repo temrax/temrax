@@ -240,6 +240,10 @@ importers:
       '@temrax/core':
         specifier: workspace:0.0.0
         version: link:../core
+    optionalDependencies:
+      '@temrax/keeper-win32-x64':
+        specifier: workspace:0.0.0
+        version: link:../keeper-win32-x64
 
   packages/telemetry:
     dependencies:

@@ -800,7 +800,8 @@ test(
     if (process.platform === 'win32') provisionCurrentHelper();
     const refused = (file: string, args?: readonly string[]) =>
       process.platform === 'win32'
-        ? basename(file) === 'keeper.exe' && args?.[0] === 'birth'
+        ? // The keeper's verb follows `-I -S -B keeper.py`.
+          basename(file) === 'python.exe' && args?.[4] === 'birth'
         : file === 'cc' && args?.[0] !== '-v';
     const original = childProcess.spawnSync;
     childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>

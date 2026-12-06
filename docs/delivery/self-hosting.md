@@ -92,7 +92,10 @@ Gaps that stay with `required`:
   commit; the previous pin stays the last good revision.
 - The pinned router runs from a separate clone of this repository at the pinned commit, one folder
   per pin, outside every worktree. Nobody commits there; its dependencies are installed with
-  `pnpm install --frozen-lockfile`.
+  `pnpm install --frozen-lockfile`. On Windows, from the first pin that runs the Python keeper
+  (record 0017, amendment of 2026-12-06), `node scripts/keeper-runtime.ts install` then puts the
+  pinned runtime into the clone once; without it every supervised job refuses before it starts
+  (`helper-runtime-missing`), and so does a pinned review.
 
 ## Running a pinned review
 

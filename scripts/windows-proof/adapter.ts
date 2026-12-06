@@ -19,6 +19,7 @@ import { fileURLToPath } from 'node:url';
 import { cancel, inspect, recover, start } from '../../packages/supervisor/src/windows/index.ts';
 import type { Command, Ticket } from '../../packages/supervisor/src/windows/index.ts';
 import { readArtifactRecord } from '../../packages/supervisor/src/artifact.ts';
+import { provision } from '../../packages/supervisor/src/windows/provision.ts';
 import { fixture, observe, sameProcess, systemTool } from './process-table.ts';
 
 const exec = promisify(execFile);
@@ -337,7 +338,11 @@ async function proof() {
 }
 try {
   await proof();
-  console.log(JSON.stringify({ windows: release(), node: process.version, cases }, null, 2));
+  // The keeper every case ran: the current version of the proof's helper store.
+  const { path: keeper, sha256 } = provision();
+  console.log(
+    JSON.stringify({ windows: release(), node: process.version, keeper, sha256, cases }, null, 2),
+  );
 } finally {
   signal('stop');
   signal('group.stop');

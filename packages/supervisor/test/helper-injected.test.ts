@@ -16,7 +16,7 @@ import { HelperFailure, recordFirstCause } from '../src/helper.ts';
 import { terminalStates } from '../src/host.ts';
 import * as windows from '../src/windows/index.ts';
 import * as posix from '../src/posix/index.ts';
-import { prepare } from '../src/windows/compiler.ts';
+import { keeperArguments, prepare } from '../src/windows/provision.ts';
 import { blockRecord, injected, refusal, refusedSync } from './support/inject.ts';
 import { helperOptions } from './support/host-guard.ts';
 
@@ -52,6 +52,8 @@ const job = (cwd: string) => ({
 });
 const wevtutil = (file: string) => file.toLowerCase().endsWith('\\wevtutil.exe');
 type Call = (file: string, args: readonly string[], ...rest: unknown[]) => unknown;
+// The keeper's verb, after the interpreter's options and the script (`-I -S -B keeper.py <verb>`).
+const verb = (args: unknown) => (args as string[])[keeperArguments('', []).length];
 
 // The next job in the same job directory runs to a confirmed end: the directory is free.
 async function nextJobRuns(folder: string) {
@@ -80,7 +82,7 @@ test(
         injected(
           {
             spawnSync: (original, file, args, ...rest) =>
-              file === keeper && (args as string[])[0] === 'birth'
+              file === keeper && verb(args) === 'birth'
                 ? refusedSync(file)
                 : (original as Call)(file, args as string[], ...rest),
             execFileSync: (original, file, ...rest) =>
@@ -121,7 +123,7 @@ test(
       injected(
         {
           spawn: (original, file, args, ...rest) => {
-            if (file === keeper && (args as string[])[0] === 'stream') throw refusal(file);
+            if (file === keeper && verb(args) === 'stream') throw refusal(file);
             return (original as Call)(file, args as string[], ...rest);
           },
           execFileSync: (original, file, ...rest) =>
@@ -152,11 +154,11 @@ test(
       injected(
         {
           spawn: (original, file, args, ...rest) => {
-            if (file === keeper && (args as string[])[0] === 'stream') throw refusal(file);
+            if (file === keeper && verb(args) === 'stream') throw refusal(file);
             return (original as Call)(file, args as string[], ...rest);
           },
           spawnSync: (original, file, args, ...rest) =>
-            file === keeper && ['seal', 'identity'].includes((args as string[])[0]!)
+            file === keeper && ['seal', 'identity'].includes(verb(args)!)
               ? refusedSync(file)
               : (original as Call)(file, args as string[], ...rest),
           execFileSync: (original, file, ...rest) =>

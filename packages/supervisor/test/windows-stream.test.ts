@@ -7,7 +7,7 @@ import { mkdtempSync, mkdirSync, readFileSync, existsSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { prepare } from '../src/windows/compiler.ts';
+import { keeperArguments, prepare } from '../src/windows/provision.ts';
 import { start, inspect, cancel } from '../src/windows/index.ts';
 import { wslRequest } from '../src/wsl.ts';
 import childProcess, { type SpawnOptions } from 'node:child_process';
@@ -45,9 +45,10 @@ test(
       token = randomUUID();
     mkdirSync(generation);
     mkdirSync(attempt);
+    const python = prepare(folder);
     const child = spawn(
-      prepare(folder),
-      [
+      python,
+      keeperArguments(python, [
         'stream',
         generation,
         attempt,
@@ -57,7 +58,7 @@ test(
         '500',
         '-e',
         `const fs=require('node:fs');for(let i=0;i<256;i++)fs.writeSync(1,Buffer.alloc(32768,65));setInterval(()=>{},1000);`,
-      ],
+      ]),
       { stdio: 'pipe', windowsHide: true },
     );
     child.stdin.end(); // Deliberately keep stdout connected without consuming it.
@@ -163,11 +164,14 @@ test(
   async () => {
     const folder = scratch();
     const original = childProcess.spawn;
+    // The keeper's arguments follow `-I -S -B keeper.py`: verb, generation, attempt, ticket, then
+    // the root executable, which this test replaces by one that does not exist.
+    const root = keeperArguments('', []).length + 4;
     childProcess.spawn = ((exe: string, args: readonly string[], options: SpawnOptions) =>
       original(
         exe,
         (args as string[]).map((arg, index) =>
-          index === 4 ? join(folder, 'missing-root.exe') : arg,
+          index === root ? join(folder, 'missing-root.exe') : arg,
         ),
         options ?? {},
       )) as unknown as typeof original;
@@ -200,9 +204,10 @@ test(
       token = randomUUID();
     mkdirSync(generation);
     mkdirSync(attempt);
+    const python = prepare(folder);
     const child = spawn(
-      prepare(folder),
-      [
+      python,
+      keeperArguments(python, [
         'stream',
         generation,
         attempt,
@@ -212,7 +217,7 @@ test(
         '5000',
         '-e',
         "setTimeout(()=>require('node:fs').writeSync(1, Buffer.alloc(4<<20, 65)),200)",
-      ],
+      ]),
       { stdio: 'pipe', windowsHide: true },
     );
     child.stdin.end();

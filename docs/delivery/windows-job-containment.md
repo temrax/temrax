@@ -36,11 +36,15 @@ normal EOF and exit status. Assignment at birth and disabled breakaway bind ordi
 to this job. Before the helper binds its identity, a dead spawner's reservation may be retired
 by winning the same exclusive binding file as the helper. An already bound helper is rechecked.
 
-**Delivery and proof.** Ship C# source embedded in JavaScript. The first start of a version needs
-the inbox x64 .NET compiler and compilation time; the build goes once per user into the helper
-store (one version per source and compiler, published atomically, never rewritten), and each job
-records the version it runs, which its recovery uses. Missing compiler or setup failure refuses
-launch. Exercise
+**Delivery and proof.** The helper is `keeper.py`, run by the unchanged, publisher-signed
+`python.exe` of the pinned CPython embeddable runtime (record 0017, amendment of 2026-12-06). The
+platform package carries both; the supervisor pins every runtime file and the script by SHA-256.
+The first start of a version copies exactly the pinned files once per user into the helper store
+(published atomically, never rewritten); every call checks all of them and starts the store's
+`python.exe` with the store's `keeper.py`, so the verified files are the started files. Each job
+records the version it runs, which its recovery uses; a job recorded with the retired compiled
+keeper is answered by the current one. A missing or changed runtime refuses launch; nothing is
+compiled or downloaded. Exercise
 separate group start, cancellation through the orphan, confirmed end with a held-writer refusal,
 and identity across two supervisor lifetimes on local and hosted Windows. Use OS witnesses
 independent of the adapter. Try starting a replacement while a writer survives and after an

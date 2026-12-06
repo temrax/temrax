@@ -51,5 +51,8 @@
   },
   "dependencies": {
     "@temrax/core": "workspace:0.0.0"
+  },
+  "optionalDependencies": {
+    "@temrax/keeper-win32-x64": "workspace:0.0.0"
   }
 }

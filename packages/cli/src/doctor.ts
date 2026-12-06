@@ -200,6 +200,11 @@ function helperStep(failure: HelperFailureRecord): string {
   // elevated shell is the usual way to get a folder owned by the administrators group.
   if (cause.call === 'owner-check')
     return `Temrax uses a helper-store or job folder only when you own it and no one else may write it; the check refused ${cause.detail ?? 'a folder'}. A folder created from an elevated shell belongs to the Administrators group: run Temrax from a normal shell, or make yourself the owner of that folder. No process was started.`;
+  // The Windows keeper's pinned runtime comes with the platform package; a checkout installs it once.
+  if (cause.call === 'provision' && cause.detail === 'helper-runtime-missing')
+    return 'The pinned Python runtime of the Windows keeper is not installed (platform package @temrax/keeper-win32-x64). In a checkout of Temrax, run `node scripts/keeper-runtime.ts install` once. No process was started.';
+  if (cause.call === 'provision' && cause.detail === 'helper-runtime-changed')
+    return 'The Python runtime or keeper.py of the platform package @temrax/keeper-win32-x64 differs from the pins of this Temrax. In a checkout, remove packages/keeper-win32-x64/runtime and run `node scripts/keeper-runtime.ts install`; otherwise reinstall Temrax. No process was started.';
   return failure.outcome === 'policy_blocked'
     ? `The operating system's application-control policy ${failure.policy!.policyName} refused the supervisor's helper ${cause.executable} (${failure.policy!.log}, record ${failure.policy!.record}). Supervised work cannot start on this host while the policy refuses it; Temrax changes no protection setting.`
     : `The supervisor's helper ${cause.executable} failed at ${cause.call}: ${reported}${cause.detail === null ? '' : ` (${cause.detail})`}. Supervised work cannot start until it runs; no process was started.`;

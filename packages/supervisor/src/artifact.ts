@@ -40,7 +40,7 @@ export interface HelperArtifact {
 
 /** The platform's part of provisioning: what makes a version, and how it is built and checked. */
 export interface HelperBuilder {
-  /** Platform and architecture, as the store's folder names it: `win32-x64`, `linux-arm64`… */
+  /** Platform and architecture, as the store's folder names it: `win32-x64-python`, `linux-arm64`… */
   readonly variant: string;
   /** The executable's file name in a version folder. */
   readonly executable: string;
@@ -56,15 +56,52 @@ export interface HelperBuilder {
   build(temporary: string): string;
   /** Runs the built file once without effect; throws `HelperFailure` when it does not answer. */
   verify(file: string): void;
+  /**
+   * For a helper of several files, the names a version holds besides its digest record: the
+   * folder must hold exactly these, and the version's digest is that of their manifest. Without
+   * it, a version's digest is its executable's.
+   */
+  readonly files?: readonly string[];
+  /**
+   * The version digests the installed release authorises; a version with any other digest never
+   * runs, a job's recorded one included. Without it, every version this store published may run.
+   */
+  readonly authorised?: readonly string[];
 }
 
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
+
 const KEY_FORMAT = 'temrax-helper/1';
 const versionName = /^[0-9a-f]{64}$/;
 const SUM = 'sha256';
 const REFERENCES = 'refs';
 const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
 const absent = (error: unknown) => code(error) === 'ENOENT';
+
+/** The digest of a helper of several files: SHA-256 over its `<name> <sha256>` lines, by name. */
+export function manifestDigest(files: readonly { name: string; sha256: string }[]): string {
+  const lines = files.map((file) => file.name + ' ' + file.sha256 + '\n');
+  return digest(lines.sort().join(''));
+}
+
+/**
+ * The digest of the version in `version` as its files are now: its executable's SHA-256, or for a
+ * helper of several files the digest of their manifest, the folder holding exactly those files
+ * besides its digest record (regular files only). Throws when the folder holds anything else.
+ */
+export function contentDigest(builder: HelperBuilder, version: string): string {
+  const file = (name: string) => {
+    const path = join(version, name);
+    if (!lstatSync(path).isFile()) throw new Error('not-a-file');
+    return readFileSync(path);
+  };
+  if (builder.files === undefined) return digest(file(builder.executable));
+  const names = readdirSync(version)
+    .filter((name) => name !== SUM)
+    .sort();
+  if (names.join('\n') !== [...builder.files].sort().join('\n')) throw new Error('other-files');
+  return manifestDigest(names.map((name) => ({ name, sha256: digest(file(name)) })));
+}
 
 /**
  * The helper store of this user: the absolute folder `TEMRAX_HELPER_STORE` names, or
@@ -116,7 +153,11 @@ export function versionKey(builder: HelperBuilder): string {
 // The published version in `folder`, read exactly; `undefined` when there is none. A folder that
 // exists but is not a complete version (a link, a missing or changed file) refuses: it is never
 // run and never rebuilt in place.
-function readVersion(folder: string, key: string, executable: string): HelperArtifact | undefined {
+function readVersion(
+  folder: string,
+  key: string,
+  builder: HelperBuilder,
+): HelperArtifact | undefined {
   try {
     if (!lstatSync(folder).isDirectory()) throw new Error('invalid-helper-artifact');
   } catch (error) {
@@ -124,11 +165,11 @@ function readVersion(folder: string, key: string, executable: string): HelperArt
     throw error;
   }
   try {
-    const file = join(folder, executable);
+    const file = join(folder, builder.executable);
     const sum = join(folder, SUM);
     if (!lstatSync(file).isFile() || !lstatSync(sum).isFile()) throw new Error('not-a-file');
     const recorded = readFileSync(sum, 'utf8');
-    if (!versionName.test(recorded) || digest(readFileSync(file)) !== recorded)
+    if (!versionName.test(recorded) || contentDigest(builder, folder) !== recorded)
       throw new Error('changed');
     return { path: file, sha256: recorded, key };
   } catch {
@@ -178,9 +219,9 @@ function provisionChecked(builder: HelperBuilder): HelperArtifact {
     const record = firstCause(failed);
     throw record === undefined ? new Error('helper-build-failed') : new HelperFailure(record);
   }
-  let found = readVersion(version, key, builder.executable);
+  let found = readVersion(version, key, builder);
   if (found === undefined && restoreRetired(variant, key))
-    found = readVersion(version, key, builder.executable);
+    found = readVersion(version, key, builder);
   if (found !== undefined) return { ...found, path: checkedHelper(found, builder) };
   const temporary = mkdtempSync(join(variant, 'build-'));
   let published = false;
@@ -188,7 +229,10 @@ function provisionChecked(builder: HelperBuilder): HelperArtifact {
     // The build folder becomes the version folder: the user owns it, as the store's check requires.
     builder.ownFolder(temporary);
     const file = builder.build(temporary);
-    writeFileSync(join(temporary, SUM), digest(readFileSync(file)), { flag: 'wx', mode: 0o600 });
+    writeFileSync(join(temporary, SUM), contentDigest(builder, temporary), {
+      flag: 'wx',
+      mode: 0o600,
+    });
     builder.verify(file);
     try {
       renameSync(temporary, version);
@@ -204,7 +248,7 @@ function provisionChecked(builder: HelperBuilder): HelperArtifact {
   }
   if (!published) removeQuietly(temporary);
   // A rename refused while no version exists published nothing (no build failed; nothing recorded).
-  const artifact = readVersion(version, key, builder.executable) ?? unpublished();
+  const artifact = readVersion(version, key, builder) ?? unpublished();
   checkedHelper(artifact, builder);
   // A new version makes older ones removable once no live job references them.
   if (published)
@@ -340,9 +384,12 @@ export function recordedArtifact(record: ArtifactRecord): string {
  * record, a probe that holds it): the path is a version folder's executable of `builder`'s variant
  * (`<variant>/<key>/<executable>`, normalized); the variant and version folders pass the store's
  * ownership and redirection check (once per process); the version is complete, its `sha256` file
- * naming the expected digest; and the file has that digest now. Returns the path to run. A path of
- * another form, an incomplete version, a changed or missing file throws `artifact-unavailable`; a
- * folder the check refuses throws its refusal. Nothing is run and nothing is replaced.
+ * naming the expected digest, which the installed release authorises where the builder names the
+ * authorised digests; and its content has that digest now (every file of a helper of several
+ * files, and nothing else beside them). Returns the path to run. A path of another form, an
+ * unauthorised or incomplete version, a changed, missing or added file throws
+ * `artifact-unavailable`; a folder the check refuses throws its refusal. Nothing is run and nothing
+ * is replaced.
  */
 export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder): string {
   const { path, sha256 } = artifact;
@@ -354,7 +401,8 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
     basename(variant) !== builder.variant ||
     !isAbsolute(path) ||
     resolve(path) !== path ||
-    !versionName.test(sha256)
+    !versionName.test(sha256) ||
+    (builder.authorised !== undefined && !builder.authorised.includes(sha256))
   )
     throw new Error('artifact-unavailable');
   try {
@@ -370,10 +418,11 @@ export function checkedHelper(artifact: ArtifactRecord, builder: HelperBuilder):
     const sum = join(version, SUM);
     if (!lstatSync(sum).isFile() || readFileSync(sum, 'utf8') !== sha256)
       throw new Error('incomplete');
+    if (contentDigest(builder, version) !== sha256) throw new Error('changed');
   } catch {
     throw new Error('artifact-unavailable');
   }
-  return recordedArtifact(artifact);
+  return path;
 }
 
 /** The executable of a job's recorded version, through the one check before any run. */
