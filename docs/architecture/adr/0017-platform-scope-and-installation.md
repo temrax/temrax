@@ -6,6 +6,9 @@ Accepted. The owner confirmed the target matrix in decisions 1–4 and decisions
 in the form the architect recommended; the options considered stand under Consequences. Decisions
 11 and 12 restate the owner's product goal. The other decisions establish the platform design.
 
+The owner amended the Windows helper of decisions 12, 13 and 18 on 2026-12-06; see the paragraph
+"Amendment of 2026-12-06" at the end of Consequences, before the options considered.
+
 ## Context
 
 Temrax must be usable by developers on Windows, Linux and macOS. The implementation inside may differ
@@ -154,6 +157,22 @@ delivery notes for Windows and Linux describe today's runtime compilation and ch
 package that ships prebuilt helpers. Each release's guarantee table (record 0010, decision 21;
 REQ-DIST-013) names per environment the mechanism, its qualification and its gaps. Evidence from
 earlier milestones stays valid within the environments where it ran.
+
+Amendment of 2026-12-06: the owner decided that the Windows keeper is a Python script, `keeper.py`,
+run by the unchanged, publisher-signed `python.exe` of the official CPython embeddable distribution
+for x64 ([proof](../../delivery/windows-python-keeper-proof.md)). Decisions 12, 13 and 18 keep their
+text; for Windows they read as follows from this date. The runtime's files and `keeper.py` are
+pinned by SHA-256 in the installed release and checked before every start; any other file is
+refused, as decision 13 and record 0009, decision 11 require for a helper. Temrax ships no native
+binary of its own on Windows: the only executable images it starts there are the runtime
+publisher's signed files, unchanged. Decision 13's own prebuilt helpers, signed or with provenance
+as it states, therefore apply to Linux and macOS only; the signing provider of decision 18 concerns
+macOS alone. Under decision 14 Smart App Control and App Control judge the runtime's files, not the
+script; an App Control policy admits the keeper through a rule for the runtime's signer, and the
+evidence column of decision 6 reads so for Windows x64. Python security releases are taken up
+through Temrax releases: a new runtime version is a new pin in a new Temrax release, never an update
+in place. Until the package that ships the keeper lands, today's runtime compilation stays in effect
+under decision 12. The claim 9 contract of decision 5 and the mechanism of decision 6 are unchanged.
 
 ### Options considered
 
