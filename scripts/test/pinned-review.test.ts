@@ -18,6 +18,7 @@ import { openSlotsWith } from '../../packages/slots/src/slots.ts';
 import {
   codexHomeOf,
   CONFIG_PATH,
+  KEEPER_RUNTIME_PATH,
   parseOptions,
   PIN_PATH,
   prepare,
@@ -195,6 +196,8 @@ function fixture(
   git(root, 'init', '-q', '--bare', remote);
   git(source, 'init', '-q');
   write(source, 'notes.txt', 'pinned state\n');
+  // As in the repository, the keeper runtime is installed into the clone and ignored by Git.
+  write(source, '.gitignore', 'packages/keeper-win32-x64/runtime/\n');
   for (const [path, content] of Object.entries(options.tool ?? {})) write(source, path, content);
   git(source, 'add', '.');
   git(source, 'commit', '-q', '-m', 'pinned');
@@ -228,6 +231,7 @@ function fixture(
   const tool = join(root, 'tool');
   git(root, 'clone', '-q', remote, tool);
   git(tool, '-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', pinned);
+  write(tool, KEEPER_RUNTIME_PATH, 'invented runtime\n');
   write(root, 'prompt.md', 'Review the change.\n');
 
   return {
@@ -352,13 +356,27 @@ test(
     assert.equal(option('--base'), f.base);
     assert.equal(option('--candidate'), f.head);
     assert.equal(option('--result'), join(f.root, 'out', 'result.json'));
-    for (const never of ['--codex', '--config-dir', '--launcher', '--claude', '--codex-home'])
+    // Every probe's grammar audit is kept beside the result; the read confinement is the router's
+    // default, so the starter passes none.
+    assert.equal(option('--probe-record'), join(f.root, 'out', 'probe-record.json'));
+    for (const never of [
+      '--codex',
+      '--config-dir',
+      '--launcher',
+      '--claude',
+      '--codex-home',
+      '--read-confinement',
+    ])
       assert.ok(!argv.includes(never), never);
 
     // A Codex author gets the Anthropic reviewer through the given Claude CLI.
     const claudeCli = join(f.root, 'claude.exe');
     const codex = prepare(f.input({ author: 'codex', claude: claudeCli }), STARTER).argv;
     assert.equal(codex[codex.indexOf('--role') + 1], 'review-of-codex');
+    assert.equal(
+      codex[codex.indexOf('--probe-record') + 1],
+      join(f.root, 'out', 'probe-record.json'),
+    );
     assert.equal(codex[codex.indexOf('--caller-provider') + 1], 'openai');
     assert.equal(codex[codex.indexOf('--claude') + 1], claudeCli);
     assert.ok(!codex.includes('--codex'));
@@ -412,6 +430,36 @@ test(
     assert.equal(
       refusal(() => prepare(f.input({ codex: { executable, home: f.tool } }), STARTER)),
       'codex_home_inside_checkout',
+    );
+    assert.ok(!existsSync(join(f.root, 'out')));
+  },
+);
+
+test(
+  'a Windows tool clone without the keeper runtime is refused, naming the install step',
+  helperOptions(),
+  (t) => {
+    const f = fixture(t);
+    assert.equal(
+      refusal(() => prepare(f.input(), STARTER, 'win32')),
+      'accepted',
+    );
+    rmSync(join(f.tool, KEEPER_RUNTIME_PATH));
+    assert.equal(
+      refusal(() => prepare(f.input(), STARTER, 'win32')),
+      'keeper_runtime_missing',
+    );
+    // A folder where the interpreter belongs is no runtime either.
+    mkdirSync(join(f.tool, KEEPER_RUNTIME_PATH), { recursive: true });
+    assert.equal(
+      refusal(() => prepare(f.input(), STARTER, 'win32')),
+      'keeper_runtime_missing',
+    );
+    // Other hosts have no such runtime; their keeper needs no install step.
+    rmSync(join(f.tool, KEEPER_RUNTIME_PATH), { recursive: true });
+    assert.equal(
+      refusal(() => prepare(f.input(), STARTER, 'linux')),
+      'accepted',
     );
     assert.ok(!existsSync(join(f.root, 'out')));
   },

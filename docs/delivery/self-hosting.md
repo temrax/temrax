@@ -91,11 +91,18 @@ Gaps that stay with `required`:
 - A pin is never moved or deleted. Raising the pin is a rule pull request that names the new tag and
   commit; the previous pin stays the last good revision.
 - The pinned router runs from a separate clone of this repository at the pinned commit, one folder
-  per pin, outside every worktree. Nobody commits there; its dependencies are installed with
-  `pnpm install --frozen-lockfile`. On Windows, from the first pin that runs the Python keeper
-  (record 0017, amendment of 2026-12-06), `node scripts/keeper-runtime.ts install` then puts the
-  pinned runtime into the clone once; without it every supervised job refuses before it starts
-  (`helper-runtime-missing`), and so does a pinned review.
+  per pin, outside every worktree. Nobody commits there. The clone procedure, from `pin-7` on:
+
+  1. a detached clone at the pinned commit (the tag `pin-<n>` comes with the clone);
+  2. `pnpm install --frozen-lockfile`;
+  3. on Windows, `node scripts/keeper-runtime.ts install`, which puts the pinned CPython runtime of
+     the Python keeper (record 0017, amendment of 2026-12-06) into the clone once. It is the only
+     step that downloads it, and Git ignores the folder, so the clone stays clean. Without it every
+     supervised job refuses before it starts (`helper-runtime-missing`), and so does a pinned
+     review: the starter says so up front (`keeper_runtime_missing`).
+
+  Clones of `pin-6` and earlier were made without step 3; they build the older C# keeper instead
+  (see [back to `pin-6`](#raising-the-pin-to-pin-7)).
 
 ## Running a pinned review
 
@@ -120,13 +127,20 @@ The starter refuses before any model call unless:
    tag names that commit both in the clone and at `origin`; a moved, deleted or missing tag
    refuses;
 5. with `--codex`: the author is Claude, the host is Windows, the Codex CLI exists, and its home
-   `.temrax/codex-native` below the user's home exists outside both checkouts.
+   `.temrax/codex-native` below the user's home exists outside both checkouts;
+6. on Windows, the pinned clone holds the keeper runtime (`packages/keeper-win32-x64/runtime/python.exe`,
+   put there by `node scripts/keeper-runtime.ts install`); `--check` reports a clone without it as
+   `keeper_runtime_missing`, before it takes a slot. Whether the files are the pinned ones is the
+   supervisor's check at the first job.
 
 It then runs `temrax route` of the pinned clone with an argument list of its own: role
 `review-of-claude` (an OpenAI reviewer over the OpenAI API) for a Claude author or
 `review-of-codex` (an Anthropic reviewer over the Claude CLI) for a Codex author, route
-`api-first`, the author's provider as caller, `result.json` and `answer.md` in `--out`. It never
-passes a configuration folder, so the router reads its configuration from the base. While slots
+`api-first`, the author's provider as caller, `result.json`, `answer.md` and `probe-record.json` in
+`--out` (the last keeps the grammar audit of every probe, passed or not). It never passes a
+configuration folder or a read confinement, so the router reads its configuration from the base and
+the read confinement is its default (`strict`; a remembered Codex qualification holds for 7 days
+unless the base's version-4 file says otherwise). While slots
 are `observing` at the base, it first takes the review slot (see
 [slots in own use](#slots-in-own-use)). `--check` takes and frees the slot the same way and stops
 there, without a model call.
