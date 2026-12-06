@@ -5,18 +5,22 @@ import { systemTool } from '../windows-proof/process-table.ts';
 
 export const ci = process.env.GITHUB_ACTIONS === 'true';
 
-// The hosted runner is an elevated administrator: what it creates belongs to the Administrators
-// group, and the adapter accepts only folders its user owns. Only there the proof takes ownership
-// of its own scratch folders, as scripts/windows-proof/adapter.ts does; a host is left as it is.
+// The adapter accepts only folders that its user owns and that nobody else may write. The proof's
+// scratch folder, which the run creates itself and deletes at its end, gets an access list of its
+// own with only the user (`restrict`), as the product's `createOwnedFolder` and the test support do;
+// its subfolders inherit it. A profile may pass full control to another account; this keeps such an
+// entry out of the proof's folders without touching any existing folder. The hosted runner is an
+// elevated administrator, whose new folders belong to the Administrators group: only there the
+// proof also takes ownership of its folders, as scripts/windows-proof/adapter.ts does.
 let sid: string | undefined;
 export function owned(path: string, restrict = false): void {
   mkdirSync(path, { recursive: true });
-  if (!ci) return;
+  if (!ci && !restrict) return;
   sid ??= /"(S-1-[0-9-]+)"\s*$/i.exec(
     execFileSync(systemTool('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], { encoding: 'utf8' }),
   )?.[1];
   assert(sid);
-  execFileSync(systemTool('icacls.exe'), [path, '/setowner', '*' + sid]);
+  if (ci) execFileSync(systemTool('icacls.exe'), [path, '/setowner', '*' + sid]);
   if (restrict)
     execFileSync(systemTool('icacls.exe'), [
       path,
