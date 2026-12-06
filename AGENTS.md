@@ -53,14 +53,22 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
    the package closes. Set the package's row in
    [docs/delivery/packages.md](docs/delivery/packages.md).
 2. **Build** with tests.
-3. **Review and CI.** One review from a model family other than every author of the package, at
-   the commit pair, with an English contract and English findings. At most two rounds; minor
-   findings are listed in the pull request, not fixed.
+3. **Review and CI.** The review effort follows the risk of the change. A review comes from a
+   model family other than every author of the package, at the commit pair, with an English
+   contract and English findings. Minor findings are listed in the pull request, not fixed.
+   - Tests, docs, other scripts and CI changes outside the shipped packages: no review; CI decides.
+   - Product code: one review and one round. Blockers and majors are fixed, then the pull request
+     merges on green CI. A second review only when the maintainer asks for it.
+   - Protective functions (supervision end and abort, slots, router confinement and data release,
+     schema readers) and the tooling that enforces these rules (the review starter, the GitHub
+     guard, the hooks and the required checks of CI): one review, at most one narrow round over the
+     fixes, and a counter-test with an independently written oracle. A second review only when the maintainer asks for it.
 4. **Merge** as squash, by the delivering agent, when all of these hold: the head contains the
-   current `main`; the required checks are green at exactly that head; the review covers the
-   expected base and the current head with no open blocker or major finding; every owner
-   reservation the change touches is decided; rule paths change only in a rule or tool pull
-   request that contains nothing else. Never use `--admin`, `--auto` or `[skip ci]`.
+   current `main`; the required checks are green at exactly that head; where a review is
+   required, it covers the expected base and the current head with no open blocker or major
+   finding; every owner reservation the change touches is decided; rule paths change only in a
+   rule or tool pull request that contains nothing else. Never use `--admin`, `--auto` or
+   `[skip ci]`.
 5. **After the merge** CI runs on `main`. If the merge turned it red, fix or revert within 60
    minutes; until then only the fix merges.
 
