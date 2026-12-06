@@ -175,7 +175,9 @@ export function codexBuilderDigest(): string {
     '<effort>',
     codexConfig({ deny: ['<deny>'], denyNames: ['<name>'] }),
   );
-  return createHash('sha256').update(JSON.stringify([AUDIT_VERSION, args])).digest('hex');
+  return createHash('sha256')
+    .update(JSON.stringify([AUDIT_VERSION, args]))
+    .digest('hex');
 }
 
 export function codexUsage(native: unknown): Usage | null {

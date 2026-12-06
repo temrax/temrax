@@ -25,3 +25,11 @@ The router must operate independently and protect every operation, including req
 ## Consequences
 
 P1 demonstrates the router without a surrounding harness layout, with its suite and replays of routing decisions. Launch processes through the supervisor. P1 settles npm boundaries, the view-building contract, switch reasons by provider and operation, limits and budgets. Version 1 ships the native launcher. The container launcher and Anthropic API adapter follow. A provider-terms check is not a prerequisite for a push or release.
+
+## Amendment 2026-12-06: read confinement profiles
+
+CLI review channels run under one of two read confinement profiles, chosen in the router section of the trusted configuration (`router.readConfinement`) or by the per-run option of `temrax route` (`--read-confinement`), never by the candidate.
+
+1. `strict`, the default, is the allow-list sandbox of the bound view: only the fresh checkout and the client's own runtime paths are readable, no network. Claim 5 holds there. For the Codex CLI the read-profile probe no longer runs before every review: a passed probe is remembered under the CLI's state folder, bound to a key of the client's version and executable digest, launcher and sandbox backend, model, effort and the digest of how Temrax builds the profile, audits the trace and words the probe. A pass is valid for a maximum age (`router.qualificationMaxAgeDays`, default 7 days); a failed probe is never remembered and blocks the job with its trace. `temrax doctor` lists the remembered qualifications and writes one with `--probe-profiles`. Other CLI adapters are probed per job as before.
+2. `non-strict`, opt-in, is the client's own read-only mode: the whole file system readable, nothing written, no network, the client features off, and a fixed deny list of credential files (Temrax's key file, the Codex login, the Claude login) as a best effort. No probe runs. Claim 5 is not guaranteed for jobs under it; the job's probe record names the profile.
+3. `result.json` stays at version 1; the profile and each probe or remembered qualification are written to the job's probe record beside it. A result version 2 naming the profile follows when the observer needs it.
