@@ -4,6 +4,8 @@
 
 The owner confirmed all eight decisions and the thresholds. The trusted verifier in decision 4 is also an established architecture constraint.
 
+Amendment of 2026-12-06 to decision 6: see the section "Amendment of 2026-12-06" below.
+
 ## Context
 
 A verifier under development could change its own checks or block its own repair. Each control needs an independent tool revision and a way back.
@@ -26,3 +28,15 @@ The configuration schema and result formats account for control levels from P1. 
 Revisit the thresholds after the first measurements. They are five PRs in agreement, three trial router PRs, three pilot packages, 30 minutes from ready for review to merge, and 10 minutes for the full suite. Raising a stage needs an owner decision. Evidence of a defect suffices to lower it. In single-user mode an observing gate reports the absence of the merge guarantee. Version 1 defines no procedure for leaving team mode.
 
 Delivery packages decide the configuration field, the pre-npm pin mechanism, where to store observation results, and how to represent replay of merged PR pairs.
+
+## Amendment of 2026-12-06
+
+The owner decided that review effort follows risk. Decision 6 keeps its text; its recovery step reads
+as follows from this date. When a required review reaches no verdict, the maintainer decides between
+running it again once the cause is gone and running it on another subscription route of the same
+router. Returning to the preceding pin and lowering a stage stay rule pull requests that contain
+nothing else; lowering a protection remains the owner's decision. A control that is required applies
+to the changes that need a review: tests, docs, CI and scripts outside the shipped packages merge on
+green CI, product code gets one review and one round, and protective functions get one review, at
+most one narrow round and a counter-test with an independent oracle (start text, section
+"Delivery"). The evidence thresholds of decision 7 and the stage plan are unchanged.
