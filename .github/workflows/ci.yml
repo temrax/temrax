@@ -62,6 +62,8 @@ jobs:
       windows-proof: ${{ steps.plan.outputs.windows-proof }}
       test-files: ${{ steps.plan.outputs.test-files }}
       test-matrix: ${{ steps.plan.outputs.test-matrix }}
+      windows-parts: ${{ steps.plan.outputs.windows-parts }}
+      windows-matrix: ${{ steps.plan.outputs.windows-matrix }}
     steps:
       # The whole history (a few megabytes): the change set is the diff from the base commit of the
       # event to the commit of the run.
@@ -351,12 +353,12 @@ jobs:
             packages/runner-pytest/test/real-pytest.test.ts packages/cli/test/stack-adapter.test.ts
 
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
-  # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The test
-  # files run in eight parts on eight runners; Node's own `--test-shard` sorts the matched files and
-  # gives each to exactly one part. The required check is the job `windows-test` below. The part
-  # list and the `/8` of the shard option change together.
+  # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The plan
+  # balances the test files over the parts by their measured times (scripts/ci/windows-parts.ts);
+  # each part first proves on its checkout that every package test file is in exactly one part. A
+  # failed plan leaves the outputs empty: then eight parts run Node's own `--test-shard`.
   windows-test-part:
-    name: windows-test (part ${{ matrix.part }} of 8)
+    name: windows-test (part ${{ matrix.part }} of ${{ matrix.parts }})
     needs: [plan, tree-check, static, secrets]
     if: ${{ !cancelled() && needs.plan.outputs.windows-test-part != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
@@ -365,8 +367,7 @@ jobs:
       contents: read
     strategy:
       fail-fast: false
-      matrix:
-        part: [1, 2, 3, 4, 5, 6, 7, 8]
+      matrix: ${{ fromJSON(needs.plan.outputs.windows-matrix || '{"part":[1,2,3,4,5,6,7,8],"parts":[8]}') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -397,6 +398,8 @@ jobs:
         # form of the temporary folder, and this step makes the user the default owner of what its
         # processes create, as on a host where the user is no administrator.
         shell: pwsh
+        env:
+          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}
         run: |
           Add-Type -TypeDefinition @'
           using System;
@@ -426,9 +429,16 @@ jobs:
           $folder = node -e "process.stdout.write(require('node:fs').realpathSync.native(require('node:os').tmpdir()))"
           $env:TEMP = $folder
           $env:TMP = $folder
-          node --test --test-shard=${{ matrix.part }}/8 "packages/*/test/**/*.test.ts"
+          if ($env:WINDOWS_PARTS) {
+            $files = @(node scripts/ci/windows-parts.ts part ${{ matrix.part }})
+            if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }
+            node --test @files
+          } else {
+            node --test --test-shard=${{ matrix.part }}/${{ matrix.parts }} "packages/*/test/**/*.test.ts"
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-  # The required check of the Windows package tests: green only when all eight parts succeeded. It
+  # The aggregate of the Windows package tests: green only when all parts succeeded. It
   # runs whatever the parts' result, so a part that failed, was cancelled or was skipped fails it.
   windows-test:
     name: windows-test
