@@ -51,15 +51,17 @@ sentinel, makes the failing `OpenJobObjectW` call, does some ordinary runtime wo
 
 | Failing open of                | Expected | After a missing-file check | After a 1 ms timer | After allocation (GC) |
 | ------------------------------ | -------: | -------------------------: | -----------------: | --------------------: |
-| a missing job                  |        2 |                          2 |                258 |                     0 |
-| a job without access           |        5 |                      **2** |                258 |                   487 |
-| another object type, same name |        6 |                      **2** |                  6 |                     0 |
-| a missing namespace directory  |        3 |                      **2** |                258 |                     3 |
+| a missing job                  |        2 |                      2 / 2 |          258 / 258 |                 0 / 0 |
+| a job without access           |        5 |              **2** / **2** |          258 / 258 |               487 / 5 |
+| another object type, same name |        6 |              **2** / **2** |            6 / 258 |                 0 / 0 |
+| a missing namespace directory  |        3 |              **2** / **2** |          258 / 258 |                 3 / 3 |
+
+Each cell reads local / hosted (the machines are described under "Proof cases").
 
 The bold entries turn a denied or mistyped job into "not found", which is the false absence the
 contract forbids. The garbage collector alone overwrote the slot as well, so even back-to-back calls
 are only as safe as the runtime code between them. 20,000 back-to-back pairs under allocation churn
-showed no mismatch. That is an observation, not a guarantee.
+showed no mismatch on either machine. That is an observation, not a guarantee.
 
 **Through the call's own status: reliable.** `NtOpenJobObject`, `NtCreateJobObject`,
 `NtRemoveIoCompletion`, `NtReadFile` and `NtOpenProcess` return their `NTSTATUS` as their result.
@@ -91,20 +93,22 @@ Inside the keeper:
 
 Local: Windows 11 build 10.0.26300 with Smart App Control on, using a portable Node 26.13.1 started
 from outside the repository. Its `node.exe` carries a valid OpenJS Foundation signature, and the
-proof loads no new binary. Hosted: the `windows-ffi-proof` job on `windows-latest`, Node 26.13.1.
+proof loads no new binary; no Code Integrity event 3077 was logged. Hosted: the
+[`windows-ffi-proof` run](https://github.com/temrax/temrax/actions/runs/47602989085) on
+`windows-latest`, Windows Server 2025 build 10.0.26100, Node 26.13.1.
 Durations are wall time per case, including operating-system queries.
 
 | Case                                          | Local ms | Hosted ms | Result                                                                                                                                                                                            |
 | --------------------------------------------- | -------: | --------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Grandchild and orphan with the pipe held      |     2330 |         – | Root, branch, grandchild and the detached orphan were members. The job's only limit was kill-on-close. The orphan wrote to the job pipe after its parent exited, and the job stayed running.      |
-| No replacement before a confirmed end         |       80 |         – | Admission was refused while the orphan lived. The replacement left no launch marker.                                                                                                              |
-| Supervisor restart with identity              |      696 |         – | A fresh supervisor matched the keeper and the root by PID and birth time and rejected a different birth time. WMI saw the same orphan in both lifetimes. A third lifetime requested cancellation. |
-| Forced end, then confirmed end                |     1004 |         – | Whole-job termination removed all five fixture processes. The receipt followed the notification and EOF, with exit code 1. Exactly one replacement then ran.                                      |
-| Unconfirmed while EOF is missing              |     1888 |         – | A writer outside the job held the pipe after the last member exited. Zero members were recorded, and there was no receipt and no replacement until the writer closed.                             |
-| Unconfirmed while the notification is missing |     2253 |         – | With the port association withheld, the keeper saw the root end and EOF but recorded neither zero members nor a receipt. Only the keeper's death plus an absent job admitted a replacement.       |
-| Helper loss, job gone                         |     1250 |         – | Killing the keeper closed the only job handle. Kill-on-close removed every member, the reopen found no name, and cleanup confirmed.                                                               |
-| Helper loss, job still open                   |     2232 |         – | A second handle kept the job and its four members alive. Cleanup reopened the job, terminated the members and confirmed zero.                                                                     |
-| Helper loss, other errors                     |     1165 |         – | An event under the job's name and a job without access each left cleanup unconfirmed and admission closed. Once the name was free, cleanup confirmed.                                             |
+| Grandchild and orphan with the pipe held      |     2330 |      1347 | Root, branch, grandchild and the detached orphan were members. The job's only limit was kill-on-close. The orphan wrote to the job pipe after its parent exited, and the job stayed running.      |
+| No replacement before a confirmed end         |       80 |       114 | Admission was refused while the orphan lived. The replacement left no launch marker.                                                                                                              |
+| Supervisor restart with identity              |      696 |       743 | A fresh supervisor matched the keeper and the root by PID and birth time and rejected a different birth time. WMI saw the same orphan in both lifetimes. A third lifetime requested cancellation. |
+| Forced end, then confirmed end                |     1004 |       825 | Whole-job termination removed all five fixture processes. The receipt followed the notification and EOF, with exit code 1. Exactly one replacement then ran.                                      |
+| Unconfirmed while EOF is missing              |     1888 |      2643 | A writer outside the job held the pipe after the last member exited. Zero members were recorded, and there was no receipt and no replacement until the writer closed.                             |
+| Unconfirmed while the notification is missing |     2253 |      2688 | With the port association withheld, the keeper saw the root end and EOF but recorded neither zero members nor a receipt. Only the keeper's death plus an absent job admitted a replacement.       |
+| Helper loss, job gone                         |     1250 |      1251 | Killing the keeper closed the only job handle. Kill-on-close removed every member, the reopen found no name, and cleanup confirmed.                                                               |
+| Helper loss, job still open                   |     2232 |      2030 | A second handle kept the job and its four members alive. Cleanup reopened the job, terminated the members and confirmed zero.                                                                     |
+| Helper loss, other errors                     |     1165 |      1169 | An event under the job's name and a job without access each left cleanup unconfirmed and admission closed. Once the name was free, cleanup confirmed.                                             |
 
 ## Differences from the C# keeper
 
