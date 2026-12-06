@@ -1,8 +1,6 @@
 // The plan and the gate of ci.yml: which jobs a run owes, and when `ci-gate` is green. The GitHub
-// answers and the change lists are invented; no network, no Git.
+// answers are invented; no network, no Git. The workflow itself: ci-workflow.test.ts.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import path from 'node:path';
 import { test } from 'node:test';
 
 import { OBLIGATIONS, judge, readContract, type Contract, type Obligation } from '../ci/gate.ts';
@@ -16,7 +14,6 @@ import {
   type PlanSources,
 } from '../ci/plan.ts';
 
-const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const SHA = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
 const BASE = 'c'.repeat(40);
@@ -347,55 +344,4 @@ test('gate: a pull request in queue mode is green on admission only, and says so
     gate(needsOf({ ...legacy, jobs: { ...legacy.jobs, static: false } }), 'pull_request').passed,
     false,
   );
-});
-
-// ---- The workflow --------------------------------------------------------------------------
-
-function jobBlocks(text: string): Map<string, string> {
-  const blocks = new Map<string, string>();
-  const body = text.slice(text.indexOf('\njobs:\n'));
-  const pattern = /^ {2}([a-z][a-z0-9-]*):\n([\s\S]*?)(?=^ {2}[a-z][a-z0-9-]*:\n|(?![\s\S]))/gm;
-  for (const match of body.matchAll(pattern)) blocks.set(match[1] ?? '', match[2] ?? '');
-  return blocks;
-}
-
-test('ci.yml: the gate needs exactly the plan and the obligations, and every obligation follows the plan', () => {
-  const ci = readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
-  assert.match(ci, /\n {2}merge_group:\n {4}types: \[checks_requested\]\n/);
-  const jobs = jobBlocks(ci);
-  const gateJob = jobs.get('ci-gate') ?? '';
-  const needs = [
-    ...(/ {4}needs:\n((?: {6}- [a-z0-9-]+\n)+)/.exec(gateJob)?.[1] ?? '').matchAll(
-      /- ([a-z0-9-]+)/g,
-    ),
-  ].map((match) => match[1]);
-  assert.deepEqual(needs, ['plan', ...OBLIGATIONS]);
-  assert.match(gateJob, /if: \$\{\{ always\(\) /);
-  assert.match(gateJob, /node scripts\/ci\/gate\.ts/);
-  const planJob = jobs.get('plan') ?? '';
-  for (const name of [...OBLIGATIONS, 'tree-check', 'contract', 'mode'])
-    assert.ok(planJob.includes(`      ${name}: \${{ steps.plan.outputs.${name} }}\n`), name);
-  for (const name of OBLIGATIONS) {
-    const job = jobs.get(name);
-    assert.ok(job !== undefined, `job ${name} exists`);
-    assert.ok(job.includes(`needs.plan.outputs.${name} != 'false'`), `${name} follows the plan`);
-    if (name !== 'static' && name !== 'secrets')
-      assert.ok(
-        job.includes("needs.static.result == 'success' && needs.secrets.result == 'success'"),
-        `${name} waits for the preflight`,
-      );
-  }
-});
-
-test('main-audit.yml scans the whole history with the gitleaks pin of ci.yml and drops no run', () => {
-  const ci = readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
-  const audit = readFileSync(path.join(ROOT, '.github/workflows/main-audit.yml'), 'utf8');
-  for (const pin of ['GITLEAKS_VERSION', 'GITLEAKS_SHA256']) {
-    const value = (text: string) => new RegExp(`\\n {2}${pin}: (\\S+)\\n`).exec(text)?.[1];
-    assert.ok(value(audit) !== undefined && value(audit) === value(ci), pin);
-  }
-  assert.doesNotMatch(audit, /^ *concurrency:/m);
-  assert.match(audit, /fetch-depth: 0/);
-  assert.match(audit, /scan-history HEAD/);
-  assert.match(audit, /gitleaks" git --redact/);
 });
