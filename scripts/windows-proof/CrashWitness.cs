@@ -21,7 +21,7 @@ class CrashWitness
         using (var helper = Process.GetProcessById(Int32.Parse(keeper[1]))) {
             string image = helper.MainModule.FileName;
             if (!String.Equals(image, Path.GetFullPath(args[4]), StringComparison.OrdinalIgnoreCase) ||
-                Path.GetFileName(image) != "keeper.exe" ||
+                Path.GetFileName(image) != "python.exe" ||
                 helper.StartTime.ToFileTimeUtc() != Int64.Parse(keeper[2], CultureInfo.InvariantCulture)) return 3;
             IntPtr job = IntPtr.Zero;
             try {

@@ -40,12 +40,8 @@ import type { HelperBuilder } from '../src/artifact.ts';
 import { nativeExecution } from '../src/execution.ts';
 import { HelperFailure, recordFirstCause } from '../src/helper.ts';
 import { hostSupervisor, identityProbe, jobArtifact, provisionCurrentHelper } from '../src/host.ts';
-import {
-  checkOwnedFolder,
-  createOwnedFolder,
-  ownFolder,
-  windowsBuilder,
-} from '../src/windows/compiler.ts';
+import { checkOwnedFolder, createOwnedFolder, ownFolder } from '../src/windows/folders.ts';
+import { windowsBuilder } from '../src/windows/provision.ts';
 import { checkPrivateFolder, posixBuilder } from '../src/posix/compiler.ts';
 import { helperOptions } from './support/host-guard.ts';
 
@@ -214,7 +210,7 @@ test('two concurrent provisions give one usable version', helperOptions(supporte
   const go = join(store, 'go');
   const script = [
     `const { provisionHelper } = await import(${JSON.stringify(new URL('../src/artifact.ts', import.meta.url).href)});`,
-    `const { checkOwnedFolder, createOwnedFolder, ownFolder } = await import(${JSON.stringify(new URL('../src/windows/compiler.ts', import.meta.url).href)});`,
+    `const { checkOwnedFolder, createOwnedFolder, ownFolder } = await import(${JSON.stringify(new URL('../src/windows/folders.ts', import.meta.url).href)});`,
     `const { checkPrivateFolder, posixBuilder } = await import(${JSON.stringify(new URL('../src/posix/compiler.ts', import.meta.url).href)});`,
     `const fs = await import('node:fs'); const path = await import('node:path'); const crypto = await import('node:crypto');`,
     `while (!fs.existsSync(${JSON.stringify(go)})) await new Promise((r) => setTimeout(r, 5));`,
@@ -510,7 +506,7 @@ test(
       assert.deepEqual(jobArtifact(ticket), { path: current.path, sha256: current.sha256 });
     }
     // One version in the store; no job directory holds a helper of its own.
-    const variant = join(store, windows ? 'win32-x64' : `linux-${process.arch}`);
+    const variant = join(store, windows ? windowsBuilder.variant : `linux-${process.arch}`);
     assert.deepEqual(
       entries(variant).filter((name) => /^[0-9a-f]{64}$/.test(name)),
       [current.key],
@@ -617,6 +613,61 @@ test(
   },
 );
 
+// A job directory whose last job ran the keeper compiled at run time, as every Windows job did
+// before the Python keeper: its record names `win32-x64/<key>/keeper.exe`, which no longer exists.
+function recordRetiredKeeper(store: string, folder: string, generation: number): void {
+  const file = join(folder, 'generation-' + generation, 'artifact');
+  const path = join(store, 'win32-x64', 'a'.repeat(64), 'keeper.exe');
+  writeFileSync(file, JSON.stringify({ path, sha256: 'b'.repeat(64) }));
+}
+
+test(
+  'Windows: a directory whose last job ran the retired compiled keeper takes the next job',
+  helperOptions({ skip: !windows }),
+  async (t) => {
+    const store = freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-retired-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const done = await nativeExecution(folder)(job(folder));
+    assert.equal(done.confirmedEnd, true);
+    recordRetiredKeeper(store, folder, 1);
+    const ticket = hostSupervisor.recover(folder)!;
+    assert.equal(basename(jobArtifact(ticket)!.path), 'keeper.exe');
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+    const next = await nativeExecution(folder)(job(folder));
+    assert.equal(next.confirmedEnd, true);
+    assert.equal(existsSync(join(store, 'win32-x64')), false, 'no compiled keeper is provisioned');
+  },
+);
+
+test(
+  'Windows: a running job recorded with the retired compiled keeper stays running until its end',
+  helperOptions({ skip: !windows }),
+  async (t) => {
+    const store = freshHelperStore(t);
+    const folder = privateTestFolder('temrax-artifact-retired-running-');
+    t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+    const ticket = await hostSupervisor.start(folder, {
+      executable: process.execPath,
+      cwd: folder,
+      args: ['-e', 'setTimeout(() => {}, 60000)'],
+    });
+    recordRetiredKeeper(store, folder, ticket.generation);
+    assert.equal(hostSupervisor.inspect(ticket).state, 'running');
+    await assert.rejects(
+      hostSupervisor.start(folder, { executable: process.execPath, cwd: folder, args: ['-e', ''] }),
+      /occupied/,
+    );
+    hostSupervisor.cancel(ticket);
+    const until = Date.now() + 15000;
+    while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+    const next = await nativeExecution(folder)(job(folder));
+    assert.equal(next.confirmedEnd, true);
+  },
+);
+
 test(
   'Windows: a pruning keeps the version of the latest job in a directory; the next start runs',
   helperOptions({ skip: !windows }),
@@ -664,10 +715,10 @@ test(
     const original = readFileSync(file);
     // The same bytes outside the store's version form, and in that form below a folder others may
     // write: neither is run, and the job's end stays unproven.
-    const loose = join(elsewhere, 'keeper.exe');
+    const loose = join(elsewhere, basename(record.path));
     copyFileSync(record.path, loose);
     const open = join(elsewhere, 'open');
-    const placed = join(open, 'win32-x64', basename(dirname(record.path)), 'keeper.exe');
+    const placed = join(open, windowsBuilder.variant, basename(dirname(record.path)), 'python.exe');
     mkdirSync(dirname(placed), { recursive: true });
     copyFileSync(record.path, placed);
     execFileSync(

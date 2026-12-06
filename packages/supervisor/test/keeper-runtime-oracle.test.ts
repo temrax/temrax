@@ -1,0 +1,281 @@
+// Counter-test of the Windows keeper on the pinned CPython runtime, written from the contract and
+// not from the code. Record 0017 (amendment of 2026-12-06) and REQ-DIST-014 say: the runtime's
+// files and keeper.py are pinned by SHA-256 and checked before every start; any other file is
+// refused before reservation; nothing is compiled and nothing is downloaded in a job path.
+// docs/delivery/windows-job-containment.md asks that the verified files be the started files.
+// Expected values come from the pins and from Windows itself (the process table), never from the
+// supervisor's own answers.
+import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
+import assert from 'node:assert/strict';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import {
+  cpSync,
+  existsSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import type { TestContext } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { nativeExecution } from '../src/execution.ts';
+import {
+  helperFailureOf,
+  hostSupervisor,
+  jobArtifact,
+  provisionCurrentHelper,
+} from '../src/host.ts';
+import { KEEPER_RUNTIME, KEEPER_SCRIPT } from '../src/windows/runtime-pin.ts';
+import { helperOptions } from './support/host-guard.ts';
+
+const onWindows = helperOptions({ skip: process.platform !== 'win32' });
+const pinned = [...KEEPER_RUNTIME.files, KEEPER_SCRIPT];
+const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+const quick = (cwd: string) => ({
+  executable: process.execPath,
+  cwd,
+  args: ['-e', 'process.stdout.write("ran")'],
+  env: {},
+  input: '',
+});
+
+function slotFolder(t: TestContext, prefix: string): string {
+  const folder = privateTestFolder(prefix);
+  t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+  return folder;
+}
+
+const generations = (slot: string) =>
+  readdirSync(slot).filter((name) => /^generation-/u.test(name));
+
+// A start refused before any reservation: a helper failure, and no generation in the directory.
+async function refusedBeforeReservation(slot: string, what: string): Promise<void> {
+  await assert.rejects(
+    hostSupervisor.start(slot, { executable: process.execPath, cwd: slot, args: ['-e', ''] }),
+    (error) => helperFailureOf(error) !== undefined,
+    what,
+  );
+  assert.deepEqual(generations(slot), [], what + ': nothing reserved');
+}
+
+test(
+  'Windows: every pinned file changed by one byte, an added file and a missing file refuse the start before reservation',
+  onWindows,
+  async (t) => {
+    freshHelperStore(t);
+    const slot = slotFolder(t, 'temrax-oracle-pins-');
+    const version = dirname(provisionCurrentHelper().path);
+    // The stored version is exactly the pinned files, as the pins name them, beside its record.
+    const stored = readdirSync(version).filter((name) => name !== 'sha256');
+    assert.deepEqual(stored.sort(), pinned.map((file) => file.name).sort());
+    for (const file of pinned)
+      assert.equal(sha256(readFileSync(join(version, file.name))), file.sha256, file.name);
+    for (const file of pinned) {
+      const path = join(version, file.name);
+      const bytes = readFileSync(path);
+      const changed = Buffer.from(bytes);
+      changed[changed.length >> 1]! ^= 0x01;
+      writeFileSync(path, changed);
+      await refusedBeforeReservation(slot, 'changed ' + file.name);
+      writeFileSync(path, bytes);
+    }
+    for (const name of ['sitecustomize.py', 'python315._pth.bak', 'keeper.pyc']) {
+      writeFileSync(join(version, name), 'import os\n');
+      await refusedBeforeReservation(slot, 'added ' + name);
+      rmSync(join(version, name));
+    }
+    for (const name of ['python315._pth', KEEPER_SCRIPT.name, 'libffi-8.dll']) {
+      renameSync(join(version, name), join(slot, name + '.aside'));
+      await refusedBeforeReservation(slot, 'missing ' + name);
+      renameSync(join(slot, name + '.aside'), join(version, name));
+    }
+    // With every file restored the next job runs to a confirmed end.
+    const result = await nativeExecution(slot)(quick(slot));
+    assert.equal(result.confirmedEnd, true);
+    assert.equal(result.stdout, 'ran');
+  },
+);
+
+test(
+  'Windows: the keeper Windows runs is the stored python.exe with the stored keeper.py',
+  onWindows,
+  async (t) => {
+    freshHelperStore(t);
+    const slot = slotFolder(t, 'temrax-oracle-image-');
+    const ticket = await hostSupervisor.start(slot, {
+      executable: process.execPath,
+      cwd: slot,
+      args: ['-e', 'setTimeout(() => {}, 60000)'],
+    });
+    try {
+      const [token, pid] = readFileSync(
+        join(slot, 'generation-' + ticket.generation, 'keeper'),
+        'utf8',
+      ).split('\n');
+      assert.equal(token, ticket.token);
+      const record = jobArtifact(ticket)!;
+      // Windows' own account of the keeper process, read through CIM; Windows PowerShell gets an
+      // environment without a module path another PowerShell may have set.
+      const environment = { ...process.env };
+      delete environment.PSModulePath;
+      const answer = execFileSync(
+        join(process.env.SystemRoot!, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-Command',
+          `$p = Get-CimInstance Win32_Process -Filter "ProcessId=${Number(pid)}"; ` +
+            `$p.ExecutablePath; $p.CommandLine`,
+        ],
+        { encoding: 'utf8', windowsHide: true, env: environment },
+      ).split(/\r?\n/u);
+      const [image, commandLine] = answer;
+      assert.equal(image!.toLowerCase(), record.path.toLowerCase());
+      const script = join(dirname(record.path), KEEPER_SCRIPT.name).toLowerCase();
+      assert.ok(commandLine!.toLowerCase().includes(script), commandLine);
+      // The started files are the pinned bytes.
+      for (const file of pinned)
+        assert.equal(
+          sha256(readFileSync(join(dirname(record.path), file.name))),
+          file.sha256,
+          file.name,
+        );
+    } finally {
+      hostSupervisor.cancel(ticket);
+      const until = Date.now() + 15000;
+      while (hostSupervisor.inspect(ticket).state !== 'confirmed-end' && Date.now() < until)
+        await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.equal(hostSupervisor.inspect(ticket).state, 'confirmed-end');
+  },
+);
+
+// A process that sees another platform package in place of the installed one: the module
+// resolver answers the package's name with `package`, nothing else changes. It starts one job and
+// reports what happened, which programs it started and whether anything was fetched.
+const probe = (indexUrl: string) => `
+import { registerHooks, syncBuiltinESMExports } from 'node:module';
+import childProcess from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+const fake = process.env.ORACLE_PLATFORM_PACKAGE;
+registerHooks({
+  resolve(specifier, context, next) {
+    if (specifier === '@temrax/keeper-win32-x64/package.json')
+      return { url: pathToFileURL(fake + '/package.json').href, shortCircuit: true };
+    return next(specifier, context);
+  },
+});
+const started = [];
+for (const name of ['spawn', 'spawnSync', 'execFile', 'execFileSync']) {
+  const original = childProcess[name];
+  childProcess[name] = (file, ...rest) => { started.push(String(file)); return original(file, ...rest); };
+}
+syncBuiltinESMExports();
+let fetched = false;
+globalThis.fetch = async () => { fetched = true; throw new Error('fetch refused'); };
+const { start, recover } = await import(${JSON.stringify(indexUrl)});
+const slot = process.argv[1];
+let report;
+try {
+  await start(slot, { executable: process.execPath, cwd: slot, args: ['-e', ''] });
+  report = { started: true };
+} catch (error) {
+  report = { refused: error.record ?? null, message: error.message };
+}
+report.recovered = recover(slot) ?? null;
+report.programs = started;
+report.fetched = fetched;
+process.stdout.write(JSON.stringify(report));
+`;
+
+test(
+  'Windows: a platform package without its runtime, or with a changed file, refuses before reservation; nothing is compiled or fetched',
+  onWindows,
+  async (t) => {
+    const installed = dirname(
+      fileURLToPath(import.meta.resolve('@temrax/keeper-win32-x64/package.json')),
+    );
+    const indexUrl = pathToFileURL(
+      fileURLToPath(new URL('../src/windows/index.ts', import.meta.url)),
+    ).href;
+    const variants: [string, (folder: string) => void][] = [
+      ['no runtime', () => {}],
+      ['a missing runtime file', (folder) => rmSync(join(folder, 'runtime', 'python315.zip'))],
+      [
+        'a changed runtime file',
+        (folder) => {
+          const path = join(folder, 'runtime', 'python315.dll');
+          const bytes = readFileSync(path);
+          bytes[bytes.length >> 1]! ^= 0x01;
+          writeFileSync(path, bytes);
+        },
+      ],
+      [
+        'a changed keeper script',
+        (folder) => writeFileSync(join(folder, KEEPER_SCRIPT.name), '# another keeper\n'),
+      ],
+    ];
+    for (const [what, damage] of variants) {
+      const folder = privateTestFolder('temrax-oracle-package-');
+      t.after(() => rmSync(folder, { recursive: true, force: true, maxRetries: 5 }));
+      cpSync(join(installed, 'package.json'), join(folder, 'package.json'));
+      if (what !== 'no runtime') {
+        cpSync(join(installed, KEEPER_SCRIPT.name), join(folder, KEEPER_SCRIPT.name));
+        cpSync(join(installed, 'runtime'), join(folder, 'runtime'), { recursive: true });
+      }
+      damage(folder);
+      // The probe's own helper store, so nothing it does reaches this process's store.
+      const store = slotFolder(t, 'temrax-oracle-store-');
+      const slot = slotFolder(t, 'temrax-oracle-slot-');
+      const child = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', probe(indexUrl), slot],
+        {
+          encoding: 'utf8',
+          windowsHide: true,
+          timeout: 60000,
+          env: {
+            ...process.env,
+            ORACLE_PLATFORM_PACKAGE: folder,
+            TEMRAX_HELPER_STORE: store,
+            TEMRAX_TEST_HELPER_STORE: store,
+          },
+        },
+      );
+      assert.equal(child.status, 0, what + ': ' + child.stderr);
+      const report = JSON.parse(child.stdout) as {
+        refused?: { cause: { call: string } } | null;
+        recovered: unknown;
+        programs: string[];
+        fetched: boolean;
+      };
+      assert.equal(report.refused?.cause.call, 'provision', what);
+      assert.equal(report.recovered, null, what + ': nothing reserved');
+      assert.deepEqual(generations(slot), [], what);
+      assert.equal(report.fetched, false, what + ': nothing fetched');
+      const compilers = report.programs.filter((file) =>
+        /(?:^|[\\/])(?:csc|cc|gcc|cl)\.exe$/iu.test(file),
+      );
+      assert.deepEqual(compilers, [], what + ': nothing compiled');
+      const fromPackage = report.programs.filter((file) =>
+        file.toLowerCase().startsWith(folder.toLowerCase()),
+      );
+      assert.deepEqual(fromPackage, [], what + ': nothing started from the package');
+      // No version was published from the damaged package, and no failure was recorded for it.
+      const variant = join(store, 'win32-x64-python');
+      const kept = existsSync(variant)
+        ? readdirSync(variant).filter((name) => /^(?:[0-9a-f]{64}|failed-.*)$/u.test(name))
+        : [];
+      assert.deepEqual(kept, [], what + ': nothing published or recorded');
+    }
+    // The installed package still provisions: the damage was the copies' alone.
+    freshHelperStore(t);
+    const slot = slotFolder(t, 'temrax-oracle-after-');
+    const result = await nativeExecution(slot)(quick(slot));
+    assert.equal(result.confirmedEnd, true);
+  },
+);

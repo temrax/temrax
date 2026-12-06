@@ -30,7 +30,8 @@ import {
   useArtifact,
   writeArtifactRecord,
 } from '../artifact.ts';
-import { checkOwnedFolder, provision, windowsBuilder } from './compiler.ts';
+import { checkOwnedFolder } from './folders.ts';
+import { keeperArguments, provision, retiredKeeper, windowsBuilder } from './provision.ts';
 
 export interface Ticket {
   readonly slot: string;
@@ -150,7 +151,11 @@ function native(exe: Helper, args: string[]) {
   // The version passes the one check immediately before every call; a refusal throws, nothing runs.
   const path = exe.checked();
   const since = Date.now();
-  const result = spawnSync(path, args, { windowsHide: true, timeout: 5000, encoding: 'utf8' });
+  const result = spawnSync(path, keeperArguments(path, args), {
+    windowsHide: true,
+    timeout: 5000,
+    encoding: 'utf8',
+  });
   return {
     status: result.status,
     stdout: result.stdout,
@@ -266,11 +271,11 @@ function isStopRequested(folder: string, token: string) {
   }
 }
 // The helper a job started with: its generation's artifact record, checked against the recorded
-// digest. A generation reserved before artifacts were recorded is answered, as before, by the
-// helper of the current source.
+// digest. A generation reserved before artifacts were recorded, or recorded with the retired keeper
+// compiled at run time, is answered by the current keeper: same verbs, records and job names.
 function helperOf(t: Ticket): Helper {
   const record = readArtifactRecord(directory(t));
-  return helperOfArtifact(record === undefined ? provision() : record);
+  return helperOfArtifact(record === undefined || retiredKeeper(record) ? provision() : record);
 }
 const refusedVersion = (error: unknown) =>
   error instanceof Error && error.message === 'artifact-unavailable';
@@ -493,7 +498,7 @@ async function launchReserved(
   try {
     child = spawn(
       path,
-      [
+      keeperArguments(path, [
         verb,
         folder,
         attempt,
@@ -502,7 +507,7 @@ async function launchReserved(
         command.cwd,
         String(timeout),
         ...command.args,
-      ],
+      ]),
       {
         detached: true,
         windowsHide: true,
