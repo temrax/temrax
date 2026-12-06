@@ -10,6 +10,7 @@ import {
   readVersion,
 } from '../src/docker.ts';
 import {
+  builderLock,
   endScript,
   leaseScript,
   probeScript,
@@ -925,4 +926,35 @@ test('scripts name only what derives from the acquisition and read one recorded 
     recorded.cancel + '\n',
   ])
     assert.throws(() => readAnswer(bad), JSON.stringify(bad));
+});
+
+test('parallel holders: every lease change to a row other holders share runs under the builder lock', () => {
+  // PostgreSQL refuses an update of a catalog row another session changed after this one read it
+  // (`tuple concurrently updated`), so a statement that changes a row every holder writes must
+  // hold the builder lock. A holder's own role and lease database are its alone.
+  const acquisition = 'd'.repeat(32);
+  const script = leaseScript(acquisition, 1000, scramVerifier('toy-password', Buffer.alloc(16, 3)));
+  const lines = script.split('\n');
+  const locks = lines.flatMap((line, index) =>
+    line.includes(`pg_advisory_lock(${builderLock})`) ? [index] : [],
+  );
+  const unlocks = lines.flatMap((line, index) =>
+    line.includes(`pg_advisory_unlock(${builderLock})`) ? [index] : [],
+  );
+  assert.equal(locks.length, 1, script);
+  assert.equal(unlocks.length, 1, script);
+  const [lock, unlock] = [locks[0]!, unlocks[0]!];
+  const own = new RegExp(String.raw`\btemrax_[lr]_${acquisition}\b`, 'u');
+  const changes = /^(?:REVOKE|GRANT|ALTER|CREATE|DROP|COMMENT|SECURITY|REASSIGN)\b/u;
+  const shared = lines.flatMap((line, index) =>
+    changes.test(line) && !own.test(line) ? [index] : [],
+  );
+  assert.ok(
+    shared.some((index) =>
+      lines[index]!.startsWith('REVOKE CONNECT, TEMPORARY ON DATABASE postgres'),
+    ),
+    script,
+  );
+  for (const index of shared)
+    assert.ok(lock < index && index < unlock, `outside the builder lock: ${lines[index]}`);
 });

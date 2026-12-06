@@ -10,8 +10,11 @@ import { readJson } from './json.ts';
 export const answerFormat = 'temrax-postgres-1';
 /** The one template every lease database is cloned from; built empty under the builder lock. */
 export const templateName = 'temrax_template_1';
-/** Session advisory lock key of the template builder; PostgreSQL frees it with the session. */
-const builderLock = 1952804210;
+/**
+ * Session advisory lock key of the template builder; PostgreSQL frees it with the session. It also
+ * serializes every lease's change to the shared maintenance databases' rows.
+ */
+export const builderLock = 1952804210;
 const acquisitionPattern = /^[0-9a-f]{32}$/u;
 const verifierPattern =
   /^SCRAM-SHA-256\$4096:[A-Za-z0-9+/]{22}==\$[A-Za-z0-9+/]{43}=:[A-Za-z0-9+/]{43}=$/u;
@@ -64,8 +67,8 @@ export function probeScript(acquisition: string, milliseconds: number): string {
 }
 
 /**
- * Lease, run only after a probe found no lease database of the holder: closes the maintenance
- * databases to everyone but superusers; publishes the template once under the builder lock (build
+ * Lease, run only after a probe found no lease database of the holder: under the builder lock,
+ * closes the maintenance databases to everyone but superusers and publishes the template once (build
  * database marked as a template without connections, then renamed in one step); creates the
  * holder's login role with the given verifier and its database as a clone owned by that role,
  * closed to everyone else; and checks the clone against the template and the role's attributes.
@@ -87,8 +90,10 @@ export function leaseScript(acquisition: string, milliseconds: number, verifier:
     `FROM pg_database d, pg_roles r WHERE d.datname = '${lease}' AND r.rolname = '${role}')`;
   return (
     timeouts(milliseconds) +
-    `REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC;\n` +
+    // Every change to a catalog row that all holders share runs under the builder lock: two
+    // holders that REVOKE on the same database rows at once fail with `tuple concurrently updated`.
     `SELECT pg_advisory_lock(${builderLock}) IS NULL AS locked \\gset\n` +
+    `REVOKE CONNECT, TEMPORARY ON DATABASE postgres, template1 FROM PUBLIC;\n` +
     `SELECT NOT EXISTS (SELECT FROM pg_database WHERE datname = '${templateName}' AND datistemplate) AS build \\gset\n` +
     `\\if :build\n` +
     `CREATE DATABASE ${build} TEMPLATE template0 ENCODING 'UTF8' LC_COLLATE 'C' LC_CTYPE 'C';\n` +

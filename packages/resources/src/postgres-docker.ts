@@ -43,7 +43,7 @@ import { Lanes, type ToolAnswer, type ToolExecution } from './tool.ts';
 
 export type { ToolCommand, ToolExecution, ToolResult } from './tool.ts';
 export { dockerApiVersion } from './docker.ts';
-export { templateName } from './postgres.ts';
+export { builderLock, templateName } from './postgres.ts';
 
 export interface PostgresDockerOptions {
   /** Absolute path of the Docker command-line client. */
