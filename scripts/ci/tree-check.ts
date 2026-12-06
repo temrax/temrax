@@ -136,9 +136,12 @@ function judgeLatestRun(answer: unknown, pullRequest: MergedPullRequest): Verdic
       belongsToPullRequest(run, number),
   );
   if (candidates.length === 0) return notVerified('no CI run of the pull request on its head');
-  // A run whose start cannot be read could be newer than the green one: no decision then.
+  // A run whose start or identity cannot be read could be the newer one: no decision then.
   if (!candidates.every((run) => isTimestamp(textAt(run, 'created_at'))))
     return notVerified('a CI run on the head has no readable start time');
+  const ids = candidates.map((run) => (isRecord(run) ? run.id : undefined));
+  if (!ids.every((id) => Number.isSafeInteger(id)) || new Set(ids).size !== ids.length)
+    return notVerified('the CI runs on the head have no distinct readable ids');
   const latest = candidates.reduce((best, run) => (startedLater(run, best) ? run : best));
   const status = textAt(latest, 'status');
   const conclusion = textAt(latest, 'conclusion');
@@ -154,9 +157,9 @@ function startedLater(candidate: unknown, current: unknown): boolean {
   return idOf(candidate) > idOf(current);
 }
 
+// Only called after every candidate's id was checked to be a distinct integer.
 function idOf(run: unknown): number {
-  const id = isRecord(run) ? run.id : undefined;
-  return typeof id === 'number' ? id : 0;
+  return isRecord(run) ? (run.id as number) : 0;
 }
 
 /** Decides for the pushed commit; never throws, an error is "not verified". */

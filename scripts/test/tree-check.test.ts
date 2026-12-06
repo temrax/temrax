@@ -156,6 +156,23 @@ test('a run without a readable start time gets the full run', async () => {
     );
 });
 
+test('runs whose order cannot be told get the full run', async () => {
+  const tie = '2026-12-06T09:00:00Z';
+  for (const failedId of ['2', undefined, 1, 1.5, null])
+    assert.equal(
+      (
+        await verdictOf({
+          runs: () =>
+            runList(
+              run({ id: 1, created_at: tie }),
+              run({ id: failedId, created_at: tie, conclusion: 'failure' }),
+            ),
+        })
+      ).verified,
+      false,
+    );
+});
+
 test('the latest run decides, not an earlier green one', async () => {
   const red = await verdictOf({
     runs: () =>
