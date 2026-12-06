@@ -32,12 +32,17 @@ import {
   OBLIGATIONS,
   testFilesOutput,
   testMatrixOutput,
+  windowsMatrixOutput,
+  windowsPartsOutput,
   type Admission,
   type Contract,
   type Mode,
   type Obligation,
 } from './gate.ts';
 import { select, type RepositoryTree, type Selection } from './select.ts';
+import { PACKAGE_TEST, readTimes, windowsParts } from './windows-parts.ts';
+
+const WINDOWS_TIMES = 'scripts/ci/windows-times.json';
 
 const MAIN_BRANCH = 'main';
 const MAIN_REF = `refs/heads/${MAIN_BRANCH}`;
@@ -176,6 +181,28 @@ function jobsWith(required: boolean): Record<Obligation, boolean> {
 }
 
 /** The selection for the change from one commit to the commit of the run. */
+/**
+ * The parts of the Windows package tests when the run owes them: every package test file of the
+ * tree, balanced by the measured times; unreadable times weigh every file the same.
+ */
+function windowsPartsFor(
+  jobs: Readonly<Record<Obligation, boolean>>,
+  sources: PlanSources,
+): string[][] | null {
+  if (!jobs['windows-test-part']) return null;
+  const tree = sources.tree();
+  let times: string | undefined;
+  try {
+    times = tree.read(WINDOWS_TIMES);
+  } catch {
+    times = undefined;
+  }
+  return windowsParts(
+    tree.files.filter((file) => PACKAGE_TEST.test(file)),
+    readTimes(times),
+  );
+}
+
 async function selectionOf(from: string, to: string, sources: PlanSources): Promise<Selection> {
   return select(await sources.changedPaths(from, to), sources.tree());
 }
@@ -183,7 +210,7 @@ async function selectionOf(from: string, to: string, sources: PlanSources): Prom
 /** Makes the contract of one run; throws PlanRefused on any doubt. */
 export async function plan(input: PlanInput, sources: PlanSources): Promise<Contract> {
   const sha = fullSha(input.sha, 'the commit of the run');
-  const base = { version: 2 as const, sha };
+  const base = { version: 3 as const, sha };
   switch (input.eventName) {
     case 'pull_request': {
       const pullRequest = readEventPullRequest(input.event);
@@ -197,6 +224,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
           admission,
           jobs: jobsWith(false),
           linuxTests: null,
+          windowsParts: null,
           treeCheck: false,
           reasons: [
             `queue mode: admission only (${admission.reason}); the merge group runs the suites`,
@@ -213,6 +241,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         admission: null,
         jobs: selection.jobs,
         linuxTests: selection.linuxTests,
+        windowsParts: windowsPartsFor(selection.jobs, sources),
         treeCheck: false,
         reasons: ['legacy mode: the jobs the change set owes', ...selection.reasons],
       };
@@ -233,6 +262,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         admission: null,
         jobs: selection.jobs,
         linuxTests: selection.linuxTests,
+        windowsParts: windowsPartsFor(selection.jobs, sources),
         treeCheck: false,
         reasons: ['merge group: the jobs the change set owes', ...selection.reasons],
       };
@@ -251,6 +281,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         admission: null,
         jobs: jobsWith(legacy),
         linuxTests: null,
+        windowsParts: windowsPartsFor(jobsWith(legacy), sources),
         treeCheck: legacy,
         reasons: [
           legacy
@@ -274,6 +305,8 @@ export function outputLines(contract: Contract): string[] {
     ...OBLIGATIONS.map((name) => `${name}=${contract.jobs[name]}`),
     `test-files=${testFilesOutput(contract)}`,
     `test-matrix=${testMatrixOutput(contract)}`,
+    `windows-parts=${windowsPartsOutput(contract)}`,
+    `windows-matrix=${windowsMatrixOutput(contract)}`,
     `tree-check=${contract.treeCheck}`,
     `mode=${contract.mode ?? 'none'}`,
   ];

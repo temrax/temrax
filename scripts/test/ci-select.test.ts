@@ -475,6 +475,7 @@ const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
   'test/packed-install.test.mjs': 'lists its temporary consumer folder',
   'test/config-packed-install.test.mjs': 'lists its temporary consumer folder',
   'scripts/test/keeper-runtime.test.ts': 'lists its temporary folders',
+  'scripts/test/ci-windows-parts.test.ts': 'lists package test files, whose changes run everything',
 };
 
 test('guard: every test-side file that lists the repository is a repository reader or names what it lists', () => {

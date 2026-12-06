@@ -9,6 +9,8 @@ import {
   linuxPartsOf,
   readContract,
   testMatrixOutput,
+  windowsMatrixOutput,
+  windowsPartsOutput,
   type Contract,
   type Obligation,
 } from '../ci/gate.ts';
@@ -43,6 +45,7 @@ const TREE: RepositoryTree = {
     'test/glossary.test.mjs',
     'packages/router/test/own-view.test.ts',
     'packages/toy/src/toy.ts',
+    'packages/toy/test/toy.test.ts',
   ],
   read: (path) => (path === 'test/glossary.test.mjs' ? "readFileSync('../docs/glossary.md')" : ''),
 };
@@ -443,4 +446,46 @@ test('gate: Linux tests must be a sorted list of test files, and only with test-
   assert.equal(linuxPartsOf(['test/a.test.mjs']), 1);
   assert.equal(linuxPartsOf(Array.from({ length: 16 }, (_, at) => `test/${at}.test.mjs`)), 2);
   assert.equal(linuxPartsOf(Array.from({ length: 99 }, (_, at) => `test/${at}.test.mjs`)), 3);
+});
+
+test('plan: a run that owes Windows gives every package test file to exactly one part', async () => {
+  const product = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
+  const packageTests = ['packages/router/test/own-view.test.ts', 'packages/toy/test/toy.test.ts'];
+  assert.deepEqual(product.windowsParts, [packageTests]);
+  assert.deepEqual(JSON.parse(windowsMatrixOutput(product)), { part: [1], parts: [1] });
+  assert.equal(windowsPartsOutput(product), JSON.stringify([packageTests]));
+  const text = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
+  assert.equal(text.windowsParts, null);
+  assert.equal(windowsPartsOutput(text), '');
+  const queue = await plan(pullRequestEvent({ modeSetting: 'queue' }), sources());
+  assert.equal(queue.windowsParts, null);
+});
+
+test('gate: Windows parts must match the plan outputs, exist exactly with the job, and be disjoint', async () => {
+  const contract = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
+  assert.deepEqual(gate(needsOf(contract), 'merge_group').problems, []);
+  for (const output of ['windows-parts', 'windows-matrix']) {
+    const needs = needsOf(contract);
+    (needs.plan as { outputs: Record<string, string> }).outputs[output] = '[]';
+    assert.equal(gate(needs, 'merge_group').passed, false, output);
+  }
+  assert.match(
+    gate(needsOf({ ...contract, windowsParts: null }), 'merge_group').problems.join('\n'),
+    /Windows parts exactly when it requires windows-test-part/,
+  );
+  const toy = 'packages/toy/test/toy.test.ts';
+  for (const windowsParts of [
+    [],
+    [[]],
+    [[toy], [toy]],
+    [[toy, 'packages/toy/test/b.test.ts']],
+    [['scripts/test/x.test.ts']],
+    Array.from({ length: 9 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
+    'packages/toy/test/toy.test.ts',
+  ])
+    assert.match(
+      readContract(JSON.stringify({ ...contract, windowsParts })) as string,
+      /Windows parts/,
+      JSON.stringify(windowsParts),
+    );
 });

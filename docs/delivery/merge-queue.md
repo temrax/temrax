@@ -59,6 +59,20 @@ architecture and requirements registers, `docs/glossary.md` the glossary test,
 A selection runs its Linux test files on both Node lines, in one part per 15 files and at most
 three. Everything else of the selection is in the run summary of `ci-gate`.
 
+## Windows parts
+
+When a run owes the Windows package tests, `plan` balances the test files over at most eight parts
+by their measured times (`scripts/ci/windows-parts.ts`): long files go to different parts, a file
+without a measurement weighs 30 seconds, and the part count is the smallest that still shortens the
+run. Each part first proves on its checkout that every package test file is in exactly one part. The
+times are read from the logs of earlier `windows-test` parts, never from extra runs:
+
+```sh
+node scripts/ci/windows-times.ts <saved job log> ...
+```
+
+writes `scripts/ci/windows-times.json`. Refresh it when the parts drift apart.
+
 Draft runs and ready runs of a pull request are in separate concurrency groups, so a draft run never
 cancels a ready one. Merge group and push runs have a group per commit and never cancel each other.
 

@@ -26,6 +26,8 @@
 // under test, as every workflow of a pull request does; changes to them are reviewed.
 import { appendFileSync } from 'node:fs';
 
+import { MAX_PARTS, PACKAGE_TEST } from './windows-parts.ts';
+
 /** The jobs of `ci.yml` the plan decides and the gate checks, by job id. */
 export const OBLIGATIONS = [
   'static',
@@ -48,7 +50,7 @@ export interface Admission {
 
 /** What the plan job promises for one run; written by scripts/ci/plan.ts. */
 export interface Contract {
-  readonly version: 2;
+  readonly version: 3;
   readonly event: PlannedEvent;
   /** The commit of the run (`github.sha`): the merge commit of a pull request, the group head. */
   readonly sha: string;
@@ -59,6 +61,8 @@ export interface Contract {
   readonly jobs: Readonly<Record<Obligation, boolean>>;
   /** The Linux test files `test-part` runs; null for the whole suite or when it does not run. */
   readonly linuxTests: readonly string[] | null;
+  /** The package test files of each `windows-test-part` part; null when it does not run. */
+  readonly windowsParts: readonly (readonly string[])[] | null;
   readonly treeCheck: boolean;
   /** Why each job is or is not required, for the run summary. */
   readonly reasons: readonly string[];
@@ -80,6 +84,7 @@ const CONTRACT_KEYS = [
   'admission',
   'jobs',
   'linuxTests',
+  'windowsParts',
   'treeCheck',
   'reasons',
 ];
@@ -135,6 +140,44 @@ export function testFilesOutput(contract: Contract): string {
   return contract.linuxTests === null ? '' : JSON.stringify(contract.linuxTests);
 }
 
+/**
+ * Why the Windows parts of a contract are not 1 to MAX_PARTS non-empty, sorted, disjoint lists of
+ * package test files, or undefined when they are (or are null). That every package test file is
+ * in a part is proven on the runner, against the checkout (scripts/ci/windows-parts.ts).
+ */
+function windowsPartsProblem(parts: unknown): string | undefined {
+  if (parts === null) return undefined;
+  const problem = 'the Windows parts of the plan contract are not a partition into sorted lists';
+  if (!Array.isArray(parts) || parts.length === 0 || parts.length > MAX_PARTS) return problem;
+  const seen = new Set<string>();
+  for (const part of parts) {
+    if (!Array.isArray(part) || part.length === 0) return problem;
+    for (const [at, file] of part.entries()) {
+      if (typeof file !== 'string' || !isContractTestPath(file) || !PACKAGE_TEST.test(file))
+        return problem;
+      const before: unknown = part[at - 1];
+      if (seen.has(file) || (at > 0 && !(typeof before === 'string' && before < file)))
+        return problem;
+      seen.add(file);
+    }
+  }
+  return undefined;
+}
+
+/** The job output `windows-parts`: the parts as JSON, empty when Windows does not run. */
+export function windowsPartsOutput(contract: Contract): string {
+  return contract.windowsParts === null ? '' : JSON.stringify(contract.windowsParts);
+}
+
+/** The job output `windows-matrix`: the strategy matrix of `windows-test-part`. */
+export function windowsMatrixOutput(contract: Contract): string {
+  const parts = contract.windowsParts?.length ?? MAX_PARTS;
+  return JSON.stringify({
+    part: Array.from({ length: parts }, (_, at) => at + 1),
+    parts: [parts],
+  });
+}
+
 /** The job output `test-matrix`: the strategy matrix of `test-part`. */
 export function testMatrixOutput(contract: Contract): string {
   const parts = linuxPartsOf(contract.linuxTests);
@@ -155,8 +198,8 @@ export function readContract(text: string): Contract | string {
   }
   if (!isRecord(value) || !hasExactKeys(value, CONTRACT_KEYS))
     return 'the plan contract does not have exactly the contract fields';
-  if (value.version !== 2) return 'the plan contract has another version';
-  const { event, sha, mode, admission, jobs, linuxTests, treeCheck, reasons } = value;
+  if (value.version !== 3) return 'the plan contract has another version';
+  const { event, sha, mode, admission, jobs, linuxTests, windowsParts, treeCheck, reasons } = value;
   if (event !== 'pull_request' && event !== 'merge_group' && event !== 'push')
     return 'the plan contract names an unknown event';
   if (typeof sha !== 'string' || !FULL_SHA.test(sha))
@@ -182,6 +225,8 @@ export function readContract(text: string): Contract | string {
   if (missing !== undefined) return `the plan contract misses the obligation ${missing}`;
   const tests = linuxTestsProblem(linuxTests);
   if (tests !== undefined) return tests;
+  const parts = windowsPartsProblem(windowsParts);
+  if (parts !== undefined) return parts;
   if (typeof treeCheck !== 'boolean') return 'the plan contract has no tree-check decision';
   if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string'))
     return 'the reasons of the plan contract are unreadable';
@@ -200,6 +245,8 @@ export function minimumOf(event: PlannedEvent, mode: Mode | null): readonly Obli
 
 /** The shape of the contract for its event: mode and admission belong to certain events only. */
 function shapeProblem(contract: Contract): string | undefined {
+  if ((contract.windowsParts !== null) !== contract.jobs['windows-test-part'])
+    return 'the plan gives Windows parts exactly when it requires windows-test-part, and it does not';
   if (contract.linuxTests !== null && !contract.jobs['test-part'])
     return 'the plan names Linux tests but does not require test-part';
   switch (contract.event) {
@@ -278,6 +325,10 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
     problems.push('the job output test-files disagrees with the plan contract');
   if (outputs['test-matrix'] !== testMatrixOutput(contract))
     problems.push('the job output test-matrix disagrees with the plan contract');
+  if ((outputs['windows-parts'] ?? '') !== windowsPartsOutput(contract))
+    problems.push('the job output windows-parts disagrees with the plan contract');
+  if (outputs['windows-matrix'] !== windowsMatrixOutput(contract))
+    problems.push('the job output windows-matrix disagrees with the plan contract');
   for (const name of OBLIGATIONS) {
     const required = contract.jobs[name];
     if (outputs[name] !== String(required))

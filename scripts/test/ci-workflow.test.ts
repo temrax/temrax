@@ -129,6 +129,8 @@ test('ci.yml: triggers, concurrency and the plan outputs', () => {
     'mode',
     'test-files',
     'test-matrix',
+    'windows-parts',
+    'windows-matrix',
   ])
     assert.ok(planBlock.includes(`      ${name}: \${{ steps.plan.outputs.${name} }}\n`), name);
   const gateBlock = CI.slice(CI.indexOf('\n  ci-gate:\n'));
@@ -271,6 +273,7 @@ const TREE: RepositoryTree = {
     'test/support-modules.test.mjs',
     'scripts/windows-proof/run.ts',
     'packages/toy/src/toy.ts',
+    'packages/toy/test/toy.test.ts',
   ],
   read: (file) => (file === 'test/glossary.test.mjs' ? "new URL('../docs/glossary.md')" : ''),
 };
@@ -526,6 +529,28 @@ test('ci.yml: the plan reads the whole history, and test-part runs the matrix an
     ),
   );
   assert.deepEqual(NODE_LINES, ['24.12', '26']);
+});
+
+test('ci.yml: windows-test-part runs the parts of the plan, each proving the partition first', () => {
+  const part = CI.slice(CI.indexOf('\n  windows-test-part:\n'), CI.indexOf('\n  windows-test:\n'));
+  // The fallback of a failed plan is the old shard over eight parts.
+  assert.ok(
+    part.includes(
+      `      matrix: \${{ fromJSON(needs.plan.outputs.windows-matrix || '{"part":[1,2,3,4,5,6,7,8],"parts":[8]}') }}\n`,
+    ),
+  );
+  assert.ok(part.includes('          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}\n'));
+  assert.ok(
+    part.includes(
+      '            $files = @(node scripts/ci/windows-parts.ts part ${{ matrix.part }})\n            if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }\n            node --test @files\n',
+    ),
+  );
+  assert.ok(
+    part.includes(
+      '            node --test --test-shard=${{ matrix.part }}/${{ matrix.parts }} "packages/*/test/**/*.test.ts"\n',
+    ),
+  );
+  assert.ok(part.includes('          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n'));
 });
 
 // ---- main-audit.yml --------------------------------------------------------------------------
