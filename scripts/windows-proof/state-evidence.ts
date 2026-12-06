@@ -74,11 +74,12 @@ export async function checkState(slot: string, scratch: string, command: Command
   // directory, and the producer independently counts every byte it sends.
   const python = prepare(slot);
   const witness = fileURLToPath(new URL('./drain-witness.py', import.meta.url));
-  execFileSync(
-    python,
-    ['-I', '-S', '-B', witness, dirname(python), generation, ticket.token],
-    { cwd: scratch, timeout: 10000, windowsHide: true, stdio: 'inherit' },
-  );
+  execFileSync(python, ['-I', '-S', '-B', witness, dirname(python), generation, ticket.token], {
+    cwd: scratch,
+    timeout: 10000,
+    windowsHide: true,
+    stdio: 'inherit',
+  });
   unlinkSync(join(generation, 'receipt'));
   writeFileSync(
     join(generation, 'request'),
