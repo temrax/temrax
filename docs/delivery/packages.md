@@ -126,3 +126,9 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M4.27a | Codex read channel: exact script audit and the probe record                                | REQ-ROUTER-006, REQ-SEC-002, REQ-SEC-005                                                                                              | delivered | [#97](https://github.com/temrax/temrax/pull/97)                                                  |
 | M4.28  | Lean delivery rules: review effort follows risk                                            | REQ-DIST-006                                                                                                                          | delivered | [#99](https://github.com/temrax/temrax/pull/99)                                                  |
 | M4.26  | Helper-building tests skip on a Smart App Control host                                     | REQ-SUP-005, REQ-NFR-004                                                                                                              | delivered | [100](https://github.com/temrax/temrax/pull/100)                                                 |
+
+## Platform prototypes
+
+| ID   | Title                                                                      | Requirements | Status      | PR                                               |
+| ---- | -------------------------------------------------------------------------- | ------------ | ----------- | ------------------------------------------------ |
+| P-PY | Windows keeper as a Python script on the signed CPython embeddable runtime | REQ-SUP-001  | in_progress | [102](https://github.com/temrax/temrax/pull/102) |
