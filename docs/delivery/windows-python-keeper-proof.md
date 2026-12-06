@@ -31,6 +31,10 @@ keeper.
 
 ## Reproduce
 
+The keeper is now the product's (`packages/keeper-win32-x64`), and the proof's scripts and its
+workflow were retired with the compiled keeper; the steps below run from the commit that merged
+this proof. The product's claim 9 cases run in the `windows-proof` job of CI.
+
 On 64-bit Windows, run `node scripts/py-keeper-proof/run.ts`. It fetches the runtime once into a
 cache outside the repository (`TEMRAX_PROOF_CACHE` overrides the folder), checks the SHA-256 that
 python.org publishes for it, unpacks it with the inbox `tar.exe` and prints one JSON document. It

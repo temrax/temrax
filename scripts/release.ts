@@ -35,6 +35,8 @@ export const CLI = { package: 'temrax', bin: 'temrax' } as const;
 export const MINIMUM_NPM = '11.5.1';
 /** Dependencies that must never ship as a core dependency (REQ-DIST-004). */
 const EXCLUDED_DEPENDENCIES = ['typescript', 'playwright'];
+/** The platform packages of record 0017 decision 13, the only optional dependencies. */
+const PLATFORM_PACKAGE = /^@temrax\/keeper-[a-z0-9]+-[a-z0-9]+$/u;
 const windows = process.platform === 'win32';
 
 type Dependencies = Record<string, string>;
@@ -158,13 +160,16 @@ export function checkManifests(set: readonly WorkspacePackage[], engine: string)
     if (manifest.engines?.node !== engine) problems.push(`${at}: engines.node must be ${engine}`);
     if (manifest.publishConfig?.access !== 'public')
       problems.push(`${at}: publishConfig.access must be public`);
-    for (const field of [
-      'peerDependencies',
-      'optionalDependencies',
-      'bundleDependencies',
-      'bundledDependencies',
-    ] as const)
+    for (const field of ['peerDependencies', 'bundleDependencies', 'bundledDependencies'] as const)
       if (manifest[field] !== undefined) problems.push(`${at}: ${field} are not part of a release`);
+    // The one optional dependency a release knows: a platform package of record 0017 decision 13
+    // (`@temrax/keeper-<platform>`), pinned to the release's version. Packing those packages is a
+    // step of its own; until it exists, npm skips an optional package it cannot find.
+    for (const [dependency, spec] of Object.entries(manifest.optionalDependencies ?? {}))
+      if (!PLATFORM_PACKAGE.test(dependency) || spec !== `workspace:${manifest.version}`)
+        problems.push(
+          `${at}: an optional dependency must be a platform package pinned as workspace:${manifest.version}`,
+        );
     for (const [dependency, spec] of Object.entries(manifest.dependencies ?? {})) {
       if (EXCLUDED_DEPENDENCIES.includes(dependency))
         problems.push(`${at}: ${dependency} must not be a core dependency`);

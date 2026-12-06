@@ -25,6 +25,7 @@ import { executionDefaults, type ExecutionSettings } from '@temrax/core/executio
 import { openSlots, SlotRefusal } from '../src/index.ts';
 import { realProbe } from './support/probe.ts';
 import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
+import { provisionCurrentHelper } from '../../supervisor/src/host.ts';
 
 type Slots = ReturnType<typeof openSlots>;
 type Hold = Awaited<ReturnType<Slots['acquire']>>;
@@ -684,6 +685,12 @@ async function waitUntil(condition: () => boolean, ms: number, what: string): Pr
 
 // ---------------------------------------------------------------------------------------------
 // 0. The oracle itself: it flags what claim 10 forbids and passes a lawful sequence.
+
+// Every case below runs the helper of this process's store; the run names it (digest and path).
+test('the helper these cases run', helperOptions(), (t) => {
+  const { path, sha256 } = provisionCurrentHelper();
+  t.diagnostic(`helper ${sha256} ${path}`);
+});
 
 test('oracle self-check: the counter flags what claim 10 forbids', helperOptions(), () => {
   const id = (n: number): string => n.toString(16).padStart(32, '0');

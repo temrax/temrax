@@ -65,11 +65,11 @@ command cannot receive. The slots package uses this entry and never branches on 
 
 ## Helper failures
 
-Each platform runs a native helper (Windows `keeper.exe`, built with the inbox .NET compiler;
-Linux the keeper built with `cc`). A helper call that does not start or gives no usable answer
-keeps what Node and the operating system reported, unchanged: the call (`birth`, `identity`,
-`seal`, `cleanup`, `stream`, `file`, `keeper`, or a provisioning step `owner`, `owner-check`,
-`compiler`, `compile`, `verify`),
+Each platform runs a helper of its own (Windows: `keeper.py` on the `python.exe` of the pinned
+CPython embeddable runtime, below; Linux: the keeper built with `cc`). A helper call that does not
+start or gives no usable answer keeps what Node and the operating system reported, unchanged: the
+call (`birth`, `identity`, `seal`, `cleanup`, `stream`, `file`, `keeper`, or a provisioning step
+`provision`, `owner`, `owner-check`, `compiler`, `compile`, `verify`),
 the executable, Node's error code and number, the exit status or signal, and the first line of the
 helper's error output.
 
@@ -89,20 +89,36 @@ state then shows the reservation retired (`launch-failed`) or the tree cleaned u
 (`crash-cleanup`). A launch that failed on its helper is not waited out: when the first
 cancellation proves neither, the end stays unconfirmed and blocks the job directory. An
 `unconfirmed` state carries `helper` when a helper failure left it unproven. Nothing is retried; a
-failed helper build stays recorded and is the answer to every later provisioning of its version.
+failed helper build or verification stays recorded and is the answer to every later provisioning
+of its version.
 `identityProbe().lastFailure()` names the failure behind an `unknown` answer. `exerciseHelper()`
 runs the helper verbs from the current version in the helper store, and `policyContext()` reads the Smart App Control state
 as context only.
 
 ## Helper store
 
-The native helper is one versioned artifact per user and platform variant. The helper store is
-the folder `TEMRAX_HELPER_STORE` names (an absolute, normalized path) or `.temrax/helpers` in the
+The helper is one versioned artifact per user and platform variant. The helper store is the
+folder `TEMRAX_HELPER_STORE` names (an absolute, normalized path) or `.temrax/helpers` in the
 user's home folder; tests give each test process a store of its own. Below it one folder per
-variant (`win32-x64`, `linux-x64`, `linux-arm64`) holds one folder per version, named by the
-SHA-256 of the variant, the embedded source, the compiler's identity (Windows: path, digest and
-time of `csc.exe`; Linux: `cc -v`) and the flags: the executable, its `sha256` and, on Windows, the
-source it was built from. Store folders are created with an access of their own (Windows: only the
+variant (`win32-x64-python`, `linux-x64`, `linux-arm64`) holds one folder per version, with the
+version's digest in `sha256`.
+
+- **Windows (record 0017, amendment of 2026-12-06).** The keeper is `keeper.py`, run by the
+  unchanged, publisher-signed `python.exe` of the pinned CPython embeddable runtime as
+  `python.exe -I -S -B keeper.py <verb> …` (isolated, without `site`, writing no bytecode). Both
+  come only from the installed platform package `@temrax/keeper-win32-x64`, found through the
+  module resolver; the supervisor pins the runtime's 39 files and `keeper.py` by SHA-256
+  (`src/windows/runtime-pin.ts`). A version, named by the SHA-256 of the variant and the pins,
+  holds exactly those 40 files; its digest is the SHA-256 of their manifest (`<name> <sha256>`
+  lines, sorted), and only the pinned manifest's digest may run. Nothing is compiled. A missing
+  runtime refuses `helper-runtime-missing` and one that differs from the pins
+  `helper-runtime-changed`, before any reservation and without a record: in a checkout,
+  `node scripts/keeper-runtime.ts install` puts the pinned runtime into the platform package, the
+  only step that downloads it.
+- **Linux.** A version is named by the SHA-256 of the variant, the embedded source, the compiler's
+  identity (`cc -v`) and the flags, and holds the executable; its digest is the executable's.
+
+Store folders are created with an access of their own (Windows: only the
 user) and checked like job directories (owned by the user, writable by no one else, not redirected).
 
 - **Elevated shells (Windows).** An elevated process gives new folders to the Administrators
@@ -123,12 +139,14 @@ user) and checked like job directories (owned by the user, writable by no one el
   SHA-256; `jobArtifact(ticket)` reads it) and register a reference beside the versions.
   `inspect`, `reap`, `cancel` and the next start's check of the previous job run exactly the
   recorded version; a missing, changed, incomplete or misplaced one leaves the end `unconfirmed`
-  with reason `artifact-unavailable`. A generation started before versions were recorded is inspected with the
-  current version. Keepers, records and the first cause stay per job.
+  with reason `artifact-unavailable`. A generation started before versions were recorded, or
+  recorded with the retired Windows keeper compiled at run time (`win32-x64/<key>/keeper.exe`), is
+  inspected with the current version; the retired executable never runs again. Keepers, records and the first cause stay per job.
 - **One check before every run.** A job's start, its recovery and the identity probe run a
   version only after one check: the path is a version folder's executable of the variant, the
   variant and version folders pass the ownership and redirection check, the version's `sha256`
-  file names the expected digest, and the file has that digest now. The identity probe repeats
+  file names the expected digest (on Windows the pinned one), and the version's content has that
+  digest now: on Windows every one of its 40 files, and no other file beside them. The identity probe repeats
   it before every call. A recorded failed build answers before any version of its key.
 - **Pruning** (after a new version is published) removes a version only when it is not the current
   one, is at least a week old and no job that may still need it references it: a

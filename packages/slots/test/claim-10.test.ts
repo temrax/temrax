@@ -15,6 +15,7 @@ import { openSlotsWith } from '../src/slots.ts';
 import { SlotRefusal } from '../src/refusal.ts';
 import { settings, stateRoot } from './support/world.ts';
 import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
+import { provisionCurrentHelper } from '../../supervisor/src/host.ts';
 
 const script = fileURLToPath(new URL('./support/contender.ts', import.meta.url));
 type Slots = Parameters<typeof settings>[0];
@@ -85,6 +86,12 @@ const noViolation = (all: Contender[]) =>
     all.filter((contender) => contender.has('violation')).map((c) => c.lines),
     [],
   );
+
+// Every case below runs the helper of this process's store; the run names it (digest and path).
+test('the helper these cases run', helperOptions(), (t) => {
+  const { path, sha256 } = provisionCurrentHelper();
+  t.diagnostic(`helper ${sha256} ${path}`);
+});
 
 test(
   'N+1 contenders: N hold at once, the next waits, the twin within capacity succeeds',
