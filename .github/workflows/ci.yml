@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # A draft pull request starts nothing: every job below skips it, and CI runs once the pull
+  # request is marked ready (`ready_for_review`) and on every push while it is ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -58,6 +61,7 @@ jobs:
 
   static:
     name: static
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -90,7 +94,7 @@ jobs:
   test-part:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of 3)
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -157,7 +161,7 @@ jobs:
   test:
     name: test (${{ matrix.line }})
     needs: [tree-check, test-part]
-    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions: {}
@@ -176,6 +180,7 @@ jobs:
 
   secrets:
     name: secrets
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -208,11 +213,42 @@ jobs:
         shell: bash
         run: PATH="$RUNNER_TEMP:$PATH" node .githooks/temrax-hook.ts scan-history HEAD
 
-  # Not a required check: shows what a release would publish, and publishes nothing.
+  # Pull requests only. `release-dry-run` has something to find only when the pull request changes the
+  # shipped sources, the manifests and lock file, the build configuration, the release tooling or the
+  # job itself; otherwise `relevant` is false and the job is skipped. Any doubt (an empty or
+  # unreadable change list, an error) leaves `relevant` true. The decision is
+  # scripts/ci/release-scope.ts. The job reads only.
+  release-scope:
+    name: release-scope
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      relevant: ${{ steps.scope.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Decide whether the pull request can change what release-dry-run checks
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/release-scope.ts
+
+  # Not a required check: shows what a release would publish, and publishes nothing. Skipped when a
+  # verified push repeats a green run (`tree-check`) and when a pull request leaves it nothing to
+  # find (`release-scope`); a failed or cancelled deciding job runs it.
   release-dry-run:
     name: release-dry-run
-    needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    needs: [tree-check, release-scope]
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && !(needs.release-scope.result == 'success' && needs.release-scope.outputs.relevant == 'false') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -246,7 +282,7 @@ jobs:
   resources-docker:
     name: resources-docker
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -278,7 +314,7 @@ jobs:
   synthetic-suite:
     name: synthetic-suite
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -323,7 +359,7 @@ jobs:
   windows-test-part:
     name: windows-test (part ${{ matrix.part }} of 8)
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -344,6 +380,17 @@ jobs:
         run: node -e "require('node:assert/strict').equal(require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),process.env.GITHUB_SHA)"
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
+      # The Windows keeper runs on the pinned CPython embeddable runtime (record 0017, amendment of
+      # 2026-12-06). The cache keeps only the archive; the install step checks the archive and every
+      # file against the pins on every run.
+      - name: Cache the archive of the Windows keeper runtime
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\keeper-runtime-cache
+          key: keeper-runtime-${{ hashFiles('packages/supervisor/src/windows/runtime-pin.ts') }}
+      - name: Install the pinned runtime of the Windows keeper
+        shell: pwsh
+        run: node scripts/keeper-runtime.ts install --cache "$env:RUNNER_TEMP\keeper-runtime-cache"
       - name: Run the package tests
         # The supervisor accepts only a slot folder that its user owns, under its long path name.
         # The runner names the temporary folder by its short (8.3) path, and as an elevated
@@ -387,7 +434,7 @@ jobs:
   windows-test:
     name: windows-test
     needs: [tree-check, windows-test-part]
-    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions: {}
@@ -403,7 +450,7 @@ jobs:
   windows-proof:
     name: windows-proof
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 5
     permissions:
@@ -415,11 +462,24 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.13.1
       - name: Verify the checked-out commit
         run: node -e "require('node:assert/strict').equal(require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),process.env.GITHUB_SHA)"
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      # The Windows keeper runs on the pinned CPython embeddable runtime (record 0017, amendment of
+      # 2026-12-06). The cache keeps only the archive; the install step checks the archive and every
+      # file against the pins on every run.
+      - name: Cache the archive of the Windows keeper runtime
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}\keeper-runtime-cache
+          key: keeper-runtime-${{ hashFiles('packages/supervisor/src/windows/runtime-pin.ts') }}
+      - name: Install the pinned runtime of the Windows keeper
+        run: node scripts/keeper-runtime.ts install --cache "%RUNNER_TEMP%\keeper-runtime-cache"
       - name: Measure Windows process supervision
         run: node scripts/windows-proof/run.ts
       - name: Prove Windows job containment on the reference runtime

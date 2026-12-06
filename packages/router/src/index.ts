@@ -24,6 +24,7 @@ export { ProviderRegistry } from './registry.ts';
 export { Secret, redactor } from './secret.ts';
 export type { Redactor } from './secret.ts';
 export { AUDIT_REASONS, OPERATIONS, OUTCOMES, ROUTES } from './types.ts';
+export { AUDIT_VERSION } from './launchers/script-audit.ts';
 export type {
   AttemptRelease,
   AttemptReport,
@@ -34,6 +35,7 @@ export type {
   Operation,
   Outcome,
   ProviderAdapter,
+  ReadConfinementSpec,
   Route,
   SpendLimit,
   SpendRates,
@@ -45,13 +47,21 @@ export { claudeCliProvider, CLAUDE_EFFORTS } from './providers/claude-cli.ts';
 export type { ClaudeCliOptions } from './providers/claude-cli.ts';
 export {
   codexArgs,
+  codexBuilderDigest,
   codexCliProvider,
   codexConfig,
+  codexNonStrictConfig,
   CODEX_EFFORTS,
   GLOB_DEPTH,
   LOGIN_STATUS,
+  TOOLS_OFF,
 } from './providers/codex-cli.ts';
-export type { CodexCliOptions, CodexProfile, ModelEvidence } from './providers/codex-cli.ts';
+export type {
+  CodexCliOptions,
+  CodexConfinement,
+  CodexProfile,
+  ModelEvidence,
+} from './providers/codex-cli.ts';
 export {
   DEFAULT_BASE_URL,
   DEFAULT_LIMITS,

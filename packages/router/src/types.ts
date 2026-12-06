@@ -118,6 +118,12 @@ export interface ToolCall {
   readonly reason?: AuditReason;
 }
 
+// The read confinement of a CLI adapter that reads a checkout: the allow-list sandbox of the bound
+// view (`strict`), or the client's own read-only mode with credential files denied as a best effort.
+export type ReadConfinementSpec =
+  | { readonly kind: 'strict' }
+  | { readonly kind: 'non-strict'; readonly credentials: readonly string[] };
+
 // A provider adapter: one transport for one provider and one kind of billing. `switchReasons`
 // lists, per operation, the outcomes after which an API attempt may switch to the same
 // provider's subscription; only API adapters may declare them.
@@ -146,6 +152,8 @@ export interface ProviderAdapter {
   readonly switchReasons?: Readonly<Partial<Record<Operation, readonly Outcome[]>>>;
   // True when every completed attempt reports its tool calls (`AttemptReport.toolCalls`).
   readonly toolTrace?: boolean;
+  // The read confinement the adapter runs its client under; absent means `strict`.
+  readonly confinement?: ReadConfinementSpec;
   attempt(request: AttemptRequest): Promise<AttemptReport>;
 }
 

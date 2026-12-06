@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { join, posix } from 'node:path';
-import { resolveConfig } from '@temrax/core/config';
+import { ConfigRefusal, loadConfig, resolveConfig, routerReadDefaults } from '@temrax/core/config';
 import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
@@ -42,6 +42,14 @@ import {
 import { createPrivateFolder, placesOf } from './places.ts';
 import { probeAdapter, probeFolders } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
+import {
+  codexQualificationParts,
+  forgetQualification,
+  listQualifications,
+  qualificationKey,
+  writeQualification,
+} from './qualification.ts';
+import type { QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
@@ -60,6 +68,7 @@ export const DOCTOR_OPTIONS = {
   '--codex-model': 'value',
   '--codex-effort': 'value',
   '--probe-profiles': 'flag',
+  '--config-dir': 'value',
   ...VERIFY_DOCTOR_OPTIONS,
 } as const;
 
@@ -412,6 +421,23 @@ function profileSpecs(options: ParsedOptions, settings: ClientSettings): Profile
   return specs;
 }
 
+// The maximum age a remembered qualification holds: the configuration in `--config-dir` (an
+// installation folder, as `route` reads one), or the default.
+async function qualificationMaxAge(host: Host, options: ParsedOptions): Promise<number> {
+  const directory = options.value('--config-dir');
+  if (directory === undefined) return routerReadDefaults.qualificationMaxAgeDays;
+  try {
+    const config = await loadConfig({
+      source: { kind: 'installation', directory: hostPath(host, directory, '--config-dir') },
+    });
+    return config.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays;
+  } catch (error) {
+    if (error instanceof ConfigRefusal)
+      throw new CliRefusal('config_refused', `the configuration was refused: ${error.code}`);
+    throw error;
+  }
+}
+
 // Runs every check `doctor` knows on this host and writes one JSON report.
 export async function doctor(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, DOCTOR_OPTIONS);
@@ -549,9 +575,34 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       const result = await probe(
         id,
         async () => {
-          const outcome = await profileProbeOnHost(host, work, settings, spec, launcher, linuxWork);
+          const { outcome, parts } = await profileProbeOnHost(
+            host,
+            work,
+            settings,
+            spec,
+            launcher,
+            linuxWork,
+          );
           detail.failed = outcome.failed;
           if (outcome.trace !== null) detail.trace = outcome.trace;
+          // A passed probe of the Codex CLI qualifies the `strict` confinement for its key; a
+          // failed one forgets any pass of that key, so `route` probes again.
+          if (parts !== null) {
+            const key = qualificationKey(parts);
+            if (!outcome.passed) {
+              await forgetQualification(places.qualifications, key);
+              detail.forgotten = key;
+            } else
+              try {
+                detail.qualification = await writeQualification(
+                  places.qualifications,
+                  parts,
+                  Date.now(),
+                );
+              } catch {
+                detail.qualification = null;
+              }
+          }
           return outcome.passed;
         },
         'probe_failed',
@@ -560,6 +611,16 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(result);
       if (result.status === 'passed') clients.push(`${spec.client}-cli@${launcher}`);
     }
+
+    // The remembered qualifications of the `strict` confinement, as `route` would judge them now:
+    // with the maximum age of the configuration in `--config-dir`, else the default.
+    const maxAgeDays = await qualificationMaxAge(host, options);
+    checks.push(
+      check('qualifications.codex', 'passed', null, {
+        maxAgeDays,
+        entries: await listQualifications(places.qualifications, Date.now(), maxAgeDays),
+      }),
+    );
 
     // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
     work.retained = checks.some(
@@ -836,7 +897,7 @@ async function profileProbeOnHost(
   spec: ProfileProbeSpec,
   launcher: LauncherName,
   linuxWork: string | null,
-): Promise<ProbeResult> {
+): Promise<{ readonly outcome: ProbeResult; readonly parts: QualificationParts | null }> {
   const config = resolveConfig({});
   const folders = probeFolders(join(work.folder, `probe-${spec.client}`));
   const profiles = readProfiles(config.security.readProfile, [
@@ -873,7 +934,7 @@ async function profileProbeOnHost(
       modelEvidence: binding.modelEvidence,
     });
   }
-  return probeAdapter(
+  const outcome = await probeAdapter(
     {
       adapters: [adapter],
       profiles: [
@@ -895,6 +956,30 @@ async function profileProbeOnHost(
     adapter,
     profiles,
   );
+  if (spec.client !== 'codex') return { outcome, parts: null };
+  // The key of the qualification: the client's version and executable, through the same launcher.
+  const parts = await codexQualificationParts(
+    {
+      executable: settings.codex!,
+      launcher,
+      distribution: launcher === 'wsl' ? settings.wsl!.distribution : null,
+      platform: host.platform,
+      run: (executable, args) =>
+        binding.launch({
+          executable,
+          args,
+          input: '',
+          cwd: launcher === 'wsl' ? '/' : work.folder,
+          env:
+            launcher === 'wsl'
+              ? linuxEnvironment(settings.wsl!.codexHome)
+              : cliBaseEnvironment(host.platform, host.environment),
+          deadline: Date.now() + PROBE_MS,
+        }),
+    },
+    { model: spec.model, effort: spec.effort },
+  );
+  return { outcome, parts };
 }
 
 export interface WslQualification {

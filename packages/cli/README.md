@@ -37,13 +37,14 @@ A finished review that requests changes (1) is never confused with a job that co
 Every place derives from the home folder of the user who runs the CLI. No option, environment
 variable or repository file moves them.
 
-| Place                               | Content                                                                     |
-| ----------------------------------- | --------------------------------------------------------------------------- |
-| `<home>/.temrax/keys.env`           | The only key file the CLI reads                                             |
-| `<home>/.temrax/state/slots/git`    | Supervisor job directory of the Git reader                                  |
-| `<home>/.temrax/state/slots/native` | The one supervisor job directory every native CLI reviewer shares           |
-| `<home>/.temrax/state/checkouts`    | Fresh read-only checkouts of each CLI attempt and the profile probe's files |
-| `<home>/.temrax/state/execution`    | The slot state of `temrax slot`, its job directories and the operator log   |
+| Place                                 | Content                                                                            |
+| ------------------------------------- | ---------------------------------------------------------------------------------- |
+| `<home>/.temrax/keys.env`             | The only key file the CLI reads                                                    |
+| `<home>/.temrax/state/slots/git`      | Supervisor job directory of the Git reader                                         |
+| `<home>/.temrax/state/slots/native`   | The one supervisor job directory every native CLI reviewer shares                  |
+| `<home>/.temrax/state/checkouts`      | Fresh read-only checkouts of each CLI attempt and the profile probe's files        |
+| `<home>/.temrax/state/qualifications` | The remembered qualifications of the `strict` read confinement, one record per key |
+| `<home>/.temrax/state/execution`      | The slot state of `temrax slot`, its job directories and the operator log          |
 
 On Windows the CLI creates `state` with an access list of its own that only the current user can
 write; the supervisor refuses a job directory that others can write. A job directory is the folder
@@ -73,7 +74,7 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 ```text
 temrax route --repository <dir> --base <commit> --candidate <commit> --role <role>
              --prompt-file <file> --result <new file> [--answer <new file>]
-             [--probe-record <new file>]
+             [--probe-record <new file>] [--read-confinement strict|non-strict]
              [--operation review|role] [--route api-first|subscription-only]
              [--config-dir <dir>] [--caller-provider <provider>] [--git <file>]
              [--claude <file>] [--codex <file>] [--codex-home <dir>] [--launcher native|wsl]
@@ -120,11 +121,36 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    (`sandbox_permissions`, `justification`, `prefix_rule`, `additional_permissions`) make a call
    unaudited, with a reason code. Otherwise the job is blocked (`probe_failed`) before the request
    reaches any CLI.
+
+   **Read confinement.** The Codex CLI runs under the read confinement profile of
+   `router.readConfinement` (configuration version 4) or of `--read-confinement`, which only a
+   version-4 configuration accepts; absent, `strict`. Under `strict` the probe of the Codex CLI is
+   not repeated before every review: a passed probe is remembered in
+   `<home>/.temrax/state/qualifications`, one record per key: the client's `--version` answer; the
+   digest of every file of its installation (natively every file below the installation root of
+   the executable's resolved path: the package around its `bin` folder when the folder above holds
+   a package manifest, with the resources and helper binaries beside `bin`, else the executable's
+   own folder; in WSL every file of the package the launcher
+   link resolves to, with its vendored binaries, and the system's `/usr/bin/bwrap`); launcher,
+   distribution and sandbox backend; model and effort; and the digest of how Temrax builds the
+   profile, audits the trace, words the probe and judges it. The operating system's own isolation
+   and libraries outside the installation are not in the key; the maximum age bounds how long a
+   pass outlives a change there. A record read exactly and younger than
+   `router.qualificationMaxAgeDays` (default 7) lets the client start without a model call;
+   otherwise the probe runs, and only a pass is remembered. A failed probe blocks the job with its
+   checks and trace and forgets any pass of its key. Under `non-strict` the Codex CLI starts without
+   a probe in the client's own read-only mode: the whole file system readable, nothing written, no
+   network, and a fixed deny list of credential files as a best effort (Temrax's key file, the job's
+   Codex login and the user's own when it is another file, the home's Claude login when present). Claim 5 does not hold for such a job.
+   The Claude CLI is probed per job under either profile.
+
 7. **Dispatch and result**: the router runs the job under the configuration's limits and writes
    `--result` (a new file only). `--answer` receives the redacted answer text, when there is one.
    `--probe-record` (a new file only) receives the job's probe record: `schemaVersion` 1, the read
-   profile (`strict`) and each probe the job ran with its channel, billing, model, effort, whether it
-   passed, the checks that failed (`adapter`, `profile`, `credential`, `attempt`, `completed`,
+   confinement (`strict` or `non-strict`) and each probe the job ran with its channel, billing,
+   model, effort, its qualification (`remembered` with its time, `qualified`, `probed` when its key
+   could not be learned, `failed`, or null for an adapter probed per job), whether it passed, the
+   checks that failed (`adapter`, `profile`, `credential`, `attempt`, `completed`,
    `model`, `checkout`, `answer`, `trace`) and the client's trace (counts, other tool names and the
    reason codes of unaudited calls; a tool name only from the client's known tool names, any other
    as `other`; no path, file text or model text). `result.json` stays at version 1. The result,
@@ -159,7 +185,7 @@ looked up on the search path: `--git`, else the platform's usual place
 temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <dir>]
               [--launcher native|wsl] [--wsl-… as for route]
               [--claude-model <model> --claude-effort <effort>]
-              [--codex-model <model> --codex-effort <effort>] [--probe-profiles]
+              [--codex-model <model> --codex-effort <effort>] [--probe-profiles] [--config-dir <dir>]
               [--verify-repository <dir> [--verify-base <commit>]]
 ```
 
@@ -193,7 +219,8 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                                                                                                                                                                                                                                                                                                                              |
 | `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                      |
 | `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block                                                                                                                                                                        |
-| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace                                                                                                                                                                                                                                                     |
+| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace; a passed probe of the Codex CLI is remembered as the qualification of its key (`qualification` names the key), a failed one forgets any pass of that key (`forgotten`)                                                                             |
+| `qualifications.codex`                | Always passes: the detail lists each remembered qualification of the `strict` read confinement with its state as `route` would judge it now (`valid`, `expired` after the maximum age of the configuration in `--config-dir` or else 7 days, or `refused` when its record does not read exactly), its key parts and its time                                                                                                                                 |
 | `verify.configuration`                | With `--verify-repository`: the repository's own Git configuration holds no key that could steer Git, and `temrax.config.json` at `--verify-base` (default the checkout's `HEAD`) is read through Git and resolved; the detail names its version, whether the evidence section is `configured` or the `defaults`, the adapter, the check kinds, the effect level, the unknown policy, the store, the approval ref and the slot state folder verify runs take |
 | `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                                                   |
 | `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                |

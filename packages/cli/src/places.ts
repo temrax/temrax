@@ -12,6 +12,8 @@ export interface Places {
   // The CLI's persistent state: the supervisor's job directories, fresh review checkouts and the
   // slot state of `temrax slot` (below `execution`).
   readonly state: string;
+  // The remembered qualifications of the `strict` read confinement, one file per key.
+  readonly qualifications: string;
   // The supervisor's job directory of the Git reader (`slots` in its path names no slot).
   readonly gitJobDirectory: string;
   // The one job directory of the supervisor every native CLI reviewer shares, whatever its billing.
@@ -32,6 +34,7 @@ export function placesOf(home: string): Places {
     gitJobDirectory: join(state, 'slots', 'git'),
     nativeJobDirectory: join(state, 'slots', 'native'),
     checkouts: join(state, 'checkouts'),
+    qualifications: join(state, 'qualifications'),
   };
 }
 

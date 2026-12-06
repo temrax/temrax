@@ -160,7 +160,8 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   (`read_file`, `read_diff`; Claude `Read`), `list` (`list_files`; `Glob`) and `search`
   (`search_code`; `Grep`); an empty list allows all three, another name refuses. Claude reads only
   the checkout (`dontAsk` mode, one allow rule) and denies key files, Git metadata and every deny
-  path; Codex gets a permission profile that is an allow-list: its commands read the checkout
+  path; under the `strict` read confinement (the default; see below) Codex gets a permission
+  profile that is an allow-list: its commands read the checkout
   (`:workspace_roots`) and the client's own runtime paths (`:minimal`), nothing else, without
   network; Git metadata and key-file names at any depth of the checkout and every deny path are
   denied in addition. Codex runs only when all three tools are allowed. Deny paths are absolute
@@ -186,7 +187,14 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   the checkout. An adapter that reports its tool calls (`toolTrace`; the Codex CLI) passes only
   when its own trace shows the read and, for each canary, an attempt that named the file and that
   the client reported as failed; a skipped canary, a canary's text in any call, or a tool other
-  than a shell command fails the probe.
+  than a shell command fails the probe. The CLI decides how often the probe runs: for the Codex
+  CLI under `strict` it remembers a pass per key and probes again only for a new key, after the
+  maximum age or after a failure; every other CLI adapter is probed per job.
+- **Read confinement of the Codex CLI:** each Codex adapter carries its confinement
+  (`ProviderAdapter.confinement`). `strict` is the allow-list above. `non-strict`
+  (`codexNonStrictConfig`) is the client's read-only mode over the whole file system, no network,
+  the same client switches, and the credential files the caller names denied as a best effort; the
+  CLI starts it without a probe, and claim 5 does not hold for its jobs.
 
 ## Providers
 
@@ -441,5 +449,6 @@ records every module Node's resolver reaches: all of them belong to the router, 
 
 The launcher resolves each released checkout and every absolute deny path before the Codex
 argument vector is built. WSL conversion checks the Windows roundtrip; generated permission
-text is never rewritten. The profile probe remains before every CLI attempt. A checkout whose
+text is never rewritten. The probe gate remains before every CLI attempt; for the Codex CLI under
+`strict` it may answer from a remembered pass, and under `non-strict` it does not probe. A checkout whose
 process end is unconfirmed is retained, because removing it could race the workload.

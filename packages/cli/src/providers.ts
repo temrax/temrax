@@ -6,7 +6,13 @@ import {
   responsesApiProvider,
   wslLauncher,
 } from '@temrax/router';
-import type { Launcher, ModelProfile, ProviderAdapter, Transport } from '@temrax/router';
+import type {
+  CodexConfinement,
+  Launcher,
+  ModelProfile,
+  ProviderAdapter,
+  Transport,
+} from '@temrax/router';
 import type { WslOptions } from '@temrax/supervisor/execution';
 
 export const LAUNCHERS = ['native', 'wsl'] as const;
@@ -34,6 +40,8 @@ export interface AdapterInput {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly transport: Transport;
   readonly maxBudgetUsd: number;
+  // The read confinement of the Codex CLI, stated by every caller.
+  readonly codexConfinement: CodexConfinement;
 }
 
 export interface Adapters {
@@ -135,6 +143,7 @@ export function jobAdapters(input: AdapterInput): Adapters {
         environment: launcher === 'wsl' ? linuxEnvironment(wsl!.codexHome) : input.environment,
         launch: binding.launch,
         modelEvidence: binding.modelEvidence,
+        confinement: input.codexConfinement,
       });
       adapters.push(adapter);
       launchers.set(adapter, binding);
