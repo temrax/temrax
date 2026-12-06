@@ -163,16 +163,20 @@ run by the unchanged, publisher-signed `python.exe` of the official CPython embe
 for x64 ([proof](../../delivery/windows-python-keeper-proof.md)). Decisions 12, 13 and 18 keep their
 text; for Windows they read as follows from this date. The runtime's files and `keeper.py` are
 pinned by SHA-256 in the installed release and checked before every start; any other file is
-refused, as decision 13 and record 0009, decision 11 require for a helper. Temrax ships no native
-binary of its own on Windows: the only executable images it starts there are the runtime
-publisher's signed files, unchanged. Decision 13's own prebuilt helpers, signed or with provenance
-as it states, therefore apply to Linux and macOS only; the signing provider of decision 18 concerns
-macOS alone. Under decision 14 Smart App Control and App Control judge the runtime's files, not the
-script; an App Control policy admits the keeper through a rule for the runtime's signer, and the
-evidence column of decision 6 reads so for Windows x64. Python security releases are taken up
-through Temrax releases: a new runtime version is a new pin in a new Temrax release, never an update
-in place. Until the package that ships the keeper lands, today's runtime compilation stays in effect
-under decision 12. The claim 9 contract of decision 5 and the mechanism of decision 6 are unchanged.
+refused, as decision 13 and record 0009, decision 11 require for a helper. They come through the
+regular package distribution: decision 13's separate package for Windows x64 carries the runtime's
+files unchanged together with `keeper.py`. No job path downloads the runtime, and a missing package
+is refused as decision 13 states; the proof's download into a cache served the proof only. Temrax
+ships no native binary of its own on Windows: the only executable images it starts there are the
+runtime publisher's signed files, unchanged. Decision 13's own prebuilt helpers, signed or with
+provenance as it states, therefore apply to Linux and macOS only, and the signing provider of
+decision 18 concerns macOS alone. Under decision 14 Smart App Control and App Control judge the
+runtime's files, not the script; an App Control policy admits the keeper through a rule for the
+runtime's signer, and the evidence column of decision 6 reads so for Windows x64. Python security
+releases are taken up through Temrax releases: a new runtime version is a new pin in a new Temrax
+release, never an update in place. This amendment changes no product path. Until the package that
+ships the keeper lands, today's runtime compilation stays in effect under decision 12. The claim 9
+contract of decision 5 and the mechanism of decision 6 are unchanged.
 
 ### Options considered
 

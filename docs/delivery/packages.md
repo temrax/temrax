@@ -137,6 +137,6 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## Windows keeper on signed CPython
 
-| ID  | Title                                                       | Requirements              | Status      | PR  |
-| --- | ----------------------------------------------------------- | ------------------------- | ----------- | --- |
-| K0  | Record 0017 amendment: the Windows keeper on signed CPython | REQ-SUP-001, REQ-DIST-014 | in_progress | –   |
+| ID  | Title                                                       | Requirements              | Status    | PR                                               |
+| --- | ----------------------------------------------------------- | ------------------------- | --------- | ------------------------------------------------ |
+| K0  | Record 0017 amendment: the Windows keeper on signed CPython | REQ-SUP-001, REQ-DIST-014 | delivered | [105](https://github.com/temrax/temrax/pull/105) |
