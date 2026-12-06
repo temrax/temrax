@@ -6,6 +6,7 @@ import {
   claudeCliProvider,
   codexArgs,
   codexConfig,
+  codexNonStrictConfig,
   GLOB_DEPTH,
   decide,
   INSTRUCTIONS,
@@ -332,6 +333,24 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
   const args = h.commands[1]!.args;
   assert.ok(args.includes('approval_policy="never"') && args.includes('web_search="disabled"'));
   assert.ok(!args.includes('-s') && !args.includes('--sandbox'));
+});
+
+test('codex-cli: the non-strict confinement runs the read-only profile with the named credentials denied', async () => {
+  const h = launcher([ran('Logged in using ChatGPT'), ran(codexStream('success'))]);
+  const credentials = ['/srv/example/keys.env', '/srv/example/codex/auth.json'];
+  const adapter = codexCliProvider({
+    executable: EXECUTABLE,
+    environment: { PATH: '/usr/bin' },
+    launch: h.launch,
+    modelEvidence: async () => ({ model: 'example-gpt-large', effort: 'high' }),
+    confinement: { kind: 'non-strict', credentials },
+  });
+  const result = await adapter.attempt(request({ model: 'example-gpt-large' }));
+  assert.equal(result.outcome, 'completed');
+  assert.deepEqual(
+    h.commands[1]!.args,
+    codexArgs(WORKDIR, 'example-gpt-large', 'high', codexNonStrictConfig(credentials)),
+  );
 });
 
 test('codex-cli: the login decides by exit code only, whatever either stream says', async () => {
