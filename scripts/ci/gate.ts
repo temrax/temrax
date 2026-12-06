@@ -7,16 +7,16 @@
 // GitHub Actions), GITHUB_STEP_SUMMARY (optional).
 //
 // One check, two meanings, by event:
-//   - pull_request in queue mode: admission to the merge queue only. The plan confirmed an open,
-//     non-draft pull request into `main` at its current head. No suite ran and the gate claims none.
-//   - pull_request in legacy mode, and merge_group: every obligation the plan named for this commit
-//     ran and succeeded. The plan names them from the change set (scripts/ci/select.ts); `static`
-//     and `secrets` are the minimum of every such run.
+//   - pull_request: admission to the merge queue only. The plan confirmed an open, non-draft pull
+//     request into `main` at its current head, and a merge queue in front of `main`. No suite ran
+//     and the gate claims none.
+//   - merge_group: every obligation the plan named for this commit ran and succeeded. The plan
+//     names them from the change set (scripts/ci/select.ts); `static` and `secrets` are the minimum.
 //
 // The gate is red when the planner did not succeed; when its contract is unreadable, names another
 // event or commit, misses an obligation, names an unknown one, falls short of the event's minimum or
 // disagrees with the job outputs the jobs were started by (the flags, the Linux test files and their
-// matrix); when a required job did not succeed
+// matrix, the type check and gitleaks steps); when a required job did not succeed
 // (failed, cancelled, skipped or missing); when a job ran that the plan did not require; and when the
 // gate sees a job it does not know or misses one. "Every need is success or skipped" is never
 // enough: a job skipped by mistake would pass.
@@ -40,8 +40,7 @@ export const OBLIGATIONS = [
 ] as const;
 
 export type Obligation = (typeof OBLIGATIONS)[number];
-export type Mode = 'legacy' | 'queue';
-export type PlannedEvent = 'pull_request' | 'merge_group' | 'push';
+export type PlannedEvent = 'pull_request' | 'merge_group';
 
 export interface Admission {
   readonly admitted: boolean;
@@ -50,20 +49,19 @@ export interface Admission {
 
 /** What the plan job promises for one run; written by scripts/ci/plan.ts. */
 export interface Contract {
-  readonly version: 3;
+  readonly version: 4;
   readonly event: PlannedEvent;
   /** The commit of the run (`github.sha`): the merge commit of a pull request, the group head. */
   readonly sha: string;
-  /** Pull requests and pushes only; a merge group is checked the same in both modes. */
-  readonly mode: Mode | null;
-  /** Pull requests in queue mode only. */
+  /** Pull requests only. */
   readonly admission: Admission | null;
   readonly jobs: Readonly<Record<Obligation, boolean>>;
   /** The Linux test files `test-part` runs; null for the whole suite or when it does not run. */
   readonly linuxTests: readonly string[] | null;
   /** The package test files of each `windows-test-part` part; null when it does not run. */
   readonly windowsParts: readonly (readonly string[])[] | null;
-  readonly treeCheck: boolean;
+  /** Whether `static` runs the full type check; false only for a change of Markdown alone. */
+  readonly typecheck: boolean;
   /** Why each job is or is not required, for the run summary. */
   readonly reasons: readonly string[];
 }
@@ -80,12 +78,11 @@ const CONTRACT_KEYS = [
   'version',
   'event',
   'sha',
-  'mode',
   'admission',
   'jobs',
   'linuxTests',
   'windowsParts',
-  'treeCheck',
+  'typecheck',
   'reasons',
 ];
 
@@ -138,6 +135,34 @@ export function linuxPartsOf(linuxTests: readonly string[] | null): number {
 /** The job output `test-files`: the selected files as JSON, empty for the whole suite. */
 export function testFilesOutput(contract: Contract): string {
   return contract.linuxTests === null ? '' : JSON.stringify(contract.linuxTests);
+}
+
+/**
+ * The Linux tests that need gitleaks on PATH: the hook tests, and the checked `gh` command, which
+ * checks every text with the hooks' gitleaks. A folder ends in `/`. Such a test fails without
+ * gitleaks; it never skips.
+ */
+export const GITLEAKS_TESTS: readonly string[] = [
+  '.githooks/test/',
+  'scripts/test/checked-gh.test.ts',
+];
+
+/** Whether a Linux test file needs gitleaks on PATH. */
+export function needsGitleaks(test: string): boolean {
+  return GITLEAKS_TESTS.some((paths) =>
+    paths.endsWith('/') ? test.startsWith(paths) : test === paths,
+  );
+}
+
+/**
+ * The job output `test-gitleaks`: whether `test-part` installs gitleaks, that is whether it runs
+ * the whole suite or a selected test that needs it.
+ */
+export function testGitleaksOutput(contract: Contract): string {
+  return String(
+    contract.jobs['test-part'] &&
+      (contract.linuxTests === null || contract.linuxTests.some(needsGitleaks)),
+  );
 }
 
 /**
@@ -198,14 +223,12 @@ export function readContract(text: string): Contract | string {
   }
   if (!isRecord(value) || !hasExactKeys(value, CONTRACT_KEYS))
     return 'the plan contract does not have exactly the contract fields';
-  if (value.version !== 3) return 'the plan contract has another version';
-  const { event, sha, mode, admission, jobs, linuxTests, windowsParts, treeCheck, reasons } = value;
-  if (event !== 'pull_request' && event !== 'merge_group' && event !== 'push')
+  if (value.version !== 4) return 'the plan contract has another version';
+  const { event, sha, admission, jobs, linuxTests, windowsParts, typecheck, reasons } = value;
+  if (event !== 'pull_request' && event !== 'merge_group')
     return 'the plan contract names an unknown event';
   if (typeof sha !== 'string' || !FULL_SHA.test(sha))
     return 'the plan contract names no full commit';
-  if (mode !== null && mode !== 'legacy' && mode !== 'queue')
-    return 'the plan contract names an unknown mode';
   if (
     admission !== null &&
     !(
@@ -227,7 +250,7 @@ export function readContract(text: string): Contract | string {
   if (tests !== undefined) return tests;
   const parts = windowsPartsProblem(windowsParts);
   if (parts !== undefined) return parts;
-  if (typeof treeCheck !== 'boolean') return 'the plan contract has no tree-check decision';
+  if (typeof typecheck !== 'boolean') return 'the plan contract has no type check decision';
   if (!Array.isArray(reasons) || !reasons.every((reason) => typeof reason === 'string'))
     return 'the reasons of the plan contract are unreadable';
   return value as unknown as Contract;
@@ -237,41 +260,34 @@ export function readContract(text: string): Contract | string {
  * The obligations an event requires whatever the planner selects; the gate holds the plan to it.
  * The preflight checks every change; the rest follows the change set (scripts/ci/select.ts).
  */
-export function minimumOf(event: PlannedEvent, mode: Mode | null): readonly Obligation[] {
-  if (event === 'merge_group' || (event === 'pull_request' && mode === 'legacy'))
-    return ['static', 'secrets'];
-  return [];
+export function minimumOf(event: PlannedEvent): readonly Obligation[] {
+  return event === 'merge_group' ? ['static', 'secrets'] : [];
 }
 
-/** The shape of the contract for its event: mode and admission belong to certain events only. */
+/** The shape of the contract for its event: a pull request is admission only. */
 function shapeProblem(contract: Contract): string | undefined {
   if ((contract.windowsParts !== null) !== contract.jobs['windows-test-part'])
     return 'the plan gives Windows parts exactly when it requires windows-test-part, and it does not';
   if (contract.linuxTests !== null && !contract.jobs['test-part'])
     return 'the plan names Linux tests but does not require test-part';
+  if (contract.typecheck && !contract.jobs.static)
+    return 'the plan asks for the type check but does not require static';
   switch (contract.event) {
     case 'merge_group':
-      if (contract.mode !== null) return 'a merge group plan names a mode';
       if (contract.admission !== null) return 'a merge group plan carries an admission';
       return undefined;
     case 'pull_request':
-      if (contract.mode === null) return 'a pull request plan names no mode';
-      if (contract.mode === 'queue' && contract.admission === null)
-        return 'a pull request plan in queue mode carries no admission';
-      if (contract.mode === 'legacy' && contract.admission !== null)
-        return 'a pull request plan in legacy mode carries an admission';
+      if (contract.admission === null) return 'a pull request plan carries no admission';
+      if (OBLIGATIONS.some((name) => contract.jobs[name]))
+        return 'a pull request plan requires a job, but a pull request run is admission only';
       return undefined;
-    case 'push':
-      return 'the gate decides pull requests and merge groups, not pushes';
   }
 }
 
 function meaningOf(contract: Contract): string {
-  if (contract.event === 'pull_request' && contract.mode === 'queue')
+  if (contract.event === 'pull_request')
     return 'admission to the merge queue: an open, non-draft pull request into main at its current head; no suite ran on the pull request';
-  if (contract.event === 'merge_group')
-    return 'the planned obligations passed on the merge group head';
-  return 'the planned obligations passed on the pull request (legacy mode)';
+  return 'the planned obligations passed on the merge group head';
 }
 
 /**
@@ -317,9 +333,13 @@ export function judge(needsText: string, eventName: string, sha: string): GateVe
 
   if (contract.admission !== null && !contract.admission.admitted)
     problems.push(`admission refused: ${contract.admission.reason}`);
-  for (const name of minimumOf(contract.event, contract.mode))
+  for (const name of minimumOf(contract.event))
     if (!contract.jobs[name])
       problems.push(`the plan leaves out ${name}, which every ${contract.event} run requires`);
+  if (outputs.typecheck !== String(contract.typecheck))
+    problems.push('the job output typecheck disagrees with the plan contract');
+  if (outputs['test-gitleaks'] !== testGitleaksOutput(contract))
+    problems.push('the job output test-gitleaks disagrees with the plan contract');
   // GitHub leaves an empty output out of the needs context: a missing output reads as empty.
   if ((outputs['test-files'] ?? '') !== testFilesOutput(contract))
     problems.push('the job output test-files disagrees with the plan contract');

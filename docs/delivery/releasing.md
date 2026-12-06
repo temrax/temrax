@@ -42,15 +42,7 @@ argument.
 - `ci.yml` has no release job. `pack`, `publish --dry-run` and `suite` against the packed packages
   run in `release.yml` on every tag, before `publish`, which needs both; nothing unchecked reaches
   npm. `check-workflows` still holds `ci.yml` to the rules: no OIDC token, no secret, no publish.
-  The CI modes are in [merge-queue.md](merge-queue.md).
-- `ci.yml` job `tree-check` runs on a push to `main` in legacy mode only and reads only. When the pushed commit
-  is the squash merge of a pull request, has exactly the tree of that pull request's head, contains
-  the previous `main`, and the latest `CI` run of the pull request on that head succeeded, the push
-  repeats a green run: only `static` and `secrets` (the history scan, which sees the new commit
-  message) run, and every other job, the aggregators `test (…)` and `windows-test` included, is
-  skipped and shows as skipped. Any doubt, such as no pull request, another tree or a missing or
-  failed run, runs everything. Pull requests are unchanged. The decision is
-  `scripts/ci/tree-check.ts`.
+  `ci.yml` runs on pull requests and the merge queue only; see [merge-queue.md](merge-queue.md).
 - `release.yml` runs only on a pushed tag `v*`. Job `build` checks that the tagged commit is on
   `main`, checks the tag, the workflows and the types, packs and dry-runs; job `suite` runs the
   suite against the packed tarballs on Node 24.12 and 26; job `publish` verifies the manifest digest

@@ -1,8 +1,10 @@
-// The workflow ci.yml as GitHub would run it: an independent table of every job's `needs` and `if`,
-// and a small evaluator of the `if` expressions that plays whole runs through the real plan and the
-// real gate (legacy and queue mode, a failed plan, a cancelled run, a draft, a failed preflight or
-// obligation, pushes). GitHub counts a skipped required check as passed, so a run that should do
-// work must show that work as run, and a red case must reach a red `ci-gate`.
+// The workflow ci.yml as GitHub would run it: an independent table of every job's `needs` and `if`
+// and of the step conditions of the short text path, and a small evaluator of the `if` expressions
+// that plays whole runs through the real plan and the real gate (admission, merge groups with their
+// selections, a failed plan, a plan that left an output out, a cancelled run, a draft, a failed
+// preflight or obligation). GitHub counts a skipped required check as passed, so a run that should
+// do work must show that work as run, a red case must reach a red `ci-gate`, and a failed plan must
+// start nothing but the gate.
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
@@ -11,6 +13,7 @@ import { test } from 'node:test';
 import { NODE_LINES, OBLIGATIONS, judge } from '../ci/gate.ts';
 import { outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
 import type { RepositoryTree } from '../ci/select.ts';
+import { TEST_CONCURRENCY } from '../ci/windows-parts.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const CI = readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
@@ -22,13 +25,16 @@ const BASE = 'c'.repeat(40);
 // ---- The oracle: written here by hand, not derived from ci.yml ----------------------------
 
 const NOT_DRAFT = "(github.event_name != 'pull_request' || !github.event.pull_request.draft)";
+const PLANNED = "needs.plan.result == 'success'";
+const owed = (name: string) => `needs.plan.outputs.${name} == 'true'`;
 const PREFLIGHT = "needs.static.result == 'success' && needs.secrets.result == 'success'";
-const VERIFIED =
-  "(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true')";
-const planned = (name: string) => `needs.plan.outputs.${name} != 'false'`;
+const preflight = (name: string) => ({
+  needs: ['plan'],
+  if: `!cancelled() && ${PLANNED} && ${owed(name)}`,
+});
 const expensive = (name: string) => ({
-  needs: ['plan', 'tree-check', 'static', 'secrets'],
-  if: `!cancelled() && ${planned(name)} && ${PREFLIGHT} && !${VERIFIED} && ${NOT_DRAFT}`,
+  needs: ['plan', 'static', 'secrets'],
+  if: `!cancelled() && ${PLANNED} && ${owed(name)} && ${PREFLIGHT}`,
 });
 
 const EXPECTED: Readonly<Record<string, { needs: string[]; if: string }>> = {
@@ -36,24 +42,12 @@ const EXPECTED: Readonly<Record<string, { needs: string[]; if: string }>> = {
     needs: [],
     if: "github.event_name != 'pull_request' || !github.event.pull_request.draft",
   },
-  'tree-check': {
-    needs: ['plan'],
-    if: `!cancelled() && github.event_name == 'push' && ${planned('tree-check')}`,
-  },
-  static: { needs: ['plan'], if: `!cancelled() && ${planned('static')} && ${NOT_DRAFT}` },
-  secrets: { needs: ['plan'], if: `!cancelled() && ${planned('secrets')} && ${NOT_DRAFT}` },
+  static: preflight('static'),
+  secrets: preflight('secrets'),
   'test-part': expensive('test-part'),
-  test: {
-    needs: ['plan', 'tree-check', 'test-part'],
-    if: `always() && ${planned('test-part')} && !${VERIFIED} && ${NOT_DRAFT}`,
-  },
   'resources-docker': expensive('resources-docker'),
   'synthetic-suite': expensive('synthetic-suite'),
   'windows-test-part': expensive('windows-test-part'),
-  'windows-test': {
-    needs: ['plan', 'tree-check', 'windows-test-part'],
-    if: `always() && ${planned('windows-test-part')} && !${VERIFIED} && ${NOT_DRAFT}`,
-  },
   'windows-proof': expensive('windows-proof'),
   'ci-gate': {
     needs: [
@@ -66,15 +60,36 @@ const EXPECTED: Readonly<Record<string, { needs: string[]; if: string }>> = {
       'windows-test-part',
       'windows-proof',
     ],
-    if: `always() && github.event_name != 'push' && ${NOT_DRAFT}`,
+    if: `always() && ${NOT_DRAFT}`,
   },
 };
+
+const TYPES = 'Check types';
+const GITLEAKS = 'Install gitleaks with a checked digest for the hook tests';
+
+/** The step conditions of the short text path, by job and step name. */
+const EXPECTED_STEPS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
+  static: { [TYPES]: `!cancelled() && steps.install.outcome == 'success' && ${owed('typecheck')}` },
+  'test-part': { [GITLEAKS]: owed('test-gitleaks') },
+};
+
+const PLAN_OUTPUTS = [
+  'contract',
+  ...OBLIGATIONS,
+  'test-files',
+  'test-matrix',
+  'test-gitleaks',
+  'windows-parts',
+  'windows-matrix',
+  'typecheck',
+];
 
 // ---- Reading ci.yml ------------------------------------------------------------------------
 
 interface Job {
   readonly needs: string[];
   readonly if: string;
+  readonly block: string;
 }
 
 function readJobs(text: string): Map<string, Job> {
@@ -95,9 +110,21 @@ function readJobs(text: string): Map<string, Job> {
           : [];
     const condition = /^ {4}if: \$\{\{ (.+) \}\}$/m.exec(block)?.[1];
     assert.ok(condition !== undefined, `job ${name} has a one-line if`);
-    jobs.set(name, { needs, if: condition });
+    jobs.set(name, { needs, if: condition, block });
   }
   return jobs;
+}
+
+/** Every named step of a job with its condition (empty when it has none). */
+function stepsOf(job: Job): Map<string, string> {
+  const steps = new Map<string, string>();
+  for (const step of job.block.split(/\n(?= {6}- )/).slice(1)) {
+    const name = /^ {6}- name: (.+)$/m.exec(step)?.[1];
+    if (name === undefined) continue;
+    const condition = /^ {8}if: (.+)$/m.exec(step)?.[1] ?? '';
+    steps.set(name, condition.replace(/^\$\{\{ (.+) \}\}$/, '$1'));
+  }
+  return steps;
 }
 
 const JOBS = readJobs(CI);
@@ -111,31 +138,44 @@ test('ci.yml: exactly the expected jobs, each with exactly the expected needs an
   assert.deepEqual(EXPECTED['ci-gate']?.needs, ['plan', ...OBLIGATIONS]);
 });
 
-test('ci.yml: triggers, concurrency and the plan outputs', () => {
+test('ci.yml: the type check and gitleaks steps run on the plan outputs, every other step as before', () => {
+  for (const [job, expected] of Object.entries(EXPECTED_STEPS)) {
+    const steps = stepsOf(JOBS.get(job)!);
+    for (const [step, condition] of Object.entries(expected))
+      assert.equal(steps.get(step), condition, `${job}: ${step}`);
+  }
+  // Nothing else in ci.yml reads the two outputs, and no other step of the two jobs is new.
+  assert.equal(CI.split('needs.plan.outputs.typecheck').length - 1, 1);
+  assert.equal(CI.split('needs.plan.outputs.test-gitleaks').length - 1, 1);
+  assert.deepEqual(
+    [...stepsOf(JOBS.get('static')!).keys()],
+    ['Verify the checked-out commit', 'Install dependencies', 'Check formatting', TYPES],
+  );
+});
+
+test('ci.yml: triggers, concurrency and the plan outputs; no push, no mode, no tree-check', () => {
   assert.match(
     CI,
-    /\non:\n {2}# [^\n]*\n {2}# [^\n]*\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}# [^\n]*\n {2}merge_group:\n {4}types: \[checks_requested\]\n {2}push:\n {4}branches:\n {6}- main\n/,
+    /\non:\n {2}# [^\n]*\n {2}# [^\n]*\n {2}pull_request:\n {4}types: \[opened, synchronize, reopened, ready_for_review\]\n {2}# [^\n]*\n {2}# [^\n]*\n {2}merge_group:\n {4}types: \[checks_requested\]\n\n/,
   );
+  assert.doesNotMatch(CI, /^ {2}push:/m);
+  for (const gone of ['CI_MODE', 'tree-check', 'legacy', "event_name == 'push'"])
+    assert.ok(!CI.includes(gone), gone);
   assert.ok(
     CI.includes(
       "\n  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && 'draft' || 'ready') || github.sha }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n",
     ),
   );
-  const planBlock = CI.slice(CI.indexOf('\n  plan:\n'), CI.indexOf('\n  tree-check:\n'));
-  for (const name of [
-    ...OBLIGATIONS,
-    'tree-check',
-    'contract',
-    'mode',
-    'test-files',
-    'test-matrix',
-    'windows-parts',
-    'windows-matrix',
-  ])
-    assert.ok(planBlock.includes(`      ${name}: \${{ steps.plan.outputs.${name} }}\n`), name);
-  const gateBlock = CI.slice(CI.indexOf('\n  ci-gate:\n'));
+  const planBlock = JOBS.get('plan')!.block;
+  const outputs = [
+    ...planBlock.matchAll(/^ {6}([a-z-]+): \$\{\{ steps\.plan\.outputs\.\1 \}\}$/gm),
+  ];
+  assert.deepEqual(
+    outputs.map((match) => match[1]),
+    PLAN_OUTPUTS,
+  );
   assert.ok(
-    gateBlock.includes(
+    JOBS.get('ci-gate')!.block.includes(
       '          NEEDS: ${{ toJSON(needs) }}\n        run: node scripts/ci/gate.ts\n',
     ),
   );
@@ -224,15 +264,17 @@ function evaluate(
 }
 
 test('the evaluator reads the expression forms of ci.yml as GitHub does', () => {
-  const context = { needs: { plan: { outputs: { x: '' } } }, github: { event_name: 'push' } };
-  assert.equal(evaluate("needs.plan.outputs.x != 'false'", context, false), true);
+  const context = { needs: { plan: { result: 'failure', outputs: { x: '' } } } };
+  assert.equal(evaluate("needs.plan.outputs.x == 'true'", context, false), false);
+  assert.equal(evaluate("needs.plan.outputs.missing == 'true'", context, false), false);
   assert.equal(evaluate("needs.plan.outputs.missing != 'false'", context, false), true);
-  assert.equal(evaluate("!(github.event_name == 'push' && always())", context, false), false);
+  assert.equal(evaluate("needs.plan.result == 'success'", context, false), false);
+  assert.equal(evaluate("!(needs.plan.result == 'failure' && always())", context, false), false);
   assert.equal(evaluate('!cancelled() && always()', context, true), false);
   assert.equal(
     evaluate(
       "github.event_name != 'pull_request' || !github.event.pull_request.draft",
-      context,
+      { github: { event_name: 'merge_group' } },
       false,
     ),
     true,
@@ -242,15 +284,17 @@ test('the evaluator reads the expression forms of ci.yml as GitHub does', () => 
 // ---- Whole runs ------------------------------------------------------------------------------
 
 interface Scenario {
-  readonly eventName: 'pull_request' | 'merge_group' | 'push';
-  readonly mode?: string;
+  readonly eventName: 'pull_request' | 'merge_group';
   readonly draft?: boolean;
-  /** The plan job fails: it writes no outputs. */
+  /** The plan job fails before it writes anything (a runner fault, a broken script). */
   readonly planFails?: boolean;
+  /** Plan outputs GitHub did not pass on, though the plan wrote them. */
+  readonly dropOutputs?: readonly string[];
+  /** The active rules of `main`; unset means a proven queue. */
+  readonly rules?: unknown;
   readonly cancelled?: boolean;
   /** Jobs that run but fail. */
   readonly failing?: readonly string[];
-  readonly treeVerified?: boolean;
   /** The change set of the run; unset means unreadable, so the full set. */
   readonly changes?: readonly string[];
 }
@@ -263,7 +307,7 @@ const QUEUE_RULES = [
   },
 ];
 
-/** An invented tree: a glossary with its contract test, a Windows proof script, a package. */
+/** An invented tree: a glossary with its contract test, a Windows proof script, a package, a hook test. */
 const TREE: RepositoryTree = {
   files: [
     'docs/glossary.md',
@@ -272,28 +316,33 @@ const TREE: RepositoryTree = {
     'scripts/test/ci-select.test.ts',
     'test/support-modules.test.mjs',
     'scripts/windows-proof/run.ts',
+    'scripts/checked-gh.ts',
+    'scripts/test/checked-gh.test.ts',
     'packages/toy/src/toy.ts',
     'packages/toy/test/toy.test.ts',
   ],
-  read: (file) => (file === 'test/glossary.test.mjs' ? "new URL('../docs/glossary.md')" : ''),
+  read: (file) =>
+    file === 'test/glossary.test.mjs'
+      ? "new URL('../docs/glossary.md')"
+      : file === 'scripts/test/checked-gh.test.ts'
+        ? "import '../checked-gh.ts';"
+        : '',
 };
 
-const sourcesFor = (changes: readonly string[] | undefined): PlanSources => ({
-  ...SOURCES,
-  changedPaths: async () => changes,
-  tree: () => TREE,
-});
-
-const SOURCES: Omit<PlanSources, 'changedPaths' | 'tree'> = {
-  rulesOfMain: async () => QUEUE_RULES,
-  pullRequest: async (number) => ({
-    number,
-    state: 'open',
-    draft: false,
-    head: { sha: HEAD },
-    base: { ref: 'main' },
-  }),
-};
+function sourcesFor(scenario: Scenario): PlanSources {
+  return {
+    rulesOfMain: async () => scenario.rules ?? QUEUE_RULES,
+    pullRequest: async (number) => ({
+      number,
+      state: 'open',
+      draft: false,
+      head: { sha: HEAD },
+      base: { ref: 'main' },
+    }),
+    changedPaths: async () => scenario.changes,
+    tree: () => TREE,
+  };
+}
 
 function eventOf(scenario: Scenario): Record<string, unknown> {
   switch (scenario.eventName) {
@@ -308,8 +357,6 @@ function eventOf(scenario: Scenario): Record<string, unknown> {
       };
     case 'merge_group':
       return { merge_group: { head_sha: SHA, base_sha: BASE, base_ref: 'refs/heads/main' } };
-    case 'push':
-      return { ref: 'refs/heads/main', after: SHA };
   }
 }
 
@@ -321,7 +368,10 @@ function order(jobs: Map<string, Job>): string[] {
   return done;
 }
 
-/** Plays one run; returns the result of every job (`success`, `failure` or `skipped`). */
+/**
+ * Plays one run; returns the result of every job (`success`, `failure` or `skipped`) and, as
+ * `<job>: <step>`, whether each step of the short text path ran (`ran` or `skipped`).
+ */
 async function run(scenario: Scenario): Promise<Record<string, string>> {
   const event = eventOf(scenario);
   const github = { event_name: scenario.eventName, event, sha: SHA };
@@ -337,27 +387,36 @@ async function run(scenario: Scenario): Promise<Record<string, string>> {
       continue;
     }
     outputs[name] = {};
+    // The steps of the short text path, by their conditions in ci.yml (earlier steps succeeded).
+    for (const step of Object.keys(EXPECTED_STEPS[name] ?? {})) {
+      const condition = stepsOf(job).get(step);
+      const steps = { install: { outcome: 'success' } };
+      results[`${name}: ${step}`] =
+        condition === undefined
+          ? 'missing'
+          : condition === '' ||
+              evaluate(condition, { github, needs, steps }, scenario.cancelled ?? false)
+            ? 'ran'
+            : 'skipped';
+    }
     if (name === 'plan') {
-      if (scenario.planFails) {
+      const input: PlanInput = { eventName: scenario.eventName, sha: SHA, event };
+      let lines: string[];
+      try {
+        if (scenario.planFails) throw new Error('the plan job failed');
+        lines = outputLines(await plan(input, sourcesFor(scenario)));
+      } catch {
+        // A failed plan writes no output.
         results[name] = 'failure';
         continue;
       }
-      const input: PlanInput = {
-        eventName: scenario.eventName,
-        sha: SHA,
-        event,
-        modeSetting: scenario.mode ?? '',
-      };
       // GitHub leaves an output with an empty value out of the needs context.
-      for (const line of outputLines(await plan(input, sourcesFor(scenario.changes)))) {
+      for (const line of lines) {
         const split = line.indexOf('=');
-        if (split < line.length - 1) outputs[name][line.slice(0, split)] = line.slice(split + 1);
+        const key = line.slice(0, split);
+        if (split < line.length - 1 && !scenario.dropOutputs?.includes(key))
+          outputs[name][key] = line.slice(split + 1);
       }
-    }
-    if (name === 'tree-check') outputs[name] = { verified: String(scenario.treeVerified ?? false) };
-    if (name === 'test' || name === 'windows-test') {
-      results[name] = needs[job.needs.at(-1) ?? '']?.result === 'success' ? 'success' : 'failure';
-      continue;
     }
     if (name === 'ci-gate') {
       results[name] = judge(JSON.stringify(needs), scenario.eventName, SHA).passed
@@ -370,70 +429,79 @@ async function run(scenario: Scenario): Promise<Record<string, string>> {
   return results;
 }
 
-const WORK = [...OBLIGATIONS, 'test', 'windows-test'];
-const LEGACY_REQUIRED = ['static', 'secrets', 'test', 'windows-test', 'windows-proof'];
+const COSTLY = OBLIGATIONS.filter((name) => name !== 'static' && name !== 'secrets');
 
-function ran(results: Record<string, string>, names: readonly string[]): void {
-  for (const name of names) assert.notEqual(results[name], 'skipped', `${name} ran`);
+/** The jobs that ran, sorted by name. */
+function jobsThatRan(results: Record<string, string>): string[] {
+  return [...JOBS.keys()].filter((name) => results[name] !== 'skipped').sort();
 }
 
-test('run: a ready pull request in legacy mode runs everything and the gate is green', async () => {
-  const results = await run({ eventName: 'pull_request' });
-  ran(results, ['plan', ...WORK, 'ci-gate']);
-  assert.equal(results['tree-check'], 'skipped');
-  for (const name of [...WORK, 'ci-gate']) assert.equal(results[name], 'success', name);
+test('run: a failed plan starts nothing but the gate, and the gate is red, in either event', async () => {
+  for (const scenario of [
+    { eventName: 'pull_request', planFails: true },
+    { eventName: 'merge_group', planFails: true },
+    { eventName: 'merge_group', planFails: true, changes: ['packages/toy/src/toy.ts'] },
+    // A pull request run without a proven merge queue: the plan refuses, nothing is admitted.
+    { eventName: 'pull_request', rules: [] },
+    { eventName: 'pull_request', rules: QUEUE_RULES.slice(1) },
+  ] as const) {
+    const results = await run(scenario);
+    assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan'], JSON.stringify(scenario));
+    assert.equal(results.plan, 'failure');
+    assert.equal(results['ci-gate'], 'failure');
+  }
 });
 
-test('run: a merge group runs everything; a failed obligation turns the gate red', async () => {
-  const green = await run({ eventName: 'merge_group', mode: 'queue' });
-  for (const name of ['plan', ...WORK, 'ci-gate']) assert.equal(green[name], 'success', name);
+test('run: a plan output GitHub did not pass on skips its job, and the gate is red', async () => {
+  for (const name of OBLIGATIONS) {
+    const results = await run({ eventName: 'merge_group', dropOutputs: [name] });
+    assert.equal(results[name], 'skipped', name);
+    assert.equal(results['ci-gate'], 'failure', name);
+  }
+  for (const name of ['typecheck', 'test-gitleaks', 'test-matrix', 'windows-matrix']) {
+    const results = await run({ eventName: 'merge_group', dropOutputs: [name] });
+    assert.equal(results['ci-gate'], 'failure', name);
+  }
+});
+
+test('run: a valid unknown or unreadable change set runs the full selection, and the gate is green', async () => {
+  for (const changes of [undefined, [], ['mystery.bin'], ['docs/glossary.md', 'x/unknown.z']]) {
+    const results = await run({ eventName: 'merge_group', ...(changes ? { changes } : {}) });
+    for (const name of [...OBLIGATIONS, 'ci-gate'])
+      assert.equal(results[name], 'success', `${name} ${JSON.stringify(changes)}`);
+    assert.equal(results[`static: ${TYPES}`], 'ran');
+    assert.equal(results[`test-part: ${GITLEAKS}`], 'ran');
+  }
+});
+
+test('run: a merge group; a failed obligation turns the gate red', async () => {
   for (const failing of OBLIGATIONS) {
     const results = await run({ eventName: 'merge_group', failing: [failing] });
     assert.equal(results['ci-gate'], 'failure', failing);
   }
 });
 
-test('run: a failed preflight skips the expensive jobs, and the gate and aggregators are red', async () => {
+test('run: a failed preflight skips the expensive jobs, and the gate is red', async () => {
   for (const failing of ['static', 'secrets']) {
     const results = await run({ eventName: 'merge_group', failing: [failing] });
-    for (const name of [
-      'test-part',
-      'windows-test-part',
-      'windows-proof',
-      'resources-docker',
-      'synthetic-suite',
-    ])
-      assert.equal(results[name], 'skipped', name);
-    for (const name of ['test', 'windows-test', 'ci-gate'])
-      assert.equal(results[name], 'failure', name);
-  }
-});
-
-test('run: a failed plan runs everything and the gate is red, in either event', async () => {
-  for (const scenario of [
-    { eventName: 'pull_request', planFails: true },
-    { eventName: 'pull_request', mode: 'queue', planFails: true },
-    { eventName: 'merge_group', planFails: true },
-  ] as const) {
-    const results = await run(scenario);
-    ran(results, [...WORK, 'ci-gate']);
-    for (const name of LEGACY_REQUIRED) assert.equal(results[name], 'success', name);
+    for (const name of COSTLY) assert.equal(results[name], 'skipped', name);
     assert.equal(results['ci-gate'], 'failure');
   }
 });
 
-test('run: a pull request in queue mode does admission only, and the gate is green', async () => {
-  const results = await run({ eventName: 'pull_request', mode: 'queue' });
-  for (const name of WORK) assert.equal(results[name], 'skipped', name);
-  assert.equal(results.plan, 'success');
+test('run: a ready pull request does admission only, and the gate is green', async () => {
+  const results = await run({ eventName: 'pull_request', changes: ['packages/toy/src/toy.ts'] });
+  assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan']);
   assert.equal(results['ci-gate'], 'success');
 });
 
-test('run: a cancelled run reaches a red gate, never a skipped one', async () => {
-  for (const eventName of ['pull_request', 'merge_group'] as const) {
-    const results = await run({ eventName, cancelled: true });
-    assert.equal(results['ci-gate'], 'failure', eventName);
-  }
+test('run: a cancelled run reaches the gate, never a skipped one; a cancelled merge group is red', async () => {
+  const group = await run({ eventName: 'merge_group', cancelled: true });
+  assert.deepEqual(jobsThatRan(group), ['ci-gate', 'plan']);
+  assert.equal(group['ci-gate'], 'failure');
+  // A pull request owes no job: its gate still runs and states the admission the plan made.
+  const admission = await run({ eventName: 'pull_request', cancelled: true });
+  assert.deepEqual(jobsThatRan(admission), ['ci-gate', 'plan']);
 });
 
 test('run: a draft runs nothing, not even the gate', async () => {
@@ -441,36 +509,13 @@ test('run: a draft runs nothing, not even the gate', async () => {
   for (const name of JOBS.keys()) assert.equal(results[name], 'skipped', name);
 });
 
-test('run: pushes run in full (legacy), skip on a verified repeat, and run nothing in queue mode', async () => {
-  const legacy = await run({ eventName: 'push' });
-  ran(legacy, ['tree-check', ...WORK]);
-  assert.equal(legacy['ci-gate'], 'skipped');
-  const verified = await run({ eventName: 'push', treeVerified: true });
-  assert.deepEqual(
-    Object.keys(verified)
-      .filter((name) => verified[name] !== 'skipped')
-      .sort(),
-    ['plan', 'secrets', 'static', 'tree-check'],
-  );
-  const queue = await run({ eventName: 'push', mode: 'queue' });
-  assert.deepEqual(
-    Object.keys(queue).filter((name) => queue[name] !== 'skipped'),
-    ['plan'],
-  );
-});
-
-test('run: a text change in the queue runs the preflight and its contract test, nothing else', async () => {
+test('run: Markdown alone runs the format check and its contract test, no type check and no gitleaks', async () => {
   const results = await run({ eventName: 'merge_group', changes: ['docs/glossary.md'] });
-  for (const name of ['plan', 'static', 'secrets', 'test-part', 'test', 'ci-gate'])
+  assert.deepEqual(jobsThatRan(results), ['ci-gate', 'plan', 'secrets', 'static', 'test-part']);
+  for (const name of ['static', 'secrets', 'test-part', 'ci-gate'])
     assert.equal(results[name], 'success', name);
-  for (const name of [
-    'windows-test-part',
-    'windows-test',
-    'windows-proof',
-    'resources-docker',
-    'synthetic-suite',
-  ])
-    assert.equal(results[name], 'skipped', name);
+  assert.equal(results[`static: ${TYPES}`], 'skipped');
+  assert.equal(results[`test-part: ${GITLEAKS}`], 'skipped');
   const failing = await run({
     eventName: 'merge_group',
     changes: ['docs/glossary.md'],
@@ -479,37 +524,38 @@ test('run: a text change in the queue runs the preflight and its contract test, 
   assert.equal(failing['ci-gate'], 'failure');
 });
 
-test('run: a settings change runs the preflight and Linux tests only; a Windows input runs its job', async () => {
+test('run: settings keep the type check; a hook-side test installs gitleaks; a Windows input runs its job', async () => {
   const settings = await run({ eventName: 'merge_group', changes: ['.github/settings.json'] });
-  assert.deepEqual(
-    Object.keys(settings).filter((name) => settings[name] !== 'skipped'),
-    ['plan', 'static', 'secrets', 'test-part', 'test', 'ci-gate'],
-  );
+  assert.deepEqual(jobsThatRan(settings), ['ci-gate', 'plan', 'secrets', 'static', 'test-part']);
+  assert.equal(settings[`static: ${TYPES}`], 'ran');
+  assert.equal(settings[`test-part: ${GITLEAKS}`], 'skipped');
   assert.equal(settings['ci-gate'], 'success');
+  const hookSide = await run({ eventName: 'merge_group', changes: ['scripts/checked-gh.ts'] });
+  assert.equal(hookSide[`test-part: ${GITLEAKS}`], 'ran');
+  assert.equal(hookSide['ci-gate'], 'success');
   const proof = await run({ eventName: 'merge_group', changes: ['scripts/windows-proof/run.ts'] });
   assert.equal(proof['windows-proof'], 'success');
   assert.equal(proof['windows-test-part'], 'skipped');
   assert.equal(proof['ci-gate'], 'success');
 });
 
-test('run: a package change runs Linux, Windows and Python; a legacy pull request plans the same', async () => {
-  for (const eventName of ['merge_group', 'pull_request'] as const) {
-    const results = await run({ eventName, changes: ['packages/toy/src/toy.ts'] });
-    ran(results, ['test-part', 'test', 'windows-test-part', 'windows-test', 'windows-proof']);
-    ran(results, ['synthetic-suite']);
-    assert.equal(results['resources-docker'], 'skipped');
-    assert.equal(results['ci-gate'], 'success', eventName);
-  }
+test('run: a package change runs Linux, Windows and Python', async () => {
+  const results = await run({ eventName: 'merge_group', changes: ['packages/toy/src/toy.ts'] });
+  for (const name of ['test-part', 'windows-test-part', 'windows-proof', 'synthetic-suite'])
+    assert.equal(results[name], 'success', name);
+  assert.equal(results['resources-docker'], 'skipped');
+  assert.equal(results['ci-gate'], 'success');
 });
 
+// ---- The run lines -----------------------------------------------------------------------------
+
 test('ci.yml: the plan reads the whole history, and test-part runs the matrix and files of the plan', () => {
-  const planBlock = CI.slice(CI.indexOf('\n  plan:\n'), CI.indexOf('\n  tree-check:\n'));
-  assert.match(planBlock, /\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
-  const part = CI.slice(CI.indexOf('\n  test-part:\n'), CI.indexOf('\n  test:\n'));
-  // The fallback of a failed plan is the whole suite: both lines, three parts.
+  assert.match(JOBS.get('plan')!.block, /\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
+  const part = JOBS.get('test-part')!.block;
+  // The fallback only keeps a skipped job readable: part 0 of 0 would fail if it ever ran.
   assert.ok(
     part.includes(
-      `      matrix: \${{ fromJSON(needs.plan.outputs.test-matrix || '{"line":["24.12","26"],"part":[1,2,3],"parts":[3]}') }}\n`,
+      `      matrix: \${{ fromJSON(needs.plan.outputs.test-matrix || '{"line":["26"],"part":[0],"parts":[0]}') }}\n`,
     ),
   );
   assert.ok(
@@ -531,26 +577,22 @@ test('ci.yml: the plan reads the whole history, and test-part runs the matrix an
   assert.deepEqual(NODE_LINES, ['24.12', '26']);
 });
 
-test('ci.yml: windows-test-part runs the parts of the plan, each proving the partition first', () => {
-  const part = CI.slice(CI.indexOf('\n  windows-test-part:\n'), CI.indexOf('\n  windows-test:\n'));
-  // The fallback of a failed plan is the old shard over eight parts.
+test('ci.yml: windows-test-part runs the parts of the plan at the concurrency the balance models', () => {
+  const part = JOBS.get('windows-test-part')!.block;
   assert.ok(
     part.includes(
-      `      matrix: \${{ fromJSON(needs.plan.outputs.windows-matrix || '{"part":[1,2,3,4,5,6,7,8],"parts":[8]}') }}\n`,
+      `      matrix: \${{ fromJSON(needs.plan.outputs.windows-matrix || '{"part":[0],"parts":[0]}') }}\n`,
     ),
   );
   assert.ok(part.includes('          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}\n'));
   assert.ok(
     part.includes(
-      '            $files = @(node scripts/ci/windows-parts.ts part ${{ matrix.part }})\n            if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }\n            node --test @files\n',
+      `          $files = @(node scripts/ci/windows-parts.ts part \${{ matrix.part }})\n          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }\n          node --test --test-concurrency=${TEST_CONCURRENCY} @files\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n`,
     ),
   );
-  assert.ok(
-    part.includes(
-      '            node --test --test-shard=${{ matrix.part }}/${{ matrix.parts }} "packages/*/test/**/*.test.ts"\n',
-    ),
-  );
-  assert.ok(part.includes('          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n'));
+  // One way to run the parts: no shard fallback, no second `node --test` line.
+  assert.equal(part.split('node --test').length - 1, 1);
+  assert.equal(TEST_CONCURRENCY, 2);
 });
 
 // ---- main-audit.yml --------------------------------------------------------------------------
@@ -560,7 +602,7 @@ test('main-audit.yml scans the whole history with the gitleaks pin of ci.yml and
     const value = (text: string) => new RegExp(`\\n {2}${pin}: (\\S+)\\n`).exec(text)?.[1];
     assert.ok(value(AUDIT) !== undefined && value(AUDIT) === value(CI), pin);
   }
-  assert.match(AUDIT, /\non:\n {2}push:\n {4}branches:\n {6}- main\n/);
+  assert.match(AUDIT, /\non:\n {2}push:\n {4}branches:\n {6}- main\n\n/);
   assert.doesNotMatch(AUDIT, /^ *concurrency:/m);
   assert.match(AUDIT, /fetch-depth: 0/);
   assert.match(AUDIT, /\n {6}- name: Verify the checked-out commit\n/);
@@ -569,4 +611,23 @@ test('main-audit.yml scans the whole history with the gitleaks pin of ci.yml and
     AUDIT,
     /run: PATH="\$RUNNER_TEMP:\$PATH" node \.githooks\/temrax-hook\.ts scan-history HEAD/,
   );
+});
+
+test('main-audit.yml is the tripwire of the queue: it proves the rules on every push, after a failed scan too', () => {
+  assert.ok(
+    AUDIT.includes(
+      [
+        '      - name: Prove the merge queue is the only path into main',
+        '        # Runs after a failed scan too, so one run shows both results.',
+        '        if: ${{ !cancelled() }}',
+        '        env:',
+        '          GITHUB_TOKEN: ${{ github.token }}',
+        '        run: node scripts/ci/queue-rules.ts',
+        '',
+      ].join('\n'),
+    ),
+  );
+  // Node is set up before the first step that may fail, so the later steps can run.
+  assert.ok(AUDIT.indexOf('actions/setup-node@') < AUDIT.indexOf('Install gitleaks'));
+  assert.match(AUDIT, /\n {4}permissions:\n {6}contents: read\n {4}steps:/);
 });

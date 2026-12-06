@@ -106,6 +106,13 @@ export interface GhSeams {
   readPrState(number: string, target: Target): string;
   /** The GraphQL answer on the pull request and its merge queue entry (SUBMIT_QUERY), raw. */
   readSubmitState(number: string, target: Target): string;
+  /** The `pull_request` runs of the CI workflow for one head commit (REST), raw. */
+  readAdmissionRuns(head: string, target: Target): string;
+  /** The jobs of the latest attempt of one workflow run (REST), raw. */
+  readRunJobs(runId: number, target: Target): string;
+  /** Waits; only `pr submit` waits, for its admission run. */
+  sleep(milliseconds: number): void;
+  now(): number;
   readMergingAccount(host: string): MergingAccount;
   say(line: string): void;
   /** Folder that `gh` runs in; the checked copies are written below it. */
@@ -494,8 +501,8 @@ const NODE_ID = /^PR_[A-Za-z0-9_-]{1,80}$/;
 
 export const SUBMIT_QUERY =
   'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) ' +
-  '{ pullRequest(number: $number) { id state isDraft headRefOid baseRefName ' +
-  'mergeQueueEntry { headCommit { oid } } } } }';
+  '{ pullRequest(number: $number) { id state isDraft headRefOid baseRefName headRefName ' +
+  'headRepository { nameWithOwner } mergeQueueEntry { headCommit { oid } } } } }';
 
 export const ENQUEUE_MUTATION =
   'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
@@ -508,6 +515,9 @@ export interface SubmitState {
   readonly isDraft: boolean;
   readonly head: string;
   readonly base: string;
+  /** The branch of the head and its repository (`owner/name`); null when that is gone. */
+  readonly headBranch: string;
+  readonly headRepository: string | null;
   /** The head of its merge queue entry; null when it is not queued. */
   readonly queuedHead: string | null;
 }
@@ -534,6 +544,9 @@ export function readSubmitAnswer(answer: string): SubmitState {
   const isDraft = field(pullRequest, 'isDraft');
   const head = field(pullRequest, 'headRefOid');
   const base = field(pullRequest, 'baseRefName');
+  const headBranch = field(pullRequest, 'headRefName');
+  const repository = field(pullRequest, 'headRepository');
+  const headRepository = repository === null ? null : field(repository, 'nameWithOwner');
   const entry = field(pullRequest, 'mergeQueueEntry');
   const queuedHead = entry === null ? null : field(field(entry, 'headCommit'), 'oid');
   if (
@@ -544,18 +557,170 @@ export function readSubmitAnswer(answer: string): SubmitState {
     typeof head !== 'string' ||
     !COMMIT.test(head) ||
     typeof base !== 'string' ||
+    typeof headBranch !== 'string' ||
+    (headRepository !== null && typeof headRepository !== 'string') ||
     (queuedHead !== null && (typeof queuedHead !== 'string' || !COMMIT.test(queuedHead)))
   )
     throw new HookBlocked('pull request state unknown (unexpected GraphQL answer)');
-  return { id, state, isDraft, head, base, queuedHead };
+  return { id, state, isDraft, head, base, headBranch, headRepository, queuedHead };
+}
+
+// ---- pr submit: the admission run of the expected head ---------------------------------------
+
+/** The workflow whose `ci-gate` admits a pull request to the queue. */
+export const CI_WORKFLOW = '.github/workflows/ci.yml';
+const GATE_JOB = 'ci-gate';
+/** How long `pr submit` waits for a running or not yet started admission run, and how often it looks. */
+export const ADMISSION_WAIT_MS = 5 * 60_000;
+export const ADMISSION_POLL_MS = 10_000;
+const PAGE = 100;
+
+/** What the newest admission run of the expected head says. */
+export type AdmissionResult =
+  | { readonly kind: 'green'; readonly url: string }
+  | { readonly kind: 'red'; readonly url: string; readonly reason: string }
+  | { readonly kind: 'pending'; readonly reason: string; readonly url: string | undefined };
+
+interface AdmissionRun {
+  readonly id: number;
+  readonly runNumber: number;
+  readonly status: string;
+  readonly url: string;
+}
+
+function unexpected(what: string): HookBlocked {
+  return new HookBlocked(`admission unknown (unexpected ${what} answer)`);
+}
+
+function parsed(answer: string, what: string): unknown {
+  try {
+    return JSON.parse(answer);
+  } catch {
+    throw unexpected(what);
+  }
+}
+
+/** A complete page of a REST list: `{ total_count, <key>: [...] }` with every item on it. */
+function completeList(answer: string, key: string, what: string): unknown[] {
+  const value = parsed(answer, what);
+  const items = field(value, key);
+  const total = field(value, 'total_count');
+  if (!Array.isArray(items) || typeof total !== 'number') throw unexpected(what);
+  if (total !== items.length || items.length >= PAGE)
+    throw new HookBlocked(`admission unknown (the ${what} list is not complete on one page)`);
+  return items;
 }
 
 /**
- * Marks the pull request ready when it is a draft and puts exactly the expected head into the merge
- * queue (`enqueuePullRequest` with `expectedHeadOid`, so GitHub refuses any other head). Submitting
- * a head that is already queued, or a merged pull request, changes nothing. Another head than the
- * expected one, on the pull request or in the queue, is refused. GitHub may refuse the enqueue while
- * the pull request's required check is still running; then the same submit is sent again later.
+ * The runs of the CI workflow that admit exactly this pull request at the expected head: event
+ * `pull_request`, the workflow file, the head commit, the head branch and repository, and, where
+ * GitHub names pull requests on the run, this one. Every run is read exactly.
+ */
+export function admissionRuns(
+  answer: string,
+  submit: Submit,
+  state: SubmitState,
+): readonly AdmissionRun[] {
+  const runs: AdmissionRun[] = [];
+  for (const run of completeList(answer, 'workflow_runs', 'workflow run')) {
+    const id = field(run, 'id');
+    const runNumber = field(run, 'run_number');
+    const status = field(run, 'status');
+    const url = field(run, 'html_url');
+    const pullRequests = field(run, 'pull_requests');
+    if (
+      !Number.isSafeInteger(id) ||
+      !Number.isSafeInteger(runNumber) ||
+      typeof status !== 'string' ||
+      typeof url !== 'string' ||
+      !url.startsWith('https://') ||
+      !Array.isArray(pullRequests)
+    )
+      throw unexpected('workflow run');
+    const numbers = pullRequests.map((pullRequest) => field(pullRequest, 'number'));
+    if (
+      field(run, 'event') === 'pull_request' &&
+      field(run, 'path') === CI_WORKFLOW &&
+      field(run, 'head_sha') === submit.expectedHead &&
+      field(run, 'head_branch') === state.headBranch &&
+      state.headRepository !== null &&
+      field(field(run, 'head_repository'), 'full_name') === state.headRepository &&
+      (numbers.length === 0 || numbers.includes(Number(submit.number)))
+    )
+      runs.push({ id: id as number, runNumber: runNumber as number, status, url });
+  }
+  return runs;
+}
+
+/**
+ * The admission of the newest matching run, in its latest attempt: green only when its one
+ * `ci-gate` job completed with success. An older run never decides: a newer red or running one
+ * wins. A skipped `ci-gate` belongs to a draft run; the run of the ready pull request comes later.
+ */
+export function admissionOf(
+  runs: readonly AdmissionRun[],
+  readJobs: (runId: number) => string,
+): AdmissionResult {
+  const newest = [...runs].sort((a, b) => b.runNumber - a.runNumber)[0];
+  if (newest === undefined)
+    return { kind: 'pending', reason: 'no CI run for the expected head yet', url: undefined };
+  const gates = completeList(readJobs(newest.id), 'jobs', 'workflow job').filter(
+    (job) => field(job, 'name') === GATE_JOB,
+  );
+  if (gates.length > 1) throw unexpected('workflow job');
+  const gate = gates[0];
+  if (gate === undefined)
+    return newest.status === 'completed'
+      ? { kind: 'red', url: newest.url, reason: `the run ended without ${GATE_JOB}` }
+      : { kind: 'pending', reason: `${GATE_JOB} has not started`, url: newest.url };
+  const status = field(gate, 'status');
+  const conclusion = field(gate, 'conclusion');
+  if (typeof status !== 'string') throw unexpected('workflow job');
+  if (status !== 'completed')
+    return { kind: 'pending', reason: `${GATE_JOB} is ${status}`, url: newest.url };
+  if (conclusion === 'success') return { kind: 'green', url: newest.url };
+  if (conclusion === 'skipped')
+    return {
+      kind: 'pending',
+      reason: `the newest run skipped ${GATE_JOB} (a draft run)`,
+      url: newest.url,
+    };
+  return { kind: 'red', url: newest.url, reason: `${GATE_JOB} ended ${String(conclusion)}` };
+}
+
+/**
+ * Waits, at most ADMISSION_WAIT_MS, until the admission `ci-gate` of the expected head is green.
+ * A red one, or none green in time, refuses the submit and names the run.
+ */
+function awaitAdmission(submit: Submit, state: SubmitState, target: Target, seams: GhSeams): void {
+  const deadline = seams.now() + ADMISSION_WAIT_MS;
+  for (let first = true; ; first = false) {
+    const runs = admissionRuns(seams.readAdmissionRuns(submit.expectedHead, target), submit, state);
+    const admission = admissionOf(runs, (runId) => seams.readRunJobs(runId, target));
+    if (admission.kind === 'green') {
+      seams.say(`admission ${GATE_JOB} green at the expected head: ${admission.url}`);
+      return;
+    }
+    if (admission.kind === 'red')
+      throw new CommandRefused(
+        `the admission ${GATE_JOB} of the expected head is red (${admission.reason}): ${admission.url}; nothing enqueued`,
+      );
+    if (seams.now() >= deadline)
+      throw new CommandRefused(
+        `no green admission ${GATE_JOB} of the expected head within ${ADMISSION_WAIT_MS / 1000} s (${admission.reason})${admission.url ? `: ${admission.url}` : ''}; nothing enqueued`,
+      );
+    if (first) seams.say(`waiting for the admission ${GATE_JOB} (${admission.reason})`);
+    seams.sleep(ADMISSION_POLL_MS);
+  }
+}
+
+/**
+ * Marks the pull request ready when it is a draft, waits a bounded time for its admission run, and
+ * puts exactly the expected head into the merge queue (`enqueuePullRequest` with `expectedHeadOid`,
+ * so GitHub refuses any other head), only when the admission `ci-gate` of the expected head is
+ * green. Submitting a head that is already queued, or a merged pull request, changes nothing.
+ * Another head than the expected one, on the pull request or in the queue, is refused, and so is a
+ * red, running, missing or only older green admission once the wait is over.
  */
 function submitToQueue(
   submit: Submit,
@@ -586,6 +751,7 @@ function submitToQueue(
     const status = seams.runGh(['pr', 'ready', submit.number, repository]);
     if (status !== 0) return status;
   }
+  awaitAdmission(submit, state, target, seams);
   return seams.runGh([
     'api',
     'graphql',
@@ -708,6 +874,46 @@ function readSubmitState(number: string, target: Target): string {
   );
 }
 
+function readAdmissionRuns(head: string, target: Target): string {
+  return readGh(
+    [
+      'api',
+      `--hostname=${target.host}`,
+      '-X',
+      'GET',
+      `repos/${target.repository}/actions/workflows/${path.posix.basename(CI_WORKFLOW)}/runs`,
+      '-f',
+      'event=pull_request',
+      '-f',
+      `head_sha=${head}`,
+      '-F',
+      `per_page=${PAGE}`,
+    ],
+    'admission runs',
+  );
+}
+
+function readRunJobs(runId: number, target: Target): string {
+  return readGh(
+    [
+      'api',
+      `--hostname=${target.host}`,
+      '-X',
+      'GET',
+      `repos/${target.repository}/actions/runs/${runId}/jobs`,
+      '-f',
+      'filter=latest',
+      '-F',
+      `per_page=${PAGE}`,
+    ],
+    'admission jobs',
+  );
+}
+
+function sleep(milliseconds: number): void {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
+}
+
 function readTarget(): Target {
   const result = spawnSync('git', ['remote', 'get-url', 'origin'], {
     encoding: 'utf8',
@@ -743,6 +949,10 @@ function main(args: readonly string[]): number {
     renderMarkdown,
     readPrState,
     readSubmitState,
+    readAdmissionRuns,
+    readRunJobs,
+    sleep,
+    now: () => Date.now(),
     say,
     workingFolder: process.cwd(),
   });
