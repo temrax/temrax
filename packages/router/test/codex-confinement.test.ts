@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { AUDIT_VERSION } from '../src/launchers/script-audit.ts';
 import {
+  builderDigestOf,
   codexArgs,
   codexBuilderDigest,
   codexConfig,
@@ -53,11 +54,26 @@ test('the arguments of a call take the confinement they are given, nothing else 
   assert.ok(loose.includes('approval_policy="never"') && loose.includes('--strict-config'));
 });
 
-test('the builder digest changes with the arguments the strict confinement is built from', () => {
-  assert.match(codexBuilderDigest(), /^[0-9a-f]{64}$/u);
-  assert.equal(codexBuilderDigest(), codexBuilderDigest());
+test('the builder digest changes with every argument of the strict confinement and with the audit version', () => {
+  const args = codexArgs(
+    '<checkout>',
+    '<model>',
+    '<effort>',
+    codexConfig({ deny: ['<deny>'], denyNames: ['<name>'] }),
+  );
+  assert.equal(codexBuilderDigest(), builderDigestOf(args, AUDIT_VERSION));
+  const digests = new Set([
+    builderDigestOf(args, AUDIT_VERSION),
+    builderDigestOf(args, AUDIT_VERSION + 1),
+    ...args.map((_, index) =>
+      builderDigestOf(
+        args.map((value, at) => (at === index ? `${value}x` : value)),
+        AUDIT_VERSION,
+      ),
+    ),
+  ]);
+  assert.equal(digests.size, args.length + 2);
 });
-
 test('the audit version is raised with every change of the audit: both sources are pinned here', () => {
   const digest = (file: string) =>
     createHash('sha256')

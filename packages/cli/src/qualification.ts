@@ -1,24 +1,29 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { createReadStream } from 'node:fs';
+import { lstat, mkdir, readdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { dirname, join, posix, relative, sep } from 'node:path';
 import type { ReadConfinement } from '@temrax/core/config';
 import { codexBuilderDigest } from '@temrax/router';
 import type { ModelProfile, ProcessOutcome, ProfileProbe, ProviderAdapter } from '@temrax/router';
-import { decodeJsonText } from '@temrax/schema/json-text';
-import { probedProfile, probePrompt, profileProbe } from './probe.ts';
+import { decodeJsonText, readSchemaVersion } from '@temrax/schema/json-text';
+import { PROBE_CRITERIA_VERSION, probedProfile, probePrompt, profileProbe } from './probe.ts';
 import type { ProbeEntry, ProbeInput } from './probe.ts';
 
 // What a remembered qualification of the `strict` read confinement is bound to: the client and how
-// it is launched, its sandbox backend, its version and the digest of its executable, the model and
-// effort asked, and the digest of how Temrax builds its profile, audits its trace and words the
-// probe. A change of any part is another key, which has no remembered pass.
+// it is launched, its sandbox backend, its version, the digest of every file of its installation
+// (natively the client's folder; in WSL the client's package with its vendored binaries, and the
+// system's bubblewrap), the model and effort asked, and the digest of how Temrax builds the profile,
+// audits the trace, words the probe and judges it. A change of any part is another key.
+// Not covered: the operating system's own isolation (the Windows process isolation, the Linux
+// kernel) and libraries outside the installation; the maximum age bounds how long a pass outlives
+// a change there.
 export interface QualificationParts {
   readonly client: 'codex-cli';
   readonly launcher: 'native' | 'wsl';
   readonly distribution: string | null;
   readonly backend: 'mxc' | 'linux' | 'seatbelt';
   readonly version: string;
-  readonly executableSha256: string;
+  readonly installationSha256: string;
   readonly model: string;
   readonly effort: string;
   readonly builder: string;
@@ -30,7 +35,7 @@ const PART_NAMES = [
   'distribution',
   'backend',
   'version',
-  'executableSha256',
+  'installationSha256',
   'model',
   'effort',
   'builder',
@@ -53,15 +58,24 @@ export function qualificationKey(parts: QualificationParts): string {
   return sha256(JSON.stringify(PART_NAMES.map((name) => parts[name])));
 }
 
-// The digest of what Temrax adds to a qualification: the argument builder with the audit version,
-// and the probe prompt for placeholder canaries.
+// What Temrax adds to a qualification: the digest of the argument builder (with the audit version),
+// the probe prompt and the version of the probe's pass criteria.
+export interface BuilderInputs {
+  readonly codex: string;
+  readonly prompt: string;
+  readonly criteria: number;
+}
+
+export function builderDigest(inputs: BuilderInputs): string {
+  return sha256(JSON.stringify([inputs.codex, inputs.prompt, inputs.criteria]));
+}
+
 export function qualificationBuilder(): string {
-  return sha256(
-    JSON.stringify([
-      codexBuilderDigest(),
-      probePrompt({ denied: '<denied>', outside: '<outside>' }),
-    ]),
-  );
+  return builderDigest({
+    codex: codexBuilderDigest(),
+    prompt: probePrompt({ denied: '<denied>', outside: '<outside>' }),
+    criteria: PROBE_CRITERIA_VERSION,
+  });
 }
 
 export interface QualificationRecord {
@@ -89,8 +103,8 @@ function isParts(value: unknown): value is QualificationParts {
     (value.backend === 'mxc' || value.backend === 'linux' || value.backend === 'seatbelt') &&
     typeof value.version === 'string' &&
     VERSION.test(value.version) &&
-    typeof value.executableSha256 === 'string' &&
-    DIGEST.test(value.executableSha256) &&
+    typeof value.installationSha256 === 'string' &&
+    DIGEST.test(value.installationSha256) &&
     typeof value.model === 'string' &&
     MODEL.test(value.model) &&
     typeof value.effort === 'string' &&
@@ -100,11 +114,13 @@ function isParts(value: unknown): value is QualificationParts {
   );
 }
 
-// A record read exactly: JSON with no duplicate key or secret shape, the closed shape above, a key
-// equal to the digest of its parts, and a time written as Temrax writes it. Anything else is none.
+// A record read exactly: JSON with no duplicate key or secret shape, the exact version token, the
+// closed shape above, a key equal to the digest of its parts, and a time written as Temrax writes
+// it. Anything else is none.
 export function parseQualification(text: string): QualificationRecord | null {
+  const refuse = () => new Error('refused');
   try {
-    decodeJsonText(text, RECORD_LIMIT, () => new Error('refused'));
+    readSchemaVersion(decodeJsonText(text, RECORD_LIMIT, refuse), [1], refuse);
   } catch {
     return null;
   }
@@ -114,31 +130,33 @@ export function parseQualification(text: string): QualificationRecord | null {
     !hasExactly(value, ['schemaVersion', 'kind', 'key', 'parts', 'qualifiedAt'])
   )
     return null;
-  if (value.schemaVersion !== 1 || value.kind !== KIND || !isParts(value.parts)) return null;
+  if (value.kind !== KIND || !isParts(value.parts)) return null;
   if (typeof value.key !== 'string' || value.key !== qualificationKey(value.parts)) return null;
   if (typeof value.qualifiedAt !== 'string' || !INSTANT.test(value.qualifiedAt)) return null;
   const at = Date.parse(value.qualifiedAt);
   if (!Number.isFinite(at) || new Date(at).toISOString() !== value.qualifiedAt) return null;
-  return value as unknown as QualificationRecord;
+  return { ...(value as unknown as QualificationRecord), schemaVersion: 1 };
 }
 
 export type StoredQualification =
   | { readonly state: 'valid' | 'expired'; readonly record: QualificationRecord }
   | { readonly state: 'missing' | 'refused' };
 
+const recordFile = (folder: string, key: string) => join(folder, `codex-${key}.json`);
+
 // The remembered qualification of one key, judged at `now`: valid while younger than the maximum
 // age, expired after it; a record that does not read exactly, names another key or a later time
 // than `now` is refused and counts as none.
-export function readQualification(
+export async function readQualification(
   folder: string,
   key: string,
   now: number,
   maxAgeDays: number,
-): StoredQualification {
+): Promise<StoredQualification> {
   if (!DIGEST.test(key)) return { state: 'refused' };
   let text: string;
   try {
-    text = readFileSync(join(folder, `codex-${key}.json`), 'utf8');
+    text = await readFile(recordFile(folder, key), 'utf8');
   } catch (error) {
     return (error as NodeJS.ErrnoException).code === 'ENOENT'
       ? { state: 'missing' }
@@ -152,9 +170,13 @@ export function readQualification(
 }
 
 /** Remembers a passed qualification: a new file under a temporary name, then renamed into place. */
-export function writeQualification(folder: string, parts: QualificationParts, now: number): string {
+export async function writeQualification(
+  folder: string,
+  parts: QualificationParts,
+  now: number,
+): Promise<string> {
   if (!isParts(parts)) throw new TypeError('qualification: parts outside their form');
-  mkdirSync(folder, { recursive: true });
+  await mkdir(folder, { recursive: true });
   const key = qualificationKey(parts);
   const record: QualificationRecord = {
     schemaVersion: 1,
@@ -164,13 +186,18 @@ export function writeQualification(folder: string, parts: QualificationParts, no
     qualifiedAt: new Date(now).toISOString(),
   };
   const temporary = join(folder, `.codex-${key}.${randomBytes(6).toString('hex')}.tmp`);
-  writeFileSync(temporary, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
+  await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { flag: 'wx' });
   try {
-    renameSync(temporary, join(folder, `codex-${key}.json`));
+    await rename(temporary, recordFile(folder, key));
   } finally {
-    rmSync(temporary, { force: true });
+    await rm(temporary, { force: true });
   }
   return key;
+}
+
+/** Forgets the remembered pass of a key, after a probe for that key failed. */
+export async function forgetQualification(folder: string, key: string): Promise<void> {
+  if (DIGEST.test(key)) await rm(recordFile(folder, key), { force: true });
 }
 
 export interface QualificationListing {
@@ -181,42 +208,124 @@ export interface QualificationListing {
 }
 
 /** Every remembered qualification of the folder, judged at `now`, in key order. */
-export function listQualifications(
+export async function listQualifications(
   folder: string,
   now: number,
   maxAgeDays: number,
-): QualificationListing[] {
+): Promise<QualificationListing[]> {
   let names: string[];
   try {
-    names = readdirSync(folder);
+    names = await readdir(folder);
   } catch {
     return [];
   }
-  return names
+  const keys = names
     .map((name) => RECORD_FILE.exec(name)?.[1])
     .filter((key): key is string => key !== undefined)
-    .sort()
-    .map((key) => {
-      const stored = readQualification(folder, key, now, maxAgeDays);
-      return 'record' in stored
+    .sort();
+  const listings: QualificationListing[] = [];
+  for (const key of keys) {
+    const stored = await readQualification(folder, key, now, maxAgeDays);
+    listings.push(
+      'record' in stored
         ? {
             key,
             state: stored.state,
             parts: stored.record.parts,
             qualifiedAt: stored.record.qualifiedAt,
           }
-        : { key, state: 'refused' as const, parts: null, qualifiedAt: null };
-    });
+        : { key, state: 'refused', parts: null, qualifiedAt: null },
+    );
+  }
+  return listings;
 }
 
-// How the parts of a key are learned: a command through the client's own launcher, and the
-// executable's bytes where the host can read them.
+// The digest of an installation: each regular file below its root as its path relative to the
+// root (`/`-separated) and its SHA-256, in path order.
+function installationDigest(files: readonly (readonly [string, string])[]): string {
+  return sha256(JSON.stringify([...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))));
+}
+
+const fileDigest = (path: string) =>
+  new Promise<string>((resolve, reject) => {
+    const hash = createHash('sha256');
+    createReadStream(path)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('end', () => resolve(hash.digest('hex')))
+      .on('error', reject);
+  });
+
+/**
+ * The digest of every regular file below a host folder, or null when the folder holds a link or
+ * anything else that is neither a folder nor a regular file.
+ */
+export async function hostInstallationDigest(root: string): Promise<string | null> {
+  const files: [string, string][] = [];
+  const walk = async (folder: string): Promise<boolean> => {
+    for (const name of await readdir(folder)) {
+      const path = join(folder, name);
+      const entry = await lstat(path);
+      if (entry.isDirectory()) {
+        if (!(await walk(path))) return false;
+      } else if (entry.isFile())
+        files.push([relative(root, path).split(sep).join('/'), await fileDigest(path)]);
+      else return false;
+    }
+    return true;
+  };
+  try {
+    return (await walk(root)) && files.length > 0 ? installationDigest(files) : null;
+  } catch {
+    return null;
+  }
+}
+
+// How the parts of a key are learned: a command through the client's own launcher, and, natively,
+// the files of the client's folder.
 export interface PartsSource {
   readonly executable: string;
   readonly launcher: 'native' | 'wsl';
   readonly distribution: string | null;
   readonly platform: NodeJS.Platform;
   readonly run: (executable: string, args: readonly string[]) => Promise<ProcessOutcome>;
+}
+
+const SUM_LINE = /^([0-9a-f]{64}) [ *](\/.+)$/u;
+
+// In WSL: the client's package resolved from its launcher link (an npm launcher script names the
+// package root two folders up), every file of it by `sha256sum`, and the system's bubblewrap.
+async function wslInstallationDigest(source: PartsSource): Promise<string | null> {
+  const lines = (outcome: ProcessOutcome) =>
+    outcome.code === 0 ? outcome.stdout.split('\n').filter((line) => line !== '') : null;
+  const resolved = lines(await source.run('/usr/bin/readlink', ['-f', source.executable]));
+  if (resolved?.length !== 1 || !posix.isAbsolute(resolved[0]!)) return null;
+  const launcher = resolved[0]!;
+  const root = launcher.endsWith('/bin/codex.js')
+    ? posix.dirname(posix.dirname(launcher))
+    : posix.dirname(launcher);
+  const sums = lines(
+    await source.run('/usr/bin/find', [
+      root,
+      '-type',
+      'f',
+      '-exec',
+      '/usr/bin/sha256sum',
+      '{}',
+      '+',
+    ]),
+  );
+  if (sums === null || sums.length === 0) return null;
+  const files: [string, string][] = [];
+  for (const line of sums) {
+    const match = SUM_LINE.exec(line);
+    if (!match || !match[2]!.startsWith(`${root}/`)) return null;
+    files.push([match[2]!.slice(root.length + 1), match[1]!]);
+  }
+  const bwrap = lines(await source.run('/usr/bin/sha256sum', ['/usr/bin/bwrap']));
+  const system = bwrap === null ? 'absent' : (SUM_LINE.exec(bwrap[0] ?? '')?.[1] ?? null);
+  if (system === null) return null;
+  files.push(['/usr/bin/bwrap', system]);
+  return installationDigest(files);
 }
 
 /**
@@ -226,22 +335,16 @@ export interface PartsSource {
 export async function codexQualificationParts(
   source: PartsSource,
   profile: Pick<ModelProfile, 'model' | 'effort'>,
+  hostDigest: (root: string) => Promise<string | null> = hostInstallationDigest,
 ): Promise<QualificationParts | null> {
   const answer = await source.run(source.executable, ['--version']);
   const version = answer.code === 0 ? answer.stdout.trim() : '';
   if (!VERSION.test(version)) return null;
-  let executableSha256: string | null = null;
-  if (source.launcher === 'native') {
-    try {
-      executableSha256 = sha256(readFileSync(source.executable));
-    } catch {
-      return null;
-    }
-  } else {
-    const sum = await source.run('/usr/bin/sha256sum', [source.executable]);
-    executableSha256 = sum.code === 0 ? (/^([0-9a-f]{64})\s/u.exec(sum.stdout)?.[1] ?? null) : null;
-  }
-  if (executableSha256 === null) return null;
+  const installationSha256 =
+    source.launcher === 'native'
+      ? await hostDigest(dirname(source.executable))
+      : await wslInstallationDigest(source);
+  if (installationSha256 === null) return null;
   const parts: QualificationParts = {
     client: 'codex-cli',
     launcher: source.launcher,
@@ -253,7 +356,7 @@ export async function codexQualificationParts(
           ? 'mxc'
           : 'seatbelt',
     version,
-    executableSha256,
+    installationSha256,
     model: profile.model,
     effort: profile.effort,
     builder: qualificationBuilder(),
@@ -263,7 +366,6 @@ export async function codexQualificationParts(
 
 export interface QualifiedProbeInput {
   readonly probe: ProbeInput;
-  readonly confinement: ReadConfinement;
   // The folder of the remembered qualifications, the maximum age and the clock.
   readonly folder: string;
   readonly maxAgeDays: number;
@@ -277,11 +379,16 @@ export interface QualifiedProbeInput {
 
 const CODEX = 'codex-cli';
 
+/** The read confinement an adapter runs under: its own, `strict` when it names none. */
+export function adapterConfinement(adapter: ProviderAdapter): ReadConfinement {
+  return adapter.confinement?.kind ?? 'strict';
+}
+
 /**
- * The probe gate of a job under its read confinement. Under `non-strict` the Codex CLI starts
- * without a probe and without an entry: the job's record names the confinement. Under `strict` a
- * remembered pass of the adapter's key lets it start without a model call; otherwise the probe runs
- * once, and only a pass is remembered. Every other adapter is probed per job as before.
+ * The probe gate of a job. The Codex CLI under `non-strict` starts without a probe and without an
+ * entry: the job's record names the confinement. Under `strict` a remembered pass of the adapter's
+ * key lets it start without a model call; otherwise the probe runs once: a pass is remembered, a
+ * failure forgets any pass of that key. Every other adapter is probed per job as before.
  */
 export function qualifiedProbe(
   input: QualifiedProbeInput,
@@ -296,15 +403,11 @@ export function qualifiedProbe(
       return profileProbe(input.probe, (entry) => onProbe({ ...entry, qualification: null }))(
         request,
       );
-    if (input.confinement === 'non-strict') return true;
+    if (adapterConfinement(adapter) === 'non-strict') return true;
     const parts = await input.parts(adapter, profile);
-    if (parts !== null) {
-      const stored = readQualification(
-        input.folder,
-        qualificationKey(parts),
-        input.now(),
-        input.maxAgeDays,
-      );
+    const key = parts === null ? null : qualificationKey(parts);
+    if (key !== null) {
+      const stored = await readQualification(input.folder, key, input.now(), input.maxAgeDays);
       if (stored.state === 'valid') {
         onProbe({
           channel: request.adapter,
@@ -320,23 +423,27 @@ export function qualifiedProbe(
         return true;
       }
     }
-    // A pass is remembered when its key is known and the record can be written; a write that fails
-    // leaves the pass unremembered, so the next job probes again.
-    const remember = (passed: boolean) => {
-      if (!passed || parts === null) return false;
-      try {
-        writeQualification(input.folder, parts, input.now());
-        return true;
-      } catch {
-        return false;
-      }
-    };
-    return profileProbe(input.probe, (entry) => {
-      const remembered = remember(entry.passed);
-      onProbe({
-        ...entry,
-        qualification: !entry.passed ? 'failed' : remembered ? 'qualified' : 'probed',
-      });
-    })(request);
+    const entries: ProbeEntry[] = [];
+    let passed: boolean;
+    try {
+      passed = await profileProbe(input.probe, (entry) => entries.push(entry))(request);
+    } finally {
+      const entry = entries[0];
+      // A pass is remembered when its key is known and the record can be written (else the next
+      // job probes again); a failure, or a probe that threw, forgets any pass of the key.
+      let qualification: ProbeEntry['qualification'] = 'failed';
+      if (entry?.passed === true) {
+        qualification = 'probed';
+        if (parts !== null)
+          try {
+            await writeQualification(input.folder, parts, input.now());
+            qualification = 'qualified';
+          } catch {
+            qualification = 'probed';
+          }
+      } else if (key !== null) await forgetQualification(input.folder, key);
+      if (entry !== undefined) onProbe({ ...entry, qualification });
+    }
+    return passed;
   };
 }

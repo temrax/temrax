@@ -24,6 +24,11 @@ import type {
 } from '@temrax/router';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
 
+// The version of the probe's pass criteria (the prompt, the answer, the trace and the checks of this
+// file). A remembered qualification holds only for the criteria it passed, so raise it with every
+// change of this file that changes what passes (a test pins this file by hash).
+export const PROBE_CRITERIA_VERSION = 1;
+
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
 

@@ -35,6 +35,7 @@ export type {
   Operation,
   Outcome,
   ProviderAdapter,
+  ReadConfinementSpec,
   Route,
   SpendLimit,
   SpendRates,

@@ -25,6 +25,7 @@ import {
 } from '@temrax/router';
 import type {
   Binding,
+  CodexConfinement,
   Launcher,
   ModelProfile,
   ProviderAdapter,
@@ -320,13 +321,38 @@ async function bindJob(
 
 // The credential files the `non-strict` confinement denies as a best effort: Temrax's key file, the
 // Codex home's login and the home's Claude login when it exists. Named, never read.
-function credentialFiles(host: Host, places: Places, settings: ClientSettings): string[] {
+export function credentialFiles(home: string, places: Places, settings: ClientSettings): string[] {
   const codexLogin =
     settings.launcher === 'wsl' && settings.wsl !== undefined
       ? posix.join(settings.wsl.codexHome, 'auth.json')
       : join(settings.codexHome, 'auth.json');
-  const claudeLogin = join(host.home, '.claude', '.credentials.json');
-  return [places.keyFile, codexLogin, ...(existsSync(claudeLogin) ? [claudeLogin] : [])];
+  // The user's own Codex login, when the job's Codex home is another folder.
+  const defaultLogin = join(home, '.codex', 'auth.json');
+  const claudeLogin = join(home, '.claude', '.credentials.json');
+  return [
+    places.keyFile,
+    codexLogin,
+    ...(defaultLogin !== codexLogin && existsSync(defaultLogin) ? [defaultLogin] : []),
+    ...(existsSync(claudeLogin) ? [claudeLogin] : []),
+  ];
+}
+
+// The read confinement of the Codex CLI in a job and how long a remembered pass holds: from the
+// resolved configuration (the base commit's, or the installation folder's, with the per-run layer).
+export function codexJobSettings(
+  config: EffectiveConfig,
+  home: string,
+  places: Places,
+  settings: ClientSettings,
+): { readonly confinement: CodexConfinement; readonly maxAgeDays: number } {
+  const kind = config.router.readConfinement ?? routerReadDefaults.readConfinement;
+  return {
+    confinement:
+      kind === 'strict'
+        ? { kind: 'strict' }
+        : { kind: 'non-strict', credentials: credentialFiles(home, places, settings) },
+    maxAgeDays: config.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays,
+  };
 }
 
 // Where the key parts of the Codex adapter come from: its executable, run through its own launcher.
@@ -388,7 +414,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   let result: Result;
   let text: string | null = null;
   const probes: ProbeEntry[] = [];
-  const confinement = config.router.readConfinement ?? routerReadDefaults.readConfinement;
+  const codexJob = codexJobSettings(config, host.home, places, settings);
   if (bound.result) result = bound.result;
   else {
     const credentials = cliCredentials({
@@ -403,10 +429,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
       environment: cliBaseEnvironment(host.platform, host.environment),
       transport: host.transport,
       maxBudgetUsd: config.router.maxBudgetUsd,
-      codexConfinement:
-        confinement === 'strict'
-          ? { kind: 'strict' }
-          : { kind: 'non-strict', credentials: credentialFiles(host, places, settings) },
+      codexConfinement: codexJob.confinement,
     });
     const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
     const folders = probeFolders(probeRoot);
@@ -442,11 +465,8 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
                   folders,
                   resolvePath: launcherPaths(launchers),
                 },
-                confinement,
                 folder: places.qualifications,
-                maxAgeDays:
-                  config.router.qualificationMaxAgeDays ??
-                  routerReadDefaults.qualificationMaxAgeDays,
+                maxAgeDays: codexJob.maxAgeDays,
                 now: Date.now,
                 parts: (adapter, profile) =>
                   codexQualificationParts(
@@ -478,7 +498,9 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     answerWritten = true;
   }
   if (request.probeRecordFile !== null)
-    writeFileSync(request.probeRecordFile, probeRecordText(probes, confinement), { flag: 'wx' });
+    writeFileSync(request.probeRecordFile, probeRecordText(probes, codexJob.confinement.kind), {
+      flag: 'wx',
+    });
   host.write(JSON.stringify(summary(result, request, answerWritten, probes)));
   return resultExit(result);
 }

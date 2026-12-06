@@ -40,8 +40,8 @@ export interface AdapterInput {
   readonly environment: Readonly<Record<string, string | undefined>>;
   readonly transport: Transport;
   readonly maxBudgetUsd: number;
-  // The read confinement of the Codex CLI; absent means `strict`.
-  readonly codexConfinement?: CodexConfinement;
+  // The read confinement of the Codex CLI, stated by every caller.
+  readonly codexConfinement: CodexConfinement;
 }
 
 export interface Adapters {
@@ -143,7 +143,7 @@ export function jobAdapters(input: AdapterInput): Adapters {
         environment: launcher === 'wsl' ? linuxEnvironment(wsl!.codexHome) : input.environment,
         launch: binding.launch,
         modelEvidence: binding.modelEvidence,
-        ...(input.codexConfinement === undefined ? {} : { confinement: input.codexConfinement }),
+        confinement: input.codexConfinement,
       });
       adapters.push(adapter);
       launchers.set(adapter, binding);

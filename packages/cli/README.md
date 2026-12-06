@@ -126,15 +126,20 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    `router.readConfinement` (configuration version 4) or of `--read-confinement`, which only a
    version-4 configuration accepts; absent, `strict`. Under `strict` the probe of the Codex CLI is
    not repeated before every review: a passed probe is remembered in
-   `<home>/.temrax/state/qualifications`, one record per key (the client's `--version` answer and
-   the SHA-256 of its executable, launcher, distribution and sandbox backend, model, effort, and the
-   digest of how Temrax builds the profile, audits the trace and words the probe). A record read
-   exactly and younger than `router.qualificationMaxAgeDays` (default 7) lets the client start
-   without a model call; otherwise the probe runs, and only a pass is remembered. A failed probe
-   blocks the job with its checks and trace. Under `non-strict` the Codex CLI starts without a
-   probe in the client's own read-only mode: the whole file system readable, nothing written, no
-   network, and a fixed deny list of credential files as a best effort (Temrax's key file, the
-   Codex home's login, the home's Claude login when present). Claim 5 does not hold for such a job.
+   `<home>/.temrax/state/qualifications`, one record per key: the client's `--version` answer; the
+   digest of every file of its installation (natively every file in the executable's folder, so
+   the executable and the helper binaries beside it; in WSL every file of the package the launcher
+   link resolves to, with its vendored binaries, and the system's `/usr/bin/bwrap`); launcher,
+   distribution and sandbox backend; model and effort; and the digest of how Temrax builds the
+   profile, audits the trace, words the probe and judges it. The operating system's own isolation
+   and libraries outside the installation are not in the key; the maximum age bounds how long a
+   pass outlives a change there. A record read exactly and younger than
+   `router.qualificationMaxAgeDays` (default 7) lets the client start without a model call;
+   otherwise the probe runs, and only a pass is remembered. A failed probe blocks the job with its
+   checks and trace and forgets any pass of its key. Under `non-strict` the Codex CLI starts without
+   a probe in the client's own read-only mode: the whole file system readable, nothing written, no
+   network, and a fixed deny list of credential files as a best effort (Temrax's key file, the job's
+   Codex login and the user's own when it is another file, the home's Claude login when present). Claim 5 does not hold for such a job.
    The Claude CLI is probed per job under either profile.
 
 7. **Dispatch and result**: the router runs the job under the configuration's limits and writes
@@ -178,7 +183,7 @@ looked up on the search path: `--git`, else the platform's usual place
 temrax doctor [--git <file>] [--claude <file>] [--codex <file>] [--codex-home <dir>]
               [--launcher native|wsl] [--wsl-… as for route]
               [--claude-model <model> --claude-effort <effort>]
-              [--codex-model <model> --codex-effort <effort>] [--probe-profiles]
+              [--codex-model <model> --codex-effort <effort>] [--probe-profiles] [--config-dir <dir>]
               [--verify-repository <dir> [--verify-base <commit>]]
 ```
 
@@ -212,8 +217,8 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                                                                                                                                                                                                                                                                                                                              |
 | `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                      |
 | `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block                                                                                                                                                                        |
-| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace; a passed probe of the Codex CLI is remembered as the qualification of its key (`qualification` names the key)                                                                                                                                      |
-| `qualifications.codex`                | Always passes: the detail lists each remembered qualification of the `strict` read confinement with its state as `route` would judge it now (`valid`, `expired` after 7 days, or `refused` when its record does not read exactly), its key parts and its time                                                                                                                                                                                                |
+| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace; a passed probe of the Codex CLI is remembered as the qualification of its key (`qualification` names the key), a failed one forgets any pass of that key (`forgotten`)                                                                             |
+| `qualifications.codex`                | Always passes: the detail lists each remembered qualification of the `strict` read confinement with its state as `route` would judge it now (`valid`, `expired` after the maximum age of the configuration in `--config-dir` or else 7 days, or `refused` when its record does not read exactly), its key parts and its time                                                                                                                                 |
 | `verify.configuration`                | With `--verify-repository`: the repository's own Git configuration holds no key that could steer Git, and `temrax.config.json` at `--verify-base` (default the checkout's `HEAD`) is read through Git and resolved; the detail names its version, whether the evidence section is `configured` or the `defaults`, the adapter, the check kinds, the effect level, the unknown policy, the store, the approval ref and the slot state folder verify runs take |
 | `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                                                   |
 | `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                |

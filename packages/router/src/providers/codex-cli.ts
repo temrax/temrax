@@ -5,7 +5,13 @@ import { isAbsolute } from 'node:path';
 import { AUDIT_VERSION } from '../launchers/script-audit.ts';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
-import type { AttemptReport, AttemptRequest, ProviderAdapter, ToolCall } from '../types.ts';
+import type {
+  AttemptReport,
+  AttemptRequest,
+  ProviderAdapter,
+  ReadConfinementSpec,
+  ToolCall,
+} from '../types.ts';
 import { childEnvironment, field, jsonLines, text } from './process.ts';
 import type { ProcessLauncher, ProcessOutcome } from './process.ts';
 
@@ -65,9 +71,7 @@ export interface CodexCliOptions {
   readonly confinement?: CodexConfinement;
 }
 
-export type CodexConfinement =
-  | { readonly kind: 'strict' }
-  | { readonly kind: 'non-strict'; readonly credentials: readonly string[] };
+export type CodexConfinement = ReadConfinementSpec;
 
 // One TOML inline table; a JSON string is a TOML basic string.
 const inline = (entries: readonly (readonly [string, string])[]) =>
@@ -169,14 +173,21 @@ export function codexArgs(
 // placeholder profile and the audit version. A remembered qualification is bound to it, so a change
 // of either asks for a new one.
 export function codexBuilderDigest(): string {
-  const args = codexArgs(
-    '<checkout>',
-    '<model>',
-    '<effort>',
-    codexConfig({ deny: ['<deny>'], denyNames: ['<name>'] }),
+  return builderDigestOf(
+    codexArgs(
+      '<checkout>',
+      '<model>',
+      '<effort>',
+      codexConfig({ deny: ['<deny>'], denyNames: ['<name>'] }),
+    ),
+    AUDIT_VERSION,
   );
+}
+
+/** The digest of a set of inference arguments under an audit version. */
+export function builderDigestOf(args: readonly string[], auditVersion: number): string {
   return createHash('sha256')
-    .update(JSON.stringify([AUDIT_VERSION, args]))
+    .update(JSON.stringify([auditVersion, args]))
     .digest('hex');
 }
 
@@ -357,6 +368,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     usageFormat: 'codex-exec-json',
     readsView: 'checkout',
     toolTrace: true,
+    confinement: options.confinement ?? { kind: 'strict' },
     attempt,
   };
 }
