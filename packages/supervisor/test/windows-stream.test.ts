@@ -164,11 +164,14 @@ test(
   async () => {
     const folder = scratch();
     const original = childProcess.spawn;
+    // The keeper's arguments follow `-I -S -B keeper.py`: verb, generation, attempt, ticket, then
+    // the root executable, which this test replaces by one that does not exist.
+    const root = keeperArguments('', []).length + 4;
     childProcess.spawn = ((exe: string, args: readonly string[], options: SpawnOptions) =>
       original(
         exe,
         (args as string[]).map((arg, index) =>
-          index === 4 ? join(folder, 'missing-root.exe') : arg,
+          index === root ? join(folder, 'missing-root.exe') : arg,
         ),
         options ?? {},
       )) as unknown as typeof original;
