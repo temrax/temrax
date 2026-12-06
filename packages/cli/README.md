@@ -113,10 +113,11 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    failed attempt on each canary, and every command call in it must be audited: a code-mode
    script counts as a command only as `text(await tools.exec_command(ARGS))` or
    `const|let NAME = await tools.exec_command(ARGS); text(NAME)`, after an optional first-line
-   `// @exec:` pragma with integer settings, and a direct `exec_command` call only with the same
-   arguments: `cmd` (one literal string), `shell` (a shell of a fixed list), `login`,
-   `max_output_tokens` and `yield_time_ms`. Another statement or tool, `workdir`, `tty` and the
-   escalation arguments (`sandbox_permissions`, `justification`, `prefix_rule`) make a call
+   `// @exec:` pragma with integer settings, and a direct `exec_command` call only as JSON with the
+   same arguments: `cmd` (one literal string), `shell` (`powershell` or `pwsh` where the client
+   runs commands in Windows, `bash` or `sh` in a POSIX system), `login`, `max_output_tokens` and
+   `yield_time_ms`. Another statement or tool, `workdir`, `tty` and the escalation arguments
+   (`sandbox_permissions`, `justification`, `prefix_rule`, `additional_permissions`) make a call
    unaudited, with a reason code. Otherwise the job is blocked (`probe_failed`) before the request
    reaches any CLI.
 7. **Dispatch and result**: the router runs the job under the configuration's limits and writes
@@ -125,8 +126,10 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    profile (`strict`) and each probe the job ran with its channel, billing, model, effort, whether it
    passed, the checks that failed (`adapter`, `profile`, `credential`, `attempt`, `completed`,
    `model`, `checkout`, `answer`, `trace`) and the client's trace (counts, other tool names and the
-   reason codes of unaudited calls; no path, file text or model text). `result.json` stays at
-   version 1.
+   reason codes of unaudited calls; a tool name only from the client's known tool names, any other
+   as `other`; no path, file text or model text). `result.json` stays at version 1. The result,
+   answer and probe record files are checked before the job: new, different files in existing
+   folders, else nothing starts (`output_exists`, `invalid_option`, `output_folder_missing`).
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
    and the configuration folder.
 

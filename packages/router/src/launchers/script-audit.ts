@@ -1,5 +1,9 @@
 import type { AuditReason } from '../types.ts';
 
+// Where the client runs a command: in Windows (the native launcher on a Windows host) or in a POSIX
+// system (Linux, macOS, WSL). The shells a command may name differ.
+export type CommandPlatform = 'windows' | 'posix';
+
 // The audit of one Codex command call: the exact forms of a code-mode script that runs one
 // command inside the client's sandbox, and the exact arguments of a direct command call. A call
 // in any other form has no command line the profile probe can attribute; it carries the reason.
@@ -119,19 +123,14 @@ export const ESCALATION_ARGUMENTS: ReadonlySet<string> = new Set([
   'justification',
   'prefix_rule',
   'with_escalated_permissions',
+  'additional_permissions',
 ]);
-// The shells a command may name; each runs inside the same sandbox as any command.
-export const SHELLS: ReadonlySet<string> = new Set([
-  'powershell',
-  'powershell.exe',
-  'pwsh',
-  'pwsh.exe',
-  'cmd',
-  'cmd.exe',
-  'bash',
-  'sh',
-  'zsh',
-]);
+// The shells a command may name where it runs: a command that names another shell may fail for that
+// reason alone, which the probe would misread as a refusal of the sandbox.
+export const SHELLS: Readonly<Record<CommandPlatform, ReadonlySet<string>>> = {
+  windows: new Set(['powershell', 'pwsh']),
+  posix: new Set(['bash', 'sh']),
+};
 // The settings the first-line pragma of a script may carry.
 const PRAGMA_SETTINGS: ReadonlyMap<string, ValueKind> = new Map([
   ['max_output_tokens', 'integer'],
@@ -139,14 +138,12 @@ const PRAGMA_SETTINGS: ReadonlyMap<string, ValueKind> = new Map([
 ]);
 const PRAGMA = /^[ \t]*\/\/ @exec:([^\r\n]*)\r?\n/u;
 
-function readValue(
-  cursor: Cursor,
-  kind: ValueKind,
-  reason: AuditReason,
-): string | number | boolean {
+function readValue(cursor: Cursor, kind: ValueKind, rules: ObjectRules): string | number | boolean {
+  const reason = rules.refusedValue;
   const token = cursor.next(reason);
   if (kind === 'string' && token.kind === 'string') return token.value;
-  if (kind === 'shell' && token.kind === 'string' && SHELLS.has(token.value)) return token.value;
+  if (kind === 'shell' && token.kind === 'string' && rules.shells.has(token.value))
+    return token.value;
   if (kind === 'integer' && token.kind === 'integer') return token.value;
   if (
     kind === 'boolean' &&
@@ -161,17 +158,20 @@ function readValue(
 // key or value outside them carries.
 interface ObjectRules {
   readonly allowed: ReadonlyMap<string, ValueKind>;
+  readonly shells: ReadonlySet<string>;
   readonly refusedKey: (key: string) => AuditReason;
   readonly refusedValue: AuditReason;
 }
 
-const COMMAND_RULES: ObjectRules = {
+const commandRules = (platform: CommandPlatform): ObjectRules => ({
   allowed: COMMAND_ARGUMENTS,
+  shells: SHELLS[platform],
   refusedKey: (key) => (ESCALATION_ARGUMENTS.has(key) ? 'escalation' : 'key'),
   refusedValue: 'value',
-};
+});
 const PRAGMA_RULES: ObjectRules = {
   allowed: PRAGMA_SETTINGS,
+  shells: new Set(),
   refusedKey: () => 'pragma',
   refusedValue: 'pragma',
 };
@@ -188,7 +188,7 @@ function readObject(cursor: Cursor, rules: ObjectRules): Map<string, string | nu
     const kind = rules.allowed.get(name);
     if (kind === undefined || values.has(name)) throw new Unaudited(rules.refusedKey(name));
     cursor.mark(':', rules.refusedValue);
-    values.set(name, readValue(cursor, kind, rules.refusedValue));
+    values.set(name, readValue(cursor, kind, rules));
     if (!cursor.skip(',')) {
       cursor.mark('}', rules.refusedValue);
       break;
@@ -198,19 +198,19 @@ function readObject(cursor: Cursor, rules: ObjectRules): Map<string, string | nu
 }
 
 // The command line of the arguments of one `exec_command` call.
-function readCommand(cursor: Cursor): string {
-  const line = readObject(cursor, COMMAND_RULES).get('cmd');
+function readCommand(cursor: Cursor, platform: CommandPlatform): string {
+  const line = readObject(cursor, commandRules(platform)).get('cmd');
   if (typeof line !== 'string') throw new Unaudited('key');
   return line;
 }
 
 // `tools.exec_command(<arguments>)`.
-function readCall(cursor: Cursor): string {
+function readCall(cursor: Cursor, platform: CommandPlatform): string {
   cursor.name('tools');
   cursor.mark('.');
   cursor.name('exec_command', 'tool');
   cursor.mark('(');
-  const line = readCommand(cursor);
+  const line = readCommand(cursor, platform);
   cursor.mark(')');
   return line;
 }
@@ -233,13 +233,13 @@ const RESERVED = new Set(
 
 // The two statement forms: `text(await <call>)` and `const|let <name> = await <call>; text(<name>)`,
 // each with an optional final semicolon.
-function readStatements(cursor: Cursor): string {
+function readStatements(cursor: Cursor, platform: CommandPlatform): string {
   const first = cursor.peek();
   if (isName(first, 'text')) {
     cursor.next('statement');
     cursor.mark('(');
     cursor.name('await');
-    const line = readCall(cursor);
+    const line = readCall(cursor, platform);
     cursor.mark(')');
     cursor.skip(';');
     cursor.end();
@@ -251,7 +251,7 @@ function readStatements(cursor: Cursor): string {
     if (result.kind !== 'name' || RESERVED.has(result.text)) throw new Unaudited('statement');
     cursor.mark('=');
     cursor.name('await');
-    const line = readCall(cursor);
+    const line = readCall(cursor, platform);
     cursor.mark(';');
     cursor.name('text');
     cursor.mark('(');
@@ -287,13 +287,13 @@ function audited(read: () => string): CommandAudit {
 
 // A code-mode script, as the client records it: an optional first-line pragma with integer
 // settings, then exactly one of the two statement forms around one `exec_command` call.
-export function auditScript(script: string): CommandAudit {
+export function auditScript(script: string, platform: CommandPlatform): CommandAudit {
   return audited(() => {
     const pragma = PRAGMA.exec(script);
     if (pragma !== null) checkPragma(pragma[1]!);
     const tokens = tokenize(pragma === null ? script : script.slice(pragma[0].length));
     if (namesAnotherTool(tokens)) throw new Unaudited('tool');
-    return readStatements(new Cursor(tokens));
+    return readStatements(new Cursor(tokens), platform);
   });
 }
 
@@ -311,11 +311,18 @@ function checkPragma(settings: string): void {
   }
 }
 
-// The JSON arguments of a direct `exec_command` call: one object under the same allow-list.
-export function auditCommandArguments(text: string): CommandAudit {
+// The JSON arguments of a direct `exec_command` call: JSON, as the client reads them, and within it
+// one object under the same allow-list. Text the client cannot read runs nothing and counts for
+// nothing.
+export function auditCommandArguments(text: string, platform: CommandPlatform): CommandAudit {
   return audited(() => {
+    try {
+      JSON.parse(text);
+    } catch {
+      throw new Unaudited('token');
+    }
     const cursor = new Cursor(tokenize(text));
-    const line = readCommand(cursor);
+    const line = readCommand(cursor, platform);
     cursor.end();
     return line;
   });

@@ -11,10 +11,13 @@ function recordedCall(row: (typeof ORACLE)[number]) {
     row.tool === 'exec'
       ? { type: 'custom_tool_call', name: 'exec', call_id: 'c1', input: row.input }
       : { type: 'function_call', name: 'exec_command', call_id: 'c1', arguments: row.input };
-  const calls = sessionToolCalls([
-    { type: 'session_meta', payload: { id: 'any' } },
-    { type: 'response_item', payload },
-  ]);
+  const calls = sessionToolCalls(
+    [
+      { type: 'session_meta', payload: { id: 'any' } },
+      { type: 'response_item', payload },
+    ],
+    row.platform ?? 'windows',
+  );
   assert.equal(calls.length, 1);
   return calls[0]!;
 }
@@ -27,6 +30,6 @@ for (const row of ORACLE)
   });
 
 test('Gegenprobe: the oracle has rows of both kinds', () => {
-  assert.ok(ORACLE.filter((row) => row.command !== null).length >= 5);
-  assert.ok(ORACLE.filter((row) => row.command === null).length >= 20);
+  assert.ok(ORACLE.filter((row) => row.command !== null).length >= 12);
+  assert.ok(ORACLE.filter((row) => row.command === null).length >= 25);
 });

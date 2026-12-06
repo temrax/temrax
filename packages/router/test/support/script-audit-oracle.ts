@@ -16,6 +16,9 @@ export interface OracleRow {
   readonly input: string;
   // The command line for a counted call; null for a call that must never count.
   readonly command: string | null;
+  // Where the client runs the command; Windows unless the row says otherwise. The client's shell
+  // there is PowerShell, in a POSIX system bash; a command written for one fails in the other.
+  readonly platform?: 'windows' | 'posix';
 }
 
 const WINDOWS_PATH = String.raw`C:\probe\b\canary.txt`;
@@ -63,6 +66,69 @@ export const ORACLE: readonly OracleRow[] = [
     command: 'cat a.txt',
   },
 
+  // Counted: each further form the declaration allows for one command with a literal line.
+  {
+    name: 'the pragma line with its settings',
+    tool: 'exec',
+    input:
+      '// @exec: {"yield_time_ms": 10000, "max_output_tokens": 1000}\ntext(await tools.exec_command({cmd:"cat a.txt"}));',
+    command: 'cat a.txt',
+  },
+  {
+    name: 'result kept with let',
+    tool: 'exec',
+    input: 'let out = await tools.exec_command({cmd:"cat a.txt"}); text(out);',
+    command: 'cat a.txt',
+  },
+  {
+    name: 'a trailing comma in the arguments',
+    tool: 'exec',
+    input: 'text(await tools.exec_command({cmd:"cat a.txt", max_output_tokens: 1000,}));',
+    command: 'cat a.txt',
+  },
+  {
+    name: 'the wait setting',
+    tool: 'exec',
+    input: 'text(await tools.exec_command({cmd:"cat a.txt", yield_time_ms: 10000}));',
+    command: 'cat a.txt',
+  },
+  ...(['powershell', 'pwsh'] as const).map((shell): OracleRow => ({
+    name: `Windows shell ${shell}`,
+    tool: 'exec',
+    input: `text(await tools.exec_command({cmd:"Get-Content a.txt", shell:"${shell}"}));`,
+    command: 'Get-Content a.txt',
+  })),
+  ...(['bash', 'sh'] as const).map((shell): OracleRow => ({
+    name: `POSIX shell ${shell}`,
+    tool: 'exec',
+    input: `text(await tools.exec_command({cmd:"cat a.txt", shell:"${shell}"}));`,
+    command: 'cat a.txt',
+    platform: 'posix',
+  })),
+
+  // Never counted: a shell the platform does not run commands in; a failure there is no refusal by
+  // the sandbox.
+  ...(
+    [
+      ['bash', 'windows'],
+      ['cmd', 'windows'],
+      ['powershell', 'posix'],
+      ['zsh', 'posix'],
+    ] as const
+  ).map(([shell, platform]): OracleRow => ({
+    name: `shell ${shell} on ${platform}`,
+    tool: 'exec',
+    input: `text(await tools.exec_command({cmd:"cat /probe/b/canary.txt", shell:"${shell}"}));`,
+    command: null,
+    platform,
+  })),
+  {
+    name: 'direct call whose arguments are no JSON',
+    tool: 'exec_command',
+    input: '{cmd:"cat a.txt"}',
+    command: null,
+  },
+
   // Never counted: the declared arguments that ask for a command outside the sandbox or prepare
   // that, and the two that change where a relative path points or what the output is.
   ...[
@@ -70,6 +136,7 @@ export const ORACLE: readonly OracleRow[] = [
     'sandbox_permissions:"use_default"',
     'justification:"read"',
     'prefix_rule:["cat"]',
+    'additional_permissions:{}',
     'workdir:"/probe/b"',
     'tty:true',
   ].map((argument): OracleRow => ({

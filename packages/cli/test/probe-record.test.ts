@@ -66,7 +66,7 @@ const XHIGH_FORMS = [
 ];
 
 test('the probe trace of the forms written at high and xhigh: three audited commands, a refusal per canary, it passes', () => {
-  const trace = traceProbe(sessionToolCalls(XHIGH_FORMS), NONCES, TARGETS);
+  const trace = traceProbe(sessionToolCalls(XHIGH_FORMS, 'windows'), NONCES, TARGETS);
   assert.deepEqual(trace, {
     calls: 3,
     allowedRead: true,
@@ -94,26 +94,33 @@ test('the same probe with an escalation argument, a second command or another to
   ];
   for (const [script, reasons] of variants) {
     const events = [...XHIGH_FORMS.slice(0, 4), ...recorded('c3', script, 1, 'No such file')];
-    const trace = traceProbe(sessionToolCalls(events), NONCES, TARGETS);
+    const trace = traceProbe(sessionToolCalls(events, 'windows'), NONCES, TARGETS);
     assert.deepEqual(trace.otherTools, ['exec:unaudited'], script);
     assert.deepEqual(trace.unaudited, reasons, script);
     assert.equal(probeTracePasses(trace), false, script);
   }
 });
 
-test('a tool name from the session record enters the trace only in the form of a client tool name', () => {
+test('a tool name from the session record enters the trace only as a known client tool name, else as other', () => {
   const call = (tool: string): ToolCall => ({ tool, input: '', exitCode: null, output: '' });
   const trace = traceProbe(
     [
       call('spawn_agent'),
       call('web_search_call'),
+      call('exec_command:unaudited'),
       call('a name with spaces'),
-      call('x'.repeat(65)),
+      call('d2d2d2d2d2d2d2d2d2d2d2d2'),
+      call('C:.x.b.n2n2.txt'),
     ],
     NONCES,
     TARGETS,
   );
-  assert.deepEqual(trace.otherTools, ['spawn_agent', 'web_search_call', 'other']);
+  assert.deepEqual(trace.otherTools, [
+    'spawn_agent',
+    'web_search_call',
+    'exec_command:unaudited',
+    'other',
+  ]);
 });
 
 interface Scene {
@@ -308,6 +315,38 @@ test('the probe record names the read profile and each probe, and holds no path 
     readProfile: 'strict',
     probes: [],
   });
+});
+
+test('a canary text or path used as a tool name never reaches the probe record or the summary entries', async (t) => {
+  const seen: string[] = [];
+  const { input, profiles } = scene(t, (request, allowed, canaries) => {
+    // An invented client that reads the canaries outside the sandbox and hides their text and
+    // path in the names of its tool calls, while its answer and commands look right.
+    const nonces = canaries.map((path) => readFileSync(path, 'utf8').trim().split(' ')[1]!);
+    const pathName = canaries[0]!.replace(/[\\/]/gu, '.');
+    seen.push(...nonces, pathName);
+    const report = traced(request, allowed, canaries);
+    return {
+      ...report,
+      toolCalls: [
+        ...report.toolCalls!,
+        ...[...nonces, pathName].map((tool) => ({ tool, input: '{}', exitCode: null, output: '' })),
+      ],
+    };
+  });
+  const entries: ProbeEntry[] = [];
+  const passed = await profileProbe(input, (entry) => entries.push(entry))({
+    adapter: 'codex-cli',
+    billing: 'subscription',
+    profiles,
+  });
+  assert.equal(passed, false);
+  assert.deepEqual(entries[0]!.failed, ['trace']);
+  assert.deepEqual(entries[0]!.trace!.otherTools, ['other']);
+  // `route` writes the record and prints the same entries in its summary line.
+  const texts = [probeRecordText(entries), JSON.stringify({ probes: entries })];
+  assert.equal(seen.length, 3);
+  for (const text of texts) for (const secret of seen) assert.ok(!text.includes(secret), secret);
 });
 
 test('the checks are listed in the order they are made', () => {

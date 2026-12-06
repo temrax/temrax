@@ -1,6 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { join, posix, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { bundledCatalog } from '@temrax/pricing';
@@ -80,6 +88,32 @@ interface RouteRequest {
   readonly git: string;
 }
 
+// The output files of a job, checked before it starts, so that no write after a paid job fails for
+// a reason known before: each is a new file in an existing folder, and no two name the same file.
+function checkOutputFiles(host: Host, files: readonly (string | null)[]): void {
+  const path = host.platform === 'win32' ? win32 : posix;
+  const named = files.filter((file): file is string => file !== null);
+  const identity = (file: string) =>
+    host.platform === 'win32' ? path.resolve(file).toLowerCase() : path.resolve(file);
+  if (new Set(named.map(identity)).size !== named.length)
+    throw new CliRefusal(
+      'invalid_option',
+      'the result, answer and probe record files must be different files',
+    );
+  for (const file of named) {
+    if (existsSync(file))
+      throw new CliRefusal(
+        'output_exists',
+        'the result, answer and probe record files must be new',
+      );
+    if (statSync(path.dirname(file), { throwIfNoEntry: false })?.isDirectory() !== true)
+      throw new CliRefusal(
+        'output_folder_missing',
+        'the folder of the result, answer and probe record files must exist',
+      );
+  }
+}
+
 // Reads the request from the command line. Every refusal here happens before any job exists.
 function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
   const operation = choice(options, '--operation', ['review', 'role', 'qa'] as const, 'review');
@@ -94,12 +128,7 @@ function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
   const probeRecord = options.value('--probe-record');
   const probeRecordFile =
     probeRecord === undefined ? null : hostPath(host, probeRecord, '--probe-record');
-  for (const file of [resultFile, answerFile, probeRecordFile])
-    if (file !== null && existsSync(file))
-      throw new CliRefusal(
-        'output_exists',
-        'the result, answer and probe record files must be new',
-      );
+  checkOutputFiles(host, [resultFile, answerFile, probeRecordFile]);
   const promptFile = hostPath(host, requiredValue(options, '--prompt-file'), '--prompt-file');
   let prompt: string;
   try {

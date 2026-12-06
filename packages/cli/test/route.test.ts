@@ -130,6 +130,22 @@ test('the probe record beside result.json names the read profile and each probe;
   }
 });
 
+test('output files are checked before the job: two options naming one file, or a missing folder, start nothing', async (t) => {
+  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+  for (const [extra, refusal] of [
+    [['--probe-record', join(world.root, 'answer.txt')], 'invalid_option'],
+    [['--probe-record', join(world.root, 'missing', 'probe.json')], 'output_folder_missing'],
+  ] as const) {
+    const exit = await run(
+      routeArgs(world, stub.executable, [...SUBSCRIPTION, ...extra]),
+      world.host,
+    );
+    assert.equal(exit, EXIT.refused, refusal);
+    assert.equal(JSON.parse(world.lines.at(-1)!).refusal, refusal);
+    assert.equal(stub.calls().length, 0, refusal);
+  }
+});
+
 test('a finished review that requests changes exits 1, apart from a blocked job', async (t) => {
   const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: REQUEST_CHANGES' });
   const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);

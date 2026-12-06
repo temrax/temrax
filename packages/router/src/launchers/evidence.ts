@@ -4,7 +4,7 @@ import { decodeNativePath } from '@temrax/core';
 import type { ModelEvidence } from '../providers/codex-cli.ts';
 import type { ToolCall } from '../types.ts';
 import { auditCommandArguments, auditScript, hasEscalationArgument } from './script-audit.ts';
-import type { CommandAudit } from './script-audit.ts';
+import type { CommandAudit, CommandPlatform } from './script-audit.ts';
 export const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 type Event = { type: string; payload: Record<string, unknown> };
@@ -49,9 +49,14 @@ function exitCode(output: string): number | null {
 // only in a form whose one command line can be read off exactly (`script-audit.ts`); another
 // command tool counts as one unless it asks to leave the sandbox. Null for a tool that runs no
 // command.
-function commandAudit(name: string, kind: string, text: string): CommandAudit | null {
-  if (name === 'exec') return auditScript(text);
-  if (name === 'exec_command') return auditCommandArguments(text);
+function commandAudit(
+  name: string,
+  kind: string,
+  text: string,
+  platform: CommandPlatform,
+): CommandAudit | null {
+  if (name === 'exec') return auditScript(text, platform);
+  if (name === 'exec_command') return auditCommandArguments(text, platform);
   if (!COMMAND_TOOLS.has(name) && kind !== 'local_shell_call') return null;
   return hasEscalationArgument(text)
     ? { kind: 'unaudited', reason: 'escalation' }
@@ -60,7 +65,8 @@ function commandAudit(name: string, kind: string, text: string): CommandAudit | 
 
 // Every tool call of a session record, paired with its output by call id. The record is the
 // client's complete account: its event stream leaves out a command a deny rule refused.
-export function sessionToolCalls(events: readonly Event[]): ToolCall[] {
+// `platform` is where the client ran the commands: it decides the shells a command may name.
+export function sessionToolCalls(events: readonly Event[], platform: CommandPlatform): ToolCall[] {
   const outputs = new Map<string, string>();
   for (const { type, payload } of events)
     if (
@@ -80,7 +86,7 @@ export function sessionToolCalls(events: readonly Event[]): ToolCall[] {
         typeof payload.call_id === 'string' ? (outputs.get(payload.call_id) ?? '') : '';
       const input = payload.input ?? payload.arguments ?? payload.action ?? '';
       const text = typeof input === 'string' ? input : (JSON.stringify(input) ?? '');
-      const audit = commandAudit(name, kind, text);
+      const audit = commandAudit(name, kind, text, platform);
       const exit = exitCode(output);
       calls.push(
         audit === null
@@ -100,7 +106,11 @@ export function sessionToolCalls(events: readonly Event[]): ToolCall[] {
   return calls;
 }
 
-export function sessionEvidence(thread: string, records: readonly string[]): ModelEvidence | null {
+export function sessionEvidence(
+  thread: string,
+  records: readonly string[],
+  platform: CommandPlatform,
+): ModelEvidence | null {
   if (!THREAD.test(thread) || records.length !== 1) return null;
   try {
     const events = records[0]!
@@ -119,7 +129,7 @@ export function sessionEvidence(thread: string, records: readonly string[]): Mod
     const model = [...models][0],
       effort = [...efforts][0];
     return typeof model === 'string' && (effort === null || typeof effort === 'string')
-      ? { model, effort, toolCalls: sessionToolCalls(events) }
+      ? { model, effort, toolCalls: sessionToolCalls(events, platform) }
       : null;
   } catch {
     return null;
@@ -145,7 +155,7 @@ export async function nativeModelEvidence(
       }
     };
     await walk(join(home, 'sessions'));
-    return sessionEvidence(thread, records);
+    return sessionEvidence(thread, records, process.platform === 'win32' ? 'windows' : 'posix');
   } catch {
     return null;
   }

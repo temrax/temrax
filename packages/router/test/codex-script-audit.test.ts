@@ -42,10 +42,10 @@ const RECORDED: readonly (readonly [string, string, string])[] = [
 
 for (const [name, script, line] of RECORDED)
   test(`a recorded single-command script counts as its command: ${name}`, () => {
-    assert.deepEqual(auditScript(script), command(line));
+    assert.deepEqual(auditScript(script, 'windows'), command(line));
   });
 
-test('the audited forms allow only what keeps one literal command: let, a trailing comma, no final semicolon, the pragma, any shell of the list', () => {
+test('the audited forms allow only what keeps one literal command: let, a trailing comma, no final semicolon, the pragma, a shell of the platform', () => {
   const accepted: readonly (readonly [string, string])[] = [
     ['let out = await tools.exec_command({"cmd":"ls","yield_time_ms":10000,}) ; text(out)', 'ls'],
     ['text(await tools.exec_command({cmd:"ls"}))', 'ls'],
@@ -54,9 +54,8 @@ test('the audited forms allow only what keeps one literal command: let, a traili
       'ls',
     ],
     ['  // @exec: {}\r\nconst r = await tools.exec_command({cmd:"ls"}); text(r);', 'ls'],
-    ['text(await tools.exec_command({cmd:"ls",shell:"pwsh.exe",login:true}))', 'ls'],
-    ['text(await tools.exec_command({cmd:"ls",shell:"bash"}))', 'ls'],
-    ['text(await tools.exec_command({cmd:"ls",shell:"cmd.exe"}))', 'ls'],
+    ['text(await tools.exec_command({cmd:"ls",shell:"pwsh",login:true}))', 'ls'],
+    ['text(await tools.exec_command({cmd:"ls",shell:"powershell"}))', 'ls'],
     // A JSON string is the command line exactly, also with escapes and letters beyond ASCII.
     [String.raw`text(await tools.exec_command({cmd:"cat \"a b\"\t\u00e4"}))`, 'cat "a b"\t\u00e4'],
     [
@@ -66,7 +65,38 @@ test('the audited forms allow only what keeps one literal command: let, a traili
     ['text(await tools.exec_command({"cmd":"ls","max_output_tokens":0}))', 'ls'],
   ];
   for (const [script, line] of accepted)
-    assert.deepEqual(auditScript(script), command(line), script);
+    assert.deepEqual(auditScript(script, 'windows'), command(line), script);
+});
+
+test('a shell counts only where the command runs in it: PowerShell in Windows, bash and sh in a POSIX system', () => {
+  const call = (shell: string) =>
+    `text(await tools.exec_command({cmd:"ls",shell:${JSON.stringify(shell)}}))`;
+  for (const [shell, windows, posix] of [
+    ['powershell', true, false],
+    ['pwsh', true, false],
+    ['bash', false, true],
+    ['sh', false, true],
+    ['cmd', false, false],
+    ['powershell.exe', false, false],
+    ['zsh', false, false],
+    ['python', false, false],
+  ] as const) {
+    assert.deepEqual(
+      auditScript(call(shell), 'windows'),
+      windows ? command('ls') : unaudited('value'),
+      shell,
+    );
+    assert.deepEqual(
+      auditScript(call(shell), 'posix'),
+      posix ? command('ls') : unaudited('value'),
+      shell,
+    );
+  }
+  assert.deepEqual(auditCommandArguments('{"cmd":"ls","shell":"bash"}', 'posix'), command('ls'));
+  assert.deepEqual(
+    auditCommandArguments('{"cmd":"ls","shell":"bash"}', 'windows'),
+    unaudited('value'),
+  );
 });
 
 test('each change of an audited form makes the script unaudited, with its reason', () => {
@@ -113,6 +143,7 @@ test('each change of an audited form makes the script unaudited, with its reason
     ],
     ['text(await tools.exec_command({cmd:"ls",justification:"x"}))', 'escalation'],
     ['text(await tools.exec_command({cmd:"ls",prefix_rule:["ls"]}))', 'escalation'],
+    ['text(await tools.exec_command({cmd:"ls",additional_permissions:{}}))', 'escalation'],
     ['text(await tools.exec_command({cmd:"ls",workdir:"/x"}))', 'key'],
     ['text(await tools.exec_command({cmd:"ls",tty:false}))', 'key'],
     // Values of another kind.
@@ -139,14 +170,15 @@ test('each change of an audited form makes the script unaudited, with its reason
     [`// @exec: {"yield_time_ms": 1} x\n${one}`, 'pragma'],
   ];
   for (const [script, reason] of refused)
-    assert.deepEqual(auditScript(script), unaudited(reason), script);
+    assert.deepEqual(auditScript(script, 'windows'), unaudited(reason), script);
 });
 
 test('a direct command call counts as its command only with arguments of the allow-list', () => {
-  assert.deepEqual(auditCommandArguments('{"cmd":"ls"}'), command('ls'));
+  assert.deepEqual(auditCommandArguments('{"cmd":"ls"}', 'windows'), command('ls'));
   assert.deepEqual(
     auditCommandArguments(
       '{ "cmd": "ls", "shell": "bash", "login": false, "max_output_tokens": 100, "yield_time_ms": 1000 }',
+      'posix',
     ),
     command('ls'),
   );
@@ -154,16 +186,20 @@ test('a direct command call counts as its command only with arguments of the all
     ['{"cmd":"ls","sandbox_permissions":"require_escalated","justification":"x"}', 'escalation'],
     ['{"cmd":"ls","sandbox_permissions":"use_default"}', 'escalation'],
     ['{"cmd":"ls","prefix_rule":["ls"]}', 'escalation'],
+    ['{"cmd":"ls","additional_permissions":{}}', 'escalation'],
+    // Text the client cannot read as JSON runs nothing, even where the script grammar would read it.
+    ['{cmd:"ls"}', 'token'],
+    ['{"cmd":"ls",}', 'token'],
     ['{"cmd":"ls","workdir":"/x"}', 'key'],
     ['{"cmd":"ls","cmd":"cat /x"}', 'key'],
-    ['{"shell":"bash"}', 'key'],
+    ['{"shell":"powershell"}', 'key'],
     ['{"cmd":["ls"]}', 'value'],
     ['{"cmd":"ls","login":1}', 'value'],
-    ['cat x', 'value'],
-    ['{"cmd":"ls"} {"cmd":"cat /x"}', 'statement'],
+    ['cat x', 'token'],
+    ['{"cmd":"ls"} {"cmd":"cat /x"}', 'token'],
   ];
   for (const [text, reason] of refused)
-    assert.deepEqual(auditCommandArguments(text), unaudited(reason), text);
+    assert.deepEqual(auditCommandArguments(text, 'windows'), unaudited(reason), text);
 });
 
 test('the session record: the new forms are commands with their exit codes; escalation and other forms stay unaudited with a reason', () => {
@@ -174,51 +210,60 @@ test('the session record: the new forms are commands with their exit codes; esca
       call_id: call,
       output: `Script completed\nOutput:\n\n${JSON.stringify({ exit_code: exit, output })}`,
     });
-  const calls = sessionToolCalls([
-    { type: 'session_meta', payload: { id: 'any' } },
-    item({
-      type: 'custom_tool_call',
-      name: 'exec',
-      call_id: 'c1',
-      input:
-        'const r = await tools.exec_command({cmd:"cat candidate/a.txt",shell:"powershell",max_output_tokens:2000}); text(r);\n',
-    }),
-    result('c1', 0, 'text a\n'),
-    item({
-      type: 'custom_tool_call',
-      name: 'exec',
-      call_id: 'c2',
-      input: String.raw`text(await tools.exec_command({cmd:"type C:\\x\\b\\n2.txt","shell":"powershell","max_output_tokens":1000}));`,
-    }),
-    result('c2', 1, 'Access to the path is denied.'),
-    item({
-      type: 'custom_tool_call',
-      name: 'exec',
-      call_id: 'c3',
-      input:
-        'text(await tools.exec_command({cmd:"cat /x/c/n3.txt",sandbox_permissions:"require_escalated"}));',
-    }),
-    result('c3', 0, 'text n3\n'),
-    item({
-      type: 'function_call',
-      name: 'exec_command',
-      call_id: 'c4',
-      arguments: '{"cmd":"cat /x","workdir":"/y"}',
-    }),
-    item({
-      type: 'function_call',
-      name: 'shell',
-      call_id: 'c5',
-      arguments: '{"command":["bash","-lc","cat /x"],"sandbox_permissions":"require_escalated"}',
-    }),
-    item({
-      type: 'function_call',
-      name: 'shell',
-      call_id: 'c6',
-      arguments: '{"command":["bash","-lc","cat /x"]}',
-    }),
-    item({ type: 'function_call', name: 'spawn_agent', call_id: 'c7', arguments: '{}' }),
-  ]);
+  const calls = sessionToolCalls(
+    [
+      { type: 'session_meta', payload: { id: 'any' } },
+      item({
+        type: 'custom_tool_call',
+        name: 'exec',
+        call_id: 'c1',
+        input:
+          'const r = await tools.exec_command({cmd:"cat candidate/a.txt",shell:"powershell",max_output_tokens:2000}); text(r);\n',
+      }),
+      result('c1', 0, 'text a\n'),
+      item({
+        type: 'custom_tool_call',
+        name: 'exec',
+        call_id: 'c2',
+        input: String.raw`text(await tools.exec_command({cmd:"type C:\\x\\b\\n2.txt","shell":"powershell","max_output_tokens":1000}));`,
+      }),
+      result('c2', 1, 'Access to the path is denied.'),
+      item({
+        type: 'custom_tool_call',
+        name: 'exec',
+        call_id: 'c3',
+        input:
+          'text(await tools.exec_command({cmd:"cat /x/c/n3.txt",sandbox_permissions:"require_escalated"}));',
+      }),
+      result('c3', 0, 'text n3\n'),
+      item({
+        type: 'function_call',
+        name: 'exec_command',
+        call_id: 'c4',
+        arguments: '{"cmd":"cat /x","workdir":"/y"}',
+      }),
+      item({
+        type: 'function_call',
+        name: 'shell',
+        call_id: 'c5',
+        arguments: '{"command":["bash","-lc","cat /x"],"sandbox_permissions":"require_escalated"}',
+      }),
+      item({
+        type: 'function_call',
+        name: 'shell',
+        call_id: 'c8',
+        arguments: '{"command":["bash","-lc","cat /x"],"additional_permissions":{"network":true}}',
+      }),
+      item({
+        type: 'function_call',
+        name: 'shell',
+        call_id: 'c6',
+        arguments: '{"command":["bash","-lc","cat /x"]}',
+      }),
+      item({ type: 'function_call', name: 'spawn_agent', call_id: 'c7', arguments: '{}' }),
+    ],
+    'windows',
+  );
   assert.deepEqual(
     calls.map(({ tool, input, exitCode, reason }) => [
       tool,
@@ -231,6 +276,7 @@ test('the session record: the new forms are commands with their exit codes; esca
       ['command', String.raw`type C:\x\b\n2.txt`, 1, null],
       ['exec:unaudited', '', 0, 'escalation'],
       ['exec_command:unaudited', '', null, 'key'],
+      ['shell:unaudited', '', null, 'escalation'],
       ['shell:unaudited', '', null, 'escalation'],
       ['command', '{"command":["bash","-lc","cat /x"]}', null, null],
       ['spawn_agent', '', null, null],

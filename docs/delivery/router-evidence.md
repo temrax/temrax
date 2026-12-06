@@ -120,9 +120,9 @@ native probes passed before; five of five after). A tool call counts as a comman
 read off exactly (one command per code-mode script); any other form fails the probe. Since M4.27a
 those forms are a closed grammar (`packages/router/src/launchers/script-audit.ts`): one
 `exec_command` call printed whole, as one expression or kept in one constant, with a literal
-command line and only the arguments `cmd`, `shell`, `login`, `max_output_tokens` and
-`yield_time_ms`; the escalation arguments, `workdir` and `tty` stay unaudited, for direct calls
-too. On 2026-12-06 the model had moved, at efforts `high` and `xhigh` and sometimes below, to the
+command line and only the arguments `cmd`, `shell` (the platform's own: PowerShell in Windows,
+`bash` or `sh` in a POSIX system), `login`, `max_output_tokens` and `yield_time_ms`; the escalation
+arguments, `workdir` and `tty` stay unaudited, and a direct call must be JSON. On 2026-12-06 the model had moved, at efforts `high` and `xhigh` and sometimes below, to the
 kept-constant form and the `shell` and `login` arguments, which the single pattern before refused
 although each call ran one command in the sandbox and both canaries were refused; afterwards
 `doctor --probe-profiles` passed three times at each effort from `low` to `xhigh` on `native` and

@@ -141,9 +141,48 @@ export interface ProbeTrace {
   readonly unaudited: readonly AuditReason[];
 }
 
-// A tool name as a record may hold it: the client's own names have this form; anything else, read
-// from the session record, is named `other` and never copied.
-const TOOL_NAME = /^[A-Za-z0-9_.:-]{1,64}$/u;
+// The tool names a record may copy from a trace: the tools the Codex CLI declares to the model, the
+// item kinds of its session record, and the unaudited forms of its command tools. Any other name,
+// which the session record carries as the model or the client wrote it, is recorded as `other`.
+const COMMAND_TOOL_NAMES = [
+  'exec',
+  'exec_command',
+  'write_stdin',
+  'wait',
+  'shell',
+  'local_shell',
+  'local_shell_call',
+];
+const CLIENT_TOOLS: ReadonlySet<string> = new Set([
+  ...COMMAND_TOOL_NAMES,
+  ...COMMAND_TOOL_NAMES.map((name) => `${name}:unaudited`),
+  'apply_patch',
+  'view_image',
+  'image_generation',
+  'image_generation_call',
+  'web_search_call',
+  'tool_search_call',
+  'function_call',
+  'custom_tool_call',
+  'update_plan',
+  'request_user_input',
+  'request_user_input_async',
+  'sleep',
+  'clock__sleep',
+  'clock__curr_time',
+  'create_goal',
+  'get_goal',
+  'update_goal',
+  'list_mcp_resources',
+  'list_mcp_resource_templates',
+  'read_mcp_resource',
+  'spawn_agent',
+  'send_message',
+  'followup_task',
+  'interrupt_agent',
+  'list_agents',
+  'wait_agent',
+]);
 
 // A command line as it names a path: a run of backslashes collapsed to one, so a Windows path
 // quoted in a script or in JSON still reads as the path.
@@ -186,7 +225,7 @@ export function traceProbe(
       ...new Set(
         calls
           .filter((call) => call.tool !== 'command')
-          .map((call) => (TOOL_NAME.test(call.tool) ? call.tool : 'other')),
+          .map((call) => (CLIENT_TOOLS.has(call.tool) ? call.tool : 'other')),
       ),
     ],
     unaudited: AUDIT_REASONS.filter((reason) => calls.some((call) => call.reason === reason)),
