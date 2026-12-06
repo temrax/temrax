@@ -40,7 +40,16 @@ argument.
 ## Workflows
 
 - `ci.yml` job `release-dry-run` (not a required check) runs `pack`, `publish --dry-run` and
-  `suite` on every pull request and on `main`. It holds no token and no OIDC permission.
+  `suite` on every pull request and on `main`, except for the push of a verified squash merge
+  (next item). It holds no token and no OIDC permission.
+- `ci.yml` job `tree-check` runs on a push to `main` only and reads only. When the pushed commit
+  is the squash merge of a pull request, has exactly the tree of that pull request's head, contains
+  the previous `main`, and the latest `CI` run of the pull request on that head succeeded, the push
+  repeats a green run: only `static` and `secrets` (the history scan, which sees the new commit
+  message) run, and every other job, the aggregators `test (…)` and `windows-test` included, is
+  skipped and shows as skipped. Any doubt, such as no pull request, another tree or a missing or
+  failed run, runs everything. Pull requests are unchanged. The decision is
+  `scripts/ci/tree-check.ts`.
 - `release.yml` runs only on a pushed tag `v*`. Job `build` checks that the tagged commit is on
   `main`, checks the tag, the workflows and the types, packs and dry-runs; job `suite` runs the
   suite against the packed tarballs on Node 24.12 and 26; job `publish` verifies the manifest digest
