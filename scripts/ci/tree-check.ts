@@ -16,10 +16,11 @@
 //      the pull request run, which tested the head merged with the then current `main`, tested
 //      the head tree itself;
 //   3. the tree of the pull request head equals the tree of the pushed commit;
-//   4. the pull request comes from a branch of this repository and is the only pull request ever
-//      opened from that branch, so a run of the pull request event on that head and branch is a
-//      run of this pull request (GitHub leaves the `pull_requests` list of such runs empty); the
-//      latest `CI` workflow run of that kind on the head concluded `success`.
+//   4. the pull request never changed its base (a run from before a retarget tested another
+//      base), comes from a branch of this repository, and is the only pull request ever opened from
+//      that branch, so every run of the pull request event on that head is a run of this pull
+//      request (GitHub leaves the `pull_requests` list of such runs empty); the latest `CI`
+//      workflow run of that kind on the head concluded `success`.
 //
 // Threat model: the external boundary is the API answer and the fetched Git objects; both are read
 // exactly, and any deviation closes the path. The token only reads.
@@ -32,6 +33,7 @@ const FULL_SHA = /^[0-9a-f]{40}$/;
 const API_TIMEOUT_MS = 20_000;
 // GitHub fills the commit-to-pull-request association shortly after the merge; an empty answer is
 // asked again a few times before it counts as "no pull request".
+const EVENT_PAGE = 100;
 const ASSOCIATION_ATTEMPTS = 3;
 const ASSOCIATION_RETRY_MS = 5_000;
 
@@ -46,6 +48,8 @@ export interface Evidence {
   pullRequestsOf(sha: string): Promise<unknown>;
   /** All pull requests, open or closed, whose head is the branch `ref` of the owner (`pulls?head=`), raw. */
   pullRequestsOfBranch(owner: string, ref: string): Promise<unknown>;
+  /** The events of the pull request's timeline (`issues/{number}/events`), one page, raw. */
+  pullRequestEventsOf(number: number): Promise<unknown>;
   /** The `CI` runs of the pull request event on a head commit (`workflows/ci.yml/runs`), raw. */
   runsOf(headSha: string): Promise<unknown>;
   /** The parent commits of a local commit. */
@@ -137,6 +141,17 @@ async function isOnlyPullRequestOfItsBranch(
   );
 }
 
+/** Whether the pull request kept its base: a run before a retarget tested another base. */
+async function keptItsBase(pullRequest: MergedPullRequest, evidence: Evidence): Promise<boolean> {
+  const events = await evidence.pullRequestEventsOf(pullRequest.number);
+  return (
+    Array.isArray(events) &&
+    events.length < EVENT_PAGE &&
+    events.every((event) => textAt(event, 'event') !== undefined) &&
+    events.every((event) => textAt(event, 'event') !== 'base_ref_changed')
+  );
+}
+
 /** The verdict on the latest run of the pull request on its head commit. */
 function judgeLatestRun(answer: unknown, pullRequest: MergedPullRequest): Verdict {
   const { headSha, headBranch, headRepository } = pullRequest;
@@ -145,15 +160,25 @@ function judgeLatestRun(answer: unknown, pullRequest: MergedPullRequest): Verdic
   const runs: unknown[] = answer.workflow_runs;
   if (typeof answer.total_count !== 'number' || answer.total_count !== runs.length)
     return notVerified('the run list is incomplete');
+  // Every entry must say which commit and event it is of: an unreadable one could be the newest.
+  if (
+    runs.some((run) => textAt(run, 'head_sha') === undefined || textAt(run, 'event') === undefined)
+  )
+    return notVerified('a run of the list is unreadable');
   const candidates = runs.filter(
-    (run) =>
-      isRecord(run) &&
-      textAt(run, 'head_sha') === headSha &&
-      textAt(run, 'event') === 'pull_request' &&
-      textAt(run, 'head_branch') === headBranch &&
-      textAt(run, 'head_repository', 'full_name') === headRepository,
+    (run) => textAt(run, 'head_sha') === headSha && textAt(run, 'event') === 'pull_request',
   );
   if (candidates.length === 0) return notVerified('no CI run of the pull request on its head');
+  // Every pull request run on this commit must come from the merged pull request's branch, or the
+  // latest of them could belong to another pull request.
+  if (
+    candidates.some(
+      (run) =>
+        textAt(run, 'head_branch') !== headBranch ||
+        textAt(run, 'head_repository', 'full_name') !== headRepository,
+    )
+  )
+    return notVerified('a pull request run on the head is not from the merged pull request branch');
   // A run whose start or identity cannot be read could be the newer one: no decision then.
   if (!candidates.every((run) => isTimestamp(textAt(run, 'created_at'))))
     return notVerified('a CI run on the head has no readable start time');
@@ -197,6 +222,8 @@ export async function checkTree(sha: string, evidence: Evidence): Promise<Verdic
       return notVerified('the pull request head does not contain the previous main');
     if (!(await isOnlyPullRequestOfItsBranch(pullRequest, evidence)))
       return notVerified('the head branch has another pull request than the merged one');
+    if (!(await keptItsBase(pullRequest, evidence)))
+      return notVerified('the base of the pull request was changed or its events are unreadable');
     return judgeLatestRun(await evidence.runsOf(pullRequest.headSha), pullRequest);
   } catch (error) {
     return notVerified(
@@ -249,6 +276,7 @@ export function liveEvidence(settings: Settings): Evidence {
     pullRequestsOf: (sha) => read(`/commits/${sha}/pulls?per_page=100`),
     pullRequestsOfBranch: (owner, ref) =>
       read(`/pulls?state=all&head=${encodeURIComponent(`${owner}:${ref}`)}&per_page=100`),
+    pullRequestEventsOf: (number) => read(`/issues/${number}/events?per_page=${EVENT_PAGE}`),
     runsOf: (headSha) =>
       read(
         `/actions/workflows/${CI_WORKFLOW_FILE}/runs?head_sha=${headSha}&event=pull_request&per_page=100`,

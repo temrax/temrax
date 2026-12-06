@@ -61,6 +61,7 @@ function runList(...runs: unknown[]) {
 interface Scenario {
   pullRequests: () => unknown;
   branchPullRequests: () => unknown;
+  events: () => unknown;
   runs: () => unknown;
   parents: string[];
   trees: Record<string, string>;
@@ -74,6 +75,7 @@ function scenario(changes: Partial<Scenario> = {}): { evidence: Evidence; state:
   const state: Scenario = {
     pullRequests: () => [pullRequest()],
     branchPullRequests: () => [{ number: 7 }],
+    events: () => [{ event: 'merged' }, { event: 'labeled' }],
     runs: () => runList(run()),
     parents: [PARENT],
     trees: { [PUSHED]: 'tree-1', [HEAD]: 'tree-1' },
@@ -85,6 +87,7 @@ function scenario(changes: Partial<Scenario> = {}): { evidence: Evidence; state:
   const evidence: Evidence = {
     pullRequestsOf: async () => state.pullRequests(),
     pullRequestsOfBranch: async () => state.branchPullRequests(),
+    pullRequestEventsOf: async () => state.events(),
     runsOf: async () => state.runs(),
     parentsOf: () => state.parents,
     fetchPullRequestHead: (number, headSha) => void state.fetched.push([number, headSha]),
@@ -183,6 +186,36 @@ test('a pull request from a fork or with an unreadable head branch gets the full
       (await verdictOf({ pullRequests: () => [pullRequest({ head })] })).verified,
       false,
     );
+});
+
+test('a pull request that changed its base, or whose events are unreadable, gets the full run', async () => {
+  for (const events of [
+    [{ event: 'labeled' }, { event: 'base_ref_changed' }],
+    [{ event: 'labeled' }, {}],
+    ['text'],
+    'not a list',
+    Array.from({ length: 100 }, () => ({ event: 'labeled' })),
+  ])
+    assert.equal((await verdictOf({ events: () => events })).verified, false);
+});
+
+test('a newer run with unreadable binding data cannot hide behind an older green one', async () => {
+  const newer = { id: 2, created_at: '2026-12-06T09:30:00Z', conclusion: 'failure' };
+  for (const unreadable of [
+    { head_branch: undefined },
+    { head_branch: null },
+    { head_repository: null },
+    { head_repository: {} },
+    { head_branch: 'other' },
+    { head_sha: undefined },
+    { event: undefined },
+  ])
+    assert.equal(
+      (await verdictOf({ runs: () => runList(run({ id: 1 }), run({ ...newer, ...unreadable })) }))
+        .verified,
+      false,
+    );
+  assert.equal((await verdictOf({ runs: () => runList(run(), 'text') })).verified, false);
 });
 
 test('a run without a readable start time gets the full run', async () => {
@@ -368,9 +401,11 @@ function liveScenario(remote: Remote, answers: { runs?: unknown } = {}): Evidenc
   const fetcher: Fetcher = async (url) => {
     const body = url.includes('/commits/')
       ? [pullRequest({ merge_commit_sha: remote.squash, head: headOf(remote.head) })]
-      : url.includes('/pulls?')
-        ? [{ number: 7 }]
-        : (answers.runs ?? runList(run({ head_sha: remote.head })));
+      : url.includes('/events?')
+        ? [{ event: 'merged' }]
+        : url.includes('/pulls?')
+          ? [{ number: 7 }]
+          : (answers.runs ?? runList(run({ head_sha: remote.head })));
     return { ok: true, status: 200, json: async () => body };
   };
   return liveEvidence({
