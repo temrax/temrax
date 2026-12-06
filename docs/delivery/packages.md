@@ -129,6 +129,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M4.29  | The scan accepts GitHub's own squash suffix                                                | REQ-SEC-008                                                                                                                           | delivered | [101](https://github.com/temrax/temrax/pull/101)                                                 |
 | M4.30  | No second full CI run on `main` for a tree that was just green                             | –                                                                                                                                     | delivered | [104](https://github.com/temrax/temrax/pull/104)                                                 |
 | M4.30b | Tree check binds runs through the head branch                                              | –                                                                                                                                     | delivered | [106](https://github.com/temrax/temrax/pull/106)                                                 |
+| M4.31  | The release dry-run runs only for pull requests that can change it                         | –                                                                                                                                     | delivered | [107](https://github.com/temrax/temrax/pull/107)                                                 |
 
 ## Platform prototypes
 

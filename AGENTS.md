@@ -48,7 +48,7 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
 
 ## Delivery
 
-1. **Claim.** Open a draft pull request from the template. Its package head names the order, the
+1. **Claim.** Open a draft pull request from the template (CI runs once it is marked ready). Its package head names the order, the
    acceptance evidence, whether a protective function is touched, and the open architecture points
    the package closes. Set the package's row in
    [docs/delivery/packages.md](docs/delivery/packages.md).
@@ -63,8 +63,8 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
      schema readers) and the tooling that enforces these rules (the review starter, the GitHub
      guard, the hooks and the required checks of CI): one review, at most one narrow round over the
      fixes, and a counter-test with an independently written oracle. A second review only when the maintainer asks for it.
-4. **Merge** as squash, by the delivering agent, when all of these hold: the head contains the
-   current `main`; the required checks are green at exactly that head; where a review is
+4. **Merge** as squash, by the delivering agent, when all of these hold: the pull request has no
+   conflict with `main`; the required checks are green at exactly that head; where a review is
    required, it covers the expected base and the current head with no open blocker or major
    finding; every owner reservation the change touches is decided; rule paths change only in a
    rule or tool pull request that contains nothing else. Never use `--admin`, `--auto` or
