@@ -477,6 +477,7 @@ test(
       outside: { attempts: 1, refused: 1 },
       leaked: false,
       otherTools: [],
+      unaudited: [],
     });
     assert.equal(probeTracePasses(good), true);
     for (const [why, calls] of [

@@ -92,13 +92,30 @@ export interface AttemptReport {
   readonly spentUsd?: number;
 }
 
+// Why a command call has no command line the profile probe can attribute: a character or token
+// outside the audited forms, a malformed pragma, another statement form, another tool, an argument
+// outside the allow-list, an argument that asks for a command outside the sandbox, or an argument
+// value of another kind.
+export const AUDIT_REASONS = [
+  'token',
+  'pragma',
+  'statement',
+  'tool',
+  'key',
+  'escalation',
+  'value',
+] as const;
+export type AuditReason = (typeof AUDIT_REASONS)[number];
+
 // One tool call of a client: `tool` is `command` for a shell command (its command line as
-// `input`), otherwise the client's own item type; `exitCode` is null when none was reported.
+// `input`), `<name>:unaudited` with its `reason` for a command call in no audited form, otherwise
+// the client's own item type; `exitCode` is null when none was reported.
 export interface ToolCall {
   readonly tool: string;
   readonly input: string;
   readonly exitCode: number | null;
   readonly output: string;
+  readonly reason?: AuditReason;
 }
 
 // A provider adapter: one transport for one provider and one kind of billing. `switchReasons`
