@@ -773,6 +773,8 @@ test('submit: a newer run with a missing or malformed binding blocks; it never l
     { head_sha: 'abc' },
     { head_branch: 7 },
     { head_repository: { full_name: 7 } },
+    { head_repository: { full_name: null } },
+    { head_repository: 'o/r' },
     { head_repository: {} },
     { pull_requests: [{ number: '7' }] },
     { event: null },

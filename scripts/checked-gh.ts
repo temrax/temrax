@@ -635,7 +635,9 @@ export function admissionRuns(
     const head = field(run, 'head_sha');
     const branch = field(run, 'head_branch');
     const repository = field(run, 'head_repository');
+    // Only the repository itself may be null (a deleted fork); an object names it as a string.
     const repositoryName = repository === null ? null : field(repository, 'full_name');
+    if (repository !== null && typeof repositoryName !== 'string') throw unexpected('workflow run');
     const numbers = Array.isArray(pullRequests)
       ? pullRequests.map((pullRequest) => field(pullRequest, 'number'))
       : [];
