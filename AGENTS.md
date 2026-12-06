@@ -48,7 +48,7 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
 
 ## Delivery
 
-1. **Claim.** Open a draft pull request from the template. Its package head names the order, the
+1. **Claim.** Open a draft pull request from the template (CI runs once it is marked ready). Its package head names the order, the
    acceptance evidence, whether a protective function is touched, and the open architecture points
    the package closes. Set the package's row in
    [docs/delivery/packages.md](docs/delivery/packages.md).
@@ -56,8 +56,6 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
 3. **Review and CI.** The review effort follows the risk of the change. A review comes from a
    model family other than every author of the package, at the commit pair, with an English
    contract and English findings. Minor findings are listed in the pull request, not fixed.
-   Push when a CI run is wanted; the fixes of one review round go in one push; `main` is merged
-   into a branch only on a conflict.
    - Tests, docs, other scripts and CI changes outside the shipped packages: no review; CI decides.
    - Product code: one review and one round. Blockers and majors are fixed, then the pull request
      merges on green CI. A second review only when the maintainer asks for it.

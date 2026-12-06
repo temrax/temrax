@@ -1,7 +1,10 @@
 name: CI
 
 on:
+  # A draft pull request starts nothing: every job below skips it, and CI runs once the pull
+  # request is marked ready (`ready_for_review`) and on every push while it is ready.
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches:
       - main
@@ -58,6 +61,7 @@ jobs:
 
   static:
     name: static
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -90,7 +94,7 @@ jobs:
   test-part:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of 3)
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -157,7 +161,7 @@ jobs:
   test:
     name: test (${{ matrix.line }})
     needs: [tree-check, test-part]
-    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions: {}
@@ -176,6 +180,7 @@ jobs:
 
   secrets:
     name: secrets
+    if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -215,7 +220,7 @@ jobs:
   # scripts/ci/release-scope.ts. The job reads only.
   release-scope:
     name: release-scope
-    if: ${{ github.event_name == 'pull_request' }}
+    if: ${{ github.event_name == 'pull_request' && !github.event.pull_request.draft }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions:
@@ -243,7 +248,7 @@ jobs:
   release-dry-run:
     name: release-dry-run
     needs: [tree-check, release-scope]
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && !(needs.release-scope.result == 'success' && needs.release-scope.outputs.relevant == 'false') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && !(needs.release-scope.result == 'success' && needs.release-scope.outputs.relevant == 'false') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -277,7 +282,7 @@ jobs:
   resources-docker:
     name: resources-docker
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -309,7 +314,7 @@ jobs:
   synthetic-suite:
     name: synthetic-suite
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -354,7 +359,7 @@ jobs:
   windows-test-part:
     name: windows-test (part ${{ matrix.part }} of 8)
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -418,7 +423,7 @@ jobs:
   windows-test:
     name: windows-test
     needs: [tree-check, windows-test-part]
-    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions: {}
@@ -434,7 +439,7 @@ jobs:
   windows-proof:
     name: windows-proof
     needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: windows-latest
     timeout-minutes: 5
     permissions:
