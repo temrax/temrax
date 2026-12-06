@@ -187,10 +187,24 @@ function isExemptGeneralMatch(
   );
 }
 
-function ruleHitsLine(rule: SearchRule, line: string, exceptions: ReadonlySet<string>): boolean {
+/**
+ * A caller's narrow exemption for one non-empty match: the rule, the 1-based line, and where the
+ * match starts and ends in that line. The match is found in the unchanged text.
+ */
+export type ExemptMatch = (rule: SearchRule, line: number, start: number, end: number) => boolean;
+
+function ruleHitsLine(
+  rule: SearchRule,
+  line: string,
+  lineNumber: number,
+  exceptions: ReadonlySet<string>,
+  exemptMatch: ExemptMatch | undefined,
+): boolean {
   rule.pattern.lastIndex = 0;
   let match: RegExpExecArray | null;
   while ((match = rule.pattern.exec(line)) !== null) {
+    const end = match.index + match[0].length;
+    if (match[0].length > 0 && exemptMatch?.(rule, lineNumber, match.index, end)) continue;
     if (rule.kind === 'private') return true;
     if (!isExemptGeneralMatch(rule, match, line, exceptions)) return true;
   }
@@ -203,11 +217,12 @@ export function scanText(
   text: string,
   place: string,
   name?: string,
+  exemptMatch?: ExemptMatch,
 ): Finding[] {
   const findings: Finding[] = [];
   text.split(/\r?\n/).forEach((line, index) => {
     for (const rule of searchList.rules) {
-      if (!ruleHitsLine(rule, line, searchList.exceptions)) continue;
+      if (!ruleHitsLine(rule, line, index + 1, searchList.exceptions, exemptMatch)) continue;
       findings.push({
         list: rule.list,
         rule: `rule line ${rule.line}`,
