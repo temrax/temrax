@@ -26,3 +26,7 @@ how to move over. Nothing has been published yet.
 - Release tooling: the shipped packages carry `.js` and `.d.ts`; the build compares the
   declarations of TypeScript 7 with those of 5.9.3; a dry run shows exactly what a publish would
   ship; publishing runs from CI through npm trusted publishing.
+- `@temrax/supervisor` on Windows: the keeper is `keeper.py`, run by the unchanged, signed
+  `python.exe` of the pinned CPython embeddable runtime from the platform package
+  `@temrax/keeper-win32-x64`; every runtime file and the script are checked against their pinned
+  SHA-256 before every call, and nothing is compiled on the user's host.
