@@ -6,9 +6,13 @@ role works in its current folder and communicates through marker files there.
     ordinary-root|ordinary-branch|ordinary-grandchild <run>   a root whose grandchild outlives it
     share <pipe> <run>   (in the job) hands its own output writer to the holder, then exits
     hold <pipe>          (outside the job) keeps that writer until release.writer
-    crash <generation> <token> <mode> <python>   stops the identified helper: close|hold|wrong-type
-    suspend|resume <generation> <token> <python>  suspends or resumes the identified helper
+    crash <generation> <token> <mode>   stops the identified helper: close|hold|wrong-type
+    suspend|resume <generation> <token>  suspends or resumes the identified helper
     contained <run> | member <run> | sender <pid>  console group routing of CTRL_BREAK
+
+A helper or peer counts as identified only when its image is this witness's own image, both read
+through QueryFullProcessImageNameW: a path given on the command line or sys.executable can name
+the same file differently (a packaged parent's file system virtualization redirects the folder).
 """
 
 import ctypes
@@ -104,8 +108,14 @@ def image_and_birth(process):
     return name.value, times[0].value
 
 
-def helper(generation, token, python, access):
-    """Opens the helper that bound this job, checked by its image path and its birth time."""
+def same_image(process):
+    image, _ = image_and_birth(process)
+    own, _ = image_and_birth(GetCurrentProcess())
+    return os.path.normcase(image) == os.path.normcase(own)
+
+
+def helper(generation, token, access):
+    """Opens the helper that bound this job, checked by its image and its birth time."""
     with open(os.path.join(generation, "keeper"), encoding="utf-8") as file:
         lines = file.read().split("\n")
     if len(lines) != 3 or lines[0] != token:
@@ -113,15 +123,15 @@ def helper(generation, token, python, access):
     process = OpenProcess(access | 0x1000, False, int(lines[1]))
     if not process:
         fail(3)
-    image, born = image_and_birth(process)
-    if os.path.normcase(image) != os.path.normcase(os.path.abspath(python)) or born != int(lines[2]):
+    _, born = image_and_birth(process)
+    if not same_image(process) or born != int(lines[2]):
         fail(3)
     return process
 
 
-def crash(generation, token, mode, python):
+def crash(generation, token, mode):
     name = "Global\\Temrax.Job." + token
-    process = helper(generation, token, python, 0x0001 | 0x00100000)
+    process = helper(generation, token, 0x0001 | 0x00100000)
     job = None
     try:
         if mode == "hold":
@@ -159,8 +169,8 @@ def crash(generation, token, mode, python):
         CloseHandle(process)
 
 
-def suspend(generation, token, python, resume):
-    process = helper(generation, token, python, 0x0800)
+def suspend(generation, token, resume):
+    process = helper(generation, token, 0x0800)
     try:
         status = (NtResumeProcess if resume else NtSuspendProcess)(process)
         if status != 0:
@@ -202,8 +212,7 @@ def share(pipe):
         if not receiver:
             fail(15)
         try:
-            image, _ = image_and_birth(receiver)
-            if os.path.normcase(image) != os.path.normcase(sys.executable):
+            if not same_image(receiver):
                 fail(16)
             received = HANDLE()
             own = GetStdHandle(-11 & 0xFFFFFFFF)
@@ -291,9 +300,9 @@ def main(args):
     elif role == "hold":
         hold(args[1])
     elif role == "crash":
-        crash(args[1], args[2], args[3], args[4])
+        crash(args[1], args[2], args[3])
     elif role in ("suspend", "resume"):
-        suspend(args[1], args[2], args[3], role == "resume")
+        suspend(args[1], args[2], role == "resume")
     elif role in ("contained", "member", "sender"):
         return group(role, args[1])
     else:

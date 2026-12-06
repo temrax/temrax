@@ -352,7 +352,7 @@ async function proof() {
   const paused = await direct(command([fixture, pausedFolder, pausedRun, 'grandchild']));
   await until(() => observe(pausedRun).has('grandchild'), 'Paused root missing');
   const generation = folder(paused);
-  assert.equal(await exited(witness(scratch, 'suspend', generation, paused.token, python)), 0);
+  assert.equal(await exited(witness(scratch, 'suspend', generation, paused.token)), 0);
   try {
     signal('stop', pausedFolder);
     await until(() => observe(pausedRun).size === 0, 'Paused root survived');
@@ -361,7 +361,7 @@ async function proof() {
     assert.equal(existsSync(join(generation, 'empty')), false);
     await blocked();
   } finally {
-    assert.equal(await exited(witness(scratch, 'resume', generation, paused.token, python)), 0);
+    assert.equal(await exited(witness(scratch, 'resume', generation, paused.token)), 0);
   }
   await completed(paused);
   passed(
@@ -382,7 +382,7 @@ async function proof() {
       await until(() => !observe(crashRun).has('bridge'), 'Crash fixture orphan has its parent');
       const observed = observe(crashRun);
       assert(observed.has('orphan') && observed.has('grandchild'));
-      crashed = exited(witness(work, 'crash', folder(crashTree), crashTree.token, mode, python));
+      crashed = exited(witness(work, 'crash', folder(crashTree), crashTree.token, mode));
       void crashed.catch(() => {});
       await until(() => existsSync(join(work, 'helper.exited')), 'Helper crash not witnessed');
       if (mode === 'hold')
