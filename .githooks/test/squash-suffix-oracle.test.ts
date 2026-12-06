@@ -2,12 +2,14 @@
 // regular expressions: "the subject line's trailing GitHub squash suffix ` (#<digits>)` is not
 // checked against the pull request number class; exactly that form, at the end of line 1 only,
 // once; everything else stays checked." The class itself reads `#` and three or four digits that
-// end at a word boundary. Messages are generated from a fixed seed, so a failure repeats.
+// end at a word boundary. Rules read the unchanged line, and only a match wholly inside the suffix
+// is exempt; a context rule (five digits before a space) checks that the suffix changes nothing
+// around other matches. Messages are generated from a fixed seed, so a failure repeats.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import { scanCommitMessage } from '../lib/checks.ts';
-import { PUBLIC_LIST_FOLDER, loadSearchList } from '../lib/search-list.ts';
+import { PUBLIC_LIST_FOLDER, loadSearchList, parseRules } from '../lib/search-list.ts';
 
 const HASH = String.fromCharCode(35);
 
@@ -22,34 +24,56 @@ function isWordChar(char: string | undefined): boolean {
   );
 }
 
-/** The pull request number class on one line: `#`, then three or four digits, then no word char. */
-function lineHasNumber(line: string): boolean {
+/** Where a rule matches in one line: the start of each match. */
+type Matcher = (line: string) => number[];
+
+/** The public class: `#`, then three or four digits, then no word char. */
+const publicNumber: Matcher = (line) => {
+  const starts: number[] = [];
   for (let start = 0; start < line.length; start += 1) {
     if (line[start] !== HASH) continue;
     let end = start + 1;
     while (isDigit(line[end])) end += 1;
     const count = end - start - 1;
     // A run of three or four digits ends at a boundary; a longer run has none after digit 3 or 4.
-    if ((count === 3 || count === 4) && !isWordChar(line[end])) return true;
+    if ((count === 3 || count === 4) && !isWordChar(line[end])) starts.push(start);
   }
-  return false;
-}
+  return starts;
+};
 
-/** Line 1 without one trailing ` (#<digits>)`, digits as GitHub numbers them (no leading zero). */
-function withoutOneSuffix(subject: string): string {
-  if (!subject.endsWith(')')) return subject;
+/** A context rule as a private list may hold one: `#`, exactly five digits, then a space. */
+const fiveDigitsBeforeSpace: Matcher = (line) => {
+  const starts: number[] = [];
+  for (let start = 0; start + 6 < line.length; start += 1) {
+    if (line[start] !== HASH) continue;
+    let digits = 0;
+    while (digits < 5 && isDigit(line[start + 1 + digits])) digits += 1;
+    if (digits === 5 && line[start + 6] === ' ') starts.push(start);
+  }
+  return starts;
+};
+
+/** Where one trailing ` (#<digits>)` starts on line 1 (digits without a leading zero), or -1. */
+function suffixStart(subject: string): number {
+  if (!subject.endsWith(')')) return -1;
   const open = subject.lastIndexOf(` (${HASH}`);
-  if (open === -1) return subject;
+  if (open === -1) return -1;
   const digits = subject.slice(open + 3, subject.length - 1);
-  if (digits.length === 0 || digits.startsWith('0')) return subject;
-  for (const char of digits) if (!isDigit(char)) return subject;
-  return subject.slice(0, open);
+  if (digits.length === 0 || digits.startsWith('0')) return -1;
+  for (const char of digits) if (!isDigit(char)) return -1;
+  return open;
 }
 
-function oracleLines(message: string): number[] {
+/** Lines with a match of the rule that does not lie wholly inside the suffix of line 1. */
+function oracleLines(message: string, matcher: Matcher = publicNumber): number[] {
   const lines = message.split('\n').map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line));
-  lines[0] = withoutOneSuffix(lines[0] ?? '');
-  return lines.flatMap((line, index) => (lineHasNumber(line) ? [index + 1] : []));
+  const exemptFrom = suffixStart(lines[0] ?? '');
+  return lines.flatMap((line, index) => {
+    const starts = matcher(line).filter(
+      (start) => index > 0 || exemptFrom < 0 || start < exemptFrom,
+    );
+    return starts.length > 0 ? [index + 1] : [];
+  });
 }
 
 function seededRandom(seed: number): () => number {
@@ -77,6 +101,7 @@ const PIECES = [
   '0100',
   '1000',
   '12345',
+  `${HASH}12345`,
   '7',
   ' (',
   ') ',
@@ -107,23 +132,39 @@ function generate(random: () => number): string {
 }
 
 test('the scan agrees with the oracle on generated messages', () => {
-  const list = loadSearchList({ publicFolder: PUBLIC_LIST_FOLDER, privateFile: undefined });
+  const publicList = loadSearchList({ publicFolder: PUBLIC_LIST_FOLDER, privateFile: undefined });
+  const list = {
+    ...publicList,
+    rules: [
+      ...publicList.rules,
+      ...parseRules('Z10 - #[0-9]{5}(?= )\n', 'private list', 'private'),
+    ],
+  };
   const random = seededRandom(20261206);
   let accepted = 0;
   let refused = 0;
+  let contextHits = 0;
   for (let round = 0; round < 3000; round += 1) {
     const message = generate(random);
-    const actual = scanCommitMessage(list, message, 'message')
-      .filter((finding) => finding.ruleClass === 'Z10')
-      .map((finding) => finding.line);
+    const findings = scanCommitMessage(list, message, 'message');
+    const linesOf = (listName: string) =>
+      findings
+        .filter((finding) => finding.ruleClass === 'Z10' && finding.list === listName)
+        .map((finding) => finding.line);
     const expected = oracleLines(message);
-    assert.deepEqual(actual, expected, JSON.stringify(message));
+    const expectedContext = oracleLines(message, fiveDigitsBeforeSpace);
+    assert.deepEqual(linesOf('general.txt'), expected, JSON.stringify(message));
+    assert.deepEqual(linesOf('private list'), expectedContext, JSON.stringify(message));
     if (expected.length === 0) accepted += 1;
     else refused += 1;
+    if (expectedContext.includes(1) && suffixStart(message.split('\n')[0] ?? '') >= 0) {
+      contextHits += 1;
+    }
   }
-  // Both outcomes are well represented, so the agreement is not trivial.
+  // Both outcomes are well represented, and the context rule meets a suffix often enough.
   assert.ok(accepted > 300, `accepted ${accepted}`);
   assert.ok(refused > 300, `refused ${refused}`);
+  assert.ok(contextHits > 20, `context hits beside a suffix ${contextHits}`);
 });
 
 test('the oracle reads the package text: hand-picked pairs', () => {

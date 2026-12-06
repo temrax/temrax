@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { pathToFileURL } from 'node:url';
 
 import {
   HOOKS_FOLDER,
@@ -313,6 +314,34 @@ test('push: an existing branch that merged main is not blocked by main commits',
   assert.notEqual(ownHit.status, 0);
   assert.match(ownHit.stderr, /\[Z10\] in message of [0-9a-f]{12} line 3/);
   assert.equal([...ownHit.stderr.matchAll(/\[Z10\]/g)].length, 1);
+});
+
+test('push: a commit below an advertised ref of a shallow destination is never sent', (t) => {
+  // The hook leaves out what any advertised ref reaches. Git's own push sends the same set, so a
+  // commit the hook leaves out never reaches the destination, even when that one lacks it.
+  const sandbox = hookedSandbox(t);
+  commitFile(sandbox, 'a.md', 'one\n');
+  sandbox.git(['branch', 'topic']);
+  commitWithoutHooks(sandbox, 'b.md', 'two\n', `Below main\n\nSee${squashSuffix('100')}`);
+  const below = sandbox.git(['rev-parse', 'HEAD']).stdout.trim();
+  commitFile(sandbox, 'm.md', 'three\n', 'Main tip');
+  const remote = path.join(sandbox.root, 'shallow.git');
+  const source = pathToFileURL(sandbox.repository).href;
+  const clone = sandbox.git(
+    ['clone', '-q', '--bare', '--depth', '1', '--no-single-branch', source, remote],
+    { cwd: sandbox.root },
+  );
+  assert.equal(clone.status, 0, clone.stderr);
+  sandbox.git(['switch', '-q', 'topic']);
+  sandbox.git(['merge', '-q', '--ff-only', below]);
+  commitFile(sandbox, 'c.md', 'four\n', 'Topic work');
+
+  const push = sandbox.git(['push', '-q', remote, 'topic']);
+  const arrived = sandbox.git(['cat-file', '-e', `${below}^{commit}`], { cwd: remote });
+
+  assert.notEqual(push.status, 0);
+  assert.ok(!/\[Z10\]/.test(push.stderr), push.stderr);
+  assert.notEqual(arrived.status, 0, 'the commit below the advertised ref reached the destination');
 });
 
 test('check-text and scan-history report clean input as clean', (t) => {

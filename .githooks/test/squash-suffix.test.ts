@@ -74,6 +74,31 @@ test('rules of every other class still read the suffix', () => {
   );
 });
 
+test('the suffix does not change what a rule sees around another match', () => {
+  const list: SearchList = {
+    rules: [
+      ...parseRules('Z10 - #[0-9]{5}(?= )\n', 'private list', 'private'),
+      ...parseRules('Z10 - [0-9] \\(#\n', 'private general list', 'general'),
+      ...parseRules('Z10 - (?<=\\(#)[0-9]+(?=\\)$)\n', 'own list', 'general'),
+    ],
+    exceptions: new Set(),
+    privatePartActive: true,
+  };
+  const hits = (message: string) =>
+    scanCommitMessage(list, message, 'message').map((finding) => [finding.list, finding.line]);
+
+  // A number before the suffix keeps the space after it, so the lookahead still finds it; the
+  // digit-space-parenthesis rule starts before the suffix and is a hit too.
+  assert.deepEqual(hits(`Subject ${number('12345')}${suffix()}`), [
+    ['private list', 1],
+    ['private general list', 1],
+  ]);
+  // A match that starts before the suffix and reaches into it is a hit.
+  assert.deepEqual(hits(`Subject 9${suffix()}`), [['private general list', 1]]);
+  // A match wholly inside the suffix is not.
+  assert.deepEqual(hits(`Subject${suffix()}`), []);
+});
+
 test('a pull request number rule of the private part takes the same suffix only', () => {
   const list: SearchList = {
     rules: parseRules('Z10 - #[0-9]{3,4}\\b\n', 'private general list', 'general'),
