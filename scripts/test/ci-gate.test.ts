@@ -429,7 +429,11 @@ test('plan and gate: Markdown alone skips the type check; anything else keeps it
 test('gate: gitleaks is installed exactly for the whole suite or a selected test that needs it', async () => {
   const text = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
   assert.equal(testGitleaksOutput(text), 'false');
-  for (const linuxTests of [['.githooks/test/hooks.test.ts'], ['scripts/test/checked-gh.test.ts']])
+  for (const linuxTests of [
+    ['.githooks/test/hooks.test.ts'],
+    ['scripts/test/bootstrap-hooks.test.ts'],
+    ['scripts/test/checked-gh.test.ts'],
+  ])
     assert.equal(testGitleaksOutput({ ...text, linuxTests }), 'true', linuxTests[0]);
   assert.equal(testGitleaksOutput({ ...text, linuxTests: null }), 'true');
   assert.equal(

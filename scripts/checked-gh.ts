@@ -628,23 +628,40 @@ export function admissionRuns(
     const status = field(run, 'status');
     const url = field(run, 'html_url');
     const pullRequests = field(run, 'pull_requests');
+    // Every field that binds a run is read before any filter: a run with a missing or malformed
+    // binding blocks, it is never set aside, so it cannot leave an older green run as the newest.
+    const event = field(run, 'event');
+    const workflow = field(run, 'path');
+    const head = field(run, 'head_sha');
+    const branch = field(run, 'head_branch');
+    const repository = field(run, 'head_repository');
+    const repositoryName = repository === null ? null : field(repository, 'full_name');
+    const numbers = Array.isArray(pullRequests)
+      ? pullRequests.map((pullRequest) => field(pullRequest, 'number'))
+      : [];
     if (
       !Number.isSafeInteger(id) ||
       !Number.isSafeInteger(runNumber) ||
       typeof status !== 'string' ||
       typeof url !== 'string' ||
       !url.startsWith('https://') ||
-      !Array.isArray(pullRequests)
+      !Array.isArray(pullRequests) ||
+      !numbers.every((number) => Number.isSafeInteger(number)) ||
+      typeof event !== 'string' ||
+      typeof workflow !== 'string' ||
+      typeof head !== 'string' ||
+      !COMMIT.test(head) ||
+      (branch !== null && typeof branch !== 'string') ||
+      (repositoryName !== null && typeof repositoryName !== 'string')
     )
       throw unexpected('workflow run');
-    const numbers = pullRequests.map((pullRequest) => field(pullRequest, 'number'));
     if (
-      field(run, 'event') === 'pull_request' &&
-      field(run, 'path') === CI_WORKFLOW &&
-      field(run, 'head_sha') === submit.expectedHead &&
-      field(run, 'head_branch') === state.headBranch &&
+      event === 'pull_request' &&
+      workflow === CI_WORKFLOW &&
+      head === submit.expectedHead &&
+      branch === state.headBranch &&
       state.headRepository !== null &&
-      field(field(run, 'head_repository'), 'full_name') === state.headRepository &&
+      repositoryName === state.headRepository &&
       (numbers.length === 0 || numbers.includes(Number(submit.number)))
     )
       runs.push({ id: id as number, runNumber: runNumber as number, status, url });

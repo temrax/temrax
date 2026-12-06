@@ -8,7 +8,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { OBLIGATIONS, type Obligation } from '../ci/gate.ts';
+import { OBLIGATIONS, needsGitleaks, type Obligation } from '../ci/gate.ts';
 import {
   DOCKER_PACKAGES,
   DOCUMENT_CONTRACTS,
@@ -477,6 +477,24 @@ const LISTS_ONLY_ITS_OWN: Readonly<Record<string, string>> = {
   'scripts/test/keeper-runtime.test.ts': 'lists its temporary folders',
   'scripts/test/ci-windows-parts.test.ts': 'lists package test files, whose changes run everything',
 };
+
+test('guard: every test of the tree that runs the hooks or gitleaks is a gitleaks test, and none is a package test', () => {
+  // Running the hook entry, gitleaks itself, or the hooks' sandbox that commits through them.
+  const runsHooks =
+    /temrax-hook\.ts|requireGitleaks|gitleaks must be on PATH|githooks\/test\/sandbox|'gitleaks'/;
+  const found = TRACKED.filter(
+    (file) =>
+      /\.test\.(?:ts|mjs)$/.test(file) &&
+      file !== 'scripts/test/ci-select.test.ts' &&
+      runsHooks.test(readFileSync(path.join(ROOT, file), 'utf8')),
+  );
+  assert.ok(found.includes('scripts/test/bootstrap-hooks.test.ts'), 'the guard reads the tree');
+  for (const file of found) {
+    assert.ok(needsGitleaks(file), `${file} runs the hooks or gitleaks but is not a gitleaks test`);
+    // Windows runs the package tests without gitleaks.
+    assert.ok(!file.startsWith('packages/'), file);
+  }
+});
 
 test('guard: every test-side file that lists the repository is a repository reader or names what it lists', () => {
   const readers = new Set(REPOSITORY_READERS.map((row) => row.test));

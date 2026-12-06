@@ -163,4 +163,4 @@ M0.9 architecture register — reviewed 2026-11-30.
 | PG-RACE | Parallel leases of postgres-docker serialize the shared catalog change | none         | delivered | [114](https://github.com/temrax/temrax/pull/114) |
 | CI-2    | The plan selects the jobs a change set owes                            | none         | delivered | [116](https://github.com/temrax/temrax/pull/116) |
 | CI-3    | Windows test parts balanced by measured times                          | none         | delivered | [117](https://github.com/temrax/temrax/pull/117) |
-| CI-5    | A failed plan starts nothing; submit waits for a green admission       | none         | claimed   | pending                                          |
+| CI-5    | A failed plan starts nothing; submit waits for a green admission       | none         | delivered | [120](https://github.com/temrax/temrax/pull/120) |

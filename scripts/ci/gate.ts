@@ -138,12 +138,14 @@ export function testFilesOutput(contract: Contract): string {
 }
 
 /**
- * The Linux tests that need gitleaks on PATH: the hook tests, and the checked `gh` command, which
- * checks every text with the hooks' gitleaks. A folder ends in `/`. Such a test fails without
- * gitleaks; it never skips.
+ * The Linux tests that need gitleaks on PATH: the hook tests, the hook bootstrap test, which
+ * commits through the real hooks, and the checked `gh` command, which checks every text with the
+ * hooks' gitleaks. A folder ends in `/`. Such a test fails without gitleaks; it never skips. The
+ * gate test holds the list to every test of the tree that runs the hooks or gitleaks.
  */
 export const GITLEAKS_TESTS: readonly string[] = [
   '.githooks/test/',
+  'scripts/test/bootstrap-hooks.test.ts',
   'scripts/test/checked-gh.test.ts',
 ];
 

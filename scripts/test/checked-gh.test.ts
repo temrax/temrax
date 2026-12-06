@@ -754,6 +754,44 @@ test('submit: after marking a draft ready it waits, bounded, for the admission r
   assert.match(f.output.join('\n'), /waiting for the admission ci-gate/);
 });
 
+test('submit: a newer run with a missing or malformed binding blocks; it never leaves an older green run as the newest', (t) => {
+  for (const binding of [
+    'event',
+    'path',
+    'head_sha',
+    'head_branch',
+    'head_repository',
+    'pull_requests',
+  ]) {
+    const newer = workflowRun({ id: 101 });
+    delete newer[binding];
+    const f = fixture(t, { runs: [runsAnswer(newer, workflowRun({ id: 100 }))] });
+    assert.throws(() => f.run(SUBMIT), HookBlocked, binding);
+    assert.equal(enqueued(f), false, binding);
+  }
+  for (const malformed of [
+    { head_sha: 'abc' },
+    { head_branch: 7 },
+    { head_repository: { full_name: 7 } },
+    { head_repository: {} },
+    { pull_requests: [{ number: '7' }] },
+    { event: null },
+  ]) {
+    const f = fixture(t, {
+      runs: [runsAnswer(workflowRun({ id: 101, ...malformed }), workflowRun({ id: 100 }))],
+    });
+    assert.throws(() => f.run(SUBMIT), HookBlocked, JSON.stringify(malformed));
+    assert.equal(enqueued(f), false);
+  }
+  // A run of a pull request from a deleted fork names no head repository: it is read, and
+  // matches no pull request with a repository.
+  const gone = fixture(t, {
+    runs: [runsAnswer(workflowRun({ id: 101, head_repository: null }), workflowRun({ id: 100 }))],
+  });
+  assert.equal(gone.run(SUBMIT), 0);
+  assert.deepEqual(gone.looks, ['runs at 0', 'jobs of 100']);
+});
+
 test('submit: an unreadable or incomplete admission answer blocks and enqueues nothing', (t) => {
   for (const options of [
     { runs: ['not json'] },
