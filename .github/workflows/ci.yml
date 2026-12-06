@@ -28,8 +28,8 @@ concurrency:
 
 # Runner choice: pull requests from forks always run on GitHub-hosted runners. Otherwise the
 # repository variable CI_RUNNER decides: only the exact value `ubuntu-latest` selects GitHub, any
-# other value selects the Ubicloud runner. The job names below are the required checks of `main`;
-# renaming one needs the ruleset and .github/repository-settings.json changed in the same PR.
+# other value selects the Ubicloud runner. Only `ci-gate` is a required check of `main`; renaming it
+# needs the ruleset and .github/repository-settings.json changed in the same PR.
 #
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
 # contract; `ci-gate` (scripts/ci/gate.ts) holds the run to it. Every planned job skips only on an

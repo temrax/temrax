@@ -1,5 +1,5 @@
 {
-  "$comment": "Desired state of the GitHub repository temrax/temrax, its organization settings and its rulesets. Field names and shapes follow the GitHub REST API read-back (gh api); every section must equal that read-back. The required checks are the job names of .github/workflows/ci.yml, each bound to the GitHub Actions app (integration 15368). Change this file in the same pull request that changes a setting.",
+  "$comment": "Desired state of the GitHub repository temrax/temrax, its organization settings and its rulesets. Field names and shapes follow the GitHub REST API read-back (gh api); every section must equal that read-back. The only required check is the ci-gate job of .github/workflows/ci.yml, bound to the GitHub Actions app (integration 15368); the merge queue runs the full set. Change this file in the same pull request that changes a setting.",
   "repository": {
     "full_name": "temrax/temrax",
     "visibility": "public",
@@ -54,6 +54,7 @@
     "approval_policy": "all_external_contributors"
   },
   "variables": {
+    "CI_MODE": "queue",
     "CI_RUNNER": "ubuntu-latest"
   },
   "rulesets": [
@@ -98,40 +99,26 @@
             "do_not_enforce_on_create": false,
             "required_status_checks": [
               {
-                "context": "static",
-                "integration_id": 15368
-              },
-              {
-                "context": "test (24.12)",
-                "integration_id": 15368
-              },
-              {
-                "context": "test (26)",
-                "integration_id": 15368
-              },
-              {
-                "context": "secrets",
-                "integration_id": 15368
-              },
-              {
-                "context": "windows-proof",
-                "integration_id": 15368
-              },
-              {
-                "context": "windows-test",
+                "context": "ci-gate",
                 "integration_id": 15368
               }
             ]
           }
+        },
+        {
+          "type": "merge_queue",
+          "parameters": {
+            "merge_method": "SQUASH",
+            "max_entries_to_build": 1,
+            "min_entries_to_merge": 1,
+            "max_entries_to_merge": 1,
+            "min_entries_to_merge_wait_minutes": 5,
+            "grouping_strategy": "ALLGREEN",
+            "check_response_timeout_minutes": 25
+          }
         }
       ],
-      "bypass_actors": [
-        {
-          "actor_id": null,
-          "actor_type": "OrganizationAdmin",
-          "bypass_mode": "pull_request"
-        }
-      ]
+      "bypass_actors": []
     },
     {
       "name": "release tags",
