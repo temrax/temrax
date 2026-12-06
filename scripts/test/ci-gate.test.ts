@@ -292,8 +292,13 @@ test('gate: a job that ran though the plan did not require it is red', async () 
 });
 
 test('gate: a failed, cancelled or silent planner is red', async () => {
-  for (const result of ['failure', 'cancelled', 'skipped'])
+  const contract = await plan(mergeGroupEvent(), sources());
+  for (const result of ['failure', 'cancelled', 'skipped']) {
     assert.equal(gate(needsOf(null, {}, { result }), 'merge_group').passed, false, result);
+    // A plan job that wrote its outputs and failed afterwards is red too.
+    const verdict = gate(needsOf(contract, {}, { result }), 'merge_group');
+    assert.deepEqual(verdict.problems, [`the planner did not succeed (${result})`]);
+  }
   assert.match(gate(needsOf(null), 'merge_group').problems[0] ?? '', /no contract/);
 });
 
