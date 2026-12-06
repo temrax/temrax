@@ -46,6 +46,7 @@ import { claudeStub } from './support/stub-cli.ts';
 import type { Stub, StubBehaviour } from './support/stub-cli.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 import type { World } from './support/world.ts';
+import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
 const STEP = fileURLToPath(new URL('./support/observer-step.ts', import.meta.url));
@@ -393,263 +394,282 @@ async function inboxGaps(root: string, destination: ObservationDestinationKind) 
     .sort();
 }
 
-test('claim 7: router results are equal with an absent, a healthy and a broken observer', async (t) => {
-  const world = makeWorld(t);
-  const repository = world.repository;
-  const outcomes = join(world.root, 'observer-outcomes.jsonl');
-  const stub = claudeStub(join(world.root, 'claude'), JOBS[0]!.behaviour);
+test(
+  'claim 7: router results are equal with an absent, a healthy and a broken observer',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const repository = world.repository;
+    const outcomes = join(world.root, 'observer-outcomes.jsonl');
+    const stub = claudeStub(join(world.root, 'claude'), JOBS[0]!.behaviour);
 
-  for (const job of JOBS) {
-    // Two runs without any observer: whatever differs between them is all that may be normalised.
-    writeFileSync(join(world.root, 'prompt.txt'), job.prompt);
-    stub.behave(job.behaviour);
-    prepare(repository, 'absent', outcomes);
-    const first = await route(world, stub, {});
-    const second = await route(world, stub, {});
-    assert.equal(first.exit, job.exit, job.name);
-    assert.deepEqual(differing(JSON.parse(first.result), JSON.parse(second.result)), ['job']);
-    assert.deepEqual(differing(first.summary, second.summary), ['job']);
-    assert.deepEqual([first.answer, first.requests], [second.answer, second.requests]);
-    assert.deepEqual(comparable(second), comparable(first));
-    // The router itself never writes into the namespace.
-    assert.ok(!existsSync(join(repository, '.temrax')));
-    assert.equal(git(repository, 'for-each-ref', 'refs/temrax/'), '');
-    const baseline = comparable(first);
-    const view = (JSON.parse(first.result) as { binding: { viewSha256: string } | null }).binding;
+    for (const job of JOBS) {
+      // Two runs without any observer: whatever differs between them is all that may be normalised.
+      writeFileSync(join(world.root, 'prompt.txt'), job.prompt);
+      stub.behave(job.behaviour);
+      prepare(repository, 'absent', outcomes);
+      const first = await route(world, stub, {});
+      const second = await route(world, stub, {});
+      assert.equal(first.exit, job.exit, job.name);
+      assert.deepEqual(differing(JSON.parse(first.result), JSON.parse(second.result)), ['job']);
+      assert.deepEqual(differing(first.summary, second.summary), ['job']);
+      assert.deepEqual([first.answer, first.requests], [second.answer, second.requests]);
+      assert.deepEqual(comparable(second), comparable(first));
+      // The router itself never writes into the namespace.
+      assert.ok(!existsSync(join(repository, '.temrax')));
+      assert.equal(git(repository, 'for-each-ref', 'refs/temrax/'), '');
+      const baseline = comparable(first);
+      const view = (JSON.parse(first.result) as { binding: { viewSha256: string } | null }).binding;
 
-    for (const state of job.states) {
-      const extra = prepare(repository, state, outcomes);
-      const before = stepsOf(outcomes).length;
-      const tips = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
-      const prepared = namespaceSnapshot(repository);
-      if (state === 'healthy') {
-        // The namespace holds both journals, the journal ref and its commits before the job.
-        assert.deepEqual(tips, [4, 4]);
-        assert.notEqual(git(repository, 'for-each-ref', 'refs/temrax/'), '');
-      }
-      stub.behave({ ...job.behaviour, during: { script: STEP, args: [repository, outcomes] } });
-      const observedRun = await route(world, stub, extra);
-      // The observer ran during every model call of the job, and did what its state allows.
-      const during = stepsOf(outcomes).slice(before);
-      assert.equal(observedRun.modelCalls > 0, job.modelCalls, `${job.name}, ${state}`);
-      assert.equal(during.length, observedRun.modelCalls, `${job.name}, ${state}`);
-      for (const steps of during)
+      for (const state of job.states) {
+        const extra = prepare(repository, state, outcomes);
+        const before = stepsOf(outcomes).length;
+        const tips = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
+        const prepared = namespaceSnapshot(repository);
+        if (state === 'healthy') {
+          // The namespace holds both journals, the journal ref and its commits before the job.
+          assert.deepEqual(tips, [4, 4]);
+          assert.notEqual(git(repository, 'for-each-ref', 'refs/temrax/'), '');
+        }
+        stub.behave({ ...job.behaviour, during: { script: STEP, args: [repository, outcomes] } });
+        const observedRun = await route(world, stub, extra);
+        // The observer ran during every model call of the job, and did what its state allows.
+        const during = stepsOf(outcomes).slice(before);
+        assert.equal(observedRun.modelCalls > 0, job.modelCalls, `${job.name}, ${state}`);
+        assert.equal(during.length, observedRun.modelCalls, `${job.name}, ${state}`);
+        for (const steps of during)
+          assert.deepEqual(
+            Object.fromEntries(steps.map((step) => [step.destination, stepLine(step)])),
+            EXPECTED_STEP[state as Exclude<State, 'absent'>],
+            `${job.name}, ${state}`,
+          );
+        if (state === 'healthy') {
+          // Both journal tips advanced while the job held its bound view.
+          const after = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
+          assert.deepEqual(after, [4 + 2 * during.length, 4 + 2 * during.length]);
+        }
+        if (state === 'invalid-record' && job.modelCalls) {
+          // The first collect (file) discloses both records and removes the invalid one; the
+          // record of the unknown version stays in the inbox and is disclosed in the Git journal too.
+          assert.deepEqual(await inboxGaps(repository, 'file'), [
+            'invalid_record',
+            'unknown_format_version',
+          ]);
+          assert.deepEqual(await inboxGaps(repository, 'git-ref'), ['unknown_format_version']);
+        }
+        if (!job.modelCalls)
+          // No model call, so no observer step ran, and the router wrote nothing: every path, byte
+          // and ref of the namespace is as it was prepared.
+          assert.deepEqual(namespaceSnapshot(repository), prepared, `${job.name}, ${state}`);
+        // Equal: exit, result bytes but the job id, answer, summary and the review request.
+        assert.deepEqual(comparable(observedRun), baseline, `${job.name}, ${state}`);
         assert.deepEqual(
-          Object.fromEntries(steps.map((step) => [step.destination, stepLine(step)])),
-          EXPECTED_STEP[state as Exclude<State, 'absent'>],
+          (JSON.parse(observedRun.result) as { binding: unknown }).binding,
+          view,
           `${job.name}, ${state}`,
         );
-      if (state === 'healthy') {
-        // Both journal tips advanced while the job held its bound view.
-        const after = await Promise.all(DESTINATIONS.map((kind) => entries(repository, kind)));
-        assert.deepEqual(after, [4 + 2 * during.length, 4 + 2 * during.length]);
       }
-      if (state === 'invalid-record' && job.modelCalls) {
-        // The first collect (file) discloses both records and removes the invalid one; the
-        // record of the unknown version stays in the inbox and is disclosed in the Git journal too.
-        assert.deepEqual(await inboxGaps(repository, 'file'), [
-          'invalid_record',
-          'unknown_format_version',
-        ]);
-        assert.deepEqual(await inboxGaps(repository, 'git-ref'), ['unknown_format_version']);
-      }
-      if (!job.modelCalls)
-        // No model call, so no observer step ran, and the router wrote nothing: every path, byte
-        // and ref of the namespace is as it was prepared.
-        assert.deepEqual(namespaceSnapshot(repository), prepared, `${job.name}, ${state}`);
-      // Equal: exit, result bytes but the job id, answer, summary and the review request.
-      assert.deepEqual(comparable(observedRun), baseline, `${job.name}, ${state}`);
-      assert.deepEqual(
-        (JSON.parse(observedRun.result) as { binding: unknown }).binding,
-        view,
-        `${job.name}, ${state}`,
-      );
     }
-  }
 
-  // The comparison is not blind: a byte changed outside the job id is a difference.
-  writeFileSync(join(world.root, 'prompt.txt'), PROMPT);
-  stub.behave(JOBS[0]!.behaviour);
-  prepare(repository, 'absent', outcomes);
-  const reference = await route(world, stub, {});
-  const text = reference.result;
-  const at = text.indexOf('"viewSha256"') + '"viewSha256": "'.length;
-  const changed = `${text.slice(0, at)}${text[at] === '0' ? '1' : '0'}${text.slice(at + 1)}`;
-  assert.notEqual(normalised(changed), normalised(text));
-  // A candidate that commits a namespace file is another candidate: its view hash differs. The
-  // router reads committed objects only; it does not consult the namespace declaration.
-  git(repository, 'checkout', '--quiet', '--detach', world.candidate);
-  mkdirSync(join(repository, ...STREAM), { recursive: true });
-  writeFileSync(join(repository, ...STREAM, 'committed.txt'), 'invented\n');
-  git(repository, 'add', '--force', '--', '.temrax');
-  git(repository, 'commit', '--quiet', '--no-gpg-sign', '-m', 'invented namespace file');
-  const twin = await route(world, stub, {}, git(repository, 'rev-parse', 'HEAD'));
-  const binding = (runResult: RouteRun) =>
-    (JSON.parse(runResult.result) as { binding: { viewSha256: string } }).binding.viewSha256;
-  assert.equal(twin.exit, EXIT.passed);
-  assert.notEqual(binding(twin), binding(reference));
-});
+    // The comparison is not blind: a byte changed outside the job id is a difference.
+    writeFileSync(join(world.root, 'prompt.txt'), PROMPT);
+    stub.behave(JOBS[0]!.behaviour);
+    prepare(repository, 'absent', outcomes);
+    const reference = await route(world, stub, {});
+    const text = reference.result;
+    const at = text.indexOf('"viewSha256"') + '"viewSha256": "'.length;
+    const changed = `${text.slice(0, at)}${text[at] === '0' ? '1' : '0'}${text.slice(at + 1)}`;
+    assert.notEqual(normalised(changed), normalised(text));
+    // A candidate that commits a namespace file is another candidate: its view hash differs. The
+    // router reads committed objects only; it does not consult the namespace declaration.
+    git(repository, 'checkout', '--quiet', '--detach', world.candidate);
+    mkdirSync(join(repository, ...STREAM), { recursive: true });
+    writeFileSync(join(repository, ...STREAM, 'committed.txt'), 'invented\n');
+    git(repository, 'add', '--force', '--', '.temrax');
+    git(repository, 'commit', '--quiet', '--no-gpg-sign', '-m', 'invented namespace file');
+    const twin = await route(world, stub, {}, git(repository, 'rev-parse', 'HEAD'));
+    const binding = (runResult: RouteRun) =>
+      (JSON.parse(runResult.result) as { binding: { viewSha256: string } }).binding.viewSha256;
+    assert.equal(twin.exit, EXIT.passed);
+    assert.notEqual(binding(twin), binding(reference));
+  },
+);
 
-test('the namespace snapshot sees every change: an inbox file, refs, a folder turned link, packed ref name bytes', (t) => {
-  const world = makeWorld(t);
-  const repository = world.repository;
-  const outcomes = join(world.root, 'observer-outcomes.jsonl');
-  prepare(repository, 'invalid-record', outcomes);
-  const records = namespaceSnapshot(repository);
-  assert.deepEqual(namespaceSnapshot(repository), records);
-  rmSync(join(repository, ...STREAM, 'inbox', INBOX_NAME(1)));
-  assert.notDeepEqual(namespaceSnapshot(repository), records);
-  prepare(repository, 'journal-corrupt', outcomes);
-  const corrupt = namespaceSnapshot(repository);
-  const garbage = join(repository, '.git', 'refs', 'temrax', 'observation', 'garbage');
-  writeFileSync(garbage, 'another text that is no object id\n');
-  const changedRef = namespaceSnapshot(repository);
-  assert.notDeepEqual(changedRef, corrupt);
-  git(repository, 'update-ref', 'refs/temrax/observation/operational/journal', world.base);
-  assert.notDeepEqual(namespaceSnapshot(repository), changedRef);
-  // The namespace folder moved aside and replaced by a link to it: every path below it reads the
-  // same through the link, but the folder itself is now a link.
-  prepare(repository, 'invalid-record', outcomes);
-  const folder = namespaceSnapshot(repository);
-  const moved = join(world.root, 'moved-namespace');
-  renameSync(join(repository, '.temrax'), moved);
-  symlinkSync(moved, join(repository, '.temrax'), 'junction');
-  assert.notDeepEqual(namespaceSnapshot(repository), folder);
-  // A packed ref whose name ends in a byte that is not UTF-8, renamed to another such byte with
-  // the same object: both names would decode to the same replacement character.
-  prepare(repository, 'absent', outcomes);
-  const packed = (last: number) =>
-    Buffer.concat([
-      Buffer.from(`${world.base} refs/temrax/observation/name`),
-      Buffer.from([last, 10]),
-    ]);
-  writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x80));
-  const first = namespaceSnapshot(repository);
-  writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x81));
-  assert.notDeepEqual(namespaceSnapshot(repository), first);
-  rmSync(join(repository, '.git', 'packed-refs'));
-});
+test(
+  'the namespace snapshot sees every change: an inbox file, refs, a folder turned link, packed ref name bytes',
+  helperOptions(),
+  (t) => {
+    const world = makeWorld(t);
+    const repository = world.repository;
+    const outcomes = join(world.root, 'observer-outcomes.jsonl');
+    prepare(repository, 'invalid-record', outcomes);
+    const records = namespaceSnapshot(repository);
+    assert.deepEqual(namespaceSnapshot(repository), records);
+    rmSync(join(repository, ...STREAM, 'inbox', INBOX_NAME(1)));
+    assert.notDeepEqual(namespaceSnapshot(repository), records);
+    prepare(repository, 'journal-corrupt', outcomes);
+    const corrupt = namespaceSnapshot(repository);
+    const garbage = join(repository, '.git', 'refs', 'temrax', 'observation', 'garbage');
+    writeFileSync(garbage, 'another text that is no object id\n');
+    const changedRef = namespaceSnapshot(repository);
+    assert.notDeepEqual(changedRef, corrupt);
+    git(repository, 'update-ref', 'refs/temrax/observation/operational/journal', world.base);
+    assert.notDeepEqual(namespaceSnapshot(repository), changedRef);
+    // The namespace folder moved aside and replaced by a link to it: every path below it reads the
+    // same through the link, but the folder itself is now a link.
+    prepare(repository, 'invalid-record', outcomes);
+    const folder = namespaceSnapshot(repository);
+    const moved = join(world.root, 'moved-namespace');
+    renameSync(join(repository, '.temrax'), moved);
+    symlinkSync(moved, join(repository, '.temrax'), 'junction');
+    assert.notDeepEqual(namespaceSnapshot(repository), folder);
+    // A packed ref whose name ends in a byte that is not UTF-8, renamed to another such byte with
+    // the same object: both names would decode to the same replacement character.
+    prepare(repository, 'absent', outcomes);
+    const packed = (last: number) =>
+      Buffer.concat([
+        Buffer.from(`${world.base} refs/temrax/observation/name`),
+        Buffer.from([last, 10]),
+      ]);
+    writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x80));
+    const first = namespaceSnapshot(repository);
+    writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x81));
+    assert.notDeepEqual(namespaceSnapshot(repository), first);
+    rmSync(join(repository, '.git', 'packed-refs'));
+  },
+);
 
-test('claim 7: recorded verification results replayed through the observer stay unchanged in every state', async (t) => {
-  const world = makeWorld(t);
-  const repository = world.repository;
-  const outcomes = join(world.root, 'observer-outcomes.jsonl');
-  const results = join(world.root, 'verify-results');
-  mkdirSync(results);
-  const recorded = readFileSync(
-    new URL('../../telemetry/test/fixtures/verify-result-recorded.json', import.meta.url),
-  );
-  writeFileSync(join(results, 'recorded.json'), recorded);
-  const snapshot = () =>
-    readdirSync(results)
-      .sort()
-      .map((name) => [name, sha256(readFileSync(join(results, name)))]);
-  const original = snapshot();
-  const context = {
-    stream: 'operational' as const,
-    observedAt: '2030-01-01T00:00:00.000Z',
-    context: {},
-  };
-  const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
-    healthy: ['written', 'collected'],
-    'destination-unwritable': ['failed', 'failed'],
-    'journal-corrupt': ['written', 'journal_broken'],
-    'inbox-failing': ['failed', 'failed'],
-    'invalid-record': ['written', 'collected'],
-  };
-  for (const state of ['absent', ...ALL_STATES] as const) {
-    prepare(repository, state, outcomes);
-    if (state !== 'absent') {
-      // The observer reads the recorded result as the verify-result source and journals it.
-      const record = readRecordFile(results, join(results, 'recorded.json'), 1024 * 1024);
-      const lines = readTelemetryRecord(verifyResultSource, record, context);
-      for (const destination of DESTINATIONS) {
-        const settings = settingsOf(destination);
-        const inbox = createInbox({ root: repository, settings });
-        const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
-        const collected = await collect({
-          root: repository,
-          settings,
-          stream: 'operational',
-          destination: destinationOf(repository, destination),
-        });
-        assert.deepEqual(
-          [[...new Set(emitted)].join(','), collected.status],
-          expected[state],
-          `${state}, ${destination}`,
-        );
-        if (state === 'healthy') {
-          const journal = await readJournal(destinationOf(repository, destination));
-          const outcome = journal.entries.find(
-            (entry) => entry.event.kind === 'verification_outcome',
+test(
+  'claim 7: recorded verification results replayed through the observer stay unchanged in every state',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const repository = world.repository;
+    const outcomes = join(world.root, 'observer-outcomes.jsonl');
+    const results = join(world.root, 'verify-results');
+    mkdirSync(results);
+    const recorded = readFileSync(
+      new URL('../../telemetry/test/fixtures/verify-result-recorded.json', import.meta.url),
+    );
+    writeFileSync(join(results, 'recorded.json'), recorded);
+    const snapshot = () =>
+      readdirSync(results)
+        .sort()
+        .map((name) => [name, sha256(readFileSync(join(results, name)))]);
+    const original = snapshot();
+    const context = {
+      stream: 'operational' as const,
+      observedAt: '2030-01-01T00:00:00.000Z',
+      context: {},
+    };
+    const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
+      healthy: ['written', 'collected'],
+      'destination-unwritable': ['failed', 'failed'],
+      'journal-corrupt': ['written', 'journal_broken'],
+      'inbox-failing': ['failed', 'failed'],
+      'invalid-record': ['written', 'collected'],
+    };
+    for (const state of ['absent', ...ALL_STATES] as const) {
+      prepare(repository, state, outcomes);
+      if (state !== 'absent') {
+        // The observer reads the recorded result as the verify-result source and journals it.
+        const record = readRecordFile(results, join(results, 'recorded.json'), 1024 * 1024);
+        const lines = readTelemetryRecord(verifyResultSource, record, context);
+        for (const destination of DESTINATIONS) {
+          const settings = settingsOf(destination);
+          const inbox = createInbox({ root: repository, settings });
+          const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
+          const collected = await collect({
+            root: repository,
+            settings,
+            stream: 'operational',
+            destination: destinationOf(repository, destination),
+          });
+          assert.deepEqual(
+            [[...new Set(emitted)].join(','), collected.status],
+            expected[state],
+            `${state}, ${destination}`,
           );
-          assert.equal(
-            outcome?.event.kind === 'verification_outcome' && outcome.event.payload.candidate,
-            '6'.repeat(40),
-          );
+          if (state === 'healthy') {
+            const journal = await readJournal(destinationOf(repository, destination));
+            const outcome = journal.entries.find(
+              (entry) => entry.event.kind === 'verification_outcome',
+            );
+            assert.equal(
+              outcome?.event.kind === 'verification_outcome' && outcome.event.payload.candidate,
+              '6'.repeat(40),
+            );
+          }
         }
       }
+      // The recorded results are byte-identical and their folder holds the same files.
+      assert.deepEqual(snapshot(), original, state);
     }
-    // The recorded results are byte-identical and their folder holds the same files.
-    assert.deepEqual(snapshot(), original, state);
-  }
-});
+  },
+);
 
-test('an invalid record is excluded and disclosed in the report while the delivery is judged as before', async (t) => {
-  const world = makeWorld(t);
-  const project = observed(world, {
-    schemaVersion: 2,
-    observation: { predicate: 'merged-router-approval' },
-  });
-  const args = [
-    'observe',
-    '--repository',
-    project.repository,
-    '--main',
-    MAIN,
-    '--delivery-pattern',
-    PATTERN,
-    '--router-results',
-    project.runs,
-  ];
-  const report = (): ObservationReport => {
+test(
+  'an invalid record is excluded and disclosed in the report while the delivery is judged as before',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const project = observed(world, {
+      schemaVersion: 2,
+      observation: { predicate: 'merged-router-approval' },
+    });
+    const args = [
+      'observe',
+      '--repository',
+      project.repository,
+      '--main',
+      MAIN,
+      '--delivery-pattern',
+      PATTERN,
+      '--router-results',
+      project.runs,
+    ];
+    const report = (): ObservationReport => {
+      const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+      return JSON.parse(readFileSync(join(project.repository, line.reportJson as string), 'utf8'));
+    };
+    const results = () =>
+      readdirSync(project.runs, { recursive: true, withFileTypes: true })
+        .filter((entry) => entry.isFile())
+        .map((entry) => {
+          const path = join(entry.parentPath, entry.name);
+          return [path, sha256(readFileSync(path))];
+        })
+        .sort();
+    assert.equal(await run(args, world.host), EXIT.passed);
+    const clean = report();
+
+    // An inbox record that is not JSON, one of an unknown version, and a router result that is not
+    // JSON.
+    const inbox = join(project.repository, ...STREAM, 'inbox');
+    writeFileSync(join(inbox, INBOX_NAME(1)), '{"schemaVersion":1,\n');
+    writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":2,"kind":"usage"}\n');
+    mkdirSync(join(project.runs, 'broken'));
+    writeFileSync(join(project.runs, 'broken', 'result.json'), '{"schemaVersion":1,\n');
+    const before = results();
+    assert.equal(await run(args, world.host), EXIT.passed);
     const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
-    return JSON.parse(readFileSync(join(project.repository, line.reportJson as string), 'utf8'));
-  };
-  const results = () =>
-    readdirSync(project.runs, { recursive: true, withFileTypes: true })
-      .filter((entry) => entry.isFile())
-      .map((entry) => {
-        const path = join(entry.parentPath, entry.name);
-        return [path, sha256(readFileSync(path))];
-      })
-      .sort();
-  assert.equal(await run(args, world.host), EXIT.passed);
-  const clean = report();
-
-  // An inbox record that is not JSON, one of an unknown version, and a router result that is not
-  // JSON.
-  const inbox = join(project.repository, ...STREAM, 'inbox');
-  writeFileSync(join(inbox, INBOX_NAME(1)), '{"schemaVersion":1,\n');
-  writeFileSync(join(inbox, INBOX_NAME(2)), '{"schemaVersion":2,"kind":"usage"}\n');
-  mkdirSync(join(project.runs, 'broken'));
-  writeFileSync(join(project.runs, 'broken', 'result.json'), '{"schemaVersion":1,\n');
-  const before = results();
-  assert.equal(await run(args, world.host), EXIT.passed);
-  const line = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
-  assert.equal(line.collect, 'collected');
-  const disclosed = report();
-  const gap = (adapter: string, key: string) =>
-    disclosed.gaps.find((entry) => entry.adapter === adapter && entry.key === key)?.records;
-  assert.equal(gap('observer-inbox', 'source/invalid_record'), 1);
-  assert.equal(gap('observer-inbox', 'source/unknown_format_version'), 1);
-  assert.equal(gap('router-result', 'source/invalid_record'), 1);
-  // The delivery is judged exactly as without the invalid records.
-  assert.deepEqual(disclosed.deliveries, clean.deliveries);
-  assert.deepEqual(disclosed.figures.costPerCheckedDelivery, clean.figures.costPerCheckedDelivery);
-  // The observer only read the router results.
-  assert.deepEqual(results(), before);
-});
+    assert.equal(line.collect, 'collected');
+    const disclosed = report();
+    const gap = (adapter: string, key: string) =>
+      disclosed.gaps.find((entry) => entry.adapter === adapter && entry.key === key)?.records;
+    assert.equal(gap('observer-inbox', 'source/invalid_record'), 1);
+    assert.equal(gap('observer-inbox', 'source/unknown_format_version'), 1);
+    assert.equal(gap('router-result', 'source/invalid_record'), 1);
+    // The delivery is judged exactly as without the invalid records.
+    assert.deepEqual(disclosed.deliveries, clean.deliveries);
+    assert.deepEqual(
+      disclosed.figures.costPerCheckedDelivery,
+      clean.figures.costPerCheckedDelivery,
+    );
+    // The observer only read the router results.
+    assert.deepEqual(results(), before);
+  },
+);
 
 // An invented project `temrax verify` runs on: the node runner over one passing test file, its
 // reports ignored by Git.
@@ -710,188 +730,196 @@ function resultFacts(bytes: Buffer): Record<string, unknown> {
   return { ...facts, plan: { ...plan, approval: '<approval>' } };
 }
 
-test('claim 7: a real verify run is equal in every observer state, and its live result passes the observer unchanged', async (t) => {
-  const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: VERIFIED_PROJECT });
-  const repository = world.repository;
-  const outcomes = join(world.root, 'observer-outcomes.jsonl');
-  const context = {
-    stream: 'operational' as const,
-    observedAt: '2030-01-01T00:00:00.000Z',
-    context: {},
-  };
-  const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
-    healthy: ['written', 'collected'],
-    'destination-unwritable': ['failed', 'failed'],
-    'journal-corrupt': ['written', 'journal_broken'],
-    'inbox-failing': ['failed', 'failed'],
-    'invalid-record': ['written', 'collected'],
-  };
-  let reference: { line: Record<string, unknown>; facts: Record<string, unknown> } | null = null;
-  for (const state of ['absent', ...ALL_STATES] as const) {
-    // The observer state is set up in the repository the run verifies; its variables reach the
-    // CLI's environment (and, by the profile, no step).
-    const variables = prepare(repository, state, outcomes);
-    // Each run has a CLI state of its own, as a first run on a host has.
-    const home = join(world.root, `home-${state}`);
-    mkdirSync(home);
-    createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
-    const host = {
-      ...world.host,
-      home,
-      environment: { ...world.host.environment, ...variables },
+test(
+  'claim 7: a real verify run is equal in every observer state, and its live result passes the observer unchanged',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: VERIFIED_PROJECT });
+    const repository = world.repository;
+    const outcomes = join(world.root, 'observer-outcomes.jsonl');
+    const context = {
+      stream: 'operational' as const,
+      observedAt: '2030-01-01T00:00:00.000Z',
+      context: {},
     };
-    const live = await liveRun(world, host, repository, world.base);
-    // An observing run: passed, its gate not valid for a decision (`gateValid` null).
-    const facts = resultFacts(live.bytes);
-    assert.deepEqual(
-      [live.line.outcome, live.line.mode, facts.verdict, facts.gateValid, facts.candidate],
-      ['passed', 'observing', 'passed', null, world.candidate],
-      state,
-    );
-    reference ??= { line: live.line, facts };
-    // Exit, verdict, counts, obligations, plan and the result's facts equal the run without an
-    // observer.
-    assert.deepEqual(live.line, reference.line, state);
-    assert.deepEqual(facts, reference.facts, state);
-    if (state === 'absent') continue;
-    // The observer reads the live result as the verify-result source and journals it.
-    const folder = join(live.file, '..');
-    const record = readRecordFile(folder, live.file, 1024 * 1024);
-    const lines = readTelemetryRecord(verifyResultSource, record, context);
-    for (const destination of DESTINATIONS) {
-      const settings = settingsOf(destination);
-      const inbox = createInbox({ root: repository, settings });
-      const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
-      const collected = await collect({
-        root: repository,
-        settings,
-        stream: 'operational',
-        destination: destinationOf(repository, destination),
-      });
+    const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
+      healthy: ['written', 'collected'],
+      'destination-unwritable': ['failed', 'failed'],
+      'journal-corrupt': ['written', 'journal_broken'],
+      'inbox-failing': ['failed', 'failed'],
+      'invalid-record': ['written', 'collected'],
+    };
+    let reference: { line: Record<string, unknown>; facts: Record<string, unknown> } | null = null;
+    for (const state of ['absent', ...ALL_STATES] as const) {
+      // The observer state is set up in the repository the run verifies; its variables reach the
+      // CLI's environment (and, by the profile, no step).
+      const variables = prepare(repository, state, outcomes);
+      // Each run has a CLI state of its own, as a first run on a host has.
+      const home = join(world.root, `home-${state}`);
+      mkdirSync(home);
+      createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
+      const host = {
+        ...world.host,
+        home,
+        environment: { ...world.host.environment, ...variables },
+      };
+      const live = await liveRun(world, host, repository, world.base);
+      // An observing run: passed, its gate not valid for a decision (`gateValid` null).
+      const facts = resultFacts(live.bytes);
       assert.deepEqual(
-        [[...new Set(emitted)].join(','), collected.status],
-        expected[state],
-        `${state}, ${destination}`,
+        [live.line.outcome, live.line.mode, facts.verdict, facts.gateValid, facts.candidate],
+        ['passed', 'observing', 'passed', null, world.candidate],
+        state,
       );
-      if (state === 'healthy') {
-        const journal = await readJournal(destinationOf(repository, destination));
-        const outcome = journal.entries.find(
-          (entry) => entry.event.kind === 'verification_outcome',
-        );
-        assert.ok(outcome?.event.kind === 'verification_outcome');
+      reference ??= { line: live.line, facts };
+      // Exit, verdict, counts, obligations, plan and the result's facts equal the run without an
+      // observer.
+      assert.deepEqual(live.line, reference.line, state);
+      assert.deepEqual(facts, reference.facts, state);
+      if (state === 'absent') continue;
+      // The observer reads the live result as the verify-result source and journals it.
+      const folder = join(live.file, '..');
+      const record = readRecordFile(folder, live.file, 1024 * 1024);
+      const lines = readTelemetryRecord(verifyResultSource, record, context);
+      for (const destination of DESTINATIONS) {
+        const settings = settingsOf(destination);
+        const inbox = createInbox({ root: repository, settings });
+        const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
+        const collected = await collect({
+          root: repository,
+          settings,
+          stream: 'operational',
+          destination: destinationOf(repository, destination),
+        });
         assert.deepEqual(
-          [
-            outcome.event.payload.status,
-            outcome.event.payload.gateValid,
-            outcome.event.payload.candidate,
-          ],
-          ['passed', null, world.candidate],
+          [[...new Set(emitted)].join(','), collected.status],
+          expected[state],
+          `${state}, ${destination}`,
         );
+        if (state === 'healthy') {
+          const journal = await readJournal(destinationOf(repository, destination));
+          const outcome = journal.entries.find(
+            (entry) => entry.event.kind === 'verification_outcome',
+          );
+          assert.ok(outcome?.event.kind === 'verification_outcome');
+          assert.deepEqual(
+            [
+              outcome.event.payload.status,
+              outcome.event.payload.gateValid,
+              outcome.event.payload.candidate,
+            ],
+            ['passed', null, world.candidate],
+          );
+        }
       }
+      // The result file is byte-identical after the observer read it.
+      assert.deepEqual(readFileSync(live.file), live.bytes, state);
     }
-    // The result file is byte-identical after the observer read it.
-    assert.deepEqual(readFileSync(live.file), live.bytes, state);
-  }
-});
+  },
+);
 
-test('claim 7 under the default predicate: live results bound to a delivery, checked only when passed, bound and gate-valid', async (t) => {
-  // One delivery TOY.1 with an approving router review of its merged head; `temrax verify` runs on
-  // that head against the commit before it. What decides the delivery is the live result alone.
-  const delivery = async (
-    config: unknown,
-    results: (project: Observed, world: World) => Promise<Buffer[]>,
-  ) => {
-    const world = makeWorld(t);
-    const project = observed(world, config, VERIFIED_PROJECT);
-    const files = await results(project, world);
-    const folder = join(world.root, 'verify-results');
-    files.forEach((bytes, index) => {
-      mkdirSync(join(folder, `run-${index}`), { recursive: true });
-      writeFileSync(join(folder, `run-${index}`, 'verify-result.json'), bytes);
-    });
-    mkdirSync(folder, { recursive: true });
-    const argv = [
-      'observe',
-      '--repository',
-      project.repository,
-      '--main',
-      MAIN,
-      '--delivery-pattern',
-      PATTERN,
-      '--router-results',
-      project.runs,
-      '--verify-results',
-      folder,
-      '--expect',
-      'verify-result',
-    ];
-    assert.equal(await run(argv, world.host), EXIT.passed);
-    const line = JSON.parse(world.lines.at(-1)!) as Record<string, any>;
-    const report = JSON.parse(
-      readFileSync(join(project.repository, line.reportJson as string), 'utf8'),
-    ) as ObservationReport;
-    const toy = report.deliveries.find((entry) => entry.delivery === 'TOY.1')!;
-    return {
-      state: toy.state,
-      reasons: toy.reasons,
-      bound: (toy.coverage.sources as Record<string, boolean>)['verify-result'] === true,
-      awaiting: line.verifyResultsAwaitingBinding,
-      gaps: report.gaps
-        .filter((gap) => gap.adapter === 'verify-result')
-        .map((gap) => [gap.key, gap.records]),
+test(
+  'claim 7 under the default predicate: live results bound to a delivery, checked only when passed, bound and gate-valid',
+  helperOptions(),
+  async (t) => {
+    // One delivery TOY.1 with an approving router review of its merged head; `temrax verify` runs on
+    // that head against the commit before it. What decides the delivery is the live result alone.
+    const delivery = async (
+      config: unknown,
+      results: (project: Observed, world: World) => Promise<Buffer[]>,
+    ) => {
+      const world = makeWorld(t);
+      const project = observed(world, config, VERIFIED_PROJECT);
+      const files = await results(project, world);
+      const folder = join(world.root, 'verify-results');
+      files.forEach((bytes, index) => {
+        mkdirSync(join(folder, `run-${index}`), { recursive: true });
+        writeFileSync(join(folder, `run-${index}`, 'verify-result.json'), bytes);
+      });
+      mkdirSync(folder, { recursive: true });
+      const argv = [
+        'observe',
+        '--repository',
+        project.repository,
+        '--main',
+        MAIN,
+        '--delivery-pattern',
+        PATTERN,
+        '--router-results',
+        project.runs,
+        '--verify-results',
+        folder,
+        '--expect',
+        'verify-result',
+      ];
+      assert.equal(await run(argv, world.host), EXIT.passed);
+      const line = JSON.parse(world.lines.at(-1)!) as Record<string, any>;
+      const report = JSON.parse(
+        readFileSync(join(project.repository, line.reportJson as string), 'utf8'),
+      ) as ObservationReport;
+      const toy = report.deliveries.find((entry) => entry.delivery === 'TOY.1')!;
+      return {
+        state: toy.state,
+        reasons: toy.reasons,
+        bound: (toy.coverage.sources as Record<string, boolean>)['verify-result'] === true,
+        awaiting: line.verifyResultsAwaitingBinding,
+        gaps: report.gaps
+          .filter((gap) => gap.adapter === 'verify-result')
+          .map((gap) => [gap.key, gap.records]),
+      };
     };
-  };
-  const baseOf = (project: Observed) => git(project.worktree, 'rev-parse', 'HEAD~1');
-  const verified = (approval?: string) => async (project: Observed, world: World) => {
-    const live = await liveRun(world, world.host, project.worktree, baseOf(project), approval);
-    assert.equal(parseVerifyResult(live.bytes.toString('utf8')).candidate, project.merged);
-    return [live.bytes];
-  };
+    const baseOf = (project: Observed) => git(project.worktree, 'rev-parse', 'HEAD~1');
+    const verified = (approval?: string) => async (project: Observed, world: World) => {
+      const live = await liveRun(world, world.host, project.worktree, baseOf(project), approval);
+      assert.equal(parseVerifyResult(live.bytes.toString('utf8')).candidate, project.merged);
+      return [live.bytes];
+    };
 
-  // Bound and checked: a passed run of the merged head in `required` mode has a valid gate.
-  const required = { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } };
-  assert.deepEqual(await delivery(required, verified()), {
-    state: 'checked',
-    reasons: [],
-    bound: true,
-    awaiting: 0,
-    gaps: [],
-  });
-  // Bound, not counted: the same passed run in `observing` mode carries `gateValid` null.
-  assert.deepEqual(await delivery({ schemaVersion: 4 }, verified()), {
-    state: 'not_checked',
-    reasons: ['verification_not_green'],
-    bound: true,
-    awaiting: 0,
-    gaps: [],
-  });
-  // Bound, refused: a run under an approval the store does not hold is blocked and recorded.
-  assert.deepEqual(await delivery(required, verified('e'.repeat(64))), {
-    state: 'not_checked',
-    reasons: ['verification_not_green'],
-    bound: true,
-    awaiting: 0,
-    gaps: [],
-  });
-  // No result, and a live result cut short: missing, and a gap that never counts.
-  assert.deepEqual(await delivery(required, async () => []), {
-    state: 'not_checked',
-    reasons: ['verification_missing'],
-    bound: false,
-    awaiting: 0,
-    gaps: [],
-  });
-  assert.deepEqual(
-    await delivery(required, async (project, world) => {
-      const [bytes] = await verified()(project, world);
-      return [bytes!.subarray(0, 200)];
-    }),
-    {
+    // Bound and checked: a passed run of the merged head in `required` mode has a valid gate.
+    const required = { schemaVersion: 4, evidence: { verify: { effectLevel: 'required' } } };
+    assert.deepEqual(await delivery(required, verified()), {
+      state: 'checked',
+      reasons: [],
+      bound: true,
+      awaiting: 0,
+      gaps: [],
+    });
+    // Bound, not counted: the same passed run in `observing` mode carries `gateValid` null.
+    assert.deepEqual(await delivery({ schemaVersion: 4 }, verified()), {
+      state: 'not_checked',
+      reasons: ['verification_not_green'],
+      bound: true,
+      awaiting: 0,
+      gaps: [],
+    });
+    // Bound, refused: a run under an approval the store does not hold is blocked and recorded.
+    assert.deepEqual(await delivery(required, verified('e'.repeat(64))), {
+      state: 'not_checked',
+      reasons: ['verification_not_green'],
+      bound: true,
+      awaiting: 0,
+      gaps: [],
+    });
+    // No result, and a live result cut short: missing, and a gap that never counts.
+    assert.deepEqual(await delivery(required, async () => []), {
       state: 'not_checked',
       reasons: ['verification_missing'],
       bound: false,
       awaiting: 0,
-      gaps: [['source/invalid_record', 1]],
-    },
-  );
-});
+      gaps: [],
+    });
+    assert.deepEqual(
+      await delivery(required, async (project, world) => {
+        const [bytes] = await verified()(project, world);
+        return [bytes!.subarray(0, 200)];
+      }),
+      {
+        state: 'not_checked',
+        reasons: ['verification_missing'],
+        bound: false,
+        awaiting: 0,
+        gaps: [['source/invalid_record', 1]],
+      },
+    );
+  },
+);

@@ -17,6 +17,7 @@ import type { DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { stepEnvironment } from '../src/verify-plan.ts';
 import { gitPath, makeWorld } from './support/world.ts';
+import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const SKIP_OFF_WINDOWS =
   process.platform === 'win32' ? false : 'two spellings of one name exist only on Windows';
@@ -36,29 +37,35 @@ const CONTRACT = {
   protective: false,
 };
 
-test('claim 8 at the step environment (the function every command asks, every platform)', () => {
-  const windows = (environment: Record<string, string | undefined>) =>
-    stepEnvironment('win32', environment);
-  // Two spellings of one name with different values are ambiguous, in either order and for any
-  // name of the list.
-  assert.equal(windows({ PATH: 'one', Path: 'two' }), null);
-  assert.equal(windows({ Path: 'two', PATH: 'one' }), null);
-  assert.equal(windows({ systemroot: 'one', SystemRoot: 'two' }), null);
-  assert.equal(windows({ TEMP: 'one', temp: 'two', Temp: 'one' }), null);
-  // The twins: one spelling, two spellings with one value (taken under the listed spelling), an
-  // undefined value that is no value, and names outside the list that never reach a step.
-  assert.deepEqual(windows({ Path: 'one' }), { PATH: 'one' });
-  assert.deepEqual(windows({ PATH: 'one', Path: 'one' }), { PATH: 'one' });
-  assert.deepEqual(windows({ PATH: 'one', Path: undefined }), { PATH: 'one' });
-  assert.deepEqual(windows({ PATH: 'one', EXAMPLE_NAME: 'x', example_name: 'y' }), { PATH: 'one' });
-  // On another platform names compare exactly: the second spelling is a different, unlisted name.
-  assert.deepEqual(stepEnvironment('linux', { PATH: 'one', Path: 'two' }), { PATH: 'one' });
-  assert.deepEqual(stepEnvironment('linux', { Path: 'two' }), {});
-});
+test(
+  'claim 8 at the step environment (the function every command asks, every platform)',
+  helperOptions(),
+  () => {
+    const windows = (environment: Record<string, string | undefined>) =>
+      stepEnvironment('win32', environment);
+    // Two spellings of one name with different values are ambiguous, in either order and for any
+    // name of the list.
+    assert.equal(windows({ PATH: 'one', Path: 'two' }), null);
+    assert.equal(windows({ Path: 'two', PATH: 'one' }), null);
+    assert.equal(windows({ systemroot: 'one', SystemRoot: 'two' }), null);
+    assert.equal(windows({ TEMP: 'one', temp: 'two', Temp: 'one' }), null);
+    // The twins: one spelling, two spellings with one value (taken under the listed spelling), an
+    // undefined value that is no value, and names outside the list that never reach a step.
+    assert.deepEqual(windows({ Path: 'one' }), { PATH: 'one' });
+    assert.deepEqual(windows({ PATH: 'one', Path: 'one' }), { PATH: 'one' });
+    assert.deepEqual(windows({ PATH: 'one', Path: undefined }), { PATH: 'one' });
+    assert.deepEqual(windows({ PATH: 'one', EXAMPLE_NAME: 'x', example_name: 'y' }), {
+      PATH: 'one',
+    });
+    // On another platform names compare exactly: the second spelling is a different, unlisted name.
+    assert.deepEqual(stepEnvironment('linux', { PATH: 'one', Path: 'two' }), { PATH: 'one' });
+    assert.deepEqual(stepEnvironment('linux', { Path: 'two' }), {});
+  },
+);
 
 test(
   'claim 8 at the commands: two spellings of one name with different values stop plan, recheck and doctor',
-  { skip: SKIP_OFF_WINDOWS },
+  helperOptions({ skip: SKIP_OFF_WINDOWS }),
   async (t) => {
     const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: PROJECT });
     const contract = world.file('contract.json', JSON.stringify(CONTRACT));

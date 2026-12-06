@@ -6,6 +6,11 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { guardCompilerOnHost } from './host-guard.ts';
+
+// On a host where Smart App Control blocks fresh unsigned executables, a test that was not skipped
+// for it still cannot start the compiler: it fails here instead (see host-guard.ts).
+guardCompilerOnHost();
 
 const VARIABLE = 'TEMRAX_HELPER_STORE';
 const system = (tool: string) => join(process.env.SystemRoot!, 'System32', tool);
