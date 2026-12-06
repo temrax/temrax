@@ -17,10 +17,12 @@ export {
   evidenceDefaults,
   executionDefaults,
   observationDefaults,
+  routerReadDefaults,
 } from '@temrax/schema/config';
 export type {
   ConfigLayer,
   EffectiveConfig,
+  ReadConfinement,
   EffectiveConfigV1,
   EffectiveConfigV2,
   EffectiveConfigV3,
@@ -91,7 +93,8 @@ function checkOverride(layer: ConfigLayer): void {
   if (
     Object.keys(layer).some((key) => !['schemaVersion', 'router'].includes(key)) ||
     Object.keys(layer.router ?? {}).some(
-      (key) => !['route', 'assignments', 'maxBudgetUsd', 'timeoutMs'].includes(key),
+      (key) =>
+        !['route', 'assignments', 'maxBudgetUsd', 'timeoutMs', 'readConfinement'].includes(key),
     )
   )
     throw new ConfigRefusal('protected_override');

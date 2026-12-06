@@ -1,6 +1,8 @@
 import { isSupervised } from '@temrax/supervisor/execution';
 import { launcherBinding, checkPathControls, PathResolutionStopped } from '../launchers/index.ts';
+import { createHash } from 'node:crypto';
 import { isAbsolute } from 'node:path';
+import { AUDIT_VERSION } from '../launchers/script-audit.ts';
 import type { Usage } from '@temrax/pricing';
 import { count, MODEL_PATTERN, report } from '../types.ts';
 import type { AttemptReport, AttemptRequest, ProviderAdapter, ToolCall } from '../types.ts';
@@ -9,6 +11,7 @@ import type { ProcessLauncher, ProcessOutcome } from './process.ts';
 
 export const CODEX_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const PROFILE = 'temrax_review';
+const NON_STRICT_PROFILE = 'temrax_read_only';
 // How deep Codex enumerates the deny names below the checkout when a command starts (it expands
 // deny globs at start on Linux, WSL and Windows). The checkout holds none of them by construction.
 export const GLOB_DEPTH = 32;
@@ -37,6 +40,9 @@ export const TOOLS_OFF: readonly string[] = [
   'memories',
   'view_image',
   'image_generation',
+  // The desktop app's sandbox service; off by default in 0.167.1 and pinned off, so the sandbox of
+  // a command is the backend named below and nothing the service changes.
+  'windows_sandbox_service',
 ];
 const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
@@ -54,7 +60,14 @@ export interface CodexCliOptions {
   readonly launch: ProcessLauncher;
   // Reads the model evidence of a thread from where the launcher keeps the session records.
   readonly modelEvidence: (thread: string) => Promise<ModelEvidence | null>;
+  // The read confinement; absent means `strict`. `non-strict` names the host paths of the
+  // credential files it denies as a best effort.
+  readonly confinement?: CodexConfinement;
 }
+
+export type CodexConfinement =
+  | { readonly kind: 'strict' }
+  | { readonly kind: 'non-strict'; readonly credentials: readonly string[] };
 
 // One TOML inline table; a JSON string is a TOML basic string.
 const inline = (entries: readonly (readonly [string, string])[]) =>
@@ -79,13 +92,30 @@ export function codexConfig(profile: CodexProfile): string[] {
     [':workspace_roots', roots],
     ...profile.deny.map((path) => [path, '"deny"'] as const),
   ]);
+  return permissionConfig(PROFILE, filesystem);
+}
+
+// The `non-strict` read confinement: the client's read-only mode over the whole file system (`:root`
+// read, nothing written, no network), with the named credential files denied as a best effort. No
+// allow-list, so claim 5 does not hold here, and no probe gates it.
+export function codexNonStrictConfig(credentials: readonly string[]): string[] {
+  const filesystem = inline([
+    [':root', '"read"'],
+    ...credentials.map((path) => [path, '"deny"'] as const),
+  ]);
+  return permissionConfig(NON_STRICT_PROFILE, filesystem);
+}
+
+// The configuration around a filesystem table: the subscription login, the named permission
+// profile with no network, the process-isolation backend, and the client features off.
+function permissionConfig(name: string, filesystem: string): string[] {
   return [
     '-c',
     'forced_login_method="chatgpt"',
     '-c',
-    `permissions.${PROFILE}={network={enabled=false},filesystem=${filesystem}}`,
+    `permissions.${name}={network={enabled=false},filesystem=${filesystem}}`,
     '-c',
-    `default_permissions="${PROFILE}"`,
+    `default_permissions="${name}"`,
     '-c',
     'windows.sandbox="mxc"',
     '-c',
@@ -103,11 +133,13 @@ export function codexConfig(profile: CodexProfile): string[] {
 
 // The argument vector of one inference call: the executable itself, no shell. No `config.toml` of
 // the Codex home is loaded, so none can add entries to the profile; the login stays in that home.
+// `permissions` is the configuration of one read confinement: `codexConfig` or
+// `codexNonStrictConfig`.
 export function codexArgs(
   cwd: string,
   model: string,
   effort: string,
-  profile: CodexProfile,
+  permissions: readonly string[],
 ): string[] {
   return [
     'exec',
@@ -123,7 +155,7 @@ export function codexArgs(
     `model_reasoning_effort="${effort}"`,
     '-c',
     `projects={${JSON.stringify(cwd)}={trust_level="untrusted"}}`,
-    ...codexConfig(profile),
+    ...permissions,
     '-c',
     'approval_policy="never"',
     '-c',
@@ -131,6 +163,19 @@ export function codexArgs(
     '--json',
     '-',
   ];
+}
+
+// The digest of how the `strict` confinement is built: the arguments of an inference call for a
+// placeholder profile and the audit version. A remembered qualification is bound to it, so a change
+// of either asks for a new one.
+export function codexBuilderDigest(): string {
+  const args = codexArgs(
+    '<checkout>',
+    '<model>',
+    '<effort>',
+    codexConfig({ deny: ['<deny>'], denyNames: ['<name>'] }),
+  );
+  return createHash('sha256').update(JSON.stringify([AUDIT_VERSION, args])).digest('hex');
 }
 
 export function codexUsage(native: unknown): Usage | null {
@@ -226,6 +271,8 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     // Translate structured host paths before building argv or TOML; never rewrite rule text.
     let checkout: string;
     const deny: string[] = [];
+    const credentials: string[] = [];
+    const confinement = options.confinement ?? { kind: 'strict' };
     const resolve = async (path: string) => {
       checkPathControls(request);
       const resolved = await binding.resolvePath(path, request);
@@ -235,6 +282,8 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
     try {
       checkout = await resolve(hostCheckout);
       for (const path of profile.deny) deny.push(await resolve(path));
+      if (confinement.kind === 'non-strict')
+        for (const path of confinement.credentials) credentials.push(await resolve(path));
     } catch (error) {
       if (!(error instanceof PathResolutionStopped)) throw error;
       return report(error.reason === 'aborted' ? 'interrupted' : 'limit_exceeded', {
@@ -260,10 +309,14 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       });
     const run = await options.launch({
       ...common,
-      args: codexArgs(checkout, request.model, request.effort, {
-        deny,
-        denyNames: profile.denyNames,
-      }),
+      args: codexArgs(
+        checkout,
+        request.model,
+        request.effort,
+        confinement.kind === 'strict'
+          ? codexConfig({ deny, denyNames: profile.denyNames })
+          : codexNonStrictConfig(credentials),
+      ),
       input: request.prompt,
       signal: request.signal,
       deadline: request.deadline,

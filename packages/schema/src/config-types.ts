@@ -10,7 +10,13 @@ export interface RouterConfig {
   readonly maxBudgetUsd: number;
   readonly timeoutMs: number;
   readonly effectLevel: EffectLevel;
+  // Version 4 only; absent means `strict` and 7 days (`routerReadDefaults`), no default is filled.
+  readonly readConfinement?: ReadConfinement;
+  readonly qualificationMaxAgeDays?: number;
 }
+// The read confinement profile of the CLI review channels: the allow-list sandbox of the bound view
+// (`strict`) or the client's own read-only mode with a best-effort credential deny list.
+export type ReadConfinement = 'strict' | 'non-strict';
 export interface ModelConfig {
   readonly id: string;
   readonly provider: string;

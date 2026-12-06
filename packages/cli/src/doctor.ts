@@ -3,7 +3,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
 import type { Dirent } from 'node:fs';
 import { join, posix } from 'node:path';
-import { resolveConfig } from '@temrax/core/config';
+import { resolveConfig, routerReadDefaults } from '@temrax/core/config';
 import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
@@ -42,6 +42,12 @@ import {
 import { createPrivateFolder, placesOf } from './places.ts';
 import { probeAdapter, probeFolders } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
+import {
+  codexQualificationParts,
+  listQualifications,
+  writeQualification,
+} from './qualification.ts';
+import type { QualificationParts } from './qualification.ts';
 import { cliBaseEnvironment, linuxEnvironment } from './providers.ts';
 import type { ClientSettings, LauncherName } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, hostPath } from './settings.ts';
@@ -544,9 +550,23 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       const result = await probe(
         id,
         async () => {
-          const outcome = await profileProbeOnHost(host, work, settings, spec, launcher, linuxWork);
+          const { outcome, parts } = await profileProbeOnHost(
+            host,
+            work,
+            settings,
+            spec,
+            launcher,
+            linuxWork,
+          );
           detail.failed = outcome.failed;
           if (outcome.trace !== null) detail.trace = outcome.trace;
+          // A passed probe of the Codex CLI qualifies the `strict` confinement for its key.
+          if (outcome.passed && parts !== null)
+            try {
+              detail.qualification = writeQualification(places.qualifications, parts, Date.now());
+            } catch {
+              detail.qualification = null;
+            }
           return outcome.passed;
         },
         'probe_failed',
@@ -555,6 +575,18 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
       checks.push(result);
       if (result.status === 'passed') clients.push(`${spec.client}-cli@${launcher}`);
     }
+
+    // The remembered qualifications of the `strict` confinement, as `route` would judge them now.
+    checks.push(
+      check('qualifications.codex', 'passed', null, {
+        maxAgeDays: routerReadDefaults.qualificationMaxAgeDays,
+        entries: listQualifications(
+          places.qualifications,
+          Date.now(),
+          routerReadDefaults.qualificationMaxAgeDays,
+        ),
+      }),
+    );
 
     // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
     work.retained = checks.some(
@@ -831,7 +863,7 @@ async function profileProbeOnHost(
   spec: ProfileProbeSpec,
   launcher: LauncherName,
   linuxWork: string | null,
-): Promise<ProbeResult> {
+): Promise<{ readonly outcome: ProbeResult; readonly parts: QualificationParts | null }> {
   const config = resolveConfig({});
   const folders = probeFolders(join(work.folder, `probe-${spec.client}`));
   const profiles = readProfiles(config.security.readProfile, [
@@ -868,7 +900,7 @@ async function profileProbeOnHost(
       modelEvidence: binding.modelEvidence,
     });
   }
-  return probeAdapter(
+  const outcome = await probeAdapter(
     {
       adapters: [adapter],
       profiles: [
@@ -890,6 +922,30 @@ async function profileProbeOnHost(
     adapter,
     profiles,
   );
+  if (spec.client !== 'codex' || !outcome.passed) return { outcome, parts: null };
+  // The key of the qualification: the client's version and executable, through the same launcher.
+  const parts = await codexQualificationParts(
+    {
+      executable: settings.codex!,
+      launcher,
+      distribution: launcher === 'wsl' ? settings.wsl!.distribution : null,
+      platform: host.platform,
+      run: (executable, args) =>
+        binding.launch({
+          executable,
+          args,
+          input: '',
+          cwd: launcher === 'wsl' ? '/' : work.folder,
+          env:
+            launcher === 'wsl'
+              ? linuxEnvironment(settings.wsl!.codexHome)
+              : cliBaseEnvironment(host.platform, host.environment),
+          deadline: Date.now() + PROBE_MS,
+        }),
+    },
+    { model: spec.model, effort: spec.effort },
+  );
+  return { outcome, parts };
 }
 
 export interface WslQualification {

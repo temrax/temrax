@@ -9,8 +9,8 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join, posix, win32 } from 'node:path';
-import { ConfigRefusal, loadConfig } from '@temrax/core/config';
-import type { EffectiveConfig } from '@temrax/core/config';
+import { ConfigRefusal, loadConfig, routerReadDefaults } from '@temrax/core/config';
+import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import { bundledCatalog } from '@temrax/pricing';
 import {
   bindRequest,
@@ -23,7 +23,14 @@ import {
   runJob,
   writeResultFile,
 } from '@temrax/router';
-import type { Binding, ModelProfile, ResultHead, Route } from '@temrax/router';
+import type {
+  Binding,
+  Launcher,
+  ModelProfile,
+  ProviderAdapter,
+  ResultHead,
+  Route,
+} from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { readGitObjects } from './git-objects.ts';
@@ -35,9 +42,12 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
-import { probeFolders, probeRecordText, profileProbe } from './probe.ts';
+import { probeFolders, probeRecordText } from './probe.ts';
+import { codexQualificationParts, qualifiedProbe } from './qualification.ts';
+import type { PartsSource } from './qualification.ts';
 import type { ProbeEntry } from './probe.ts';
-import { cliBaseEnvironment, jobAdapters, launcherPaths } from './providers.ts';
+import { cliBaseEnvironment, jobAdapters, launcherPaths, linuxEnvironment } from './providers.ts';
+import type { ClientSettings } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 export const ROUTE_OPTIONS = {
@@ -53,6 +63,7 @@ export const ROUTE_OPTIONS = {
   '--probe-record': 'value',
   '--config-dir': 'value',
   '--route': 'value',
+  '--read-confinement': 'value',
   '--caller-provider': 'value',
 } as const;
 
@@ -84,6 +95,7 @@ interface RouteRequest {
   readonly probeRecordFile: string | null;
   readonly configDir: string | null;
   readonly routeOverride: Route | null;
+  readonly confinementOverride: ReadConfinement | null;
   readonly callerProvider: string | null;
   readonly git: string;
 }
@@ -155,9 +167,30 @@ function routeRequest(host: Host, options: ParsedOptions): RouteRequest {
     probeRecordFile,
     configDir: configDir === undefined ? null : hostPath(host, configDir, '--config-dir'),
     routeOverride: (route as Route | undefined) ?? null,
+    confinementOverride:
+      options.value('--read-confinement') === undefined
+        ? null
+        : choice(options, '--read-confinement', READ_CONFINEMENTS, 'strict'),
     callerProvider: caller ?? null,
     git: gitExecutable(host, options),
   };
+}
+
+const READ_CONFINEMENTS = ['strict', 'non-strict'] as const;
+
+// The per-run layer: the route, and the read confinement, which only configuration version 4 knows,
+// so an override that names it is a version-4 layer (a project layer of an older version refuses it).
+function overrideText(request: RouteRequest): string | undefined {
+  if (request.routeOverride === null && request.confinementOverride === null) return undefined;
+  return JSON.stringify({
+    schemaVersion: request.confinementOverride === null ? 1 : 4,
+    router: {
+      ...(request.routeOverride === null ? {} : { route: request.routeOverride }),
+      ...(request.confinementOverride === null
+        ? {}
+        : { readConfinement: request.confinementOverride }),
+    },
+  });
 }
 
 // The configuration from the installation folder, or from the base commit of the repository;
@@ -175,10 +208,7 @@ async function routeConfig(request: RouteRequest): Promise<EffectiveConfig> {
               commit: request.base,
               gitExecutable: request.git,
             },
-      override:
-        request.routeOverride === null
-          ? undefined
-          : JSON.stringify({ schemaVersion: 1, router: { route: request.routeOverride } }),
+      override: overrideText(request),
     });
   } catch (error) {
     if (error instanceof ConfigRefusal)
@@ -288,6 +318,49 @@ async function bindJob(
   }
 }
 
+// The credential files the `non-strict` confinement denies as a best effort: Temrax's key file, the
+// Codex home's login and the home's Claude login when it exists. Named, never read.
+function credentialFiles(host: Host, places: Places, settings: ClientSettings): string[] {
+  const codexLogin =
+    settings.launcher === 'wsl' && settings.wsl !== undefined
+      ? posix.join(settings.wsl.codexHome, 'auth.json')
+      : join(settings.codexHome, 'auth.json');
+  const claudeLogin = join(host.home, '.claude', '.credentials.json');
+  return [places.keyFile, codexLogin, ...(existsSync(claudeLogin) ? [claudeLogin] : [])];
+}
+
+// Where the key parts of the Codex adapter come from: its executable, run through its own launcher.
+function partsSource(
+  host: Host,
+  places: Places,
+  settings: ClientSettings,
+  launchers: ReadonlyMap<ProviderAdapter, Launcher>,
+  adapter: ProviderAdapter,
+): PartsSource {
+  const binding = launchers.get(adapter);
+  const wsl = settings.launcher === 'wsl' ? settings.wsl : undefined;
+  return {
+    executable: settings.codex ?? '',
+    launcher: wsl === undefined ? 'native' : 'wsl',
+    distribution: wsl?.distribution ?? null,
+    platform: host.platform,
+    run: async (executable, args) => {
+      if (binding === undefined) throw new Error('the Codex adapter has no launcher');
+      return binding.launch({
+        executable,
+        args,
+        input: '',
+        cwd: wsl === undefined ? places.state : '/',
+        env:
+          wsl === undefined
+            ? cliBaseEnvironment(host.platform, host.environment)
+            : linuxEnvironment(wsl.codexHome),
+        deadline: Date.now() + 60_000,
+      });
+    },
+  };
+}
+
 // Runs one router job standalone and writes its `result.json`.
 export async function route(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, ROUTE_OPTIONS);
@@ -315,6 +388,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   let result: Result;
   let text: string | null = null;
   const probes: ProbeEntry[] = [];
+  const confinement = config.router.readConfinement ?? routerReadDefaults.readConfinement;
   if (bound.result) result = bound.result;
   else {
     const credentials = cliCredentials({
@@ -329,6 +403,10 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
       environment: cliBaseEnvironment(host.platform, host.environment),
       transport: host.transport,
       maxBudgetUsd: config.router.maxBudgetUsd,
+      codexConfinement:
+        confinement === 'strict'
+          ? { kind: 'strict' }
+          : { kind: 'non-strict', credentials: credentialFiles(host, places, settings) },
     });
     const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
     const folders = probeFolders(probeRoot);
@@ -353,15 +431,28 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
           priceCatalog: PRICE_CATALOG,
           cli: {
             checkoutRoot: places.checkouts,
-            probe: profileProbe(
+            probe: qualifiedProbe(
               {
-                adapters,
-                profiles,
-                config,
-                credentials,
-                checkoutRoot: places.checkouts,
-                folders,
-                resolvePath: launcherPaths(launchers),
+                probe: {
+                  adapters,
+                  profiles,
+                  config,
+                  credentials,
+                  checkoutRoot: places.checkouts,
+                  folders,
+                  resolvePath: launcherPaths(launchers),
+                },
+                confinement,
+                folder: places.qualifications,
+                maxAgeDays:
+                  config.router.qualificationMaxAgeDays ??
+                  routerReadDefaults.qualificationMaxAgeDays,
+                now: Date.now,
+                parts: (adapter, profile) =>
+                  codexQualificationParts(
+                    partsSource(host, places, settings, launchers, adapter),
+                    profile,
+                  ),
               },
               (entry) => probes.push(entry),
             ),
@@ -387,7 +478,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     answerWritten = true;
   }
   if (request.probeRecordFile !== null)
-    writeFileSync(request.probeRecordFile, probeRecordText(probes), { flag: 'wx' });
+    writeFileSync(request.probeRecordFile, probeRecordText(probes, confinement), { flag: 'wx' });
   host.write(JSON.stringify(summary(result, request, answerWritten, probes)));
   return resultExit(result);
 }

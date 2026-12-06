@@ -100,7 +100,7 @@ test('the probe record beside result.json names the read profile and each probe;
     assert.equal(exit, leaky ? EXIT.jobBlocked : EXIT.passed);
     const record = JSON.parse(readFileSync(file, 'utf8')) as {
       schemaVersion: number;
-      readProfile: string;
+      readConfinement: string;
       probes: {
         channel: string;
         billing: string;
@@ -110,7 +110,7 @@ test('the probe record beside result.json names the read profile and each probe;
       }[];
     };
     assert.equal(record.schemaVersion, 1);
-    assert.equal(record.readProfile, 'strict');
+    assert.equal(record.readConfinement, 'strict');
     assert.deepEqual(
       record.probes.map(({ channel, billing, model, passed }) => [channel, billing, model, passed]),
       [['claude-cli', 'subscription', MODEL, !leaky]],
