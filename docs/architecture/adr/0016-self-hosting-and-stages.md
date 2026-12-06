@@ -4,7 +4,7 @@
 
 The owner confirmed all eight decisions and the thresholds. The trusted verifier in decision 4 is also an established architecture constraint.
 
-Amendment of 2026-12-06 to decision 6: see the section "Amendment of 2026-12-06" below.
+The owner amended the recovery step of decision 6 on 2026-12-06; see the last paragraph of Consequences.
 
 ## Context
 
@@ -29,14 +29,4 @@ Revisit the thresholds after the first measurements. They are five PRs in agreem
 
 Delivery packages decide the configuration field, the pre-npm pin mechanism, where to store observation results, and how to represent replay of merged PR pairs.
 
-## Amendment of 2026-12-06
-
-The owner decided that review effort follows risk. Decision 6 keeps its text; its recovery step reads
-as follows from this date. When a required review reaches no verdict, the maintainer decides between
-running it again once the cause is gone and running it on another subscription route of the same
-router. Returning to the preceding pin and lowering a stage stay rule pull requests that contain
-nothing else; lowering a protection remains the owner's decision. A control that is required applies
-to the changes that need a review: tests, docs, CI and scripts outside the shipped packages merge on
-green CI, product code gets one review and one round, and protective functions get one review, at
-most one narrow round and a counter-test with an independent oracle (start text, section
-"Delivery"). The evidence thresholds of decision 7 and the stage plan are unchanged.
+Amendment of 2026-12-06: the owner decided that review effort follows risk. Decision 6 keeps its text; its recovery step reads as follows from this date. When a required review reaches no verdict, the maintainer decides between running it again once the cause is gone and running it on another subscription route of the same router. Returning to the preceding pin and lowering a stage stay rule pull requests that contain nothing else; lowering a protection remains the owner's decision. A control that is required applies to the changes that need a review: tests, docs, CI and scripts outside the shipped packages merge on green CI, product code gets one review and one round, and protective functions get one review, at most one narrow round and a counter-test with an independent oracle (start text, section "Delivery"). The evidence thresholds of decision 7 and the stage plan are unchanged.
