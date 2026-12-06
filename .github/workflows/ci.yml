@@ -5,12 +5,10 @@ on:
   # request is marked ready (`ready_for_review`) and on every push while it is ready.
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-  # The merge queue of `main`: the commit that would land, checked before it lands.
+  # The merge queue of `main`: the commit that would land, checked before it lands. A push to `main`
+  # runs nothing here: main-audit.yml audits the history and the queue rules.
   merge_group:
     types: [checks_requested]
-  push:
-    branches:
-      - main
 
 permissions: {}
 
@@ -20,8 +18,8 @@ env:
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
 
 # A newer run of the same pull request cancels the older one. Draft runs and ready runs are in
-# separate groups, so a draft run, which does nothing, never cancels a ready run. Merge groups and
-# pushes have a group per commit and never cancel or replace one another.
+# separate groups, so a draft run, which does nothing, never cancels a ready run. Merge groups have
+# a group per commit and never cancel or replace one another.
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && 'draft' || 'ready') || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -31,15 +29,12 @@ concurrency:
 # other value selects the Ubicloud runner. Only `ci-gate` is a required check of `main`; renaming it
 # needs the ruleset and .github/repository-settings.json changed in the same PR.
 #
-# Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes from its change
-# set (scripts/ci/select.ts) and writes a contract; `ci-gate` (scripts/ci/gate.ts) holds the run to
-# it. Every planned job skips only on an
-# explicit `false` from the plan, so a failed plan runs everything (and `ci-gate` is red). The
-# expensive jobs start only after `static` and `secrets` succeeded. The repository variable CI_MODE
-# switches between legacy mode (empty or `legacy`: everything as before the merge queue) and queue
-# mode (`queue`, only with the merge queue rule and `ci-gate` as the only required check active on
-# `main`): then a pull request run does admission only, the merge group runs the suites, and a push
-# to `main` runs nothing here (main-audit.yml audits the history). See docs/delivery/merge-queue.md.
+# Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
+# contract; `ci-gate` (scripts/ci/gate.ts) holds the run to it. A pull request run is admission to
+# the merge queue only; a merge group owes the jobs its change set selects (scripts/ci/select.ts).
+# Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
+# starts nothing and `ci-gate` reports it red. The expensive jobs start only after `static` and
+# `secrets` succeeded. See docs/delivery/merge-queue.md.
 jobs:
   plan:
     name: plan
@@ -51,8 +46,6 @@ jobs:
       pull-requests: read
     outputs:
       contract: ${{ steps.plan.outputs.contract }}
-      mode: ${{ steps.plan.outputs.mode }}
-      tree-check: ${{ steps.plan.outputs.tree-check }}
       static: ${{ steps.plan.outputs.static }}
       secrets: ${{ steps.plan.outputs.secrets }}
       test-part: ${{ steps.plan.outputs.test-part }}
@@ -62,8 +55,10 @@ jobs:
       windows-proof: ${{ steps.plan.outputs.windows-proof }}
       test-files: ${{ steps.plan.outputs.test-files }}
       test-matrix: ${{ steps.plan.outputs.test-matrix }}
+      test-gitleaks: ${{ steps.plan.outputs.test-gitleaks }}
       windows-parts: ${{ steps.plan.outputs.windows-parts }}
       windows-matrix: ${{ steps.plan.outputs.windows-matrix }}
+      typecheck: ${{ steps.plan.outputs.typecheck }}
     steps:
       # The whole history (a few megabytes): the change set is the diff from the base commit of the
       # event to the commit of the run.
@@ -81,49 +76,14 @@ jobs:
         id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          CI_MODE: ${{ vars.CI_MODE }}
         run: node scripts/ci/plan.ts
 
-  # Push to main in legacy mode only; it stays until the merge queue cutover. A squash merge adds a
-  # commit whose tree is usually the tree of the pull request head that was just green; then the
-  # test parts, the Windows parts and the other jobs would only repeat that run, and a successful
-  # `tree-check` with `verified` true skips them. `static` and `secrets` always run:
-  # `secrets` scans the history, which holds the one new thing, the squash commit's message. Any
-  # doubt (no pull request, another tree, no green run, an error) leaves `verified` false and
-  # everything runs. The decision is scripts/ci/tree-check.ts. The job reads only.
-  tree-check:
-    name: tree-check
-    needs: plan
-    if: ${{ !cancelled() && github.event_name == 'push' && needs.plan.outputs.tree-check != 'false' }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      contents: read
-      pull-requests: read
-    outputs:
-      verified: ${{ steps.check.outputs.verified }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - name: Verify the checked-out commit
-        shell: bash
-        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26.13.1
-      - name: Decide whether this push repeats a green pull request run
-        id: check
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: node scripts/ci/tree-check.ts
-
+  # The format of every change; the full type check unless the change is Markdown alone (the plan's
+  # `typecheck`, scripts/ci/select.ts).
   static:
     name: static
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.static != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.static == 'true' }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -146,24 +106,26 @@ jobs:
         run: pnpm format:check
       - name: Check types
         # Runs after a formatting failure too, so one run shows both results.
-        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' && needs.plan.outputs.typecheck == 'true' }}
         run: pnpm typecheck
 
   # The package, hook and script tests on Linux, once per supported Node version. The plan gives
   # the matrix: the whole suite in three parts per version, or the selected test files
   # (`test-files`) in fewer parts. Node's own `--test-shard` sorts the files and gives each to
-  # exactly one part. A failed plan leaves both outputs empty: then the whole suite runs.
+  # exactly one part. The job runs only on a successful plan, which writes the matrix; the fallback
+  # only keeps the expression readable while the job is skipped, and its part 0 of 0 would fail.
+  # `ci-gate` reads the result of all parts.
   test-part:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of ${{ matrix.parts }})
-    needs: [plan, tree-check, static, secrets]
-    if: ${{ !cancelled() && needs.plan.outputs.test-part != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, static, secrets]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.test-part == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.test-matrix || '{"line":["24.12","26"],"part":[1,2,3],"parts":[3]}') }}
+      matrix: ${{ fromJSON(needs.plan.outputs.test-matrix || '{"line":["26"],"part":[0],"parts":[0]}') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -179,6 +141,8 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
       - name: Install gitleaks with a checked digest for the hook tests
+        # Only when the run's Linux tests include one that needs it (scripts/ci/gate.ts).
+        if: needs.plan.outputs.test-gitleaks == 'true'
         shell: bash
         run: |
           archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
@@ -217,34 +181,10 @@ jobs:
           fi
           bash packages/bench/test/offline.sh
 
-  # The required checks of the Linux tests: green only when all parts of both Node versions
-  # succeeded. It runs whatever the parts' result, so a part that failed, was cancelled or was
-  # skipped fails it. A matrix job reports one result for all its parts, so a failed part of one
-  # version fails both checks.
-  test:
-    name: test (${{ matrix.line }})
-    needs: [plan, tree-check, test-part]
-    if: ${{ always() && needs.plan.outputs.test-part != 'false' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
-    timeout-minutes: 5
-    permissions: {}
-    strategy:
-      fail-fast: false
-      matrix:
-        line: ['24.12', '26']
-    steps:
-      - name: Require every part to succeed
-        shell: bash
-        env:
-          PARTS: ${{ needs.test-part.result }}
-        run: |
-          echo "test parts: $PARTS"
-          test "$PARTS" = success
-
   secrets:
     name: secrets
     needs: plan
-    if: ${{ !cancelled() && needs.plan.outputs.secrets != 'false' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.secrets == 'true' }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -282,8 +222,8 @@ jobs:
   # pulls one PostgreSQL image pinned by digest and publishes one loopback port.
   resources-docker:
     name: resources-docker
-    needs: [plan, tree-check, static, secrets]
-    if: ${{ !cancelled() && needs.plan.outputs.resources-docker != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, static, secrets]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.resources-docker == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -314,8 +254,8 @@ jobs:
   # pytest itself, and the stack adapter test.
   synthetic-suite:
     name: synthetic-suite
-    needs: [plan, tree-check, static, secrets]
-    if: ${{ !cancelled() && needs.plan.outputs.synthetic-suite != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, static, secrets]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.synthetic-suite == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -355,19 +295,21 @@ jobs:
   # The package tests on Windows: the Windows supervision cases and the hidden-console test run only
   # on this platform. Hook and script tests stay on Linux, where gitleaks is installed. The plan
   # balances the test files over the parts by their measured times (scripts/ci/windows-parts.ts);
-  # each part first proves on its checkout that every package test file is in exactly one part. A
-  # failed plan leaves the outputs empty: then eight parts run Node's own `--test-shard`.
+  # each part first proves on its checkout that every package test file is in exactly one part, then
+  # runs its files TEST_CONCURRENCY at a time, the value the balance models. The job runs only on a
+  # successful plan, which writes the parts; the matrix fallback only keeps the expression readable
+  # while the job is skipped, and its part 0 would fail. `ci-gate` reads the result of all parts.
   windows-test-part:
     name: windows-test (part ${{ matrix.part }} of ${{ matrix.parts }})
-    needs: [plan, tree-check, static, secrets]
-    if: ${{ !cancelled() && needs.plan.outputs.windows-test-part != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, static, secrets]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows-test-part == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
       contents: read
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.plan.outputs.windows-matrix || '{"part":[1,2,3,4,5,6,7,8],"parts":[8]}') }}
+      matrix: ${{ fromJSON(needs.plan.outputs.windows-matrix || '{"part":[0],"parts":[0]}') }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -429,37 +371,15 @@ jobs:
           $folder = node -e "process.stdout.write(require('node:fs').realpathSync.native(require('node:os').tmpdir()))"
           $env:TEMP = $folder
           $env:TMP = $folder
-          if ($env:WINDOWS_PARTS) {
-            $files = @(node scripts/ci/windows-parts.ts part ${{ matrix.part }})
-            if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }
-            node --test @files
-          } else {
-            node --test --test-shard=${{ matrix.part }}/${{ matrix.parts }} "packages/*/test/**/*.test.ts"
-          }
+          $files = @(node scripts/ci/windows-parts.ts part ${{ matrix.part }})
+          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }
+          node --test --test-concurrency=2 @files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-  # The aggregate of the Windows package tests: green only when all parts succeeded. It
-  # runs whatever the parts' result, so a part that failed, was cancelled or was skipped fails it.
-  windows-test:
-    name: windows-test
-    needs: [plan, tree-check, windows-test-part]
-    if: ${{ always() && needs.plan.outputs.windows-test-part != 'false' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
-    timeout-minutes: 5
-    permissions: {}
-    steps:
-      - name: Require every part to succeed
-        shell: bash
-        env:
-          PARTS: ${{ needs.windows-test-part.result }}
-        run: |
-          echo "windows-test parts: $PARTS"
-          test "$PARTS" = success
 
   windows-proof:
     name: windows-proof
-    needs: [plan, tree-check, static, secrets]
-    if: ${{ !cancelled() && needs.plan.outputs.windows-proof != 'false' && needs.static.result == 'success' && needs.secrets.result == 'success' && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    needs: [plan, static, secrets]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows-proof == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 5
     permissions:
@@ -499,11 +419,12 @@ jobs:
       - name: Prove Windows job containment on the minimum runtime
         run: node scripts/windows-proof/adapter.ts
 
-  # The one required check of `main` after the merge queue cutover. It runs whatever the other jobs'
-  # result, so a failed, cancelled or skipped obligation cannot leave it skipped (a skipped required
-  # check would count as passed). On a pull request in queue mode, green means admission to the
-  # queue only; in legacy mode and on a merge group, green means every planned obligation passed.
-  # The contract is scripts/ci/gate.ts; its needs are `plan` and exactly the obligations there.
+  # The one required check of `main`. It runs whatever the other jobs' result, a failed plan
+  # included, so a failed, cancelled or skipped obligation cannot leave it skipped (a skipped
+  # required check would count as passed). On a pull request, green means admission to the queue
+  # only; on a merge group, green means every planned obligation passed, every part of a matrix job
+  # included. The contract is scripts/ci/gate.ts; its needs are `plan` and exactly the obligations
+  # there.
   ci-gate:
     name: ci-gate
     needs:
@@ -515,7 +436,7 @@ jobs:
       - synthetic-suite
       - windows-test-part
       - windows-proof
-    if: ${{ always() && github.event_name != 'push' && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
+    if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions:

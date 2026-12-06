@@ -38,6 +38,11 @@
 // the search finds. Missing pieces close the path: an explicit test that does not exist selects the
 // whole Linux suite.
 //
+// The type check. `static` checks the format of every change. It leaves out the full type check
+// only when every changed path is Markdown outside the broad inputs: the TypeScript compiler reads
+// no Markdown, so prose cannot change a type. Every other change, settings and JSON files included,
+// keeps it.
+//
 // Threat model: the change set and the tree come from Git in the plan job, at the commit under
 // test; they are read as data, and anything unknown runs broad. The rules themselves come from
 // that commit, as every workflow of a pull request does, and changing them is a broad input.
@@ -57,6 +62,8 @@ export interface Selection {
   readonly jobs: Readonly<Record<Obligation, boolean>>;
   /** The Linux test files `test-part` runs; null for the whole suite. */
   readonly linuxTests: readonly string[] | null;
+  /** Whether `static` runs the full type check. */
+  readonly typecheck: boolean;
   readonly reasons: readonly string[];
 }
 
@@ -445,8 +452,14 @@ function fullSelection(reason: string): Selection {
       boolean
     >,
     linuxTests: null,
+    typecheck: true,
     reasons: [reason],
   };
+}
+
+/** Whether a changed path is prose the type check never reads: Markdown, not a broad input. */
+export function isProse(path: string): boolean {
+  return posix.extname(path) === '.md' && !isBroad(path);
 }
 
 /** The selection for a change set; `undefined` means it could not be read. */
@@ -481,6 +494,9 @@ export function select(changes: readonly string[] | undefined, tree: RepositoryT
     total.reasons.push(`the selected test ${unnamed} has no plain name: the whole Linux suite`);
   }
   if (total.wholeLinuxSuite || total.linuxTests.size > 0) total.jobs.add('test-part');
+  const typecheck = !changes.every(isProse);
+  if (!typecheck)
+    total.reasons.push('only Markdown changed: static checks the format, not the types');
   const reasons =
     total.reasons.length > REASON_LINES
       ? [
@@ -496,6 +512,7 @@ export function select(changes: readonly string[] | undefined, tree: RepositoryT
     // Null when test-part does not run, or runs the whole suite.
     linuxTests:
       total.wholeLinuxSuite || total.linuxTests.size === 0 ? null : [...total.linuxTests].sort(),
+    typecheck,
     reasons,
   };
 }

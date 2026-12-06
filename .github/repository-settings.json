@@ -54,7 +54,6 @@
     "approval_policy": "all_external_contributors"
   },
   "variables": {
-    "CI_MODE": "queue",
     "CI_RUNNER": "ubuntu-latest"
   },
   "rulesets": [

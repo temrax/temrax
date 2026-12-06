@@ -8,6 +8,8 @@ import {
   judge,
   linuxPartsOf,
   readContract,
+  needsGitleaks,
+  testGitleaksOutput,
   testMatrixOutput,
   windowsMatrixOutput,
   windowsPartsOutput,
@@ -19,10 +21,10 @@ import {
   admit,
   outputLines,
   plan,
-  queueProblem,
   type PlanInput,
   type PlanSources,
 } from '../ci/plan.ts';
+import { queueProblem } from '../ci/queue-rules.ts';
 import type { RepositoryTree } from '../ci/select.ts';
 
 const SHA = 'a'.repeat(40);
@@ -96,7 +98,6 @@ function pullRequestEvent(overrides: Record<string, unknown> = {}): PlanInput {
   return {
     eventName: 'pull_request',
     sha: SHA,
-    modeSetting: '',
     event: {
       pull_request: {
         number: 7,
@@ -113,19 +114,9 @@ function mergeGroupEvent(group: Record<string, unknown> = {}): PlanInput {
   return {
     eventName: 'merge_group',
     sha: SHA,
-    modeSetting: 'queue',
     event: {
       merge_group: { head_sha: SHA, base_sha: BASE, base_ref: 'refs/heads/main', ...group },
     },
-  };
-}
-
-function pushEvent(modeSetting: string): PlanInput {
-  return {
-    eventName: 'push',
-    sha: SHA,
-    modeSetting,
-    event: { ref: 'refs/heads/main', after: SHA },
   };
 }
 
@@ -161,15 +152,29 @@ function gate(needs: Record<string, unknown>, event: string, sha = SHA) {
 
 // ---- Plan ----------------------------------------------------------------------------------
 
-test('plan: a merge group with an unreadable change set owes the full set and asks no API', async () => {
-  for (const modeSetting of ['', 'legacy', 'queue', 'unknown']) {
-    const seen = sources();
-    const contract = await plan({ ...mergeGroupEvent(), modeSetting }, seen);
-    assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS]);
-    assert.equal(contract.mode, null);
+test('plan: a merge group with an unreadable or unknown change set owes the full set, every output written', async () => {
+  for (const changes of [undefined, [], ['mystery.bin'], ['packages/toy/src/toy.ts', 'x/y.z']]) {
+    const seen = sources({ ...(changes === undefined ? {} : { changes }) });
+    const contract = await plan(mergeGroupEvent(), seen);
+    assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS], JSON.stringify(changes));
     assert.equal(contract.admission, null);
     assert.equal(contract.linuxTests, null);
+    assert.equal(contract.typecheck, true);
     assert.deepEqual(seen.asked, ['changes c..a']);
+    // A valid broad plan writes every output, each with an explicit value.
+    const names = outputLines(contract).map((line) => line.slice(0, line.indexOf('=')));
+    assert.deepEqual(names, [
+      'contract',
+      ...OBLIGATIONS,
+      'test-files',
+      'test-matrix',
+      'test-gitleaks',
+      'windows-parts',
+      'windows-matrix',
+      'typecheck',
+    ]);
+    for (const name of OBLIGATIONS) assert.ok(outputLines(contract).includes(`${name}=true`));
+    assert.ok(outputLines(contract).includes('test-gitleaks=true'));
   }
 });
 
@@ -201,29 +206,17 @@ test('plan: a merge group for another branch or another commit is refused', asyn
   await assert.rejects(plan({ ...mergeGroupEvent(), event: {} }, sources()), PlanRefused);
 });
 
-test('plan: legacy mode plans a ready pull request from its change set and reads no rules', async () => {
-  for (const modeSetting of ['', 'legacy']) {
-    const seen = sources();
-    const contract = await plan(pullRequestEvent({ modeSetting }), seen);
-    assert.equal(contract.mode, 'legacy');
-    assert.equal(contract.admission, null);
-    assert.deepEqual(requiredJobs(contract), [...OBLIGATIONS]);
-    assert.deepEqual(seen.asked, ['changes c..a']);
-  }
-  const text = await plan(pullRequestEvent(), sources({ changes: ['docs/glossary.md'] }));
-  assert.deepEqual(requiredJobs(text), ['static', 'secrets', 'test-part']);
-});
-
-test('plan: queue mode with proof does admission only on a pull request', async () => {
-  const seen = sources();
-  const contract = await plan(pullRequestEvent({ modeSetting: 'queue' }), seen);
-  assert.equal(contract.mode, 'queue');
+test('plan: a pull request run is admission only, and only with a proven queue', async () => {
+  const seen = sources({ changes: ['packages/toy/src/toy.ts'] });
+  const contract = await plan(pullRequestEvent(), seen);
   assert.deepEqual(contract.admission?.admitted, true);
   assert.deepEqual(requiredJobs(contract), []);
-  assert.deepEqual(seen.asked, ['rules', 'pull 7']);
+  assert.equal(contract.typecheck, false);
+  assert.deepEqual(seen.asked, ['rules', 'pull 7'], 'no change set is read');
+  assert.equal(testGitleaksOutput(contract), 'false');
 });
 
-test('plan: queue mode without a proven queue ruleset is a contradiction, and nothing is skipped', async () => {
+test('plan: without a proven queue ruleset a pull request run is refused, so nothing is admitted', async () => {
   const unproven: unknown[] = [
     LEGACY_RULES,
     QUEUE_RULES.filter((rule) => rule.type !== 'merge_queue'),
@@ -236,14 +229,9 @@ test('plan: queue mode without a proven queue ruleset is a contradiction, and no
   ];
   for (const rules of unproven) {
     assert.notEqual(queueProblem(rules), undefined);
-    await assert.rejects(
-      plan(pullRequestEvent({ modeSetting: 'queue' }), sources({ rules })),
-      PlanRefused,
-    );
-    await assert.rejects(plan(pushEvent('queue'), sources({ rules })), PlanRefused);
+    await assert.rejects(plan(pullRequestEvent(), sources({ rules })), PlanRefused);
   }
   assert.equal(queueProblem(QUEUE_RULES), undefined);
-  await assert.rejects(plan(pullRequestEvent({ modeSetting: 'Queue' }), sources()), /CI_MODE/);
 });
 
 test('admission: only an open, ready pull request into main at the head of the run', () => {
@@ -268,27 +256,12 @@ test('admission: only an open, ready pull request into main at the head of the r
     assert.equal(admit(answer, event).admitted, false, JSON.stringify(answer));
 });
 
-test('plan: a push to main runs in full in legacy mode and nothing in queue mode', async () => {
-  const legacy = await plan(pushEvent(''), sources());
-  assert.deepEqual(requiredJobs(legacy), [...OBLIGATIONS]);
-  assert.equal(legacy.treeCheck, true);
-  const queue = await plan(pushEvent('queue'), sources());
-  assert.deepEqual(requiredJobs(queue), []);
-  assert.equal(queue.treeCheck, false);
-  await assert.rejects(
-    plan({ ...pushEvent(''), event: { ref: 'refs/heads/x', after: SHA } }, sources()),
-    PlanRefused,
-  );
-});
-
 test('plan: drafts, unknown events and short commits are refused', async () => {
   const draft = pullRequestEvent();
   (draft.event as { pull_request: { draft: boolean } }).pull_request.draft = true;
   await assert.rejects(plan(draft, sources()), PlanRefused);
-  await assert.rejects(
-    plan({ ...pullRequestEvent(), eventName: 'workflow_dispatch' }, sources()),
-    PlanRefused,
-  );
+  for (const eventName of ['workflow_dispatch', 'push'])
+    await assert.rejects(plan({ ...pullRequestEvent(), eventName }, sources()), PlanRefused);
   await assert.rejects(plan({ ...mergeGroupEvent(), sha: 'abc' }, sources()), PlanRefused);
 });
 
@@ -313,14 +286,19 @@ test('gate: a failed, cancelled or skipped required job is red', async () => {
 });
 
 test('gate: a job that ran though the plan did not require it is red', async () => {
-  const contract = await plan(pullRequestEvent({ modeSetting: 'queue' }), sources());
+  const contract = await plan(pullRequestEvent(), sources());
   const verdict = gate(needsOf(contract, { 'windows-proof': 'success' }), 'pull_request');
   assert.equal(verdict.passed, false);
 });
 
 test('gate: a failed, cancelled or silent planner is red', async () => {
-  for (const result of ['failure', 'cancelled', 'skipped'])
+  const contract = await plan(mergeGroupEvent(), sources());
+  for (const result of ['failure', 'cancelled', 'skipped']) {
     assert.equal(gate(needsOf(null, {}, { result }), 'merge_group').passed, false, result);
+    // A plan job that wrote its outputs and failed afterwards is red too.
+    const verdict = gate(needsOf(contract, {}, { result }), 'merge_group');
+    assert.deepEqual(verdict.problems, [`the planner did not succeed (${result})`]);
+  }
   assert.match(gate(needsOf(null), 'merge_group').problems[0] ?? '', /no contract/);
 });
 
@@ -328,8 +306,16 @@ test('gate: a plan for another commit or event is red', async () => {
   const contract = await plan(mergeGroupEvent(), sources());
   assert.equal(gate(needsOf(contract), 'merge_group', HEAD).passed, false);
   assert.equal(gate(needsOf(contract), 'pull_request').passed, false);
-  const push = await plan(pushEvent(''), sources());
-  assert.equal(gate(needsOf(push), 'push').passed, false, 'the gate does not decide pushes');
+  assert.match(
+    readContract(JSON.stringify({ ...contract, event: 'push' })) as string,
+    /unknown event/,
+    'the gate does not decide pushes',
+  );
+  for (const old of [
+    { ...contract, version: 3 },
+    { ...contract, mode: null },
+  ])
+    assert.equal(typeof readContract(JSON.stringify(old)), 'string', 'an older contract is red');
 });
 
 test('gate: an unknown or missing obligation, or one below the event minimum, is red', async () => {
@@ -345,7 +331,11 @@ test('gate: an unknown or missing obligation, or one below the event minimum, is
   // A plan that leaves out the preflight on a merge group contradicts the event, even with
   // matching job outputs.
   for (const name of ['static', 'secrets'] as const) {
-    const narrowed: Contract = { ...contract, jobs: { ...contract.jobs, [name]: false } };
+    const narrowed: Contract = {
+      ...contract,
+      typecheck: name === 'static' ? false : contract.typecheck,
+      jobs: { ...contract.jobs, [name]: false },
+    };
     const verdict = gate(needsOf(narrowed), 'merge_group');
     assert.equal(verdict.passed, false);
     assert.match(verdict.problems.join('\n'), new RegExp(`leaves out ${name}`));
@@ -369,14 +359,14 @@ test('gate: a job it does not know, or a missing one, is red', async () => {
   assert.equal(judge('not json', 'merge_group', SHA).passed, false);
 });
 
-test('gate: a pull request in queue mode is green on admission only, and says so', async () => {
-  const contract = await plan(pullRequestEvent({ modeSetting: 'queue' }), sources());
+test('gate: a pull request is green on admission only, and says so', async () => {
+  const contract = await plan(pullRequestEvent(), sources());
   const verdict = gate(needsOf(contract), 'pull_request');
   assert.equal(verdict.passed, true);
   assert.match(verdict.meaning, /admission/);
   assert.match(verdict.meaning, /no suite ran/);
   const refused = await plan(
-    pullRequestEvent({ modeSetting: 'queue' }),
+    pullRequestEvent(),
     sources({
       pullRequest: {
         number: 7,
@@ -388,14 +378,70 @@ test('gate: a pull request in queue mode is green on admission only, and says so
     }),
   );
   assert.equal(gate(needsOf(refused), 'pull_request').passed, false);
-  // Queue mode without an admission, or legacy mode with fewer jobs, contradicts the event.
+  // A pull request plan without an admission, or with a job, contradicts the event.
   assert.equal(gate(needsOf({ ...contract, admission: null }), 'pull_request').passed, false);
-  const legacy = await plan(pullRequestEvent(), sources());
-  assert.equal(gate(needsOf(legacy), 'pull_request').passed, true);
+  const withJob = { ...contract, jobs: { ...contract.jobs, static: true } };
+  assert.match(gate(needsOf(withJob), 'pull_request').problems.join('\n'), /admission only/);
+  // A merge group plan with an admission contradicts its event.
+  const group = await plan(mergeGroupEvent(), sources());
   assert.equal(
-    gate(needsOf({ ...legacy, jobs: { ...legacy.jobs, static: false } }), 'pull_request').passed,
+    gate(needsOf({ ...group, admission: { admitted: true, reason: 'x' } }), 'merge_group').passed,
     false,
   );
+});
+
+test('plan and gate: Markdown alone skips the type check; anything else keeps it, and the outputs must agree', async () => {
+  const prose = await plan(
+    mergeGroupEvent(),
+    sources({ changes: ['docs/glossary.md', 'packages/toy/README.md'] }),
+  );
+  assert.equal(prose.typecheck, false);
+  assert.ok(prose.jobs.static, 'static still checks the format');
+  assert.deepEqual(gate(needsOf(prose), 'merge_group').problems, []);
+  for (const changes of [
+    ['docs/glossary.md', '.github/settings.json'],
+    ['docs/glossary.md', 'docs/data.json'],
+    ['scripts/ci/notes.md'],
+    ['packages/toy/src/toy.ts'],
+  ]) {
+    const contract = await plan(mergeGroupEvent(), sources({ changes }));
+    assert.equal(contract.typecheck, true, JSON.stringify(changes));
+  }
+  for (const output of ['typecheck', 'test-gitleaks']) {
+    const needs = needsOf(prose);
+    const outputs = (needs.plan as { outputs: Record<string, string> }).outputs;
+    outputs[output] = outputs[output] === 'true' ? 'false' : 'true';
+    assert.equal(gate(needs, 'merge_group').passed, false, output);
+  }
+  const checked = await plan(mergeGroupEvent(), sources({ changes: ['docs/data.json'] }));
+  const needs = needsOf(checked);
+  (needs.plan as { outputs: Record<string, string> }).outputs.typecheck = 'false';
+  assert.equal(gate(needs, 'merge_group').passed, false, 'a dropped type check is red');
+  assert.match(
+    gate(
+      needsOf({ ...prose, typecheck: true, jobs: { ...prose.jobs, static: false } }),
+      'merge_group',
+    ).problems.join('\n'),
+    /type check but does not require static/,
+  );
+});
+
+test('gate: gitleaks is installed exactly for the whole suite or a selected test that needs it', async () => {
+  const text = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
+  assert.equal(testGitleaksOutput(text), 'false');
+  for (const linuxTests of [
+    ['.githooks/test/hooks.test.ts'],
+    ['scripts/test/bootstrap-hooks.test.ts'],
+    ['scripts/test/checked-gh.test.ts'],
+  ])
+    assert.equal(testGitleaksOutput({ ...text, linuxTests }), 'true', linuxTests[0]);
+  assert.equal(testGitleaksOutput({ ...text, linuxTests: null }), 'true');
+  assert.equal(
+    testGitleaksOutput({ ...text, linuxTests: null, jobs: { ...text.jobs, 'test-part': false } }),
+    'false',
+  );
+  assert.equal(needsGitleaks('scripts/test/checked-gh.test.ts.bak'), false);
+  assert.equal(needsGitleaks('x/.githooks/test/a.test.ts'), false);
 });
 
 test('gate: a selected run is green only when its Linux tests and matrix match the contract', async () => {
@@ -457,8 +503,8 @@ test('plan: a run that owes Windows gives every package test file to exactly one
   const text = await plan(mergeGroupEvent(), sources({ changes: ['docs/glossary.md'] }));
   assert.equal(text.windowsParts, null);
   assert.equal(windowsPartsOutput(text), '');
-  const queue = await plan(pullRequestEvent({ modeSetting: 'queue' }), sources());
-  assert.equal(queue.windowsParts, null);
+  const admission = await plan(pullRequestEvent(), sources());
+  assert.equal(admission.windowsParts, null);
 });
 
 test('gate: Windows parts must match the plan outputs, exist exactly with the job, and be disjoint', async () => {

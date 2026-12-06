@@ -10,8 +10,10 @@
 // The balance. A file weighs its measured time (scripts/ci/windows-times.json, read from the logs
 // of earlier runs by scripts/ci/windows-times.ts), or UNKNOWN_MS when it has none: a new file is
 // placed like any other, deterministically. A part runs its files as `node --test` does, in sorted
-// order and a few at a time; the measured part times fit RUNNER_CONCURRENCY 2 best, since many
-// tests start processes of their own. Files go longest first to the part whose predicted end stays
+// order, TEST_CONCURRENCY at a time: ci.yml passes exactly this value as `--test-concurrency`, so
+// the model and the run agree (Node's default follows the runner's processors). Two fit the measured
+// part times best, since many tests start processes of their own. Files go longest first to the
+// part whose predicted end stays
 // earliest, ties to the lower part. The part count is the smallest one from 1 to MAX_PARTS whose
 // predicted end is within SLACK of the best count, so a small set gets few parts and the whole
 // suite as many as still shorten the run (the longest file bounds every count from below).
@@ -21,7 +23,8 @@ import { globSync } from 'node:fs';
 export const MAX_PARTS = 8;
 /** The weight of a test file with no measured time: above most measured files. */
 export const UNKNOWN_MS = 30_000;
-const RUNNER_CONCURRENCY = 2;
+/** The test files a Windows part runs at once: `--test-concurrency` in ci.yml. */
+export const TEST_CONCURRENCY = 2;
 const SLACK = 1.05;
 const SUITE_PATTERN = 'packages/*/test/**/*.test.ts';
 export const PACKAGE_TEST = /^packages\/[^/]+\/test\/.+\.test\.ts$/;
@@ -34,7 +37,7 @@ function byName(a: string, b: string): number {
 
 /** The predicted end of a part, in milliseconds. */
 export function predictedEnd(files: readonly string[], weight: Weight): number {
-  const lanes = Array.from({ length: RUNNER_CONCURRENCY }, () => 0);
+  const lanes = Array.from({ length: TEST_CONCURRENCY }, () => 0);
   for (const file of [...files].sort(byName)) {
     let earliest = 0;
     for (let at = 1; at < lanes.length; at++) if (lanes[at]! < lanes[earliest]!) earliest = at;

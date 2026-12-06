@@ -17,6 +17,9 @@ import {
   writePrivateList,
 } from '../../.githooks/test/sandbox.ts';
 import {
+  ADMISSION_POLL_MS,
+  ADMISSION_WAIT_MS,
+  CI_WORKFLOW,
   CommandRefused,
   ENQUEUE_MUTATION,
   planCall,
@@ -42,6 +45,8 @@ function submitAnswer(pullRequest: Record<string, unknown> = {}): string {
           isDraft: false,
           headRefOid: COMMIT,
           baseRefName: 'main',
+          headRefName: 'claude/topic',
+          headRepository: { nameWithOwner: 'o/r' },
           mergeQueueEntry: null,
           ...pullRequest,
         },
@@ -49,6 +54,40 @@ function submitAnswer(pullRequest: Record<string, unknown> = {}): string {
     },
   });
 }
+
+/** One CI workflow run of the pull request at the expected head, as the REST API lists it. */
+function workflowRun(run: Record<string, unknown> = {}): Record<string, unknown> {
+  const id = Number(run.id ?? 100);
+  return {
+    id,
+    run_number: id,
+    run_attempt: 1,
+    event: 'pull_request',
+    path: CI_WORKFLOW,
+    status: 'completed',
+    head_sha: COMMIT,
+    head_branch: 'claude/topic',
+    head_repository: { full_name: 'o/r' },
+    pull_requests: [{ number: 7 }],
+    html_url: `https://github.com/o/r/actions/runs/${id}`,
+    ...run,
+  };
+}
+
+function runsAnswer(...runs: Record<string, unknown>[]): string {
+  return JSON.stringify({ total_count: runs.length, workflow_runs: runs });
+}
+
+/** The jobs of a run's latest attempt: a part, and `ci-gate` in the given state. */
+function jobsAnswer(status: string, conclusion: string | null): string {
+  const jobs = [
+    { name: 'plan', status: 'completed', conclusion: 'success' },
+    { name: 'ci-gate', status, conclusion },
+  ];
+  return JSON.stringify({ total_count: jobs.length, jobs });
+}
+
+const GREEN_JOBS = jobsAnswer('completed', 'success');
 
 interface GhCall {
   readonly args: readonly string[];
@@ -60,6 +99,9 @@ interface Fixture {
   readonly folder: string;
   readonly calls: GhCall[];
   readonly output: string[];
+  /** The admission reads, in order: `runs at <clock>` and `jobs of <run id>`. */
+  readonly looks: string[];
+  readonly clock: number;
   readonly renders: string[];
   writeText(name: string, content: string): string;
   run(args: readonly string[], account?: MergingAccount): number;
@@ -76,6 +118,10 @@ function fixture(
     readState?: () => string;
     readSubmit?: () => string;
     postStatus?: number;
+    /** The runs answer at each look; the last one repeats. Default: one green admission run. */
+    runs?: readonly string[];
+    /** The jobs answer of a run by its id. Default: a green `ci-gate`. */
+    jobs?: (runId: number) => string;
   } = {},
 ): Fixture {
   const folder = mkdtempSync(path.join(tmpdir(), 'temrax-checked-gh-test-'));
@@ -87,11 +133,17 @@ function fixture(
   const calls: GhCall[] = [];
   const renders: string[] = [];
   const output: string[] = [];
+  const looks: string[] = [];
+  let clock = 0;
   return {
     folder,
     renders,
     calls,
     output,
+    looks,
+    get clock() {
+      return clock;
+    },
     writeText(name, content) {
       const file = path.join(folder, name);
       writeFileSync(file, content);
@@ -120,6 +172,21 @@ function fixture(
         },
         readPrState: options.readState ?? (() => 'OPEN'),
         readSubmitState: options.readSubmit ?? (() => submitAnswer()),
+        readAdmissionRuns(head, target) {
+          assert.equal(head, COMMIT);
+          assert.deepEqual(target, { host: 'github.com', repository: 'o/r' });
+          const answers = options.runs ?? [runsAnswer(workflowRun())];
+          looks.push(`runs at ${clock}`);
+          return answers[Math.min(looks.length - 1, answers.length - 1)] ?? '';
+        },
+        readRunJobs(runId) {
+          looks.push(`jobs of ${runId}`);
+          return options.jobs?.(runId) ?? GREEN_JOBS;
+        },
+        sleep(milliseconds) {
+          clock += milliseconds;
+        },
+        now: () => clock,
         readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
         readMergingAccount: () => account,
         say: (line) => output.push(line),
@@ -514,9 +581,12 @@ test('submit: a ready pull request is only enqueued; a failed ready step enqueue
 test('submit: the same head again is a no-op; a merged pull request changes nothing', (t) => {
   const queued = fixture(t, {
     readSubmit: () => submitAnswer({ mergeQueueEntry: { headCommit: { oid: COMMIT } } }),
+    // Even with a red admission now: the queued head is not enqueued again or taken out.
+    jobs: () => jobsAnswer('completed', 'failure'),
   });
   assert.equal(queued.run(SUBMIT), 0);
   assert.equal(queued.calls.length, 0);
+  assert.deepEqual(queued.looks, [], 'a queued head reads no admission');
   assert.match(queued.output.join('\n'), /already in the merge queue/);
   const merged = fixture(t, { readSubmit: () => submitAnswer({ state: 'MERGED' }) });
   assert.equal(merged.run(SUBMIT), 0);
@@ -546,6 +616,8 @@ test('submit: an unreadable answer blocks; options are exact; there is no admin 
     submitAnswer({ isDraft: 'false' }),
     submitAnswer({ mergeQueueEntry: { headCommit: {} } }),
     submitAnswer({ mergeQueueEntry: undefined }),
+    submitAnswer({ headRefName: undefined }),
+    submitAnswer({ headRepository: {} }),
   ])
     assert.throws(() => readSubmitAnswer(answer), HookBlocked, answer);
   const f = fixture(t);
@@ -564,6 +636,190 @@ test('submit: the merging account is checked like a merge before anything is wri
   assert.equal(f.run(SUBMIT, { name: `Ada ${PRIVATE_WORD}`, login: 'ada-example' }), EXIT_FINDINGS);
   assert.equal(f.calls.length, 0);
   assert.doesNotMatch(f.output.join('\n'), new RegExp(PRIVATE_WORD, 'i'));
+});
+
+// ---- pr submit: the admission run ----
+
+function enqueued(f: Fixture): boolean {
+  return f.calls.some((call) => call.args.includes(`query=${ENQUEUE_MUTATION}`));
+}
+
+test('submit: a green admission of the newest run at the expected head enqueues at once', (t) => {
+  const f = fixture(t);
+  assert.equal(f.run(SUBMIT), 0);
+  assert.ok(enqueued(f));
+  assert.deepEqual(f.looks, ['runs at 0', 'jobs of 100']);
+  assert.equal(f.clock, 0, 'no wait');
+  assert.match(f.output.join('\n'), /admission ci-gate green .*runs\/100/);
+});
+
+test('submit: a red, older-green-only, missing or running admission never enqueues', (t) => {
+  const cases: ReadonlyArray<
+    readonly [string, { runs?: readonly string[]; jobs?: (runId: number) => string }, RegExp]
+  > = [
+    ['red', { jobs: () => jobsAnswer('completed', 'failure') }, /is red .*failure.*runs\/100/],
+    ['cancelled', { jobs: () => jobsAnswer('completed', 'cancelled') }, /is red/],
+    [
+      'an older green run under a newer red one',
+      {
+        runs: [runsAnswer(workflowRun({ id: 100 }), workflowRun({ id: 101 }))],
+        jobs: (runId) => (runId === 101 ? jobsAnswer('completed', 'failure') : GREEN_JOBS),
+      },
+      /is red .*runs\/101/,
+    ],
+    [
+      'an older green run under a newer running one',
+      {
+        runs: [
+          runsAnswer(workflowRun({ id: 101, status: 'in_progress' }), workflowRun({ id: 100 })),
+        ],
+        jobs: (runId) => (runId === 101 ? jobsAnswer('in_progress', null) : GREEN_JOBS),
+      },
+      /within 300 s .*in_progress.*runs\/101/,
+    ],
+    ['missing', { runs: [runsAnswer()] }, /within 300 s \(no CI run/],
+    ['running', { jobs: () => jobsAnswer('queued', null) }, /within 300 s .*queued/],
+    [
+      'only a draft run with a skipped gate',
+      { jobs: () => jobsAnswer('completed', 'skipped') },
+      /within 300 s .*draft run/,
+    ],
+    [
+      'a run that ended without ci-gate',
+      { jobs: () => JSON.stringify({ total_count: 0, jobs: [] }) },
+      /is red .*without ci-gate/,
+    ],
+  ];
+  for (const [name, options, message] of cases) {
+    const f = fixture(t, options);
+    assert.throws(() => f.run(SUBMIT), message, name);
+    assert.equal(enqueued(f), false, name);
+    assert.ok(f.clock <= ADMISSION_WAIT_MS + ADMISSION_POLL_MS, `${name}: bounded wait`);
+  }
+});
+
+test('submit: runs of another workflow, event, head, branch, repository or pull request do not count', (t) => {
+  for (const other of [
+    { path: '.github/workflows/main-audit.yml' },
+    { event: 'merge_group' },
+    { event: 'push' },
+    { head_sha: OTHER_COMMIT },
+    { head_branch: 'claude/other' },
+    { head_repository: { full_name: 'fork/r' } },
+    { pull_requests: [{ number: 8 }] },
+  ]) {
+    const f = fixture(t, { runs: [runsAnswer(workflowRun({ id: 105, ...other }))] });
+    assert.throws(() => f.run(SUBMIT), /no CI run/, JSON.stringify(other));
+    assert.equal(enqueued(f), false);
+  }
+  // GitHub leaves the pull request list of a run empty in some states: branch and head decide.
+  const unnamed = fixture(t, { runs: [runsAnswer(workflowRun({ pull_requests: [] }))] });
+  assert.equal(unnamed.run(SUBMIT), 0);
+  assert.ok(enqueued(unnamed));
+  // A pull request whose head repository is gone matches no run.
+  const gone = fixture(t, { readSubmit: () => submitAnswer({ headRepository: null }) });
+  assert.throws(() => gone.run(SUBMIT), /no CI run/);
+});
+
+test('submit: after marking a draft ready it waits, bounded, for the admission run it started', (t) => {
+  const draftRun = workflowRun({ id: 100 });
+  const readyRun = workflowRun({ id: 101, status: 'in_progress' });
+  const f = fixture(t, {
+    readSubmit: () => submitAnswer({ isDraft: true }),
+    runs: [
+      runsAnswer(draftRun),
+      runsAnswer(readyRun, draftRun),
+      runsAnswer({ ...readyRun, status: 'completed' }, draftRun),
+    ],
+    jobs: (runId) => {
+      if (runId === 100) return jobsAnswer('completed', 'skipped');
+      return f.looks.filter((look) => look === 'jobs of 101').length < 2
+        ? jobsAnswer('in_progress', null)
+        : GREEN_JOBS;
+    },
+  });
+  assert.equal(f.run(SUBMIT), 0);
+  assert.deepEqual(f.calls[0]?.args, ['pr', 'ready', '7', '--repo=github.com/o/r']);
+  assert.ok(enqueued(f));
+  assert.equal(f.calls.length, 2);
+  assert.equal(f.clock, 2 * ADMISSION_POLL_MS);
+  assert.deepEqual(f.looks, [
+    'runs at 0',
+    'jobs of 100',
+    `runs at ${ADMISSION_POLL_MS}`,
+    'jobs of 101',
+    `runs at ${2 * ADMISSION_POLL_MS}`,
+    'jobs of 101',
+  ]);
+  assert.match(f.output.join('\n'), /waiting for the admission ci-gate/);
+});
+
+test('submit: a newer run with a missing or malformed binding blocks; it never leaves an older green run as the newest', (t) => {
+  for (const binding of [
+    'event',
+    'path',
+    'head_sha',
+    'head_branch',
+    'head_repository',
+    'pull_requests',
+  ]) {
+    const newer = workflowRun({ id: 101 });
+    delete newer[binding];
+    const f = fixture(t, { runs: [runsAnswer(newer, workflowRun({ id: 100 }))] });
+    assert.throws(() => f.run(SUBMIT), HookBlocked, binding);
+    assert.equal(enqueued(f), false, binding);
+  }
+  for (const malformed of [
+    { head_sha: 'abc' },
+    { head_branch: 7 },
+    { head_repository: { full_name: 7 } },
+    { head_repository: { full_name: null } },
+    { head_repository: 'o/r' },
+    { head_repository: {} },
+    { pull_requests: [{ number: '7' }] },
+    { event: null },
+  ]) {
+    const f = fixture(t, {
+      runs: [runsAnswer(workflowRun({ id: 101, ...malformed }), workflowRun({ id: 100 }))],
+    });
+    assert.throws(() => f.run(SUBMIT), HookBlocked, JSON.stringify(malformed));
+    assert.equal(enqueued(f), false);
+  }
+  // A run of a pull request from a deleted fork names no head repository: it is read, and
+  // matches no pull request with a repository.
+  const gone = fixture(t, {
+    runs: [runsAnswer(workflowRun({ id: 101, head_repository: null }), workflowRun({ id: 100 }))],
+  });
+  assert.equal(gone.run(SUBMIT), 0);
+  assert.deepEqual(gone.looks, ['runs at 0', 'jobs of 100']);
+});
+
+test('submit: an unreadable or incomplete admission answer blocks and enqueues nothing', (t) => {
+  for (const options of [
+    { runs: ['not json'] },
+    { runs: [JSON.stringify({ workflow_runs: [] })] },
+    { runs: [JSON.stringify({ total_count: 2, workflow_runs: [workflowRun()] })] },
+    { runs: [runsAnswer(...Array.from({ length: 100 }, (_, at) => workflowRun({ id: at + 1 })))] },
+    { runs: [runsAnswer(workflowRun({ html_url: 'javascript:x' }))] },
+    { runs: [runsAnswer(workflowRun({ id: 'x' }))] },
+    { jobs: () => 'not json' },
+    { jobs: () => JSON.stringify({ total_count: 3, jobs: [] }) },
+    {
+      jobs: () =>
+        JSON.stringify({
+          total_count: 2,
+          jobs: [
+            { name: 'ci-gate', status: 'completed', conclusion: 'success' },
+            { name: 'ci-gate', status: 'completed', conclusion: 'failure' },
+          ],
+        }),
+    },
+    { jobs: () => JSON.stringify({ total_count: 1, jobs: [{ name: 'ci-gate' }] }) },
+  ]) {
+    const f = fixture(t, options);
+    assert.throws(() => f.run(SUBMIT), HookBlocked, JSON.stringify(options).slice(0, 80));
+    assert.equal(enqueued(f), false);
+  }
 });
 
 // End to end through the command line with a stub `gh` first on PATH. The stub is a shell script,
