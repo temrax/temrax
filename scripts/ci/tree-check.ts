@@ -16,7 +16,8 @@
 //      the pull request run, which tested the head merged with the then current `main`, tested
 //      the head tree itself;
 //   3. the tree of the pull request head equals the tree of the pushed commit;
-//   4. the latest `CI` workflow run of the pull request event on that head concluded `success`.
+//   4. the latest `CI` workflow run of the pull request event on that head, which GitHub lists as a
+//      run of this pull request into `main`, concluded `success`.
 //
 // Threat model: the external boundary is the API answer and the fetched Git objects; both are read
 // exactly, and any deviation closes the path. The token only reads.
@@ -92,7 +93,7 @@ async function findMergedPullRequest(
   const number = pullRequest.number;
   if (typeof number !== 'number' || !Number.isInteger(number) || number < 1)
     return 'the pull request has no number';
-  if (textAt(pullRequest, 'merged_at') === undefined) return 'the pull request is not merged';
+  if (!isTimestamp(textAt(pullRequest, 'merged_at'))) return 'the pull request is not merged';
   if (textAt(pullRequest, 'base', 'ref') !== MAIN_BRANCH)
     return `the pull request does not target ${MAIN_BRANCH}`;
   if (textAt(pullRequest, 'merge_commit_sha') !== sha)
@@ -103,8 +104,25 @@ async function findMergedPullRequest(
   return { number, headSha };
 }
 
-/** The verdict on the latest pull request run of the workflow on a head commit. */
-function judgeLatestRun(answer: unknown, headSha: string): Verdict {
+function isTimestamp(text: string | undefined): text is string {
+  return text !== undefined && text !== '' && Number.isFinite(Date.parse(text));
+}
+
+/** Whether GitHub lists the pull request among the pull requests the run belongs to. */
+function belongsToPullRequest(run: unknown, number: number): boolean {
+  const listed = isRecord(run) ? run.pull_requests : undefined;
+  return (
+    Array.isArray(listed) &&
+    listed.some(
+      (entry) =>
+        isRecord(entry) && entry.number === number && textAt(entry, 'base', 'ref') === MAIN_BRANCH,
+    )
+  );
+}
+
+/** The verdict on the latest run of the pull request on its head commit. */
+function judgeLatestRun(answer: unknown, pullRequest: MergedPullRequest): Verdict {
+  const { headSha, number } = pullRequest;
   if (!isRecord(answer) || !Array.isArray(answer.workflow_runs))
     return notVerified('the run list is unreadable');
   const runs: unknown[] = answer.workflow_runs;
@@ -114,9 +132,13 @@ function judgeLatestRun(answer: unknown, headSha: string): Verdict {
     (run) =>
       isRecord(run) &&
       textAt(run, 'head_sha') === headSha &&
-      textAt(run, 'event') === 'pull_request',
+      textAt(run, 'event') === 'pull_request' &&
+      belongsToPullRequest(run, number),
   );
   if (candidates.length === 0) return notVerified('no CI run of the pull request on its head');
+  // A run whose start cannot be read could be newer than the green one: no decision then.
+  if (!candidates.every((run) => isTimestamp(textAt(run, 'created_at'))))
+    return notVerified('a CI run on the head has no readable start time');
   const latest = candidates.reduce((best, run) => (startedLater(run, best) ? run : best));
   const status = textAt(latest, 'status');
   const conclusion = textAt(latest, 'conclusion');
@@ -152,7 +174,7 @@ export async function checkTree(sha: string, evidence: Evidence): Promise<Verdic
       return notVerified('the tree of the pull request head differs from the pushed commit');
     if (!evidence.isAncestor(parent, pullRequest.headSha))
       return notVerified('the pull request head does not contain the previous main');
-    return judgeLatestRun(await evidence.runsOf(pullRequest.headSha), pullRequest.headSha);
+    return judgeLatestRun(await evidence.runsOf(pullRequest.headSha), pullRequest);
   } catch (error) {
     return notVerified(
       `the check failed: ${error instanceof Error ? error.message : String(error)}`,

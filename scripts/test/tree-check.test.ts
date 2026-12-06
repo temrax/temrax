@@ -36,6 +36,7 @@ function run(overrides: Record<string, unknown> = {}) {
     status: 'completed',
     conclusion: 'success',
     created_at: '2026-12-06T09:00:00Z',
+    pull_requests: [{ number: 7, base: { ref: 'main' } }],
     ...overrides,
   };
 }
@@ -130,6 +131,31 @@ test('runs of another head or another event do not count', async () => {
   assert.equal(verdict.verified, false);
 });
 
+test('a run of another pull request, another base or without a pull request does not count', async () => {
+  for (const pull_requests of [
+    [{ number: 8, base: { ref: 'main' } }],
+    [{ number: 7, base: { ref: 'release' } }],
+    [],
+    undefined,
+  ])
+    assert.equal(
+      (await verdictOf({ runs: () => runList(run({ pull_requests })) })).verified,
+      false,
+    );
+});
+
+test('a run without a readable start time gets the full run', async () => {
+  for (const created_at of [undefined, '', 'yesterday', 7])
+    assert.equal(
+      (
+        await verdictOf({
+          runs: () => runList(run({ id: 1 }), run({ id: 2, created_at, conclusion: 'failure' })),
+        })
+      ).verified,
+      false,
+    );
+});
+
 test('the latest run decides, not an earlier green one', async () => {
   const red = await verdictOf({
     runs: () =>
@@ -182,6 +208,8 @@ test('two pull requests get the full run', async () => {
 
 for (const [name, overrides] of [
   ['is not merged', { merged_at: null }],
+  ['has an empty merge time', { merged_at: '' }],
+  ['has an unreadable merge time', { merged_at: 'never' }],
   ['has another merge commit', { merge_commit_sha: PARENT }],
   ['targets another branch', { base: { ref: 'release' } }],
   ['has no number', { number: undefined }],

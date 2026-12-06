@@ -24,7 +24,7 @@ concurrency:
 jobs:
   # Push to main only. A squash merge adds a commit whose tree is usually the tree of the pull
   # request head that was just green; then the test parts, the Windows parts and the not-required
-  # jobs would only repeat that run, and `verified` skips them. `static` and `secrets` always run:
+  # jobs would only repeat that run, and a successful `tree-check` with `verified` true skips them. `static` and `secrets` always run:
   # `secrets` scans the history, which holds the one new thing, the squash commit's message. Any
   # doubt (no pull request, another tree, no green run, an error) leaves `verified` false and
   # everything runs. The decision is scripts/ci/tree-check.ts. The job reads only.
@@ -90,7 +90,7 @@ jobs:
   test-part:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of 3)
     needs: tree-check
-    if: ${{ !cancelled() && needs.tree-check.outputs.verified != 'true' }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -157,7 +157,7 @@ jobs:
   test:
     name: test (${{ matrix.line }})
     needs: [tree-check, test-part]
-    if: ${{ always() && needs.tree-check.outputs.verified != 'true' }}
+    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions: {}
@@ -212,7 +212,7 @@ jobs:
   release-dry-run:
     name: release-dry-run
     needs: tree-check
-    if: ${{ !cancelled() && needs.tree-check.outputs.verified != 'true' }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -246,7 +246,7 @@ jobs:
   resources-docker:
     name: resources-docker
     needs: tree-check
-    if: ${{ !cancelled() && needs.tree-check.outputs.verified != 'true' }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -278,7 +278,7 @@ jobs:
   synthetic-suite:
     name: synthetic-suite
     needs: tree-check
-    if: ${{ !cancelled() && needs.tree-check.outputs.verified != 'true' }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -323,7 +323,7 @@ jobs:
   windows-test-part:
     name: windows-test (part ${{ matrix.part }} of 8)
     needs: tree-check
-    if: ${{ !cancelled() && needs.tree-check.outputs.verified != 'true' }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -387,7 +387,7 @@ jobs:
   windows-test:
     name: windows-test
     needs: [tree-check, windows-test-part]
-    if: ${{ always() && needs.tree-check.outputs.verified != 'true' }}
+    if: ${{ always() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 5
     permissions: {}
@@ -403,7 +403,7 @@ jobs:
   windows-proof:
     name: windows-proof
     needs: tree-check
-    if: ${{ !cancelled() && needs.tree-check.outputs.verified != 'true' }}
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
     runs-on: windows-latest
     timeout-minutes: 5
     permissions:
