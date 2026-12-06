@@ -131,16 +131,24 @@ function signatures() {
     '[pscustomobject]@{ file = Split-Path -Leaf $_; status = [string]$s.Status; ' +
     "signer = ($s.SignerCertificate.Subject -replace ',.*$', ''); " +
     'timestamped = [bool]$s.TimeStamperCertificate } } | ConvertTo-Json -Compress';
+  const env: Record<string, string | undefined> = {
+    ...process.env,
+    TEMRAX_FILES: names.map((n) => join(runtime.folder, n)).join(';'),
+  };
+  // Windows PowerShell started from PowerShell 7 inherits its module path and then cannot load
+  // its own security module: it starts with its default module path instead.
+  for (const name of Object.keys(env)) if (name.toLowerCase() === 'psmodulepath') delete env[name];
   const output = execFileSync(
     systemTool(join('WindowsPowerShell', 'v1.0', 'powershell.exe')),
     ['-NoProfile', '-NonInteractive', '-Command', script],
-    {
-      encoding: 'utf8',
-      windowsHide: true,
-      env: { ...process.env, TEMRAX_FILES: names.map((n) => join(runtime.folder, n)).join(';') },
-    },
+    { encoding: 'utf8', windowsHide: true, env, stdio: ['ignore', 'pipe', 'pipe'] },
   );
-  return JSON.parse(output) as { file: string; status: string; signer: string }[];
+  const states = JSON.parse(output) as { file: string; status: string; signer: string }[];
+  assert(
+    states.every((state) => state.status !== ''),
+    'signature state unreadable',
+  );
+  return states;
 }
 function smartAppControl(): string {
   const answer = spawnSync(
