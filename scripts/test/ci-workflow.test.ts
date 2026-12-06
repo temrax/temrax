@@ -8,8 +8,9 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { OBLIGATIONS, judge } from '../ci/gate.ts';
+import { NODE_LINES, OBLIGATIONS, judge } from '../ci/gate.ts';
 import { outputLines, plan, type PlanInput, type PlanSources } from '../ci/plan.ts';
+import type { RepositoryTree } from '../ci/select.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const CI = readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8');
@@ -121,7 +122,14 @@ test('ci.yml: triggers, concurrency and the plan outputs', () => {
     ),
   );
   const planBlock = CI.slice(CI.indexOf('\n  plan:\n'), CI.indexOf('\n  tree-check:\n'));
-  for (const name of [...OBLIGATIONS, 'tree-check', 'contract', 'mode'])
+  for (const name of [
+    ...OBLIGATIONS,
+    'tree-check',
+    'contract',
+    'mode',
+    'test-files',
+    'test-matrix',
+  ])
     assert.ok(planBlock.includes(`      ${name}: \${{ steps.plan.outputs.${name} }}\n`), name);
   const gateBlock = CI.slice(CI.indexOf('\n  ci-gate:\n'));
   assert.ok(
@@ -241,6 +249,8 @@ interface Scenario {
   /** Jobs that run but fail. */
   readonly failing?: readonly string[];
   readonly treeVerified?: boolean;
+  /** The change set of the run; unset means unreadable, so the full set. */
+  readonly changes?: readonly string[];
 }
 
 const QUEUE_RULES = [
@@ -251,7 +261,24 @@ const QUEUE_RULES = [
   },
 ];
 
-const SOURCES: PlanSources = {
+/** An invented tree: a glossary with its contract test, a Windows proof script, a package. */
+const TREE: RepositoryTree = {
+  files: [
+    'docs/glossary.md',
+    'test/glossary.test.mjs',
+    'scripts/windows-proof/run.ts',
+    'packages/toy/src/toy.ts',
+  ],
+  read: (file) => (file === 'test/glossary.test.mjs' ? "new URL('../docs/glossary.md')" : ''),
+};
+
+const sourcesFor = (changes: readonly string[] | undefined): PlanSources => ({
+  ...SOURCES,
+  changedPaths: async () => changes,
+  tree: () => TREE,
+});
+
+const SOURCES: Omit<PlanSources, 'changedPaths' | 'tree'> = {
   rulesOfMain: async () => QUEUE_RULES,
   pullRequest: async (number) => ({
     number,
@@ -315,7 +342,7 @@ async function run(scenario: Scenario): Promise<Record<string, string>> {
         event,
         modeSetting: scenario.mode ?? '',
       };
-      for (const line of outputLines(await plan(input, SOURCES))) {
+      for (const line of outputLines(await plan(input, sourcesFor(scenario.changes)))) {
         const split = line.indexOf('=');
         outputs[name][line.slice(0, split)] = line.slice(split + 1);
       }
@@ -423,6 +450,78 @@ test('run: pushes run in full (legacy), skip on a verified repeat, and run nothi
     Object.keys(queue).filter((name) => queue[name] !== 'skipped'),
     ['plan'],
   );
+});
+
+test('run: a text change in the queue runs the preflight and its contract test, nothing else', async () => {
+  const results = await run({ eventName: 'merge_group', changes: ['docs/glossary.md'] });
+  for (const name of ['plan', 'static', 'secrets', 'test-part', 'test', 'ci-gate'])
+    assert.equal(results[name], 'success', name);
+  for (const name of [
+    'windows-test-part',
+    'windows-test',
+    'windows-proof',
+    'resources-docker',
+    'synthetic-suite',
+  ])
+    assert.equal(results[name], 'skipped', name);
+  const failing = await run({
+    eventName: 'merge_group',
+    changes: ['docs/glossary.md'],
+    failing: ['test-part'],
+  });
+  assert.equal(failing['ci-gate'], 'failure');
+});
+
+test('run: a change with no reader runs the preflight only; a Windows input runs its job', async () => {
+  const settings = await run({ eventName: 'merge_group', changes: ['.github/settings.json'] });
+  assert.deepEqual(
+    Object.keys(settings).filter((name) => settings[name] !== 'skipped'),
+    ['plan', 'static', 'secrets', 'ci-gate'],
+  );
+  assert.equal(settings['ci-gate'], 'success');
+  const proof = await run({ eventName: 'merge_group', changes: ['scripts/windows-proof/run.ts'] });
+  assert.equal(proof['windows-proof'], 'success');
+  assert.equal(proof['windows-test-part'], 'skipped');
+  assert.equal(proof['ci-gate'], 'success');
+});
+
+test('run: a package change runs Linux, Windows and Python; a legacy pull request plans the same', async () => {
+  for (const eventName of ['merge_group', 'pull_request'] as const) {
+    const results = await run({ eventName, changes: ['packages/toy/src/toy.ts'] });
+    ran(results, ['test-part', 'test', 'windows-test-part', 'windows-test', 'windows-proof']);
+    ran(results, ['synthetic-suite']);
+    assert.equal(results['resources-docker'], 'skipped');
+    assert.equal(results['ci-gate'], 'success', eventName);
+  }
+});
+
+test('ci.yml: the plan reads the whole history, and test-part runs the matrix and files of the plan', () => {
+  const planBlock = CI.slice(CI.indexOf('\n  plan:\n'), CI.indexOf('\n  tree-check:\n'));
+  assert.match(planBlock, /\n {10}fetch-depth: 0\n {10}persist-credentials: false\n/);
+  const part = CI.slice(CI.indexOf('\n  test-part:\n'), CI.indexOf('\n  test:\n'));
+  // The fallback of a failed plan is the whole suite: both lines, three parts.
+  assert.ok(
+    part.includes(
+      `      matrix: \${{ fromJSON(needs.plan.outputs.test-matrix || '{"line":["24.12","26"],"part":[1,2,3],"parts":[3]}') }}\n`,
+    ),
+  );
+  assert.ok(
+    part.includes(
+      "          node-version: ${{ matrix.line == '24.12' && '24.12.0' || '26.13.1' }}\n",
+    ),
+  );
+  assert.ok(part.includes('          TEST_FILES: ${{ needs.plan.outputs.test-files }}\n'));
+  assert.ok(
+    part.includes(
+      '          node --test --test-shard=${{ matrix.part }}/${{ matrix.parts }} "${files[@]}"\n',
+    ),
+  );
+  assert.ok(
+    part.includes(
+      "        if: matrix.line == '26' && matrix.part == 1 && needs.plan.outputs.test-files == ''\n",
+    ),
+  );
+  assert.deepEqual(NODE_LINES, ['24.12', '26']);
 });
 
 // ---- main-audit.yml --------------------------------------------------------------------------

@@ -1,0 +1,445 @@
+// The selector of the plan (scripts/ci/select.ts): one row per rule over an invented tree, written
+// here by hand, and guards that hold its rows to the real repository: the tests it names exist,
+// every path ci.yml runs is a row, and the Docker packages cover the provider's prerequisites and
+// callers. The plan and the gate: ci-gate.test.ts; the workflow: ci-workflow.test.ts.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+
+import { OBLIGATIONS, type Obligation } from '../ci/gate.ts';
+import {
+  DOCKER_PACKAGES,
+  DOCUMENT_CONTRACTS,
+  JOB_INPUTS,
+  PACKAGING_TESTS,
+  isBroad,
+  isRunnableTest,
+  referencesOf,
+  select,
+  type RepositoryTree,
+} from '../ci/select.ts';
+
+const ROOT = path.resolve(import.meta.dirname, '..', '..');
+
+// ---- The invented tree -----------------------------------------------------------------------
+
+const FILES: Readonly<Record<string, string>> = {
+  'README.md': '# Toy\n',
+  LICENSE: 'Apache\n',
+  'docs/notes.md': 'Prose only.\n',
+  'docs/glossary.md': '# Glossary\n',
+  'docs/architecture/adr/0001.md': '# ADR\n',
+  'docs/requirements/core.md': '# Requirements\n',
+  'docs/delivery/packages.md': '| ID |\n',
+  'docs/delivery/table.md': '| stage |\n',
+  '.github/repository-settings.json': '{}\n',
+  '.github/python/requirements.txt': 'pytest==1\n',
+  '.github/workflows/ci.yml': 'jobs: {}\n',
+  'package.json': '{}\n',
+  'pnpm-lock.yaml': '',
+  'tsconfig.json': '{}\n',
+  'temrax.config.json': '{}\n',
+  'test/glossary.test.mjs': "readFileSync(new URL('../docs/glossary.md', import.meta.url));\n",
+  'test/architecture-register.test.mjs': "new URL('../docs/architecture/', import.meta.url);\n",
+  'test/requirements-register.test.mjs': "new URL('../docs/requirements/', import.meta.url);\n",
+  'test/packed-install.test.mjs': "for (const file of ['LICENSE', 'NOTICE']) pack(file);\n",
+  'test/config-packed-install.test.mjs': "pack('config');\n",
+  // A script test reading a delivery document from the root, and one that names `test/` patterns.
+  'scripts/test/self-hosting.test.ts':
+    "read('docs/delivery/table.md'); read('temrax.config.json');\n",
+  'scripts/test/patterns.test.ts': "const patterns = ['test/*.test.mjs'];\n",
+  'scripts/test/release.test.ts': "import { check } from '../release.ts';\n",
+  'scripts/test/guard.test.ts': "import { guard } from '../guard.ts';\n",
+  'scripts/release.ts': "readFileSync('CHANGELOG.md');\n",
+  'scripts/guard.ts':
+    "import { words } from './words.ts';\nreadFileSync('.claude/settings.json');\n",
+  'scripts/words.ts': 'export const words = [];\n',
+  'scripts/keeper-runtime.ts': 'install();\n',
+  'scripts/test/keeper-runtime.test.ts': "import '../keeper-runtime.ts';\n",
+  'scripts/windows-proof/run.ts': "import { table } from './table.ts';\n",
+  'scripts/windows-proof/table.ts': "readFileSync('scripts/windows-proof/names.txt');\n",
+  'scripts/windows-proof/names.txt': 'node.exe\n',
+  'scripts/ci/plan.ts': "readFileSync('docs/notes.md');\n",
+  'scripts/build-package.ts': "copy('LICENSE');\n",
+  '.claude/settings.json': '{}\n',
+  'CHANGELOG.md': '## 0.1.0\n',
+  // A package test that imports a script: changed script code reaches Windows.
+  'packages/router/test/launchers.test.ts': "import '../../../scripts/windows-proof/table.ts';\n",
+  'packages/router/README.md': '# Router\n',
+  'packages/router/test/readme-example.test.ts': "compile(readFileSync('../README.md'));\n",
+  'packages/router/src/router.ts': 'export {};\n',
+  'packages/resources/src/postgres-docker.ts': 'export {};\n',
+  'packages/core/test/packed.test.ts': "new URL('../../../', import.meta.url); 'LICENSE';\n",
+  // An invented project in a package test: `docs/delivery/packages.md` of a toy repository.
+  'packages/cli/test/support/observed.ts': "export const REGISTRY = 'docs/delivery/packages.md';\n",
+  'packages/cli/test/observe.test.ts': "import { REGISTRY } from './support/observed.ts';\n",
+  // A package test that reaches the root and reads a document from there.
+  'packages/bench/test/directions.test.ts':
+    "const root = new URL('../../../', import.meta.url);\nread(root, 'docs/architecture/README.md');\n",
+  'docs/architecture/README.md': '# Register\n',
+  // The cross-package edge of test support: the CLI's world imports the supervisor's support.
+  'packages/supervisor/test/support/host-guard.ts': 'export const guard = 1;\n',
+  'packages/cli/test/support/world.ts':
+    "import { guard } from '../../../supervisor/test/support/host-guard.ts';\n",
+  'packages/cli/test/world.test.ts': "import './support/world.ts';\n",
+  'tools/new.ts': 'export {};\n',
+};
+
+const TOY: RepositoryTree = {
+  files: Object.keys(FILES).sort(),
+  read: (file) => {
+    const text = FILES[file];
+    if (text === undefined) throw new Error(`no file ${file}`);
+    return text;
+  },
+};
+
+const PREFLIGHT = ['static', 'secrets'];
+const LINUX = [...PREFLIGHT, 'test-part'];
+const PRODUCT = OBLIGATIONS.filter((name) => name !== 'resources-docker');
+const ALL = 'whole suite';
+
+interface Row {
+  readonly rule: string;
+  readonly changes: readonly string[] | undefined;
+  readonly jobs: readonly Obligation[] | readonly string[];
+  /** The Linux test files, or ALL for the whole suite; empty when test-part does not run. */
+  readonly tests: readonly string[] | typeof ALL;
+}
+
+const ROWS: readonly Row[] = [
+  // 1. Text only: no runtime matrix, no Windows; executable documents run their own test.
+  { rule: '1 prose with no reader', changes: ['docs/notes.md'], jobs: PREFLIGHT, tests: [] },
+  {
+    rule: '1 architecture register',
+    changes: ['docs/architecture/adr/0001.md'],
+    jobs: LINUX,
+    tests: ['test/architecture-register.test.mjs', 'test/requirements-register.test.mjs'],
+  },
+  {
+    rule: '1 glossary',
+    changes: ['docs/glossary.md'],
+    jobs: LINUX,
+    tests: ['test/glossary.test.mjs'],
+  },
+  {
+    rule: '1 requirements register',
+    changes: ['docs/requirements/core.md'],
+    jobs: LINUX,
+    tests: ['test/requirements-register.test.mjs'],
+  },
+  {
+    rule: '1 the README example of the router, and its packaging',
+    changes: ['packages/router/README.md'],
+    jobs: LINUX,
+    tests: [
+      'packages/core/test/packed.test.ts',
+      'packages/router/test/readme-example.test.ts',
+      'scripts/test/release.test.ts',
+      'test/config-packed-install.test.mjs',
+      'test/packed-install.test.mjs',
+    ].filter((file) => file in FILES),
+  },
+  {
+    rule: '1 a shipped licence: the packaging check',
+    changes: ['LICENSE'],
+    jobs: LINUX,
+    tests: [
+      'packages/core/test/packed.test.ts',
+      'scripts/test/release.test.ts',
+      'test/config-packed-install.test.mjs',
+      'test/packed-install.test.mjs',
+    ],
+  },
+  {
+    rule: '1 a root document read by a package test that reaches the root: Linux only',
+    changes: ['docs/architecture/README.md'],
+    jobs: LINUX,
+    tests: [
+      'packages/bench/test/directions.test.ts',
+      'test/architecture-register.test.mjs',
+      'test/requirements-register.test.mjs',
+    ],
+  },
+  // 2. Repository settings and delivery documents: the tests that read them, by search.
+  {
+    rule: '2 repository settings with no reader',
+    changes: ['.github/repository-settings.json'],
+    jobs: PREFLIGHT,
+    tests: [],
+  },
+  {
+    rule: '2 the package table, named only by an invented project in a package test',
+    changes: ['docs/delivery/packages.md'],
+    jobs: PREFLIGHT,
+    tests: [],
+  },
+  {
+    rule: '2 a delivery document a script test reads from the root',
+    changes: ['docs/delivery/table.md'],
+    jobs: LINUX,
+    tests: ['scripts/test/self-hosting.test.ts'],
+  },
+  {
+    rule: '2 data read by a script: the script counts as changed code',
+    changes: ['.claude/settings.json'],
+    jobs: LINUX,
+    tests: ['scripts/test/guard.test.ts'],
+  },
+  {
+    rule: '2 a script imported by a script: followed to the tests of both',
+    changes: ['scripts/words.ts'],
+    jobs: LINUX,
+    tests: ['scripts/test/guard.test.ts'],
+  },
+  {
+    rule: '2 a changed root test runs itself and what names it exactly, not a test/ pattern',
+    changes: ['test/glossary.test.mjs'],
+    jobs: LINUX,
+    tests: ['scripts/test/patterns.test.ts', 'test/glossary.test.mjs'],
+  },
+  // 3. Docker: the provider, its prerequisites and callers, not other packages.
+  {
+    rule: '3 the Docker provider',
+    changes: ['packages/resources/src/postgres-docker.ts'],
+    jobs: OBLIGATIONS,
+    tests: ALL,
+  },
+  {
+    rule: '3 another package',
+    changes: ['packages/router/src/router.ts'],
+    jobs: PRODUCT,
+    tests: ALL,
+  },
+  // 4. Python: its pinned requirements alone run the Python integration.
+  {
+    rule: '4 the Python requirements',
+    changes: ['.github/python/requirements.txt'],
+    jobs: [...PREFLIGHT, 'synthetic-suite'],
+    tests: [],
+  },
+  // 5. Windows: shared runtime code and its test support; the job inputs of Windows.
+  {
+    rule: '5 cross-package test support (the CLI world imports the supervisor support)',
+    changes: ['packages/supervisor/test/support/host-guard.ts'],
+    jobs: OBLIGATIONS,
+    tests: ALL,
+  },
+  {
+    rule: '5 the keeper runtime installer of both Windows jobs',
+    changes: ['scripts/keeper-runtime.ts'],
+    jobs: [...LINUX, 'windows-test-part', 'windows-proof'],
+    tests: ['scripts/test/keeper-runtime.test.ts'],
+  },
+  {
+    rule: '5 a script the Windows proof runs',
+    changes: ['scripts/windows-proof/run.ts'],
+    jobs: [...PREFLIGHT, 'windows-proof'],
+    tests: [],
+  },
+  {
+    rule: '5 data a Windows proof script reads, imported by a package test: the full set',
+    changes: ['scripts/windows-proof/names.txt'],
+    jobs: OBLIGATIONS,
+    tests: ALL,
+  },
+  {
+    rule: '5 script code a package test imports: the full set',
+    changes: ['scripts/windows-proof/table.ts'],
+    jobs: OBLIGATIONS,
+    tests: ALL,
+  },
+  // 6. Broad inputs.
+  ...['package.json', 'pnpm-lock.yaml', 'tsconfig.json', '.github/workflows/ci.yml'].map(
+    (file) => ({ rule: `6 ${file}`, changes: [file], jobs: OBLIGATIONS, tests: ALL }) as const,
+  ),
+  ...['scripts/ci/plan.ts', 'scripts/build-package.ts', '.githooks/pre-push'].map(
+    (file) => ({ rule: `6 ${file}`, changes: [file], jobs: OBLIGATIONS, tests: ALL }) as const,
+  ),
+  // 7. Unknown, unreadable, empty.
+  { rule: '7 an unknown path', changes: ['tools/new.ts'], jobs: OBLIGATIONS, tests: ALL },
+  { rule: '7 an unknown root file', changes: ['.npmrc'], jobs: OBLIGATIONS, tests: ALL },
+  { rule: '7 unreadable', changes: undefined, jobs: OBLIGATIONS, tests: ALL },
+  { rule: '7 empty', changes: [], jobs: OBLIGATIONS, tests: ALL },
+  // A union: the text change adds nothing to a package change.
+  {
+    rule: 'union of a document and a package',
+    changes: ['docs/glossary.md', 'packages/router/src/router.ts'],
+    jobs: PRODUCT,
+    tests: ALL,
+  },
+];
+
+test('select: one row per rule', () => {
+  for (const row of ROWS) {
+    const selection = select(row.changes, TOY);
+    const jobs = OBLIGATIONS.filter((name) => selection.jobs[name]);
+    assert.deepEqual(
+      jobs,
+      OBLIGATIONS.filter((name) => row.jobs.includes(name)),
+      row.rule,
+    );
+    const tests = selection.jobs['test-part'] ? (selection.linuxTests ?? ALL) : [];
+    assert.deepEqual(tests, row.tests, row.rule);
+    assert.ok(selection.reasons.length > 0, row.rule);
+  }
+});
+
+test('select: a tree it cannot read, or an explicit test that does not exist, runs broad', () => {
+  const unreadable: RepositoryTree = {
+    files: TOY.files,
+    read: () => {
+      throw new Error('EISDIR');
+    },
+  };
+  assert.equal(select(['docs/notes.md'], unreadable).jobs['windows-test-part'], true);
+  const withoutGlossaryTest: RepositoryTree = {
+    files: TOY.files.filter((file) => file !== 'test/glossary.test.mjs'),
+    read: TOY.read,
+  };
+  const selection = select(['docs/glossary.md'], withoutGlossaryTest);
+  assert.equal(selection.jobs['test-part'], true);
+  assert.equal(selection.linuxTests, null);
+  assert.equal(selection.jobs['windows-test-part'], false);
+});
+
+test('referencesOf: relative words, root words, package words and folder words', () => {
+  const names = (file: string, text: string) =>
+    referencesOf(file, text).map((reference) => `${reference.path}${reference.folder ? '/' : ''}`);
+  assert.deepEqual(names('test/a.test.mjs', "'../docs/glossary.md'"), [
+    'docs/glossary.md/',
+    'docs/glossary.md/',
+  ]);
+  assert.ok(names('test/a.test.mjs', "'../docs/architecture/'").includes('docs/architecture/'));
+  // A package file without a way to the root names paths of its own package only.
+  assert.deepEqual(names('packages/cli/test/x.ts', "'docs/delivery/packages.md'"), [
+    'packages/cli/docs/delivery/packages.md/',
+  ]);
+  // With the working folder or a relative word to the root, it names root paths too.
+  assert.ok(names('packages/cli/test/x.ts', "process.cwd(); 'docs/x.md'").includes('docs/x.md/'));
+  assert.ok(names('scripts/test/x.test.ts', "join(root, 'CHANGELOG.md')").includes('CHANGELOG.md'));
+  // A relative word that leaves the tree names nothing there; its bare form still counts.
+  assert.deepEqual(names('test/a.test.mjs', "'../../etc/passwd'"), ['etc/passwd/']);
+});
+
+// ---- Guards against the real repository ------------------------------------------------------
+
+const TRACKED = execFileSync('git', ['ls-files', '-z'], { cwd: ROOT, encoding: 'utf8' })
+  .split('\0')
+  .filter(Boolean);
+const REAL: RepositoryTree = {
+  files: TRACKED,
+  read: (file) => readFileSync(path.join(ROOT, file), 'utf8'),
+};
+
+test('guard: every test the rows name exists and runs in the suite', () => {
+  for (const file of [...DOCUMENT_CONTRACTS.flatMap((row) => row.tests), ...PACKAGING_TESTS]) {
+    assert.ok(TRACKED.includes(file), file);
+    assert.ok(isRunnableTest(file), file);
+  }
+});
+
+test('guard: every repository path ci.yml runs is broad, a package path, a test or a job input', () => {
+  // Comment lines name paths without running them.
+  const text = readFileSync(path.join(ROOT, '.github/workflows/ci.yml'), 'utf8')
+    .split('\n')
+    .filter((line) => !/^\s*#/.test(line))
+    .join('\n');
+  const named = new Set(
+    referencesOf('.github/workflows/ci.yml', text)
+      .map((reference) => reference.path)
+      .filter((name) => TRACKED.some((file) => file === name || file.startsWith(`${name}/`))),
+  );
+  assert.ok(named.has('scripts/keeper-runtime.ts'), 'the guard reads ci.yml');
+  for (const name of named) {
+    const covered =
+      isBroad(name) ||
+      name === 'packages' ||
+      name.startsWith('packages/') ||
+      isRunnableTest(name) ||
+      // A test pattern's folder: the files below it are tests and their support.
+      TRACKED.filter((file) => file.startsWith(`${name}/`)).every(
+        (file) => file.startsWith('test/') || file.includes('/test/'),
+      ) ||
+      JOB_INPUTS.some((row) =>
+        row.paths.endsWith('/') ? `${name}/`.startsWith(row.paths) : name === row.paths,
+      );
+    assert.ok(covered, `ci.yml runs ${name}, which no row of the selector covers`);
+  }
+});
+
+test('guard: the Docker packages hold the provider, its prerequisites, its tests and its callers', () => {
+  const manifest = (name: string) =>
+    JSON.parse(readFileSync(path.join(ROOT, 'packages', name, 'package.json'), 'utf8')) as {
+      name: string;
+      dependencies?: Record<string, string>;
+    };
+  const folders = TRACKED.filter((file) => /^packages\/[^/]+\/package\.json$/.test(file)).map(
+    (file) => file.split('/')[1] ?? '',
+  );
+  const folderOf = new Map(folders.map((folder) => [manifest(folder).name, folder]));
+  const dependenciesOf = (folder: string) =>
+    Object.keys(manifest(folder).dependencies ?? {})
+      .map((name) => folderOf.get(name))
+      .filter((name): name is string => name !== undefined);
+  const needed = new Set<string>(['resources']);
+  // The packages the Docker tests import, by package name or by a relative path.
+  const dockerTests = TRACKED.filter(
+    (file) =>
+      file.startsWith('packages/resources/test/') ||
+      file === 'packages/bench/test/resources-docker.test.ts',
+  );
+  for (const file of dockerTests) {
+    const text = readFileSync(path.join(ROOT, file), 'utf8');
+    for (const [, name] of text.matchAll(/from '(@temrax\/[^/']+)/g))
+      needed.add(folderOf.get(name ?? '') ?? `unknown ${name}`);
+    for (const reference of referencesOf(file, text))
+      if (/^packages\/[^/]+\//.test(reference.path) && TRACKED.includes(reference.path))
+        needed.add(reference.path.split('/')[1] ?? '');
+  }
+  for (const folder of [...needed])
+    for (const dependency of dependenciesOf(folder)) needed.add(dependency);
+  for (let grew = true; grew;) {
+    grew = false;
+    for (const folder of [...needed])
+      for (const dependency of dependenciesOf(folder))
+        if (!needed.has(dependency)) {
+          needed.add(dependency);
+          grew = true;
+        }
+  }
+  for (const folder of folders)
+    if (dependenciesOf(folder).includes('resources')) needed.add(folder);
+  for (const folder of needed) assert.ok(DOCKER_PACKAGES.includes(folder), folder);
+});
+
+test('real tree: the settings and delivery table of a merge run only the preflight', () => {
+  const selection = select(['.github/repository-settings.json', 'docs/delivery/packages.md'], REAL);
+  assert.deepEqual(
+    OBLIGATIONS.filter((name) => selection.jobs[name]),
+    ['static', 'secrets'],
+  );
+});
+
+test('real tree: documents run their contract tests on Linux, never Windows', () => {
+  for (const [file, expected] of [
+    ['docs/glossary.md', ['test/glossary.test.mjs']],
+    [
+      'docs/architecture/adr/0001-stacks.md',
+      ['test/architecture-register.test.mjs', 'test/requirements-register.test.mjs'],
+    ],
+    ['docs/requirements/core.md', ['test/requirements-register.test.mjs']],
+  ] as const) {
+    const selection = select([file], REAL);
+    assert.equal(selection.jobs['windows-test-part'], false, file);
+    assert.equal(selection.jobs['windows-proof'], false, file);
+    for (const test of expected) assert.ok(selection.linuxTests?.includes(test), `${file} ${test}`);
+  }
+  assert.ok(
+    select(['packages/router/README.md'], REAL).linuxTests?.includes(
+      'packages/router/test/readme-example.test.ts',
+    ),
+  );
+});

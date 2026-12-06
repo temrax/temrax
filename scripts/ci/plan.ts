@@ -14,19 +14,30 @@
 // (main-audit.yml audits it), and the merge group does the work. CI_MODE `queue` without that proof
 // is a contradiction: the plan fails.
 //
-// Merge groups get the full set in either mode, and so do pull requests in legacy mode. There is no
-// selection yet: everything is broad until a selector proves the input set of a job.
+// Merge groups, in either mode, and pull requests in legacy mode owe the jobs their change set
+// selects (scripts/ci/select.ts): the change from the merge group base, or from the pull request
+// base, to the commit of the run. `static` and `secrets` always run; an unreadable or empty change
+// set gives the full set.
 //
 // A failed plan writes no output. The jobs then run broad (they skip only on an explicit `false`)
 // and `ci-gate` is red.
 //
 // Threat model: the external boundary is the event file, the rules and pull request answers of the
-// GitHub API and the variable; each is read exactly, and any doubt fails the
-// plan. The token only reads.
+// GitHub API, the variable and the Git checkout of the commit under test; each is read exactly, and
+// any doubt fails the plan or, for the change set, runs broad. The token only reads.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync, readFileSync } from 'node:fs';
 
-import { OBLIGATIONS, type Admission, type Contract, type Mode, type Obligation } from './gate.ts';
+import {
+  OBLIGATIONS,
+  testFilesOutput,
+  testMatrixOutput,
+  type Admission,
+  type Contract,
+  type Mode,
+  type Obligation,
+} from './gate.ts';
+import { select, type RepositoryTree, type Selection } from './select.ts';
 
 const MAIN_BRANCH = 'main';
 const MAIN_REF = `refs/heads/${MAIN_BRANCH}`;
@@ -46,6 +57,10 @@ export interface PlanSources {
   rulesOfMain(): Promise<unknown>;
   /** The pull request as GitHub has it now (`pulls/{number}`), raw. */
   pullRequest(number: number): Promise<unknown>;
+  /** The paths that differ between two commits; undefined when Git cannot tell. */
+  changedPaths(base: string, head: string): Promise<readonly string[] | undefined>;
+  /** The repository at the commit of the run. */
+  tree(): RepositoryTree;
 }
 
 export interface PlanInput {
@@ -160,10 +175,15 @@ function jobsWith(required: boolean): Record<Obligation, boolean> {
   >;
 }
 
+/** The selection for the change from one commit to the commit of the run. */
+async function selectionOf(from: string, to: string, sources: PlanSources): Promise<Selection> {
+  return select(await sources.changedPaths(from, to), sources.tree());
+}
+
 /** Makes the contract of one run; throws PlanRefused on any doubt. */
 export async function plan(input: PlanInput, sources: PlanSources): Promise<Contract> {
   const sha = fullSha(input.sha, 'the commit of the run');
-  const base = { version: 1 as const, sha };
+  const base = { version: 2 as const, sha };
   switch (input.eventName) {
     case 'pull_request': {
       const pullRequest = readEventPullRequest(input.event);
@@ -176,20 +196,25 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
           mode,
           admission,
           jobs: jobsWith(false),
+          linuxTests: null,
           treeCheck: false,
           reasons: [
             `queue mode: admission only (${admission.reason}); the merge group runs the suites`,
           ],
         };
       }
+      // The commit of a pull request run is GitHub's merge of the head into the base: the change
+      // from the base of the event to it is the pull request, plus any later change of the base.
+      const selection = await selectionOf(pullRequest.baseSha, sha, sources);
       return {
         ...base,
         event: 'pull_request',
         mode,
         admission: null,
-        jobs: jobsWith(true),
+        jobs: selection.jobs,
+        linuxTests: selection.linuxTests,
         treeCheck: false,
-        reasons: ['legacy mode: the full set'],
+        reasons: ['legacy mode: the jobs the change set owes', ...selection.reasons],
       };
     }
     case 'merge_group': {
@@ -199,15 +224,17 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         throw new PlanRefused(`the merge group is not for ${MAIN_BRANCH}`);
       const head = fullSha(textAt(group, 'head_sha'), 'the merge group head');
       if (head !== sha) throw new PlanRefused('the commit of the run is not the merge group head');
-      fullSha(textAt(group, 'base_sha'), 'the merge group base');
+      const groupBase = fullSha(textAt(group, 'base_sha'), 'the merge group base');
+      const selection = await selectionOf(groupBase, head, sources);
       return {
         ...base,
         event: 'merge_group',
         mode: null,
         admission: null,
-        jobs: jobsWith(true),
+        jobs: selection.jobs,
+        linuxTests: selection.linuxTests,
         treeCheck: false,
-        reasons: ['merge group: the full set'],
+        reasons: ['merge group: the jobs the change set owes', ...selection.reasons],
       };
     }
     case 'push': {
@@ -223,6 +250,7 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
         mode,
         admission: null,
         jobs: jobsWith(legacy),
+        linuxTests: null,
         treeCheck: legacy,
         reasons: [
           legacy
@@ -236,11 +264,16 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
   }
 }
 
-/** The job outputs: the contract, one flag per obligation, the tree-check flag and the mode. */
+/**
+ * The job outputs: the contract, one flag per obligation, the Linux test files and their matrix,
+ * the tree-check flag and the mode.
+ */
 export function outputLines(contract: Contract): string[] {
   return [
     `contract=${JSON.stringify(contract)}`,
     ...OBLIGATIONS.map((name) => `${name}=${contract.jobs[name]}`),
+    `test-files=${testFilesOutput(contract)}`,
+    `test-matrix=${testMatrixOutput(contract)}`,
     `tree-check=${contract.treeCheck}`,
     `mode=${contract.mode ?? 'none'}`,
   ];
@@ -276,7 +309,27 @@ function liveSources(): PlanSources {
   return {
     rulesOfMain: () => read(`/rules/branches/${MAIN_BRANCH}?per_page=${RULES_PAGE}`),
     pullRequest: (number) => read(`/pulls/${number}`),
+    changedPaths: async (base, head) => gitChangedPaths(base, head),
+    tree: () => ({
+      files: gitOutput(['ls-files', '-z']).split('\0').filter(Boolean),
+      read: (path) => readFileSync(path, 'utf8'),
+    }),
   };
+}
+
+/**
+ * The paths that differ between two commits of the checkout (fetched in full); a rename counts as
+ * both paths. Undefined when either commit is missing or Git fails: the selection then runs broad.
+ */
+function gitChangedPaths(base: string, head: string): readonly string[] | undefined {
+  try {
+    for (const commit of [base, head]) gitOutput(['cat-file', '-e', `${commit}^{commit}`]);
+    return gitOutput(['diff', '--no-renames', '--name-only', '-z', base, head, '--'])
+      .split('\0')
+      .filter(Boolean);
+  } catch {
+    return undefined;
+  }
 }
 
 async function main(): Promise<void> {

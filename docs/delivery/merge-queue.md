@@ -31,12 +31,33 @@ every job runs, and `ci-gate` is red.
 | ------------------ | --------------------------------------------- | ------------------------------------------------------------ |
 | Draft pull request | nothing                                       | nothing                                                      |
 | Ready pull request | the full set; green `ci-gate` means it passed | admission only: open, not a draft, into `main`, current head |
-| `merge_group`      | the full set                                  | the full set; green `ci-gate` means it passed on the group   |
+| `merge_group`      | the selected jobs                             | the selected jobs; green `ci-gate` means they passed         |
 | Push to `main`     | the full set, unless `tree-check` verifies    | nothing in `ci.yml`; `main-audit.yml` audits the history     |
 
-The full set is every job above; there is no selection yet. The minimum the gate holds a plan to
-is the full set, on a merge group and on a pull request in legacy mode. A green `ci-gate` on a pull request in queue mode claims no suite;
-its summary says so.
+The minimum the gate holds a plan to is `static` and `secrets`, on a merge group and on a pull
+request in legacy mode. A green `ci-gate` on a pull request in queue mode claims no suite; its
+summary says so.
+
+## Selection
+
+`plan` selects the jobs from the change set: the diff from the merge group base (or the pull
+request base) to the commit of the run. The rules are `scripts/ci/select.ts`, each changed path by
+the first rule that matches:
+
+| Change                                                                                                                                           | Jobs                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Any `package.json`, the lock file, the workspace file, any `tsconfig`, the build scripts, `ci.yml`, `scripts/ci/**`, the hooks, `.gitattributes` | the full set                                                                                                                                  |
+| A Markdown file in a package's own folder (shipped prose)                                                                                        | as the next row, plus the packaging check                                                                                                     |
+| Any other path in a package                                                                                                                      | the whole Linux suite, Windows, `windows-proof`, `synthetic-suite`; `resources-docker` for the Docker provider, its prerequisites and callers |
+| Documents, settings, scripts and root tests outside the packages                                                                                 | the tests that read the path, found by search; a document runs on Linux only; a script reached by a package test gives the full set           |
+| `.github/python/requirements.txt`, `scripts/keeper-runtime.ts`, `scripts/windows-proof/**`                                                       | in addition the jobs that run them                                                                                                            |
+| Any other path, or an unreadable or empty change set                                                                                             | the full set                                                                                                                                  |
+
+The executable contracts of documents always run their own test: `docs/architecture/**` the
+architecture and requirements registers, `docs/glossary.md` the glossary test,
+`docs/requirements/**` the requirements register, `packages/router/README.md` the README example.
+A selection runs its Linux test files on both Node lines, in one part per 15 files and at most
+three. Everything else of the selection is in the run summary of `ci-gate`.
 
 Draft runs and ready runs of a pull request are in separate concurrency groups, so a draft run never
 cancels a ready one. Merge group and push runs have a group per commit and never cancel each other.
