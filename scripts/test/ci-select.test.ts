@@ -256,9 +256,14 @@ const ROWS: readonly Row[] = [
     tests: ALL,
   },
   // 6. Broad inputs.
-  ...['package.json', 'pnpm-lock.yaml', 'tsconfig.json', '.github/workflows/ci.yml'].map(
-    (file) => ({ rule: `6 ${file}`, changes: [file], jobs: OBLIGATIONS, tests: ALL }) as const,
-  ),
+  ...[
+    'package.json',
+    'packages/router/package.json',
+    'pnpm-lock.yaml',
+    'tsconfig.json',
+    'packages/router/tsconfig.build.json',
+    '.github/workflows/ci.yml',
+  ].map((file) => ({ rule: `6 ${file}`, changes: [file], jobs: OBLIGATIONS, tests: ALL }) as const),
   ...['scripts/ci/plan.ts', 'scripts/build-package.ts', '.githooks/pre-push'].map(
     (file) => ({ rule: `6 ${file}`, changes: [file], jobs: OBLIGATIONS, tests: ALL }) as const,
   ),
