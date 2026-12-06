@@ -21,3 +21,7 @@ build/
 
 # Short-lived copies of checked platform texts (scripts/checked-gh.ts)
 .checked-gh-*/
+
+# The pinned CPython runtime of the Windows keeper, put there by `node scripts/keeper-runtime.ts install`
+packages/keeper-win32-x64/runtime/
+packages/keeper-win32-x64/runtime.*.part/

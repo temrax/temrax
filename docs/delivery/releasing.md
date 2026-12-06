@@ -40,8 +40,10 @@ argument.
 ## Workflows
 
 - `ci.yml` job `release-dry-run` (not a required check) runs `pack`, `publish --dry-run` and
-  `suite` on every pull request and on `main`, except for the push of a verified squash merge
-  (next item). It holds no token and no OIDC permission.
+  `suite` on a pull request that changes the shipped sources, a manifest, the lock file or
+  workspace file, build configuration, the release tooling or this job (`scripts/ci/release-scope.ts`
+  decides from the pull request's own change list, and any doubt runs it), and on `main`, except
+  for the push of a verified squash merge (next item). It holds no token and no OIDC permission.
 - `ci.yml` job `tree-check` runs on a push to `main` only and reads only. When the pushed commit
   is the squash merge of a pull request, has exactly the tree of that pull request's head, contains
   the previous `main`, and the latest `CI` run of the pull request on that head succeeded, the push
