@@ -130,6 +130,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M4.30  | No second full CI run on `main` for a tree that was just green                             | –                                                                                                                                     | delivered | [104](https://github.com/temrax/temrax/pull/104)                                                 |
 | M4.30b | Tree check binds runs through the head branch                                              | –                                                                                                                                     | delivered | [106](https://github.com/temrax/temrax/pull/106)                                                 |
 | M4.31  | The release dry-run runs only for pull requests that can change it                         | –                                                                                                                                     | delivered | [107](https://github.com/temrax/temrax/pull/107)                                                 |
+| M4.27b | Read confinement profiles `strict` and `non-strict`, remembered qualification              | REQ-ROUTER-006, REQ-SEC-002, REQ-SEC-005, REQ-CONFIG-009                                                                              | delivered | [#98](https://github.com/temrax/temrax/pull/98)                                                  |
 
 ## Platform prototypes
 

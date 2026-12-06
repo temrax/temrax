@@ -6,6 +6,7 @@ import {
   claudeCliProvider,
   codexArgs,
   codexConfig,
+  codexNonStrictConfig,
   GLOB_DEPTH,
   decide,
   INSTRUCTIONS,
@@ -319,10 +320,12 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
   assert.deepEqual(h.commands[0]!.args, ['login', 'status', '-c', 'forced_login_method="chatgpt"']);
   assert.deepEqual(
     h.commands[1]!.args,
-    codexArgs(WORKDIR, 'example-gpt-large', 'high', {
-      deny: [],
-      denyNames: ['.git', '.env*', '*.pem', '*.key', 'id_*'],
-    }),
+    codexArgs(
+      WORKDIR,
+      'example-gpt-large',
+      'high',
+      codexConfig({ deny: [], denyNames: ['.git', '.env*', '*.pem', '*.key', 'id_*'] }),
+    ),
   );
   assert.equal(h.commands[1]!.executable, EXECUTABLE);
   for (const command of h.commands) assert.deepEqual(command.env, { PATH: '/usr/bin', KEEP: '1' });
@@ -330,6 +333,24 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
   const args = h.commands[1]!.args;
   assert.ok(args.includes('approval_policy="never"') && args.includes('web_search="disabled"'));
   assert.ok(!args.includes('-s') && !args.includes('--sandbox'));
+});
+
+test('codex-cli: the non-strict confinement runs the read-only profile with the named credentials denied', async () => {
+  const h = launcher([ran('Logged in using ChatGPT'), ran(codexStream('success'))]);
+  const credentials = ['/srv/example/keys.env', '/srv/example/codex/auth.json'];
+  const adapter = codexCliProvider({
+    executable: EXECUTABLE,
+    environment: { PATH: '/usr/bin' },
+    launch: h.launch,
+    modelEvidence: async () => ({ model: 'example-gpt-large', effort: 'high' }),
+    confinement: { kind: 'non-strict', credentials },
+  });
+  const result = await adapter.attempt(request({ model: 'example-gpt-large' }));
+  assert.equal(result.outcome, 'completed');
+  assert.deepEqual(
+    h.commands[1]!.args,
+    codexArgs(WORKDIR, 'example-gpt-large', 'high', codexNonStrictConfig(credentials)),
+  );
 });
 
 test('codex-cli: the login decides by exit code only, whatever either stream says', async () => {
@@ -380,10 +401,12 @@ test('codex-cli: the login decides by exit code only, whatever either stream say
 });
 
 test('codex-cli: the profile is an allow-list on every platform, with the subscription forced', () => {
-  const args = codexArgs('/work/checkout', 'example-gpt-large', 'high', {
-    deny: ['/srv/keys', 'C:\\keys\\example'],
-    denyNames: ['.git', '.env*'],
-  });
+  const args = codexArgs(
+    '/work/checkout',
+    'example-gpt-large',
+    'high',
+    codexConfig({ deny: ['/srv/keys', 'C:\\keys\\example'], denyNames: ['.git', '.env*'] }),
+  );
   const values = args.filter((_, index) => args[index - 1] === '-c');
   const profile = values.find((value) => value.startsWith('permissions.temrax_review='));
   assert.equal(
@@ -403,7 +426,7 @@ test('codex-cli: the profile is an allow-list on every platform, with the subscr
     'include_permissions_instructions=false',
     'include_environment_context=false',
     'features={apps=false,plugins=false,hooks=false,browser_use=false,browser_use_external=false,' +
-      'in_app_browser=false,computer_use=false,multi_agent=false,multi_agent_v2=false,memories=false,view_image=false,image_generation=false}',
+      'in_app_browser=false,computer_use=false,multi_agent=false,multi_agent_v2=false,memories=false,view_image=false,image_generation=false,windows_sandbox_service=false}',
     'approval_policy="never"',
     'web_search="disabled"',
   ])

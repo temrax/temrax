@@ -108,7 +108,7 @@ test(
       assert.equal(exit, leaky ? EXIT.jobBlocked : EXIT.passed);
       const record = JSON.parse(readFileSync(file, 'utf8')) as {
         schemaVersion: number;
-        readProfile: string;
+        readConfinement: string;
         probes: {
           channel: string;
           billing: string;
@@ -118,7 +118,7 @@ test(
         }[];
       };
       assert.equal(record.schemaVersion, 1);
-      assert.equal(record.readProfile, 'strict');
+      assert.equal(record.readConfinement, 'strict');
       assert.deepEqual(
         record.probes.map(({ channel, billing, model, passed }) => [
           channel,
@@ -161,6 +161,28 @@ test(
       assert.equal(JSON.parse(world.lines.at(-1)!).refusal, refusal);
       assert.equal(stub.calls().length, 0, refusal);
     }
+  },
+);
+
+test(
+  'a read confinement override needs a version-4 configuration: on an older one nothing starts',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    const exit = await run(
+      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'non-strict']),
+      world.host,
+    );
+    assert.equal(exit, EXIT.refused);
+    assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'config_refused');
+    assert.equal(stub.calls().length, 0);
+    assert.equal(
+      await run(
+        routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'loose']),
+        world.host,
+      ),
+      EXIT.refused,
+    );
   },
 );
 

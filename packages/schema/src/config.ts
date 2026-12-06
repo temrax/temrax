@@ -41,6 +41,16 @@ export const observationDefaults: ObservationSettings = Object.freeze({
   predicate: 'default',
 });
 
+/**
+ * What an absent `router.readConfinement` and `router.qualificationMaxAgeDays` mean: the `strict`
+ * read confinement, and a remembered qualification valid for 7 days. Version 4 may state them; no
+ * version fills them in.
+ */
+export const routerReadDefaults = Object.freeze({
+  readConfinement: 'strict',
+  qualificationMaxAgeDays: 7,
+} as const);
+
 /** Layer 1 of the execution section: versions 3 and 4, and slots of versions 1 and 2. */
 export const executionDefaults: ExecutionSettings = Object.freeze({
   slots: Object.freeze({

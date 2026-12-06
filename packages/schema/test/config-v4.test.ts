@@ -29,12 +29,22 @@ test('T2: the version-3 schema stays byte-identical and its example reads unchan
   assert.deepEqual(parseConfig(versionThree), JSON.parse(versionThree));
 });
 
-test('version 4 is version 3 plus the evidence section and nothing else', () => {
+test('version 4 is version 3 plus the evidence section and the two router read fields, nothing else', () => {
   const opened = structuredClone(schemaV4) as any;
   const frozen = structuredClone(schemaV3) as any;
   assert.equal(opened.properties.schemaVersion.const, 4);
   assert.equal(frozen.$defs.evidence, false);
   assert.equal(opened.$defs.evidence.additionalProperties, false);
+  assert.deepEqual(opened.$defs.router.properties.readConfinement, {
+    enum: ['strict', 'non-strict'],
+  });
+  assert.deepEqual(opened.$defs.router.properties.qualificationMaxAgeDays, {
+    type: 'integer',
+    minimum: 1,
+    maximum: 365,
+  });
+  delete opened.$defs.router.properties.readConfinement;
+  delete opened.$defs.router.properties.qualificationMaxAgeDays;
   for (const document of [opened, frozen]) {
     delete document.title;
     delete document.properties.schemaVersion;
@@ -292,4 +302,32 @@ test('the evidence defaults are complete, frozen and valid in version 4', () => 
       }),
     ),
   );
+});
+
+test('version 4 reads the read confinement and the qualification age of the router, and refuses other values', () => {
+  const router = (fields: Record<string, unknown>) => json({ schemaVersion: 4, router: fields });
+  for (const fields of [
+    { readConfinement: 'strict' },
+    { readConfinement: 'non-strict' },
+    { qualificationMaxAgeDays: 1 },
+    { qualificationMaxAgeDays: 365 },
+    { readConfinement: 'non-strict', qualificationMaxAgeDays: 30 },
+  ])
+    assert.deepEqual(parseConfig(router(fields)), JSON.parse(router(fields)));
+  for (const fields of [
+    { readConfinement: 'loose' },
+    { readConfinement: 'Strict' },
+    { readConfinement: null },
+    { qualificationMaxAgeDays: 0 },
+    { qualificationMaxAgeDays: 366 },
+    { qualificationMaxAgeDays: 1.5 },
+    { qualificationMaxAgeDays: '7' },
+  ])
+    refused(router(fields), 'invalid_document');
+  // Versions 1 to 3 know neither field.
+  for (const version of [1, 2, 3])
+    refused(
+      json({ schemaVersion: version, router: { readConfinement: 'strict' } }),
+      'invalid_document',
+    );
 });

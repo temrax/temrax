@@ -64,6 +64,8 @@ test(
     assert.equal(find(result, 'native.launcher')?.status, 'passed');
     assert.deepEqual(result.supportMatrix.launchers, ['native']);
     assert.deepEqual(world.listing(world.root), before);
+    // The remembered qualifications are listed, here none; listing them writes nothing.
+    assert.deepEqual(find(result, 'qualifications.codex')?.detail, { maxAgeDays: 7, entries: [] });
   },
 );
 

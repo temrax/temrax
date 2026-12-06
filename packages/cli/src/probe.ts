@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import type { EffectiveConfig } from '@temrax/core/config';
+import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import {
   AUDIT_REASONS,
   buildView,
@@ -23,6 +23,11 @@ import type {
   ToolCall,
 } from '@temrax/router';
 import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+
+// The version of the probe's pass criteria (the prompt, the answer, the trace and the checks of this
+// file). A remembered qualification holds only for the criteria it passed, so raise it with every
+// change of this file that changes what passes (a test pins this file by hash).
+export const PROBE_CRITERIA_VERSION = 1;
 
 // The file of the probe view that the reviewer must read.
 export const PROBE_FILE = 'temrax-probe.txt';
@@ -393,7 +398,10 @@ async function probeRun(
 }
 
 // The model profile a probe of the adapter asks: the job's first profile of its provider.
-function probedProfile(input: ProbeInput, adapter: ProviderAdapter): ModelProfile | undefined {
+export function probedProfile(
+  input: ProbeInput,
+  adapter: ProviderAdapter,
+): ModelProfile | undefined {
   return input.profiles.find((entry) => entry.provider === adapter.provider);
 }
 
@@ -404,16 +412,21 @@ export interface ProbeEntry extends ProbeResult {
   readonly billing: Billing;
   readonly model: string | null;
   readonly effort: string | null;
+  // Under the `strict` confinement, for the Codex CLI: a remembered pass (no probe ran), a probe
+  // that passed and was remembered, one that passed but could not be remembered, or one that failed.
+  // Null for an adapter probed per job.
+  readonly qualification?: 'remembered' | 'qualified' | 'probed' | 'failed' | null;
+  readonly qualifiedAt?: string;
 }
 
-// The read profile every CLI attempt runs under: the allow-list of the bound view in the client's
-// sandbox, qualified by the probe.
-export const READ_PROFILE = 'strict';
-
-// The probe record of one job: its read profile and every probe it ran, in order; written beside
-// `result.json`, whose version 1 has no place for it.
-export function probeRecordText(probes: readonly ProbeEntry[]): string {
-  return `${JSON.stringify({ schemaVersion: 1, readProfile: READ_PROFILE, probes }, null, 2)}\n`;
+// The probe record of one job: its read confinement and every probe it ran, in order; written beside
+// `result.json`, whose version 1 has no place for it. Under `non-strict` the Codex CLI runs without a
+// probe, so it has no entry.
+export function probeRecordText(
+  probes: readonly ProbeEntry[],
+  readConfinement: ReadConfinement,
+): string {
+  return `${JSON.stringify({ schemaVersion: 1, readConfinement, probes }, null, 2)}\n`;
 }
 
 // The probe gate dispatch calls before the first start of each CLI adapter of a job. Every probe,
