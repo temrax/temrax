@@ -316,15 +316,15 @@ two verify runs on one host wait for each other, a verify run and a pinned revie
 starter of the pinned review keeps `execution.slots.stateDir`; the field is read from the base
 configuration only.
 
-**Hosts with Smart App Control: no own-use runs yet.** Tier 1 plans the whole suite, and many of its
+**Hosts with Smart App Control: skipped tests.** Tier 1 plans the whole suite, and many of its
 tests build a helper of their own at run time, or a compiled toy executable. On a Windows host with
-Smart App Control on, Windows blocks each of these unsigned files, one by one, and a verify run
-only waits out their timeouts: it cannot end green there, and each block shows a security notice
-to the user ([record 0017](../architecture/adr/0017-platform-scope-and-installation.md): signed
-prebuilt helpers are still to come). Verify runs of own pull requests on such a host therefore wait for a follow-up
-package: tests that build helpers or compiled toy executables are skipped there by default, with an
-opt-in for an announced evidence run. Until that package merges, the stage row of `verify` stays
-`observing` with no run counted, and the count below starts with that package. Everything
+Smart App Control in enforce mode, Windows blocks each of these unsigned files, one by one, and shows
+a security notice to the user for each ([record 0017](../architecture/adr/0017-platform-scope-and-installation.md):
+signed prebuilt helpers are still to come). Since M4.26, every test file in which a test builds a
+helper or compiles a toy executable is skipped on such a host by default, with the reason in the
+test report, and runs in CI; setting `TEMRAX_HOST_HELPER_TESTS=1` runs them anyway, for an evidence
+run announced to the owner of the host. A skipped test is never counted as passed. The stage row of
+`verify` stays `observing`, and the count below starts with M4.26. Everything
 else in this section is the procedure for a host where the run can end.
 
 **Who, when and how.** The implementer of a pull request runs verify on the pull request's head,

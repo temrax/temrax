@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { nativeExecution } from '../src/execution.ts';
 import { inspect, start } from '../src/windows/index.ts';
+import { assertMayBuildExecutables, helperOptions } from './support/host-guard.ts';
 
 const windows = process.platform === 'win32';
 const system = (tool: string) => join(process.env.SystemRoot!, 'System32', tool);
@@ -16,6 +17,7 @@ const system = (tool: string) => join(process.env.SystemRoot!, 'System32', tool)
 // A supervised job must never open a window on the user's desktop. The probe asks the OS
 // for its console window: zero means a console without a window.
 function prepareProbe() {
+  assertMayBuildExecutables('compiling the console probe');
   const folder = mkdtempSync(join(tmpdir(), 'temrax-windows-console-'));
   const sid = /"(S-1-[0-9-]+)"\s*$/i.exec(
     execFileSync(system('whoami.exe'), ['/user', '/fo', 'csv', '/nh'], {
@@ -41,27 +43,31 @@ function prepareProbe() {
   return { folder, probe };
 }
 
-test('Windows streamed job and its child have no console window', { skip: !windows }, async () => {
-  const { folder, probe } = prepareProbe();
-  try {
-    const result = await nativeExecution(folder)({
-      executable: probe,
-      cwd: folder,
-      args: [],
-      env: { SystemRoot: process.env.SystemRoot! },
-      input: '',
-    });
-    assert.equal(result.confirmedEnd, true);
-    assert.equal(result.code, 0);
-    assert.equal(result.stdout, 'root=0 leaf=0');
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
-});
+test(
+  'Windows streamed job and its child have no console window',
+  helperOptions({ skip: !windows }),
+  async () => {
+    const { folder, probe } = prepareProbe();
+    try {
+      const result = await nativeExecution(folder)({
+        executable: probe,
+        cwd: folder,
+        args: [],
+        env: { SystemRoot: process.env.SystemRoot! },
+        input: '',
+      });
+      assert.equal(result.confirmedEnd, true);
+      assert.equal(result.code, 0);
+      assert.equal(result.stdout, 'root=0 leaf=0');
+    } finally {
+      rmSync(folder, { recursive: true, force: true });
+    }
+  },
+);
 
 test(
   'Windows file-output job and its child have no console window',
-  { skip: !windows },
+  helperOptions({ skip: !windows }),
   async () => {
     const { folder, probe } = prepareProbe();
     try {

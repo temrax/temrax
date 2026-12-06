@@ -15,6 +15,7 @@ import type { Check, DoctorReport } from '../src/doctor.ts';
 import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { gitPath, makeWorld, type World } from './support/world.ts';
+import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const passing = "import test from 'node:test';\ntest('adds', () => {});\n";
 const PROJECT = {
@@ -142,60 +143,64 @@ async function approveAndRun(world: StateWorld): Promise<Record<string, any>> {
   return world.line();
 }
 
-test('claim 8 at `temrax verify` and `doctor`: an invalid folder or unknown version stops both; the valid twin plans', async (t) => {
-  const refused: [string, unknown, string][] = [
-    ['a climbing name', config({ stateDir: '../example' }), 'invalid_document'],
-    ['a path', config({ stateDir: 'example/verify' }), 'invalid_document'],
-    ['upper case', config({ stateDir: 'Example' }), 'invalid_document'],
-    ['a device name', config({ stateDir: 'nul' }), 'invalid_document'],
-    [
-      'the field in version 3',
-      { ...config({ stateDir: 'example-verify' }), schemaVersion: 3 },
-      'invalid_document',
-    ],
-    [
-      'an unknown version',
-      { ...config({ stateDir: 'example-verify' }), schemaVersion: 5 },
-      'unsupported_version',
-    ],
-  ];
-  for (const [name, base, code] of refused) {
-    const world = stateWorld(t, base);
-    assert.equal(await world.verify('plan'), EXIT.domainBlocked, name);
-    const stopped = world.line();
-    assert.deepEqual(
-      [stopped.outcome, stopped.stage, stopped.reason, stopped.detail],
-      ['blocked', 'plan', 'configuration_refused', { code }],
-      name,
-    );
-    const configuration = await world.doctor();
-    assert.deepEqual(
-      [configuration.status, configuration.reason, configuration.detail],
-      ['blocked', 'configuration_refused', { code }],
-      name,
-    );
-    // No slot state folder was made, under any name.
-    assert.deepEqual(world.execution(), [], name);
-  }
-  // The valid twins: the field names verify's folder, or is absent and verify shares the section's.
-  for (const [base, folder] of [
-    [config({ stateDir: 'example-verify' }), 'example-verify'],
-    [config(), 'example-reviews'],
-    [{ schemaVersion: 4 }, 'default'],
-  ] as const) {
-    const world = stateWorld(t, base);
-    assert.equal(await world.verify('plan'), EXIT.passed, folder);
-    assert.equal(world.line().outcome, 'planned', folder);
-    const configuration = await world.doctor();
-    assert.deepEqual(
-      [configuration.status, configuration.detail.slotStateDir],
-      ['passed', folder],
-      folder,
-    );
-  }
-});
+test(
+  'claim 8 at `temrax verify` and `doctor`: an invalid folder or unknown version stops both; the valid twin plans',
+  helperOptions(),
+  async (t) => {
+    const refused: [string, unknown, string][] = [
+      ['a climbing name', config({ stateDir: '../example' }), 'invalid_document'],
+      ['a path', config({ stateDir: 'example/verify' }), 'invalid_document'],
+      ['upper case', config({ stateDir: 'Example' }), 'invalid_document'],
+      ['a device name', config({ stateDir: 'nul' }), 'invalid_document'],
+      [
+        'the field in version 3',
+        { ...config({ stateDir: 'example-verify' }), schemaVersion: 3 },
+        'invalid_document',
+      ],
+      [
+        'an unknown version',
+        { ...config({ stateDir: 'example-verify' }), schemaVersion: 5 },
+        'unsupported_version',
+      ],
+    ];
+    for (const [name, base, code] of refused) {
+      const world = stateWorld(t, base);
+      assert.equal(await world.verify('plan'), EXIT.domainBlocked, name);
+      const stopped = world.line();
+      assert.deepEqual(
+        [stopped.outcome, stopped.stage, stopped.reason, stopped.detail],
+        ['blocked', 'plan', 'configuration_refused', { code }],
+        name,
+      );
+      const configuration = await world.doctor();
+      assert.deepEqual(
+        [configuration.status, configuration.reason, configuration.detail],
+        ['blocked', 'configuration_refused', { code }],
+        name,
+      );
+      // No slot state folder was made, under any name.
+      assert.deepEqual(world.execution(), [], name);
+    }
+    // The valid twins: the field names verify's folder, or is absent and verify shares the section's.
+    for (const [base, folder] of [
+      [config({ stateDir: 'example-verify' }), 'example-verify'],
+      [config(), 'example-reviews'],
+      [{ schemaVersion: 4 }, 'default'],
+    ] as const) {
+      const world = stateWorld(t, base);
+      assert.equal(await world.verify('plan'), EXIT.passed, folder);
+      assert.equal(world.line().outcome, 'planned', folder);
+      const configuration = await world.doctor();
+      assert.deepEqual(
+        [configuration.status, configuration.detail.slotStateDir],
+        ['passed', folder],
+        folder,
+      );
+    }
+  },
+);
 
-test('the folder comes from the base, never from the candidate', async (t) => {
+test('the folder comes from the base, never from the candidate', helperOptions(), async (t) => {
   // A change of the rules alone is admitted and runs; the candidate names another folder, and the
   // base's own (none: the shared one; then one of verify's own) decides where the run holds its slot
   // and puts its job directories.
@@ -212,75 +217,83 @@ test('the folder comes from the base, never from the candidate', async (t) => {
   }
 });
 
-test('a verify run with its own folder does not wait for a holder of the shared folder; without it, it waits', async (t) => {
-  // A holder of the one load slot of the shared folder, as the pinned-review starter holds it; the
-  // run starts beside it, and the shared folder's queue is watched until a verify contender joins
-  // it or the run ends.
-  const race = async (world: StateWorld) => {
-    const slots = openSlots({
-      stateRoot: world.state,
-      settings: { ...executionDefaults, slots: { ...executionDefaults.slots, ...SHARED } },
-    });
-    const held = await slots.acquire({ request: 'load' }, { label: 'review' });
-    assert.equal(await world.verify('approve', ...APPROVE), EXIT.passed);
-    let settled = false;
-    const running = world
-      .verify('run', '--approval', world.line().approval)
-      .finally(() => (settled = true));
-    for (;;) {
-      const status = await slots.status();
-      if (status.waiting.some((entry) => entry.label === 'verify')) {
-        // Queued while the holder still holds the one slot; the run goes on once it lets go.
-        assert.deepEqual(
-          status.holds.map((entry) => entry.label),
-          ['review'],
-        );
-        await held.release();
-        return { queued: true, exit: await running };
+test(
+  'a verify run with its own folder does not wait for a holder of the shared folder; without it, it waits',
+  helperOptions(),
+  async (t) => {
+    // A holder of the one load slot of the shared folder, as the pinned-review starter holds it; the
+    // run starts beside it, and the shared folder's queue is watched until a verify contender joins
+    // it or the run ends.
+    const race = async (world: StateWorld) => {
+      const slots = openSlots({
+        stateRoot: world.state,
+        settings: { ...executionDefaults, slots: { ...executionDefaults.slots, ...SHARED } },
+      });
+      const held = await slots.acquire({ request: 'load' }, { label: 'review' });
+      assert.equal(await world.verify('approve', ...APPROVE), EXIT.passed);
+      let settled = false;
+      const running = world
+        .verify('run', '--approval', world.line().approval)
+        .finally(() => (settled = true));
+      for (;;) {
+        const status = await slots.status();
+        if (status.waiting.some((entry) => entry.label === 'verify')) {
+          // Queued while the holder still holds the one slot; the run goes on once it lets go.
+          assert.deepEqual(
+            status.holds.map((entry) => entry.label),
+            ['review'],
+          );
+          await held.release();
+          return { queued: true, exit: await running };
+        }
+        if (settled) {
+          // Ended without queueing: the holder is still the only one in the shared folder.
+          const after = await slots.status();
+          assert.deepEqual(
+            [after.holds.map((entry) => entry.label), after.waiting],
+            [['review'], []],
+          );
+          await held.release();
+          return { queued: false, exit: await running };
+        }
+        await new Promise((resolve) => setTimeout(resolve, 100));
       }
-      if (settled) {
-        // Ended without queueing: the holder is still the only one in the shared folder.
-        const after = await slots.status();
-        assert.deepEqual(
-          [after.holds.map((entry) => entry.label), after.waiting],
-          [['review'], []],
-        );
-        await held.release();
-        return { queued: false, exit: await running };
-      }
-      await new Promise((resolve) => setTimeout(resolve, 100));
-    }
-  };
+    };
 
-  // With the field: the run takes its own folder and passes while the shared slot stays held.
-  const own = stateWorld(t, config({ stateDir: 'example-verify' }));
-  assert.deepEqual(await race(own), { queued: false, exit: EXIT.passed });
-  assert.deepEqual(
-    [own.line().outcome, own.line().reason, own.line().stopped],
-    ['passed', null, null],
-  );
-  assert.deepEqual(own.execution(), ['example-reviews', 'example-verify']);
+    // With the field: the run takes its own folder and passes while the shared slot stays held.
+    const own = stateWorld(t, config({ stateDir: 'example-verify' }));
+    assert.deepEqual(await race(own), { queued: false, exit: EXIT.passed });
+    assert.deepEqual(
+      [own.line().outcome, own.line().reason, own.line().stopped],
+      ['passed', null, null],
+    );
+    assert.deepEqual(own.execution(), ['example-reviews', 'example-verify']);
 
-  // Without it: the run queues behind the same holder in the shared folder and passes only after
-  // the holder let go.
-  const waiting = stateWorld(t, config());
-  assert.deepEqual(await race(waiting), { queued: true, exit: EXIT.passed });
-  assert.deepEqual([waiting.line().outcome, waiting.line().reason], ['passed', null]);
-  assert.deepEqual(waiting.execution(), ['example-reviews']);
-});
+    // Without it: the run queues behind the same holder in the shared folder and passes only after
+    // the holder let go.
+    const waiting = stateWorld(t, config());
+    assert.deepEqual(await race(waiting), { queued: true, exit: EXIT.passed });
+    assert.deepEqual([waiting.line().outcome, waiting.line().reason], ['passed', null]);
+    assert.deepEqual(waiting.execution(), ['example-reviews']);
+  },
+);
 
-test('a link in place of the verify folder is never used as slot state', async (t) => {
-  const world = stateWorld(t, config({ stateDir: 'example-verify' }));
-  const elsewhere = join(world.root, 'elsewhere');
-  mkdirSync(elsewhere);
-  mkdirSync(join(world.state, 'execution'), { recursive: true });
-  symlinkSync(
-    elsewhere,
-    join(world.state, 'execution', 'example-verify'),
-    process.platform === 'win32' ? 'junction' : 'dir',
-  );
-  const ran = await approveAndRun(world);
-  assert.deepEqual([ran.outcome, ran.reason], ['blocked', 'interrupted']);
-  // Nothing was written through the link.
-  assert.deepEqual(readdirSync(elsewhere), []);
-});
+test(
+  'a link in place of the verify folder is never used as slot state',
+  helperOptions(),
+  async (t) => {
+    const world = stateWorld(t, config({ stateDir: 'example-verify' }));
+    const elsewhere = join(world.root, 'elsewhere');
+    mkdirSync(elsewhere);
+    mkdirSync(join(world.state, 'execution'), { recursive: true });
+    symlinkSync(
+      elsewhere,
+      join(world.state, 'execution', 'example-verify'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    const ran = await approveAndRun(world);
+    assert.deepEqual([ran.outcome, ran.reason], ['blocked', 'interrupted']);
+    // Nothing was written through the link.
+    assert.deepEqual(readdirSync(elsewhere), []);
+  },
+);

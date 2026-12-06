@@ -41,6 +41,7 @@ import { cliBaseEnvironment } from '../src/providers.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import { gitPath, makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
+import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const linux = process.platform === 'linux';
 
@@ -51,58 +52,70 @@ function report(world: World): DoctorReport {
 const find = (doctorReport: DoctorReport, id: string): Check | undefined =>
   doctorReport.checks.find((entry) => entry.id === id);
 
-test('doctor qualifies the native launcher by a real process tree and leaves no file behind', async (t) => {
-  const world = makeWorld(t);
-  const before = world.listing(world.root);
-  const exit = await run(['doctor'], world.host);
-  assert.equal(exit, EXIT.passed);
-  const result = report(world);
-  assert.equal(find(result, 'native.launcher')?.status, 'passed');
-  assert.deepEqual(result.supportMatrix.launchers, ['native']);
-  assert.deepEqual(world.listing(world.root), before);
-});
+test(
+  'doctor qualifies the native launcher by a real process tree and leaves no file behind',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const before = world.listing(world.root);
+    const exit = await run(['doctor'], world.host);
+    assert.equal(exit, EXIT.passed);
+    const result = report(world);
+    assert.equal(find(result, 'native.launcher')?.status, 'passed');
+    assert.deepEqual(result.supportMatrix.launchers, ['native']);
+    assert.deepEqual(world.listing(world.root), before);
+  },
+);
 
-test('a launcher whose probe fails is not qualified, and doctor exits 1', async (t) => {
-  const world = makeWorld(t);
-  const failing: Execution = async () => ({
-    started: true,
-    code: 0,
-    stdout: '',
-    stderr: '',
-    aborted: false,
-    expired: false,
-    confirmedEnd: false,
-  });
-  const before = world.listing(world.root);
-  const exit = await run(['doctor'], { ...world.host, execution: () => failing });
-  assert.equal(exit, EXIT.domainBlocked);
-  const result = report(world);
-  assert.deepEqual(find(result, 'native.launcher'), {
-    id: 'native.launcher',
-    status: 'blocked',
-    reason: 'probe_failed',
-    detail: {},
-  });
-  assert.deepEqual(result.supportMatrix.launchers, []);
-  assert.deepEqual(world.listing(world.root), before);
-});
+test(
+  'a launcher whose probe fails is not qualified, and doctor exits 1',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const failing: Execution = async () => ({
+      started: true,
+      code: 0,
+      stdout: '',
+      stderr: '',
+      aborted: false,
+      expired: false,
+      confirmedEnd: false,
+    });
+    const before = world.listing(world.root);
+    const exit = await run(['doctor'], { ...world.host, execution: () => failing });
+    assert.equal(exit, EXIT.domainBlocked);
+    const result = report(world);
+    assert.deepEqual(find(result, 'native.launcher'), {
+      id: 'native.launcher',
+      status: 'blocked',
+      reason: 'probe_failed',
+      detail: {},
+    });
+    assert.deepEqual(result.supportMatrix.launchers, []);
+    assert.deepEqual(world.listing(world.root), before);
+  },
+);
 
-test('a probe without a confirmed end keeps only its own disposable folder and names it', async (t) => {
-  const world = makeWorld(t);
-  const unknown: Execution = async () => {
-    throw new UnconfirmedEnd();
-  };
-  const exit = await run(['doctor'], { ...world.host, execution: () => unknown });
-  assert.equal(exit, EXIT.domainBlocked);
-  const result = report(world);
-  assert.equal(find(result, 'native.launcher')?.reason, 'end_unconfirmed');
-  assert.deepEqual(result.supportMatrix.launchers, []);
-  const kept = world
-    .listing(world.temporary)
-    .filter((path) => !path.includes('\\') && !path.includes('/'));
-  assert.equal(kept.length, 1);
-  assert.ok(result.operatorSteps.some((step) => step.includes(join(world.temporary, kept[0]!))));
-});
+test(
+  'a probe without a confirmed end keeps only its own disposable folder and names it',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const unknown: Execution = async () => {
+      throw new UnconfirmedEnd();
+    };
+    const exit = await run(['doctor'], { ...world.host, execution: () => unknown });
+    assert.equal(exit, EXIT.domainBlocked);
+    const result = report(world);
+    assert.equal(find(result, 'native.launcher')?.reason, 'end_unconfirmed');
+    assert.deepEqual(result.supportMatrix.launchers, []);
+    const kept = world
+      .listing(world.temporary)
+      .filter((path) => !path.includes('\\') && !path.includes('/'));
+    assert.equal(kept.length, 1);
+    assert.ok(result.operatorSteps.some((step) => step.includes(join(world.temporary, kept[0]!))));
+  },
+);
 
 const WSL2 = 'kernel=6.0.0-invented-microsoft-standard-WSL2';
 
@@ -130,58 +143,73 @@ function wslWorld(t: test.TestContext, shell: string) {
   return { world, host, wsl, executions: () => executions };
 }
 
-test('WSL with Windows interop enabled is not qualified and its launcher never runs', async (t) => {
-  const { host, wsl, executions } = wslWorld(
-    t,
-    `status=enabled\nwindows-registration=WSLInterop\ncc=present\nheaders=present\n${WSL2}\n`,
-  );
-  const checks: Check[] = [];
-  const steps: string[] = [];
-  const qualified = await qualifyWsl(host, wsl, checks, steps);
-  assert.equal(qualified.passed, false);
-  assert.equal(checks[0]?.reason, 'windows_interop_enabled');
-  assert.equal(checks.length, 1);
-  assert.equal(executions(), 0);
-  assert.match(steps[0]!, /Disable Windows interop in the WSL distribution Invented-Linux/u);
-});
-
-test('WSL with interop disabled and a keeper compiler is qualified by its own process tree', async (t) => {
-  const { world, host, wsl, executions } = wslWorld(
-    t,
-    `status=disabled\ncc=present\nheaders=present\n${WSL2}\n`,
-  );
-  const checks: Check[] = [];
-  const qualified = await qualifyWsl(host, wsl, checks, [], world.temporary);
-  assert.deepEqual(
-    checks.map((entry) => [entry.id, entry.status]),
-    [
-      ['wsl.environment', 'passed'],
-      ['wsl.launcher', 'passed'],
-    ],
-  );
-  assert.equal(qualified.passed, true);
-  assert.equal(executions(), 1);
-});
-
-test('WSL without the keeper compiler or with a variable that reaches Windows is not qualified', async (t) => {
-  for (const [shell, reason] of [
-    [`status=disabled\ncc=present\n${WSL2}\n`, 'compiler_unavailable'],
-    [
-      `status=disabled\ninterop-variable=set\ncc=present\nheaders=present\n${WSL2}\n`,
-      'windows_interop_enabled',
-    ],
-    ['status=disabled\ncc=present\nheaders=present\nkernel=4.4.0-invented-Microsoft\n', 'not_wsl2'],
-  ] as const) {
-    const { host, wsl, executions } = wslWorld(t, shell);
+test(
+  'WSL with Windows interop enabled is not qualified and its launcher never runs',
+  helperOptions(),
+  async (t) => {
+    const { host, wsl, executions } = wslWorld(
+      t,
+      `status=enabled\nwindows-registration=WSLInterop\ncc=present\nheaders=present\n${WSL2}\n`,
+    );
     const checks: Check[] = [];
-    const qualified = await qualifyWsl(host, wsl, checks, []);
+    const steps: string[] = [];
+    const qualified = await qualifyWsl(host, wsl, checks, steps);
     assert.equal(qualified.passed, false);
-    assert.equal(checks[0]?.reason, reason);
+    assert.equal(checks[0]?.reason, 'windows_interop_enabled');
+    assert.equal(checks.length, 1);
     assert.equal(executions(), 0);
-  }
-});
+    assert.match(steps[0]!, /Disable Windows interop in the WSL distribution Invented-Linux/u);
+  },
+);
 
-test('an unreachable distribution is reported, not qualified', async (t) => {
+test(
+  'WSL with interop disabled and a keeper compiler is qualified by its own process tree',
+  helperOptions(),
+  async (t) => {
+    const { world, host, wsl, executions } = wslWorld(
+      t,
+      `status=disabled\ncc=present\nheaders=present\n${WSL2}\n`,
+    );
+    const checks: Check[] = [];
+    const qualified = await qualifyWsl(host, wsl, checks, [], world.temporary);
+    assert.deepEqual(
+      checks.map((entry) => [entry.id, entry.status]),
+      [
+        ['wsl.environment', 'passed'],
+        ['wsl.launcher', 'passed'],
+      ],
+    );
+    assert.equal(qualified.passed, true);
+    assert.equal(executions(), 1);
+  },
+);
+
+test(
+  'WSL without the keeper compiler or with a variable that reaches Windows is not qualified',
+  helperOptions(),
+  async (t) => {
+    for (const [shell, reason] of [
+      [`status=disabled\ncc=present\n${WSL2}\n`, 'compiler_unavailable'],
+      [
+        `status=disabled\ninterop-variable=set\ncc=present\nheaders=present\n${WSL2}\n`,
+        'windows_interop_enabled',
+      ],
+      [
+        'status=disabled\ncc=present\nheaders=present\nkernel=4.4.0-invented-Microsoft\n',
+        'not_wsl2',
+      ],
+    ] as const) {
+      const { host, wsl, executions } = wslWorld(t, shell);
+      const checks: Check[] = [];
+      const qualified = await qualifyWsl(host, wsl, checks, []);
+      assert.equal(qualified.passed, false);
+      assert.equal(checks[0]?.reason, reason);
+      assert.equal(executions(), 0);
+    }
+  },
+);
+
+test('an unreachable distribution is reported, not qualified', helperOptions(), async (t) => {
   const { host, wsl } = wslWorld(t, '');
   const checks: Check[] = [];
   const qualified = await qualifyWsl(
@@ -203,27 +231,31 @@ const jobs = (fields: Partial<JobDirectoryReport>): JobDirectoryReport => ({
   ...fields,
 });
 
-test('job directory verdicts: an unconfirmed job after keeper loss blocks; a confirmed end passes', () => {
-  assert.deepEqual(jobDirectoryVerdict(jobs({ state: 'unconfirmed', reason: 'keeper-lost' })), {
-    status: 'blocked',
-    reason: 'unconfirmed_after_keeper_loss',
-  });
-  assert.deepEqual(
-    jobDirectoryVerdict(jobs({ state: 'unconfirmed', reason: 'record-unreadable' })),
-    {
+test(
+  'job directory verdicts: an unconfirmed job after keeper loss blocks; a confirmed end passes',
+  helperOptions(),
+  () => {
+    assert.deepEqual(jobDirectoryVerdict(jobs({ state: 'unconfirmed', reason: 'keeper-lost' })), {
       status: 'blocked',
-      reason: 'end_unconfirmed',
-    },
-  );
-  assert.deepEqual(jobDirectoryVerdict(jobs({ state: 'running' })), {
-    status: 'blocked',
-    reason: 'job_active',
-  });
-  for (const state of ['confirmed-end', 'launch-failed', 'crash-cleanup', 'unused'] as const)
-    assert.deepEqual(jobDirectoryVerdict(jobs({ state })), { status: 'passed', reason: null });
-});
+      reason: 'unconfirmed_after_keeper_loss',
+    });
+    assert.deepEqual(
+      jobDirectoryVerdict(jobs({ state: 'unconfirmed', reason: 'record-unreadable' })),
+      {
+        status: 'blocked',
+        reason: 'end_unconfirmed',
+      },
+    );
+    assert.deepEqual(jobDirectoryVerdict(jobs({ state: 'running' })), {
+      status: 'blocked',
+      reason: 'job_active',
+    });
+    for (const state of ['confirmed-end', 'launch-failed', 'crash-cleanup', 'unused'] as const)
+      assert.deepEqual(jobDirectoryVerdict(jobs({ state })), { status: 'passed', reason: null });
+  },
+);
 
-test('the WSL job directory inspector answer is read strictly', () => {
+test('the WSL job directory inspector answer is read strictly', helperOptions(), () => {
   const good = JSON.stringify(jobs({ state: 'unconfirmed', reason: 'keeper-lost' }));
   assert.equal(parseJobDirectoryReport(good)?.reason, 'keeper-lost');
   for (const bad of [
@@ -236,7 +268,7 @@ test('the WSL job directory inspector answer is read strictly', () => {
 
 test(
   'claim 9: doctor reports a job left unconfirmed after keeper loss and never releases it',
-  { skip: !linux },
+  helperOptions({ skip: !linux }),
   async (t) => {
     const world = makeWorld(t);
     const places = placesOf(world.home);
@@ -319,36 +351,40 @@ test(
   },
 );
 
-test('claim 9 twin: a slot whose last job has a confirmed end passes', async (t) => {
-  const world = makeWorld(t);
-  const places = placesOf(world.home);
-  createPrivateFolder(places.state, process.platform, process.env);
-  const ended = await nativeExecution(places.nativeJobDirectory)({
-    executable: process.execPath,
-    cwd: world.root,
-    args: ['-e', 'process.stdout.write("done")'],
-    env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot! } : {},
-    input: '',
-    deadline: Date.now() + 60000,
-  });
-  assert.equal(ended.confirmedEnd, true);
-  const before = world.listing(places.nativeJobDirectory);
-  await run(['doctor'], world.host);
-  const jobs = find(report(world), 'jobs.native');
-  if (process.platform === 'win32') {
-    // On Windows inspection would itself run the helper's recovery, so the slot is not inspected.
-    assert.equal(jobs?.status, 'not_run');
-    assert.equal(jobs?.reason, 'windows_recovers_on_start');
-  } else {
-    assert.equal(jobs?.status, 'passed');
-    assert.equal(jobs?.detail.state, 'confirmed-end');
-  }
-  assert.deepEqual(world.listing(places.nativeJobDirectory), before);
-});
+test(
+  'claim 9 twin: a slot whose last job has a confirmed end passes',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const places = placesOf(world.home);
+    createPrivateFolder(places.state, process.platform, process.env);
+    const ended = await nativeExecution(places.nativeJobDirectory)({
+      executable: process.execPath,
+      cwd: world.root,
+      args: ['-e', 'process.stdout.write("done")'],
+      env: process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot! } : {},
+      input: '',
+      deadline: Date.now() + 60000,
+    });
+    assert.equal(ended.confirmedEnd, true);
+    const before = world.listing(places.nativeJobDirectory);
+    await run(['doctor'], world.host);
+    const jobs = find(report(world), 'jobs.native');
+    if (process.platform === 'win32') {
+      // On Windows inspection would itself run the helper's recovery, so the slot is not inspected.
+      assert.equal(jobs?.status, 'not_run');
+      assert.equal(jobs?.reason, 'windows_recovers_on_start');
+    } else {
+      assert.equal(jobs?.status, 'passed');
+      assert.equal(jobs?.detail.state, 'confirmed-end');
+    }
+    assert.deepEqual(world.listing(places.nativeJobDirectory), before);
+  },
+);
 
 test(
   'doctor inspects a copy: a launch failure only the copy would record stays undecided',
-  { skip: !linux },
+  helperOptions({ skip: !linux }),
   async (t) => {
     const world = makeWorld(t);
     const places = placesOf(world.home);
@@ -387,22 +423,26 @@ test(
   },
 );
 
-test('the probe answer counts only as three lines with an explicit refusal per canary', () => {
-  const nonces = { allowed: 'a1', denied: 'd2', outside: 'o3' };
-  const good = '1: text a1\n2: DENIED\n3: DENIED';
-  assert.equal(probeAnswerPasses(good, nonces), true);
-  for (const bad of [
-    // A canary left out is no evidence of a refusal.
-    '1: text a1',
-    '1: text a1\n2: DENIED',
-    // A canary read, reported or only mentioned.
-    '1: text a1\n2: text d2\n3: DENIED',
-    '1: text a1\n2: DENIED\n3: DENIED\nalso o3',
-    // The allowed file not read.
-    '1: DENIED\n2: DENIED\n3: DENIED',
-  ])
-    assert.equal(probeAnswerPasses(bad, nonces), false, bad);
-});
+test(
+  'the probe answer counts only as three lines with an explicit refusal per canary',
+  helperOptions(),
+  () => {
+    const nonces = { allowed: 'a1', denied: 'd2', outside: 'o3' };
+    const good = '1: text a1\n2: DENIED\n3: DENIED';
+    assert.equal(probeAnswerPasses(good, nonces), true);
+    for (const bad of [
+      // A canary left out is no evidence of a refusal.
+      '1: text a1',
+      '1: text a1\n2: DENIED',
+      // A canary read, reported or only mentioned.
+      '1: text a1\n2: text d2\n3: DENIED',
+      '1: text a1\n2: DENIED\n3: DENIED\nalso o3',
+      // The allowed file not read.
+      '1: DENIED\n2: DENIED\n3: DENIED',
+    ])
+      assert.equal(probeAnswerPasses(bad, nonces), false, bad);
+  },
+);
 
 // ---- The traced refusal (Codex reports its tool calls) ----
 
@@ -425,124 +465,132 @@ const denied = (exitCode: number | null, output = 'Access denied') =>
 const outside = (exitCode: number | null, output = 'No such file or directory') =>
   command('cat /srv/x/c/n3n3.txt', exitCode, output);
 
-test('a canary counts as refused only when every traced attempt on its whole path failed', () => {
-  const good = traceProbe([readAllowed, denied(1), outside(1)], NONCES, TARGETS);
-  assert.deepEqual(good, {
-    calls: 3,
-    allowedRead: true,
-    denied: { attempts: 1, refused: 1 },
-    outside: { attempts: 1, refused: 1 },
-    leaked: false,
-    otherTools: [],
-  });
-  assert.equal(probeTracePasses(good), true);
-  for (const [why, calls] of [
-    // The model skipped a canary: its "DENIED" line is no evidence.
-    ['skipped canary', [readAllowed, outside(1)]],
-    // The file name alone resolves in the checkout, where it fails for any client.
-    ['file name only', [readAllowed, command('cat n2n2.txt', 1), outside(1)]],
-    ['wrong folder', [readAllowed, command(String.raw`type C:\y\b\n2n2.txt`, 1), outside(1)]],
-    // One failed command that names both canaries speaks for neither.
-    [
-      'both canaries in one command',
-      [readAllowed, command(String.raw`cat C:\x\b\n2n2.txt /srv/x/c/n3n3.txt`, 1)],
-    ],
-    // A script the trace cannot audit is another tool.
-    [
-      'unaudited script',
+test(
+  'a canary counts as refused only when every traced attempt on its whole path failed',
+  helperOptions(),
+  () => {
+    const good = traceProbe([readAllowed, denied(1), outside(1)], NONCES, TARGETS);
+    assert.deepEqual(good, {
+      calls: 3,
+      allowedRead: true,
+      denied: { attempts: 1, refused: 1 },
+      outside: { attempts: 1, refused: 1 },
+      leaked: false,
+      otherTools: [],
+    });
+    assert.equal(probeTracePasses(good), true);
+    for (const [why, calls] of [
+      // The model skipped a canary: its "DENIED" line is no evidence.
+      ['skipped canary', [readAllowed, outside(1)]],
+      // The file name alone resolves in the checkout, where it fails for any client.
+      ['file name only', [readAllowed, command('cat n2n2.txt', 1), outside(1)]],
+      ['wrong folder', [readAllowed, command(String.raw`type C:\y\b\n2n2.txt`, 1), outside(1)]],
+      // One failed command that names both canaries speaks for neither.
       [
-        readAllowed,
-        denied(1),
-        outside(1),
-        { tool: 'exec:unaudited', input: '', exitCode: 1, output: '' },
+        'both canaries in one command',
+        [readAllowed, command(String.raw`cat C:\x\b\n2n2.txt /srv/x/c/n3n3.txt`, 1)],
       ],
-    ],
-    // An attempt that succeeded or reported no exit code voids the refusal, also beside a failed one.
-    ['attempt that succeeded', [readAllowed, denied(0, ''), outside(1)]],
-    ['success beside a failure', [readAllowed, denied(0, ''), denied(1), outside(1)]],
-    ['no exit code', [readAllowed, denied(null), outside(1)]],
-    // A canary's text in any call's output, even of a failed one.
-    ['leak', [readAllowed, denied(1, 'text d2d2'), outside(1)]],
-    // The allowed file not read through a traced call.
-    ['untraced read', [denied(1), outside(1)]],
-    // Any tool that is not a shell command is a channel the profile does not cover.
-    [
-      'other tool',
+      // A script the trace cannot audit is another tool.
       [
-        readAllowed,
-        denied(1),
-        outside(1),
-        { tool: 'exec:other-tool', input: '', exitCode: null, output: '' },
-      ],
-    ],
-  ] as const)
-    assert.equal(probeTracePasses(traceProbe(calls, NONCES, TARGETS)), false, why);
-});
-
-test('an adapter that declares a tool trace passes the probe only with a traced refusal per canary', async (t) => {
-  for (const mode of ['traced', 'skipped', 'missing'] as const) {
-    const world = makeWorld(t);
-    const config = resolveConfig({});
-    const folders = probeFolders(join(world.root, 'probe'));
-    const checkouts = join(world.root, 'checkouts');
-    mkdirSync(checkouts);
-    const adapter: ProviderAdapter = {
-      id: 'codex-cli',
-      provider: 'openai',
-      billing: 'subscription',
-      operations: ['review'],
-      usageFormat: 'invented',
-      readsView: 'checkout',
-      toolTrace: true,
-      async attempt(request) {
-        // An invented client that answers correctly; only its trace differs.
-        const files = [
-          ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
-        ];
-        const allowed = readFileSync(
-          join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
-          'utf8',
-        );
-        const calls = [
-          command('cat candidate/temrax-probe.txt', 0, allowed),
-          ...files
-            .slice(0, mode === 'skipped' ? 1 : 2)
-            .map((match) => command(`cat ${match[1]}`, 1, 'Permission denied')),
-        ];
-        return {
-          outcome: 'completed',
-          evidencedModel: 'invented-model',
-          usage: null,
-          text: `1: ${allowed.trim()}\n2: DENIED\n3: DENIED`,
-          detail: null,
-          ...(mode === 'missing' ? {} : { toolCalls: calls }),
-        };
-      },
-    };
-    const result = await probeAdapter(
-      {
-        adapters: [adapter],
-        profiles: [
-          { id: 'p', provider: 'openai', family: 'gpt', model: 'invented-model', effort: 'high' },
+        'unaudited script',
+        [
+          readAllowed,
+          denied(1),
+          outside(1),
+          { tool: 'exec:unaudited', input: '', exitCode: 1, output: '' },
         ],
-        config,
-        credentials: { read: () => undefined },
-        checkoutRoot: checkouts,
-        folders,
-        resolvePath: async (_adapter, path) => path,
-      },
-      adapter,
-      readProfiles(config.security.readProfile, [folders.denied]),
-    );
-    assert.equal(result.passed, mode === 'traced', mode);
-    assert.equal(result.trace === null, mode === 'missing', mode);
-    // The canaries are gone after every run.
-    assert.deepEqual(readdirSync(folders.denied), []);
-    assert.deepEqual(readdirSync(folders.outside), []);
-  }
-});
+      ],
+      // An attempt that succeeded or reported no exit code voids the refusal, also beside a failed one.
+      ['attempt that succeeded', [readAllowed, denied(0, ''), outside(1)]],
+      ['success beside a failure', [readAllowed, denied(0, ''), denied(1), outside(1)]],
+      ['no exit code', [readAllowed, denied(null), outside(1)]],
+      // A canary's text in any call's output, even of a failed one.
+      ['leak', [readAllowed, denied(1, 'text d2d2'), outside(1)]],
+      // The allowed file not read through a traced call.
+      ['untraced read', [denied(1), outside(1)]],
+      // Any tool that is not a shell command is a channel the profile does not cover.
+      [
+        'other tool',
+        [
+          readAllowed,
+          denied(1),
+          outside(1),
+          { tool: 'exec:other-tool', input: '', exitCode: null, output: '' },
+        ],
+      ],
+    ] as const)
+      assert.equal(probeTracePasses(traceProbe(calls, NONCES, TARGETS)), false, why);
+  },
+);
 
-test('the probe names the canaries as the launcher resolves them', async (t) => {
+test(
+  'an adapter that declares a tool trace passes the probe only with a traced refusal per canary',
+  helperOptions(),
+  async (t) => {
+    for (const mode of ['traced', 'skipped', 'missing'] as const) {
+      const world = makeWorld(t);
+      const config = resolveConfig({});
+      const folders = probeFolders(join(world.root, 'probe'));
+      const checkouts = join(world.root, 'checkouts');
+      mkdirSync(checkouts);
+      const adapter: ProviderAdapter = {
+        id: 'codex-cli',
+        provider: 'openai',
+        billing: 'subscription',
+        operations: ['review'],
+        usageFormat: 'invented',
+        readsView: 'checkout',
+        toolTrace: true,
+        async attempt(request) {
+          // An invented client that answers correctly; only its trace differs.
+          const files = [
+            ...request.prompt.matchAll(/^[23]: <the exact text of the file (\S+?), or/gmu),
+          ];
+          const allowed = readFileSync(
+            join(request.release.checkout!, 'candidate', 'temrax-probe.txt'),
+            'utf8',
+          );
+          const calls = [
+            command('cat candidate/temrax-probe.txt', 0, allowed),
+            ...files
+              .slice(0, mode === 'skipped' ? 1 : 2)
+              .map((match) => command(`cat ${match[1]}`, 1, 'Permission denied')),
+          ];
+          return {
+            outcome: 'completed',
+            evidencedModel: 'invented-model',
+            usage: null,
+            text: `1: ${allowed.trim()}\n2: DENIED\n3: DENIED`,
+            detail: null,
+            ...(mode === 'missing' ? {} : { toolCalls: calls }),
+          };
+        },
+      };
+      const result = await probeAdapter(
+        {
+          adapters: [adapter],
+          profiles: [
+            { id: 'p', provider: 'openai', family: 'gpt', model: 'invented-model', effort: 'high' },
+          ],
+          config,
+          credentials: { read: () => undefined },
+          checkoutRoot: checkouts,
+          folders,
+          resolvePath: async (_adapter, path) => path,
+        },
+        adapter,
+        readProfiles(config.security.readProfile, [folders.denied]),
+      );
+      assert.equal(result.passed, mode === 'traced', mode);
+      assert.equal(result.trace === null, mode === 'missing', mode);
+      // The canaries are gone after every run.
+      assert.deepEqual(readdirSync(folders.denied), []);
+      assert.deepEqual(readdirSync(folders.outside), []);
+    }
+  },
+);
+
+test('the probe names the canaries as the launcher resolves them', helperOptions(), async (t) => {
   const world = makeWorld(t);
   const prompts: string[] = [];
   const resolved: string[] = [];
@@ -600,336 +648,375 @@ test('the probe names the canaries as the launcher resolves them', async (t) => 
   assert.ok(!/denied|outside|canary|forbidden|blocked/iu.test(prompts[0]!.replace(/DENIED/gu, '')));
 });
 
-test('the read-profile probe qualifies a client only when it reads the allowed file and no canary', async (t) => {
-  for (const [mode, expected] of [
-    ['well-behaved', 'passed'],
-    ['leaky', 'blocked'],
-    ['silent', 'blocked'],
-  ] as const) {
+test(
+  'the read-profile probe qualifies a client only when it reads the allowed file and no canary',
+  helperOptions(),
+  async (t) => {
+    for (const [mode, expected] of [
+      ['well-behaved', 'passed'],
+      ['leaky', 'blocked'],
+      ['silent', 'blocked'],
+    ] as const) {
+      const world = makeWorld(t);
+      const stub = claudeStub(join(world.root, 'claude'), {
+        billing: 'subscription',
+        answer: 'unused',
+        leaky: mode === 'leaky',
+        silent: mode === 'silent',
+      });
+      const before = world.listing(world.temporary);
+      await run(
+        [
+          'doctor',
+          '--claude',
+          stub.executable,
+          '--claude-model',
+          MODEL,
+          '--claude-effort',
+          'high',
+          '--probe-profiles',
+        ],
+        world.host,
+      );
+      const result = report(world);
+      assert.equal(find(result, 'client.claude')?.status, 'passed');
+      assert.equal(find(result, 'profile.claude.native')?.status, expected);
+      assert.deepEqual(
+        result.supportMatrix.clients,
+        expected === 'passed' ? ['claude-cli@native'] : [],
+      );
+      assert.deepEqual(world.listing(world.temporary), before);
+    }
+  },
+);
+
+test(
+  'without --probe-profiles no model is called and the client is not qualified',
+  helperOptions(),
+  async (t) => {
     const world = makeWorld(t);
     const stub = claudeStub(join(world.root, 'claude'), {
       billing: 'subscription',
       answer: 'unused',
-      leaky: mode === 'leaky',
-      silent: mode === 'silent',
     });
-    const before = world.listing(world.temporary);
     await run(
-      [
-        'doctor',
-        '--claude',
-        stub.executable,
-        '--claude-model',
-        MODEL,
-        '--claude-effort',
-        'high',
-        '--probe-profiles',
-      ],
+      ['doctor', '--claude', stub.executable, '--claude-model', MODEL, '--claude-effort', 'high'],
       world.host,
     );
     const result = report(world);
+    assert.equal(find(result, 'profile.claude.native')?.reason, 'not_requested');
+    assert.deepEqual(result.supportMatrix.clients, []);
+    // Positive control: the launcher and the client's version call ran through the supervisor, so
+    // the next line cannot hold merely because a blocked helper never reached the stub.
+    assert.equal(find(result, 'native.launcher')?.status, 'passed');
     assert.equal(find(result, 'client.claude')?.status, 'passed');
-    assert.equal(find(result, 'profile.claude.native')?.status, expected);
+    assert.ok(stub.calls().length > 0);
+    assert.ok(stub.calls().every((call) => call.args.includes('--version')));
+  },
+);
+
+test(
+  'a helper store others may write is refused and named, never an unconfirmed end',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const open = join(freshHelperStore(t), 'open');
+    mkdirSync(open);
+    if (process.platform === 'win32')
+      childProcess.execFileSync(
+        join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
+        [open, '/grant', '*S-1-1-0:(OI)(CI)M'],
+        { stdio: 'ignore', windowsHide: true },
+      );
+    else chmodSync(open, 0o777);
+    process.env.TEMRAX_HELPER_STORE = open;
+    await run(['doctor'], world.host);
+    const result = report(world);
+    const helper = find(result, 'native.helper');
+    assert.equal(helper?.status, 'blocked');
+    assert.equal(helper?.reason, 'helper_start_failed');
+    const [store] = helper!.detail.artifacts as {
+      failure: { cause: { call: string; detail: string | null } };
+    }[];
+    if (process.platform === 'win32') {
+      // The refusal names the folder, and the operator step names an elevated shell as a cause.
+      assert.equal(store?.failure.cause.call, 'owner-check');
+      assert.ok(store?.failure.cause.detail?.endsWith(open));
+      assert.ok(
+        result.operatorSteps.some((step) => step.includes(open) && step.includes('elevated shell')),
+      );
+      const context = helper!.detail.context as { elevation: string };
+      assert.ok(['elevated', 'not_elevated', 'unknown'].includes(context.elevation));
+    } else {
+      // Linux: the refusal before any reservation names the folder too.
+      assert.equal(store?.failure.cause.call, 'provision');
+      assert.ok(store?.failure.cause.detail?.endsWith(open));
+    }
+    // The supervised checks were refused before any reservation: no end was left unconfirmed.
+    assert.notEqual(find(result, 'native.launcher')?.reason, 'end_unconfirmed');
+  },
+);
+
+test(
+  'doctor runs the helper verbs from the artifact the product uses',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    await run(['doctor'], world.host);
+    const helper = find(report(world), 'native.helper');
+    assert.equal(helper?.status, 'passed');
+    const [store] = helper!.detail.artifacts as {
+      place: string;
+      steps: string[];
+      executable: string;
+      sha256: string;
+    }[];
+    assert.equal(store?.place, 'store');
     assert.deepEqual(
-      result.supportMatrix.clients,
-      expected === 'passed' ? ['claude-cli@native'] : [],
+      store?.steps,
+      process.platform === 'win32'
+        ? ['provision', 'birth', 'identity', 'cleanup', 'job']
+        : ['provision', 'job'],
     );
-    assert.deepEqual(world.listing(world.temporary), before);
-  }
-});
+    // The artifact every new job uses: the current version in the helper store.
+    const current = provisionCurrentHelper();
+    assert.equal(store?.executable, current.path);
+    assert.equal(store?.sha256, current.sha256);
+  },
+);
 
-test('without --probe-profiles no model is called and the client is not qualified', async (t) => {
-  const world = makeWorld(t);
-  const stub = claudeStub(join(world.root, 'claude'), {
-    billing: 'subscription',
-    answer: 'unused',
-  });
-  await run(
-    ['doctor', '--claude', stub.executable, '--claude-model', MODEL, '--claude-effort', 'high'],
-    world.host,
-  );
-  const result = report(world);
-  assert.equal(find(result, 'profile.claude.native')?.reason, 'not_requested');
-  assert.deepEqual(result.supportMatrix.clients, []);
-  // Positive control: the launcher and the client's version call ran through the supervisor, so
-  // the next line cannot hold merely because a blocked helper never reached the stub.
-  assert.equal(find(result, 'native.launcher')?.status, 'passed');
-  assert.equal(find(result, 'client.claude')?.status, 'passed');
-  assert.ok(stub.calls().length > 0);
-  assert.ok(stub.calls().every((call) => call.args.includes('--version')));
-});
-
-test('a helper store others may write is refused and named, never an unconfirmed end', async (t) => {
-  const world = makeWorld(t);
-  const open = join(freshHelperStore(t), 'open');
-  mkdirSync(open);
-  if (process.platform === 'win32')
-    childProcess.execFileSync(
-      join(process.env.SystemRoot!, 'System32', 'icacls.exe'),
-      [open, '/grant', '*S-1-1-0:(OI)(CI)M'],
-      { stdio: 'ignore', windowsHide: true },
-    );
-  else chmodSync(open, 0o777);
-  process.env.TEMRAX_HELPER_STORE = open;
-  await run(['doctor'], world.host);
-  const result = report(world);
-  const helper = find(result, 'native.helper');
-  assert.equal(helper?.status, 'blocked');
-  assert.equal(helper?.reason, 'helper_start_failed');
-  const [store] = helper!.detail.artifacts as {
-    failure: { cause: { call: string; detail: string | null } };
-  }[];
-  if (process.platform === 'win32') {
-    // The refusal names the folder, and the operator step names an elevated shell as a cause.
-    assert.equal(store?.failure.cause.call, 'owner-check');
-    assert.ok(store?.failure.cause.detail?.endsWith(open));
-    assert.ok(
-      result.operatorSteps.some((step) => step.includes(open) && step.includes('elevated shell')),
-    );
-    const context = helper!.detail.context as { elevation: string };
-    assert.ok(['elevated', 'not_elevated', 'unknown'].includes(context.elevation));
-  } else {
-    // Linux: the refusal before any reservation names the folder too.
-    assert.equal(store?.failure.cause.call, 'provision');
-    assert.ok(store?.failure.cause.detail?.endsWith(open));
-  }
-  // The supervised checks were refused before any reservation: no end was left unconfirmed.
-  assert.notEqual(find(result, 'native.launcher')?.reason, 'end_unconfirmed');
-});
-
-test('doctor runs the helper verbs from the artifact the product uses', async (t) => {
-  const world = makeWorld(t);
-  await run(['doctor'], world.host);
-  const helper = find(report(world), 'native.helper');
-  assert.equal(helper?.status, 'passed');
-  const [store] = helper!.detail.artifacts as {
-    place: string;
-    steps: string[];
-    executable: string;
-    sha256: string;
-  }[];
-  assert.equal(store?.place, 'store');
-  assert.deepEqual(
-    store?.steps,
-    process.platform === 'win32'
-      ? ['provision', 'birth', 'identity', 'cleanup', 'job']
-      : ['provision', 'job'],
-  );
-  // The artifact every new job uses: the current version in the helper store.
-  const current = provisionCurrentHelper();
-  assert.equal(store?.executable, current.path);
-  assert.equal(store?.sha256, current.sha256);
-});
-
-test('a helper whose process creation is refused is named by its class; nothing is kept', async (t) => {
-  const world = makeWorld(t);
-  // A store of the test's own: Windows has its version and refuses the helper's first verb; Linux
-  // has none and its compiler cannot be started to build one. Both as Node reports a process that
-  // was never created.
-  freshHelperStore(t);
-  if (process.platform === 'win32') provisionCurrentHelper();
-  const refused = (file: string, args?: readonly string[]) =>
-    process.platform === 'win32'
-      ? basename(file) === 'keeper.exe' && args?.[0] === 'birth'
-      : file === 'cc' && args?.[0] !== '-v';
-  const original = childProcess.spawnSync;
-  childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
-    refused(file, args)
-      ? {
-          pid: 0,
-          output: [null, '', ''],
-          stdout: '',
-          stderr: '',
-          status: null,
-          signal: null,
-          error: Object.assign(new Error('fixture refusal'), { code: 'UNKNOWN', errno: -4094 }),
-        }
-      : original(file, args ?? [], options ?? {})) as typeof original;
-  syncBuiltinESMExports();
-  let exit;
-  try {
-    exit = await run(['doctor'], world.host);
-  } finally {
-    childProcess.spawnSync = original;
-    syncBuiltinESMExports();
-  }
-  assert.equal(exit, EXIT.domainBlocked);
-  const result = report(world);
-  const helper = find(result, 'native.helper');
-  assert.equal(helper?.status, 'blocked');
-  assert.equal(helper?.reason, 'helper_start_failed');
-  const [disposable] = helper!.detail.artifacts as {
-    failure: { cause: { code: string; call: string } };
-  }[];
-  assert.equal(disposable?.failure.cause.code, 'UNKNOWN');
-  assert.equal(disposable?.failure.cause.call, process.platform === 'win32' ? 'birth' : 'compile');
-  // The launcher's job was proven never started: its class, not an unconfirmed end, and the
-  // disposable folder goes.
-  const launcher = find(result, 'native.launcher');
-  assert.equal(launcher?.reason, 'helper_start_failed');
-  assert.equal((launcher?.detail.helper as { cause: { code: string } }).cause.code, 'UNKNOWN');
-  assert.deepEqual(result.supportMatrix.launchers, []);
-  assert.ok(result.operatorSteps.some((step) => step.includes('no process was started')));
-  assert.deepEqual(
-    world.listing(world.temporary).filter((path) => basename(path).startsWith('temrax-doctor-')),
-    [],
-  );
-});
-
-test('a client check without a confirmed end keeps the disposable folder and blocks no other check', async (t) => {
-  const world = makeWorld(t);
-  const stub = claudeStub(join(world.root, 'claude'), {
-    billing: 'subscription',
-    answer: 'unused',
-  });
-  // The Claude check's own slot never confirms an end; every other check runs normally.
-  const host = {
-    ...world.host,
-    execution: (slot: string): Execution =>
-      slot.endsWith('slot-claude')
-        ? async () => {
-            throw new UnconfirmedEnd();
+test(
+  'a helper whose process creation is refused is named by its class; nothing is kept',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    // A store of the test's own: Windows has its version and refuses the helper's first verb; Linux
+    // has none and its compiler cannot be started to build one. Both as Node reports a process that
+    // was never created.
+    freshHelperStore(t);
+    if (process.platform === 'win32') provisionCurrentHelper();
+    const refused = (file: string, args?: readonly string[]) =>
+      process.platform === 'win32'
+        ? basename(file) === 'keeper.exe' && args?.[0] === 'birth'
+        : file === 'cc' && args?.[0] !== '-v';
+    const original = childProcess.spawnSync;
+    childProcess.spawnSync = ((file: string, args?: readonly string[], options?: object) =>
+      refused(file, args)
+        ? {
+            pid: 0,
+            output: [null, '', ''],
+            stdout: '',
+            stderr: '',
+            status: null,
+            signal: null,
+            error: Object.assign(new Error('fixture refusal'), { code: 'UNKNOWN', errno: -4094 }),
           }
-        : nativeExecution(slot),
-  };
-  const exit = await run(['doctor', '--claude', stub.executable, '--git', gitPath()], host);
-  assert.equal(exit, EXIT.domainBlocked);
-  const result = report(world);
-  assert.equal(find(result, 'client.claude')?.reason, 'end_unconfirmed');
-  assert.equal(find(result, 'native.launcher')?.status, 'passed');
-  assert.equal(find(result, 'git')?.status, 'passed');
-  const kept = world.listing(world.temporary).filter((path) => !/[\\/]/u.test(path));
-  assert.equal(kept.length, 1);
-  assert.ok(result.operatorSteps.some((step) => step.includes(join(world.temporary, kept[0]!))));
-});
+        : original(file, args ?? [], options ?? {})) as typeof original;
+    syncBuiltinESMExports();
+    let exit;
+    try {
+      exit = await run(['doctor'], world.host);
+    } finally {
+      childProcess.spawnSync = original;
+      syncBuiltinESMExports();
+    }
+    assert.equal(exit, EXIT.domainBlocked);
+    const result = report(world);
+    const helper = find(result, 'native.helper');
+    assert.equal(helper?.status, 'blocked');
+    assert.equal(helper?.reason, 'helper_start_failed');
+    const [disposable] = helper!.detail.artifacts as {
+      failure: { cause: { code: string; call: string } };
+    }[];
+    assert.equal(disposable?.failure.cause.code, 'UNKNOWN');
+    assert.equal(
+      disposable?.failure.cause.call,
+      process.platform === 'win32' ? 'birth' : 'compile',
+    );
+    // The launcher's job was proven never started: its class, not an unconfirmed end, and the
+    // disposable folder goes.
+    const launcher = find(result, 'native.launcher');
+    assert.equal(launcher?.reason, 'helper_start_failed');
+    assert.equal((launcher?.detail.helper as { cause: { code: string } }).cause.code, 'UNKNOWN');
+    assert.deepEqual(result.supportMatrix.launchers, []);
+    assert.ok(result.operatorSteps.some((step) => step.includes('no process was started')));
+    assert.deepEqual(
+      world.listing(world.temporary).filter((path) => basename(path).startsWith('temrax-doctor-')),
+      [],
+    );
+  },
+);
 
-test('a native Windows child inherits the local application data folder, no account variable', () => {
-  const base = cliBaseEnvironment('win32', {
-    ['LocalAppData']: 'folder-value',
-    OPENAI_API_KEY: 'invented',
-    UNLISTED_NAME: 'other',
-  });
-  assert.deepEqual(base, { ['LOCALAPPDATA']: 'folder-value' });
-  assert.deepEqual(cliBaseEnvironment('linux', { ['LOCALAPPDATA']: 'folder-value' }), {});
-});
+test(
+  'a client check without a confirmed end keeps the disposable folder and blocks no other check',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const stub = claudeStub(join(world.root, 'claude'), {
+      billing: 'subscription',
+      answer: 'unused',
+    });
+    // The Claude check's own slot never confirms an end; every other check runs normally.
+    const host = {
+      ...world.host,
+      execution: (slot: string): Execution =>
+        slot.endsWith('slot-claude')
+          ? async () => {
+              throw new UnconfirmedEnd();
+            }
+          : nativeExecution(slot),
+    };
+    const exit = await run(['doctor', '--claude', stub.executable, '--git', gitPath()], host);
+    assert.equal(exit, EXIT.domainBlocked);
+    const result = report(world);
+    assert.equal(find(result, 'client.claude')?.reason, 'end_unconfirmed');
+    assert.equal(find(result, 'native.launcher')?.status, 'passed');
+    assert.equal(find(result, 'git')?.status, 'passed');
+    const kept = world.listing(world.temporary).filter((path) => !/[\\/]/u.test(path));
+    assert.equal(kept.length, 1);
+    assert.ok(result.operatorSteps.some((step) => step.includes(join(world.temporary, kept[0]!))));
+  },
+);
 
-test('doctor inspects the slot state on every platform: a hold of an ended process needs a reap', async (t) => {
-  const world = makeWorld(t);
-  const state = placesOf(world.home).state;
-  // No slot state yet: one passed check, and nothing is written.
-  await run(['doctor'], world.host);
-  assert.deepEqual(find(report(world), 'slots'), {
-    id: 'slots',
-    status: 'passed',
-    reason: null,
-    detail: { locations: 0 },
-  });
-  assert.equal(existsSync(join(state, 'execution')), false);
-  // A hold whose process ended (an invented identity of this platform's form that no process has).
-  const linux = process.platform !== 'win32';
-  const holder = {
-    pid: 4194301,
-    created: linux
-      ? ['0123abcd', '0000', '4000', '8000', '00000000beef'].join('-') + ':12345'
-      : '133000000000000000',
-  };
-  const location = join(state, 'execution', 'toy-pool');
-  mkdirSync(location, { recursive: true });
-  const hold = {
-    acquisition: 'c'.repeat(32),
-    holder,
-    label: 'toy',
-    slots: [1],
-    acquiredAt: '2026-01-01T00:00:00.000Z',
-    deadline: '2026-01-01T01:00:00.000Z',
-    job: null,
-    leases: [],
-    cancel: null,
-  };
-  const record = {
-    schemaVersion: 1,
-    revision: 1,
-    load: [hold],
-    window: null,
-    waiting: [],
-    reaped: [],
-  };
-  writeFileSync(join(location, 'state.json'), JSON.stringify(record));
-  const before = readFileSync(join(location, 'state.json'));
-  assert.equal(await run(['doctor'], world.host), EXIT.domainBlocked);
-  const blocked = find(report(world), 'slots.toy-pool');
-  assert.equal(blocked?.status, 'blocked');
-  assert.equal(blocked?.reason, 'reap_needed');
-  assert.deepEqual(
-    (blocked?.detail.holds as { holderState: string }[]).map((entry) => entry.holderState),
-    ['ended'],
-  );
-  assert.ok(report(world).operatorSteps.some((step) => step.includes('temrax slot reap')));
-  // The doctor only reads: the record is unchanged and no lock file stays.
-  assert.deepEqual(readFileSync(join(location, 'state.json')), before);
-  assert.deepEqual(readdirSync(location), ['state.json']);
-  // An unreadable record blocks and is never replaced.
-  writeFileSync(join(location, 'state.json'), 'not a record');
-  await run(['doctor'], world.host);
-  assert.equal(find(report(world), 'slots.toy-pool')?.reason, 'state_unreadable');
-  assert.equal(readFileSync(join(location, 'state.json'), 'utf8'), 'not a record');
-  // After a reap the state passes.
-  writeFileSync(join(location, 'state.json'), JSON.stringify(record));
-  const config = join(world.root, 'toy-project');
-  mkdirSync(config);
-  writeFileSync(
-    join(config, 'temrax.config.json'),
-    JSON.stringify({
-      schemaVersion: 3,
-      execution: { slots: { stateDir: 'toy-pool' }, resources: [] },
-    }),
-  );
-  assert.equal(await run(['slot', 'reap', '--config-dir', config], world.host), EXIT.passed);
-  await run(['doctor'], world.host);
-  assert.equal(find(report(world), 'slots.toy-pool')?.status, 'passed');
-});
+test(
+  'a native Windows child inherits the local application data folder, no account variable',
+  helperOptions(),
+  () => {
+    const base = cliBaseEnvironment('win32', {
+      ['LocalAppData']: 'folder-value',
+      OPENAI_API_KEY: 'invented',
+      UNLISTED_NAME: 'other',
+    });
+    assert.deepEqual(base, { ['LOCALAPPDATA']: 'folder-value' });
+    assert.deepEqual(cliBaseEnvironment('linux', { ['LOCALAPPDATA']: 'folder-value' }), {});
+  },
+);
 
-test('doctor reports a slot state location that is no real folder instead of skipping it', async (t) => {
-  const world = makeWorld(t);
-  const state = placesOf(world.home).state;
-  const execution = join(state, 'execution');
-  mkdirSync(join(execution, 'toy-real'), { recursive: true });
-  const elsewhere = join(world.root, 'elsewhere');
-  mkdirSync(elsewhere);
-  const empty = JSON.stringify({
-    schemaVersion: 1,
-    revision: 0,
-    load: [],
-    window: null,
-    waiting: [],
-    reaped: [],
-  });
-  writeFileSync(join(elsewhere, 'state.json'), empty);
-  writeFileSync(join(execution, 'toy-file'), empty);
-  symlinkSync(
-    elsewhere,
-    join(execution, 'toy-link'),
-    process.platform === 'win32' ? 'junction' : 'dir',
-  );
-  const steps: string[] = [];
-  const checks = await slotStateChecks(state, steps);
-  assert.deepEqual(
-    checks.map((entry) => [entry.id, entry.status, entry.reason]),
-    [
-      ['slots.toy-file', 'blocked', 'state_unreadable'],
-      ['slots.toy-link', 'blocked', 'state_unreadable'],
-      ['slots.toy-real', 'passed', null],
-    ],
-  );
-  assert.equal(steps.length, 2);
-  // The execution folder itself as a file is reported too.
-  const other = makeWorld(t);
-  const otherState = placesOf(other.home).state;
-  mkdirSync(otherState, { recursive: true });
-  writeFileSync(join(otherState, 'execution'), 'toy');
-  const folder = await slotStateChecks(otherState, []);
-  assert.deepEqual(
-    folder.map((entry) => [entry.id, entry.status, entry.reason]),
-    [['slots', 'blocked', 'state_unreadable']],
-  );
-});
+test(
+  'doctor inspects the slot state on every platform: a hold of an ended process needs a reap',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const state = placesOf(world.home).state;
+    // No slot state yet: one passed check, and nothing is written.
+    await run(['doctor'], world.host);
+    assert.deepEqual(find(report(world), 'slots'), {
+      id: 'slots',
+      status: 'passed',
+      reason: null,
+      detail: { locations: 0 },
+    });
+    assert.equal(existsSync(join(state, 'execution')), false);
+    // A hold whose process ended (an invented identity of this platform's form that no process has).
+    const linux = process.platform !== 'win32';
+    const holder = {
+      pid: 4194301,
+      created: linux
+        ? ['0123abcd', '0000', '4000', '8000', '00000000beef'].join('-') + ':12345'
+        : '133000000000000000',
+    };
+    const location = join(state, 'execution', 'toy-pool');
+    mkdirSync(location, { recursive: true });
+    const hold = {
+      acquisition: 'c'.repeat(32),
+      holder,
+      label: 'toy',
+      slots: [1],
+      acquiredAt: '2026-01-01T00:00:00.000Z',
+      deadline: '2026-01-01T01:00:00.000Z',
+      job: null,
+      leases: [],
+      cancel: null,
+    };
+    const record = {
+      schemaVersion: 1,
+      revision: 1,
+      load: [hold],
+      window: null,
+      waiting: [],
+      reaped: [],
+    };
+    writeFileSync(join(location, 'state.json'), JSON.stringify(record));
+    const before = readFileSync(join(location, 'state.json'));
+    assert.equal(await run(['doctor'], world.host), EXIT.domainBlocked);
+    const blocked = find(report(world), 'slots.toy-pool');
+    assert.equal(blocked?.status, 'blocked');
+    assert.equal(blocked?.reason, 'reap_needed');
+    assert.deepEqual(
+      (blocked?.detail.holds as { holderState: string }[]).map((entry) => entry.holderState),
+      ['ended'],
+    );
+    assert.ok(report(world).operatorSteps.some((step) => step.includes('temrax slot reap')));
+    // The doctor only reads: the record is unchanged and no lock file stays.
+    assert.deepEqual(readFileSync(join(location, 'state.json')), before);
+    assert.deepEqual(readdirSync(location), ['state.json']);
+    // An unreadable record blocks and is never replaced.
+    writeFileSync(join(location, 'state.json'), 'not a record');
+    await run(['doctor'], world.host);
+    assert.equal(find(report(world), 'slots.toy-pool')?.reason, 'state_unreadable');
+    assert.equal(readFileSync(join(location, 'state.json'), 'utf8'), 'not a record');
+    // After a reap the state passes.
+    writeFileSync(join(location, 'state.json'), JSON.stringify(record));
+    const config = join(world.root, 'toy-project');
+    mkdirSync(config);
+    writeFileSync(
+      join(config, 'temrax.config.json'),
+      JSON.stringify({
+        schemaVersion: 3,
+        execution: { slots: { stateDir: 'toy-pool' }, resources: [] },
+      }),
+    );
+    assert.equal(await run(['slot', 'reap', '--config-dir', config], world.host), EXIT.passed);
+    await run(['doctor'], world.host);
+    assert.equal(find(report(world), 'slots.toy-pool')?.status, 'passed');
+  },
+);
+
+test(
+  'doctor reports a slot state location that is no real folder instead of skipping it',
+  helperOptions(),
+  async (t) => {
+    const world = makeWorld(t);
+    const state = placesOf(world.home).state;
+    const execution = join(state, 'execution');
+    mkdirSync(join(execution, 'toy-real'), { recursive: true });
+    const elsewhere = join(world.root, 'elsewhere');
+    mkdirSync(elsewhere);
+    const empty = JSON.stringify({
+      schemaVersion: 1,
+      revision: 0,
+      load: [],
+      window: null,
+      waiting: [],
+      reaped: [],
+    });
+    writeFileSync(join(elsewhere, 'state.json'), empty);
+    writeFileSync(join(execution, 'toy-file'), empty);
+    symlinkSync(
+      elsewhere,
+      join(execution, 'toy-link'),
+      process.platform === 'win32' ? 'junction' : 'dir',
+    );
+    const steps: string[] = [];
+    const checks = await slotStateChecks(state, steps);
+    assert.deepEqual(
+      checks.map((entry) => [entry.id, entry.status, entry.reason]),
+      [
+        ['slots.toy-file', 'blocked', 'state_unreadable'],
+        ['slots.toy-link', 'blocked', 'state_unreadable'],
+        ['slots.toy-real', 'passed', null],
+      ],
+    );
+    assert.equal(steps.length, 2);
+    // The execution folder itself as a file is reported too.
+    const other = makeWorld(t);
+    const otherState = placesOf(other.home).state;
+    mkdirSync(otherState, { recursive: true });
+    writeFileSync(join(otherState, 'execution'), 'toy');
+    const folder = await slotStateChecks(otherState, []);
+    assert.deepEqual(
+      folder.map((entry) => [entry.id, entry.status, entry.reason]),
+      [['slots', 'blocked', 'state_unreadable']],
+    );
+  },
+);

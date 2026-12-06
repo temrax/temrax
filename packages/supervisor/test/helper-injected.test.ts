@@ -18,6 +18,7 @@ import * as windows from '../src/windows/index.ts';
 import * as posix from '../src/posix/index.ts';
 import { prepare } from '../src/windows/compiler.ts';
 import { blockRecord, injected, refusal, refusedSync } from './support/inject.ts';
+import { helperOptions } from './support/host-guard.ts';
 
 const onWindows = { skip: process.platform !== 'win32' };
 const onLinux = { skip: process.platform !== 'linux' };
@@ -66,7 +67,7 @@ async function nextJobBlocked(folder: string) {
 
 test(
   'Windows: a helper refused before any reservation is policy_blocked only with its record',
-  onWindows,
+  helperOptions(onWindows),
   async (t) => {
     const folder = jobDirectory(t);
     const keeper = prepare(folder);
@@ -112,7 +113,7 @@ test(
 
 test(
   'Windows: a refused keeper whose reservation is retired releases the job directory',
-  onWindows,
+  helperOptions(onWindows),
   async (t) => {
     const folder = jobDirectory(t);
     const keeper = prepare(folder);
@@ -143,7 +144,7 @@ test(
 
 test(
   'Windows: a refused keeper whose reservation cannot be retired stays unconfirmed and blocks',
-  onWindows,
+  helperOptions(onWindows),
   async (t) => {
     const folder = jobDirectory(t);
     const keeper = prepare(folder);
@@ -183,7 +184,7 @@ test(
 
 test(
   'Windows: a running job keeps its recorded cause in a refused start and a failed cancellation marker',
-  onWindows,
+  helperOptions(onWindows),
   async (t) => {
     const folder = jobDirectory(t);
     const sleeper = {
@@ -255,7 +256,7 @@ test(
 
 test(
   'Linux: a keeper build that cannot start is helper_start_failed and reserves nothing',
-  onLinux,
+  helperOptions(onLinux),
   async (t) => {
     const folder = jobDirectory(t);
     // A store of the test's own: the failed build is recorded there, not in the file's store.
@@ -309,7 +310,7 @@ test(
 
 test(
   'Linux: a keeper that never started is sealed and releases the job directory',
-  onLinux,
+  helperOptions(onLinux),
   async (t) => {
     const folder = jobDirectory(t);
     await assert.rejects(
@@ -336,7 +337,7 @@ test(
 
 test(
   'Linux: a keeper that never started and a seal that fails stay unconfirmed, never waited out',
-  onLinux,
+  helperOptions(onLinux),
   async (t) => {
     const folder = jobDirectory(t);
     const original = fs.linkSync;
@@ -384,7 +385,7 @@ const BIND_AND_DIE = [
 
 test(
   'Linux: a keeper that bound itself and failed stays unconfirmed and blocks',
-  onLinux,
+  helperOptions(onLinux),
   async (t) => {
     const folder = jobDirectory(t);
     await assert.rejects(
