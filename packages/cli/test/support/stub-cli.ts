@@ -6,6 +6,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { assertMayBuildExecutables } from '../../../supervisor/test/support/host-guard.ts';
 
 export interface StubBehaviour {
   readonly billing: 'api' | 'subscription';
@@ -122,6 +123,7 @@ export interface Stub {
 
 // Compiles the starter as `<name>.exe` in `folder`; it runs `stub.cjs` beside it.
 export function compileStarter(folder: string, name = 'claude'): string {
+  assertMayBuildExecutables('compiling the stub starter');
   const system = process.env.SystemRoot!;
   writeFileSync(join(folder, 'starter.cs'), STARTER);
   writeFileSync(join(folder, 'node.txt'), process.execPath);

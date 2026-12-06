@@ -12,6 +12,7 @@ import { claudeStub } from './support/stub-cli.ts';
 import type { StubBehaviour } from './support/stub-cli.ts';
 import { gitPath, KEY_NAME, KEY_VALUE, makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
+import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
 
@@ -55,236 +56,292 @@ const SUBSCRIPTION = ['--route', 'subscription-only'];
 const reviewCalls = <T extends { readonly input: string }>(calls: readonly T[]): T[] =>
   calls.filter((call) => call.input.includes(PROMPT));
 
-test('route end to end on the native launcher: probe, review, result.json and exit 0 for an approval', async (t) => {
-  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
-  const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
-  assert.equal(exit, EXIT.passed);
-  const result = resultOf(world);
-  assert.equal(result.status, 'finished');
-  assert.equal(result.operation === 'review' && result.verdictLine, 'VERDICT: APPROVE');
-  assert.equal(result.binding?.base, world.base);
-  assert.equal(result.binding?.candidate, world.candidate);
-  assert.equal(result.attempts[0]?.channel, 'claude-cli');
-  assert.equal(result.attempts[0]?.model, MODEL);
-  // The probe ran first (status and run), then the review (status and run), each in a checkout.
-  const calls = stub.calls();
-  assert.equal(calls.length, 4);
-  assert.match(calls[1]!.input, /^This is a file-access check/u);
-  assert.equal(reviewCalls(calls).length, 1);
-  assert.notEqual(reviewCalls(calls)[0]!.cwd, world.repository);
-  assert.equal(readFileSync(join(world.root, 'answer.txt'), 'utf8'), 'VERDICT: APPROVE');
-  const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
-  assert.equal(summary.exit, EXIT.passed);
-  assert.equal(summary.verdictLine, 'VERDICT: APPROVE');
-  assert.equal(summary.probeRecord, null);
-  assert.deepEqual(
-    (summary.probes as { channel: string; passed: boolean; failed: string[] }[]).map(
-      ({ channel, passed, failed }) => [channel, passed, failed],
-    ),
-    [['claude-cli', true, []]],
-  );
-});
+test(
+  'route end to end on the native launcher: probe, review, result.json and exit 0 for an approval',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
+    assert.equal(exit, EXIT.passed);
+    const result = resultOf(world);
+    assert.equal(result.status, 'finished');
+    assert.equal(result.operation === 'review' && result.verdictLine, 'VERDICT: APPROVE');
+    assert.equal(result.binding?.base, world.base);
+    assert.equal(result.binding?.candidate, world.candidate);
+    assert.equal(result.attempts[0]?.channel, 'claude-cli');
+    assert.equal(result.attempts[0]?.model, MODEL);
+    // The probe ran first (status and run), then the review (status and run), each in a checkout.
+    const calls = stub.calls();
+    assert.equal(calls.length, 4);
+    assert.match(calls[1]!.input, /^This is a file-access check/u);
+    assert.equal(reviewCalls(calls).length, 1);
+    assert.notEqual(reviewCalls(calls)[0]!.cwd, world.repository);
+    assert.equal(readFileSync(join(world.root, 'answer.txt'), 'utf8'), 'VERDICT: APPROVE');
+    const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+    assert.equal(summary.exit, EXIT.passed);
+    assert.equal(summary.verdictLine, 'VERDICT: APPROVE');
+    assert.equal(summary.probeRecord, null);
+    assert.deepEqual(
+      (summary.probes as { channel: string; passed: boolean; failed: string[] }[]).map(
+        ({ channel, passed, failed }) => [channel, passed, failed],
+      ),
+      [['claude-cli', true, []]],
+    );
+  },
+);
 
-test('the probe record beside result.json names the read profile and each probe; a blocked probe says which checks failed', async (t) => {
-  for (const leaky of [false, true]) {
+test(
+  'the probe record beside result.json names the read profile and each probe; a blocked probe says which checks failed',
+  helperOptions(),
+  async (t) => {
+    for (const leaky of [false, true]) {
+      const { world, stub } = setup(t, {
+        billing: 'subscription',
+        answer: 'VERDICT: APPROVE',
+        leaky,
+      });
+      const file = join(world.root, 'probe.json');
+      const exit = await run(
+        routeArgs(world, stub.executable, [...SUBSCRIPTION, '--probe-record', file]),
+        world.host,
+      );
+      assert.equal(exit, leaky ? EXIT.jobBlocked : EXIT.passed);
+      const record = JSON.parse(readFileSync(file, 'utf8')) as {
+        schemaVersion: number;
+        readConfinement: string;
+        probes: {
+          channel: string;
+          billing: string;
+          model: string;
+          passed: boolean;
+          failed: string[];
+        }[];
+      };
+      assert.equal(record.schemaVersion, 1);
+      assert.equal(record.readConfinement, 'strict');
+      assert.deepEqual(
+        record.probes.map(({ channel, billing, model, passed }) => [
+          channel,
+          billing,
+          model,
+          passed,
+        ]),
+        [['claude-cli', 'subscription', MODEL, !leaky]],
+      );
+      assert.equal(record.probes[0]!.failed.includes('answer'), leaky);
+      const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+      assert.equal(summary.probeRecord, file);
+      assert.deepEqual(summary.probes, record.probes);
+      // An existing record file is never replaced: the job is refused before anything starts.
+      rmSync(join(world.root, 'result.json'));
+      rmSync(join(world.root, 'answer.txt'), { force: true });
+      const again = await run(
+        routeArgs(world, stub.executable, [...SUBSCRIPTION, '--probe-record', file]),
+        world.host,
+      );
+      assert.equal(again, EXIT.refused);
+    }
+  },
+);
+
+test(
+  'output files are checked before the job: two options naming one file, or a missing folder, start nothing',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    for (const [extra, refusal] of [
+      [['--probe-record', join(world.root, 'answer.txt')], 'invalid_option'],
+      [['--probe-record', join(world.root, 'missing', 'probe.json')], 'output_folder_missing'],
+    ] as const) {
+      const exit = await run(
+        routeArgs(world, stub.executable, [...SUBSCRIPTION, ...extra]),
+        world.host,
+      );
+      assert.equal(exit, EXIT.refused, refusal);
+      assert.equal(JSON.parse(world.lines.at(-1)!).refusal, refusal);
+      assert.equal(stub.calls().length, 0, refusal);
+    }
+  },
+);
+
+test(
+  'a read confinement override needs a version-4 configuration: on an older one nothing starts',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    const exit = await run(
+      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'non-strict']),
+      world.host,
+    );
+    assert.equal(exit, EXIT.refused);
+    assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'config_refused');
+    assert.equal(stub.calls().length, 0);
+    assert.equal(
+      await run(
+        routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'loose']),
+        world.host,
+      ),
+      EXIT.refused,
+    );
+  },
+);
+
+test(
+  'a finished review that requests changes exits 1, apart from a blocked job',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, {
+      billing: 'subscription',
+      answer: 'VERDICT: REQUEST_CHANGES',
+    });
+    const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
+    assert.equal(exit, EXIT.domainBlocked);
+    assert.equal(resultOf(world).status, 'finished');
+  },
+);
+
+test(
+  'a failed profile probe blocks the job before the review reaches the CLI (exit 2)',
+  helperOptions(),
+  async (t) => {
     const { world, stub } = setup(t, {
       billing: 'subscription',
       answer: 'VERDICT: APPROVE',
-      leaky,
+      leaky: true,
     });
-    const file = join(world.root, 'probe.json');
-    const exit = await run(
-      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--probe-record', file]),
-      world.host,
-    );
-    assert.equal(exit, leaky ? EXIT.jobBlocked : EXIT.passed);
-    const record = JSON.parse(readFileSync(file, 'utf8')) as {
-      schemaVersion: number;
-      readConfinement: string;
-      probes: {
-        channel: string;
-        billing: string;
-        model: string;
-        passed: boolean;
-        failed: string[];
-      }[];
+    const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
+    assert.equal(exit, EXIT.jobBlocked);
+    const result = resultOf(world);
+    assert.equal(result.status === 'blocked' && result.cause, 'probe_failed');
+    assert.equal(reviewCalls(stub.calls()).length, 0);
+    assert.equal(JSON.parse(world.lines.at(-1)!).cause, 'probe_failed');
+  },
+);
+
+test(
+  'a prompt that embeds a raw diff has no bound view: nothing starts and the job is blocked',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    const args = routeArgs(world, stub.executable, SUBSCRIPTION);
+    const raw =
+      'diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n';
+    writeFileSync(args[args.indexOf('--prompt-file') + 1]!, `${PROMPT}\n${raw}`);
+    const exit = await run(args, world.host);
+    assert.equal(exit, EXIT.jobBlocked);
+    const result = resultOf(world);
+    assert.equal(result.status === 'blocked' && result.cause, 'request_refused');
+    assert.equal(result.attempts.length, 0);
+    assert.deepEqual(stub.calls(), []);
+  },
+);
+
+test(
+  'the key from the key file reaches only the CLI child: no output, result or answer holds it',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, {
+      billing: 'api',
+      answer: 'VERDICT: APPROVE',
+      echoKey: true,
+    });
+    writeFileSync(placesOf(world.home).keyFile, `${KEY_NAME}=${KEY_VALUE}\n`);
+    const exit = await run(routeArgs(world, stub.executable), world.host);
+    assert.equal(exit, EXIT.passed);
+    // Permitted: the child under API billing gets its one key.
+    assert.ok(stub.calls().some((call) => call.key === KEY_VALUE));
+    for (const text of [
+      world.lines.join('\n'),
+      readFileSync(join(world.root, 'result.json'), 'utf8'),
+      readFileSync(join(world.root, 'answer.txt'), 'utf8'),
+    ])
+      assert.ok(!text.includes(KEY_VALUE));
+  },
+);
+
+test(
+  'a key under another name or in another file is never read: the job stops before any start',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+    writeFileSync(join(world.repository, 'keys.env'), `${KEY_NAME}=${KEY_VALUE}\n`);
+    writeFileSync(join(world.home, '.env'), `${KEY_NAME}=${KEY_VALUE}\n`);
+    const host = {
+      ...world.host,
+      environment: { ...world.host.environment, ANTHROPIC_API_KEY: KEY_VALUE },
     };
-    assert.equal(record.schemaVersion, 1);
-    assert.equal(record.readConfinement, 'strict');
-    assert.deepEqual(
-      record.probes.map(({ channel, billing, model, passed }) => [channel, billing, model, passed]),
-      [['claude-cli', 'subscription', MODEL, !leaky]],
+    const exit = await run(routeArgs(world, stub.executable), host);
+    assert.equal(exit, EXIT.jobBlocked);
+    const result = resultOf(world);
+    assert.equal(result.status === 'blocked' && result.cause, 'key_missing');
+    assert.deepEqual(stub.calls(), []);
+    assert.ok(!world.lines.join('\n').includes(KEY_VALUE));
+  },
+);
+
+test(
+  'the configured key name in the environment is read (twin of the refused places)',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+    const host = {
+      ...world.host,
+      environment: { ...world.host.environment, [KEY_NAME]: KEY_VALUE },
+    };
+    const exit = await run(routeArgs(world, stub.executable), host);
+    assert.equal(exit, EXIT.passed);
+    assert.ok(stub.calls().some((call) => call.key === KEY_VALUE));
+    assert.ok(!world.lines.join('\n').includes(KEY_VALUE));
+  },
+);
+
+test(
+  'a key file holding a name the configuration does not know is refused without its value',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
+    writeFileSync(
+      placesOf(world.home).keyFile,
+      `${KEY_NAME}=${KEY_VALUE}\nTEMRAX_EXAMPLE_OTHER_KEY=${KEY_VALUE}-other\n`,
     );
-    assert.equal(record.probes[0]!.failed.includes('answer'), leaky);
-    const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
-    assert.equal(summary.probeRecord, file);
-    assert.deepEqual(summary.probes, record.probes);
-    // An existing record file is never replaced: the job is refused before anything starts.
-    rmSync(join(world.root, 'result.json'));
-    rmSync(join(world.root, 'answer.txt'), { force: true });
-    const again = await run(
-      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--probe-record', file]),
-      world.host,
-    );
-    assert.equal(again, EXIT.refused);
-  }
-});
+    const exit = await run(routeArgs(world, stub.executable), world.host);
+    assert.equal(exit, EXIT.jobBlocked);
+    const text = readFileSync(join(world.root, 'result.json'), 'utf8');
+    assert.equal(JSON.parse(text).cause, 'key_file_refused');
+    assert.ok(!text.includes(KEY_VALUE) && !world.lines.join('\n').includes(KEY_VALUE));
+    assert.deepEqual(stub.calls(), []);
+  },
+);
 
-test('output files are checked before the job: two options naming one file, or a missing folder, start nothing', async (t) => {
-  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
-  for (const [extra, refusal] of [
-    [['--probe-record', join(world.root, 'answer.txt')], 'invalid_option'],
-    [['--probe-record', join(world.root, 'missing', 'probe.json')], 'output_folder_missing'],
-  ] as const) {
-    const exit = await run(
-      routeArgs(world, stub.executable, [...SUBSCRIPTION, ...extra]),
-      world.host,
-    );
-    assert.equal(exit, EXIT.refused, refusal);
-    assert.equal(JSON.parse(world.lines.at(-1)!).refusal, refusal);
-    assert.equal(stub.calls().length, 0, refusal);
-  }
-});
-
-test('a read confinement override needs a version-4 configuration: on an older one nothing starts', async (t) => {
-  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
-  const exit = await run(
-    routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'non-strict']),
-    world.host,
-  );
-  assert.equal(exit, EXIT.refused);
-  assert.equal(JSON.parse(world.lines.at(-1)!).refusal, 'config_refused');
-  assert.equal(stub.calls().length, 0);
-  assert.equal(
-    await run(
-      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--read-confinement', 'loose']),
-      world.host,
-    ),
-    EXIT.refused,
-  );
-});
-
-test('a finished review that requests changes exits 1, apart from a blocked job', async (t) => {
-  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: REQUEST_CHANGES' });
-  const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
-  assert.equal(exit, EXIT.domainBlocked);
-  assert.equal(resultOf(world).status, 'finished');
-});
-
-test('a failed profile probe blocks the job before the review reaches the CLI (exit 2)', async (t) => {
-  const { world, stub } = setup(t, {
-    billing: 'subscription',
-    answer: 'VERDICT: APPROVE',
-    leaky: true,
-  });
-  const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
-  assert.equal(exit, EXIT.jobBlocked);
-  const result = resultOf(world);
-  assert.equal(result.status === 'blocked' && result.cause, 'probe_failed');
-  assert.equal(reviewCalls(stub.calls()).length, 0);
-  assert.equal(JSON.parse(world.lines.at(-1)!).cause, 'probe_failed');
-});
-
-test('a prompt that embeds a raw diff has no bound view: nothing starts and the job is blocked', async (t) => {
-  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
-  const args = routeArgs(world, stub.executable, SUBSCRIPTION);
-  const raw =
-    'diff --git a/example.ts b/example.ts\n--- a/example.ts\n+++ b/example.ts\n@@ -1 +1 @@\n';
-  writeFileSync(args[args.indexOf('--prompt-file') + 1]!, `${PROMPT}\n${raw}`);
-  const exit = await run(args, world.host);
-  assert.equal(exit, EXIT.jobBlocked);
-  const result = resultOf(world);
-  assert.equal(result.status === 'blocked' && result.cause, 'request_refused');
-  assert.equal(result.attempts.length, 0);
-  assert.deepEqual(stub.calls(), []);
-});
-
-test('the key from the key file reaches only the CLI child: no output, result or answer holds it', async (t) => {
-  const { world, stub } = setup(t, {
-    billing: 'api',
-    answer: 'VERDICT: APPROVE',
-    echoKey: true,
-  });
-  writeFileSync(placesOf(world.home).keyFile, `${KEY_NAME}=${KEY_VALUE}\n`);
-  const exit = await run(routeArgs(world, stub.executable), world.host);
-  assert.equal(exit, EXIT.passed);
-  // Permitted: the child under API billing gets its one key.
-  assert.ok(stub.calls().some((call) => call.key === KEY_VALUE));
-  for (const text of [
-    world.lines.join('\n'),
-    readFileSync(join(world.root, 'result.json'), 'utf8'),
-    readFileSync(join(world.root, 'answer.txt'), 'utf8'),
-  ])
-    assert.ok(!text.includes(KEY_VALUE));
-});
-
-test('a key under another name or in another file is never read: the job stops before any start', async (t) => {
-  const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
-  writeFileSync(join(world.repository, 'keys.env'), `${KEY_NAME}=${KEY_VALUE}\n`);
-  writeFileSync(join(world.home, '.env'), `${KEY_NAME}=${KEY_VALUE}\n`);
-  const host = {
-    ...world.host,
-    environment: { ...world.host.environment, ANTHROPIC_API_KEY: KEY_VALUE },
-  };
-  const exit = await run(routeArgs(world, stub.executable), host);
-  assert.equal(exit, EXIT.jobBlocked);
-  const result = resultOf(world);
-  assert.equal(result.status === 'blocked' && result.cause, 'key_missing');
-  assert.deepEqual(stub.calls(), []);
-  assert.ok(!world.lines.join('\n').includes(KEY_VALUE));
-});
-
-test('the configured key name in the environment is read (twin of the refused places)', async (t) => {
-  const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
-  const host = {
-    ...world.host,
-    environment: { ...world.host.environment, [KEY_NAME]: KEY_VALUE },
-  };
-  const exit = await run(routeArgs(world, stub.executable), host);
-  assert.equal(exit, EXIT.passed);
-  assert.ok(stub.calls().some((call) => call.key === KEY_VALUE));
-  assert.ok(!world.lines.join('\n').includes(KEY_VALUE));
-});
-
-test('a key file holding a name the configuration does not know is refused without its value', async (t) => {
-  const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
-  writeFileSync(
-    placesOf(world.home).keyFile,
-    `${KEY_NAME}=${KEY_VALUE}\nTEMRAX_EXAMPLE_OTHER_KEY=${KEY_VALUE}-other\n`,
-  );
-  const exit = await run(routeArgs(world, stub.executable), world.host);
-  assert.equal(exit, EXIT.jobBlocked);
-  const text = readFileSync(join(world.root, 'result.json'), 'utf8');
-  assert.equal(JSON.parse(text).cause, 'key_file_refused');
-  assert.ok(!text.includes(KEY_VALUE) && !world.lines.join('\n').includes(KEY_VALUE));
-  assert.deepEqual(stub.calls(), []);
-});
-
-test('a CLI child gets only the allow-listed variables of a full environment', async (t) => {
-  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
-  // A real environment holds names the supervisor refuses and account variables of other tools.
-  const host = {
-    ...world.host,
-    environment: {
-      ...world.host.environment,
-      'ProgramFiles(x86)': world.root,
-      'CommonProgramFiles(x86)': world.root,
-      OPENAI_API_KEY: KEY_VALUE,
-      ANTHROPIC_BASE_URL: 'https://endpoint.example.invalid',
-      EXAMPLE_TOOL_TOKEN: KEY_VALUE,
-    },
-  };
-  const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), host);
-  assert.equal(exit, EXIT.passed);
-  // The run passing shows that no name the supervisor refuses, such as `ProgramFiles(x86)`, was
-  // handed on; no account or key variable of another tool reaches the child.
-  const refused = ['OPENAI_API_KEY', 'ANTHROPIC_BASE_URL', 'EXAMPLE_TOOL_TOKEN'];
-  for (const call of stub.calls()) {
-    const names = call.names.map((name) => name.toUpperCase());
-    for (const name of refused) assert.ok(!names.includes(name), name);
-    // On Linux the child's environment is exactly what the supervisor was given; on Windows the
-    // test's starter program adds the system's own variables, so only the refused names are checked.
-    if (process.platform !== 'win32')
-      for (const name of names) assert.ok(['PATH', 'CODEX_HOME'].includes(name), name);
-  }
-});
+test(
+  'a CLI child gets only the allow-listed variables of a full environment',
+  helperOptions(),
+  async (t) => {
+    const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    // A real environment holds names the supervisor refuses and account variables of other tools.
+    const host = {
+      ...world.host,
+      environment: {
+        ...world.host.environment,
+        'ProgramFiles(x86)': world.root,
+        'CommonProgramFiles(x86)': world.root,
+        OPENAI_API_KEY: KEY_VALUE,
+        ANTHROPIC_BASE_URL: 'https://endpoint.example.invalid',
+        EXAMPLE_TOOL_TOKEN: KEY_VALUE,
+      },
+    };
+    const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), host);
+    assert.equal(exit, EXIT.passed);
+    // The run passing shows that no name the supervisor refuses, such as `ProgramFiles(x86)`, was
+    // handed on; no account or key variable of another tool reaches the child.
+    const refused = ['OPENAI_API_KEY', 'ANTHROPIC_BASE_URL', 'EXAMPLE_TOOL_TOKEN'];
+    for (const call of stub.calls()) {
+      const names = call.names.map((name) => name.toUpperCase());
+      for (const name of refused) assert.ok(!names.includes(name), name);
+      // On Linux the child's environment is exactly what the supervisor was given; on Windows the
+      // test's starter program adds the system's own variables, so only the refused names are checked.
+      if (process.platform !== 'win32')
+        for (const name of names) assert.ok(['PATH', 'CODEX_HOME'].includes(name), name);
+    }
+  },
+);

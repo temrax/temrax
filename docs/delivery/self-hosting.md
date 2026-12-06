@@ -34,9 +34,14 @@ Not yet built, so not in the plan: `review` and `gate` (5), the procedure pack w
 adapters (6) and the team gate (7). The supervisor is no step of its own; it runs under
 the router.
 
-**The router is required.** Since `pin-3` the pinned router is the required review route of
-Temrax's own pull requests: a pull request merges only when a pinned review covers its expected base
-and its current head with no open blocker or major finding. Before that the router was `observing`
+**The router is required where a review is required.** Since `pin-3` the pinned router is the
+required review route of Temrax's own pull requests that need a review. Which ones do follows their
+risk (start text, section "Delivery"): tests, docs, other scripts and CI changes outside the shipped
+packages merge on green CI without a review; product code, protective functions and the tooling
+that enforces these rules (the review starter, the GitHub guard, the hooks and the required checks
+of CI) need one. Such a pull
+request merges only when a pinned review covers its expected base and its current head with no open
+blocker or major finding. A second review runs only when the maintainer asks for it. Before that the router was `observing`
 for three trial pull requests in a row (#39, #40 and #41), and each `result.json` was read for its
 view, omissions and cost: every verdict was usable, with no refusal of the starter, no router defect
 and no fallback. The evidence of the raise is
@@ -44,18 +49,21 @@ and no fallback. The evidence of the raise is
 
 When a pinned review does not reach a verdict, nothing falls back to the external review tool. A
 refusal of the starter (exit 3), a blocked job (exit 2, 3 or 4 of `temrax route`) or a defect found
-in `result.json` (a wrong view, a missing omission, cost beyond the budget) stops the merge. The
-worker reports the refusal code or the job's cause with the run's records, and the owner chooses
-one of three ways ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 6):
+in `result.json` (a wrong view, a missing omission, cost beyond the budget) stops the merge of a
+pull request that needs a review. The worker reports the refusal code or the job's cause with the
+run's records, and the maintainer decides between two ways:
 
-1. run the review again once the cause is gone, for example after another job on the host ended;
-2. return to the preceding pin; or
-3. lower the router's stage to `observing`.
+1. run the review again once the cause is gone, for example after another job on the host ended; or
+2. run the review on another subscription route of the same router.
 
-The last two are rule pull requests that contain nothing else. Such a pull request is the only one
-that may be reviewed outside the required route: through the preceding pin, or, if that cannot run
-either, through the external review tool, on the owner's word and recorded in that pull request.
-Every other pull request waits until it has merged.
+Returning to the preceding pin or lowering the router's stage to `observing` stays a rule pull
+request that contains nothing else
+([record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 6 and its amendment);
+lowering a protection is the owner's decision. Such a pull request is the only one that may be
+reviewed outside the required route: through the preceding pin, or, if that cannot run either,
+through the external review tool, on the owner's word and recorded in that pull request. Every
+other pull request that needs a review waits until it has merged; one that needs no review is
+not held up.
 
 The billing switch inside the router stays: for a Claude author started with `--codex`, the router
 may move the OpenAI reviewer from the API to the Codex CLI after exhausted credit, a reached spending
@@ -68,8 +76,9 @@ Gaps that stay with `required`:
   instead (see [slots in own use](#slots-in-own-use)). When a starter runs without a slot, which it
   records, two jobs can still meet: the second is then blocked before any call (`end_unconfirmed`,
   no cost) and is run again alone; that is a rerun, not a fallback.
-- Second reviews of protective functions run on the external review tool until a later rule pull
-  request moves them; the first review of such a change is the required pinned review.
+- Second reviews of protective functions run only when the maintainer asks for one, and then on the
+  external review tool until a later rule pull request moves them; the first review of such a
+  change is the required pinned review.
 - Reviews of the cleaning work in the export workspace
   ([record 0010](../architecture/adr/0010-distribution-and-packaging.md), decision 13) review no
   Temrax pull request; they stay on the external review tool.
@@ -127,8 +136,8 @@ the Codex CLI only after the API attempt ended with exhausted credit, a reached 
 an unavailable API, and only after the client's read-profile probe passed in that job. The client
 runs under a forced subscription login and gets no API key, so it cannot bill the API account. A
 Codex author never gets it: its reviewer is Anthropic's, and the Codex CLI would review its own
-provider's work. Without `--codex` such an outcome stops the job as blocked; under `required` the merge then waits and the owner chooses one of the three ways of the
-[stage plan](#stage-plan); nothing falls back to the external review tool. `starter.json` in
+provider's work. Without `--codex` such an outcome stops the job as blocked; under `required` the merge of a pull request that needs a review then waits and the maintainer
+decides as the [stage plan](#stage-plan) describes; nothing falls back to the external review tool. `starter.json` in
 `--out` records the pin, the commits, the role, the argument list, the slot and the exit code.
 
 The job budget `router.maxBudgetUsd` holds inside each API attempt (see the router's
@@ -316,15 +325,15 @@ two verify runs on one host wait for each other, a verify run and a pinned revie
 starter of the pinned review keeps `execution.slots.stateDir`; the field is read from the base
 configuration only.
 
-**Hosts with Smart App Control: no own-use runs yet.** Tier 1 plans the whole suite, and many of its
+**Hosts with Smart App Control: skipped tests.** Tier 1 plans the whole suite, and many of its
 tests build a helper of their own at run time, or a compiled toy executable. On a Windows host with
-Smart App Control on, Windows blocks each of these unsigned files, one by one, and a verify run
-only waits out their timeouts: it cannot end green there, and each block shows a security notice
-to the user ([record 0017](../architecture/adr/0017-platform-scope-and-installation.md): signed
-prebuilt helpers are still to come). Verify runs of own pull requests on such a host therefore wait for a follow-up
-package: tests that build helpers or compiled toy executables are skipped there by default, with an
-opt-in for an announced evidence run. Until that package merges, the stage row of `verify` stays
-`observing` with no run counted, and the count below starts with that package. Everything
+Smart App Control in enforce mode, Windows blocks each of these unsigned files, one by one, and shows
+a security notice to the user for each ([record 0017](../architecture/adr/0017-platform-scope-and-installation.md):
+signed prebuilt helpers are still to come). Since M4.26, every test file in which a test builds a
+helper or compiles a toy executable is skipped on such a host by default, with the reason in the
+test report, and runs in CI; setting `TEMRAX_HOST_HELPER_TESTS=1` runs them anyway, for an evidence
+run announced to the owner of the host. A skipped test is never counted as passed. The stage row of
+`verify` stays `observing`, and the count below starts with M4.26. Everything
 else in this section is the procedure for a host where the run can end.
 
 **Who, when and how.** The implementer of a pull request runs verify on the pull request's head,

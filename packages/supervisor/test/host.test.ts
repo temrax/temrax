@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 import { identityProbe, runEnvironment, terminalStates } from '../src/host.ts';
+import { helperOptions } from './support/host-guard.ts';
 
 const windows = process.platform === 'win32';
 const supported = windows || process.platform === 'linux';
@@ -11,7 +12,7 @@ const host = new URL('../src/host.ts', import.meta.url).href;
 
 test(
   'identity answers living, ended and unknown as the OS proves it',
-  { skip: !supported },
+  helperOptions({ skip: !supported }),
   async () => {
     const probe = identityProbe();
     const me = probe.current();
@@ -54,17 +55,21 @@ test(
   },
 );
 
-test('a job environment puts its own values over the caller environment, once per name', () => {
-  const name = 'TEMRAX_HOST_TEST_VALUE';
-  process.env[name] = 'inherited';
-  try {
-    const own = name.toLowerCase();
-    const environment = runEnvironment({ [own]: 'own' });
-    assert.equal(environment[own], 'own');
-    // Windows compares names without case: the inherited entry gives way; Linux keeps both.
-    assert.equal(Object.hasOwn(environment, name), !windows);
-    assert.equal(environment[name], windows ? undefined : 'inherited');
-  } finally {
-    delete process.env[name];
-  }
-});
+test(
+  'a job environment puts its own values over the caller environment, once per name',
+  helperOptions(),
+  () => {
+    const name = 'TEMRAX_HOST_TEST_VALUE';
+    process.env[name] = 'inherited';
+    try {
+      const own = name.toLowerCase();
+      const environment = runEnvironment({ [own]: 'own' });
+      assert.equal(environment[own], 'own');
+      // Windows compares names without case: the inherited entry gives way; Linux keeps both.
+      assert.equal(Object.hasOwn(environment, name), !windows);
+      assert.equal(environment[name], windows ? undefined : 'inherited');
+    } finally {
+      delete process.env[name];
+    }
+  },
+);

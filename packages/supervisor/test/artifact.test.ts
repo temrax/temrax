@@ -47,6 +47,7 @@ import {
   windowsBuilder,
 } from '../src/windows/compiler.ts';
 import { checkPrivateFolder, posixBuilder } from '../src/posix/compiler.ts';
+import { helperOptions } from './support/host-guard.ts';
 
 const windows = process.platform === 'win32';
 const supported = { skip: !(windows || process.platform === 'linux') };
@@ -114,7 +115,7 @@ const checker = invented().builder;
 
 test(
   'one version per variant and key is built once and reused; another key sits beside it',
-  supported,
+  helperOptions(supported),
   (t) => {
     freshHelperStore(t);
     const first = invented();
@@ -139,7 +140,7 @@ test(
 
 test(
   'a failed build is recorded and answers later provisions; a good build publishes',
-  supported,
+  helperOptions(supported),
   (t) => {
     for (const behaviour of [
       { build: 'fail' },
@@ -169,7 +170,7 @@ test(
 
 test(
   'a partial, changed or linked version is refused and never rebuilt in place',
-  supported,
+  helperOptions(supported),
   (t) => {
     const damages: [string, (version: string) => void][] = [
       ['missing digest', (version) => rmSync(join(version, 'sha256'))],
@@ -208,7 +209,7 @@ test(
   },
 );
 
-test('two concurrent provisions give one usable version', supported, async (t) => {
+test('two concurrent provisions give one usable version', helperOptions(supported), async (t) => {
   const store = freshHelperStore(t);
   const go = join(store, 'go');
   const script = [
@@ -247,7 +248,7 @@ test('two concurrent provisions give one usable version', supported, async (t) =
 
 test(
   'the store refuses a folder others may write and a redirected one; a private one passes',
-  supported,
+  helperOptions(supported),
   (t) => {
     const store = privateTestFolder('temrax-helper-store-');
     t.after(() => rmSync(store, { recursive: true, force: true }));
@@ -293,7 +294,7 @@ test(
 
 test(
   'a job records its version exactly; another form or a changed file is refused',
-  supported,
+  helperOptions(supported),
   (t) => {
     freshHelperStore(t);
     const artifact = provisionHelper(invented().builder);
@@ -345,7 +346,7 @@ function referencingJob(t: TestContext, artifact: ReturnType<typeof provisionHel
   return { jobs, token, generation };
 }
 
-test('pruning removes only versions no live job references', supported, (t) => {
+test('pruning removes only versions no live job references', helperOptions(supported), (t) => {
   freshHelperStore(t);
   const old = provisionHelper(invented('invented old').builder);
   const ended = provisionHelper(invented('invented ended').builder);
@@ -389,7 +390,7 @@ test('pruning removes only versions no live job references', supported, (t) => {
 
 test(
   'pruning compares whole milliseconds: age 0 prunes at once, a positive age keeps',
-  supported,
+  helperOptions(supported),
   (t) => {
     freshHelperStore(t);
     const current = provisionHelper(invented('invented current').builder);
@@ -448,7 +449,7 @@ test(
 
 test(
   'a version moved aside by a pruning is put back, not rebuilt; a released start leaves no reference',
-  supported,
+  helperOptions(supported),
   (t) => {
     freshHelperStore(t);
     const { builder, counts } = invented();
@@ -491,7 +492,7 @@ const job = (cwd: string, script = 'process.stdout.write("ran")') => ({
 
 test(
   'jobs in two job directories share one version and record it; their first causes stay apart',
-  supported,
+  helperOptions(supported),
   async (t) => {
     const store = freshHelperStore(t);
     const one = privateTestFolder('temrax-artifact-jobs-');
@@ -527,7 +528,7 @@ test(
 
 test(
   'Windows recovery runs the recorded version: a changed one leaves the end unproven and blocks',
-  { skip: !windows },
+  helperOptions({ skip: !windows }),
   async (t) => {
     freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-recover-');
@@ -573,7 +574,7 @@ test(
 
 test(
   'Linux keepers run from the recorded version; recovery reads the job record',
-  { skip: process.platform !== 'linux' },
+  helperOptions({ skip: process.platform !== 'linux' }),
   async (t) => {
     freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-recover-');
@@ -602,7 +603,7 @@ test(
 
 test(
   'Windows: a generation reserved before artifacts were recorded is inspected with the current version',
-  { skip: !windows },
+  helperOptions({ skip: !windows }),
   async (t) => {
     freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-legacy-');
@@ -618,7 +619,7 @@ test(
 
 test(
   'Windows: a pruning keeps the version of the latest job in a directory; the next start runs',
-  { skip: !windows },
+  helperOptions({ skip: !windows }),
   async (t) => {
     freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-pruned-');
@@ -646,7 +647,7 @@ test(
 
 test(
   'Windows: a recorded version outside a checked store is never run; the end stays unproven',
-  { skip: !windows },
+  helperOptions({ skip: !windows }),
   async (t) => {
     freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-foreign-');
@@ -699,7 +700,7 @@ test(
 
 test(
   'a recorded failed build answers before a version a concurrent build published',
-  supported,
+  helperOptions(supported),
   (t) => {
     freshHelperStore(t);
     const { builder, counts } = invented();
@@ -723,7 +724,7 @@ test(
 
 test(
   'a reference folder others may write refuses the use; a private one takes it',
-  supported,
+  helperOptions(supported),
   (t) => {
     freshHelperStore(t);
     const artifact = provisionHelper(invented().builder);
@@ -751,7 +752,7 @@ test(
 
 test(
   'test processes never use a store the environment names; a parent test store is kept',
-  supported,
+  helperOptions(supported),
   (t) => {
     const operator = privateTestFolder('temrax-operator-store-');
     t.after(() => rmSync(operator, { recursive: true, force: true }));
@@ -781,7 +782,7 @@ test(
 
 test(
   'Windows: the identity probe checks its version before every call; a changed one is never run',
-  { skip: !windows },
+  helperOptions({ skip: !windows }),
   (t) => {
     freshHelperStore(t);
     const probe = identityProbe();
@@ -799,7 +800,7 @@ test(
 
 test(
   'Windows: a recorded version whose folder lost its digest file is never run',
-  { skip: !windows },
+  helperOptions({ skip: !windows }),
   async (t) => {
     freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-incomplete-');
@@ -819,52 +820,56 @@ test(
   },
 );
 
-test('a reference ends only on a published later reservation of another job', supported, (t) => {
-  freshHelperStore(t);
-  const old = provisionHelper(invented('invented old').builder);
-  const current = provisionHelper(invented('invented current').builder);
-  const variant = variantFolder(checker);
-  const look = referencingJob(t, old);
-  const next = join(look.jobs, 'generation-2');
-  // Not a reservation: a file, an empty folder, a link to a reservation, a request of another
-  // form, or the same job's own token under the next name. The version stays.
-  const elsewhere = privateTestFolder('temrax-artifact-elsewhere-');
-  t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
-  reserve(join(elsewhere, 'generation-2'), 'windows');
-  const cases: [string, () => void][] = [
-    ['file', () => writeFileSync(next, 'invented')],
-    ['empty folder', () => mkdirSync(next)],
-    [
-      'link',
-      () => symlinkSync(join(elsewhere, 'generation-2'), next, windows ? 'junction' : 'dir'),
-    ],
-    [
-      'other form',
-      () => {
-        mkdirSync(next);
-        writeFileSync(join(next, 'request'), 'invented\nrecord');
-      },
-    ],
-    ['own token', () => reserve(next, 'linux', look.token)],
-  ];
-  for (const [, make] of cases) {
-    make();
-    assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), []);
-    assert.ok(existsSync(old.path));
-    rmSync(next, { recursive: true, force: true });
-  }
-  // A published reservation of another job, in either platform's form: the version goes.
-  for (const form of ['linux', 'windows'] as const) {
-    const again = provisionHelper(invented('invented ' + form).builder);
-    const job = referencingJob(t, again);
-    reserve(join(job.jobs, 'generation-2'), form);
-    assert.ok(pruneHelpers(variant, current.key, checker, 0).includes(again.key));
-  }
-});
+test(
+  'a reference ends only on a published later reservation of another job',
+  helperOptions(supported),
+  (t) => {
+    freshHelperStore(t);
+    const old = provisionHelper(invented('invented old').builder);
+    const current = provisionHelper(invented('invented current').builder);
+    const variant = variantFolder(checker);
+    const look = referencingJob(t, old);
+    const next = join(look.jobs, 'generation-2');
+    // Not a reservation: a file, an empty folder, a link to a reservation, a request of another
+    // form, or the same job's own token under the next name. The version stays.
+    const elsewhere = privateTestFolder('temrax-artifact-elsewhere-');
+    t.after(() => rmSync(elsewhere, { recursive: true, force: true }));
+    reserve(join(elsewhere, 'generation-2'), 'windows');
+    const cases: [string, () => void][] = [
+      ['file', () => writeFileSync(next, 'invented')],
+      ['empty folder', () => mkdirSync(next)],
+      [
+        'link',
+        () => symlinkSync(join(elsewhere, 'generation-2'), next, windows ? 'junction' : 'dir'),
+      ],
+      [
+        'other form',
+        () => {
+          mkdirSync(next);
+          writeFileSync(join(next, 'request'), 'invented\nrecord');
+        },
+      ],
+      ['own token', () => reserve(next, 'linux', look.token)],
+    ];
+    for (const [, make] of cases) {
+      make();
+      assert.deepEqual(pruneHelpers(variant, current.key, checker, 0), []);
+      assert.ok(existsSync(old.path));
+      rmSync(next, { recursive: true, force: true });
+    }
+    // A published reservation of another job, in either platform's form: the version goes.
+    for (const form of ['linux', 'windows'] as const) {
+      const again = provisionHelper(invented('invented ' + form).builder);
+      const job = referencingJob(t, again);
+      reserve(join(job.jobs, 'generation-2'), form);
+      assert.ok(pruneHelpers(variant, current.key, checker, 0).includes(again.key));
+    }
+  },
+);
 
 test(
   'Windows: an inspection checks its version before every helper call; a changed one ends nothing',
-  { skip: !windows },
+  helperOptions({ skip: !windows }),
   async (t) => {
     freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-calls-');
@@ -913,7 +918,7 @@ test(
 
 test(
   'a store refused before any reservation is a helper failure, never an unconfirmed end',
-  supported,
+  helperOptions(supported),
   async (t) => {
     const store = freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-refused-');
@@ -946,7 +951,7 @@ test(
 
 test(
   'a retried start of a reserved request answers with its ticket even when provisioning would refuse',
-  supported,
+  helperOptions(supported),
   async (t) => {
     const store = freshHelperStore(t);
     const folder = privateTestFolder('temrax-artifact-replay-');
