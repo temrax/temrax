@@ -156,11 +156,11 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## CI efficiency
 
-| ID      | Title                                                                  | Requirements | Status      | PR                                               |
-| ------- | ---------------------------------------------------------------------- | ------------ | ----------- | ------------------------------------------------ |
-| CI-0    | The release scope counts package tests, fixtures and test support      | none         | delivered   | [110](https://github.com/temrax/temrax/pull/110) |
-| CI-1    | Merge queue with one gate: plan, ci-gate, main audit, pr submit        | none         | delivered   | [112](https://github.com/temrax/temrax/pull/112) |
-| PG-RACE | Parallel leases of postgres-docker serialize the shared catalog change | none         | delivered   | [114](https://github.com/temrax/temrax/pull/114) |
-| CI-2    | The plan selects the jobs a change set owes                            | none         | delivered   | [116](https://github.com/temrax/temrax/pull/116) |
-| CI-3    | Windows test parts balanced by measured times                          | none         | delivered   | [117](https://github.com/temrax/temrax/pull/117) |
-| T-1     | Claim 7 and claim 3 oracle tests split at their scenario boundaries    | none         | in_progress | –                                                |
+| ID      | Title                                                                  | Requirements | Status    | PR                                               |
+| ------- | ---------------------------------------------------------------------- | ------------ | --------- | ------------------------------------------------ |
+| CI-0    | The release scope counts package tests, fixtures and test support      | none         | delivered | [110](https://github.com/temrax/temrax/pull/110) |
+| CI-1    | Merge queue with one gate: plan, ci-gate, main audit, pr submit        | none         | delivered | [112](https://github.com/temrax/temrax/pull/112) |
+| PG-RACE | Parallel leases of postgres-docker serialize the shared catalog change | none         | delivered | [114](https://github.com/temrax/temrax/pull/114) |
+| CI-2    | The plan selects the jobs a change set owes                            | none         | delivered | [116](https://github.com/temrax/temrax/pull/116) |
+| CI-3    | Windows test parts balanced by measured times                          | none         | delivered | [117](https://github.com/temrax/temrax/pull/117) |
+| T-1     | Claim 7 and claim 3 oracle tests split at their scenario boundaries    | none         | delivered | [119](https://github.com/temrax/temrax/pull/119) |
