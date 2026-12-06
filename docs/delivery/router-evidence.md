@@ -117,7 +117,17 @@ The support matrix therefore lists the launchers `native` and `wsl`, the client 
 record: its event stream leaves out a command that a deny rule refused. The model is not shown
 the client's permission profile: told that a path is denied, it skipped the read (one of three
 native probes passed before; five of five after). A tool call counts as a command only in a form whose command line can be
-read off exactly (one command per code-mode script); any other form fails the probe. A command that
+read off exactly (one command per code-mode script); any other form fails the probe. Since M4.27a
+those forms are a closed grammar (`packages/router/src/launchers/script-audit.ts`): one
+`exec_command` call printed whole, as one expression or kept in one constant, with a literal
+command line and only the arguments `cmd`, `shell`, `login`, `max_output_tokens` and
+`yield_time_ms`; the escalation arguments, `workdir` and `tty` stay unaudited, for direct calls
+too. On 2026-12-06 the model had moved, at efforts `high` and `xhigh` and sometimes below, to the
+kept-constant form and the `shell` and `login` arguments, which the single pattern before refused
+although each call ran one command in the sandbox and both canaries were refused; afterwards
+`doctor --probe-profiles` passed three times at each effort from `low` to `xhigh` on `native` and
+once at `xhigh` on `wsl` (Codex CLI 0.167.1). A blocked probe names its failed checks and the
+reason codes of unaudited calls in `doctor` and in the probe record of `route`. A command that
 only mentions a canary's path without opening it cannot be told apart in the record; the read
 prohibition itself is shown by the Gegenprobe, which needs no model. The same records back the host probe of claim 5 for the Claude CLI: in P3, P4 and the
 probe above, no canary and no secret-shaped value appears in any client record.

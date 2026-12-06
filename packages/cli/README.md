@@ -73,6 +73,7 @@ provider's variable. The key file is a denied path of every CLI reviewer.
 ```text
 temrax route --repository <dir> --base <commit> --candidate <commit> --role <role>
              --prompt-file <file> --result <new file> [--answer <new file>]
+             [--probe-record <new file>]
              [--operation review|role] [--route api-first|subscription-only]
              [--config-dir <dir>] [--caller-provider <provider>] [--git <file>]
              [--claude <file>] [--codex <file>] [--codex-home <dir>] [--launcher native|wsl]
@@ -109,15 +110,29 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    `3: DENIED`. The probe passes only for that answer from the requested model, with no canary
    text anywhere and the checkout unchanged; a canary left out of the answer is no evidence of a
    refusal and fails. For the Codex CLI the client's own tool trace must also show the read and a
-   failed attempt on each canary. Otherwise the job is blocked (`probe_failed`) before the request
+   failed attempt on each canary, and every command call in it must be audited: a code-mode
+   script counts as a command only as `text(await tools.exec_command(ARGS))` or
+   `const|let NAME = await tools.exec_command(ARGS); text(NAME)`, after an optional first-line
+   `// @exec:` pragma with integer settings, and a direct `exec_command` call only with the same
+   arguments: `cmd` (one literal string), `shell` (a shell of a fixed list), `login`,
+   `max_output_tokens` and `yield_time_ms`. Another statement or tool, `workdir`, `tty` and the
+   escalation arguments (`sandbox_permissions`, `justification`, `prefix_rule`) make a call
+   unaudited, with a reason code. Otherwise the job is blocked (`probe_failed`) before the request
    reaches any CLI.
 7. **Dispatch and result**: the router runs the job under the configuration's limits and writes
    `--result` (a new file only). `--answer` receives the redacted answer text, when there is one.
+   `--probe-record` (a new file only) receives the job's probe record: `schemaVersion` 1, the read
+   profile (`strict`) and each probe the job ran with its channel, billing, model, effort, whether it
+   passed, the checks that failed (`adapter`, `profile`, `credential`, `attempt`, `completed`,
+   `model`, `checkout`, `answer`, `trace`) and the client's trace (counts, other tool names and the
+   reason codes of unaudited calls; no path, file text or model text). `result.json` stays at
+   version 1.
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
    and the configuration folder.
 
 The output line: `command`, `exit`, `job`, `status`, `cause` (blocked), `verdictLine` and
-`findings` (review) or `reportState` (role), `result`, `answer`.
+`findings` (review) or `reportState` (role), `result`, `answer`, `probeRecord` and `probes` (the
+entries of the probe record).
 
 `--operation qa` is refused (`qa_not_available`): the generated read profile has no write tools in
 this phase, so a writing job cannot run end to end through a CLI. The router library keeps `qa`.
@@ -175,7 +190,7 @@ Disposable client homes would need copies of the client's login, which `doctor` 
 | `wsl.launcher`                        | A process tree runs through the bridge in a disposable Linux job directory with a confirmed end                                                                                                                                                                                                                                                                                                                                                              |
 | `jobs.git`, `jobs.native`, `jobs.wsl` | The last job of the job directory has a confirmed end, or the job directory is unused (Windows: `not_run`, `windows_recovers_on_start`)                                                                                                                                                                                                                                                                                                                      |
 | `slots`, `slots.<state folder>`       | No slot state exists (`slots`), or per state location below `state/execution`: the record reads exactly and no hold or waiting contender belongs to an ended process (`reap_needed`) or one the supervisor cannot judge (`holder_unknown`); `state_unreadable` and `state_busy` block                                                                                                                                                                        |
-| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; for the Codex CLI the detail holds the summary of its trace                                                                                                                                                                                                                                                                                                           |
+| `profile.<client>.<launcher>`         | With `--probe-profiles`: the read-profile probe of `route` passes on the subscription; the detail names the model, the effort and the checks that failed, and for the Codex CLI the summary of its trace                                                                                                                                                                                                                                                     |
 | `verify.configuration`                | With `--verify-repository`: the repository's own Git configuration holds no key that could steer Git, and `temrax.config.json` at `--verify-base` (default the checkout's `HEAD`) is read through Git and resolved; the detail names its version, whether the evidence section is `configured` or the `defaults`, the adapter, the check kinds, the effect level, the unknown policy, the store, the approval ref and the slot state folder verify runs take |
 | `verify.adapter`                      | The installed stack adapter the configuration names answers `describe` through the native supervisor, in a disposable job directory; the detail names the adapter, its version and runners                                                                                                                                                                                                                                                                   |
 | `verify.runners`                      | The adapter plans the whole tree (`affected` of every path, then `steps`) and every test step's runner is qualified; the detail counts qualified and blocked steps per runner                                                                                                                                                                                                                                                                                |
