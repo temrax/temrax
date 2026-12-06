@@ -40,7 +40,7 @@ export interface HelperArtifact {
 
 /** The platform's part of provisioning: what makes a version, and how it is built and checked. */
 export interface HelperBuilder {
-  /** Platform and architecture, as the store's folder names it: `win32-x64`, `linux-arm64`… */
+  /** Platform and architecture, as the store's folder names it: `win32-x64-python`, `linux-arm64`… */
   readonly variant: string;
   /** The executable's file name in a version folder. */
   readonly executable: string;
@@ -71,6 +71,13 @@ export interface HelperBuilder {
 
 const digest = (value: string | Buffer) => createHash('sha256').update(value).digest('hex');
 
+const KEY_FORMAT = 'temrax-helper/1';
+const versionName = /^[0-9a-f]{64}$/;
+const SUM = 'sha256';
+const REFERENCES = 'refs';
+const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
+const absent = (error: unknown) => code(error) === 'ENOENT';
+
 /** The digest of a helper of several files: SHA-256 over its `<name> <sha256>` lines, by name. */
 export function manifestDigest(files: readonly { name: string; sha256: string }[]): string {
   const lines = files.map((file) => file.name + ' ' + file.sha256 + '\n');
@@ -95,12 +102,6 @@ export function contentDigest(builder: HelperBuilder, version: string): string {
   if (names.join('\n') !== [...builder.files].sort().join('\n')) throw new Error('other-files');
   return manifestDigest(names.map((name) => ({ name, sha256: digest(file(name)) })));
 }
-const KEY_FORMAT = 'temrax-helper/1';
-const versionName = /^[0-9a-f]{64}$/;
-const SUM = 'sha256';
-const REFERENCES = 'refs';
-const code = (error: unknown) => (error as NodeJS.ErrnoException).code;
-const absent = (error: unknown) => code(error) === 'ENOENT';
 
 /**
  * The helper store of this user: the absolute folder `TEMRAX_HELPER_STORE` names, or

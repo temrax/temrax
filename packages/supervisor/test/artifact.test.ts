@@ -6,7 +6,7 @@ import { freshHelperStore, privateTestFolder } from './support/helper-store.ts';
 import { injected } from './support/inject.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import {
   chmodSync,
   copyFileSync,
@@ -25,7 +25,9 @@ import { basename, dirname, join, sep } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import {
+  checkedHelper,
   helperStore,
+  manifestDigest,
   provisionHelper,
   pruneHelpers,
   readArtifactRecord,
@@ -202,6 +204,77 @@ test(
     ]);
     symlinkSync(elsewhere, join(variant, artifact.key), windows ? 'junction' : 'dir');
     assert.throws(() => provisionHelper(builder), refusedWith('invalid-helper-artifact'));
+  },
+);
+
+test(
+  'a helper of several files is exactly its files: a changed, added or missing one, or an unauthorised digest, never runs',
+  helperOptions(supported),
+  (t) => {
+    freshHelperStore(t);
+    const parts: Record<string, Buffer> = {
+      'helper.bin': randomBytes(64),
+      'helper.lib': randomBytes(64),
+      'helper.cfg': Buffer.from('invented setting'),
+    };
+    const sha = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
+    const manifest = manifestDigest(
+      Object.entries(parts).map(([name, bytes]) => ({ name, sha256: sha(bytes) })),
+    );
+    const several = (authorised: string[]): HelperBuilder => ({
+      ...invented('invented several files').builder,
+      files: Object.keys(parts),
+      authorised,
+      build(temporary) {
+        for (const [name, bytes] of Object.entries(parts))
+          writeFileSync(join(temporary, name), bytes);
+        return join(temporary, 'helper.bin');
+      },
+    });
+    const builder = several([manifest]);
+    const artifact = provisionHelper(builder);
+    assert.equal(artifact.sha256, manifest);
+    const version = dirname(artifact.path);
+    assert.deepEqual(entries(version), ['helper.bin', 'helper.cfg', 'helper.lib', 'sha256']);
+    assert.equal(checkedHelper(artifact, builder), artifact.path);
+    // Each damage is refused by the one check and by provisioning; undone, the version runs again.
+    const damages: [string, () => () => void][] = [
+      [
+        'changed',
+        () => {
+          const path = join(version, 'helper.lib');
+          const bytes = readFileSync(path);
+          writeFileSync(path, Buffer.concat([bytes, Buffer.from('x')]));
+          return () => writeFileSync(path, bytes);
+        },
+      ],
+      [
+        'added',
+        () => {
+          const path = join(version, 'extra.dll');
+          writeFileSync(path, 'x');
+          return () => rmSync(path);
+        },
+      ],
+      [
+        'missing',
+        () => {
+          const path = join(version, 'helper.cfg');
+          const bytes = readFileSync(path);
+          rmSync(path);
+          return () => writeFileSync(path, bytes);
+        },
+      ],
+    ];
+    for (const [what, damage] of damages) {
+      const undo = damage();
+      assert.throws(() => checkedHelper(artifact, builder), /artifact-unavailable/, what);
+      assert.throws(() => provisionHelper(builder), refusedWith('invalid-helper-artifact'), what);
+      undo();
+      assert.equal(checkedHelper(artifact, builder), artifact.path, what);
+    }
+    // A version the installed release does not authorise never runs, though its files are intact.
+    assert.throws(() => checkedHelper(artifact, several(['f'.repeat(64)])), /artifact-unavailable/);
   },
 );
 
