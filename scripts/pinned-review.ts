@@ -1,5 +1,12 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -21,11 +28,19 @@ import type { Hold, openSlots } from '../packages/slots/src/index.ts';
 // While the base's stage plan has slots `observing`, the review waits in arrival order for a load
 // slot of the slot code of the pinned clone; when no slot can be had, the starter records why and
 // runs the review without one, so a slot never blocks a review.
+//
+// Since `pin-7` the pinned clone runs the Python keeper: on Windows its runtime must be installed
+// (`node scripts/keeper-runtime.ts install`), and the starter refuses a clone without it before
+// any slot or model call. Every probe of the job leaves its grammar audit in `probe-record.json`
+// beside `result.json`. The read confinement stays the router's default (`strict`): the starter
+// passes none, so the configuration at the base decides.
 
 export const STARTER_PATH = 'scripts/pinned-review.ts';
 export const PIN_PATH = 'temrax.pin.json';
 export const CONFIG_PATH = 'temrax.config.json';
 export const MAIN_REF = 'refs/remotes/origin/main';
+// The interpreter of the Windows keeper in the tool clone, put there by the runtime install step.
+export const KEEPER_RUNTIME_PATH = join('packages', 'keeper-win32-x64', 'runtime', 'python.exe');
 
 const OPTIONS = {
   '--author': 'value',
@@ -346,8 +361,30 @@ function remoteTagCommit(git: string, tool: string, tag: string): string | null 
   return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`) ?? null;
 }
 
+// Windows only: the keeper's pinned runtime is part of the clone's install procedure and is not in
+// Git, so a clone without it would fail every supervised job closed with `helper-runtime-missing`.
+// Whether its files are the pinned ones is the supervisor's check at the first job.
+function checkKeeperRuntime(tool: string, platform: NodeJS.Platform): void {
+  if (platform !== 'win32') return;
+  let present = false;
+  try {
+    present = statSync(join(tool, KEEPER_RUNTIME_PATH)).isFile();
+  } catch {
+    present = false;
+  }
+  if (!present)
+    throw new StarterRefusal(
+      'keeper_runtime_missing',
+      'the tool checkout has no Windows keeper runtime; run node scripts/keeper-runtime.ts install there',
+    );
+}
+
 // Every check before any model call. Returns the argument list of `temrax route`.
-export function prepare(input: StarterInput, self: Buffer): Prepared {
+export function prepare(
+  input: StarterInput,
+  self: Buffer,
+  platform: NodeJS.Platform = process.platform,
+): Prepared {
   const { git, base, candidate } = input;
   if (!existsSync(git))
     throw new StarterRefusal('git_unavailable', 'Git is not at the given place');
@@ -427,6 +464,7 @@ export function prepare(input: StarterInput, self: Buffer): Prepared {
     throw new StarterRefusal('tag_missing_remote', 'the pin tag is missing at origin');
   if (remote !== pin.commit)
     throw new StarterRefusal('tag_moved_remote', 'the pin tag at origin names another commit');
+  checkKeeperRuntime(tool, platform);
 
   const argv = [
     join(tool, 'packages', 'cli', 'src', 'main.ts'),
@@ -445,6 +483,8 @@ export function prepare(input: StarterInput, self: Buffer): Prepared {
     join(input.out, 'result.json'),
     '--answer',
     join(input.out, 'answer.md'),
+    '--probe-record',
+    join(input.out, 'probe-record.json'),
     '--route',
     'api-first',
     '--caller-provider',
