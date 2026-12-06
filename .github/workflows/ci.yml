@@ -208,11 +208,42 @@ jobs:
         shell: bash
         run: PATH="$RUNNER_TEMP:$PATH" node .githooks/temrax-hook.ts scan-history HEAD
 
-  # Not a required check: shows what a release would publish, and publishes nothing.
+  # Pull requests only. `release-dry-run` has something to find only when the pull request changes the
+  # shipped sources, the manifests and lock file, the build configuration, the release tooling or the
+  # job itself; otherwise `relevant` is false and the job is skipped. Any doubt (an empty or
+  # unreadable change list, an error) leaves `relevant` true. The decision is
+  # scripts/ci/release-scope.ts. The job reads only.
+  release-scope:
+    name: release-scope
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    outputs:
+      relevant: ${{ steps.scope.outputs.relevant }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 26.13.1
+      - name: Decide whether the pull request can change what release-dry-run checks
+        id: scope
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci/release-scope.ts
+
+  # Not a required check: shows what a release would publish, and publishes nothing. Skipped when a
+  # verified push repeats a green run (`tree-check`) and when a pull request leaves it nothing to
+  # find (`release-scope`); a failed or cancelled deciding job runs it.
   release-dry-run:
     name: release-dry-run
-    needs: tree-check
-    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') }}
+    needs: [tree-check, release-scope]
+    if: ${{ !cancelled() && !(needs.tree-check.result == 'success' && needs.tree-check.outputs.verified == 'true') && !(needs.release-scope.result == 'success' && needs.release-scope.outputs.relevant == 'false') }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
