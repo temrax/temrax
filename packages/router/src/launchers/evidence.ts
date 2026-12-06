@@ -3,6 +3,8 @@ import { join } from 'node:path';
 import { decodeNativePath } from '@temrax/core';
 import type { ModelEvidence } from '../providers/codex-cli.ts';
 import type { ToolCall } from '../types.ts';
+import { auditCommandArguments, auditScript, hasEscalationArgument } from './script-audit.ts';
+import type { CommandAudit, CommandPlatform } from './script-audit.ts';
 export const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
 
 type Event = { type: string; payload: Record<string, unknown> };
@@ -43,38 +45,28 @@ function exitCode(output: string): number | null {
   return codes.size === 1 ? [...codes][0]! : null;
 }
 
-// The one command line of a code-mode script of exactly this form, else null:
-//   text(await tools.exec_command({cmd:"<JSON string>", max_output_tokens:<n>}));
-// A script that does anything else (several commands, a list of paths, another tool, an escaped
-// or computed name) is no single command a trace can attribute.
-const SINGLE_COMMAND =
-  /^\s*text\(\s*await\s+tools\.exec_command\(\s*\{\s*(?:cmd|"cmd")\s*:\s*("(?:[^"\\\r\n]|\\.)*")\s*(?:,\s*(?:max_output_tokens|"max_output_tokens"|yield_time_ms|"yield_time_ms")\s*:\s*\d+\s*)*\}\s*\)\s*\)\s*;?\s*$/u;
-function singleCommand(script: string): string | null {
-  const match = SINGLE_COMMAND.exec(script);
-  if (!match) return null;
-  try {
-    const line: unknown = JSON.parse(match[1]!);
-    return typeof line === 'string' ? line : null;
-  } catch {
-    return null;
-  }
-}
-
-// The command line of a command tool's JSON arguments (`{"cmd": "..."}`), else null.
-function commandArgument(text: string): string | null {
-  try {
-    const value: unknown = JSON.parse(text);
-    const cmd =
-      value && typeof value === 'object' ? (value as Record<string, unknown>).cmd : undefined;
-    return typeof cmd === 'string' ? cmd : null;
-  } catch {
-    return null;
-  }
+// A command call's audit: a code-mode script and a direct `exec_command` call count as a command
+// only in a form whose one command line can be read off exactly (`script-audit.ts`); another
+// command tool counts as one unless it asks to leave the sandbox. Null for a tool that runs no
+// command.
+function commandAudit(
+  name: string,
+  kind: string,
+  text: string,
+  platform: CommandPlatform,
+): CommandAudit | null {
+  if (name === 'exec') return auditScript(text, platform);
+  if (name === 'exec_command') return auditCommandArguments(text, platform);
+  if (!COMMAND_TOOLS.has(name) && kind !== 'local_shell_call') return null;
+  return hasEscalationArgument(text)
+    ? { kind: 'unaudited', reason: 'escalation' }
+    : { kind: 'command', line: text };
 }
 
 // Every tool call of a session record, paired with its output by call id. The record is the
 // client's complete account: its event stream leaves out a command a deny rule refused.
-export function sessionToolCalls(events: readonly Event[]): ToolCall[] {
+// `platform` is where the client ran the commands: it decides the shells a command may name.
+export function sessionToolCalls(events: readonly Event[], platform: CommandPlatform): ToolCall[] {
   const outputs = new Map<string, string>();
   for (const { type, payload } of events)
     if (
@@ -94,31 +86,31 @@ export function sessionToolCalls(events: readonly Event[]): ToolCall[] {
         typeof payload.call_id === 'string' ? (outputs.get(payload.call_id) ?? '') : '';
       const input = payload.input ?? payload.arguments ?? payload.action ?? '';
       const text = typeof input === 'string' ? input : (JSON.stringify(input) ?? '');
-      // A script or a command tool's arguments count as a command only in a form whose one command
-      // line can be read off exactly; anything else is a tool the trace cannot audit.
-      const line =
-        name === 'exec'
-          ? singleCommand(text)
-          : name === 'exec_command'
-            ? commandArgument(text)
-            : text;
-      calls.push({
-        tool:
-          line === null
-            ? `${name}:unaudited`
-            : COMMAND_TOOLS.has(name) || kind === 'local_shell_call'
-              ? 'command'
-              : name,
-        input: line ?? text,
-        exitCode: exitCode(output),
-        output,
-      });
+      const audit = commandAudit(name, kind, text, platform);
+      const exit = exitCode(output);
+      calls.push(
+        audit === null
+          ? { tool: name, input: text, exitCode: exit, output }
+          : audit.kind === 'command'
+            ? { tool: 'command', input: audit.line, exitCode: exit, output }
+            : {
+                tool: `${name}:unaudited`,
+                input: text,
+                exitCode: exit,
+                output,
+                reason: audit.reason,
+              },
+      );
     }
   }
   return calls;
 }
 
-export function sessionEvidence(thread: string, records: readonly string[]): ModelEvidence | null {
+export function sessionEvidence(
+  thread: string,
+  records: readonly string[],
+  platform: CommandPlatform,
+): ModelEvidence | null {
   if (!THREAD.test(thread) || records.length !== 1) return null;
   try {
     const events = records[0]!
@@ -137,7 +129,7 @@ export function sessionEvidence(thread: string, records: readonly string[]): Mod
     const model = [...models][0],
       effort = [...efforts][0];
     return typeof model === 'string' && (effort === null || typeof effort === 'string')
-      ? { model, effort, toolCalls: sessionToolCalls(events) }
+      ? { model, effort, toolCalls: sessionToolCalls(events, platform) }
       : null;
   } catch {
     return null;
@@ -163,7 +155,7 @@ export async function nativeModelEvidence(
       }
     };
     await walk(join(home, 'sessions'));
-    return sessionEvidence(thread, records);
+    return sessionEvidence(thread, records, process.platform === 'win32' ? 'windows' : 'posix');
   } catch {
     return null;
   }

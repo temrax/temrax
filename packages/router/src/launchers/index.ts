@@ -81,7 +81,7 @@ export function wslLauncher(options: WslOptions & { readonly codexHome: string }
           suffix: thread + '.jsonl',
         });
         return Array.isArray(records) && records.every((value) => typeof value === 'string')
-          ? sessionEvidence(thread, records)
+          ? sessionEvidence(thread, records, 'posix')
           : null;
       } catch {
         return null;

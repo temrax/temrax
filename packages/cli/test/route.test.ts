@@ -1,7 +1,7 @@
 // `temrax route` end to end on the native launcher: a real Git repository, the real supervisor and
 // an invented Claude CLI. No network, no listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { parseResult } from '@temrax/schema';
@@ -76,6 +76,74 @@ test('route end to end on the native launcher: probe, review, result.json and ex
   const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
   assert.equal(summary.exit, EXIT.passed);
   assert.equal(summary.verdictLine, 'VERDICT: APPROVE');
+  assert.equal(summary.probeRecord, null);
+  assert.deepEqual(
+    (summary.probes as { channel: string; passed: boolean; failed: string[] }[]).map(
+      ({ channel, passed, failed }) => [channel, passed, failed],
+    ),
+    [['claude-cli', true, []]],
+  );
+});
+
+test('the probe record beside result.json names the read profile and each probe; a blocked probe says which checks failed', async (t) => {
+  for (const leaky of [false, true]) {
+    const { world, stub } = setup(t, {
+      billing: 'subscription',
+      answer: 'VERDICT: APPROVE',
+      leaky,
+    });
+    const file = join(world.root, 'probe.json');
+    const exit = await run(
+      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--probe-record', file]),
+      world.host,
+    );
+    assert.equal(exit, leaky ? EXIT.jobBlocked : EXIT.passed);
+    const record = JSON.parse(readFileSync(file, 'utf8')) as {
+      schemaVersion: number;
+      readProfile: string;
+      probes: {
+        channel: string;
+        billing: string;
+        model: string;
+        passed: boolean;
+        failed: string[];
+      }[];
+    };
+    assert.equal(record.schemaVersion, 1);
+    assert.equal(record.readProfile, 'strict');
+    assert.deepEqual(
+      record.probes.map(({ channel, billing, model, passed }) => [channel, billing, model, passed]),
+      [['claude-cli', 'subscription', MODEL, !leaky]],
+    );
+    assert.equal(record.probes[0]!.failed.includes('answer'), leaky);
+    const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
+    assert.equal(summary.probeRecord, file);
+    assert.deepEqual(summary.probes, record.probes);
+    // An existing record file is never replaced: the job is refused before anything starts.
+    rmSync(join(world.root, 'result.json'));
+    rmSync(join(world.root, 'answer.txt'), { force: true });
+    const again = await run(
+      routeArgs(world, stub.executable, [...SUBSCRIPTION, '--probe-record', file]),
+      world.host,
+    );
+    assert.equal(again, EXIT.refused);
+  }
+});
+
+test('output files are checked before the job: two options naming one file, or a missing folder, start nothing', async (t) => {
+  const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
+  for (const [extra, refusal] of [
+    [['--probe-record', join(world.root, 'answer.txt')], 'invalid_option'],
+    [['--probe-record', join(world.root, 'missing', 'probe.json')], 'output_folder_missing'],
+  ] as const) {
+    const exit = await run(
+      routeArgs(world, stub.executable, [...SUBSCRIPTION, ...extra]),
+      world.host,
+    );
+    assert.equal(exit, EXIT.refused, refusal);
+    assert.equal(JSON.parse(world.lines.at(-1)!).refusal, refusal);
+    assert.equal(stub.calls().length, 0, refusal);
+  }
 });
 
 test('a finished review that requests changes exits 1, apart from a blocked job', async (t) => {

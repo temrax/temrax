@@ -23,11 +23,12 @@ export type { RouterRefusalCode } from './refusal.ts';
 export { ProviderRegistry } from './registry.ts';
 export { Secret, redactor } from './secret.ts';
 export type { Redactor } from './secret.ts';
-export { OPERATIONS, OUTCOMES, ROUTES } from './types.ts';
+export { AUDIT_REASONS, OPERATIONS, OUTCOMES, ROUTES } from './types.ts';
 export type {
   AttemptRelease,
   AttemptReport,
   AttemptRequest,
+  AuditReason,
   Billing,
   ModelProfile,
   Operation,
