@@ -22,6 +22,7 @@ import { PROBE_CRITERIA_VERSION, probeFolders, probePrompt } from '../src/probe.
 import type { ProbeEntry } from '../src/probe.ts';
 import {
   builderDigest,
+  codexQualificationAnswer,
   codexQualificationParts,
   hostInstallationDigest,
   listQualifications,
@@ -33,7 +34,7 @@ import {
   readQualification,
   writeQualification,
 } from '../src/qualification.ts';
-import type { QualificationParts } from '../src/qualification.ts';
+import type { JobProbeEntry, QualificationParts } from '../src/qualification.ts';
 
 const DAY = 86_400_000;
 const NOW = Date.parse('2026-12-06T12:00:00.000Z');
@@ -210,6 +211,36 @@ test('natively the installation digest covers every file of the client folder', 
     await codexQualificationParts({ ...source, executable: join(root, 'missing.exe') }, profile),
     null,
   );
+  // Each missing part has its reason; a version call that throws is one of them, not an exception.
+  assert.deepEqual((await codexQualificationAnswer(source, profile)).gap, null);
+  const throwing = {
+    ...source,
+    run: async (): Promise<ProcessOutcome> => {
+      throw new Error('end-unconfirmed');
+    },
+  };
+  assert.deepEqual(await codexQualificationAnswer(throwing, profile), {
+    parts: null,
+    gap: { reason: 'version_call_failed', message: 'Error: end-unconfirmed' },
+  });
+  assert.equal(await codexQualificationParts(throwing, profile), null);
+  assert.deepEqual(
+    (await codexQualificationAnswer({ ...source, run: async () => answer('codex 1') }, profile))
+      .gap,
+    { reason: 'version_unreadable', message: null },
+  );
+  assert.deepEqual(
+    (await codexQualificationAnswer({ ...source, executable: join(root, 'missing.exe') }, profile))
+      .gap,
+    { reason: 'installation_unknown', message: null },
+  );
+  const broken = await codexQualificationAnswer(source, profile, async () => {
+    throw new Error('the installation cannot be read');
+  });
+  assert.deepEqual(broken.gap, {
+    reason: 'installation_unreadable',
+    message: 'Error: the installation cannot be read',
+  });
 });
 
 test('natively the installation root is the package around bin, found through a link, with the resources beside bin', async (t) => {
@@ -389,7 +420,7 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
     },
   };
   const store = join(root, 'qualifications');
-  const gate = (entries: ProbeEntry[], parts: QualificationParts | null = PARTS, now = NOW) =>
+  const gate = (entries: JobProbeEntry[], parts: QualificationParts | null = PARTS, now = NOW) =>
     qualifiedProbe(
       {
         probe: {
@@ -406,7 +437,10 @@ function scene(t: test.TestContext, options: { nonStrict?: boolean } = {}) {
         folder: store,
         maxAgeDays: 7,
         now: () => now,
-        parts: async () => parts,
+        parts: async () =>
+          parts === null
+            ? { parts: null, gap: { reason: 'installation_unknown', message: null } }
+            : { parts, gap: null },
       },
       (entry) => entries.push(entry),
     );
@@ -453,7 +487,7 @@ test('strict: a failed probe blocks, is never remembered, and forgets the pass o
   assert.equal((await readQualification(s.store, key, NOW, 7)).state, 'valid');
   // The pass expires, the next probe fails: the record is gone, not left to read as expired.
   s.fail();
-  const entries: ProbeEntry[] = [];
+  const entries: JobProbeEntry[] = [];
   assert.equal(await s.gate(entries, PARTS, NOW + 8 * DAY)(s.ask), false);
   assert.deepEqual([entries[0]!.qualification, entries[0]!.failed], ['failed', ['answer']]);
   assert.equal((await readQualification(s.store, key, NOW + 8 * DAY, 7)).state, 'missing');
@@ -461,7 +495,7 @@ test('strict: a failed probe blocks, is never remembered, and forgets the pass o
   assert.equal(s.attempts(), 3);
   // A key that cannot be learned probes every job and remembers nothing.
   const unknown = scene(t);
-  const probed: ProbeEntry[] = [];
+  const probed: JobProbeEntry[] = [];
   assert.equal(await unknown.gate(probed, null)(unknown.ask), true);
   assert.equal(await unknown.gate(probed, null)(unknown.ask), true);
   assert.equal(unknown.attempts(), 2);
@@ -469,6 +503,15 @@ test('strict: a failed probe blocks, is never remembered, and forgets the pass o
     probed.map((entry) => entry.qualification),
     ['probed', 'probed'],
   );
+  // Each of those entries names why the key could not be learned; a known key names no gap.
+  assert.deepEqual(
+    probed.map((entry) => entry.gap),
+    [
+      { reason: 'installation_unknown', message: null },
+      { reason: 'installation_unknown', message: null },
+    ],
+  );
+  assert.equal(entries[0]!.gap, undefined);
 });
 
 test('non-strict: an adapter under it starts without a probe and without an entry; nothing is remembered', async (t) => {

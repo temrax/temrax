@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { PathFileSystem } from '@temrax/core';
 import type { Result } from '@temrax/schema';
 import { dispatch } from './dispatch.ts';
-import type { DispatchContext, DispatchResult } from './dispatch.ts';
+import type { DispatchContext, DispatchResult, ProbeException } from './dispatch.ts';
 import { checkLimits } from './limits.ts';
 import type { LimitCause, RouterLimits } from './limits.ts';
 import { checkQaTargets, fileWorkspaceGuard } from './qa.ts';
@@ -46,6 +46,9 @@ export interface JobResult {
   // For `qa`: whether the targets kept a partial state after a halt, and whether they were
   // restored after another failed end.
   readonly workspace: 'kept' | 'partial' | 'restored' | 'unchanged' | null;
+  // Every profile probe of the job that threw, with its message; result.json version 1 has no
+  // place for them, so the caller records them beside it.
+  readonly probeExceptions: readonly ProbeException[];
 }
 
 // Halts keep the partial state of a writing job; every other failed end restores it.
@@ -73,6 +76,7 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     result: refusedResult(head, binding, cause),
     text: null,
     workspace: request.operation === 'qa' ? 'unchanged' : null,
+    probeExceptions: [],
   });
 
   if (typeof request.prompt !== 'string') return refused('invalid_request');
@@ -185,5 +189,10 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
       }
     }
   }
-  return { result, text: dispatched.text, workspace };
+  return {
+    result,
+    text: dispatched.text,
+    workspace,
+    probeExceptions: dispatched.probeExceptions,
+  };
 }

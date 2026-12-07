@@ -7,13 +7,14 @@ export {
   keyFileCredentials,
 } from './credentials.ts';
 export type { CredentialSource } from './credentials.ts';
-export { dispatch } from './dispatch.ts';
+export { dispatch, PROBE_MESSAGE_LIMIT } from './dispatch.ts';
 export type {
   AttemptRecord,
   CliRelease,
   DispatchContext,
   DispatchRequest,
   DispatchResult,
+  ProbeException,
   ProfileProbe,
   Switch,
   WorkspaceGuard,

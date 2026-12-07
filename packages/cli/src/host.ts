@@ -4,6 +4,7 @@ import { realpathSync } from 'node:fs';
 import type { Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
+import type { NativeSlotSeams } from './native-slot.ts';
 
 // Where a shell runs inside a WSL distribution.
 export interface WslTarget {
@@ -41,6 +42,9 @@ export interface Host {
   // executable reads its own options unquoted, so it is started directly, as the supervisor's
   // WSL transport does, with the script on standard input.
   readonly wslShell: (target: WslTarget, script: string) => Promise<ShellAnswer>;
+  // How `route` waits for the shared native job directory; the host's supervisor and clock when
+  // absent.
+  readonly nativeSlot?: NativeSlotSeams;
 }
 
 const SHELL_MS = 60_000;
