@@ -4,7 +4,13 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { changedItems } from '@temrax/router';
 import { assignReview } from '../src/index.ts';
-import type { Assigned, Assignment, BlockCode } from '../src/index.ts';
+import type {
+  Assigned,
+  Assignment,
+  AssignmentInput,
+  BlockCode,
+  DeclaredAuthor,
+} from '../src/index.ts';
 import {
   author,
   base,
@@ -289,4 +295,50 @@ test('a hole in the author list or the scope is a malformed input, never a throw
   const scope = ['candidate:new.ts'];
   scope.length = 2;
   assertBlocked(assignReview(inputOf({ scope }), config), 'invalid_input');
+});
+
+// A list whose own iterator hides an element, or is no function at all.
+function withIterator<T>(list: T[], iterator: unknown): T[] {
+  Object.defineProperty(list, Symbol.iterator, { value: iterator });
+  return list;
+}
+
+test('a list is read by index, never through an iterator the caller set', () => {
+  const config = firstReviewRole(['sol']);
+  const hiding = withIterator([claudeAuthor, null as unknown as DeclaredAuthor], function* () {
+    yield claudeAuthor;
+  });
+  assertBlocked(
+    assignReview(inputOf({ authors: { candidate, entries: hiding } }), config),
+    'invalid_input',
+  );
+  const broken = withIterator([claudeAuthor], 1);
+  assertAssigned(assignReview(inputOf({ authors: { candidate, entries: broken } }), config));
+  const scope = withIterator(['candidate:new.ts', 7 as unknown as string], function* () {
+    yield 'candidate:new.ts';
+  });
+  assertBlocked(assignReview(inputOf({ scope }), config), 'invalid_input');
+});
+
+test('an input that is no object has no role and is blocked, never a throw', () => {
+  const config = firstReviewRole(['sol']);
+  for (const input of [null, undefined, 'review', 42])
+    assertBlocked(assignReview(input as unknown as AssignmentInput, config), 'role_without_policy');
+});
+
+test('each field of the input is read once, so a later read cannot change the answer', () => {
+  const reads = new Map<string, number>();
+  const counted = <T extends object>(target: T, prefix: string): T =>
+    new Proxy(target, {
+      get(object, key, receiver) {
+        if (typeof key === 'string')
+          reads.set(`${prefix}${key}`, (reads.get(`${prefix}${key}`) ?? 0) + 1);
+        return Reflect.get(object, key, receiver);
+      },
+    });
+  const authors = counted({ candidate, entries: [counted(claudeAuthor, 'author.')] }, 'authors.');
+  const input = counted(inputOf({ authors, scope: ['candidate:new.ts'] }), '');
+  assertAssigned(assignReview(input, firstReviewRole(['sol'])));
+  const repeated = [...reads].filter(([, count]) => count > 1);
+  assert.deepEqual(repeated, []);
 });

@@ -103,6 +103,11 @@ test('a switch outside the router form, a hole or a chain without a list is inva
     [{ ...modelSwitch('sol', 'astra'), to: undefined as unknown as Switch['to'] }],
     [{ ...modelSwitch('sol', 'astra'), kind: 'retry' as Switch['kind'] }],
     'none' as unknown as Switch[],
+    // Read by index: an iterator that hides the element, or one that is no function.
+    Object.defineProperty([null as unknown as Switch], Symbol.iterator, { value: function* () {} }),
+    Object.defineProperty([null as unknown as Switch], Symbol.iterator, { value: 1 }),
+    // Longer than the verdict record holds.
+    Array.from({ length: 65 }, () => billingSwitch('sol')),
   ])
     assertBlocked(
       checkUsedProfile(assigned, { requested: 'sol', switches }),

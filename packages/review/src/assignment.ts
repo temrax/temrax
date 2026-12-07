@@ -5,16 +5,10 @@ import type { EffectiveConfig, EffectiveConfigV5, FamilyPolicy } from '@temrax/c
 import { changedItems, isIntactView, viewItems } from '@temrax/router';
 import type { ModelProfile, ReviewView } from '@temrax/router';
 import { judgeEntries } from './eligibility.ts';
-import { malformedField } from './input.ts';
+import { checkInput, readInput } from './input.ts';
+import type { CheckedInput } from './input.ts';
 import { blocked } from './types.ts';
-import type {
-  Assigned,
-  Assignment,
-  AssignmentInput,
-  Blocked,
-  DeclaredAuthor,
-  ReviewedModel,
-} from './types.ts';
+import type { Assigned, Assignment, AssignmentInput, Blocked, DeclaredAuthor } from './types.ts';
 
 const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
@@ -23,25 +17,28 @@ const UNKNOWN_AUTHOR_REMEDY =
   'add a model profile of that family to models, or correct the declared family';
 
 interface Role {
+  readonly role: string;
   readonly policy: FamilyPolicy;
   readonly entries: readonly ModelProfile[];
 }
 
 // The role's policy before its list: a role without a policy is blocked whatever the list, an
 // override's included (REQ-REVIEW-003).
-function resolveRole(config: EffectiveConfigV5, role: string): Role | Blocked {
+function resolveRole(config: EffectiveConfigV5, role: unknown): Role | Blocked {
   const policy = config.review.familyPolicy.find((entry) => entry.role === role);
   if (!policy) return blocked('role_without_policy', { role });
   const assignment = config.router.assignments.find((entry) => entry.role === role);
   if (!assignment) return blocked('role_unassigned', { role });
   const entries = assignment.profiles.map((id) => config.models.find((model) => model.id === id)!);
-  return { policy: policy.policy, entries };
+  return { role: policy.role, policy: policy.policy, entries };
 }
 
 // The review may narrow the router's view and never widen it (REQ-REVIEW-001).
-function checkView(input: AssignmentInput, scope: readonly string[]): Blocked | null {
-  const { view } = input;
-  if (!isIntactView(view)) return blocked('view_unbound');
+function checkView(
+  view: ReviewView,
+  input: CheckedInput,
+  scope: readonly string[],
+): Blocked | null {
   if (view.base !== input.base || view.candidate !== input.candidate)
     return blocked('view_mismatch', { base: view.base, candidate: view.candidate });
   const items = viewItems(view);
@@ -70,7 +67,7 @@ function unknownAuthor(
 }
 
 // Every actual model author counts, co-authors and writers included (REQ-REVIEW-002).
-function checkAuthors(config: EffectiveConfigV5, input: AssignmentInput): Blocked | null {
+function checkAuthors(config: EffectiveConfigV5, input: CheckedInput): Blocked | null {
   const { authors } = input;
   if (authors.candidate !== input.candidate)
     return blocked('authors_unbound', { declaredFor: authors.candidate });
@@ -106,43 +103,46 @@ function releasedPaths(view: ReviewView): string[] {
 export function assignReview(input: AssignmentInput, config: EffectiveConfig): Assignment {
   if (config.schemaVersion !== 5)
     return blocked('review_unconfigured', { version: config.schemaVersion });
-  const role = resolveRole(config, input.role);
+  const read = readInput(input);
+  const role = resolveRole(config, read.role);
   if ('status' in role) return role;
-  const malformed = malformedField(input);
-  if (malformed !== null) return blocked('invalid_input', { field: malformed });
-  const scope = input.scope ?? (isIntactView(input.view) ? changedItems(input.view) : []);
-  const refusal = checkView(input, scope) ?? checkAuthors(config, input);
+  const checked = checkInput(read);
+  if ('field' in checked) return blocked('invalid_input', { field: checked.field });
+  if (!isIntactView(checked.view)) return blocked('view_unbound');
+  const { view } = checked;
+  const scope = checked.scope ?? changedItems(view);
+  const refusal = checkView(view, checked, scope) ?? checkAuthors(config, checked);
   if (refusal) return refusal;
-  const firstReview: ReviewedModel | null = input.firstReview ?? null;
+  const { firstReview } = checked;
   if (role.policy === 'other-model' && firstReview === null)
-    return blocked('first_review_missing', { role: input.role });
+    return blocked('first_review_missing', { role: role.role });
   const { familyMode } = config.review;
   const { eligible, skipped } = judgeEntries({
     entries: role.entries,
     policy: role.policy,
     familyMode,
-    authors: input.authors.entries,
+    authors: checked.authors.entries,
     firstReview,
   });
   if (eligible.length === 0)
     return blocked('no_eligible_profile', {
-      role: input.role,
+      role: role.role,
       policy: role.policy,
       familyMode,
       skipped,
     });
   const assigned: Assigned = {
     status: 'assigned',
-    role: input.role,
+    role: role.role,
     policy: role.policy,
     familyMode,
     eligible,
-    authors: sortedAuthors(input.authors.entries),
-    view: { sha256: input.view.sha256, paths: releasedPaths(input.view) },
+    authors: sortedAuthors(checked.authors.entries),
+    view: { sha256: view.sha256, paths: releasedPaths(view) },
     required: [...scope],
-    base: input.base,
-    candidate: input.candidate,
-    diff: input.diff,
+    base: checked.base,
+    candidate: checked.candidate,
+    diff: checked.diff,
   };
   return assigned;
 }

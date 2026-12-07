@@ -29,6 +29,12 @@ the verdict binding takes its parts (`authors`, `assignment.role`, `familyMode`,
 In this order; the first that fails decides. Each failure is `{ status: 'blocked', reason: { code,
 detail } }` (REQ-CORE-012); the functions never throw for a domain case.
 
+Both functions first read the caller's values exactly once into a plain copy: each field once, and
+each list by index, so a hole reads as `undefined` and an iterator the caller set is never used, up
+to its bound: 64 author entries and 64 switches (the bounds of the verdict record) and 2^20 scope
+items (no router view holds as many). A longer list is outside its form. Every check below and the
+answer read the copy only. An input that is no object has no fields and so no role.
+
 1. `review_unconfigured`: the configuration is older than version 5.
 2. `role_without_policy`: `review.familyPolicy` has no entry for the role. This holds whatever the
    role list says, also when an override supplies it (REQ-REVIEW-003).
@@ -83,6 +89,8 @@ released files on either side; `required` is the scope.
 ## After a fallback
 
 `checkUsedProfile(assigned, { requested, switches })` takes the router's switch chain. The chain must
+be an object whose `switches` is a list of at most 64 switches in the router's form (an object with
+`kind` `billing` or `model`, and `from` and `to` each with a string `profile` and `billing`); it must
 start at `requested`, each switch's `from` must be the previous switch's `to`, and a billing switch
 must keep the profile; otherwise `switch_chain_invalid`. The requested profile must be eligible
 (`requested_ineligible`), and so must the profile the chain ends at (`fallback_ineligible`): a
