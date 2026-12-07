@@ -246,13 +246,25 @@ interface Context {
   nextId: number;
 }
 
-type Attempt = { readonly ok: unknown } | { readonly reason: string };
+type Attempt = ({ readonly ok: unknown } | { readonly reason: string }) & {
+  readonly refBefore: string;
+};
 
-async function attempt(call: () => Promise<unknown>): Promise<Attempt> {
+// The object the request ref names, or '' when there is none.
+function readPullRef(repo: string, id: number): string {
+  return git(repo, ['for-each-ref', '--format=%(objectname)', `refs/temrax/pulls/${id}`]).trim();
+}
+
+async function attempt(
+  context: Context,
+  id: number,
+  call: () => Promise<unknown>,
+): Promise<Attempt> {
+  const refBefore = Number.isSafeInteger(id) && id > 0 ? readPullRef(context.repo, id) : '';
   try {
-    return { ok: await call() };
+    return { ok: await call(), refBefore };
   } catch (error) {
-    if (error instanceof AdapterRefusal) return { reason: String(error.reason) };
+    if (error instanceof AdapterRefusal) return { reason: String(error.reason), refBefore };
     throw error;
   }
 }
@@ -289,6 +301,7 @@ async function verify(
   predicted: Prediction,
   actual: Attempt,
   okOutcome: (value: unknown) => string,
+  stored?: Stored,
 ): Promise<void> {
   const { vcs, repo } = context;
   const actualResult = 'ok' in actual ? okOutcome(actual.ok) : `refused:${actual.reason}`;
@@ -299,9 +312,19 @@ async function verify(
     { result: actualResult, state: actualState, main: readMain(repo) },
     { result: predictedResult, state: predicted.stateAfter, main: predicted.mainAfter },
   );
+  // No call ever changes the stored base or head; a refusal does not even rewrite the ref.
+  const expected =
+    stored === undefined || predicted.stateAfter === undefined
+      ? undefined
+      : { version: 1, id, base: stored.base, head: stored.head, state: predicted.stateAfter };
+  if (expected !== undefined) assert.deepEqual(await vcs.read(id), expected, 'stored request');
+  if (predicted.kind === 'refused')
+    assert.equal(readPullRef(repo, id), actual.refBefore, 'a refusal leaves the request ref');
   if (predicted.kind === 'ok' && 'ok' in actual) {
     const pull = (actual.ok as { pull?: { state: string } }).pull;
     if (pull !== undefined) assert.equal(pull.state, predicted.stateAfter, 'state in the answer');
+    if (pull !== undefined && expected !== undefined)
+      assert.deepEqual(pull, expected, 'request in the answer');
   }
 }
 
@@ -486,8 +509,8 @@ function defineSuite(mode: string, queue: boolean): void {
         await prepare(context, id, stored, chosen.state, chosen.main);
         const call = callFor(context.world, stored, id, chosen);
         const predicted = predictMerge(observeMergeFacts(context, stored, chosen.state, call));
-        const actual = await attempt(() => context.vcs.merge(call));
-        await verify(context, id, predicted, actual, asMergeOutcome);
+        const actual = await attempt(context, id, () => context.vcs.merge(call));
+        await verify(context, id, predicted, actual, asMergeOutcome, stored);
       });
     }
 
@@ -514,8 +537,8 @@ function defineSuite(mode: string, queue: boolean): void {
       for (const call of malformed) {
         const predicted = predictMerge(observeMergeFacts(context, stored, 'ready', call));
         assert.equal(predicted.kind, 'refused');
-        const actual = await attempt(() => context.vcs.merge(call));
-        await verify(context, id, predicted, actual, asMergeOutcome);
+        const actual = await attempt(context, id, () => context.vcs.merge(call));
+        await verify(context, id, predicted, actual, asMergeOutcome, stored);
       }
     });
 
@@ -530,8 +553,8 @@ function defineSuite(mode: string, queue: boolean): void {
         tree: treeOf(context.world, stored.head),
       };
       const predicted = predictMerge(observeMergeFacts(context, stored, undefined, call));
-      const actual = await attempt(() => context.vcs.merge(call));
-      await verify(context, id, predicted, actual, asMergeOutcome);
+      const actual = await attempt(context, id, () => context.vcs.merge(call));
+      await verify(context, id, predicted, actual, asMergeOutcome, stored);
     });
 
     for (const chosen of queue ? landScenariosQueueOn : landScenariosQueueOff) {
@@ -546,10 +569,10 @@ function defineSuite(mode: string, queue: boolean): void {
           baseIsAncestorOfHead: isAncestor(context.repo, stored.base, stored.head),
           main: readMain(context.repo),
         });
-        const actual = await attempt(() =>
+        const actual = await attempt(context, id, () =>
           (context.vcs as unknown as { land(id: number): Promise<unknown> }).land(id),
         );
-        await verify(context, id, predicted, actual, asLandOutcome);
+        await verify(context, id, predicted, actual, asLandOutcome, stored);
       });
     }
 
@@ -562,7 +585,7 @@ function defineSuite(mode: string, queue: boolean): void {
         baseIsAncestorOfHead: true,
         main: readMain(context.repo),
       });
-      const actual = await attempt(() =>
+      const actual = await attempt(context, id, () =>
         (context.vcs as unknown as { land(id: number): Promise<unknown> }).land(id),
       );
       await verify(context, id, predicted, actual, asLandOutcome);
@@ -580,8 +603,8 @@ function defineSuite(mode: string, queue: boolean): void {
         tree: treeOf(context.world, stored.head),
       };
       const predicted = predictMerge(observeMergeFacts(context, stored, 'ready', call));
-      const actual = await attempt(() => reopened.merge(call));
-      await verify(context, id, predicted, actual, asMergeOutcome);
+      const actual = await attempt(context, id, () => reopened.merge(call));
+      await verify(context, id, predicted, actual, asMergeOutcome, stored);
     });
   });
 }
