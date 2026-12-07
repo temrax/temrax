@@ -30,6 +30,7 @@
   "packages/cli/test/qualification.test.ts": 268,
   "packages/cli/test/route-confinement.test.ts": 73629,
   "packages/cli/test/route.test.ts": 68758,
+  "packages/cli/test/settings-git.test.ts": 5,
   "packages/cli/test/slot-state-location.test.ts": 2,
   "packages/cli/test/slot.test.ts": 51159,
   "packages/cli/test/stack-adapter.test.ts": 26751,
