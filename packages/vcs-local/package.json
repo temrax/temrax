@@ -4,8 +4,7 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/contracts.ts",
-    "./vcs-local": "./src/local.ts",
+    ".": "./src/local.ts",
     "./merge-command": "./src/merge.ts"
   },
   "files": [
@@ -17,10 +16,6 @@
   "publishConfig": {
     "exports": {
       ".": {
-        "types": "./dist/src/contracts.d.ts",
-        "default": "./dist/src/contracts.js"
-      },
-      "./vcs-local": {
         "types": "./dist/src/local.d.ts",
         "default": "./dist/src/local.js"
       },
@@ -29,5 +24,8 @@
         "default": "./dist/src/merge.js"
       }
     }
+  },
+  "dependencies": {
+    "@temrax/core": "workspace:0.0.0"
   }
 }

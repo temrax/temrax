@@ -5,15 +5,15 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
-import { createLocalVcs } from '../src/local.ts';
+import { createLocalVcs, type LocalOptions } from '../src/local.ts';
 
 const command = fileURLToPath(new URL('../src/merge.ts', import.meta.url));
 
-export async function fixture(t: TestContext) {
+export async function fixture(t: TestContext, options?: LocalOptions) {
   const root = await mkdtemp(join(tmpdir(), 'temrax-pull-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const directory = join(root, 'repo.git');
-  const vcs = await createLocalVcs(directory);
+  const vcs = await createLocalVcs(directory, options);
   const env = {
     ...Object.fromEntries(
       Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
@@ -56,5 +56,8 @@ export async function fixture(t: TestContext) {
     const replacement = git(['mktree'], `100644 blob ${blob}\tpr.json\n`).trim();
     git(['update-ref', `refs/temrax/pulls/${id}`, replacement]);
   }
-  return { directory, root, vcs, pair: { id: 1, base, head }, git, commit, cli, replaceFile };
+  const pair = { id: 1, base, head };
+  // Every fixture commit has the empty tree, so a fast-forward to `head` publishes `tree`.
+  const request = { ...pair, tree };
+  return { directory, root, vcs, pair, tree, request, git, commit, cli, replaceFile };
 }
