@@ -29,10 +29,14 @@ import {
 } from '../pinned-review.ts';
 import type { StarterInput } from '../pinned-review.ts';
 import { helperOptions } from '../../packages/supervisor/test/support/host-guard.ts';
+import { realGitBehind } from '../../packages/supervisor/test/support/real-git.ts';
 
 const STARTER_FILE = fileURLToPath(new URL('../pinned-review.ts', import.meta.url));
 const STARTER = readFileSync(STARTER_FILE);
-const GIT = process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
+const GIT =
+  process.platform === 'win32'
+    ? realGitBehind('C:\\Program Files\\Git\\cmd\\git.exe')
+    : '/usr/bin/git';
 
 const environment = (): NodeJS.ProcessEnv => {
   const clean: NodeJS.ProcessEnv = {};

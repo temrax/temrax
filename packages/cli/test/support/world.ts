@@ -1,6 +1,7 @@
 // An invented world for the CLI tests: a home folder, a temporary folder and a Git repository
 // with two commits, all below one folder of the test's own. Every name, model and key is invented.
 import '../../../supervisor/test/support/helper-store.ts';
+import { realGitBehind } from '../../../supervisor/test/support/real-git.ts';
 import { execFileSync } from 'node:child_process';
 import {
   chmodSync,
@@ -46,8 +47,11 @@ export const CONFIG = {
   credentials: { names: [{ provider: 'anthropic', name: KEY_NAME }] },
 };
 
+// The test's own choice of Git: on Windows the real executable behind the launcher the product
+// names as its default, because each call through the launcher costs a second process. A test about
+// that default does not call this.
 export function gitPath(): string {
-  if (process.platform === 'win32') return 'C:\\Program Files\\Git\\cmd\\git.exe';
+  if (process.platform === 'win32') return realGitBehind('C:\\Program Files\\Git\\cmd\\git.exe');
   return '/usr/bin/git';
 }
 

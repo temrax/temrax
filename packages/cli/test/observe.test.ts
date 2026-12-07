@@ -18,6 +18,7 @@ import {
 import { join, sep } from 'node:path';
 import test from 'node:test';
 import type { ObservationReport } from '@temrax/observer';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import {
@@ -196,7 +197,7 @@ test('a version 2 configuration names the namespace and the destination', async 
   });
   assert.equal(await run(args(project), world.host), EXIT.passed);
   assert.match(last(world).report as string, /^\.temrax\/toy-watch\/operational\/reports\//u);
-  const refs = execFileSync('git', ['for-each-ref', '--format=%(refname)', 'refs/temrax'], {
+  const refs = execFileSync(testGit, ['for-each-ref', '--format=%(refname)', 'refs/temrax'], {
     cwd: project.repository,
     encoding: 'utf8',
   });

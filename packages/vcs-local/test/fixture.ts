@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { createLocalVcs } from '../src/local.ts';
 
 const command = fileURLToPath(new URL('../src/merge.ts', import.meta.url));
@@ -28,7 +29,7 @@ export async function fixture(t: TestContext) {
     GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
   };
   function git(args: string[], input?: string) {
-    return execFileSync('git', ['--git-dir', directory, ...args], {
+    return execFileSync(testGit, ['--git-dir', directory, ...args], {
       cwd: root,
       env,
       input,

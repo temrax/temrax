@@ -5,14 +5,9 @@ import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ConfigRefusal, loadConfig, type ConfigSource } from '@temrax/core/config';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 
-const gitExecutable = execFileSync(
-  process.platform === 'win32' ? 'where.exe' : 'which',
-  [process.platform === 'win32' ? 'git.exe' : 'git'],
-  { encoding: 'utf8', cwd: tmpdir() },
-)
-  .trim()
-  .split(/\r?\n/)[0]!;
+const gitExecutable = testGit;
 
 async function repositoryFixture(context: TestContext, objectFormat: 'sha1' | 'sha256' = 'sha1') {
   const root = await mkdtemp(join(tmpdir(), 'temrax-config-source-'));

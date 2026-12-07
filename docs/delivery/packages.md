@@ -168,3 +168,4 @@ M0.9 architecture register — reviewed 2026-11-30.
 | CI-6    | Windows parts run three test files at a time, the runner's value       | none         | delivered | [121](https://github.com/temrax/temrax/pull/121) |
 | T-2b    | Verify reuse and claim 18 oracle tests split at independent tests      | none         | delivered | [122](https://github.com/temrax/temrax/pull/122) |
 | T-2a    | The cli verify tests split at their independent top-level tests        | none         | delivered | [123](https://github.com/temrax/temrax/pull/123) |
+| W-2     | Tests call the real git.exe, not the Windows launchers                 | none         | delivered | [124](https://github.com/temrax/temrax/pull/124) |

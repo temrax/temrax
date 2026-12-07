@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { parseConfig } from '@temrax/schema/config';
 import { ConfigRefusal, loadConfig, resolveConfig, type ConfigSource } from '@temrax/core/config';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 import oracle from './fixtures/config-oracle.json' with { type: 'json' };
 
 const example = await readFile(
@@ -13,13 +14,7 @@ const example = await readFile(
   'utf8',
 );
 const json = JSON.stringify;
-const gitExecutable = execFileSync(
-  process.platform === 'win32' ? 'where.exe' : 'which',
-  [process.platform === 'win32' ? 'git.exe' : 'git'],
-  { encoding: 'utf8', cwd: tmpdir() },
-)
-  .trim()
-  .split(/\r?\n/)[0]!;
+const gitExecutable = testGit;
 function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
   return (error) =>
     error instanceof ConfigRefusal &&
@@ -170,7 +165,7 @@ test('claim 8 trusted-base counter-test: candidate contents, cwd and replacement
   const repository = join(root, 'repository');
   await mkdir(repository);
   const git = (...args: string[]) =>
-    execFileSync('git', ['-C', repository, ...args], {
+    execFileSync(gitExecutable, ['-C', repository, ...args], {
       encoding: 'utf8',
       env: {
         ...process.env,

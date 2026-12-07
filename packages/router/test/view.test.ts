@@ -15,6 +15,7 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 import {
   bindRequest,
   buildView,
@@ -89,8 +90,8 @@ function gitRepository(t: test.TestContext, format: 'sha1' | 'sha256') {
     GIT_COMMITTER_EMAIL: 'example@example.com',
   };
   const git = (...args: string[]) =>
-    execFileSync('git', ['-C', join(dir, 'repo'), '-c', 'core.autocrlf=false', ...args], { env });
-  execFileSync('git', ['init', '-q', `--object-format=${format}`, join(dir, 'repo')], { env });
+    execFileSync(testGit, ['-C', join(dir, 'repo'), '-c', 'core.autocrlf=false', ...args], { env });
+  execFileSync(testGit, ['init', '-q', `--object-format=${format}`, join(dir, 'repo')], { env });
   const commit = (files: Record<string, string>) => {
     for (const [path, text] of Object.entries(files)) {
       mkdirSync(join(dir, 'repo', path, '..'), { recursive: true });

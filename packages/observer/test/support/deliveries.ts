@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
+import { testGit } from '../../../supervisor/test/support/real-git.ts';
 
 export const MAIN = 'refs/heads/main';
 export const REGISTRY = 'docs/delivery/packages.md';
@@ -15,7 +16,7 @@ export function git(folder: string, at: string | null, ...args: string[]): strin
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
-  return execFileSync('git', args, {
+  return execFileSync(testGit, args, {
     cwd: folder,
     env: {
       ...env,
