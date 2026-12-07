@@ -28,6 +28,9 @@ gate:
 - The version control and CI contracts in `@temrax/core`, with the local adapter bound to the
   base, the head and the tree of a merge. They are interfaces and a local implementation; they add
   no merge guarantee.
+- Configuration version 5 (`review`, `mergeGovernance`, `operation.mode` and `contractRef`;
+  versions 1 to 4 still load) and the verify contract head version 2 with the contract store. They
+  are readers, schemas and storage; nothing in this release decides a merge from them.
 - The router debts: the recorded probe exception, the guarded version call of a client and the
   wait for the native job slot.
 - The tests of the Python keeper on the Windows host: a host skip applies only to the tests that
@@ -118,7 +121,8 @@ gate:
 
 - No merge guarantee: `review` and `gate` are not in this version, so claims 1 and 6 are not
   offered. The first parts of the next milestone in this release (the version control and CI
-  contracts, the router debts, the keeper tests) promise neither a review nor a gate.
+  contracts, configuration version 5 and the contract head version 2 with the contract store, the
+  router debts, the keeper tests) promise neither a review nor a gate.
 - Claim 9 does not promise that no process survives every failure: an unconfirmed end costs
   availability, never a false green. Deliberate interference by the workload, privilege
   separation and multi-user hosts stay outside the contract.
