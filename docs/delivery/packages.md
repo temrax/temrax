@@ -134,9 +134,10 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M5
 
-| ID   | Title                                                     | Requirements                                                                           | Status    | PR                                               |
-| ---- | --------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------- | ------------------------------------------------ |
-| M5.0 | Registers and claims to the M5 cut; the `non-strict` rule | REQ-GATE-003, REQ-GATE-018, REQ-GATE-019, REQ-REVIEW-009, REQ-REVIEW-013, REQ-PROD-010 | delivered | [132](https://github.com/temrax/temrax/pull/132) |
+| ID    | Title                                                     | Requirements                                                                                                                         | Status    | PR                                               |
+| ----- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------- | ------------------------------------------------ |
+| M5.0  | Registers and claims to the M5 cut; the `non-strict` rule | REQ-GATE-003, REQ-GATE-018, REQ-GATE-019, REQ-REVIEW-009, REQ-REVIEW-013, REQ-PROD-010                                               | delivered | [132](https://github.com/temrax/temrax/pull/132) |
+| M5.1a | Configuration v5 and contract head v2                     | REQ-REVIEW-003, REQ-REVIEW-004, REQ-REVIEW-009, REQ-REVIEW-014, REQ-GATE-005, REQ-GATE-016, REQ-TEAM-001, REQ-TEAM-006, REQ-PROD-016 | delivered | [137](https://github.com/temrax/temrax/pull/137) |
 
 ## Platform prototypes
 
