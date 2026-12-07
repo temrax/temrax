@@ -342,14 +342,16 @@ two verify runs on one host wait for each other, a verify run and a pinned revie
 starter of the pinned review keeps `execution.slots.stateDir`; the field is read from the base
 configuration only.
 
-**Hosts with Smart App Control: skipped tests.** Tier 1 plans the whole suite, and many of its
-tests build a helper of their own at run time, or a compiled toy executable. On a Windows host with
-Smart App Control in enforce mode, Windows blocks each of these unsigned files, one by one, and shows
-a security notice to the user for each ([record 0017](../architecture/adr/0017-platform-scope-and-installation.md):
-signed prebuilt helpers are still to come). Since M4.26, every test file in which a test builds a
-helper or compiles a toy executable is skipped on such a host by default, with the reason in the
-test report, and runs in CI; setting `TEMRAX_HOST_HELPER_TESTS=1` runs them anyway, for an evidence
-run announced to the owner of the host. A skipped test is never counted as passed. The stage row of
+**Hosts with Smart App Control: skipped tests.** Tier 1 plans the whole suite. On a Windows host
+with Smart App Control in enforce mode, Windows blocks every freshly compiled unsigned executable,
+one by one, and shows a security notice to the user for each. From M4.26 to K2 every test that
+built or started a helper was skipped on such a host. Since K2 the keeper is `keeper.py` on the
+signed `python.exe` of its pinned runtime
+([record 0017](../architecture/adr/0017-platform-scope-and-installation.md)), so nothing is built
+for a helper and those tests run on the host as well. Only the tests that compile a toy executable
+(the starters of the stub Claude and Codex CLIs) are skipped there by default, with the reason in the
+test report, and run in CI; setting `TEMRAX_HOST_TOY_TESTS=1` runs them anyway, for an evidence run
+announced to the owner of the host. A skipped test is never counted as passed. The stage row of
 `verify` stays `observing`, and the count below starts with M4.26. Everything
 else in this section is the procedure for a host where the run can end.
 

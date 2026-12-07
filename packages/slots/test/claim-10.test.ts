@@ -14,7 +14,6 @@ import { fileURLToPath } from 'node:url';
 import { openSlotsWith } from '../src/slots.ts';
 import { SlotRefusal } from '../src/refusal.ts';
 import { settings, stateRoot } from './support/world.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 import { provisionCurrentHelper } from '../../supervisor/src/host.ts';
 
 const script = fileURLToPath(new URL('./support/contender.ts', import.meta.url));
@@ -88,41 +87,37 @@ const noViolation = (all: Contender[]) =>
   );
 
 // Every case below runs the helper of this process's store; the run names it (digest and path).
-test('the helper these cases run', helperOptions(), (t) => {
+test('the helper these cases run', (t) => {
   const { path, sha256 } = provisionCurrentHelper();
   t.diagnostic(`helper ${sha256} ${path}`);
 });
 
-test(
-  'N+1 contenders: N hold at once, the next waits, the twin within capacity succeeds',
-  helperOptions(),
-  async (t) => {
-    const { contender, started, tokens } = world(t, { load: 2 });
-    const all = [contender('load'), contender('load'), contender('load')];
-    // Two of the three are admitted; the third waits while both hold.
-    await (async () => {
-      for (;;) {
-        if (all.filter((c) => c.has('held')).length >= 2) return;
-        await quiet(50);
-      }
-    })();
-    await quiet();
-    const holding = all.filter((c) => c.has('held'));
-    const waiting = all.filter((c) => !c.has('held'));
-    assert.equal(holding.length, 2);
-    assert.equal(waiting.length, 1);
-    assert.deepEqual(tokens(), ['token-1', 'token-2']);
-    // One release lets the waiting contender in.
-    holding[0]!.send('release');
-    assert.equal(await holding[0]!.exited, 0);
-    await waiting[0]!.waitFor('held');
-    for (const c of [holding[1]!, waiting[0]!]) c.send('release');
-    for (const c of all) assert.equal(await c.exited, 0);
-    noViolation(started);
-  },
-);
+test('N+1 contenders: N hold at once, the next waits, the twin within capacity succeeds', async (t) => {
+  const { contender, started, tokens } = world(t, { load: 2 });
+  const all = [contender('load'), contender('load'), contender('load')];
+  // Two of the three are admitted; the third waits while both hold.
+  await (async () => {
+    for (;;) {
+      if (all.filter((c) => c.has('held')).length >= 2) return;
+      await quiet(50);
+    }
+  })();
+  await quiet();
+  const holding = all.filter((c) => c.has('held'));
+  const waiting = all.filter((c) => !c.has('held'));
+  assert.equal(holding.length, 2);
+  assert.equal(waiting.length, 1);
+  assert.deepEqual(tokens(), ['token-1', 'token-2']);
+  // One release lets the waiting contender in.
+  holding[0]!.send('release');
+  assert.equal(await holding[0]!.exited, 0);
+  await waiting[0]!.waitFor('held');
+  for (const c of [holding[1]!, waiting[0]!]) c.send('release');
+  for (const c of all) assert.equal(await c.exited, 0);
+  noViolation(started);
+});
 
-test('concurrent load and exclusive contenders never overlap', helperOptions(), async (t) => {
+test('concurrent load and exclusive contenders never overlap', async (t) => {
   const { contender, started, tokens } = world(t, { load: 2, lanes: 2 });
   const all = [
     contender('load', { holdMs: 300 }),
@@ -137,64 +132,56 @@ test('concurrent load and exclusive contenders never overlap', helperOptions(), 
   assert.deepEqual(tokens(), []);
 });
 
-test(
-  'load slots and the window exclude each other in both acquisition orders',
-  helperOptions(),
-  async (t) => {
-    const { contender, started } = world(t, { load: 2 });
-    // Load first, then the window.
-    const loaded = contender('load');
-    await loaded.waitFor('held');
-    const windowed = contender('exclusive');
-    await quiet();
-    assert.equal(windowed.has('held'), false, 'the window waits for the load hold');
-    loaded.send('release');
-    await windowed.waitFor('held');
-    // Window first, then load.
-    const after = contender('load');
-    await quiet();
-    assert.equal(after.has('held'), false, 'a load request waits for the window');
-    windowed.send('release');
-    await after.waitFor('held');
-    after.send('release');
-    for (const c of started) assert.equal(await c.exited, 0);
-    noViolation(started);
-  },
-);
+test('load slots and the window exclude each other in both acquisition orders', async (t) => {
+  const { contender, started } = world(t, { load: 2 });
+  // Load first, then the window.
+  const loaded = contender('load');
+  await loaded.waitFor('held');
+  const windowed = contender('exclusive');
+  await quiet();
+  assert.equal(windowed.has('held'), false, 'the window waits for the load hold');
+  loaded.send('release');
+  await windowed.waitFor('held');
+  // Window first, then load.
+  const after = contender('load');
+  await quiet();
+  assert.equal(after.has('held'), false, 'a load request waits for the window');
+  windowed.send('release');
+  await after.waitFor('held');
+  after.send('release');
+  for (const c of started) assert.equal(await c.exited, 0);
+  noViolation(started);
+});
 
-test(
-  'holder death: the slot stays taken until reap releases it, and a living holder is kept',
-  helperOptions(),
-  async (t) => {
-    const { contender, started, api, witness } = world(t, { load: 1 });
-    const victim = contender('load');
-    await victim.waitFor('held');
-    const next = contender('load');
-    await quiet(500);
-    victim.child.kill('SIGKILL');
-    await victim.exited;
-    // The counter's own bookkeeping: the killed process cannot return its token.
-    rmdirSync(join(witness, 'token-1'));
-    await quiet();
-    assert.equal(next.has('held'), false, 'no release without reap');
-    const report = await api.reap();
-    assert.deepEqual(
-      report.released.map((entry) => [entry.acquisition, entry.reason]),
-      [[victim.acquisition(), 'holder_ended']],
-    );
-    await next.waitFor('held');
-    const again = await api.reap();
-    assert.deepEqual(again.released, []);
-    assert.deepEqual(again.kept, [
-      { acquisition: next.acquisition(), entry: 'load', reason: 'holder_living' },
-    ]);
-    next.send('release');
-    assert.equal(await next.exited, 0);
-    noViolation(started.filter((c) => c !== victim));
-  },
-);
+test('holder death: the slot stays taken until reap releases it, and a living holder is kept', async (t) => {
+  const { contender, started, api, witness } = world(t, { load: 1 });
+  const victim = contender('load');
+  await victim.waitFor('held');
+  const next = contender('load');
+  await quiet(500);
+  victim.child.kill('SIGKILL');
+  await victim.exited;
+  // The counter's own bookkeeping: the killed process cannot return its token.
+  rmdirSync(join(witness, 'token-1'));
+  await quiet();
+  assert.equal(next.has('held'), false, 'no release without reap');
+  const report = await api.reap();
+  assert.deepEqual(
+    report.released.map((entry) => [entry.acquisition, entry.reason]),
+    [[victim.acquisition(), 'holder_ended']],
+  );
+  await next.waitFor('held');
+  const again = await api.reap();
+  assert.deepEqual(again.released, []);
+  assert.deepEqual(again.kept, [
+    { acquisition: next.acquisition(), entry: 'load', reason: 'holder_living' },
+  ]);
+  next.send('release');
+  assert.equal(await next.exited, 0);
+  noViolation(started.filter((c) => c !== victim));
+});
 
-test('a protected run ends only through cancel on the slot API', helperOptions(), async (t) => {
+test('a protected run ends only through cancel on the slot API', async (t) => {
   const { contender, api, started } = world(t, { load: 1, cancelWaitMs: 30000 });
   const holder = contender('load');
   await holder.waitFor('held');
@@ -221,43 +208,39 @@ test('a protected run ends only through cancel on the slot API', helperOptions()
   noViolation(started);
 });
 
-test(
-  'after a holder dies during its run, reap waits for the run to end',
-  helperOptions(),
-  async (t) => {
-    const { contender, api, root } = world(t, { load: 1 });
-    const holder = contender('load');
-    await holder.waitFor('held');
-    // The run ends when the test creates its gate file, never by the clock. The holder dies only
-    // once the protected process itself shows that it runs: before the launch a reserved start whose
-    // marker is still there is no run, and reap may release it.
-    const gate = join(root, 'gate');
-    holder.send(`run-until ${gate}`);
-    await holder.waitFor('running');
-    const until = Date.now() + 60000;
-    while (!existsSync(`${gate}.started`)) {
-      assert.ok(Date.now() < until, 'the protected process did not start within 60 s');
-      await quiet(25);
-    }
-    holder.child.kill('SIGKILL');
-    await holder.exited;
-    // The supervisor still runs the job: no replacement before its confirmed end.
-    const early = await api.reap();
-    assert.deepEqual(
-      early.kept.map((entry) => entry.reason),
-      ['run_unconfirmed'],
-    );
-    writeFileSync(gate, '');
-    const deadline = Date.now() + 60000;
-    for (;;) {
-      const report = await api.reap();
-      if (report.released.length === 1) break;
-      assert.ok(Date.now() < deadline, JSON.stringify(report));
-      await quiet(250);
-    }
-    assert.equal((await api.status()).holds.length, 0);
-  },
-);
+test('after a holder dies during its run, reap waits for the run to end', async (t) => {
+  const { contender, api, root } = world(t, { load: 1 });
+  const holder = contender('load');
+  await holder.waitFor('held');
+  // The run ends when the test creates its gate file, never by the clock. The holder dies only
+  // once the protected process itself shows that it runs: before the launch a reserved start whose
+  // marker is still there is no run, and reap may release it.
+  const gate = join(root, 'gate');
+  holder.send(`run-until ${gate}`);
+  await holder.waitFor('running');
+  const until = Date.now() + 60000;
+  while (!existsSync(`${gate}.started`)) {
+    assert.ok(Date.now() < until, 'the protected process did not start within 60 s');
+    await quiet(25);
+  }
+  holder.child.kill('SIGKILL');
+  await holder.exited;
+  // The supervisor still runs the job: no replacement before its confirmed end.
+  const early = await api.reap();
+  assert.deepEqual(
+    early.kept.map((entry) => entry.reason),
+    ['run_unconfirmed'],
+  );
+  writeFileSync(gate, '');
+  const deadline = Date.now() + 60000;
+  for (;;) {
+    const report = await api.reap();
+    if (report.released.length === 1) break;
+    assert.ok(Date.now() < deadline, JSON.stringify(report));
+    await quiet(250);
+  }
+  assert.equal((await api.status()).holds.length, 0);
+});
 
 /**
  * Reports keep their interval: the first comes no sooner than one interval into the run, each next
@@ -273,45 +256,41 @@ function assertReportSpacing(reports: readonly number[], intervalMs: number, mea
   assert.ok(previous <= measuredMs, `report of ${previous} ms in a run of ${measuredMs} ms`);
 }
 
-test(
-  'a run past the runtime limit is cancelled for runtime_limit, never before its limit',
-  helperOptions(),
-  async (t) => {
-    // The limit counts from the acquisition, so it leaves the supervisor's start several seconds;
-    // whatever the host's speed, the run ends through the limit, at or after the hold's deadline.
-    const root = stateRoot(t);
-    const intervalMs = 500;
-    const api = openSlotsWith(
-      {
-        stateRoot: root,
-        settings: settings({ load: 1, runtimeLimitMs: 5000, reportIntervalMs: intervalMs }),
-      },
-      { pollMs: 25 },
-    );
-    const hold = await api.acquire({ request: 'load' }, { label: 'toy' });
-    const reports: number[] = [];
-    const calledAt = Date.now();
-    const outcome = await hold.run(
-      { executable: process.execPath, cwd: root, args: ['-e', 'setTimeout(() => {}, 600000)'] },
-      { report: (elapsed) => reports.push(elapsed) },
-    );
-    const endedAt = Date.now();
-    assert.equal(outcome.outcome, 'ended', JSON.stringify(outcome));
-    assert.equal(outcome.outcome === 'ended' && outcome.cancel, 'runtime_limit');
-    assert.ok(endedAt >= hold.deadline, `ended ${hold.deadline - endedAt} ms before the limit`);
-    assertReportSpacing(reports, intervalMs, endedAt - calledAt);
-    assert.equal(await hold.cancelRequested(), true);
-    await assert.rejects(
-      hold.run({ executable: process.execPath, cwd: root, args: ['-e', ''] }),
-      (error) => error instanceof SlotRefusal && error.code === 'cancel_requested',
-    );
-    await hold.release();
-  },
-);
+test('a run past the runtime limit is cancelled for runtime_limit, never before its limit', async (t) => {
+  // The limit counts from the acquisition, so it leaves the supervisor's start several seconds;
+  // whatever the host's speed, the run ends through the limit, at or after the hold's deadline.
+  const root = stateRoot(t);
+  const intervalMs = 500;
+  const api = openSlotsWith(
+    {
+      stateRoot: root,
+      settings: settings({ load: 1, runtimeLimitMs: 5000, reportIntervalMs: intervalMs }),
+    },
+    { pollMs: 25 },
+  );
+  const hold = await api.acquire({ request: 'load' }, { label: 'toy' });
+  const reports: number[] = [];
+  const calledAt = Date.now();
+  const outcome = await hold.run(
+    { executable: process.execPath, cwd: root, args: ['-e', 'setTimeout(() => {}, 600000)'] },
+    { report: (elapsed) => reports.push(elapsed) },
+  );
+  const endedAt = Date.now();
+  assert.equal(outcome.outcome, 'ended', JSON.stringify(outcome));
+  assert.equal(outcome.outcome === 'ended' && outcome.cancel, 'runtime_limit');
+  assert.ok(endedAt >= hold.deadline, `ended ${hold.deadline - endedAt} ms before the limit`);
+  assertReportSpacing(reports, intervalMs, endedAt - calledAt);
+  assert.equal(await hold.cancelRequested(), true);
+  await assert.rejects(
+    hold.run({ executable: process.execPath, cwd: root, args: ['-e', ''] }),
+    (error) => error instanceof SlotRefusal && error.code === 'cancel_requested',
+  );
+  await hold.release();
+});
 
 test(
   'a run reports its elapsed time every reportIntervalMs while it lasts',
-  helperOptions({ timeout: 120000 }),
+  { timeout: 120000 },
   async (t) => {
     // The run lasts until its third report has arrived: the third report asks the slot API to
     // cancel it. So the count of reports is an event of the run, not a guess about the host's speed.
@@ -349,16 +328,12 @@ test(
   },
 );
 
-test(
-  'the counter itself sees more holders than tokens (positive control)',
-  helperOptions(),
-  async (t) => {
-    // Two slots granted by the slot API against one token of the counter: the counter must object.
-    const { contender } = world(t, { load: 2 });
-    const all = [contender('load', { tokens: 1 }), contender('load', { tokens: 1 })];
-    for (const c of all) await c.waitFor('held');
-    assert.equal(all.filter((c) => c.has('violation')).length, 1);
-    for (const c of all) c.send('release');
-    for (const c of all) await c.exited;
-  },
-);
+test('the counter itself sees more holders than tokens (positive control)', async (t) => {
+  // Two slots granted by the slot API against one token of the counter: the counter must object.
+  const { contender } = world(t, { load: 2 });
+  const all = [contender('load', { tokens: 1 }), contender('load', { tokens: 1 })];
+  for (const c of all) await c.waitFor('held');
+  assert.equal(all.filter((c) => c.has('violation')).length, 1);
+  for (const c of all) c.send('release');
+  for (const c of all) await c.exited;
+});
