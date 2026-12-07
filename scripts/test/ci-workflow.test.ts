@@ -107,7 +107,8 @@ interface Job {
 function readJobs(text: string): Map<string, Job> {
   const jobs = new Map<string, Job>();
   const body = text.slice(text.indexOf('\njobs:\n'));
-  const pattern = /^ {2}([a-z][a-z0-9-]*):\n([\s\S]*?)(?=^ {2}[a-z][a-z0-9-]*:\n|(?![\s\S]))/gm;
+  const pattern =
+    /^ {2}([A-Za-z_][A-Za-z0-9_-]*):\n([\s\S]*?)(?=^ {2}[A-Za-z_][A-Za-z0-9_-]*:\n|(?![\s\S]))/gm;
   for (const [, name = '', block = ''] of body.matchAll(pattern)) {
     const inline = /^ {4}needs: (.+)$/m.exec(block)?.[1];
     const listed = /^ {4}needs:\n((?: {6}- .+\n)+)/m.exec(block)?.[1];
@@ -157,6 +158,10 @@ test('ci.yml: plan and ci-gate run on GitHub, the four Linux jobs on the plan ou
       [runner],
       `runs-on of ${name}`,
     );
+  // Every runner declaration of the file belongs to one of those jobs: a job the reader missed
+  // (any valid job id: letters, digits, `-` and `_`) cannot ask for another label unseen.
+  assert.equal(CI.split(/^ {4}runs-on:/m).length - 1, Object.keys(EXPECTED_RUNNERS).length);
+  assert.deepEqual([...JOBS.keys()].sort(), Object.keys(EXPECTED_RUNNERS).sort());
   // The plan alone reads the variable and passes it on as CI_RUNNER.
   assert.equal(CI.split('vars.CI_RUNNER').length - 1, 1);
   assert.ok(
