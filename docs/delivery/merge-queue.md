@@ -96,7 +96,8 @@ The Windows jobs (`windows-test-part`, `windows-proof`) do not use `pnpm/action-
 installs another pnpm through npm first and then switches to the pinned one. They download the
 Windows program of the pnpm release that `package.json` pins (`PNPM_VERSION`), check its SHA-256
 digest (`PNPM_WIN32_X64_SHA256`, the digest the release page publishes for `pnpm-win32-x64.zip`)
-and fail on a mismatch before anything is unpacked. Raising pnpm changes both constants.
+and fail on a mismatch before anything is unpacked. A `pnpm.cmd` next to it starts the unpacked
+program, because a package test starts `pnpm.cmd`. Raising pnpm changes both constants.
 
 Draft runs and ready runs of a pull request are in separate concurrency groups, so a draft run never
 cancels a ready one. Merge group runs have a group per commit and never cancel each other.

@@ -637,7 +637,11 @@ test('ci.yml: the Windows jobs install the pinned pnpm from its release; version
     );
     assert.ok(check > 0, `${name}: the digest is compared and a mismatch throws`);
     assert.ok(check < step.indexOf('tar.exe'), `${name}: checked before unpacking`);
-    assert.ok(step.indexOf('tar.exe') < step.indexOf('GITHUB_PATH'), `${name}: PATH comes last`);
+    // A package test starts `pnpm.cmd`, which the standalone program does not bring.
+    const shim = step.indexOf('pnpm.cmd');
+    assert.ok(step.indexOf('tar.exe') < shim, `${name}: the pnpm.cmd shim after unpacking`);
+    assert.ok(step.includes(`'@"%~dp0pnpm.exe" %*'`), `${name}: the shim runs the unpacked pnpm`);
+    assert.ok(shim < step.indexOf('GITHUB_PATH'), `${name}: PATH comes last`);
     // The pnpm is there before anything installs with it.
     const at = (text: string) => block.indexOf(text);
     assert.ok(at(PNPM_STEP) < at('pnpm install --frozen-lockfile'), `${name}: pnpm first`);

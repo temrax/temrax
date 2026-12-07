@@ -332,6 +332,8 @@ jobs:
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
           & "$env:SystemRoot\System32\tar.exe" --extract --file $archive --directory $folder.FullName
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # The tests start `pnpm.cmd`, as the install through npm provided it.
+          Set-Content -Path "$($folder.FullName)\pnpm.cmd" -Value '@"%~dp0pnpm.exe" %*' -Encoding ascii
           Add-Content -Path $env:GITHUB_PATH -Value $folder.FullName
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -421,6 +423,8 @@ jobs:
           $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
           & "$env:SystemRoot\System32\tar.exe" --extract --file $archive --directory $folder.FullName
           if ($LASTEXITCODE -ne 0) { exit 1 }
+          # The tests start `pnpm.cmd`, as the install through npm provided it.
+          Set-Content -Path "$($folder.FullName)\pnpm.cmd" -Value '@"%~dp0pnpm.exe" %*' -Encoding ascii
           Add-Content -Path $env:GITHUB_PATH -Value $folder.FullName
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
