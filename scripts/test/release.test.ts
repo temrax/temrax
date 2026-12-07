@@ -1109,6 +1109,7 @@ test("npm's registry answer is read as published, unpublished or refused", () =>
     published: false,
   });
   assert.deepEqual(registryState(answer(1, '', 'npm ERR! code E404\n')), { published: false });
+  assert.deepEqual(registryState(answer(1, '', 'npm error code E404 \r\n')), { published: false });
   assert.deepEqual(
     registryState(
       answer(
@@ -1130,6 +1131,14 @@ test("npm's registry answer is read as published, unpublished or refused", () =>
     answer(1, JSON.stringify({ error: { code: 'ECONNREFUSED' } }), 'npm error code E404\n'),
     answer(1, JSON.stringify({ error: { code: 'E404' } }), 'npm error code ETIMEDOUT\n'),
     answer(1, '', 'npm error code E404\nnpm error code EAI_AGAIN\n'),
+    // A code line in any spacing counts, and what follows `code` is the code.
+    answer(1, '', 'npm error code E404\nnpm error code ECONNREFUSED \n'),
+    answer(1, '', 'npm error code E404\r\nnpm error code ECONNREFUSED\r\n'),
+    answer(1, '', 'npm error code E404\nnpm error  code\tETIMEDOUT\n'),
+    answer(1, '', 'npm error code E404\n  npm ERR! code EPERM\n'),
+    answer(1, '', 'npm error code E404\nnpm error code E404 ECONNRESET\n'),
+    answer(1, '', 'npm error code E404\nnpm error code\n'),
+    answer(1, '', 'npm error code E404\rECONNREFUSED\n'),
     answer(1, 'partial output', 'npm error code E404\n'),
     answer(1, JSON.stringify({ error: { summary: 'no code' } }), 'npm error code E404\n'),
     answer(0, '"sha1-abc"'),

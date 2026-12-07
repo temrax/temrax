@@ -682,8 +682,18 @@ export interface CommandAnswer {
 }
 
 const INTEGRITY = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
-/** npm's error-code line on standard error, in the forms of npm 7 to 11. */
-const ERROR_CODE = /^npm (?:error|ERR!) code (\S+)$/gm;
+/**
+ * The codes npm names on standard error (`npm error code X`, `npm ERR! code X` in npm 7 to 11).
+ * Every line that starts like one counts, whatever its spacing; what follows `code` is its code,
+ * so a line that reads otherwise names a code that is not E404.
+ */
+function stderrCodes(stderr: string): string[] {
+  return stderr
+    .split('\n')
+    .map((line) => /^\s*npm\s+(?:error|ERR!)\s+code\b([\s\S]*)$/u.exec(line)?.[1])
+    .filter((rest): rest is string => rest !== undefined)
+    .map((rest) => rest.trim() || 'an empty code');
+}
 
 function jsonOrUndefined(text: string): unknown {
   try {
@@ -713,7 +723,7 @@ export function registryState(answer: CommandAnswer): RegistryState {
   const stdoutHolds = text === '' ? 'nothing' : stdoutCode === undefined ? 'other' : 'error';
   const codes = new Set([
     ...(stdoutHolds === 'error' ? [String(stdoutCode)] : []),
-    ...[...answer.stderr.matchAll(ERROR_CODE)].map((match) => match[1] as string),
+    ...stderrCodes(answer.stderr),
   ]);
   if (failed && stdoutHolds !== 'other' && codes.size === 1 && codes.has('E404'))
     return { published: false };
