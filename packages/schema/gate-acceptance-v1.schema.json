@@ -1,0 +1,103 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Governance record: approver acceptance, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "acceptance"
+    },
+    "approver": {
+      "type": "object",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/account"
+        }
+      },
+      "required": ["account"],
+      "additionalProperties": false
+    },
+    "repository": {
+      "$ref": "#/$defs/repository"
+    },
+    "accepted": {
+      "type": "object",
+      "properties": {
+        "head": {
+          "$ref": "#/$defs/objectId"
+        },
+        "tree": {
+          "$ref": "#/$defs/objectId"
+        },
+        "surfaces": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "$ref": "#/$defs/identifier"
+              },
+              "image": {
+                "$ref": "#/$defs/digest"
+              }
+            },
+            "required": ["id", "image"],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 256
+        }
+      },
+      "required": ["head", "tree", "surfaces"],
+      "additionalProperties": false
+    },
+    "contract": {
+      "$ref": "#/$defs/digest"
+    },
+    "acceptedAt": {
+      "$ref": "#/$defs/timestamp"
+    },
+    "provenance": {
+      "const": "interactive-text-rule"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "approver",
+    "repository",
+    "accepted",
+    "contract",
+    "acceptedAt",
+    "provenance"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "objectId": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "account": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^(?=.{1,200}$)[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+    },
+    "timestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,9})?Z$"
+    }
+  }
+}

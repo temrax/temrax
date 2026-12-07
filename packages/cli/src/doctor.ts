@@ -4,6 +4,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, rmSync } fr
 import type { Dirent } from 'node:fs';
 import { join, posix } from 'node:path';
 import { ConfigRefusal, loadConfig, resolveConfig, routerReadDefaults } from '@temrax/core/config';
+import type { EffectiveConfig } from '@temrax/core/config';
 import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
@@ -39,6 +40,7 @@ import {
   verifyChecks,
   verifyDoctorRequest,
 } from './doctor-verify.ts';
+import { roleListCheck } from './doctor-review.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { probeAdapter, probeFolders } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
@@ -421,16 +423,18 @@ function profileSpecs(options: ParsedOptions, settings: ClientSettings): Profile
   return specs;
 }
 
-// The maximum age a remembered qualification holds: the configuration in `--config-dir` (an
-// installation folder, as `route` reads one), or the default.
-async function qualificationMaxAge(host: Host, options: ParsedOptions): Promise<number> {
+// The configuration in `--config-dir` (an installation folder, as `route` reads one), or `null`
+// without the option.
+async function installationConfig(
+  host: Host,
+  options: ParsedOptions,
+): Promise<EffectiveConfig | null> {
   const directory = options.value('--config-dir');
-  if (directory === undefined) return routerReadDefaults.qualificationMaxAgeDays;
+  if (directory === undefined) return null;
   try {
-    const config = await loadConfig({
+    return await loadConfig({
       source: { kind: 'installation', directory: hostPath(host, directory, '--config-dir') },
     });
-    return config.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays;
   } catch (error) {
     if (error instanceof ConfigRefusal)
       throw new CliRefusal('config_refused', `the configuration was refused: ${error.code}`);
@@ -546,8 +550,12 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     // Verify state of a repository, when asked: configuration, adapter, runners, reuse grants.
     if (verifyRequest !== null)
       checks.push(
-        ...(await verifyChecks(host, verifyRequest, nativePassed, (name) =>
-          host.execution(work.slot(name)),
+        ...(await verifyChecks(
+          host,
+          verifyRequest,
+          nativePassed,
+          (name) => host.execution(work.slot(name)),
+          steps,
         )),
       );
 
@@ -614,13 +622,17 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
 
     // The remembered qualifications of the `strict` confinement, as `route` would judge them now:
     // with the maximum age of the configuration in `--config-dir`, else the default.
-    const maxAgeDays = await qualificationMaxAge(host, options);
+    const installed = await installationConfig(host, options);
+    const maxAgeDays =
+      installed?.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays;
     checks.push(
       check('qualifications.codex', 'passed', null, {
         maxAgeDays,
         entries: await listQualifications(places.qualifications, Date.now(), maxAgeDays),
       }),
     );
+    // The role lists of that configuration whose entries the family policy always skips.
+    if (installed !== null) checks.push(roleListCheck('review.roles', installed, steps));
 
     // A disposable check whose end stayed unconfirmed keeps every disposable folder of the run.
     work.retained = checks.some(
