@@ -1,0 +1,291 @@
+// The release rules of the workflows, checked by `node scripts/release.ts check-workflows` and the
+// release tests. Each release workflow is checked in one canonical layout: anything the checker
+// does not recognise is refused, so a reformatted file needs this checker changed with it.
+//
+// - release.yml publishes: only a final tag runs it, and only its job `publish` may request an
+//   OIDC token, in the protected environment `npm-release`, after the build, the packed suite and
+//   the Windows install proof.
+// - release-candidate.yml publishes nothing: a release-candidate tag or a pull request that changes
+//   the release tooling runs it; no job requests a token, reads a secret or uses an environment, and
+//   its packed suite and Windows install proof are the very jobs of release.yml.
+// - ci.yml never requests a token, reads a secret or publishes.
+
+const PINNED_ACTION = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/;
+const FORBIDDEN: readonly [RegExp, string][] = [
+  [/\bsecrets\./, 'reads a secret'],
+  [/NODE_AUTH_TOKEN|NPM_TOKEN|_authToken|registry-url/, 'uses an npm token'],
+  [
+    /pull_request_target|workflow_run|workflow_dispatch|workflow_call|issue_comment|repository_dispatch/,
+    'has an untrusted or manual trigger',
+  ],
+  [/self-hosted|ubicloud/, 'runs on a runner other than ubuntu-latest and windows-latest'],
+  [/\$\{\{\s*github\.(event|head_ref)/, 'expands event data into the workflow'],
+  [/provenance-file|--no-provenance|NPM_CONFIG_PROVENANCE/i, 'changes npm provenance'],
+];
+
+/** The jobs of release.yml, in order; release-candidate.yml has the same without `publish`. */
+const RELEASE_JOBS = ['build', 'suite', 'windows-install', 'publish'];
+const CANDIDATE_JOBS = ['build', 'suite', 'windows-install'];
+/** The jobs both release workflows run line for line alike. */
+const SHARED_JOBS = ['suite', 'windows-install'];
+/** The one job on Windows: the install proof; every other job runs on GitHub's Ubuntu. */
+const WINDOWS_JOB = 'windows-install';
+
+/** The commands each job must run, so that no job drops its proof unnoticed. */
+const REQUIRED_RUNS: Readonly<Record<string, readonly string[]>> = {
+  build: [
+    'node scripts/release.ts check-workflows',
+    'node scripts/release.ts pack --out ',
+    'node scripts/release.ts digests --from ',
+    'node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run',
+  ],
+  suite: ['node scripts/release.ts suite --from '],
+  'windows-install': ['node scripts/release-install.ts --from '],
+  publish: ['node scripts/release.ts publish --from '],
+};
+
+const RELEASE_TRIGGER = ['on:', '  push:', '    tags:', "      - 'v*'", "      - '!v*-*'"];
+const CANDIDATE_TRIGGER = ['on:', '  push:', '    tags:', "      - 'v*-rc.*'", '  pull_request:'];
+const CANDIDATE_PULL_REQUEST = [
+  /^ {4}types: \[opened, synchronize, reopened, ready_for_review\]$/,
+  /^ {4}paths:$/,
+  /^ {6}- '[A-Za-z0-9._/*-]+'$/,
+];
+/** A draft pull request starts nothing, as in ci.yml. */
+const CANDIDATE_BUILD_CONDITION =
+  "    if: github.event_name == 'push' || !github.event.pull_request.draft";
+/** Steps of the candidate's build that only a tag runs. */
+const CANDIDATE_TAG_STEPS = [
+  'run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main',
+  'run: node scripts/release.ts check-candidate "$GITHUB_REF_NAME"',
+];
+
+function pinProblems(lines: readonly string[]): string[] {
+  return lines.flatMap((line) => {
+    const match = /^\s*(?:-\s+)?uses:\s*(\S+)/.exec(line);
+    return match !== null && !PINNED_ACTION.test(match[1] as string)
+      ? [`action not pinned to a commit: ${match[1]}`]
+      : [];
+  });
+}
+
+interface Job {
+  readonly name: string;
+  readonly lines: readonly string[];
+}
+
+function jobs(lines: readonly string[]): Job[] {
+  const start = lines.indexOf('jobs:');
+  const found: { name: string; lines: string[] }[] = [];
+  for (const line of lines.slice(start + 1)) {
+    const header = /^ {2}([a-z][a-z0-9-]*):\s*$/.exec(line);
+    if (header !== null) found.push({ name: header[1] as string, lines: [] });
+    else if (/^\S/.test(line)) break;
+    else found.at(-1)?.lines.push(line);
+  }
+  return found;
+}
+
+function permissions(job: Job): Map<string, string> | string {
+  const index = job.lines.indexOf('    permissions:');
+  if (index === -1) return 'has no permissions block';
+  const granted = new Map<string, string>();
+  for (const line of job.lines.slice(index + 1)) {
+    const entry = /^ {6}([a-z-]+):\s*(\S+)\s*$/.exec(line);
+    if (entry === null) break;
+    granted.set(entry[1] as string, entry[2] as string);
+  }
+  return granted;
+}
+
+const meaningful = (text: string): string[] =>
+  text.split(/\r?\n/).filter((line) => line.trim() !== '' && !/^\s*#/.test(line));
+
+/** The rules both release workflows share: forbidden text, pinned actions, layout and jobs. */
+function commonProblems(file: string, text: string, expectedJobs: readonly string[]): string[] {
+  const lines = meaningful(text);
+  const problems: string[] = [];
+  for (const [pattern, reason] of FORBIDDEN)
+    if (pattern.test(text)) problems.push(`${file} ${reason}`);
+  problems.push(...pinProblems(lines).map((line) => `${file}: ${line}`));
+  const topLevel = lines.filter((line) => /^\S/.test(line)).map((line) => line.split(':')[0]);
+  if (
+    JSON.stringify(topLevel) !==
+    JSON.stringify(['name', 'on', 'permissions', 'concurrency', 'jobs'])
+  )
+    problems.push(`${file} top-level keys must be name, on, permissions, concurrency, jobs`);
+  const found = jobs(lines);
+  if (JSON.stringify(found.map((job) => job.name)) !== JSON.stringify(expectedJobs))
+    problems.push(`${file} jobs must be ${expectedJobs.join(', ')}`);
+  for (const job of found) {
+    if (job.lines.filter((line) => /^\s*permissions:/.test(line)).length !== 1)
+      problems.push(`job ${job.name} must have exactly one permissions block`);
+    const runner = job.name === WINDOWS_JOB ? 'windows-latest' : 'ubuntu-latest';
+    if (!job.lines.includes(`    runs-on: ${runner}`))
+      problems.push(`job ${job.name} must run on ${runner}`);
+    if (job.lines.some((line) => /^ {4}(container|services):/.test(line)))
+      problems.push(`job ${job.name} must not use containers or services`);
+    // A command stands on its own `run:` line or on a line of a `run: |` block.
+    for (const command of REQUIRED_RUNS[job.name] ?? [])
+      if (
+        !job.lines.some((line) =>
+          line
+            .trimStart()
+            .replace(/^run: /, '')
+            .startsWith(command),
+        )
+      )
+        problems.push(`job ${job.name} must run ${command.trim()}`);
+    if (
+      job.name !== 'publish' &&
+      job.lines.some((line) => /release\.ts publish(?!.*--dry-run)/.test(line))
+    )
+      problems.push(`job ${job.name} publishes`);
+    if (job.lines.some((line) => /\bnpm publish\b/.test(line)))
+      problems.push(`job ${job.name} runs npm publish outside scripts/release.ts`);
+  }
+  return problems;
+}
+
+/** The lines from `on:` up to the top-level `permissions`, which must grant nothing. */
+function triggerLines(lines: readonly string[]): { trigger: string[]; grantsNothing: boolean } {
+  const start = lines.indexOf('on:');
+  const end = lines.findIndex((line, index) => index > start && /^permissions:/.test(line));
+  return {
+    trigger: start === -1 || end === -1 ? [] : lines.slice(start, end),
+    grantsNothing: end !== -1 && lines[end] === 'permissions: {}',
+  };
+}
+
+export function checkReleaseWorkflow(text: string): string[] {
+  const file = 'release.yml';
+  const lines = meaningful(text);
+  const problems = commonProblems(file, text, RELEASE_JOBS);
+  const { trigger, grantsNothing } = triggerLines(lines);
+  if (JSON.stringify(trigger) !== JSON.stringify(RELEASE_TRIGGER) || !grantsNothing)
+    problems.push(
+      'release.yml must trigger only on pushed final v* tags, never on a v*-* tag, and grant nothing at the top level',
+    );
+  const found = jobs(lines);
+  const tokenLines = lines.filter((line) => line.includes('id-token'));
+  const publishLines = found.find((job) => job.name === 'publish')?.lines ?? [];
+  if (tokenLines.length !== 1 || !publishLines.includes(tokenLines[0] as string))
+    problems.push('release.yml must name id-token exactly once, in job publish');
+  const build = found.find((job) => job.name === 'build')?.lines ?? [];
+  if (!build.includes('        run: node scripts/release.ts check-tag "$GITHUB_REF_NAME"'))
+    problems.push('job build must check the tag with scripts/release.ts check-tag');
+  if (
+    !build.includes(
+      '        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main',
+    )
+  )
+    problems.push('job build must require the tagged commit on main');
+  for (const job of found) {
+    const granted = permissions(job);
+    if (typeof granted === 'string') {
+      problems.push(`job ${job.name} ${granted}`);
+      continue;
+    }
+    for (const [scope, level] of granted) {
+      const allowed = scope === 'id-token' && job.name === 'publish' ? 'write' : 'read';
+      if (level !== allowed) problems.push(`job ${job.name} grants ${scope}: ${level}`);
+    }
+    if (job.name === 'publish') {
+      if (granted.get('id-token') !== 'write')
+        problems.push('job publish must request id-token: write');
+      if (!job.lines.includes('    environment: npm-release'))
+        problems.push('job publish must run in environment npm-release');
+      if (!job.lines.includes('    needs: [build, suite, windows-install]'))
+        problems.push('job publish must need build, suite and windows-install');
+      if (job.lines.some((line) => /\bpnpm\b|npm install|npx /.test(line)))
+        problems.push('job publish must not install or run package tools');
+    }
+  }
+  return problems;
+}
+
+/** Whether a candidate trigger names only rc tags and ready pull requests on listed paths. */
+function candidateTriggerHolds(trigger: readonly string[]): boolean {
+  const head = trigger.slice(0, CANDIDATE_TRIGGER.length);
+  const rest = trigger.slice(CANDIDATE_TRIGGER.length);
+  return (
+    JSON.stringify(head) === JSON.stringify(CANDIDATE_TRIGGER) &&
+    rest[0] !== undefined &&
+    (CANDIDATE_PULL_REQUEST[0] as RegExp).test(rest[0]) &&
+    rest[1] !== undefined &&
+    (CANDIDATE_PULL_REQUEST[1] as RegExp).test(rest[1]) &&
+    rest.length > 2 &&
+    rest.slice(2).every((line) => (CANDIDATE_PULL_REQUEST[2] as RegExp).test(line))
+  );
+}
+
+export function checkCandidateWorkflow(text: string): string[] {
+  const file = 'release-candidate.yml';
+  const lines = meaningful(text);
+  const problems = commonProblems(file, text, CANDIDATE_JOBS);
+  const { trigger, grantsNothing } = triggerLines(lines);
+  if (!candidateTriggerHolds(trigger) || !grantsNothing)
+    problems.push(
+      `${file} must trigger only on pushed v*-rc.* tags and on pull requests of listed paths, and grant nothing at the top level`,
+    );
+  if (/id-token/.test(text)) problems.push(`${file} requests an OIDC token`);
+  if (/^ {4}environment:/m.test(text)) problems.push(`${file} uses an environment`);
+  const found = jobs(lines);
+  for (const job of found) {
+    const granted = permissions(job);
+    if (typeof granted === 'string') problems.push(`job ${job.name} ${granted}`);
+    else if (JSON.stringify([...granted]) !== JSON.stringify([['contents', 'read']]))
+      problems.push(`job ${job.name} must grant contents: read and nothing else`);
+  }
+  const build = found.find((job) => job.name === 'build')?.lines ?? [];
+  if (!build.includes(CANDIDATE_BUILD_CONDITION))
+    problems.push('job build must skip draft pull requests');
+  // Each tag step: its `- name:` line, then `if:` on a tag, then `shell:`, then the command.
+  for (const step of CANDIDATE_TAG_STEPS) {
+    const index = build.indexOf('        ' + step);
+    const guard = index < 2 ? undefined : build[index - 2];
+    if (guard !== "        if: github.event_name == 'push'")
+      problems.push(`job build must run ${step.slice('run: '.length)} on a tag`);
+  }
+  if (build.some((line) => line.includes('release.ts check-tag')))
+    problems.push('job build must not accept a final tag');
+  return problems;
+}
+
+/** The jobs both release workflows share must be the same, line for line. */
+export function sharedJobProblems(release: string, candidate: string): string[] {
+  const releaseJobs = jobs(meaningful(release));
+  const candidateJobs = jobs(meaningful(candidate));
+  return SHARED_JOBS.filter((name) => {
+    const a = releaseJobs.find((job) => job.name === name)?.lines;
+    const b = candidateJobs.find((job) => job.name === name)?.lines;
+    return a === undefined || JSON.stringify(a) !== JSON.stringify(b);
+  }).map((name) => `job ${name} differs between release.yml and release-candidate.yml`);
+}
+
+export function checkCiWorkflow(text: string): string[] {
+  const lines = meaningful(text);
+  const problems: string[] = [];
+  if (/id-token/.test(text)) problems.push('ci.yml requests an OIDC token');
+  // `needs.secrets.result` and `outputs.secrets` name the job `secrets`, not the secrets context.
+  if (/(?<![\w.-])secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|_authToken/.test(text))
+    problems.push('ci.yml uses a secret or token');
+  if (/pull_request_target/.test(text)) problems.push('ci.yml runs on pull_request_target');
+  problems.push(...pinProblems(lines).map((line) => `ci.yml: ${line}`));
+  for (const line of lines)
+    if (line.includes('release.ts publish') && !line.includes('--dry-run'))
+      problems.push('ci.yml publishes');
+  return problems;
+}
+
+/** Every release rule over the three workflows, read by name from `.github/workflows`. */
+export function checkWorkflows(read: (file: string) => string): string[] {
+  const release = read('release.yml');
+  const candidate = read('release-candidate.yml');
+  return [
+    ...checkReleaseWorkflow(release),
+    ...checkCandidateWorkflow(candidate),
+    ...sharedJobProblems(release, candidate),
+    ...checkCiWorkflow(read('ci.yml')),
+  ];
+}

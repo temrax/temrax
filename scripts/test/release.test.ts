@@ -1,43 +1,75 @@
 // The release path's rules, each with its permitted twin: the workflows refuse untrusted triggers,
-// tokens, unpinned actions and write permissions outside the publishing job; a tag publishes only
-// a released version; the shipped file list is derived from the sources; a changed tarball or a
-// private package never reaches npm. Every package name, version and file below is invented
-// unless it is read from this repository.
+// tokens, unpinned actions and write permissions outside the publishing job, and the candidate
+// workflow publishes nothing; a final tag publishes only a released version, and a candidate tag
+// only where that final tag would; the release set follows the optional platform package, whose
+// files must equal the pins; the shipped file list is derived from the sources; a changed tarball,
+// a private package or a version npm holds with another digest never reaches npm. Every package
+// name, version, digest and file below is invented unless it is read from this repository.
 import '../../packages/supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import {
+  KEEPER_RUNTIME,
+  KEEPER_SCRIPT,
+} from '../../packages/supervisor/src/windows/runtime-pin.ts';
 import { compareDeclarations } from '../build-package.ts';
 import { builtTarget } from '../built-package-hooks.ts';
 import {
+  installedProblems,
+  keeperStartProblems,
+  missingKeeperProblems,
+  parseArguments as parseInstallArguments,
+  type DoctorReport,
+} from '../release-install.ts';
+import {
+  checkCandidateWorkflow,
   checkCiWorkflow,
+  checkReleaseWorkflow,
+  checkWorkflows,
+  sharedJobProblems,
+} from '../release-workflows.ts';
+import {
+  checkCandidateTag,
   checkManifests,
   checkPacked,
-  checkReleaseWorkflow,
   checkTag,
   compareFiles,
+  digestLines,
   dryRunReport,
   entryLines,
   expectedFiles,
   npmQualifies,
   parseArguments,
+  pendingPackages,
+  platformContentProblems,
+  PLATFORM_PINS,
   publish,
   readRelease,
   readWorkspace,
+  registryState,
   releaseSet,
   REPOSITORY_URL,
   setVersion,
   sha512,
   type Manifest,
+  type PackedPackage,
+  type PlatformPins,
+  type ReleaseManifest,
   type WorkspacePackage,
 } from '../release.ts';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
-const releaseYml = readFileSync(join(root, '.github/workflows/release.yml'), 'utf8');
-const ciYml = readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8');
+const workflow = (file: string): string =>
+  readFileSync(join(root, '.github/workflows', file), 'utf8');
+const releaseYml = workflow('release.yml');
+const candidateYml = workflow('release-candidate.yml');
+const ciYml = workflow('ci.yml');
+const KEEPER = '@temrax/keeper-win32-x64';
 const engine = (
   JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')) as Manifest & {
     engines: { node: string };
@@ -57,9 +89,154 @@ function changed(text: string, from: string, to: string): string {
 
 // ---- Workflows ----
 
-test('the release workflow follows the release rules as committed', () => {
+test('the release workflows follow the release rules as committed', () => {
   assert.deepEqual(checkReleaseWorkflow(releaseYml), []);
+  assert.deepEqual(checkCandidateWorkflow(candidateYml), []);
+  assert.deepEqual(sharedJobProblems(releaseYml, candidateYml), []);
   assert.deepEqual(checkCiWorkflow(ciYml), []);
+  assert.deepEqual(checkWorkflows(workflow), []);
+});
+
+test('release.yml runs on final tags only and publishes after the suite and the Windows install proof', () => {
+  const candidates = changed(releaseYml, "      - '!v*-*'\n", '');
+  assert.ok(checkReleaseWorkflow(candidates).some((line) => line.includes('never on a v*-* tag')));
+  const unproven = changed(
+    releaseYml,
+    '    needs: [build, suite, windows-install]',
+    '    needs: [build, suite]',
+  );
+  assert.ok(
+    checkReleaseWorkflow(unproven).includes(
+      'job publish must need build, suite and windows-install',
+    ),
+  );
+  const noProof = changed(
+    releaseYml,
+    '          node scripts/release-install.ts --from "$env:RUNNER_TEMP\\release"\n',
+    '',
+  );
+  assert.ok(
+    checkReleaseWorkflow(noProof).some((line) =>
+      line.includes('must run node scripts/release-install.ts'),
+    ),
+  );
+  const linux = changed(releaseYml, '    runs-on: windows-latest', '    runs-on: ubuntu-latest');
+  assert.ok(checkReleaseWorkflow(linux).includes('job windows-install must run on windows-latest'));
+  const noSuite = changed(
+    releaseYml,
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
+    '        run: echo skipped\n',
+  );
+  assert.ok(checkReleaseWorkflow(noSuite).some((line) => line.includes('release.ts suite')));
+  const noTagCheck = changed(
+    releaseYml,
+    'run: node scripts/release.ts check-tag "$GITHUB_REF_NAME"',
+    'run: node scripts/release.ts check-candidate "$GITHUB_REF_NAME"',
+  );
+  assert.ok(
+    checkReleaseWorkflow(noTagCheck).includes(
+      'job build must check the tag with scripts/release.ts check-tag',
+    ),
+  );
+});
+
+test('the candidate workflow publishes nothing and runs only on rc tags and ready tooling pull requests', () => {
+  const refused = (text: string, reason: RegExp) =>
+    assert.ok(
+      checkCandidateWorkflow(text).some((line) => reason.test(line)),
+      `${reason}: ${checkCandidateWorkflow(text).join('; ')}`,
+    );
+  const token = changed(
+    candidateYml,
+    '    timeout-minutes: 15\n    permissions:\n      contents: read\n    outputs:',
+    '    timeout-minutes: 15\n    permissions:\n      contents: read\n      id-token: write\n    outputs:',
+  );
+  refused(token, /OIDC token/);
+  refused(token, /contents: read and nothing else/);
+  refused(
+    changed(
+      candidateYml,
+      '    runs-on: ubuntu-latest\n    timeout-minutes: 15\n    permissions:\n      contents: read\n    outputs:',
+      '    runs-on: ubuntu-latest\n    environment: npm-release\n    timeout-minutes: 15\n    permissions:\n      contents: read\n    outputs:',
+    ),
+    /environment/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      '--from "$RUNNER_TEMP/release" --dry-run',
+      '--from "$RUNNER_TEMP/release"',
+    ),
+    /publishes|must run/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      '      - uses: actions/upload-artifact',
+      '      - run: npm publish ./x.tgz\n      - uses: actions/upload-artifact',
+    ),
+    /npm publish/,
+  );
+  for (const trigger of ['workflow_dispatch', 'pull_request_target', 'workflow_run'])
+    refused(changed(candidateYml, 'on:\n  push:\n', `on:\n  ${trigger}:\n  push:\n`), /trigger/);
+  refused(changed(candidateYml, "      - 'v*-rc.*'", "      - 'v*'"), /v\*-rc\.\* tags/);
+  refused(
+    changed(
+      candidateYml,
+      '  pull_request:\n    types:',
+      '  pull_request:\n    branches: [main]\n    types:',
+    ),
+    /v\*-rc\.\* tags/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      "    if: github.event_name == 'push' || !github.event.pull_request.draft\n",
+      '',
+    ),
+    /draft/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      "      - name: Check the candidate tag against the release set\n        if: github.event_name == 'push'\n",
+      '      - name: Check the candidate tag against the release set\n',
+    ),
+    /check-candidate .* on a tag/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      'run: node scripts/release.ts check-candidate "$GITHUB_REF_NAME"',
+      'run: node scripts/release.ts check-tag "$GITHUB_REF_NAME"',
+    ),
+    /must not accept a final tag/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      '      contents: read\n    strategy:',
+      '      contents: write\n    strategy:',
+    ),
+    /contents: read and nothing else/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      "    if: github.event_name == 'push'\n        shell: bash\n        run: git merge-base",
+      '    shell: bash\n        run: git merge-base',
+    ),
+    /merge-base .* on a tag/,
+  );
+  // The packed suite and the install proof of a candidate are the release's own jobs.
+  const drifted = changed(
+    candidateYml,
+    'timeout-minutes: 15\n    permissions:\n      contents: read\n    strategy:',
+    'timeout-minutes: 30\n    permissions:\n      contents: read\n    strategy:',
+  );
+  assert.deepEqual(sharedJobProblems(releaseYml, drifted), [
+    'job suite differs between release.yml and release-candidate.yml',
+  ]);
 });
 
 test('the release workflow refuses every untrusted or manual trigger', () => {
@@ -78,7 +255,7 @@ test('the release workflow refuses every untrusted or manual trigger', () => {
     "    tags:\n      - 'v*'\n",
     '    branches:\n      - main\n',
   );
-  assert.ok(checkReleaseWorkflow(branches).some((line) => line.includes('pushed v* tags')));
+  assert.ok(checkReleaseWorkflow(branches).some((line) => line.includes('pushed final v* tags')));
 });
 
 test('only the publish job may request an OIDC token, in its environment', () => {
@@ -181,13 +358,38 @@ test('the release set is the CLI and the router with their workspace dependencie
     '@temrax/schema',
     '@temrax/pricing',
     '@temrax/supervisor',
+    KEEPER,
   ])
     assert.ok(names.includes(name), name);
   for (const [index, entry] of set.entries())
-    for (const [dependency, spec] of Object.entries(entry.manifest.dependencies ?? {}))
-      if (spec.startsWith('workspace:'))
-        assert.ok(names.indexOf(dependency) < index, `${dependency} before ${entry.manifest.name}`);
+    for (const field of ['dependencies', 'optionalDependencies'] as const)
+      for (const [dependency, spec] of Object.entries(entry.manifest[field] ?? {}))
+        if (spec.startsWith('workspace:'))
+          assert.ok(
+            names.indexOf(dependency) < index,
+            `${dependency} before ${entry.manifest.name}`,
+          );
   assert.deepEqual(checkManifests(set, engine), []);
+});
+
+test('the release set follows an optional platform package that only an optional dependency names', () => {
+  const workspace = [
+    fixturePackage('cli', { dependencies: { '@temrax/router': 'workspace:0.1.0' } }),
+    fixturePackage('router', { dependencies: { '@temrax/supervisor': 'workspace:0.1.0' } }),
+    fixturePackage('supervisor', { optionalDependencies: { [KEEPER]: 'workspace:0.1.0' } }),
+    keeperFixture(),
+    fixturePackage('bench', { dependencies: { temrax: 'workspace:0.1.0' } }),
+  ];
+  assert.deepEqual(
+    releaseSet(workspace).map((entry) => entry.manifest.name),
+    [KEEPER, '@temrax/supervisor', '@temrax/router', 'temrax'],
+  );
+  assert.deepEqual(checkManifests(releaseSet(workspace), engine), []);
+  // Without the platform package in the workspace the release set cannot be built.
+  assert.throws(
+    () => releaseSet(workspace.filter((entry) => entry.manifest.name !== KEEPER)),
+    /needs @temrax\/keeper-win32-x64/,
+  );
 });
 
 function fixturePackage(folder: string, fields: Partial<Manifest> = {}): WorkspacePackage {
@@ -208,15 +410,56 @@ function fixturePackage(folder: string, fields: Partial<Manifest> = {}): Workspa
   };
 }
 
+/** The platform package as the release needs it: its pinned files for win32 on x64. */
+function keeperFixture(fields: Partial<Manifest> = {}): WorkspacePackage {
+  return fixturePackage('keeper-win32-x64', {
+    os: ['win32'],
+    cpu: ['x64'],
+    files: ['dist', 'keeper.py', 'runtime'],
+    ...fields,
+  });
+}
+
 test('every shipped manifest carries licence, repository, engines, exact pins and one CLI name', () => {
   const good = [
     fixturePackage('cli'),
     fixturePackage('lantern', {
       dependencies: { 'toy-dep': '1.2.3' },
-      optionalDependencies: { '@temrax/keeper-win32-x64': 'workspace:0.1.0' },
+      optionalDependencies: { [KEEPER]: 'workspace:0.1.0' },
     }),
+    keeperFixture(),
   ];
   assert.deepEqual(checkManifests(good, engine), []);
+  // An optional platform package must ship with the release.
+  assert.ok(
+    checkManifests(good.slice(0, 2), engine).includes(
+      `@temrax/lantern: ${KEEPER} is not in the release set`,
+    ),
+  );
+  const platformCases: [WorkspacePackage, RegExp][] = [
+    [keeperFixture({ files: ['keeper.py', 'runtime'] }), /files must be/],
+    [keeperFixture({ files: ['dist', 'keeper.py', 'runtime', 'extra.txt'] }), /files must be/],
+    [keeperFixture({ os: ['linux'] }), /os must be \["win32"\]/],
+    [keeperFixture({ os: undefined }), /os must be/],
+    [keeperFixture({ cpu: ['arm64'] }), /cpu must be \["x64"\]/],
+    [keeperFixture({ dependencies: { 'toy-dep': '1.2.3' } }), /no dependencies/],
+    [keeperFixture({ publishConfig: {} }), /access/],
+    [keeperFixture({ version: '0.0.0' }), /more than one version/],
+    [
+      {
+        ...keeperFixture(),
+        manifest: { ...keeperFixture().manifest, name: '@temrax/keeper-linux-x64' },
+      },
+      /without pins/,
+    ],
+  ];
+  for (const [platform, reason] of platformCases) {
+    const problems = checkManifests([fixturePackage('cli'), platform], engine);
+    assert.ok(
+      problems.some((line) => reason.test(line)),
+      `${JSON.stringify(platform.manifest)}: ${problems.join('; ')}`,
+    );
+  }
   const cases: [Partial<Manifest>, RegExp][] = [
     [{ license: 'MIT' }, /license/],
     [
@@ -285,6 +528,49 @@ test('a release tag publishes only a final version that the release set and chan
   assert.ok(checkTag('v0.1.0', set, '## 0.1.1\n').some((line) => line.includes('CHANGELOG')));
   const hidden = [fixturePackage('cli'), fixturePackage('lantern', { private: true })];
   assert.ok(checkTag('v0.1.0', hidden, changelog).some((line) => line.includes('private')));
+});
+
+test('a release-candidate tag is accepted only where its final tag would be, and only as a candidate', () => {
+  const set = [fixturePackage('cli'), fixturePackage('lantern')];
+  const changelog = '# Changelog\n\n## 0.1.0\n\n- First release.\n';
+  for (const tag of ['v0.1.0-rc.1', 'v0.1.0-rc.12'])
+    assert.deepEqual(checkCandidateTag(tag, set, changelog), [], tag);
+  for (const tag of [
+    'v0.1.0',
+    'v0.1.0-rc.0',
+    'v0.1.0-rc.01',
+    'v0.1.0-rc',
+    'v0.1.0-rc.',
+    'v0.1.0-beta.1',
+    'v0.1.0-rc.1.1',
+    'v0.1.0-RC.1',
+    '0.1.0-rc.1',
+    'refs/tags/v0.1.0-rc.1',
+    'v0.1.0-rc.1 ',
+    'v0.1.0-rc.1\n',
+  ])
+    assert.ok(
+      checkCandidateTag(tag, set, changelog).some((line) =>
+        line.includes('not a release-candidate tag'),
+      ),
+      JSON.stringify(tag),
+    );
+  // The final tag's rules hold for its candidate: version, private packages, changelog.
+  assert.ok(
+    checkCandidateTag('v0.2.0-rc.1', set, '## 0.2.0\n').some((line) => line.includes('not 0.2.0')),
+  );
+  assert.ok(
+    checkCandidateTag('v0.1.0-rc.1', set, '## 0.1.1\n').some((line) => line.includes('CHANGELOG')),
+  );
+  const hidden = [fixturePackage('cli'), fixturePackage('lantern', { private: true })];
+  assert.ok(
+    checkCandidateTag('v0.1.0-rc.1', hidden, changelog).some((line) => line.includes('private')),
+  );
+  // The workspace as it stands is no candidate either.
+  const workspace = releaseSet(readWorkspace(root));
+  const current = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
+  assert.ok(checkCandidateTag('v0.0.0-rc.1', workspace, current).length > 0);
+  assert.ok(checkCandidateTag('v0.1.0-rc.1', workspace, current).length > 0);
 });
 
 test('no tag publishes the workspace as it stands', () => {
@@ -383,6 +669,109 @@ test('the shipped file list is derived from the sources, and the packed list mus
   );
 });
 
+test('a packed package lists the ordinary and optional dependencies of its source, unpinned from the workspace', (t) => {
+  const source = sourcePackage(t);
+  const withOptional: WorkspacePackage = {
+    ...source,
+    manifest: { ...source.manifest, optionalDependencies: { [KEEPER]: 'workspace:0.1.0' } },
+  };
+  const write = (optional: Record<string, string> | undefined) => {
+    const directory = packedCopy(t, withOptional, EXPECTED);
+    const packed = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
+    writeFileSync(
+      join(directory, 'package.json'),
+      JSON.stringify({ ...packed, optionalDependencies: optional }),
+    );
+    return directory;
+  };
+  assert.deepEqual(checkPacked(write({ [KEEPER]: '0.1.0' }), withOptional, '0.1.0'), []);
+  for (const [optional, line] of [
+    [undefined, `@temrax/lantern: packed optionalDependencies ${KEEPER} is missing`],
+    [
+      { [KEEPER]: 'workspace:0.1.0' },
+      `@temrax/lantern: packed optionalDependencies ${KEEPER} is workspace:0.1.0`,
+    ],
+    [
+      { [KEEPER]: '0.1.0', 'toy-dep': '1.2.3' },
+      '@temrax/lantern: packed optionalDependencies toy-dep is 1.2.3',
+    ],
+  ] as const)
+    assert.ok(checkPacked(write(optional), withOptional, '0.1.0').includes(line), line);
+});
+
+test('the platform package ships its licence files, the keeper script and exactly the pinned runtime files', () => {
+  const directory = join(root, 'packages/keeper-win32-x64');
+  const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as Manifest;
+  assert.deepEqual(PLATFORM_PINS.get(KEEPER), { script: KEEPER_SCRIPT, runtime: KEEPER_RUNTIME });
+  assert.deepEqual(
+    expectedFiles(directory, manifest),
+    [
+      'README.md',
+      'dist/LICENSE',
+      'dist/NOTICE',
+      'keeper.py',
+      'package.json',
+      ...KEEPER_RUNTIME.files.map((file) => `runtime/${file.name}`),
+    ].sort(),
+  );
+});
+
+/** Invented pins over invented bytes: a script and two runtime files. */
+function inventedPlatform(t: test.TestContext): { folder: string; pins: PlatformPins } {
+  const folder = join(scratch(t), 'keeper');
+  mkdirSync(join(folder, 'runtime'), { recursive: true });
+  const pinned = (path: string, text: string) => {
+    writeFileSync(join(folder, path), text);
+    return {
+      name: path.split('/').at(-1) as string,
+      sha256: createHash('sha256').update(text).digest('hex'),
+      size: text.length,
+    };
+  };
+  const script = pinned('keeper.py', '# an invented keeper\n');
+  const files = [pinned('runtime/a.dll', 'invented a'), pinned('runtime/b.pyd', 'invented b')];
+  return {
+    folder,
+    pins: {
+      script,
+      runtime: {
+        version: '0.0.1',
+        archive: {
+          name: 'invented.zip',
+          url: 'https://archive.invalid/invented.zip',
+          sha256: '0'.repeat(64),
+        },
+        files,
+      },
+    },
+  };
+}
+
+test('a platform package passes only with every runtime file and the script byte-equal to their pins', (t) => {
+  const { folder, pins } = inventedPlatform(t);
+  assert.deepEqual(platformContentProblems(folder, pins), []);
+  writeFileSync(join(folder, 'runtime/a.dll'), 'invented A');
+  writeFileSync(join(folder, 'runtime/c.exe'), 'not pinned');
+  rmSync(join(folder, 'runtime/b.pyd'));
+  writeFileSync(join(folder, 'keeper.py'), '# another keeper\n');
+  assert.deepEqual(platformContentProblems(folder, pins), [
+    'changed keeper.py',
+    'changed runtime/a.dll',
+    'missing runtime/b.pyd',
+    'unexpected runtime/c.exe',
+  ]);
+  rmSync(join(folder, 'runtime'), { recursive: true });
+  rmSync(join(folder, 'keeper.py'));
+  assert.deepEqual(platformContentProblems(folder, pins), ['missing keeper.py', 'missing runtime']);
+  // A folder in place of a pinned file is irregular, never read.
+  const second = inventedPlatform(t);
+  rmSync(join(second.folder, 'runtime/a.dll'));
+  mkdirSync(join(second.folder, 'runtime/a.dll'));
+  assert.deepEqual(platformContentProblems(second.folder, second.pins), [
+    'irregular runtime/a.dll',
+  ]);
+});
+
 test('the packed CLI ships a node binary named temrax', (t) => {
   const directory = join(scratch(t), 'cli');
   mkdirSync(join(directory, 'src'), { recursive: true });
@@ -460,6 +849,127 @@ test('a tarball that differs from release.json never reaches npm', (t) => {
 
 test('a private package is refused before npm runs', (t) => {
   assert.throws(() => publish(release(t, true), false), /Private packages are never published/);
+});
+
+test("npm's registry answer is read as published, unpublished or refused", () => {
+  const integrity = 'sha512-' + 'A'.repeat(86) + '==';
+  const answer = (status: number | null, stdout: string, stderr = '') => ({
+    status,
+    stdout,
+    stderr,
+  });
+  assert.deepEqual(registryState(answer(0, JSON.stringify(integrity) + '\n')), {
+    published: true,
+    integrity,
+  });
+  // The name exists, the version does not: npm prints nothing.
+  assert.deepEqual(registryState(answer(0, '')), { published: false });
+  assert.deepEqual(registryState(answer(0, '\n')), { published: false });
+  // The name does not exist: npm's E404, as JSON on stdout or as its error line on stderr.
+  assert.deepEqual(
+    registryState(answer(1, JSON.stringify({ error: { code: 'E404', summary: 'Not Found' } }))),
+    { published: false },
+  );
+  assert.deepEqual(registryState(answer(1, '', 'npm error code E404\nnpm error 404 Not Found\n')), {
+    published: false,
+  });
+  assert.deepEqual(registryState(answer(1, '', 'npm ERR! code E404\n')), { published: false });
+  // Anything else is no answer: never read as an empty registry.
+  for (const unread of [
+    answer(1, JSON.stringify({ error: { code: 'ECONNREFUSED' } })),
+    answer(1, '', 'npm error code ETIMEDOUT\n'),
+    answer(1, '', 'npm error the registry said E404 somewhere\n'),
+    answer(null, ''),
+    answer(0, '"sha1-abc"'),
+    answer(0, JSON.stringify([integrity])),
+    answer(0, 'not json'),
+    answer(0, JSON.stringify({ error: { code: 'E404' } })),
+  ])
+    assert.throws(() => registryState(unread), /no readable answer/, JSON.stringify(unread));
+});
+
+function packedEntry(name: string, sha: string): PackedPackage {
+  const folder = name.replace('@temrax/', '');
+  return {
+    folder,
+    name,
+    version: '0.1.0',
+    private: false,
+    tarball: `temrax-${folder}-0.1.0.tgz`,
+    sha512: sha,
+    files: ['package.json'],
+    entries: [],
+  } as unknown as PackedPackage;
+}
+
+test('a publication publishes what npm does not hold, skips what it holds with the checked digest and refuses another digest', () => {
+  const one = 'sha512-' + 'a'.repeat(86) + '==';
+  const two = 'sha512-' + 'b'.repeat(86) + '==';
+  const manifest: ReleaseManifest = {
+    format: 1,
+    packages: [packedEntry('@temrax/schema', one), packedEntry('@temrax/core', two)],
+  };
+  const [schema, core] = manifest.packages as [PackedPackage, PackedPackage];
+  const state = (
+    entries: [string, { published: false } | { published: true; integrity: string }][],
+  ) => new Map(entries);
+  assert.deepEqual(
+    pendingPackages(
+      manifest,
+      state([
+        ['@temrax/schema', { published: false }],
+        ['@temrax/core', { published: false }],
+      ]),
+    ),
+    [schema, core],
+  );
+  // A publication that stopped after the first package resumes with the second.
+  assert.deepEqual(
+    pendingPackages(
+      manifest,
+      state([
+        ['@temrax/schema', { published: true, integrity: one }],
+        ['@temrax/core', { published: false }],
+      ]),
+    ),
+    [core],
+  );
+  assert.deepEqual(
+    pendingPackages(
+      manifest,
+      state([
+        ['@temrax/schema', { published: true, integrity: one }],
+        ['@temrax/core', { published: true, integrity: two }],
+      ]),
+    ),
+    [],
+  );
+  assert.throws(
+    () =>
+      pendingPackages(
+        manifest,
+        state([
+          ['@temrax/schema', { published: false }],
+          ['@temrax/core', { published: true, integrity: one }],
+        ]),
+      ),
+    /@temrax\/core@0\.1\.0 is on npm with sha512-a+==, not the checked sha512-b+==/,
+  );
+  assert.throws(
+    () => pendingPackages(manifest, state([['@temrax/schema', { published: false }]])),
+    /@temrax\/core: the registry was not asked/,
+  );
+});
+
+test('the digest record lists each tarball once, in release order', () => {
+  const manifest: ReleaseManifest = {
+    format: 1,
+    packages: [packedEntry('@temrax/schema', 'sha512-x'), packedEntry('@temrax/core', 'sha512-y')],
+  };
+  assert.deepEqual(digestLines(manifest), [
+    'sha512-x  temrax-schema-0.1.0.tgz  @temrax/schema@0.1.0',
+    'sha512-y  temrax-core-0.1.0.tgz  @temrax/core@0.1.0',
+  ]);
 });
 
 test('npm qualifies for trusted publishing from 11.5.1', () => {
@@ -551,6 +1061,44 @@ test('version sets the release set to one version, pins it and drops private', (
   });
 });
 
+test('version sets the optional platform package to the release version, as the manifest check requires', (t) => {
+  const workspace = scratch(t);
+  const write = (folder: string, manifest: object) => {
+    mkdirSync(join(workspace, 'packages', folder), { recursive: true });
+    writeFileSync(
+      join(workspace, 'packages', folder, 'package.json'),
+      JSON.stringify(manifest, null, 2) + '\n',
+    );
+  };
+  write('cli', {
+    name: 'temrax',
+    version: '0.0.0',
+    private: true,
+    dependencies: { '@temrax/router': 'workspace:0.0.0' },
+  });
+  write('router', {
+    name: '@temrax/router',
+    version: '0.0.0',
+    private: true,
+    optionalDependencies: { [KEEPER]: 'workspace:0.0.0', 'toy-dep': '1.2.3' },
+  });
+  write('keeper-win32-x64', { name: KEEPER, version: '0.0.0', private: true, os: ['win32'] });
+  assert.deepEqual(setVersion(workspace, '0.4.0').sort(), [
+    'packages/cli/package.json',
+    'packages/keeper-win32-x64/package.json',
+    'packages/router/package.json',
+  ]);
+  const read = (folder: string) =>
+    JSON.parse(readFileSync(join(workspace, 'packages', folder, 'package.json'), 'utf8'));
+  assert.deepEqual(read('router').optionalDependencies, {
+    [KEEPER]: 'workspace:0.4.0',
+    'toy-dep': '1.2.3',
+  });
+  assert.deepEqual(read('keeper-win32-x64'), { name: KEEPER, version: '0.4.0', os: ['win32'] });
+  // Run twice, nothing changes.
+  assert.deepEqual(setVersion(workspace, '0.4.0'), []);
+});
+
 test('the release command accepts only its own forms', () => {
   assert.deepEqual(parseArguments(['pack', '--out', 'out']), {
     verb: 'pack',
@@ -565,6 +1113,8 @@ test('the release command accepts only its own forms', () => {
     dryRun: true,
   });
   assert.equal(parseArguments(['check-tag', 'v0.1.0']).argument, 'v0.1.0');
+  assert.equal(parseArguments(['check-candidate', 'v0.1.0-rc.1']).argument, 'v0.1.0-rc.1');
+  assert.equal(parseArguments(['digests', '--from', 'out']).directory, 'out');
   assert.equal(parseArguments(['check-workflows']).verb, 'check-workflows');
   for (const args of [
     [],
@@ -580,9 +1130,137 @@ test('the release command accepts only its own forms', () => {
     ['check-tag'],
     ['check-tag', 'v0.1.0', 'v0.2.0'],
     ['check-tag', '--force'],
+    ['check-candidate'],
+    ['check-candidate', 'v0.1.0-rc.1', '--dry-run'],
+    ['digests', '--from', 'a', '--dry-run'],
+    ['digests', 'a'],
     ['check-workflows', 'x'],
   ])
     assert.throws(() => parseArguments(args), /Usage/, JSON.stringify(args));
+  assert.equal(parseInstallArguments(['--from', 'out']), join(process.cwd(), 'out'));
+  for (const args of [[], ['--from'], ['--from', '--x'], ['--from', 'a', 'b'], ['--out', 'a']])
+    assert.throws(() => parseInstallArguments(args), /usage/, JSON.stringify(args));
+});
+
+// ---- The Windows install proof ----
+
+const STORE = join(tmpdir(), 'invented-store');
+const VERSION = join(STORE, 'win32-x64-python', 'c'.repeat(64));
+function doctorReport(helper: Record<string, unknown>, launcher = 'passed'): DoctorReport {
+  return {
+    checks: [
+      { id: 'native.helper', status: 'passed', reason: null, ...helper },
+      { id: 'native.launcher', status: launcher, reason: null },
+      { id: 'jobs.native', status: 'passed', reason: null },
+    ],
+  } as DoctorReport;
+}
+const ranKeeper = {
+  detail: {
+    artifacts: [
+      {
+        place: 'store',
+        executable: join(VERSION, 'python.exe'),
+        steps: ['provision', 'birth', 'identity', 'cleanup', 'job'],
+        failure: null,
+      },
+    ],
+  },
+};
+
+test('the install proof accepts only a doctor report whose keeper ran one job from the fresh store', () => {
+  assert.deepEqual(keeperStartProblems(doctorReport(ranKeeper), STORE), []);
+  const artifact = ranKeeper.detail.artifacts[0] as Record<string, unknown>;
+  const variant = (fields: Record<string, unknown>, launcher = 'passed') =>
+    keeperStartProblems(
+      doctorReport({ detail: { artifacts: [{ ...artifact, ...fields }] } }, launcher),
+      STORE,
+    );
+  assert.ok(
+    variant({ steps: ['provision', 'birth', 'identity', 'cleanup'] }).some((l) =>
+      l.includes('ran'),
+    ),
+  );
+  assert.ok(
+    variant({
+      executable: join(tmpdir(), 'elsewhere', 'win32-x64-python', 'c'.repeat(64), 'python.exe'),
+    }).some((l) => l.includes('fresh helper store')),
+  );
+  assert.ok(
+    variant({ executable: join(VERSION, 'keeper.exe') }).some((l) =>
+      l.includes('fresh helper store'),
+    ),
+  );
+  assert.ok(
+    variant({ executable: join(STORE, 'win32-x64', 'c'.repeat(64), 'python.exe') }).some((l) =>
+      l.includes('fresh helper store'),
+    ),
+  );
+  assert.ok(variant({ executable: null }).some((l) => l.includes('nowhere')));
+  assert.ok(variant({}, 'blocked').includes('native.launcher is blocked'));
+  assert.ok(
+    keeperStartProblems(doctorReport({ ...ranKeeper, status: 'blocked' }), STORE).includes(
+      'native.helper is blocked',
+    ),
+  );
+  assert.ok(keeperStartProblems({ checks: [] }, STORE).includes('native.helper is missing'));
+});
+
+test('the twin of the install proof accepts only a refusal for the missing keeper runtime', () => {
+  const refusal = (call: string, detail: string | null, launcher = 'blocked') =>
+    doctorReport(
+      {
+        status: 'blocked',
+        reason: 'helper_start_failed',
+        detail: {
+          artifacts: [
+            { place: 'store', executable: null, steps: [], failure: { cause: { call, detail } } },
+          ],
+        },
+      },
+      launcher,
+    );
+  assert.deepEqual(missingKeeperProblems(refusal('provision', 'helper-runtime-missing')), []);
+  assert.ok(missingKeeperProblems(refusal('provision', 'helper-runtime-changed')).length > 0);
+  assert.ok(missingKeeperProblems(refusal('owner-check', 'helper-runtime-missing')).length > 0);
+  assert.ok(missingKeeperProblems(refusal('provision', null)).length > 0);
+  assert.ok(
+    missingKeeperProblems(refusal('provision', 'helper-runtime-missing', 'passed')).includes(
+      'native.launcher passed without a keeper',
+    ),
+  );
+  assert.ok(missingKeeperProblems(doctorReport(ranKeeper)).includes('native.helper is passed'));
+});
+
+test('an install holds exactly the release packages, with the platform package equal to its pins', (t) => {
+  const project = scratch(t);
+  const install = (name: string, version = '0.1.0') => {
+    const folder = join(project, 'node_modules', ...name.split('/'));
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, 'package.json'), JSON.stringify({ name, version }));
+  };
+  const expected = [
+    packedEntry('@temrax/schema', 'sha512-x'),
+    { ...packedEntry('temrax', 'sha512-y'), name: 'temrax' },
+  ];
+  install('@temrax/schema');
+  install('temrax');
+  assert.deepEqual(installedProblems(project, expected), []);
+  install('@temrax/core');
+  assert.deepEqual(installedProblems(project, expected), [
+    'installed [@temrax/core, @temrax/schema, temrax], expected [@temrax/schema, temrax]',
+  ]);
+  rmSync(join(project, 'node_modules/@temrax/core'), { recursive: true });
+  install('temrax', '0.0.9');
+  assert.deepEqual(installedProblems(project, expected), ['temrax: installed temrax@0.0.9']);
+  // The installed platform package is held to the real pins: one without its runtime fails.
+  install('temrax');
+  install(KEEPER);
+  const withKeeper = [...expected, packedEntry(KEEPER, 'sha512-z')];
+  assert.deepEqual(installedProblems(project, withKeeper), [
+    `${KEEPER}: missing keeper.py`,
+    `${KEEPER}: missing runtime`,
+  ]);
 });
 
 // ---- Declarations of both compilers ----
