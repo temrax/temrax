@@ -281,14 +281,16 @@ leads to one.
 The contract ref is `git.contractRef` of a version-5 configuration. The store has the approval
 store's form and Git rules: one blob per record, named by the SHA-256 of its bytes, added by
 compare-and-set; every entry must be the canonical text of a version-2 contract head, else
-`forged_record`, and a ref or tree out of form is `contract_store_broken`. Each head is one
-revision of its package. `resolveChain(revisions, package, approvers)` decides the package's
+`forged_record`, and a ref or tree out of form is `contract_store_broken`; so is a history in
+which a commit the tip reaches holds an entry that the tip lacks or names with another blob. Each
+head is one revision of its package. `resolveChain(revisions, package, approvers)` decides the package's
 contract: revisions 1 to N, one head each, every `previous` the digest of the one before
 (`chain_broken`); an `approver` authorizer listed in `approvers`, compared without case
 (`approver_unlisted`); a revision that is no pure addendum of its predecessor (`isAddendum`)
 only with such an approver (`narrowing_unapproved`). `authorizedContract(store, package,
 approvers)` applies it to the store. `storeContract(store, head, approvers)` adds a head only
-when the readers would then take it as the package's contract, else `invalid_contract`.
+when the readers would then take it as the package's contract, else `invalid_contract`; a head
+stored already is written again only while it is still the package's contract.
 `checkContract(store, head, approvers)` gives `legacy` for a version-1 head, `bound` with the
 digest for the package's contract, and refuses `contract_unauthorized` or, for an earlier
 revision of a whole chain, `contract_superseded`; without a store (a base before version 5) no

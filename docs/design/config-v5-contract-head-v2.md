@@ -65,10 +65,12 @@ authorizer.
 
 **Binding.** Authorized revisions live in a contract store under `evidence.git.contractRef`, in the
 approval store's form: a commit chain whose tree holds one blob per record, named by the SHA-256 of
-its canonical bytes, moved by compare-and-set and only ever added to. Every entry must be a canonical
-version-2 head. `resolveChain(revisions, package, approvers)` of `@temrax/verify` decides the
-package's contract among the stored revisions, and `authorizedContract(store, package, approvers)`
-applies it to the store:
+its canonical bytes, moved by compare-and-set and only ever added to. Every entry must be a
+canonical version-2 head, and the readers check that the store only grew: every commit the tip
+reaches holds no entry that the tip lacks or names with another blob, so a later commit that drops
+or replaces a revision breaks the store (`contract_store_broken`). `resolveChain(revisions, package,
+approvers)` of `@temrax/verify` decides the package's contract among the stored revisions, and
+`authorizedContract(store, package, approvers)` applies it to the store:
 
 - The chain is whole: exactly one head per revision 1 to N, each `previous` the digest of the one
   before. Otherwise it is `unauthorized` (`chain_broken`) at the first revision where the chain
@@ -85,13 +87,15 @@ applies it to the store:
   none.
 
 `storeContract(store, head, approvers)` adds a head only when the readers would then take it as the
-package's contract (else `invalid_contract`). Verify checks the contract head of every operation
-that plans (plan, approve, run, aggregate) with `checkContract` before any adapter runs: a version-2
-head must be its package's contract in the store the base's configuration names, judged with the
-base's approvers, else the plan stops `contract_unauthorized`, or `contract_superseded` for an
-earlier revision of a whole chain. A base configuration before version 5 names no contract store, so
-no version-2 head is authorized there. The plan binding's `contract` field carries the same digest
-as before; the gate checks a delivery's bound digest with the same resolver.
+package's contract (else `invalid_contract`); a head stored already is written again only while it
+is still the package's contract, judged with the approvers given. Verify checks the contract head of
+every operation that plans (plan, approve, run, aggregate) with `checkContract` before any adapter
+runs: a version-2 head must be its package's contract in the store the base's configuration names,
+judged with the base's approvers, else the plan stops `contract_unauthorized`, or
+`contract_superseded` for an earlier revision of a whole chain. A base configuration before version
+5 names no contract store, so no version-2 head is authorized there. The plan binding's `contract`
+field carries the same digest as before; the gate checks a delivery's bound digest with the same
+resolver.
 
 **Version-1 heads.** They read and verify exactly as before, stored records and aggregate runs
 included. A version-1 head declares no surfaces and carries no authorization: "none declared" is not
@@ -101,9 +105,10 @@ unknown state, which blocks. Migration: write revision 1 as a version-2 head wit
 the gate is in own use.
 
 **Disclosed limits.** In single-user mode neither the writer of the contract ref nor the
-authorizer's name is proven: both are a text rule, like an acceptance. A local rewind of the ref is
-not detected. Team mode makes both mechanics later: a protected ref and the person from the VCS
-account. These limits belong in the guarantee table.
+authorizer's name is proven: both are a text rule, like an acceptance. A local move of the ref
+itself back to an older commit is not detected (a later commit that drops a revision is). Team mode
+makes both mechanics later: a protected ref and the person from the VCS account. These limits belong
+in the guarantee table.
 
 ## Evidence
 

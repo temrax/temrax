@@ -340,3 +340,67 @@ test('claim 8: a forged, non-canonical or foreign entry breaks the store; a fork
     );
   }
 });
+
+/** Puts a later commit on the contract ref whose tree is the tip's with `change` applied. */
+function rewrite(toy: ToyRepository, store: ContractStore, change: (lines: string[]) => string[]) {
+  const tip = toy.run('rev-parse', store.ref);
+  const tree = toy.feed(change(toy.run('ls-tree', tip).split('\n')).join('\n') + '\n', 'mktree');
+  toy.run('update-ref', store.ref, toy.run('commit-tree', tree, '-p', tip, '-m', 'later'));
+}
+
+test('the store only grows: a later commit that drops or replaces a revision breaks it', async (t) => {
+  for (const label of ['dropped', 'replaced'] as const) {
+    const { toy, store } = contractWorld(t);
+    const one = first();
+    const two = next(one, (head) => ({ ...head, risks: [...head.risks, 'toy-z1'] }));
+    await storeContract(store, one, approvers);
+    const second = await storeContract(store, two, approvers);
+    const firstBlob = toy.run('rev-parse', `${store.ref}:${recordDigest(one)}`);
+    // Without moving the ref back: a descendant commit without revision 2, or naming another blob
+    // under its digest, would make revision 1 the package contract again.
+    rewrite(toy, store, (lines) =>
+      label === 'dropped'
+        ? lines.filter((line) => !line.endsWith(second))
+        : lines.map((line) =>
+            line.endsWith(second) ? `100644 blob ${firstBlob}\t${second}` : line,
+          ),
+    );
+    await assert.rejects(
+      authorizedContract(store, 'TOY-1', approvers),
+      refusedWith('contract_store_broken'),
+      label,
+    );
+    await assert.rejects(
+      checkContract(store, one, approvers),
+      refusedWith('contract_store_broken'),
+    );
+    const rival = next(one, (head) => ({ ...head, risks: [...head.risks, 'toy-z2'] }));
+    await assert.rejects(
+      storeContract(store, rival, approvers),
+      refusedWith('contract_store_broken'),
+    );
+  }
+  // A later commit that only adds keeps the store whole.
+  const { toy, store } = contractWorld(t);
+  const one = first();
+  await storeContract(store, one, approvers);
+  plant(toy, store, canonicalText(first({ package: 'TOY-2' })));
+  assert.equal((await authorizedContract(store, 'TOY-2', approvers)).outcome, 'authorized');
+  assert.equal((await authorizedContract(store, 'TOY-1', approvers)).outcome, 'authorized');
+});
+
+test('a repeated write is judged like a first one: only the current contract stores again', async (t) => {
+  const { toy, store } = contractWorld(t);
+  const one = first();
+  await storeContract(store, one, approvers);
+  const two = next(one, (head) => ({ ...head, risks: ['toy-db'] }), approver());
+  const digest = await storeContract(store, two, approvers);
+  const tip = toy.run('rev-parse', store.ref);
+  // The current contract stores again and moves nothing.
+  assert.equal(await storeContract(store, two, approvers), digest);
+  assert.equal(toy.run('rev-parse', store.ref), tip);
+  // The superseded revision does not, nor the current one judged with a list that drops its approver.
+  await assert.rejects(storeContract(store, one, approvers), refusedWith('invalid_contract'));
+  await assert.rejects(storeContract(store, two, ['toy-other']), refusedWith('invalid_contract'));
+  assert.equal(toy.run('rev-parse', store.ref), tip);
+});
