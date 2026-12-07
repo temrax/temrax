@@ -97,8 +97,14 @@ function hasExactKeys(record: Record<string, unknown>, keys: readonly string[]):
 
 /** The Node lines of the Linux tests; ci.yml maps each to its exact version. */
 export const NODE_LINES = ['24.12', '26'] as const;
-/** The parts of the whole Linux suite per Node line; a selection never gets more. */
-export const WHOLE_SUITE_PARTS = 3;
+/**
+ * The parts of the whole Linux suite per Node line. Node's `--test-shard` deals files by count, so
+ * the parts differ by the files they get (the slowest of three took 1.18 times the mean in run
+ * 47786175368); five end well before the Windows parts at 4 vCPU.
+ */
+export const WHOLE_SUITE_PARTS = 5;
+/** The most parts a selection of test files gets per Node line: a small change set stays small. */
+export const SELECTION_MAX_PARTS = 3;
 /** At most this many selected test files share one part of a Node line. */
 const TESTS_PER_PART = 15;
 const TEST_FILE = /^(?!.*(?:^|\/)\.\.?(?:\/|$))[\w.@+-]+(?:\/[\w.@+-]+)*\.test\.(?:ts|mjs)$/;
@@ -129,7 +135,7 @@ function linuxTestsProblem(linuxTests: unknown): string | undefined {
 /** The parts of one Node line for a selection of Linux tests (null: the whole suite). */
 export function linuxPartsOf(linuxTests: readonly string[] | null): number {
   if (linuxTests === null) return WHOLE_SUITE_PARTS;
-  return Math.min(WHOLE_SUITE_PARTS, Math.max(1, Math.ceil(linuxTests.length / TESTS_PER_PART)));
+  return Math.min(SELECTION_MAX_PARTS, Math.max(1, Math.ceil(linuxTests.length / TESTS_PER_PART)));
 }
 
 /** The job output `test-files`: the selected files as JSON, empty for the whole suite. */

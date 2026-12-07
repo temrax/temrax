@@ -64,14 +64,15 @@ The executable contracts of documents always run their own test: `docs/architect
 architecture and requirements registers, `docs/glossary.md` the glossary test,
 `docs/requirements/**` the requirements register, `packages/router/README.md` the README example.
 A selection runs its Linux test files on both Node lines, in one part per 15 files and at most
-three. Everything else of the selection is in the run summary of `ci-gate`.
+three; only the whole suite gets five parts per Node line. Everything else of the selection is in the run summary of `ci-gate`.
 
 ## Windows parts
 
-When a run owes the Windows package tests, `plan` balances the test files over at most eight parts
-by their measured times (`scripts/ci/windows-parts.ts`): long files go to different parts, a file
-without a measurement weighs 30 seconds, and the part count is the smallest that still shortens the
-run. Each part first proves on its checkout that every package test file is in exactly one part,
+When a run owes the Windows package tests, `plan` balances the test files over at most sixteen
+parts by their measured times (`scripts/ci/windows-parts.ts`): long files go to different parts, a
+file without a measurement weighs 30 seconds, and the part count is the smallest that still
+shortens the run: while one long file bounds the run, more parts add jobs and no speed, so the
+count stays below the limit (nine on the weights of 2026-12-07). Each part first proves on its checkout that every package test file is in exactly one part,
 then runs its files three at a time (`--test-concurrency=3`): the balance models exactly that value
 (`TEST_CONCURRENCY`), so prediction and run agree.
 
@@ -80,8 +81,8 @@ test reporter (`scripts/ci/test-file-times-reporter.ts`) that runs next to the s
 time of a file is the wall time the test runner reports when the file is complete (its
 `test:complete` event, module loading included), taken from the events that name the file, never
 from test titles. The weights are read from the logs of earlier `windows-test` parts, never
-from extra runs. A part log holds each of its files once, so pass the eight logs of each of three
-full runs:
+from extra runs. A part log holds each of its files once, so pass the logs of all parts of each
+of three full runs:
 
 ```sh
 node scripts/ci/windows-times.ts <saved job log> ...
@@ -101,6 +102,18 @@ program, because a package test starts `pnpm.cmd`. Raising pnpm changes both con
 
 Draft runs and ready runs of a pull request are in separate concurrency groups, so a draft run never
 cancels a ready one. Merge group runs have a group per commit and never cancel each other.
+
+## Parallel jobs
+
+A full run starts all its test parts together: five Linux parts per Node line (ten), up to sixteen
+Windows parts, and `static`, `secrets`, `synthetic-suite`, `resources-docker` and
+`windows-proof`, which is about thirty jobs at once beside `plan` and `ci-gate`. That is more than
+the 20 concurrent jobs of the free GitHub plan, which would queue the rest and lengthen the run, so
+the organization needs GitHub Team (60 concurrent jobs on standard runners). Only standard runners
+are used. The Linux parts are dealt by Node's `--test-shard` (by file count, not by time), so
+their durations differ: in run 47786175368 the three parts of a Node line took 123, 180 and 197
+seconds of test time. Five parts bring the slowest Linux part to about 120 seconds and keep it
+well before the last Windows part.
 
 ## Runners
 
