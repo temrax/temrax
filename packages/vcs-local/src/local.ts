@@ -1,10 +1,26 @@
 import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { AdapterRefusal, type PullRequest, type RevisionPair, type Vcs } from '@temrax/vcs-local';
+import {
+  AdapterRefusal,
+  type MergeRequest,
+  type MergeResult,
+  type PullRequest,
+  type RevisionPair,
+  type Vcs,
+} from '@temrax/core/vcs';
 import { checked, git, refValue } from './git.ts';
 import { isObjectId, pullRef, readRecord, writeTree } from './record.ts';
 
 const main = 'refs/heads/main';
+const queueKey = 'temrax.mergeQueue';
+
+/** `queue`: `merge` enqueues and `land` publishes, as a platform merge queue does. */
+export type LocalOptions = Readonly<{ queue?: boolean }>;
+
+/** The local adapter. `land` is the platform's side of the queue, not part of the core contract. */
+export interface LocalVcs extends Vcs {
+  land(id: number): Promise<MergeResult>;
+}
 
 async function requireCommit(directory: string, oid: string): Promise<void> {
   if (!isObjectId(oid)) throw new AdapterRefusal('invalid_input');
@@ -14,11 +30,13 @@ async function requireCommit(directory: string, oid: string): Promise<void> {
   if (kind !== 'commit') throw new AdapterRefusal('invalid_input');
 }
 
-class LocalVcs implements Vcs {
+class LocalAdapter implements LocalVcs {
   private readonly directory: string;
+  private readonly queue: boolean;
 
-  constructor(directory: string) {
+  constructor(directory: string, queue: boolean) {
     this.directory = directory;
+    this.queue = queue;
   }
 
   async openDraft({ id, base, head }: RevisionPair): Promise<PullRequest> {
@@ -42,9 +60,9 @@ class LocalVcs implements Vcs {
 
   private async snapshot(id: number) {
     const ref = pullRef(id);
-    const tree = await refValue(this.directory, ref);
-    if (!tree) throw new AdapterRefusal('missing_pr');
-    return { ref, tree, record: await readRecord(this.directory, tree, id) };
+    const stored = await refValue(this.directory, ref);
+    if (!stored) throw new AdapterRefusal('missing_pr');
+    return { ref, stored, record: await readRecord(this.directory, stored, id) };
   }
 
   async read(id: number): Promise<PullRequest> {
@@ -52,39 +70,78 @@ class LocalVcs implements Vcs {
   }
 
   async ready(id: number): Promise<PullRequest> {
-    const { ref, tree, record } = await this.snapshot(id);
+    const { ref, stored, record } = await this.snapshot(id);
     if (record.state === 'ready') return record;
     if (record.state !== 'draft') throw new AdapterRefusal('wrong_state');
-    return this.transition(ref, tree, { ...record, state: 'ready' });
+    return this.transition(ref, stored, { ...record, state: 'ready' });
   }
 
-  async merge(id: number): Promise<PullRequest> {
-    const { ref, tree, record } = await this.snapshot(id);
-    if (record.state === 'merged') return record;
+  async merge({ id, base, head, tree }: MergeRequest): Promise<MergeResult> {
+    if (!isObjectId(base) || !isObjectId(head) || !isObjectId(tree))
+      throw new AdapterRefusal('invalid_input');
+    const { ref, stored, record } = await this.snapshot(id);
+    if (record.base !== base) throw new AdapterRefusal('base_mismatch');
+    if (record.head !== head) throw new AdapterRefusal('head_mismatch');
+    // The merge is a fast-forward, so it publishes the head's own tree.
+    const published = checked(
+      await git(this.directory, ['rev-parse', '--verify', head + '^{tree}']),
+    ).trim();
+    if (published !== tree) throw new AdapterRefusal('tree_mismatch');
+    if (record.state === 'merged') return { outcome: 'merged', pull: record };
+    if (record.state === 'queued') return { outcome: 'enqueued', pull: record };
     if (record.state !== 'ready') throw new AdapterRefusal('wrong_state');
-    if ((await refValue(this.directory, main)) !== record.base)
-      throw new AdapterRefusal('stale_base');
-    const ancestry = await git(this.directory, [
-      'merge-base',
-      '--is-ancestor',
-      record.base,
-      record.head,
-    ]);
+    await this.requireTarget(record);
+    const state = this.queue ? 'queued' : 'merged';
+    const pull = await this.transition(ref, stored, { ...record, state });
+    return { outcome: this.queue ? 'enqueued' : 'merged', pull };
+  }
+
+  async land(id: number): Promise<MergeResult> {
+    const { ref, stored, record } = await this.snapshot(id);
+    if (record.state !== 'queued') throw new AdapterRefusal('wrong_state');
+    try {
+      await this.requireTarget(record);
+      return {
+        outcome: 'merged',
+        pull: await this.transition(ref, stored, { ...record, state: 'merged' }),
+      };
+    } catch (error) {
+      // A queue drops a request it cannot land; the caller must decide again.
+      if (
+        error instanceof AdapterRefusal &&
+        (error.reason === 'stale_base' || error.reason === 'non_fast_forward')
+      ) {
+        await this.transition(ref, stored, { ...record, state: 'ready' });
+      }
+      throw error;
+    }
+  }
+
+  private async requireTarget({ base, head }: PullRequest): Promise<void> {
+    if ((await refValue(this.directory, main)) !== base) throw new AdapterRefusal('stale_base');
+    const ancestry = await git(this.directory, ['merge-base', '--is-ancestor', base, head]);
     if (ancestry.code === 1) throw new AdapterRefusal('non_fast_forward');
     checked(ancestry);
-    return this.transition(ref, tree, { ...record, state: 'merged' });
   }
 
-  private async transition(ref: string, oldTree: string, next: PullRequest): Promise<PullRequest> {
-    const newTree = await writeTree(this.directory, next);
-    const changes = [`update ${ref} ${newTree} ${oldTree}`];
+  private async transition(
+    ref: string,
+    oldStored: string,
+    next: PullRequest,
+  ): Promise<PullRequest> {
+    const newStored = await writeTree(this.directory, next);
+    const changes = [`update ${ref} ${newStored} ${oldStored}`];
     if (next.state === 'merged') changes.push(`update ${main} ${next.head} ${next.base}`);
+    if (next.state === 'queued') changes.push(`verify ${main} ${next.base}`);
     const result = await git(this.directory, ['update-ref', '--stdin'], changes.join('\n') + '\n');
     if (result.code !== 0) {
-      const currentTree = await refValue(this.directory, ref);
-      if (currentTree === newTree) return next;
-      if (currentTree !== oldTree) throw new AdapterRefusal('concurrent_edit');
-      if (next.state === 'merged' && (await refValue(this.directory, main)) !== next.base) {
+      const current = await refValue(this.directory, ref);
+      if (current === newStored) return next;
+      if (current !== oldStored) throw new AdapterRefusal('concurrent_edit');
+      if (
+        (next.state === 'merged' || next.state === 'queued') &&
+        (await refValue(this.directory, main)) !== next.base
+      ) {
         throw new AdapterRefusal('stale_base');
       }
       checked(result);
@@ -93,7 +150,7 @@ class LocalVcs implements Vcs {
   }
 }
 
-export async function createLocalVcs(path: string): Promise<Vcs> {
+export async function createLocalVcs(path: string, options: LocalOptions = {}): Promise<LocalVcs> {
   const directory = resolve(path);
   try {
     await mkdir(directory);
@@ -113,10 +170,12 @@ export async function createLocalVcs(path: string): Promise<Vcs> {
       directory,
     ]),
   );
-  return new LocalVcs(directory);
+  const queue = options.queue === true;
+  if (queue) checked(await git(directory, ['config', queueKey, 'true']));
+  return new LocalAdapter(directory, queue);
 }
 
-export async function openLocalVcs(path: string): Promise<Vcs> {
+export async function openLocalVcs(path: string): Promise<LocalVcs> {
   if (!path) throw new AdapterRefusal('invalid_repository');
   const directory = resolve(path);
   const details = await git(directory, [
@@ -126,5 +185,9 @@ export async function openLocalVcs(path: string): Promise<Vcs> {
   ]);
   if (details.code !== 0 || details.output.trim() !== 'true\nsha1')
     throw new AdapterRefusal('invalid_repository');
-  return new LocalVcs(directory);
+  const setting = await git(directory, ['config', '--get', queueKey]);
+  if (setting.code === 1) return new LocalAdapter(directory, false);
+  if (setting.code !== 0 || setting.output !== 'true\n')
+    throw new AdapterRefusal('invalid_repository');
+  return new LocalAdapter(directory, true);
 }

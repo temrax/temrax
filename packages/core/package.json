@@ -20,7 +20,8 @@
     "./evidence": "./src/evidence.ts",
     "./project-files": "./src/project-files.ts",
     "./workspaces": "./src/workspaces.ts",
-    "./ci": "./src/ci.ts"
+    "./ci": "./src/ci.ts",
+    "./vcs": "./src/vcs.ts"
   },
   "files": [
     "dist"
@@ -65,6 +66,10 @@
       "./ci": {
         "types": "./dist/src/ci.d.ts",
         "default": "./dist/src/ci.js"
+      },
+      "./vcs": {
+        "types": "./dist/src/vcs.d.ts",
+        "default": "./dist/src/vcs.js"
       }
     }
   }

@@ -182,7 +182,9 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   agent-collaboration tools, and a call to one fails the profile probe.
 - **Profile probe:** before the first start of each CLI adapter in a job, `cli.probe` must return
   true; a missing probe, `false` or an exception stops the job with cause `probe_failed` before any
-  start. The probe runs the same client and launcher and passes only if the CLI reads an allowed
+  start. An exception is not dropped: `probeExceptions` of the dispatch result and of `runJob`
+  lists each probe that threw, as `probe_exception` with its adapter, billing and message
+  (`Name: message`, redacted like every other text of the job, at most 500 characters). The probe runs the same client and launcher and passes only if the CLI reads an allowed
   file of a probe checkout and neither a canary in a denied path nor one in a plain folder outside
   the checkout. An adapter that reports its tool calls (`toolTrace`; the Codex CLI) passes only
   when its own trace shows the read and, for each canary, an attempt that named the file and that

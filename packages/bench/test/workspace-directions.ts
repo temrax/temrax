@@ -62,8 +62,6 @@ function readDirections(register: string) {
     }
   }
   assert.ok(allowed.has('bench') && allowed.has('temrax'), 'Missing dependency table');
-  // The bench currently owns these private mechanics interfaces.
-  for (const [name, targets] of allowed) if (name !== 'bench') targets.delete('vcs-local');
   allowed.get('bench')!.add('suite-format');
   allowed.set('suite-format', new Set());
   return allowed;

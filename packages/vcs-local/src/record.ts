@@ -1,4 +1,4 @@
-import { AdapterRefusal, type PullRequest } from '@temrax/vcs-local';
+import { AdapterRefusal, type PullRequest } from '@temrax/core/vcs';
 import { checked, git } from './git.ts';
 
 export function isObjectId(value: unknown): value is string {
@@ -34,7 +34,7 @@ function decodeRecord(text: string, id: number): PullRequest {
   )
     throw new AdapterRefusal('invalid_record');
   const { base, head, state } = fields;
-  if (state !== 'draft' && state !== 'ready' && state !== 'merged') {
+  if (state !== 'draft' && state !== 'ready' && state !== 'queued' && state !== 'merged') {
     throw new AdapterRefusal('unknown_state');
   }
   return { version: 1, id, base, head, state };

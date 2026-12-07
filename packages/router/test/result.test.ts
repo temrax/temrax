@@ -459,6 +459,7 @@ test('claim 8: the router never builds a result the schema refuses', async () =>
     outcome: 'completed' as const,
     cause: null,
     text: 'VERDICT: APPROVE',
+    probeExceptions: [],
     binding: {
       format: 'evidence-bytes-v1' as const,
       base: 'c'.repeat(40),

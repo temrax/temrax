@@ -2,14 +2,14 @@
 
 Each building block has one scoped package, including the independently installable `@temrax/router`. Versions advance together. The CLI uses `temrax` for installation and invocation. Packages remain private at 0.0.0. The schema's document version is independent.
 
-| Workspace package after the cut                   | Public entries within that name                                            |
-| ------------------------------------------------- | -------------------------------------------------------------------------- |
-| `temrax` (formerly `@temrax/cli`)                 | The `temrax` executable                                                    |
-| `@temrax/vcs-local` (formerly `@temrax/adapters`) | Root contracts, `./vcs-local` implementation, `./merge-command` subprocess |
-| `@temrax/suite-format`                            | Root validator and `./task-v1.schema.json`                                 |
-| `@temrax/bench`                                   | Root replay                                                                |
+| Workspace package after the cut                   | Public entries within that name                  |
+| ------------------------------------------------- | ------------------------------------------------ |
+| `temrax` (formerly `@temrax/cli`)                 | The `temrax` executable                          |
+| `@temrax/vcs-local` (formerly `@temrax/adapters`) | Root local adapter, `./merge-command` subprocess |
+| `@temrax/suite-format`                            | Root validator and `./task-v1.schema.json`       |
+| `@temrax/bench`                                   | Root replay                                      |
 
-The current VCS and CI interfaces serve the private mechanics bench. Keep them and their refusal class together until the first shared-kernel consumer moves the contracts into the kernel. Until that move, only the bench may declare the local adapter. This avoids introducing a second kernel beside the schema package.
+The VCS and CI contracts and their refusal class live in the kernel at `@temrax/core/vcs`, because the first domain consumers, `review` and `gate`, need them ([design note](../design/vcs-contracts.md)). `@temrax/vcs-local` implements them as a row-3 adapter. Domain packages take adapters as parameters, the entry layer and the bench supply them, and the dependency table alone decides who may declare an adapter.
 
 ## Resolution and packing
 
