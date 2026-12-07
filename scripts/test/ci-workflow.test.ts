@@ -579,14 +579,68 @@ test('ci.yml: windows-test-part runs the parts of the plan at the concurrency th
     ),
   );
   assert.ok(part.includes('          WINDOWS_PARTS: ${{ needs.plan.outputs.windows-parts }}\n'));
+  // The spec reporter keeps the console readable and a failing test visible; the second reporter
+  // adds one line per test file, which scripts/ci/windows-times.ts reads back.
+  const reporters =
+    '--test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci/test-file-times-reporter.ts --test-reporter-destination=stdout';
   assert.ok(
     part.includes(
-      `          $files = @(node scripts/ci/windows-parts.ts part \${{ matrix.part }})\n          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }\n          node --test --test-concurrency=${TEST_CONCURRENCY} @files\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n`,
+      `          $files = @(node scripts/ci/windows-parts.ts part \${{ matrix.part }})\n          if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }\n          node --test --test-concurrency=${TEST_CONCURRENCY} ${reporters} @files\n          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }\n`,
     ),
   );
   // One way to run the parts: no shard fallback, no second `node --test` line.
   assert.equal(part.split('node --test').length - 1, 1);
   assert.equal(TEST_CONCURRENCY, 3);
+});
+
+// ---- The pnpm of the Windows jobs: pinned release, checked digest ------------------------------
+
+const PNPM_STEP = 'Install the pinned pnpm with a checked digest';
+const PNPM_ACTION = 'pnpm/action-setup@';
+
+/** The text of a named step of a job, up to the next step. */
+function stepText(block: string, name: string): string {
+  const parts = block.split(`      - name: ${name}\n`);
+  assert.equal(parts.length, 2, `${name} is a step of the job exactly once`);
+  return (parts[1] ?? '').split('\n      - ')[0] ?? '';
+}
+
+test('ci.yml: the Windows jobs install the pinned pnpm from its release; version and digest are workflow constants', () => {
+  const constant = (name: string) => new RegExp(`\\n {2}${name}: (\\S+)\\n`).exec(CI)?.[1];
+  const version = constant('PNPM_VERSION');
+  const digest = constant('PNPM_WIN32_X64_SHA256');
+  // The constant is the version package.json pins, so there is one pnpm in the repository.
+  const pinned = (
+    JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as { packageManager: string }
+  ).packageManager;
+  assert.equal(pinned, `pnpm@${version}`);
+  assert.match(digest ?? '', /^[0-9a-f]{64}$/);
+
+  const steps = [];
+  for (const name of ['windows-test-part', 'windows-proof']) {
+    const block = JOBS.get(name)!.block;
+    assert.ok(!block.includes(PNPM_ACTION), `${name} does not use pnpm/action-setup`);
+    const step = stepText(block, PNPM_STEP);
+    steps.push(step);
+    // The version and the digest are read from the constants, never written into the step.
+    assert.ok(!step.includes(version!) && !step.includes(digest!), `${name}: constants only`);
+    assert.match(step, /\n {8}shell: pwsh\n/);
+    assert.ok(step.includes('/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip'));
+    // A mismatch stops the step before the archive is unpacked or put on the PATH.
+    const check = step.indexOf(
+      '(Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw',
+    );
+    assert.ok(check > 0, `${name}: the digest is compared and a mismatch throws`);
+    assert.ok(check < step.indexOf('tar.exe'), `${name}: checked before unpacking`);
+    assert.ok(step.indexOf('tar.exe') < step.indexOf('GITHUB_PATH'), `${name}: PATH comes last`);
+    // The pnpm is there before anything installs with it.
+    const at = (text: string) => block.indexOf(text);
+    assert.ok(at(PNPM_STEP) < at('pnpm install --frozen-lockfile'), `${name}: pnpm first`);
+  }
+  assert.equal(steps[0], steps[1], 'both Windows jobs run the same step');
+  // The Linux jobs keep the action.
+  for (const name of ['static', 'test-part', 'resources-docker', 'synthetic-suite'])
+    assert.ok(JOBS.get(name)!.block.includes(PNPM_ACTION), `${name} keeps pnpm/action-setup`);
 });
 
 // ---- main-audit.yml --------------------------------------------------------------------------

@@ -73,14 +73,30 @@ by their measured times (`scripts/ci/windows-parts.ts`): long files go to differ
 without a measurement weighs 30 seconds, and the part count is the smallest that still shortens the
 run. Each part first proves on its checkout that every package test file is in exactly one part,
 then runs its files three at a time (`--test-concurrency=3`): the balance models exactly that value
-(`TEST_CONCURRENCY`), so prediction and run agree. The times are read from the logs of earlier
-`windows-test` parts, never from extra runs:
+(`TEST_CONCURRENCY`), so prediction and run agree.
+
+Every part also prints one line per test file, `TEMRAX_FILE_TIME {"file":…,"ms":…}`, from a second
+test reporter (`scripts/ci/test-file-times-reporter.ts`) that runs next to the spec reporter. The
+time of a file is the wall time the test runner reports when the file is complete (its
+`test:complete` event, module loading included), taken from the events that name the file, never
+from test titles. The weights are read from the logs of earlier `windows-test` parts, never
+from extra runs. A part log holds each of its files once, so pass the eight logs of each of three
+full runs:
 
 ```sh
 node scripts/ci/windows-times.ts <saved job log> ...
 ```
 
-writes `scripts/ci/windows-times.json`. Refresh it when the parts drift apart.
+For each file it takes the median over the logs, and writes `scripts/ci/windows-times.json`. It
+stops, with the file named and nothing written, when a test file has no measured time above 0, and
+it names the files that rest on fewer than three measurements. Refresh the weights when the parts
+drift apart.
+
+The Windows jobs (`windows-test-part`, `windows-proof`) do not use `pnpm/action-setup`, which
+installs another pnpm through npm first and then switches to the pinned one. They download the
+Windows program of the pnpm release that `package.json` pins (`PNPM_VERSION`), check its SHA-256
+digest (`PNPM_WIN32_X64_SHA256`, the digest the release page publishes for `pnpm-win32-x64.zip`)
+and fail on a mismatch before anything is unpacked. Raising pnpm changes both constants.
 
 Draft runs and ready runs of a pull request are in separate concurrency groups, so a draft run never
 cancels a ready one. Merge group runs have a group per commit and never cancel each other.
@@ -103,7 +119,7 @@ the pull request or in the queue is refused. There is no `--admin`.
 ## Cutover
 
 The owner switched `main` to the merge queue on 2026-12-06: "Require merge queue" (squash, build
-concurrency 1, group size 1, all green, status check timeout 30 minutes), `ci-gate` as the only
+concurrency 1, group size 1, all green, status check timeout 25 minutes), `ci-gate` as the only
 required check, no bypass. `.github/repository-settings.json` holds the read-back. There is no
 legacy mode any more: going back to direct merges is a change of `ci.yml` and of the ruleset
 together, and `main-audit.yml` is red on every push while the rules and `ci.yml` disagree.

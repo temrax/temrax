@@ -2,8 +2,9 @@
 // balanced by (scripts/ci/windows-times.ts). The partition is checked by an oracle written here: a
 // count of every file over the parts, independent of the balancer.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -15,7 +16,8 @@ import {
   readTimes,
   windowsParts,
 } from '../ci/windows-parts.ts';
-import { declarationsOf, timesFromLogs } from '../ci/windows-times.ts';
+import reporter, { MARKER, fileTimeLines } from '../ci/test-file-times-reporter.ts';
+import { measurementsFromLog, medianTimes, weightsFor } from '../ci/windows-times.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 
@@ -139,21 +141,176 @@ test('times: unreadable or wrong entries count as unmeasured', () => {
   assert.deepEqual(readTimes('{"a": 1, "b": -1, "c": "2", "d": null}'), { a: 1 });
 });
 
-test('times: log lines are summed per file, by literal and template titles, ambiguous ones left out', () => {
-  const sources: Record<string, string> = {
-    'packages/a/test/a.test.ts':
-      "test('reads a file', () => {});\ntest(`case ${name} ends`, () => {});",
-    'packages/b/test/b.test.ts': "test('shared title', () => {});",
-    'packages/c/test/c.test.ts': "test('shared title', () => {});",
-  };
-  const declarations = declarationsOf(Object.keys(sources), (file) => sources[file]!);
-  const log = [
-    '2026-12-06T15:52:29.7Z ✔ reads a file (1200.5ms)',
-    '2026-12-06T15:52:30.7Z ✔ case slow ends (300.25ms)',
-    '2026-12-06T15:52:31.7Z ✖ case fast ends (10ms)',
-    '2026-12-06T15:52:31.8Z ✔ shared title (99ms)',
-    '2026-12-06T15:52:31.9Z   ✔ a subtest is not counted (5ms)',
-    '2026-12-06T15:52:32.0Z ✔ no file declares this (7ms)',
-  ].join('\n');
-  assert.deepEqual(timesFromLogs([log], declarations), { 'packages/a/test/a.test.ts': 1511 });
+// ---- Per-file times: the reporter on the runner and the tool that reads its lines ---------------
+
+/** A line as the job log of a part holds it: the job and step names, a timestamp, the line. */
+function logLine(file: string, ms: number): string {
+  return `windows-test (part 1 of 8)\tRun the package tests\t2026-12-07T09:00:00.1234567Z ${MARKER} ${JSON.stringify({ file, ms })}`;
+}
+
+const A = 'packages/a/test/a.test.ts';
+const B = 'packages/b/test/b.test.ts';
+const C = 'packages/c/test/c.test.ts';
+
+test('times: the reporter writes one sorted line per file, and the tool reads it from a job log', () => {
+  const lines = fileTimeLines(
+    new Map([
+      [B, 7.12345],
+      [A, 1500],
+    ]),
+  );
+  assert.deepEqual(lines, [
+    `${MARKER} {"file":"${A}","ms":1500}\n`,
+    `${MARKER} {"file":"${B}","ms":7.123}\n`,
+  ]);
+  const log = ['##[group]Run the package tests', '✔ a title (3ms)', ...lines, 'ℹ pass 1'].join(
+    '\n',
+  );
+  assert.deepEqual(
+    [...measurementsFromLog(log)],
+    [
+      [A, 1500],
+      [B, 7.123],
+    ],
+  );
+  assert.deepEqual([...measurementsFromLog(logLine(A, 12.5))], [[A, 12.5]]);
+  assert.deepEqual([...measurementsFromLog('✔ no file line here (3ms)\n')], []);
+});
+
+test('times: the reporter counts the completion of a file, not the tests inside it', async () => {
+  const file = path.join(process.cwd(), 'packages', 'a', 'test', 'a.test.ts');
+  const event = (type: string, name: string, nesting: number, ms: number) => ({
+    type,
+    data: { name, file, nesting, details: { duration_ms: ms } },
+  });
+  const events = [
+    event('test:complete', 'a title', 0, 40),
+    event('test:pass', 'a title', 0, 40),
+    event('test:complete', 'inside', 1, 10),
+    event('test:complete', 'a.test.ts', 0, 900),
+    { type: 'test:diagnostic', data: { name: 'a.test.ts', file, nesting: 0 } },
+    { type: 'test:complete', data: { name: 'a.test.ts', nesting: 0, details: { duration_ms: 5 } } },
+  ];
+  const out: string[] = [];
+  for await (const line of reporter(
+    (async function* () {
+      yield* events;
+    })(),
+  ))
+    out.push(line);
+  assert.deepEqual(out, [`${MARKER} {"file":"${A}","ms":900}\n`]);
+});
+
+test('times: a damaged or doubled file line is refused, not guessed', () => {
+  assert.throws(
+    () => measurementsFromLog(`${MARKER} not json\n`),
+    /line 1: .*not followed by JSON/,
+  );
+  assert.throws(() => measurementsFromLog(`${MARKER} {"file":"${A}"}\n`), /needs a file name/);
+  assert.throws(
+    () => measurementsFromLog(`${MARKER} {"file":"${A}","ms":-1}\n`),
+    /needs a file name/,
+  );
+  assert.throws(() => measurementsFromLog(`${MARKER} {"file":7,"ms":1}\n`), /needs a file name/);
+  assert.throws(
+    () => measurementsFromLog([logLine(A, 1), logLine(A, 2)].join('\n')),
+    /line 2: .* measured twice in one log/,
+  );
+});
+
+test('times: the weight of a file is the median over the logs, taken per file', () => {
+  const logs = [
+    [logLine(A, 100), logLine(B, 5000), logLine(C, 40)].join('\n'),
+    [logLine(A, 900), logLine(B, 4000)].join('\n'),
+    [logLine(A, 300), logLine(B, 6000), logLine(C, 60)].join('\n'),
+    [logLine(A, 500)].join('\n'),
+  ];
+  const measured = medianTimes(logs);
+  // Four measurements of A: the mean of the two middle ones. Three of B: the middle one.
+  assert.deepEqual(measured.get(A), { ms: 400, runs: 4 });
+  assert.deepEqual(measured.get(B), { ms: 5000, runs: 3 });
+  // Two of C: the mean of both; a file is not measured in a log that does not name it.
+  assert.deepEqual(measured.get(C), { ms: 50, runs: 2 });
+  // One slow outlier does not move the weight.
+  assert.equal(
+    medianTimes([logLine(A, 10), logLine(A, 11), logLine(A, 90_000)]).get(A)!.ms,
+    11,
+    'a median, not a mean',
+  );
+  assert.deepEqual(weightsFor([C, A, B], measured), { [A]: 400, [B]: 5000, [C]: 50 });
+});
+
+test('times: a file without a measured weight is refused with its name, nothing is guessed', () => {
+  const measured = medianTimes([[logLine(A, 100), logLine(B, 0)].join('\n')]);
+  assert.throws(
+    () => weightsFor([A, B, C], measured),
+    (error: Error) => {
+      assert.match(error.message, /packages\/b\/test\/b\.test\.ts/, 'a measured 0 is no weight');
+      assert.match(error.message, /packages\/c\/test\/c\.test\.ts/, 'no line is no weight');
+      assert.doesNotMatch(error.message, /packages\/a\//);
+      return true;
+    },
+  );
+  // A time below one millisecond is still a weight, and is never rounded to nothing.
+  assert.deepEqual(weightsFor([A], medianTimes([logLine(A, 0.2)])), { [A]: 1 });
+  // A measured file the suite no longer has is left out.
+  assert.deepEqual(weightsFor([A], medianTimes([[logLine(A, 3), logLine(B, 9)].join('\n')])), {
+    [A]: 3,
+  });
+});
+
+test('times: the real weights file gives every file a weight above 0', () => {
+  const times = readTimes(readFileSync(path.join(ROOT, 'scripts/ci/windows-times.json'), 'utf8'));
+  assert.ok(Object.keys(times).length > 0);
+  for (const [file, ms] of Object.entries(times)) assert.ok(ms > 0, `${file} weighs ${ms}`);
+});
+
+test('times: the reporter names each file from the test runner events, and a failing test stays visible', () => {
+  const folder = mkdtempSync(path.join(tmpdir(), 'times-reporter-'));
+  try {
+    const fast = path.join(folder, 'slow-and-nested.test.ts');
+    const bad = path.join(folder, 'failing.test.ts');
+    writeFileSync(
+      fast,
+      [
+        "import { describe, test } from 'node:test';",
+        'const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));',
+        "test('first', () => wait(120));",
+        "describe('suite', () => { test('inside', () => wait(100)); });",
+      ].join('\n'),
+    );
+    writeFileSync(
+      bad,
+      "import { test } from 'node:test';\ntest('this one fails', () => { throw new Error('planted'); });\n",
+    );
+    // The way ci.yml starts a part, without the context variable a surrounding test run sets.
+    const env = { ...process.env };
+    delete env.NODE_TEST_CONTEXT;
+    const run = spawnSync(
+      process.execPath,
+      [
+        '--test',
+        '--test-concurrency=2',
+        '--test-reporter=spec',
+        '--test-reporter-destination=stdout',
+        '--test-reporter=./scripts/ci/test-file-times-reporter.ts',
+        '--test-reporter-destination=stdout',
+        fast,
+        bad,
+      ],
+      { cwd: ROOT, env, encoding: 'utf8' },
+    );
+    assert.notEqual(run.status, 0, 'the failing test fails the run');
+    assert.match(run.stdout, /✖ this one fails/, 'the spec output shows the failure');
+    assert.match(run.stdout, /✔ first \(/, 'and the readable result lines');
+    const measured = measurementsFromLog(run.stdout);
+    const rel = (file: string) => path.relative(ROOT, file).replaceAll('\\', '/');
+    assert.deepEqual([...measured.keys()].sort(), [rel(bad), rel(fast)].sort());
+    // The wall time of the whole file: both tests, the suite included, and the file's start-up.
+    assert.ok(measured.get(rel(fast))! >= 200, `${measured.get(rel(fast))} ms`);
+    assert.ok(measured.get(rel(fast))! < 2000, `${measured.get(rel(fast))} ms`);
+    assert.ok(measured.get(rel(bad))! > 0 && measured.get(rel(bad))! < 200);
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
 });
