@@ -153,15 +153,32 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    checks that failed (`adapter`, `profile`, `credential`, `attempt`, `completed`,
    `model`, `checkout`, `answer`, `trace`) and the client's trace (counts, other tool names and the
    reason codes of unaudited calls; a tool name only from the client's known tool names, any other
-   as `other`; no path, file text or model text). `result.json` stays at version 1. The result,
+   as `other`; no path, file text or model text). A probe of the Codex CLI that ran because its key
+   could not be learned names why in `gap`: `reason` (`version_call_failed`, `version_unreadable`,
+   `installation_unreadable`, `installation_unknown`, `parts_invalid`) and, for a call that threw,
+   its `message`. After the probes, `probeExceptions` lists each probe that threw instead of
+   answering, with `kind` `probe_exception`, its adapter, billing and message (redacted, at most
+   500 characters, the home folder written as `~`); such a job is blocked `probe_failed` as for a
+   failed probe. `result.json` stays at version 1. The result,
    answer and probe record files are checked before the job: new, different files in existing
    folders, else nothing starts (`output_exists`, `invalid_option`, `output_folder_missing`).
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
    and the configuration folder.
 
+   **The shared native job directory.** Every native CLI job of the host, from any installation,
+   runs in the one job directory `<home>/.temrax/state/slots/native`, and the supervisor refuses a
+   second job there while the first is live. A job that may start a native CLI therefore waits
+   first, at most one job timeout of its configuration (`router.timeoutMs`), until the last job
+   there is no longer reserved, running, asked to stop or starting; it inspects the job directory
+   every 5 seconds as the supervisor's own start does, and says on standard error when it waits,
+   when it starts and when it gives up. Still occupied at the bound, the job is blocked
+   (`native_slot_occupied`) before any call. A record that cannot be read does not wait: the
+   supervisor decides at the start as before. The wait is not a queue: two jobs that wait for the
+   same end may still meet, and the later one is then refused at its start as before.
+
 The output line: `command`, `exit`, `job`, `status`, `cause` (blocked), `verdictLine` and
-`findings` (review) or `reportState` (role), `result`, `answer`, `probeRecord` and `probes` (the
-entries of the probe record).
+`findings` (review) or `reportState` (role), `result`, `answer`, `probeRecord`, `probes` (the
+entries of the probe record) and `probeExceptions` (the probes that threw).
 
 `--operation qa` is refused (`qa_not_available`): the generated read profile has no write tools in
 this phase, so a writing job cannot run end to end through a CLI. The router library keeps `qa`.

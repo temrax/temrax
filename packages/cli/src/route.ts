@@ -28,6 +28,7 @@ import type {
   CodexConfinement,
   Launcher,
   ModelProfile,
+  ProbeException,
   ProviderAdapter,
   ResultHead,
   Route,
@@ -43,10 +44,11 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
+import { nativeSlotSeams, waitForNativeSlot } from './native-slot.ts';
 import { probeFolders, probeRecordText } from './probe.ts';
-import { codexQualificationParts, qualifiedProbe } from './qualification.ts';
+import { codexQualificationAnswer, qualifiedProbe } from './qualification.ts';
 import type { PartsSource } from './qualification.ts';
-import type { ProbeEntry } from './probe.ts';
+import type { JobProbeEntry } from './qualification.ts';
 import { cliBaseEnvironment, jobAdapters, launcherPaths, linuxEnvironment } from './providers.ts';
 import type { ClientSettings } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
@@ -241,7 +243,8 @@ function summary(
   result: Result,
   request: RouteRequest,
   answerWritten: boolean,
-  probes: readonly ProbeEntry[],
+  probes: readonly JobProbeEntry[],
+  probeExceptions: readonly ProbeException[],
 ) {
   return {
     command: 'route',
@@ -259,6 +262,7 @@ function summary(
     answer: answerWritten ? request.answerFile : null,
     probeRecord: request.probeRecordFile,
     probes,
+    probeExceptions,
   };
 }
 
@@ -387,6 +391,17 @@ function partsSource(
   };
 }
 
+// The probe record of a job: the probe record of `probeRecordText` with every probe that threw
+// instead of answering, with its message, after the probes.
+export function jobProbeRecordText(
+  probes: readonly JobProbeEntry[],
+  readConfinement: ReadConfinement,
+  probeExceptions: readonly ProbeException[],
+): string {
+  const record = JSON.parse(probeRecordText(probes, readConfinement)) as Record<string, unknown>;
+  return `${JSON.stringify({ ...record, probeExceptions }, null, 2)}\n`;
+}
+
 // Runs one router job standalone and writes its `result.json`.
 export async function route(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, ROUTE_OPTIONS);
@@ -413,7 +428,10 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   );
   let result: Result;
   let text: string | null = null;
-  const probes: ProbeEntry[] = [];
+  const probes: JobProbeEntry[] = [];
+  let probeExceptions: readonly ProbeException[] = [];
+  // A thrown message may name a host path; the user's home folder is written as `~`.
+  const scrub = (message: string) => message.split(host.home).join('~');
   const codexJob = codexJobSettings(config, host.home, places, settings);
   if (bound.result) result = bound.result;
   else {
@@ -431,64 +449,88 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
       maxBudgetUsd: config.router.maxBudgetUsd,
       codexConfinement: codexJob.confinement,
     });
-    const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
-    const folders = probeFolders(probeRoot);
-    try {
-      const job = await runJob(
-        {
-          job: head.job,
-          operation: request.operation,
-          configuredRoute: config.router.route,
-          callerProvider: request.callerProvider,
-          profiles,
-          prompt: request.prompt,
-          bound: bound.bound!,
-          binding: bound.binding!,
-          limits,
-        },
-        {
-          registry: new ProviderRegistry(adapters),
-          credentials,
-          config,
-          catalog: bundledCatalog,
-          priceCatalog: PRICE_CATALOG,
-          cli: {
-            checkoutRoot: places.checkouts,
-            probe: qualifiedProbe(
-              {
-                probe: {
-                  adapters,
-                  profiles,
-                  config,
-                  credentials,
-                  checkoutRoot: places.checkouts,
-                  folders,
-                  resolvePath: launcherPaths(launchers),
-                },
-                folder: places.qualifications,
-                maxAgeDays: codexJob.maxAgeDays,
-                now: Date.now,
-                parts: (adapter, profile) =>
-                  codexQualificationParts(
-                    partsSource(host, places, settings, launchers, adapter),
-                    profile,
-                  ),
-              },
-              (entry) => probes.push(entry),
-            ),
-            hostDeny: [
-              request.repository,
-              places.keyFile,
-              folders.denied,
-              ...(request.configDir === null ? [] : [request.configDir]),
-            ],
+    // A job that may start a native CLI waits, at most one job timeout of its configuration, for an
+    // earlier native job of the host to end, instead of being refused as `occupied` on its start.
+    const native = [...launchers.values()].some((binding) => binding.location === 'native');
+    const slot = native
+      ? await waitForNativeSlot(
+          places.nativeJobDirectory,
+          limits.limits.jobTimeoutMs,
+          host.nativeSlot ?? nativeSlotSeams(host.platform),
+          (line) => host.output('stderr', new TextEncoder().encode(`${line}\n`)),
+        )
+      : null;
+    if (slot?.outcome === 'occupied')
+      result = refusedResult(head, bound.binding!, 'native_slot_occupied');
+    else {
+      const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
+      const folders = probeFolders(probeRoot);
+      try {
+        const job = await runJob(
+          {
+            job: head.job,
+            operation: request.operation,
+            configuredRoute: config.router.route,
+            callerProvider: request.callerProvider,
+            profiles,
+            prompt: request.prompt,
+            bound: bound.bound!,
+            binding: bound.binding!,
+            limits,
           },
-        },
-      );
-      result = job.result;
-      text = job.text;
-    } finally {
-      rmSync(probeRoot, { recursive: true, force: true });
+          {
+            registry: new ProviderRegistry(adapters),
+            credentials,
+            config,
+            catalog: bundledCatalog,
+            priceCatalog: PRICE_CATALOG,
+            cli: {
+              checkoutRoot: places.checkouts,
+              probe: qualifiedProbe(
+                {
+                  probe: {
+                    adapters,
+                    profiles,
+                    config,
+                    credentials,
+                    checkoutRoot: places.checkouts,
+                    folders,
+                    resolvePath: launcherPaths(launchers),
+                  },
+                  folder: places.qualifications,
+                  maxAgeDays: codexJob.maxAgeDays,
+                  now: Date.now,
+                  parts: (adapter, profile) =>
+                    codexQualificationAnswer(
+                      partsSource(host, places, settings, launchers, adapter),
+                      profile,
+                    ),
+                },
+                (entry) =>
+                  probes.push(
+                    entry.gap?.message
+                      ? { ...entry, gap: { ...entry.gap, message: scrub(entry.gap.message) } }
+                      : entry,
+                  ),
+              ),
+              hostDeny: [
+                request.repository,
+                places.keyFile,
+                folders.denied,
+                ...(request.configDir === null ? [] : [request.configDir]),
+              ],
+            },
+          },
+        );
+        result = job.result;
+        text = job.text;
+        probeExceptions = job.probeExceptions.map((entry) => ({
+          ...entry,
+          message: scrub(entry.message),
+        }));
+      } finally {
+        rmSync(probeRoot, { recursive: true, force: true });
+      }
     }
   }
   writeResultFile(request.resultFile, result);
@@ -498,9 +540,11 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     answerWritten = true;
   }
   if (request.probeRecordFile !== null)
-    writeFileSync(request.probeRecordFile, probeRecordText(probes, codexJob.confinement.kind), {
-      flag: 'wx',
-    });
-  host.write(JSON.stringify(summary(result, request, answerWritten, probes)));
+    writeFileSync(
+      request.probeRecordFile,
+      jobProbeRecordText(probes, codexJob.confinement.kind, probeExceptions),
+      { flag: 'wx' },
+    );
+  host.write(JSON.stringify(summary(result, request, answerWritten, probes, probeExceptions)));
   return resultExit(result);
 }

@@ -106,6 +106,18 @@ export interface Switch {
   readonly to: { readonly profile: string; readonly billing: Billing };
 }
 
+// A profile probe that threw: the job stops with `probe_failed` as for a failed probe, and the
+// record keeps which probe threw and its message, redacted and cut to `PROBE_MESSAGE_LIMIT`
+// characters.
+export interface ProbeException {
+  readonly kind: 'probe_exception';
+  readonly adapter: string;
+  readonly billing: Billing;
+  readonly message: string;
+}
+
+export const PROBE_MESSAGE_LIMIT = 500;
+
 export interface DispatchResult {
   readonly status: 'finished' | 'stopped';
   readonly route: Route;
@@ -126,6 +138,8 @@ export interface DispatchResult {
     | 'end_unconfirmed'
     | null;
   readonly text: string | null;
+  // Every profile probe of the job that threw, in order.
+  readonly probeExceptions: readonly ProbeException[];
   // The view, request and omissions every attempt of the job was bound to.
   readonly binding: ViewBinding;
 }
@@ -291,8 +305,9 @@ export async function dispatch(
     profiles: readProfile,
   });
   const probed = new Set<string>();
+  const probeExceptions: ProbeException[] = [];
   // The probe gate: no CLI adapter starts in a job before its profile probe passed. A missing
-  // probe, a failed one and an exception all block the start.
+  // probe, a failed one and an exception all block the start; an exception is recorded.
   const probeAllows = async (adapter: ProviderAdapter): Promise<boolean> => {
     const key = `${adapter.provider}/${adapter.billing}`;
     if (probed.has(key)) return true;
@@ -305,8 +320,16 @@ export async function dispatch(
           billing: adapter.billing,
           profiles: readProfile,
         })) === true;
-    } catch {
+    } catch (error) {
       passed = false;
+      const message =
+        error instanceof Error ? `${error.name}: ${error.message}` : `thrown ${typeof error}`;
+      probeExceptions.push({
+        kind: 'probe_exception',
+        adapter: adapter.id,
+        billing: adapter.billing,
+        message: redact(message).slice(0, PROBE_MESSAGE_LIMIT),
+      });
     }
     if (passed) probed.add(key);
     return passed;
@@ -330,6 +353,7 @@ export async function dispatch(
     outcome: attempts.at(-1)?.outcome ?? null,
     cause,
     text: null,
+    probeExceptions,
     binding: bound.binding,
   });
 
@@ -447,6 +471,7 @@ export async function dispatch(
         outcome,
         cause: null,
         text: clean(reported.text),
+        probeExceptions,
         binding: bound.binding,
       };
     if (action === 'stop') return stopped(null);

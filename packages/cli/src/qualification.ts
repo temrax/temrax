@@ -358,25 +358,70 @@ async function wslInstallationDigest(source: PartsSource): Promise<string | null
   return installationDigest(files);
 }
 
+// Why the key parts of a Codex adapter could not be learned: the version call threw, its answer is
+// no version, reading the installation threw, the installation cannot be named, or the parts fall
+// outside their form. The message is the thrown error's, cut to `PARTS_MESSAGE_LIMIT` characters.
+export type PartsGapReason =
+  | 'version_call_failed'
+  | 'version_unreadable'
+  | 'installation_unreadable'
+  | 'installation_unknown'
+  | 'parts_invalid';
+
+export interface PartsGap {
+  readonly reason: PartsGapReason;
+  readonly message: string | null;
+}
+
+export type PartsAnswer =
+  | { readonly parts: QualificationParts; readonly gap: null }
+  | { readonly parts: null; readonly gap: PartsGap };
+
+export const PARTS_MESSAGE_LIMIT = 500;
+
+/** A probe entry of a job; when the probe ran because a Codex key could not be learned, why. */
+export interface JobProbeEntry extends ProbeEntry {
+  readonly gap?: PartsGap;
+}
+
+const thrownMessage = (error: unknown): string =>
+  (error instanceof Error ? `${error.name}: ${error.message}` : `thrown ${typeof error}`).slice(
+    0,
+    PARTS_MESSAGE_LIMIT,
+  );
+
 /**
- * The key parts of one adapter and profile, or null when a part cannot be learned exactly; then
- * nothing is remembered and the probe runs as before.
+ * The key parts of one adapter and profile, or the reason they cannot be learned exactly; then
+ * nothing is remembered and the probe runs as before. Nothing here throws for a call that fails.
  */
-export async function codexQualificationParts(
+export async function codexQualificationAnswer(
   source: PartsSource,
   profile: Pick<ModelProfile, 'model' | 'effort'>,
   hostDigest: (root: string) => Promise<string | null> = hostInstallationDigest,
-): Promise<QualificationParts | null> {
-  const answer = await source.run(source.executable, ['--version']);
-  const version = answer.code === 0 ? answer.stdout.trim() : '';
-  if (!VERSION.test(version)) return null;
-  let installationSha256: string | null = null;
-  if (source.launcher === 'wsl') installationSha256 = await wslInstallationDigest(source);
-  else {
-    const root = await nativeInstallationRoot(source.executable);
-    if (root !== null) installationSha256 = await hostDigest(root);
+): Promise<PartsAnswer> {
+  const gap = (reason: PartsGapReason, message: string | null = null): PartsAnswer => ({
+    parts: null,
+    gap: { reason, message },
+  });
+  let answer: ProcessOutcome;
+  try {
+    answer = await source.run(source.executable, ['--version']);
+  } catch (error) {
+    return gap('version_call_failed', thrownMessage(error));
   }
-  if (installationSha256 === null) return null;
+  const version = answer.code === 0 ? answer.stdout.trim() : '';
+  if (!VERSION.test(version)) return gap('version_unreadable');
+  let installationSha256: string | null = null;
+  try {
+    if (source.launcher === 'wsl') installationSha256 = await wslInstallationDigest(source);
+    else {
+      const root = await nativeInstallationRoot(source.executable);
+      if (root !== null) installationSha256 = await hostDigest(root);
+    }
+  } catch (error) {
+    return gap('installation_unreadable', thrownMessage(error));
+  }
+  if (installationSha256 === null) return gap('installation_unknown');
   const parts: QualificationParts = {
     client: 'codex-cli',
     launcher: source.launcher,
@@ -393,7 +438,16 @@ export async function codexQualificationParts(
     effort: profile.effort,
     builder: qualificationBuilder(),
   };
-  return isParts(parts) ? parts : null;
+  return isParts(parts) ? { parts, gap: null } : gap('parts_invalid');
+}
+
+/** The key parts of one adapter and profile, or null when a part cannot be learned exactly. */
+export async function codexQualificationParts(
+  source: PartsSource,
+  profile: Pick<ModelProfile, 'model' | 'effort'>,
+  hostDigest: (root: string) => Promise<string | null> = hostInstallationDigest,
+): Promise<QualificationParts | null> {
+  return (await codexQualificationAnswer(source, profile, hostDigest)).parts;
 }
 
 export interface QualifiedProbeInput {
@@ -402,11 +456,8 @@ export interface QualifiedProbeInput {
   readonly folder: string;
   readonly maxAgeDays: number;
   readonly now: () => number;
-  // The key parts of a Codex adapter, or null when they cannot be learned.
-  readonly parts: (
-    adapter: ProviderAdapter,
-    profile: ModelProfile,
-  ) => Promise<QualificationParts | null>;
+  // The key parts of a Codex adapter, or the reason they cannot be learned.
+  readonly parts: (adapter: ProviderAdapter, profile: ModelProfile) => Promise<PartsAnswer>;
 }
 
 const CODEX = 'codex-cli';
@@ -420,11 +471,12 @@ export function adapterConfinement(adapter: ProviderAdapter): ReadConfinement {
  * The probe gate of a job. The Codex CLI under `non-strict` starts without a probe and without an
  * entry: the job's record names the confinement. Under `strict` a remembered pass of the adapter's
  * key lets it start without a model call; otherwise the probe runs once: a pass is remembered, a
- * failure forgets any pass of that key. Every other adapter is probed per job as before.
+ * failure forgets any pass of that key. When the key parts cannot be learned, the probe runs and its
+ * entry names the reason. Every other adapter is probed per job as before.
  */
 export function qualifiedProbe(
   input: QualifiedProbeInput,
-  onProbe: (entry: ProbeEntry) => void,
+  onProbe: (entry: JobProbeEntry) => void,
 ): ProfileProbe {
   return async (request) => {
     const adapter = input.probe.adapters.find(
@@ -436,7 +488,7 @@ export function qualifiedProbe(
         request,
       );
     if (adapterConfinement(adapter) === 'non-strict') return true;
-    const parts = await input.parts(adapter, profile);
+    const { parts, gap } = await input.parts(adapter, profile);
     const key = parts === null ? null : qualificationKey(parts);
     if (key !== null) {
       const stored = await readQualification(input.folder, key, input.now(), input.maxAgeDays);
@@ -474,7 +526,9 @@ export function qualifiedProbe(
             qualification = 'probed';
           }
       } else if (key !== null) await forgetQualification(input.folder, key);
-      if (entry !== undefined) onProbe({ ...entry, qualification });
+      // A probe that ran because the key parts could not be learned names why.
+      if (entry !== undefined)
+        onProbe({ ...entry, qualification, ...(gap === null ? {} : { gap }) });
     }
     return passed;
   };
