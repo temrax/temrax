@@ -277,3 +277,16 @@ test('a configuration before version 5 and malformed inputs are blocked first', 
     'role_without_policy',
   );
 });
+
+test('a hole in the author list or the scope is a malformed input, never a throw', () => {
+  const config = firstReviewRole(['sol']);
+  const entries = [claudeAuthor];
+  entries.length = 2;
+  assertBlocked(
+    assignReview(inputOf({ authors: { candidate, entries } }), config),
+    'invalid_input',
+  );
+  const scope = ['candidate:new.ts'];
+  scope.length = 2;
+  assertBlocked(assignReview(inputOf({ scope }), config), 'invalid_input');
+});

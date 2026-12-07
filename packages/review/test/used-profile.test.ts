@@ -93,6 +93,23 @@ test('a chain that does not start at the requested profile or skips a link is in
   );
 });
 
+test('a switch outside the router form, a hole or a chain without a list is invalid, never a throw', () => {
+  const assigned = assignedFor(['sol', 'astra']);
+  const holed: Switch[] = [modelSwitch('sol', 'astra')];
+  holed.length = 2;
+  for (const switches of [
+    holed,
+    [null as unknown as Switch],
+    [{ ...modelSwitch('sol', 'astra'), to: undefined as unknown as Switch['to'] }],
+    [{ ...modelSwitch('sol', 'astra'), kind: 'retry' as Switch['kind'] }],
+    'none' as unknown as Switch[],
+  ])
+    assertBlocked(
+      checkUsedProfile(assigned, { requested: 'sol', switches }),
+      'switch_chain_invalid',
+    );
+});
+
 test('a requested profile outside the eligible list blocks', () => {
   assertBlocked(
     checkUsedProfile(assignedFor(['sol']), { requested: 'opus', switches: [] }),
