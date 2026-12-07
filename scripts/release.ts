@@ -688,9 +688,10 @@ export function registryState(answer: CommandAnswer): RegistryState {
   if (answer.status === 0 && text === '') return { published: false };
   if (answer.status === 0 && typeof value === 'string' && INTEGRITY.test(value))
     return { published: true, integrity: value };
+  // Only an exit status counts: npm killed or never started (no status) answered nothing.
   const code = (value as { error?: { code?: unknown } } | undefined)?.error?.code;
-  if (answer.status !== 0 && (code === 'E404' || NOT_FOUND.test(answer.stderr)))
-    return { published: false };
+  const failed = typeof answer.status === 'number' && answer.status !== 0;
+  if (failed && (code === 'E404' || NOT_FOUND.test(answer.stderr))) return { published: false };
   throw new Error(
     `npm view gave no readable answer (exit ${answer.status}): ${(text || answer.stderr.trim()).slice(0, 400)}`,
   );

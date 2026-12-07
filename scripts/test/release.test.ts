@@ -901,6 +901,7 @@ test("npm's registry answer is read as published, unpublished or refused", () =>
     answer(1, '', 'npm error code ETIMEDOUT\n'),
     answer(1, '', 'npm error the registry said E404 somewhere\n'),
     answer(null, ''),
+    answer(null, JSON.stringify({ error: { code: 'E404' } }), 'npm error code E404\n'),
     answer(0, '"sha1-abc"'),
     answer(0, JSON.stringify([integrity])),
     answer(0, 'not json'),
