@@ -1,113 +1,19 @@
 // Claim 7 (REQ-OBS-001, REQ-VERIFY-021) for a real verification: a `temrax verify` run of an
 // invented project is equal in every observer state while its live result passes the observer
-// unchanged. The recorded results replayed through the observer are claim-7-verify-replay.test.ts;
-// the other parts of claim 7 are claim-7-router.test.ts and claim-7-default-predicate.test.ts; the
-// observer states are in support/claim-7.ts.
-import assert from 'node:assert/strict';
-import { mkdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+// unchanged. The states are split over three files, each with its own run without an observer as
+// the reference: healthy and an unwritable destination here, a corrupt journal and a failing inbox
+// in claim-7-verify-run-2.test.ts, invalid records in claim-7-verify-run-3.test.ts; the run is in
+// support/claim-7-verify-run.ts. The recorded results replayed through the observer are
+// claim-7-verify-replay.test.ts; the other parts of claim 7 are claim-7-router.test.ts and
+// claim-7-default-predicate.test.ts; the observer states are in support/claim-7.ts.
 import test from 'node:test';
-import { collect, createInbox, readJournal } from '@temrax/observer';
-import { readRecordFile, readTelemetryRecord, verifyResultSource } from '@temrax/telemetry';
-import { createPrivateFolder } from '../src/places.ts';
-import {
-  ALL_STATES,
-  DESTINATIONS,
-  VERIFIED_PROJECT,
-  destinationOf,
-  liveRun,
-  prepare,
-  resultFacts,
-  settingsOf,
-  type State,
-} from './support/claim-7.ts';
-import { makeWorld } from './support/world.ts';
+import { liveRunsAreEqual } from './support/claim-7-verify-run.ts';
 import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 test(
-  'claim 7: a real verify run is equal in every observer state, and its live result passes the observer unchanged',
+  'claim 7: a real verify run with a healthy observer or an unwritable destination equals the run without one, and its live result passes the observer unchanged',
   helperOptions(),
   async (t) => {
-    const world = makeWorld(t, { config: { schemaVersion: 4 }, candidateFiles: VERIFIED_PROJECT });
-    const repository = world.repository;
-    const outcomes = join(world.root, 'observer-outcomes.jsonl');
-    const context = {
-      stream: 'operational' as const,
-      observedAt: '2030-01-01T00:00:00.000Z',
-      context: {},
-    };
-    const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
-      healthy: ['written', 'collected'],
-      'destination-unwritable': ['failed', 'failed'],
-      'journal-corrupt': ['written', 'journal_broken'],
-      'inbox-failing': ['failed', 'failed'],
-      'invalid-record': ['written', 'collected'],
-    };
-    let reference: { line: Record<string, unknown>; facts: Record<string, unknown> } | null = null;
-    for (const state of ['absent', ...ALL_STATES] as const) {
-      // The observer state is set up in the repository the run verifies; its variables reach the
-      // CLI's environment (and, by the profile, no step).
-      const variables = prepare(repository, state, outcomes);
-      // Each run has a CLI state of its own, as a first run on a host has.
-      const home = join(world.root, `home-${state}`);
-      mkdirSync(home);
-      createPrivateFolder(join(home, '.temrax'), process.platform, process.env);
-      const host = {
-        ...world.host,
-        home,
-        environment: { ...world.host.environment, ...variables },
-      };
-      const live = await liveRun(world, host, repository, world.base);
-      // An observing run: passed, its gate not valid for a decision (`gateValid` null).
-      const facts = resultFacts(live.bytes);
-      assert.deepEqual(
-        [live.line.outcome, live.line.mode, facts.verdict, facts.gateValid, facts.candidate],
-        ['passed', 'observing', 'passed', null, world.candidate],
-        state,
-      );
-      reference ??= { line: live.line, facts };
-      // Exit, verdict, counts, obligations, plan and the result's facts equal the run without an
-      // observer.
-      assert.deepEqual(live.line, reference.line, state);
-      assert.deepEqual(facts, reference.facts, state);
-      if (state === 'absent') continue;
-      // The observer reads the live result as the verify-result source and journals it.
-      const folder = join(live.file, '..');
-      const record = readRecordFile(folder, live.file, 1024 * 1024);
-      const lines = readTelemetryRecord(verifyResultSource, record, context);
-      for (const destination of DESTINATIONS) {
-        const settings = settingsOf(destination);
-        const inbox = createInbox({ root: repository, settings });
-        const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
-        const collected = await collect({
-          root: repository,
-          settings,
-          stream: 'operational',
-          destination: destinationOf(repository, destination),
-        });
-        assert.deepEqual(
-          [[...new Set(emitted)].join(','), collected.status],
-          expected[state],
-          `${state}, ${destination}`,
-        );
-        if (state === 'healthy') {
-          const journal = await readJournal(destinationOf(repository, destination));
-          const outcome = journal.entries.find(
-            (entry) => entry.event.kind === 'verification_outcome',
-          );
-          assert.ok(outcome?.event.kind === 'verification_outcome');
-          assert.deepEqual(
-            [
-              outcome.event.payload.status,
-              outcome.event.payload.gateValid,
-              outcome.event.payload.candidate,
-            ],
-            ['passed', null, world.candidate],
-          );
-        }
-      }
-      // The result file is byte-identical after the observer read it.
-      assert.deepEqual(readFileSync(live.file), live.bytes, state);
-    }
+    await liveRunsAreEqual(t, ['healthy', 'destination-unwritable']);
   },
 );

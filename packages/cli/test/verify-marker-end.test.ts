@@ -1,8 +1,8 @@
 // `temrax verify aggregate` at the end of its marker on an invented project: a failure anywhere
 // after the start frees the command's own marker, and a marker whose revision leaves no room for
 // start and finish starts nothing beside its twin that does. The other marker tests are
-// verify-marker.test.ts and verify-marker-window.test.ts, the shared fixtures in
-// support/verify-marker.ts. No network, no port; every name and value is invented.
+// verify-marker.test.ts, verify-marker-running.test.ts, verify-marker-window.test.ts and
+// verify-marker-listing.test.ts, the shared fixtures in support/verify-marker.ts. No network, no port; every name and value is invented.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { canonicalJson, gitMarkerStore, readMarker } from '@temrax/verify';

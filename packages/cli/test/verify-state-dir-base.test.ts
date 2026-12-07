@@ -1,7 +1,7 @@
 // The slot state folder of verify runs (`evidence.verify.stateDir`, configuration version 4) is
 // taken from the base commit only, never from the candidate, and a link in its place is never used
-// as slot state. The other folder tests are verify-state-dir.test.ts and
-// verify-state-dir-wait.test.ts, the shared fixtures in support/verify-state-dir.ts. No network, no
+// as slot state. The other folder tests are verify-state-dir.test.ts,
+// verify-state-dir-twins.test.ts and verify-state-dir-wait.test.ts, the shared fixtures in support/verify-state-dir.ts. No network, no
 // port; every name and value is invented.
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, symlinkSync } from 'node:fs';

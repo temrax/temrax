@@ -1,5 +1,6 @@
 // Shared fixtures of the marker tests of `temrax verify` (verify-marker.test.ts,
-// verify-marker-window.test.ts and verify-marker-end.test.ts): the invented passing and failing
+// verify-marker-running.test.ts, verify-marker-window.test.ts, verify-marker-listing.test.ts and
+// verify-marker-end.test.ts): the invented passing and failing
 // projects, their contract head, the world that approves and runs them, and the marker read back
 // from its store. The tests are registered in those files and never here: Node's JUnit reporter
 // names the file that registers a case as its file, and that mapping feeds execution evidence

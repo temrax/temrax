@@ -1,5 +1,6 @@
 // Shared fixtures of the verify slot state folder tests (verify-state-dir.test.ts,
-// verify-state-dir-base.test.ts and verify-state-dir-wait.test.ts): the invented project, its
+// verify-state-dir-twins.test.ts, verify-state-dir-base.test.ts and
+// verify-state-dir-wait.test.ts): the invented project, its
 // contract head, the configuration around `evidence.verify.stateDir`, and the world that plans,
 // runs and asks `temrax doctor`. The tests are registered in those files and never here: Node's
 // JUnit reporter names the file that registers a case as its file, and that mapping feeds execution
