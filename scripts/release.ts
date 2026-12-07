@@ -1,7 +1,9 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
+  cpSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -13,15 +15,25 @@ import {
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import {
+  KEEPER_RUNTIME,
+  KEEPER_SCRIPT,
+  type PinnedFile,
+  type RuntimePin,
+} from '../packages/supervisor/src/windows/runtime-pin.ts';
 import { buildPackage, type BuildRecord } from './build-package.ts';
 import type { BuiltPackages } from './built-package-hooks.ts';
+import { install as installRuntime, runtimeProblems } from './keeper-runtime.ts';
+import { checkWorkflows } from './release-workflows.ts';
 
 // Release tooling. Verbs (each builds its own argument vectors; nothing is passed through):
 //   pack --out <dir>              build, pack and check the release set; write <dir>/release.json
 //   publish --from <dir> [--dry-run]
-//                                 check every tarball against release.json, then npm publish each
+//                                 check every tarball against release.json and the registry, then
+//                                 npm publish each one the registry does not hold yet
 //   suite --from <dir>            run the shipped packages' tests against the packed tarballs
 //   check-tag <tag>               refuse a tag that must not publish the workspace as it stands
+//   check-candidate <tag>         refuse a release-candidate tag whose final tag would be refused
 //   check-workflows               check the release and CI workflows against the release rules
 //   version <x.y.z>               set the release set to one version for a release pull request
 
@@ -39,6 +51,27 @@ const EXCLUDED_DEPENDENCIES = ['typescript', 'playwright'];
 const PLATFORM_PACKAGE = /^@temrax\/keeper-[a-z0-9]+-[a-z0-9]+$/u;
 const windows = process.platform === 'win32';
 
+/** What a platform package ships besides its manifest: the keeper script and the runtime files. */
+export interface PlatformPins {
+  readonly script: PinnedFile;
+  readonly runtime: RuntimePin;
+}
+/** The folder of a platform package that holds the runtime files; Git never holds them. */
+export const RUNTIME_FOLDER = 'runtime';
+/**
+ * The platform packages a release knows, with the supervisor's pins (record 0017, amendment of
+ * 2026-12-06). A platform package without an entry here is refused: its files would be unchecked.
+ */
+export const PLATFORM_PINS: ReadonlyMap<string, PlatformPins> = new Map([
+  ['@temrax/keeper-win32-x64', { script: KEEPER_SCRIPT, runtime: KEEPER_RUNTIME }],
+]);
+/** The `files` list of every platform package: its licence files, the script and the runtime. */
+export const platformFiles = (pins: PlatformPins): string[] => [
+  'dist',
+  pins.script.name,
+  RUNTIME_FOLDER,
+];
+
 type Dependencies = Record<string, string>;
 export interface Manifest {
   readonly name: string;
@@ -51,6 +84,9 @@ export interface Manifest {
     readonly directory?: string;
   };
   readonly engines?: { readonly node?: string };
+  readonly os?: readonly string[];
+  readonly cpu?: readonly string[];
+  readonly scripts?: Readonly<Record<string, string>>;
   readonly dependencies?: Dependencies;
   readonly peerDependencies?: Dependencies;
   readonly optionalDependencies?: Dependencies;
@@ -77,7 +113,16 @@ export interface PackedPackage {
   readonly sha512: string;
   readonly files: readonly string[];
   readonly entries: readonly string[];
-  readonly build: BuildRecord;
+  readonly build: BuildRecord | PlatformRecord;
+}
+
+/** How a platform package was prepared: its runtime fetched by the pinned digest and checked. */
+export interface PlatformRecord {
+  readonly folder: string;
+  readonly runtime: string;
+  readonly archive: { readonly name: string; readonly sha256: string };
+  readonly files: number;
+  readonly script: { readonly name: string; readonly sha256: string };
 }
 
 export interface ReleaseManifest {
@@ -105,7 +150,21 @@ export function readWorkspace(workspaceRoot: string): WorkspacePackage[] {
 
 const isWorkspaceSpec = (spec: string): boolean => spec.startsWith('workspace:');
 
-/** The release roots and their workspace dependencies, every package after its dependencies. */
+/** The workspace packages a manifest depends on, ordinary and optional (a platform package). */
+function workspaceDependencies(manifest: Manifest): string[] {
+  return [
+    ...Object.entries(manifest.dependencies ?? {}),
+    ...Object.entries(manifest.optionalDependencies ?? {}),
+  ]
+    .filter(([, spec]) => isWorkspaceSpec(spec))
+    .map(([dependency]) => dependency);
+}
+
+/**
+ * The release roots and their workspace dependencies, ordinary and optional, every package after
+ * its dependencies. An optional dependency is a platform package: npm installs it only where its
+ * `os` and `cpu` match, so a release that left it out would install without its keeper.
+ */
 export function releaseSet(workspace: readonly WorkspacePackage[]): WorkspacePackage[] {
   const byName = new Map(workspace.map((entry) => [entry.manifest.name, entry]));
   const wanted = new Set<string>();
@@ -115,8 +174,7 @@ export function releaseSet(workspace: readonly WorkspacePackage[]): WorkspacePac
     if (entry === undefined)
       throw new Error(`The release set needs ${name}, which is not in the workspace`);
     wanted.add(name);
-    for (const [dependency, spec] of Object.entries(entry.manifest.dependencies ?? {}))
-      if (isWorkspaceSpec(spec)) visit(dependency);
+    for (const dependency of workspaceDependencies(entry.manifest)) visit(dependency);
   };
   for (const name of RELEASE_ROOTS) visit(name);
   const ordered: WorkspacePackage[] = [];
@@ -125,8 +183,8 @@ export function releaseSet(workspace: readonly WorkspacePackage[]): WorkspacePac
     const ready = [...wanted]
       .filter((name) => !placed.has(name))
       .filter((name) =>
-        Object.entries(byName.get(name)?.manifest.dependencies ?? {}).every(
-          ([dependency, spec]) => !isWorkspaceSpec(spec) || placed.has(dependency),
+        workspaceDependencies((byName.get(name) as WorkspacePackage).manifest).every((dependency) =>
+          placed.has(dependency),
         ),
       )
       .sort();
@@ -163,13 +221,16 @@ export function checkManifests(set: readonly WorkspacePackage[], engine: string)
     for (const field of ['peerDependencies', 'bundleDependencies', 'bundledDependencies'] as const)
       if (manifest[field] !== undefined) problems.push(`${at}: ${field} are not part of a release`);
     // The one optional dependency a release knows: a platform package of record 0017 decision 13
-    // (`@temrax/keeper-<platform>`), pinned to the release's version. Packing those packages is a
-    // step of its own; until it exists, npm skips an optional package it cannot find.
-    for (const [dependency, spec] of Object.entries(manifest.optionalDependencies ?? {}))
+    // (`@temrax/keeper-<platform>`), pinned to the release's version and shipped with it.
+    for (const [dependency, spec] of Object.entries(manifest.optionalDependencies ?? {})) {
       if (!PLATFORM_PACKAGE.test(dependency) || spec !== `workspace:${manifest.version}`)
         problems.push(
           `${at}: an optional dependency must be a platform package pinned as workspace:${manifest.version}`,
         );
+      else if (!names.has(dependency))
+        problems.push(`${at}: ${dependency} is not in the release set`);
+    }
+    if (PLATFORM_PACKAGE.test(at)) problems.push(...platformManifestProblems(manifest));
     for (const [dependency, spec] of Object.entries(manifest.dependencies ?? {})) {
       if (EXCLUDED_DEPENDENCIES.includes(dependency))
         problems.push(`${at}: ${dependency} must not be a core dependency`);
@@ -193,6 +254,28 @@ export function checkManifests(set: readonly WorkspacePackage[], engine: string)
       );
   }
   if (!names.has(CLI.package)) problems.push(`release set lacks the CLI package ${CLI.package}`);
+  return problems;
+}
+
+/**
+ * A platform package ships only its licence files, the pinned script and the pinned runtime, for
+ * the platform it names, and depends on nothing; one without pins is refused.
+ */
+function platformManifestProblems(manifest: Manifest): string[] {
+  const at = manifest.name;
+  const pins = PLATFORM_PINS.get(at);
+  if (pins === undefined) return [`${at}: a platform package without pins in this release`];
+  const problems: string[] = [];
+  if (JSON.stringify(manifest.files) !== JSON.stringify(platformFiles(pins)))
+    problems.push(`${at}: files must be ${JSON.stringify(platformFiles(pins))}`);
+  const [, system, architecture] = /^@temrax\/keeper-([a-z0-9]+)-([a-z0-9]+)$/u.exec(at) ?? [];
+  if (JSON.stringify(manifest.os) !== JSON.stringify([system]))
+    problems.push(`${at}: os must be ["${system}"]`);
+  if (JSON.stringify(manifest.cpu) !== JSON.stringify([architecture]))
+    problems.push(`${at}: cpu must be ["${architecture}"]`);
+  for (const field of ['dependencies', 'optionalDependencies'] as const)
+    if (Object.keys(manifest[field] ?? {}).length > 0)
+      problems.push(`${at}: a platform package has no ${field}`);
   return problems;
 }
 
@@ -220,6 +303,25 @@ export function checkTag(
   return problems;
 }
 
+const CANDIDATE_TAG = /^(v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*))-rc\.([1-9]\d*)$/;
+
+/**
+ * A release-candidate tag `v<x.y.z>-rc.<n>` runs the candidate path only. It is accepted where the
+ * final tag `v<x.y.z>` on the same commit would be: the candidate proves what that tag would ship.
+ */
+export function checkCandidateTag(
+  tag: string,
+  set: readonly WorkspacePackage[],
+  changelog: string,
+): string[] {
+  const match = CANDIDATE_TAG.exec(tag);
+  if (match === null)
+    return [
+      `${JSON.stringify(tag)} is not a release-candidate tag of the form v<major>.<minor>.<patch>-rc.<n>`,
+    ];
+  return checkTag(match[1] as string, set, changelog);
+}
+
 function walk(directory: string, prefix = ''): string[] {
   if (!existsSync(directory)) return [];
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) =>
@@ -229,7 +331,10 @@ function walk(directory: string, prefix = ''): string[] {
   );
 }
 
-/** The files a package's tarball must hold, derived from its sources and manifest alone. */
+/**
+ * The files a package's tarball must hold, derived from its sources and manifest alone; for a
+ * platform package, its runtime folder holds exactly the pinned runtime files.
+ */
 export function expectedFiles(directory: string, manifest: Manifest): string[] {
   const files = new Set<string>(['package.json', 'dist/LICENSE', 'dist/NOTICE']);
   for (const name of readdirSync(directory))
@@ -240,7 +345,11 @@ export function expectedFiles(directory: string, manifest: Manifest): string[] {
       files.add(stem + '.js');
       files.add(stem + '.d.ts');
     }
-  for (const entry of manifest.files ?? []) if (entry !== 'dist') files.add(entry);
+  const pins = PLATFORM_PINS.get(manifest.name);
+  for (const entry of manifest.files ?? [])
+    if (pins !== undefined && entry === RUNTIME_FOLDER)
+      for (const file of pins.runtime.files) files.add(`${RUNTIME_FOLDER}/${file.name}`);
+    else if (entry !== 'dist') files.add(entry);
   for (const target of Object.values(manifest.publishConfig?.exports ?? {}))
     if (typeof target === 'string') files.add(target.replace(/^\.\//, ''));
   return [...files].sort();
@@ -254,6 +363,16 @@ export function compareFiles(actual: readonly string[], expected: readonly strin
     ...actual.filter((file) => !want.has(file)).map((file) => `unexpected ${file}`),
   ];
 }
+
+/** The lifecycle scripts npm runs when it installs or prepares a package. */
+const INSTALL_SCRIPTS = [
+  'preinstall',
+  'install',
+  'postinstall',
+  'preprepare',
+  'prepare',
+  'postprepare',
+];
 
 /** Checks one extracted tarball against its source package. */
 export function checkPacked(
@@ -269,9 +388,23 @@ export function checkPacked(
   const packed = readJson<Manifest>(join(extracted, 'package.json'));
   if (packed.name !== at || packed.version !== version)
     problems.push(`${at}: packed manifest names ${packed.name}@${packed.version}`);
-  for (const [dependency, spec] of Object.entries(packed.dependencies ?? {}))
-    if (spec !== source.manifest.dependencies?.[dependency]?.replace(/^workspace:/, ''))
-      problems.push(`${at}: packed dependency ${dependency} is ${spec}`);
+  for (const field of ['dependencies', 'optionalDependencies'] as const) {
+    const sourceSpecs = source.manifest[field] ?? {};
+    const packedSpecs = packed[field] ?? {};
+    for (const dependency of new Set([...Object.keys(sourceSpecs), ...Object.keys(packedSpecs)]))
+      if (packedSpecs[dependency] !== sourceSpecs[dependency]?.replace(/^workspace:/, ''))
+        problems.push(
+          `${at}: packed ${field} ${dependency} is ${packedSpecs[dependency] ?? 'missing'}`,
+        );
+  }
+  // A shipped package runs nothing when it is installed; the exact file list keeps out a
+  // `binding.gyp`, which npm would build on its own.
+  for (const script of INSTALL_SCRIPTS)
+    if (packed.scripts?.[script] !== undefined)
+      problems.push(`${at}: packed manifest runs the ${script} script on install`);
+  const pins = PLATFORM_PINS.get(at);
+  if (pins !== undefined)
+    problems.push(...platformContentProblems(extracted, pins).map((line) => `${at}: ${line}`));
   const sourceKeys = Object.keys(source.manifest.exports ?? {});
   if (JSON.stringify(Object.keys(packed.exports ?? {})) !== JSON.stringify(sourceKeys))
     problems.push(`${at}: packed exports differ from the source export keys`);
@@ -285,9 +418,11 @@ export function checkPacked(
           ];
     if (typeof target !== 'string' && !(files[0]?.endsWith('.d.ts') && files[1]?.endsWith('.js')))
       problems.push(`${at}: export ${key} must name a .d.ts and a .js file`);
+    // npm ships `package.json` with every package; a platform package exports only that file.
     for (const file of files)
       if (
         !file.startsWith('./dist/') &&
+        file !== './package.json' &&
         !(source.manifest.files ?? []).includes(file.replace(/^\.\//, ''))
       )
         problems.push(`${at}: export ${key} points outside the shipped files: ${file}`);
@@ -307,6 +442,30 @@ export function checkPacked(
       problems.push(`${at}: bin ${CLI.bin} lacks its node shebang`);
   }
   return problems;
+}
+
+const sha256 = (file: string): string =>
+  createHash('sha256').update(readFileSync(file)).digest('hex');
+
+/**
+ * The script and runtime of an extracted or prepared platform package, compared byte for byte with
+ * the pins: one line per missing, unexpected, changed or irregular file. Empty when they match.
+ */
+export function platformContentProblems(folder: string, pins: PlatformPins): string[] {
+  const problems: string[] = [];
+  const script = join(folder, pins.script.name);
+  if (!existsSync(script) || !lstatSync(script).isFile())
+    problems.push(`missing ${pins.script.name}`);
+  else if (sha256(script) !== pins.script.sha256) problems.push(`changed ${pins.script.name}`);
+  const runtime = join(folder, RUNTIME_FOLDER);
+  if (!existsSync(runtime) || !lstatSync(runtime).isDirectory())
+    return [...problems, `missing ${RUNTIME_FOLDER}`];
+  return [
+    ...problems,
+    ...runtimeProblems(runtime, pins.runtime.files).map((line) =>
+      line.replace(' ', ` ${RUNTIME_FOLDER}/`),
+    ),
+  ];
 }
 
 export const tarballName = (name: string, version: string): string =>
@@ -348,7 +507,44 @@ function releaseState(): { set: WorkspacePackage[]; engine: string } {
   return { set: releaseSet(readWorkspace(root)), engine };
 }
 
-export function pack(out: string): ReleaseManifest {
+/**
+ * Prepares a platform package for packing: the runtime comes from the pinned archive, fetched by its
+ * digest unless the runtime folder already holds exactly the pinned files (a folder that differs is
+ * refused, never repaired), and the licence files go to `dist/` as in every built package.
+ */
+async function preparePlatform(
+  entry: WorkspacePackage,
+  pins: PlatformPins,
+): Promise<PlatformRecord> {
+  await installRuntime({ target: join(entry.directory, RUNTIME_FOLDER), pin: pins.runtime });
+  const problems = platformContentProblems(entry.directory, pins);
+  if (problems.length > 0) throw new Error(`${entry.manifest.name}:\n${problems.join('\n')}`);
+  const output = join(entry.directory, 'dist');
+  rmSync(output, { recursive: true, force: true });
+  mkdirSync(output);
+  for (const file of ['LICENSE', 'NOTICE']) cpSync(join(root, file), join(output, file));
+  return {
+    folder: entry.folder,
+    runtime: pins.runtime.version,
+    archive: { name: pins.runtime.archive.name, sha256: pins.runtime.archive.sha256 },
+    files: pins.runtime.files.length,
+    script: { name: pins.script.name, sha256: pins.script.sha256 },
+  };
+}
+
+function buildLine(build: BuildRecord | PlatformRecord): string {
+  if ('runtime' in build)
+    return (
+      `runtime ${build.runtime} from ${build.archive.name} (sha256 ${build.archive.sha256}); ` +
+      `${build.files} runtime files and ${build.script.name} equal their pins`
+    );
+  const how = build.declarationsMatch
+    ? `declarations of ${build.checkedWith} equal ${build.referenceVersion}`
+    : `declarations of ${build.checkedWith} differ from ${build.referenceVersion} in ${build.differing.join(', ')}`;
+  return `built with TypeScript ${build.builtWith}; ${how}`;
+}
+
+export async function pack(out: string): Promise<ReleaseManifest> {
   const { set, engine } = releaseState();
   const problems = checkManifests(set, engine);
   if (problems.length > 0) throw new Error('Release manifests:\n' + problems.join('\n'));
@@ -358,7 +554,9 @@ export function pack(out: string): ReleaseManifest {
   mkdirSync(tarballs, { recursive: true });
   const packed: PackedPackage[] = [];
   for (const entry of set) {
-    const build = buildPackage(entry.directory);
+    const pins = PLATFORM_PINS.get(entry.manifest.name);
+    const build =
+      pins === undefined ? buildPackage(entry.directory) : await preparePlatform(entry, pins);
     // dist was just built and recorded; packing must not rebuild it behind the record.
     run(
       'pnpm',
@@ -390,18 +588,21 @@ export function pack(out: string): ReleaseManifest {
   rmSync(staging, { recursive: true, force: true });
   const manifest: ReleaseManifest = { format: 1, packages: packed };
   writeFileSync(join(out, 'release.json'), JSON.stringify(manifest, null, 2) + '\n');
-  for (const entry of packed) {
-    const how = entry.build.declarationsMatch
-      ? `declarations of ${entry.build.checkedWith} equal ${entry.build.referenceVersion}`
-      : `declarations of ${entry.build.checkedWith} differ from ${entry.build.referenceVersion} in ${entry.build.differing.join(', ')}`;
+  for (const entry of packed)
     process.stdout.write(
       `${entry.name}@${entry.version} ${entry.tarball} ${entry.sha512}\n` +
-        `  built with TypeScript ${entry.build.builtWith}; ${how}\n` +
+        `  ${buildLine(entry.build)}\n` +
         entry.entries.map((line) => `  ${line}\n`).join('') +
         entry.files.map((file) => `  ${file}\n`).join(''),
     );
-  }
   return manifest;
+}
+
+/** One line per tarball: its digest, name and version, the record a candidate run keeps. */
+export function digestLines(manifest: ReleaseManifest): string[] {
+  return manifest.packages.map(
+    (entry) => `${entry.sha512}  ${entry.tarball}  ${entry.name}@${entry.version}`,
+  );
 }
 
 /** Reads release.json and checks every tarball's digest and name before anything uses them. */
@@ -469,6 +670,110 @@ export function entryLines(packed: Manifest): string[] {
   return lines;
 }
 
+/** What the registry holds for one version of a package. */
+export type RegistryState =
+  { readonly published: false } | { readonly published: true; readonly integrity: string };
+
+/** The exit status and output of one command. */
+export interface CommandAnswer {
+  readonly status: number | null;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+const INTEGRITY = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
+/**
+ * The codes npm names on standard error (`npm error code X`, `npm ERR! code X` in npm 7 to 11).
+ * Every line that starts like one counts, whatever its spacing; what follows `code` is its code,
+ * so a line that reads otherwise names a code that is not E404.
+ */
+function stderrCodes(stderr: string): string[] {
+  return stderr
+    .split('\n')
+    .map((line) => /^\s*npm\s+(?:error|ERR!)\s+code\b([\s\S]*)$/u.exec(line)?.[1])
+    .filter((rest): rest is string => rest !== undefined)
+    .map((rest) => rest.trim() || 'an empty code');
+}
+
+function jsonOrUndefined(text: string): unknown {
+  try {
+    return JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Reads npm's answer to `npm view <name>@<version> dist.integrity --json`. A JSON string is the
+ * integrity of the published version; an empty answer (the name exists, the version does not) and
+ * npm's E404 (the name does not exist) mean unpublished. Any other answer is refused: a registry
+ * that could not be read never counts as one that holds nothing.
+ */
+export function registryState(answer: CommandAnswer): RegistryState {
+  const text = answer.stdout.trim();
+  const value = jsonOrUndefined(text);
+  if (answer.status === 0 && text === '') return { published: false };
+  if (answer.status === 0 && typeof value === 'string' && INTEGRITY.test(value))
+    return { published: true, integrity: value };
+  // Only an exit status counts: npm killed or never started (no status) answered nothing. A
+  // failure means "not found" only when every error npm names, on either stream, is E404, and
+  // standard output holds nothing but that error.
+  const failed = typeof answer.status === 'number' && answer.status !== 0;
+  const stdoutCode = (value as { error?: { code?: unknown } } | undefined)?.error?.code;
+  const stdoutHolds = text === '' ? 'nothing' : stdoutCode === undefined ? 'other' : 'error';
+  const codes = new Set([
+    ...(stdoutHolds === 'error' ? [String(stdoutCode)] : []),
+    ...stderrCodes(answer.stderr),
+  ]);
+  if (failed && stdoutHolds !== 'other' && codes.size === 1 && codes.has('E404'))
+    return { published: false };
+  throw new Error(
+    `npm view gave no readable answer (exit ${answer.status}): ${(text || answer.stderr.trim()).slice(0, 400)}`,
+  );
+}
+
+/**
+ * The packages a publication still owes, in release order: those the registry does not hold. A
+ * version the registry holds with the tarball's digest was published before (a half-finished
+ * publication resumed); one it holds with another digest refuses the whole publication.
+ */
+export function pendingPackages(
+  manifest: ReleaseManifest,
+  states: ReadonlyMap<string, RegistryState>,
+): PackedPackage[] {
+  const problems: string[] = [];
+  const pending: PackedPackage[] = [];
+  for (const entry of manifest.packages) {
+    const state = states.get(entry.name);
+    if (state === undefined) problems.push(`${entry.name}: the registry was not asked`);
+    else if (!state.published) pending.push(entry);
+    else if (state.integrity !== entry.sha512)
+      problems.push(
+        `${entry.name}@${entry.version} is on npm with ${state.integrity}, not the checked ${entry.sha512}`,
+      );
+  }
+  if (problems.length > 0) throw new Error('The registry differs:\n' + problems.join('\n'));
+  return pending;
+}
+
+function npmView(entry: PackedPackage, cwd: string): CommandAnswer {
+  const args = ['view', `${entry.name}@${entry.version}`, 'dist.integrity', '--json'];
+  const result = spawnSync(
+    windows ? 'cmd.exe' : 'npm',
+    windows ? ['/d', '/c', 'npm.cmd', ...args] : args,
+    { cwd, encoding: 'utf8', timeout: 120_000 },
+  );
+  if (result.error !== undefined) throw result.error;
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+/** Asks the registry for every package of the release, before anything is published. */
+function registryStates(manifest: ReleaseManifest, cwd: string): Map<string, RegistryState> {
+  return new Map(
+    manifest.packages.map((entry) => [entry.name, registryState(npmView(entry, cwd))]),
+  );
+}
+
 export function publish(from: string, dryRun: boolean): void {
   const manifest = readRelease(from);
   if (!dryRun) {
@@ -482,7 +787,14 @@ export function publish(from: string, dryRun: boolean): void {
   if (!npmQualifies(npm))
     throw new Error(`npm ${npm} is older than ${MINIMUM_NPM}, the trusted publishing minimum`);
   process.stdout.write(`npm ${npm}${dryRun ? ', dry run: nothing is published' : ''}\n`);
+  const pending = new Set(pendingPackages(manifest, registryStates(manifest, from)));
   for (const entry of manifest.packages) {
+    if (!pending.has(entry)) {
+      process.stdout.write(
+        `${entry.name}@${entry.version}: on npm with the checked digest; not published again\n`,
+      );
+      continue;
+    }
     const args = ['publish', './tarballs/' + entry.tarball, '--json'];
     if (!dryRun) {
       run('npm', args, from);
@@ -517,7 +829,10 @@ export function suite(from: string): void {
     writeFileSync(built.log, '');
     const env = { ...process.env, TEMRAX_BUILT_PACKAGES: JSON.stringify(built) };
     const hooks = pathToFileURL(join(root, 'scripts/built-package-hooks.ts')).href;
-    const patterns = manifest.packages.map((entry) => `packages/${entry.folder}/test/**/*.test.ts`);
+    // A platform package ships no module and has no tests of its own: the pack step checked its
+    // files against the pins, and the Windows install proof starts its keeper.
+    const modular = manifest.packages.filter((entry) => !PLATFORM_PINS.has(entry.name));
+    const patterns = modular.map((entry) => `packages/${entry.folder}/test/**/*.test.ts`);
     execFileSync(process.execPath, ['--import', hooks, '--test', ...patterns], {
       cwd: root,
       env,
@@ -526,11 +841,11 @@ export function suite(from: string): void {
     const loads = readFileSync(built.log, 'utf8').split('\n').filter(Boolean);
     const processes = new Set(loads.map((line) => line.split(' ')[0]));
     const modules = new Set(loads.map((line) => line.slice(line.indexOf(' ') + 1)));
-    for (const entry of manifest.packages)
+    for (const entry of modular)
       if (![...modules].some((module) => module.startsWith(entry.folder + '/')))
         throw new Error(`No module of the packed ${entry.name} was loaded by the suite`);
     process.stdout.write(
-      `suite on Node ${process.versions.node}: ${modules.size} source modules of ${manifest.packages.length} ` +
+      `suite on Node ${process.versions.node}: ${modules.size} source modules of ${modular.length} ` +
         `packages resolved to their packed files in ${processes.size} test processes\n`,
     );
   } finally {
@@ -538,7 +853,10 @@ export function suite(from: string): void {
   }
 }
 
-/** Sets every release package to `version`, pins the workspace to it and drops `private`. */
+/**
+ * Sets every release package to `version`, pins the workspace's ordinary and optional dependencies
+ * on them to it and drops `private`.
+ */
 export function setVersion(workspaceRoot: string, version: string): string[] {
   if (!EXACT_VERSION.test(version) || version === '0.0.0')
     throw new Error(`${version} is not a release version`);
@@ -553,13 +871,16 @@ export function setVersion(workspaceRoot: string, version: string): string[] {
       next['version'] = version;
       delete next['private'];
     }
-    if (manifest.dependencies !== undefined)
-      next['dependencies'] = Object.fromEntries(
-        Object.entries(manifest.dependencies).map(([name, spec]) => [
-          name,
-          names.has(name) && isWorkspaceSpec(spec) ? `workspace:${version}` : spec,
-        ]),
-      );
+    for (const field of ['dependencies', 'optionalDependencies'] as const) {
+      const specs = manifest[field];
+      if (specs !== undefined)
+        next[field] = Object.fromEntries(
+          Object.entries(specs).map(([name, spec]) => [
+            name,
+            names.has(name) && isWorkspaceSpec(spec) ? `workspace:${version}` : spec,
+          ]),
+        );
+    }
     const text = JSON.stringify(next, null, 2) + '\n';
     if (text !== readFileSync(file, 'utf8')) {
       writeFileSync(file, text);
@@ -580,7 +901,9 @@ const USAGE: Readonly<Record<string, string>> = {
   pack: '--out <dir>',
   publish: '--from <dir> [--dry-run]',
   suite: '--from <dir>',
+  digests: '--from <dir>',
   'check-tag': '<tag>',
+  'check-candidate': '<tag>',
   'check-workflows': '',
   version: '<x.y.z>',
 };
@@ -623,17 +946,21 @@ export function parseArguments(args: readonly string[]): Invocation {
   return { verb, directory, argument, dryRun };
 }
 
-function main(args: readonly string[]): void {
+async function main(args: readonly string[]): Promise<void> {
   const { verb, directory, argument, dryRun } = parseArguments(args);
   switch (verb) {
     case 'pack':
-      pack(resolve(directory));
+      await pack(resolve(directory));
       return;
     case 'publish':
       publish(resolve(directory), dryRun);
       return;
     case 'suite':
       suite(resolve(directory));
+      return;
+    case 'digests':
+      for (const line of digestLines(readRelease(resolve(directory))))
+        process.stdout.write(line + '\n');
       return;
     case 'check-tag': {
       const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
@@ -643,13 +970,22 @@ function main(args: readonly string[]): void {
       process.stdout.write(`${argument} may publish\n`);
       return;
     }
+    case 'check-candidate': {
+      const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
+      const problems = checkCandidateTag(argument, releaseState().set, changelog);
+      if (problems.length > 0)
+        throw new Error('This tag is no release candidate:\n' + problems.join('\n'));
+      process.stdout.write(`${argument} is a release candidate; it publishes nothing\n`);
+      return;
+    }
     case 'check-workflows': {
-      const problems = [
-        ...checkReleaseWorkflow(readFileSync(join(root, '.github/workflows/release.yml'), 'utf8')),
-        ...checkCiWorkflow(readFileSync(join(root, '.github/workflows/ci.yml'), 'utf8')),
-      ];
+      const problems = checkWorkflows((file) =>
+        readFileSync(join(root, '.github/workflows', file), 'utf8'),
+      );
       if (problems.length > 0) throw new Error('Workflows:\n' + problems.join('\n'));
-      process.stdout.write('release.yml and ci.yml follow the release rules\n');
+      process.stdout.write(
+        'release.yml, release-candidate.yml and ci.yml follow the release rules\n',
+      );
       return;
     }
     case 'version':
@@ -661,144 +997,9 @@ function main(args: readonly string[]): void {
   }
 }
 
-// ---- Workflow rules -------------------------------------------------------------------------
-// The release workflow is checked in one canonical layout: anything the checker does not
-// recognise is refused, so a reformatted file needs this checker changed with it.
-
-const PINNED_ACTION = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/;
-const FORBIDDEN: readonly [RegExp, string][] = [
-  [/\bsecrets\./, 'reads a secret'],
-  [/NODE_AUTH_TOKEN|NPM_TOKEN|_authToken|registry-url/, 'uses an npm token'],
-  [
-    /pull_request_target|workflow_run|workflow_dispatch|workflow_call|issue_comment|repository_dispatch/,
-    'has an untrusted or manual trigger',
-  ],
-  [/self-hosted|ubicloud/, 'runs on a runner other than ubuntu-latest'],
-  [/\$\{\{\s*github\.(event|head_ref)/, 'expands event data into the workflow'],
-  [/provenance-file|--no-provenance|NPM_CONFIG_PROVENANCE/i, 'changes npm provenance'],
-];
-
-function pinProblems(lines: readonly string[]): string[] {
-  return lines.flatMap((line) => {
-    const match = /^\s*(?:-\s+)?uses:\s*(\S+)/.exec(line);
-    return match !== null && !PINNED_ACTION.test(match[1] as string)
-      ? [`action not pinned to a commit: ${match[1]}`]
-      : [];
-  });
-}
-
-interface Job {
-  readonly name: string;
-  readonly lines: readonly string[];
-}
-
-function jobs(lines: readonly string[]): Job[] {
-  const start = lines.indexOf('jobs:');
-  const found: { name: string; lines: string[] }[] = [];
-  for (const line of lines.slice(start + 1)) {
-    const header = /^ {2}([a-z][a-z0-9-]*):\s*$/.exec(line);
-    if (header !== null) found.push({ name: header[1] as string, lines: [] });
-    else if (/^\S/.test(line)) break;
-    else found.at(-1)?.lines.push(line);
-  }
-  return found;
-}
-
-function permissions(job: Job): Map<string, string> | string {
-  const index = job.lines.indexOf('    permissions:');
-  if (index === -1) return 'has no permissions block';
-  const granted = new Map<string, string>();
-  for (const line of job.lines.slice(index + 1)) {
-    const entry = /^ {6}([a-z-]+):\s*(\S+)\s*$/.exec(line);
-    if (entry === null) break;
-    granted.set(entry[1] as string, entry[2] as string);
-  }
-  return granted;
-}
-
-const meaningful = (text: string): string[] =>
-  text.split(/\r?\n/).filter((line) => line.trim() !== '' && !/^\s*#/.test(line));
-
-export function checkReleaseWorkflow(text: string): string[] {
-  const lines = meaningful(text);
-  const problems: string[] = [];
-  for (const [pattern, reason] of FORBIDDEN)
-    if (pattern.test(text)) problems.push(`release.yml ${reason}`);
-  problems.push(...pinProblems(lines).map((line) => `release.yml: ${line}`));
-  const topLevel = lines.filter((line) => /^\S/.test(line)).map((line) => line.split(':')[0]);
-  if (
-    JSON.stringify(topLevel) !==
-    JSON.stringify(['name', 'on', 'permissions', 'concurrency', 'jobs'])
-  )
-    problems.push(`release.yml top-level keys must be name, on, permissions, concurrency, jobs`);
-  const on = lines.slice(lines.indexOf('on:'), lines.indexOf('on:') + 5);
-  if (
-    JSON.stringify(on) !==
-    JSON.stringify(['on:', '  push:', '    tags:', "      - 'v*'", 'permissions: {}'])
-  )
-    problems.push(
-      'release.yml must trigger only on pushed v* tags and grant nothing at the top level',
-    );
-  const found = jobs(lines);
-  if (
-    JSON.stringify(found.map((job) => job.name)) !== JSON.stringify(['build', 'suite', 'publish'])
-  )
-    problems.push('release.yml jobs must be build, suite and publish');
-  const tokenLines = lines.filter((line) => line.includes('id-token'));
-  const publishLines = found.find((job) => job.name === 'publish')?.lines ?? [];
-  if (tokenLines.length !== 1 || !publishLines.includes(tokenLines[0] as string))
-    problems.push('release.yml must name id-token exactly once, in job publish');
-  for (const job of found) {
-    if (job.lines.filter((line) => /^\s*permissions:/.test(line)).length !== 1)
-      problems.push(`job ${job.name} must have exactly one permissions block`);
-    if (!job.lines.includes('    runs-on: ubuntu-latest'))
-      problems.push(`job ${job.name} must run on ubuntu-latest`);
-    if (job.lines.some((line) => /^ {4}(container|services):/.test(line)))
-      problems.push(`job ${job.name} must not use containers or services`);
-    const granted = permissions(job);
-    if (typeof granted === 'string') {
-      problems.push(`job ${job.name} ${granted}`);
-      continue;
-    }
-    for (const [scope, level] of granted) {
-      const allowed = scope === 'id-token' && job.name === 'publish' ? 'write' : 'read';
-      if (level !== allowed) problems.push(`job ${job.name} grants ${scope}: ${level}`);
-    }
-    if (job.name === 'publish') {
-      if (granted.get('id-token') !== 'write')
-        problems.push('job publish must request id-token: write');
-      if (!job.lines.includes('    environment: npm-release'))
-        problems.push('job publish must run in environment npm-release');
-      if (!job.lines.includes('    needs: [build, suite]'))
-        problems.push('job publish must need build and suite');
-      if (job.lines.some((line) => /\bpnpm\b|npm install|npx /.test(line)))
-        problems.push('job publish must not install or run package tools');
-      if (!job.lines.some((line) => line.includes('node scripts/release.ts publish --from ')))
-        problems.push('job publish must publish through scripts/release.ts');
-    } else if (job.lines.some((line) => /release\.ts publish(?!.*--dry-run)/.test(line)))
-      problems.push(`job ${job.name} publishes`);
-  }
-  return problems;
-}
-
-export function checkCiWorkflow(text: string): string[] {
-  const lines = meaningful(text);
-  const problems: string[] = [];
-  if (/id-token/.test(text)) problems.push('ci.yml requests an OIDC token');
-  // `needs.secrets.result` and `outputs.secrets` name the job `secrets`, not the secrets context.
-  if (/(?<![\w.-])secrets\.|NODE_AUTH_TOKEN|NPM_TOKEN|_authToken/.test(text))
-    problems.push('ci.yml uses a secret or token');
-  if (/pull_request_target/.test(text)) problems.push('ci.yml runs on pull_request_target');
-  problems.push(...pinProblems(lines).map((line) => `ci.yml: ${line}`));
-  for (const line of lines)
-    if (line.includes('release.ts publish') && !line.includes('--dry-run'))
-      problems.push('ci.yml publishes');
-  return problems;
-}
-
 if (import.meta.main) {
   try {
-    main(process.argv.slice(2));
+    await main(process.argv.slice(2));
   } catch (error) {
     process.stderr.write(`release: ${(error as Error).message}\n`);
     process.exitCode = 1;

@@ -1,14 +1,18 @@
 name: Release
 
-# Publishes the release set to npm through trusted publishing. Only a pushed tag v<x.y.z> on a
-# commit of main runs it; scripts/release.ts check-tag refuses release candidates, the unreleased
-# 0.0.0, private packages and a version without a CHANGELOG.md section. Only the publish job may
-# request an OIDC token, and it runs in the protected environment npm-release. The rules are
-# checked by scripts/release.ts check-workflows in the test suite.
+# Publishes the release set to npm through trusted publishing. Only a pushed final tag v<x.y.z> on
+# a commit of main runs it; a release-candidate tag v<x.y.z>-rc.<n> runs release-candidate.yml,
+# which publishes nothing, and any other v*-* tag runs nothing. scripts/release.ts check-tag
+# refuses release candidates, the unreleased 0.0.0, private packages and a version without a
+# CHANGELOG.md section. Publishing needs the build, the packed suite on both Node lines and the
+# Windows install proof. Only the publish job may request an OIDC token, and it runs in the
+# protected environment npm-release. The rules are checked by scripts/release.ts check-workflows in
+# the test suite; the jobs suite and windows-install are the same in release-candidate.yml.
 on:
   push:
     tags:
       - 'v*'
+      - '!v*-*'
 permissions: {}
 
 concurrency:
@@ -48,12 +52,19 @@ jobs:
         run: node scripts/release.ts check-workflows
       - name: Check types with TypeScript 7
         run: pnpm typecheck
+      # The pack step fetches the Windows keeper's runtime by its pinned digest and checks every
+      # file against the pins; Git never holds the runtime.
       - name: Build, pack and check every shipped file
         id: pack
         shell: bash
         run: |
           node scripts/release.ts pack --out "$RUNNER_TEMP/release"
           echo "manifest=$(sha256sum "$RUNNER_TEMP/release/release.json" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - name: Record the tarball digests
+        shell: bash
+        run: |
+          node scripts/release.ts digests --from "$RUNNER_TEMP/release" > "$RUNNER_TEMP/digests.txt"
+          { echo "Tarball digests (sha512) of $GITHUB_SHA:"; echo '```text'; cat "$RUNNER_TEMP/digests.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Show what npm would publish
         shell: bash
         run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run
@@ -107,9 +118,82 @@ jobs:
         shell: bash
         run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"
 
+  # A clean install of the packed tarballs on Windows starts the keeper for one supervised job, and
+  # without the platform package the same check refuses (scripts/release-install.ts). The checkout
+  # provides only the proof's script: no dependency is installed into it.
+  windows-install:
+    name: windows-install (${{ matrix.line }})
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - line: '24.12'
+            node: 24.12.0
+          - line: '26'
+            node: 26.13.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Verify the checked-out commit
+        run: node -e "require('node:assert/strict').equal(require('node:child_process').execFileSync('git',['rev-parse','HEAD'],{encoding:'utf8'}).trim(),process.env.GITHUB_SHA)"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+          path: ${{ runner.temp }}/release
+      - name: Verify the release manifest
+        shell: pwsh
+        env:
+          MANIFEST: ${{ needs.build.outputs.manifest }}
+        run: |
+          $digest = (Get-FileHash -Algorithm SHA256 -Path "$env:RUNNER_TEMP\release\release.json").Hash.ToLowerInvariant()
+          if ($digest -ne $env:MANIFEST) { throw "release.json differs from the build job's manifest" }
+      - name: Install the tarballs cleanly and start the keeper
+        # The supervisor accepts only folders that its user owns. The runner runs as an elevated
+        # administrator, which gives new folders to the Administrators group; this step makes the
+        # user the default owner of what its processes create, as on a host where the user is no
+        # administrator (the same step as in ci.yml's Windows test parts).
+        shell: pwsh
+        run: |
+          Add-Type -TypeDefinition @'
+          using System;
+          using System.ComponentModel;
+          using System.Runtime.InteropServices;
+          using System.Security.Principal;
+          public static class DefaultOwner {
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+            [DllImport("advapi32.dll", SetLastError = true)]
+            static extern bool SetTokenInformation(IntPtr token, int kind, ref IntPtr owner, int length);
+            [DllImport("kernel32.dll")]
+            static extern IntPtr GetCurrentProcess();
+            public static void SetToUser() {
+              IntPtr token;
+              if (!OpenProcessToken(GetCurrentProcess(), 0x0080, out token)) throw new Win32Exception();
+              SecurityIdentifier user = WindowsIdentity.GetCurrent().User;
+              byte[] sid = new byte[user.BinaryLength];
+              user.GetBinaryForm(sid, 0);
+              IntPtr owner = Marshal.AllocHGlobal(sid.Length);
+              Marshal.Copy(sid, 0, owner, sid.Length);
+              if (!SetTokenInformation(token, 4, ref owner, IntPtr.Size)) throw new Win32Exception();
+            }
+          }
+          '@
+          [DefaultOwner]::SetToUser()
+          node scripts/release-install.ts --from "$env:RUNNER_TEMP\release"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
   publish:
     name: publish
-    needs: [build, suite]
+    needs: [build, suite, windows-install]
     runs-on: ubuntu-latest
     timeout-minutes: 10
     environment: npm-release
@@ -135,6 +219,8 @@ jobs:
         env:
           MANIFEST: ${{ needs.build.outputs.manifest }}
         run: echo "$MANIFEST  $RUNNER_TEMP/release/release.json" | sha256sum --check --strict
+      # A version npm already holds with the checked digest is not published again, so a run that
+      # stopped half way resumes; one npm holds with another digest stops the whole publication.
       - name: Publish the checked tarballs with npm trusted publishing
         shell: bash
         run: node scripts/release.ts publish --from "$RUNNER_TEMP/release"

@@ -21,7 +21,11 @@
     "./package.json": "./package.json"
   },
   "files": [
+    "dist",
     "keeper.py",
     "runtime"
-  ]
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
 }

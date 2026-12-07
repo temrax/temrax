@@ -1,7 +1,8 @@
 // The explicit setup step of the Windows keeper's runtime (record 0017, amendment of 2026-12-06).
 // It puts the pinned CPython embeddable runtime into the platform package of this checkout,
 // `packages/keeper-win32-x64/runtime`, where a pin clone, a contributor's checkout and CI find it.
-// It is the only step that downloads the runtime; no job path does. The pins are the supervisor's
+// It is the only code that downloads the runtime: the release's pack step (scripts/release.ts)
+// calls `install` for the platform package it packs; no job path does. The pins are the supervisor's
 // (`packages/supervisor/src/windows/runtime-pin.ts`), never the platform package's.
 //
 //   node scripts/keeper-runtime.ts install [--cache <folder>]
