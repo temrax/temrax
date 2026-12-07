@@ -10,7 +10,7 @@ Use these stable identifiers in delivery contracts. Each contract adopts the acc
 | ID | Stable identifier. Each prefix has one table. Other cells may refer to a row by ID. |
 | Requirement | Product obligation. A named dependency consumes the supplier's published interface. |
 | Priority | Must protects a guarantee or release acceptance. Should belongs in the release and may move by owner decision. May is optional. Withdrawn marks a retired row with no active obligation. |
-| Release and phase | Active rows give a release and phase, a starting release for recurring obligations, or an open or excluded allocation. An explicit decision in Acceptance takes precedence over an earlier open allocation. V is the pre-P1 foundation, P1–P6 are delivery phases, RG is review and gate, TM is team mode and PS is the bench. |
+| Release and phase | Active rows give a release and phase, a starting release for recurring obligations, or an open or excluded allocation. An explicit decision in Acceptance takes precedence over an earlier open allocation. V is the pre-P1 foundation, P1–P6 are delivery phases, RG is review and gate, M6 is the sixth delivery milestone, TM is team mode and PS is the bench. |
 | Acceptance | Observable evidence in the indicated phase. A test checks behavior, a mechanics replay uses independent expected states, a probe checks the environment and an end-to-end run exercises a client. Documentary evidence is a repository artifact. A claim number identifies its verification level, oracle and cases. Open assignments name the decision maker where specified. |
 | Architecture | Related public decision records. A link supplies architectural context for the obligation. |
 

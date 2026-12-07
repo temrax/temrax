@@ -132,6 +132,12 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M4.31  | The release dry-run runs only for pull requests that can change it                         | –                                                                                                                                     | delivered | [107](https://github.com/temrax/temrax/pull/107)                                                 |
 | M4.27b | Read confinement profiles `strict` and `non-strict`, remembered qualification              | REQ-ROUTER-006, REQ-SEC-002, REQ-SEC-005, REQ-CONFIG-009                                                                              | delivered | [#98](https://github.com/temrax/temrax/pull/98)                                                  |
 
+## M5
+
+| ID   | Title                                                     | Requirements                                                                           | Status    | PR                                               |
+| ---- | --------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------- | ------------------------------------------------ |
+| M5.0 | Registers and claims to the M5 cut; the `non-strict` rule | REQ-GATE-003, REQ-GATE-018, REQ-GATE-019, REQ-REVIEW-009, REQ-REVIEW-013, REQ-PROD-010 | delivered | [132](https://github.com/temrax/temrax/pull/132) |
+
 ## Platform prototypes
 
 | ID    | Title                                                                      | Requirements | Status    | PR                                               |
