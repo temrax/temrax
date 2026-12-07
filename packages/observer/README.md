@@ -77,8 +77,10 @@ without user or system configuration, replace objects, lazy fetch or any transpo
 
 A delivery is a merge on the main line (`main`, a full ref name) whose subject ends in
 ` (#<number>)`, joined to the one row of the package registry (`registry`, a repository path) at
-that merge whose first cell matches `idPattern` whole and that links the same pull request
-(`[#<number>](`). Every first-parent commit is read; a merge that no row links is counted as
+that merge whose first cell matches `idPattern` whole and that links the same pull request. A link
+(read inside one cell, with no bracket in its label or target) whose target ends in `/pull/<number>` links that number whatever its label (`#<number>`, the bare
+number or text), unless the label is another number; a link whose target names no pull request
+links only through a `#<number>` label. Every first-parent commit is read; a merge that no row links is counted as
 `unregistered`, one that several rows link as `ambiguous`; nothing is guessed. A delivery may have
 several merges (a package delivered in parts).
 

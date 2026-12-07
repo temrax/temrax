@@ -46,17 +46,25 @@ export interface Toy {
   squash(branch: string, at: string, subject: string): string;
 }
 
-const row = (id: string, pulls: readonly number[]) =>
-  `| ${id} | toy package | REQ-TOY-001 | in_progress | ${pulls.map((n) => `[#${n}](https://example.invalid/pull/${n})`).join(', ')} |`;
+/** The registry's first link form, `[#n](…/pull/n)`. */
+export const hashLink = (n: number) => `[#${n}](https://example.invalid/pull/${n})`;
+/** The form a hook that refuses `#NNN` in files leaves, `[n](…/pull/n)`. */
+export const bareLink = (n: number) => `[${n}](https://example.invalid/pull/${n})`;
 
 /** The registry text with one row per delivery and its pull requests. */
-export function registry(rows: readonly (readonly [string, readonly number[]])[]): string {
+export function registry(
+  rows: readonly (readonly [string, readonly number[]])[],
+  link: (n: number) => string = hashLink,
+): string {
   return [
     '# Toy packages',
     '',
     '| ID | Title | Requirements | Status | PR |',
     '| --- | --- | --- | --- | --- |',
-    ...rows.map(([id, pulls]) => row(id, pulls)),
+    ...rows.map(
+      ([id, pulls]) =>
+        `| ${id} | toy package | REQ-TOY-001 | in_progress | ${pulls.map(link).join(', ')} |`,
+    ),
     '',
   ].join('\n');
 }

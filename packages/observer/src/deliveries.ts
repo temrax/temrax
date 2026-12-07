@@ -34,7 +34,14 @@ export interface DeliveryMerges {
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 // GitHub's squash and merge subjects end with the pull request number.
 const PULL_REQUEST_SUFFIX = / \(#([1-9][0-9]{0,8})\)$/u;
-const LINKED_PULL_REQUEST = /\[#([1-9][0-9]{0,8})\]\(/gu;
+// A Markdown link inside one cell. Neither label nor target holds a bracket, so an unclosed `[`
+// cannot swallow the link after it, and each scan stops at the next bracket: linear in the cell.
+const LINK = /\[([^[\]]*)\]\(([^()[\]\s]*)\)/gu;
+// A target that ends in a pull request path names that pull request.
+const TARGET_PULL_REQUEST = /\/pull\/([1-9][0-9]{0,8})$/u;
+// A label that is a number, with or without `#`, names that number.
+const LABEL_NUMBER = /^#?([0-9]{1,12})$/u;
+const LABEL_PULL_REQUEST = /^#([1-9][0-9]{0,8})$/u;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const COMMITTED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/u;
 
@@ -42,6 +49,22 @@ function idMatcher(pattern: string): RegExp {
   if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > 200)
     throw new TypeError('idPattern must be a pattern text of 1 to 200 characters');
   return new RegExp(pattern, 'u');
+}
+
+/**
+ * The pull request a link names. A target ending in `/pull/<n>` names `n`, whatever its label says,
+ * unless the label is a number other than `n`: then the link names nothing. A target without that
+ * ending names the number of a `#<n>` label, the registry's first link form.
+ */
+function linkedPullRequest(label: string, target: string): number | null {
+  const fromTarget = TARGET_PULL_REQUEST.exec(target)?.[1];
+  if (fromTarget === undefined) {
+    const fromLabel = LABEL_PULL_REQUEST.exec(label)?.[1];
+    return fromLabel === undefined ? null : Number.parseInt(fromLabel, 10);
+  }
+  const number = Number.parseInt(fromTarget, 10);
+  const named = LABEL_NUMBER.exec(label)?.[1];
+  return named === undefined || Number.parseInt(named, 10) === number ? number : null;
 }
 
 /** The rows of a registry text that link a pull request: their id and the linked numbers. */
@@ -55,9 +78,13 @@ export function registryRows(text: string, idPattern: string) {
     if (id === undefined || !IDENTIFIER.test(id)) continue;
     const whole = matcher.exec(id);
     if (whole === null || whole[0] !== id) continue;
-    const pullRequests = new Set(
-      [...line.matchAll(LINKED_PULL_REQUEST)].map((match) => Number.parseInt(match[1]!, 10)),
-    );
+    const pullRequests = new Set<number>();
+    // Cell by cell: a link never spans a cell boundary.
+    for (const cell of cells)
+      for (const [, label, target] of cell.matchAll(LINK)) {
+        const number = linkedPullRequest(label!, target!);
+        if (number !== null) pullRequests.add(number);
+      }
     if (pullRequests.size > 0) rows.push({ id, pullRequests });
   }
   return rows;
