@@ -319,18 +319,15 @@ async function holdsSpecialEntry(target: GitRepository, entries: readonly TreeEn
 /**
  * Whether the commit's tree is still on disk exactly, as `isWorkingTreeClean` checks it, without
  * the check for untracked files: the outputs and reports of verification's own steps are untracked
- * and may be there. Verification checks it right before and after each dispatch. `entries` is the
- * commit's tree as `trackedEntries` lists it: the run reads it once, since a commit's tree never
- * changes; the index and the working tree are read anew on every call.
+ * and may be there. Verification checks it right before and after each dispatch. The tree is listed
+ * anew on every call, like the working tree: Git does not check that an object's bytes hash to its
+ * name, so a list read earlier can differ from what the object files name now.
  */
-export async function isTreeIntact(
-  target: GitRepository,
-  commit: string,
-  entries: readonly TrackedEntry[],
-) {
+export async function isTreeIntact(target: GitRepository, commit: string) {
   const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
   if (staged.code === 1) return false;
   if (staged.code !== 0) throw new VerifyRefusal('git_failed');
+  const entries = await treeEntries(target, commit);
   if (!(await isTreeOnDisk(target, entries))) return false;
   return !(await holdsSpecialEntry(target, entries));
 }

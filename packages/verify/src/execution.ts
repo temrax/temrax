@@ -728,7 +728,6 @@ interface Moment {
   readonly index: CommitIndex;
   entries: readonly string[] | null;
 }
-type UntrackedState = ReturnType<typeof untrackedState>;
 
 /** A moment of the check; its index is made at the first listing and removed by `index.close()`. */
 function openMoment(context: RunContext, when: Moment['when']): Moment {
@@ -766,8 +765,7 @@ async function boundState(
     context.baseline = new Set(await untrackedEntries(checkout, binding.head));
     return null;
   }
-  // The bound commit's tree as the run read it at its start (`context.tracked`).
-  if (!(await isTreeIntact(checkout, binding.head, context.tracked))) return 'tree_changed';
+  if (!(await isTreeIntact(checkout, binding.head))) return 'tree_changed';
   const allowed = [...context.written];
   const outside = (path: string) =>
     !allowed.some((written) => path === written || path.startsWith(written + '/'));
@@ -967,7 +965,7 @@ async function dispatchOnce(
     return { kind: 'blocked', attempt: null, reason: 'window_missing', stop: false };
   // The binding is checked once the hold is there, right before the command starts, on every attempt.
   const checkBefore = openMoment(context, 'before');
-  let inputsBefore: UntrackedState;
+  let entriesBefore: readonly string[];
   try {
     const before = await boundState(context, checkBefore);
     if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
@@ -978,10 +976,12 @@ async function dispatchOnce(
     prepareOutputs(checkout, step.outputs, report?.path ?? null);
     for (const path of writable) context.written.add(path);
     // Stale outputs were removed after the check listed the untracked entries: listed again.
-    inputsBefore = untrackedState(context, writable, await checkBefore.index.untrackedEntries());
+    entriesBefore = await checkBefore.index.untrackedEntries();
   } finally {
     await checkBefore.index.close();
   }
+  // The files are read once the moment's index is gone: the temporary folder may lie in the checkout.
+  const inputsBefore = untrackedState(context, writable, entriesBefore);
 
   const environment = { ...hold.environment, ...input.environment };
   const dispatch: Dispatch = {
@@ -1052,26 +1052,24 @@ async function dispatchOnce(
   }
   const checkAfter = openMoment(context, 'after');
   let tree: ExecutionRecordV2['tree'];
-  let after: UntrackedState | null;
+  let entriesAfter: readonly string[] | null;
   try {
     tree = ended
       ? (await boundState(context, checkAfter)) === null
         ? 'intact'
         : 'changed'
       : 'unknown';
-    // The inputs right after the command, beside those right before it: an original whose inputs
-    // moved while it ran is never taken over. Nothing is written between the check's list of the
-    // untracked entries and this, so the check's own list serves.
-    after = ended
-      ? untrackedState(
-          context,
-          writable,
-          checkAfter.entries ?? (await checkAfter.index.untrackedEntries()),
-        )
+    // Nothing is written between the check's list of the untracked entries and the inputs below,
+    // so the check's own list serves.
+    entriesAfter = ended
+      ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
       : null;
   } finally {
     await checkAfter.index.close();
   }
+  // The inputs right after the command, beside those right before it: an original whose inputs
+  // moved while it ran is never taken over. The files are read once the moment's index is gone.
+  const after = entriesAfter === null ? null : untrackedState(context, writable, entriesAfter);
   const execution: ExecutionRecordV2 = {
     schemaVersion: 2,
     inputs:
@@ -1281,16 +1279,18 @@ async function reuseOriginal(
   const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
   const check = openMoment(context, 'before');
   let index: Awaited<ReturnType<typeof indexJournals>>;
-  let state: UntrackedState;
+  let entries: readonly string[];
   try {
     if ((await boundState(context, check)) !== null) return null;
     // The journal folder is read again for every decision: another run may have added to it.
     index = await indexJournals(input.journal, input.run, input.store, context.records!.approvals);
     if (index === null) return fresh('journal_unreadable');
-    state = untrackedState(context, writable, await check.index.untrackedEntries());
+    entries = await check.index.untrackedEntries();
   } finally {
     await check.index.close();
   }
+  // The files are read once the moment's index is gone, as before a dispatch.
+  const state = untrackedState(context, writable, entries);
   if (state.unbound) return fresh('inputs_unbound');
   const outputs =
     step.outputs.length === 0 ? null : outputManifest(checkout, step.outputs, report?.path ?? null);

@@ -6,6 +6,7 @@
 import { sha256 } from './canonical.ts';
 import {
   blobBytes,
+  decodeText,
   gitText,
   objectIdPattern,
   objectTypes,
@@ -48,11 +49,27 @@ export async function readStoreTip(
   store: DigestStore,
   broken: BrokenStore,
 ): Promise<string | null> {
-  const listing = await gitText(store, [
+  // A symbolic ref is broken, also one whose target is missing (`for-each-ref` skips it) or names a
+  // missing object (the listing fails): Git is asked whenever the listing alone does not decide.
+  const refuseSymbolic = async () => {
+    const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
+    if (symbolic.code !== 1) throw new VerifyRefusal(broken);
+  };
+  const answer = await runGit(store, [
     'for-each-ref',
     '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)',
     store.ref,
   ]);
+  let listing: string | null = null;
+  try {
+    if (answer.code === 0) listing = decodeText(answer.stdout);
+  } catch {
+    // Not UTF-8 text: decided below like a failed listing.
+  }
+  if (listing === null) {
+    await refuseSymbolic();
+    throw new VerifyRefusal('git_failed');
+  }
   for (const line of listing.split('\n')) {
     const [name, object, type, target] = line.split('\0');
     if (name !== store.ref) continue;
@@ -61,10 +78,7 @@ export async function readStoreTip(
     if (type !== 'commit' || !objectIdPattern.test(object ?? '')) throw new VerifyRefusal(broken);
     return object!;
   }
-  // `for-each-ref` skips a symbolic ref whose target is missing: a ref it does not list must not be
-  // symbolic either, or the store is broken.
-  const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
-  if (symbolic.code !== 1) throw new VerifyRefusal(broken);
+  await refuseSymbolic();
   return null;
 }
 
