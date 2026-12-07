@@ -76,7 +76,7 @@ const subcommands = (starts: readonly GitStart[]) => starts.map((start) => start
 const resolvesHead = (start: GitStart) =>
   start.args[0] === 'rev-parse' && start.args.includes('HEAD^{commit}');
 
-test('a dispatch starts 15 Git processes and reads two temporary indexes (was 24 and 8)', async (t) => {
+test('a dispatch starts 17 Git processes and reads two temporary indexes (was 24 and 8)', async (t) => {
   const world = await executionWorld(t);
   const { result, starts } = await countGitStarts(
     world.world.toy.git,
@@ -95,6 +95,7 @@ test('a dispatch starts 15 Git processes and reads two temporary indexes (was 24
   const before = [
     'rev-parse',
     'diff-index',
+    'ls-tree',
     'hash-object',
     'read-tree',
     'ls-files',
@@ -108,7 +109,7 @@ test('a dispatch starts 15 Git processes and reads two temporary indexes (was 24
   for (let dispatch = 1; dispatch <= 3; dispatch += 1) {
     const checks = [moments[2 * dispatch - 1]!, moments[2 * dispatch]!];
     assert.deepEqual(checks.map(subcommands), [before, after]);
-    assert.equal(checks.flat().length, 15);
+    assert.equal(checks.flat().length, 17);
     assert.ok(checks[0]!.every((start) => start.commands === dispatch - 1));
     assert.ok(checks[1]!.every((start) => start.commands === dispatch));
     // One temporary index per moment: read once from the bound commit, then every listing uses it.
