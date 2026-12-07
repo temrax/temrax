@@ -289,6 +289,148 @@ test('the candidate workflow publishes nothing and runs only on rc tags and read
   ]);
 });
 
+test('the release workflows keep to the plain layout: what a line shows is what it means', () => {
+  // Each mutation reads differently to GitHub's YAML than to a line reader; each is refused.
+  const cases: [string, string, string, RegExp][] = [
+    // A quoted key is still the key `if`: publish after a failed proof.
+    [
+      'release.yml',
+      '    environment: npm-release\n',
+      "    environment: npm-release\n    'if': always()\n",
+      /neither a plain key nor a list item/,
+    ],
+    [
+      'release.yml',
+      '    environment: npm-release\n',
+      '    environment: npm-release\n    "if": always()\n',
+      /neither a plain key nor a list item/,
+    ],
+    // An escaped key is `id-token` to YAML.
+    [
+      'release-candidate.yml',
+      '    permissions:\n      contents: read\n    outputs:',
+      '    permissions:\n      contents: read\n      "id-\\u0074oken": write\n    outputs:',
+      /neither a plain key nor a list item|unreadable permissions entry/,
+    ],
+    // A value continued on the next line is part of the step name, not a command.
+    [
+      'release.yml',
+      '      - name: Run the suite against the packed packages\n        shell: bash\n        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
+      '      - name: Run the suite against the packed packages\n          node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n        shell: bash\n        run: echo skipped\n',
+      /neither a plain key nor a list item/,
+    ],
+    // A comment is no flag: this is a real publication.
+    [
+      'release-candidate.yml',
+      'run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run',
+      'run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" # --dry-run',
+      /a comment after a value/,
+    ],
+    // Flow mappings, anchors, aliases, tags, folded and double-quoted values.
+    [
+      'release.yml',
+      '    permissions:\n      contents: read\n      id-token: write',
+      '    permissions: { contents: read, id-token: write }',
+      /not a plain value/,
+    ],
+    ['release.yml', '      fail-fast: true\n', '      fail-fast: &yes true\n', /not a plain value/],
+    [
+      'release.yml',
+      '      fail-fast: true\n',
+      '      fail-fast: !!bool true\n',
+      /not a plain value/,
+    ],
+    [
+      'release.yml',
+      '        run: node scripts/release.ts check-workflows\n',
+      '        run: >\n          node scripts/release.ts check-workflows\n',
+      /not a plain value/,
+    ],
+    [
+      'release.yml',
+      '        run: node scripts/release.ts check-workflows\n',
+      '        run: "node scripts/release.ts check-workflows"\n',
+      /not a plain value/,
+    ],
+    [
+      'release.yml',
+      '    timeout-minutes: 10\n',
+      '    timeout-minutes:\t10\n',
+      /tab or a line break/,
+    ],
+  ];
+  for (const [file, from, to, reason] of cases) {
+    const check = file === 'release.yml' ? checkReleaseWorkflow : checkCandidateWorkflow;
+    const problems = check(changed(file === 'release.yml' ? releaseYml : candidateYml, from, to));
+    assert.ok(
+      problems.some((line) => reason.test(line)),
+      `${to}: ${problems.join('; ')}`,
+    );
+  }
+  // Required commands count only as whole command lines, a publication only in its two forms.
+  const prefixed = changed(
+    releaseYml,
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release"\n',
+    '        run: node scripts/release.ts suite --from "$RUNNER_TEMP/release" || true\n',
+  );
+  assert.ok(
+    checkReleaseWorkflow(prefixed).some((line) =>
+      line.startsWith('job suite must run node scripts/release.ts suite'),
+    ),
+  );
+  const hidden = changed(
+    candidateYml,
+    'run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run',
+    'run: node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run; node scripts/release.ts publish --from "$RUNNER_TEMP/release"',
+  );
+  assert.ok(
+    checkCandidateWorkflow(hidden).some((line) => line.includes('names a publication other than')),
+  );
+  // A permissions entry that cannot be read refuses the block instead of ending it.
+  const unread = changed(
+    releaseYml,
+    '      contents: read\n      id-token: write',
+    '      contents: read\n      id-token: write\n      actions:  write',
+  );
+  assert.ok(
+    checkReleaseWorkflow(unread).some((line) => line.includes('unreadable permissions entry')),
+  );
+});
+
+test('the text of both release workflows is pinned: any change needs the checker changed with it', () => {
+  assert.deepEqual(checkWorkflows(workflow), []);
+  // A step that ends the proof early passes every line rule but not the pin.
+  const early = changed(
+    releaseYml,
+    '          node scripts/release-install.ts --from "$env:RUNNER_TEMP\\release"\n',
+    '          exit 0\n          node scripts/release-install.ts --from "$env:RUNNER_TEMP\\release"\n',
+  );
+  const candidateEarly = changed(
+    candidateYml,
+    '          node scripts/release-install.ts --from "$env:RUNNER_TEMP\\release"\n',
+    '          exit 0\n          node scripts/release-install.ts --from "$env:RUNNER_TEMP\\release"\n',
+  );
+  assert.deepEqual(checkReleaseWorkflow(early), []);
+  const read = (file: string) =>
+    file === 'release.yml'
+      ? early
+      : file === 'release-candidate.yml'
+        ? candidateEarly
+        : workflow(file);
+  const problems = checkWorkflows(read);
+  assert.equal(problems.length, 2, problems.join('; '));
+  assert.ok(
+    problems.every((line) => line.includes('is not the text these rules were checked against')),
+  );
+  // Line ends do not change the digest.
+  const crlf = (file: string) => workflow(file).replaceAll('\n', '\r\n');
+  assert.ok(
+    !checkWorkflows(crlf).some((line) =>
+      line.includes('is not the text these rules were checked against'),
+    ),
+  );
+});
+
 test('the release workflow refuses every untrusted or manual trigger', () => {
   for (const trigger of [
     'pull_request_target',
@@ -735,6 +877,28 @@ test('a packed package lists the ordinary and optional dependencies of its sourc
     return directory;
   };
   assert.deepEqual(checkPacked(write({ [KEEPER]: '0.1.0' }), withOptional, '0.1.0'), []);
+  // A shipped package runs nothing on install; a build script that npm never runs there is kept.
+  for (const script of ['preinstall', 'install', 'postinstall', 'prepare']) {
+    const directory = write({ [KEEPER]: '0.1.0' });
+    const packed = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8'));
+    writeFileSync(
+      join(directory, 'package.json'),
+      JSON.stringify({ ...packed, scripts: { prepack: 'build', [script]: 'node x.js' } }),
+    );
+    assert.ok(
+      checkPacked(directory, withOptional, '0.1.0').includes(
+        `@temrax/lantern: packed manifest runs the ${script} script on install`,
+      ),
+      script,
+    );
+  }
+  const prepackOnly = write({ [KEEPER]: '0.1.0' });
+  const kept = JSON.parse(readFileSync(join(prepackOnly, 'package.json'), 'utf8'));
+  writeFileSync(
+    join(prepackOnly, 'package.json'),
+    JSON.stringify({ ...kept, scripts: { prepack: 'build' } }),
+  );
+  assert.deepEqual(checkPacked(prepackOnly, withOptional, '0.1.0'), []);
   for (const [optional, line] of [
     [undefined, `@temrax/lantern: packed optionalDependencies ${KEEPER} is missing`],
     [
@@ -945,6 +1109,16 @@ test("npm's registry answer is read as published, unpublished or refused", () =>
     published: false,
   });
   assert.deepEqual(registryState(answer(1, '', 'npm ERR! code E404\n')), { published: false });
+  assert.deepEqual(
+    registryState(
+      answer(
+        1,
+        JSON.stringify({ error: { code: 'E404', summary: 'Not Found' } }),
+        'npm error code E404\nnpm error 404 Not Found - GET https://registry.invalid/x\n',
+      ),
+    ),
+    { published: false },
+  );
   // Anything else is no answer: never read as an empty registry.
   for (const unread of [
     answer(1, JSON.stringify({ error: { code: 'ECONNREFUSED' } })),
@@ -952,6 +1126,12 @@ test("npm's registry answer is read as published, unpublished or refused", () =>
     answer(1, '', 'npm error the registry said E404 somewhere\n'),
     answer(null, ''),
     answer(null, JSON.stringify({ error: { code: 'E404' } }), 'npm error code E404\n'),
+    // Contradicting codes are no answer: any error besides E404 wins.
+    answer(1, JSON.stringify({ error: { code: 'ECONNREFUSED' } }), 'npm error code E404\n'),
+    answer(1, JSON.stringify({ error: { code: 'E404' } }), 'npm error code ETIMEDOUT\n'),
+    answer(1, '', 'npm error code E404\nnpm error code EAI_AGAIN\n'),
+    answer(1, 'partial output', 'npm error code E404\n'),
+    answer(1, JSON.stringify({ error: { summary: 'no code' } }), 'npm error code E404\n'),
     answer(0, '"sha1-abc"'),
     answer(0, JSON.stringify([integrity])),
     answer(0, 'not json'),
@@ -1323,6 +1503,21 @@ test('an install holds exactly the release packages, with the platform package e
     'installed [@temrax/core, @temrax/schema, temrax], expected [@temrax/schema, temrax]',
   ]);
   rmSync(join(project, 'node_modules/@temrax/core'), { recursive: true });
+  // The installed files are the tarball's checked list: a file added on install is refused, and a
+  // package nested by npm inside another is not part of it.
+  writeFileSync(join(project, 'node_modules/temrax/replaced.js'), 'export {};\n');
+  mkdirSync(join(project, 'node_modules/temrax/node_modules/x'), { recursive: true });
+  writeFileSync(join(project, 'node_modules/temrax/node_modules/x/package.json'), '{}');
+  assert.deepEqual(installedProblems(project, expected), ['temrax: unexpected replaced.js']);
+  rmSync(join(project, 'node_modules/temrax/replaced.js'));
+  rmSync(join(project, 'node_modules/@temrax/schema/package.json'));
+  writeFileSync(join(project, 'node_modules/@temrax/schema/other.json'), '{}');
+  assert.deepEqual(installedProblems(project, expected), [
+    '@temrax/schema: missing package.json',
+    '@temrax/schema: unexpected other.json',
+  ]);
+  install('@temrax/schema');
+  rmSync(join(project, 'node_modules/@temrax/schema/other.json'));
   install('temrax', '0.0.9');
   assert.deepEqual(installedProblems(project, expected), ['temrax: installed temrax@0.0.9']);
   // The installed platform package is held to the real pins: one without its runtime fails.

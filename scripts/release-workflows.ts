@@ -1,6 +1,5 @@
 // The release rules of the workflows, checked by `node scripts/release.ts check-workflows` and the
-// release tests. Each release workflow is checked in one canonical layout: anything the checker
-// does not recognise is refused, so a reformatted file needs this checker changed with it.
+// release tests.
 //
 // - release.yml publishes: only a final tag runs it, and only its job `publish` may request an
 //   OIDC token, in the protected environment `npm-release`, after the build, the packed suite and
@@ -9,6 +8,25 @@
 //   the release tooling runs it; no job requests a token, reads a secret or uses an environment, and
 //   its packed suite and Windows install proof are the very jobs of release.yml.
 // - ci.yml never requests a token, reads a secret or publishes.
+//
+// The rules read a workflow line by line, so each release workflow must keep to a plain subset of
+// YAML in which every line means what it shows: plain keys, plain or single-quoted values, flow
+// lists of plain words, and `|` blocks. A quoted key, an escape, a flow mapping, an anchor, an
+// alias, a tag, a folded value or a value continued on the next line is refused, as is any layout
+// the rules do not recognise. The commands that prove and publish must stand as whole command lines.
+// Beyond the rules, the text of both release workflows is pinned by its digest below: a change to
+// either one changes this file with it, so no edit reaches the release path unseen.
+
+import { createHash } from 'node:crypto';
+
+/**
+ * The SHA-256 of each release workflow's text (LF line ends) that these rules were checked against.
+ * Change a workflow, check it with these rules, then put its new digest here in the same change.
+ */
+export const PINNED_WORKFLOWS: Readonly<Record<string, string>> = {
+  'release.yml': '08f753b9e9f964278b2d3f65ce710f92adb8aaacd076791f7885b9f58f7c3b8f',
+  'release-candidate.yml': '0b6d14fea0ee307d1a551ba43bc7c95ea3e5ade9a131ed3e7accdc58eb8d1a79',
+};
 
 const PINNED_ACTION = /^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._/-]+)?@[0-9a-f]{40}$/;
 const FORBIDDEN: readonly [RegExp, string][] = [
@@ -21,6 +39,9 @@ const FORBIDDEN: readonly [RegExp, string][] = [
   [/self-hosted|ubicloud/, 'runs on a runner other than ubuntu-latest and windows-latest'],
   [/\$\{\{\s*github\.(event|head_ref)/, 'expands event data into the workflow'],
   [/provenance-file|--no-provenance|NPM_CONFIG_PROVENANCE/i, 'changes npm provenance'],
+  // A failure that counts as success would let a job that needs the proof run without it.
+  [/continue-on-error/, 'lets a failed step or job pass'],
+  [/\b(?:npm|pnpm|yarn)\s+publish\b/, 'publishes outside scripts/release.ts'],
 ];
 
 /** The jobs of release.yml, in order; release-candidate.yml has the same without `publish`. */
@@ -31,17 +52,21 @@ const SHARED_JOBS = ['suite', 'windows-install'];
 /** The one job on Windows: the install proof; every other job runs on GitHub's Ubuntu. */
 const WINDOWS_JOB = 'windows-install';
 
-/** The commands each job must run, so that no job drops its proof unnoticed. */
+const RELEASE_FOLDER = '"$RUNNER_TEMP/release"';
+/** The only two command lines that name a publication: the dry run, and the publication itself. */
+const DRY_RUN = `node scripts/release.ts publish --from ${RELEASE_FOLDER} --dry-run`;
+const PUBLISH = `node scripts/release.ts publish --from ${RELEASE_FOLDER}`;
+/** The command lines each job must run, exactly, so that no job drops its proof unnoticed. */
 const REQUIRED_RUNS: Readonly<Record<string, readonly string[]>> = {
   build: [
     'node scripts/release.ts check-workflows',
-    'node scripts/release.ts pack --out ',
-    'node scripts/release.ts digests --from ',
-    'node scripts/release.ts publish --from "$RUNNER_TEMP/release" --dry-run',
+    `node scripts/release.ts pack --out ${RELEASE_FOLDER}`,
+    `node scripts/release.ts digests --from ${RELEASE_FOLDER} > "$RUNNER_TEMP/digests.txt"`,
+    DRY_RUN,
   ],
-  suite: ['node scripts/release.ts suite --from '],
-  'windows-install': ['node scripts/release-install.ts --from '],
-  publish: ['node scripts/release.ts publish --from '],
+  suite: [`node scripts/release.ts suite --from ${RELEASE_FOLDER}`],
+  'windows-install': ['node scripts/release-install.ts --from "$env:RUNNER_TEMP\\release"'],
+  publish: [PUBLISH],
 };
 
 const RELEASE_TRIGGER = ['on:', '  push:', '    tags:', "      - 'v*'", "      - '!v*-*'"];
@@ -59,6 +84,68 @@ const CANDIDATE_TAG_STEPS = [
   'run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main',
   'run: node scripts/release.ts check-candidate "$GITHUB_REF_NAME"',
 ];
+
+// ---- The plain layout ----
+
+/** A plain key, optionally as a list item, with an optional value after `: `. */
+const KEY_LINE = /^( *)(- )?([A-Za-z][A-Za-z0-9_-]*):(?: (.*))?$/;
+/** A list item that is a value. */
+const ITEM_LINE = /^( *)- (.+)$/;
+const SINGLE_QUOTED = /^'(?:[^']|'')*'$/;
+const FLOW_LIST = /^\[[A-Za-z0-9_ ,.-]*\]$/;
+/** Characters that open anything but a plain value: quotes, flow mappings, anchors, tags, blocks. */
+const NOT_PLAIN_START = /^["'{[&*!|>?%@`]/;
+
+/** Why a value is not plain, or undefined when it is. */
+function valueProblem(key: string | undefined, value: string): string | undefined {
+  // A pinned action keeps its version as a comment; a comment anywhere else could hide text.
+  const bare = key === 'uses' ? value.replace(/ +#[^']*$/, '') : value;
+  if (bare === '{}' && key === 'permissions') return undefined;
+  if (SINGLE_QUOTED.test(bare) || FLOW_LIST.test(bare)) return undefined;
+  if (NOT_PLAIN_START.test(bare)) return 'not a plain value';
+  if (/ #/.test(bare)) return 'a comment after a value';
+  if (/: /.test(bare)) return 'a mapping inside a value';
+  return undefined;
+}
+
+/**
+ * Every line of a workflow that leaves the plain layout: one problem per line. A `|` block holds
+ * free text (a command), recognised by its indentation; everything else is a plain key or list item.
+ */
+export function layoutProblems(file: string, text: string): string[] {
+  const problems: string[] = [];
+  if (text.startsWith('﻿')) problems.push(`${file} starts with a byte order mark`);
+  let block: number | undefined;
+  text.split('\n').forEach((line, index) => {
+    const at = `${file}:${index + 1}`;
+    if (/[\r\t\u0085\u2028\u2029]/u.test(line)) {
+      problems.push(`${at} holds a tab or a line break other than LF`);
+      return;
+    }
+    const indent = line.length - line.trimStart().length;
+    if (block !== undefined) {
+      if (line.trim() === '' || indent > block) return;
+      block = undefined;
+    }
+    if (line.trim() === '' || /^ *#/.test(line)) return;
+    const key = KEY_LINE.exec(line);
+    const item = key === null ? ITEM_LINE.exec(line) : null;
+    if (key === null && item === null) {
+      problems.push(`${at} is neither a plain key nor a list item`);
+      return;
+    }
+    const value = key !== null ? key[4] : item?.[2];
+    if (key !== null && value === '|') {
+      block = (key[1] as string).length + (key[2] === undefined ? 0 : 2);
+      return;
+    }
+    const problem = value === undefined ? undefined : valueProblem(key?.[3], value);
+    if (problem !== undefined) problems.push(`${at} has ${problem}: ${line.trim()}`);
+  });
+  return problems;
+}
+
+// ---- Jobs, permissions and commands ----
 
 function pinProblems(lines: readonly string[]): string[] {
   return lines.flatMap((line) => {
@@ -86,29 +173,49 @@ function jobs(lines: readonly string[]): Job[] {
   return found;
 }
 
+/** The job's permissions; every entry must be read exactly, or the block is refused. */
 function permissions(job: Job): Map<string, string> | string {
   const index = job.lines.indexOf('    permissions:');
   if (index === -1) return 'has no permissions block';
   const granted = new Map<string, string>();
   for (const line of job.lines.slice(index + 1)) {
-    const entry = /^ {6}([a-z-]+):\s*(\S+)\s*$/.exec(line);
-    if (entry === null) break;
+    if (!line.startsWith('      ')) break;
+    const entry = /^ {6}([a-z-]+): (read|write|none)$/.exec(line);
+    if (entry === null || granted.has(entry[1] as string))
+      return `has an unreadable permissions entry: ${line.trim()}`;
     granted.set(entry[1] as string, entry[2] as string);
   }
   return granted;
 }
 
+/** The command lines of a job: each one-line `run:` value and each line of a `run: |` block. */
+function commandLines(job: Job): string[] {
+  const commands: string[] = [];
+  let block: number | undefined;
+  for (const line of job.lines) {
+    const indent = line.length - line.trimStart().length;
+    if (block !== undefined && indent > block) {
+      commands.push(line.trim());
+      continue;
+    }
+    block = undefined;
+    const run = /^( *)(- )?run: (.+)$/.exec(line);
+    if (run === null) continue;
+    if (run[3] === '|') block = (run[1] as string).length + (run[2] === undefined ? 0 : 2);
+    else commands.push((run[3] as string).trim());
+  }
+  return commands;
+}
+
 const meaningful = (text: string): string[] =>
   text.split(/\r?\n/).filter((line) => line.trim() !== '' && !/^\s*#/.test(line));
 
-/** The rules both release workflows share: forbidden text, pinned actions, layout and jobs. */
+/** The rules both release workflows share: layout, forbidden text, pinned actions and jobs. */
 function commonProblems(file: string, text: string, expectedJobs: readonly string[]): string[] {
   const lines = meaningful(text);
-  const problems: string[] = [];
+  const problems = layoutProblems(file, text);
   for (const [pattern, reason] of FORBIDDEN)
     if (pattern.test(text)) problems.push(`${file} ${reason}`);
-  // A failure that counts as success would let a job that needs the proof run without it.
-  if (/continue-on-error/.test(text)) problems.push(`${file} lets a failed step or job pass`);
   problems.push(...pinProblems(lines).map((line) => `${file}: ${line}`));
   const topLevel = lines.filter((line) => /^\S/.test(line)).map((line) => line.split(':')[0]);
   if (
@@ -127,24 +234,14 @@ function commonProblems(file: string, text: string, expectedJobs: readonly strin
       problems.push(`job ${job.name} must run on ${runner}`);
     if (job.lines.some((line) => /^ {4}(container|services):/.test(line)))
       problems.push(`job ${job.name} must not use containers or services`);
-    // A command stands on its own `run:` line or on a line of a `run: |` block.
+    const commands = commandLines(job);
     for (const command of REQUIRED_RUNS[job.name] ?? [])
-      if (
-        !job.lines.some((line) =>
-          line
-            .trimStart()
-            .replace(/^run: /, '')
-            .startsWith(command),
-        )
-      )
-        problems.push(`job ${job.name} must run ${command.trim()}`);
-    if (
-      job.name !== 'publish' &&
-      job.lines.some((line) => /release\.ts publish(?!.*--dry-run)/.test(line))
-    )
-      problems.push(`job ${job.name} publishes`);
-    if (job.lines.some((line) => /\bnpm publish\b/.test(line)))
-      problems.push(`job ${job.name} runs npm publish outside scripts/release.ts`);
+      if (!commands.includes(command)) problems.push(`job ${job.name} must run ${command}`);
+    // A publication is named only by the two exact command lines, each in its own place.
+    const allowed = job.name === 'publish' ? PUBLISH : DRY_RUN;
+    for (const command of commands)
+      if (/\bpublish\b/.test(command) && command !== allowed)
+        problems.push(`job ${job.name} names a publication other than ${allowed}: ${command}`);
   }
   return problems;
 }
@@ -176,13 +273,12 @@ export function checkReleaseWorkflow(text: string): string[] {
   // A condition could run `publish` after a failed need (`always()`) or skip a check: none at all.
   if (lines.some((line) => /^\s*(?:-\s+)?if:/.test(line)))
     problems.push('release.yml must make no job or step conditional');
-  const build = found.find((job) => job.name === 'build')?.lines ?? [];
-  if (!build.includes('        run: node scripts/release.ts check-tag "$GITHUB_REF_NAME"'))
+  const build = found.find((job) => job.name === 'build');
+  const buildCommands = build === undefined ? [] : commandLines(build);
+  if (!buildCommands.includes('node scripts/release.ts check-tag "$GITHUB_REF_NAME"'))
     problems.push('job build must check the tag with scripts/release.ts check-tag');
   if (
-    !build.includes(
-      '        run: git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main',
-    )
+    !buildCommands.includes('git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main')
   )
     problems.push('job build must require the tagged commit on main');
   for (const job of found) {
@@ -234,7 +330,7 @@ export function checkCandidateWorkflow(text: string): string[] {
       `${file} must trigger only on pushed v*-rc.* tags and on pull requests of listed paths, and grant nothing at the top level`,
     );
   if (/id-token/.test(text)) problems.push(`${file} requests an OIDC token`);
-  if (/^ {4}environment:/m.test(text)) problems.push(`${file} uses an environment`);
+  if (/^ *environment:/m.test(text)) problems.push(`${file} uses an environment`);
   const found = jobs(lines);
   for (const job of found) {
     const granted = permissions(job);
@@ -283,9 +379,28 @@ export function checkCiWorkflow(text: string): string[] {
   if (/pull_request_target/.test(text)) problems.push('ci.yml runs on pull_request_target');
   problems.push(...pinProblems(lines).map((line) => `ci.yml: ${line}`));
   for (const line of lines)
-    if (line.includes('release.ts publish') && !line.includes('--dry-run'))
+    if (
+      /\bpublish\b/.test(line) &&
+      /release\.ts|npm|pnpm|yarn/.test(line) &&
+      !line.includes('--dry-run')
+    )
       problems.push('ci.yml publishes');
   return problems;
+}
+
+/** The SHA-256 of a workflow's text with LF line ends. */
+export const workflowDigest = (text: string): string =>
+  createHash('sha256').update(text.replaceAll('\r\n', '\n')).digest('hex');
+
+/** A release workflow whose text is not the one these rules were checked against. */
+export function pinnedTextProblems(file: string, text: string): string[] {
+  const digest = workflowDigest(text);
+  return digest === PINNED_WORKFLOWS[file]
+    ? []
+    : [
+        `${file} is not the text these rules were checked against (sha256 ${digest}); ` +
+          'check it and pin its digest in scripts/release-workflows.ts in the same change',
+      ];
 }
 
 /** Every release rule over the three workflows, read by name from `.github/workflows`. */
@@ -296,6 +411,8 @@ export function checkWorkflows(read: (file: string) => string): string[] {
     ...checkReleaseWorkflow(release),
     ...checkCandidateWorkflow(candidate),
     ...sharedJobProblems(release, candidate),
+    ...pinnedTextProblems('release.yml', release),
+    ...pinnedTextProblems('release-candidate.yml', candidate),
     ...checkCiWorkflow(read('ci.yml')),
   ];
 }

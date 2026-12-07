@@ -25,6 +25,7 @@ import {
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import {
+  compareFiles,
   PLATFORM_PINS,
   platformContentProblems,
   readRelease,
@@ -108,9 +109,21 @@ export function missingKeeperProblems(report: DoctorReport): string[] {
   return problems;
 }
 
+/** The files below an installed package, without the packages npm may have nested into it. */
+function installedFiles(folder: string, prefix = ''): string[] {
+  return readdirSync(folder, { withFileTypes: true }).flatMap((entry) =>
+    entry.isDirectory()
+      ? prefix === '' && entry.name === 'node_modules'
+        ? []
+        : installedFiles(join(folder, entry.name), prefix + entry.name + '/')
+      : [prefix + entry.name],
+  );
+}
+
 /**
  * What keeps a project folder from holding exactly the expected release packages, each with the
- * name and version of its tarball; a platform package's files are compared with the pins.
+ * name, version and file list of its checked tarball; a platform package's files are compared with
+ * the pins.
  */
 export function installedProblems(project: string, expected: readonly PackedPackage[]): string[] {
   const problems: string[] = [];
@@ -124,12 +137,20 @@ export function installedProblems(project: string, expected: readonly PackedPack
   if (JSON.stringify(present) !== JSON.stringify(wanted))
     problems.push(`installed [${present.join(', ')}], expected [${wanted.join(', ')}]`);
   for (const entry of expected) {
+    // A package that is not there at all is named by the comparison of names above.
     const folder = join(modules, ...entry.name.split('/'));
+    if (!existsSync(folder)) continue;
+    problems.push(
+      ...compareFiles(installedFiles(folder).sort(), entry.files).map(
+        (line) => `${entry.name}: ${line}`,
+      ),
+    );
     const file = join(folder, 'package.json');
-    if (!existsSync(file)) continue;
-    const installed = JSON.parse(readFileSync(file, 'utf8')) as Manifest;
-    if (installed.name !== entry.name || installed.version !== entry.version)
-      problems.push(`${entry.name}: installed ${installed.name}@${installed.version}`);
+    if (existsSync(file)) {
+      const installed = JSON.parse(readFileSync(file, 'utf8')) as Manifest;
+      if (installed.name !== entry.name || installed.version !== entry.version)
+        problems.push(`${entry.name}: installed ${installed.name}@${installed.version}`);
+    }
     const pins = PLATFORM_PINS.get(entry.name);
     if (pins !== undefined)
       problems.push(
@@ -142,7 +163,8 @@ export function installedProblems(project: string, expected: readonly PackedPack
 /**
  * Installs the given tarballs into a fresh project folder with npm, offline and against a registry
  * that cannot answer: a package that is not one of the tarballs fails the install, and a left-out
- * optional platform package is skipped as on a platform it does not match.
+ * optional platform package is skipped as on a platform it does not match. No lifecycle script
+ * runs (the pack step refuses a shipped install script), so the installed files are the tarballs'.
  */
 function installRelease(project: string, from: string, packages: readonly PackedPackage[]): void {
   mkdirSync(project, { recursive: true });
@@ -155,6 +177,7 @@ function installRelease(project: string, from: string, packages: readonly Packed
   const args = [
     'install',
     '--offline',
+    '--ignore-scripts',
     '--no-audit',
     '--no-fund',
     '--cache',

@@ -64,8 +64,10 @@ question and prints the same decision, so a candidate shows it before the releas
 ### Windows install proof
 
 `release-install.ts` installs the tarballs of `release.json`, after checking their digests, with
-npm into a fresh folder, offline and against a registry that cannot answer, so every package comes
-from its checked tarball. It then runs the installed `temrax doctor` through npm's command shim
+npm into a fresh folder, offline, against a registry that cannot answer and without lifecycle
+scripts, so every package comes from its checked tarball; each installed package must hold exactly
+the checked file list. The pack step refuses a shipped package with an install script, so a user's
+install runs none either. It then runs the installed `temrax doctor` through npm's command shim
 with a fresh helper store: the helper check provisions the keeper from the installed platform
 package and supervises one job through it to a confirmed end, and the launcher check supervises a
 process tree. Its twin installs the same tarballs without the platform package; the same check must
@@ -94,6 +96,14 @@ no administrator. The proof is a smoke test of the installation, not the qualifi
   publishes. Only `publish` requests `id-token: write`; it runs on `ubuntu-latest` (trusted
   publishing needs GitHub-hosted runners) in the environment `npm-release`, installs no package
   tools and reads no secret. Every action is pinned to a commit.
+
+`check-workflows` (`scripts/release-workflows.ts`) reads the workflows line by line, so both
+release workflows keep to a plain subset of YAML in which a line means what it shows: plain keys,
+plain or single-quoted values, flow lists of plain words and `|` blocks; a quoted key, an escape, a
+flow mapping, an anchor, an alias, a tag, a folded or continued value is refused. The commands that
+prove and publish must be whole command lines, and a publication is named by exactly two: the dry
+run, and the publication in job `publish`. Beyond these rules, the text of both release workflows is
+pinned by its SHA-256 in the same file: a change to either workflow changes the checker with it.
 
 Both workflows pack at the same commit with the same tools, so a candidate and its final tag on
 that commit produce the same tarball digests; the digests in the two run summaries are compared

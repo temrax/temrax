@@ -86,6 +86,7 @@ export interface Manifest {
   readonly engines?: { readonly node?: string };
   readonly os?: readonly string[];
   readonly cpu?: readonly string[];
+  readonly scripts?: Readonly<Record<string, string>>;
   readonly dependencies?: Dependencies;
   readonly peerDependencies?: Dependencies;
   readonly optionalDependencies?: Dependencies;
@@ -363,6 +364,16 @@ export function compareFiles(actual: readonly string[], expected: readonly strin
   ];
 }
 
+/** The lifecycle scripts npm runs when it installs or prepares a package. */
+const INSTALL_SCRIPTS = [
+  'preinstall',
+  'install',
+  'postinstall',
+  'preprepare',
+  'prepare',
+  'postprepare',
+];
+
 /** Checks one extracted tarball against its source package. */
 export function checkPacked(
   extracted: string,
@@ -386,6 +397,11 @@ export function checkPacked(
           `${at}: packed ${field} ${dependency} is ${packedSpecs[dependency] ?? 'missing'}`,
         );
   }
+  // A shipped package runs nothing when it is installed; the exact file list keeps out a
+  // `binding.gyp`, which npm would build on its own.
+  for (const script of INSTALL_SCRIPTS)
+    if (packed.scripts?.[script] !== undefined)
+      problems.push(`${at}: packed manifest runs the ${script} script on install`);
   const pins = PLATFORM_PINS.get(at);
   if (pins !== undefined)
     problems.push(...platformContentProblems(extracted, pins).map((line) => `${at}: ${line}`));
@@ -666,7 +682,8 @@ export interface CommandAnswer {
 }
 
 const INTEGRITY = /^sha512-[A-Za-z0-9+/]+={0,2}$/;
-const NOT_FOUND = /^npm (?:error|ERR!) code E404$/m;
+/** npm's error-code line on standard error, in the forms of npm 7 to 11. */
+const ERROR_CODE = /^npm (?:error|ERR!) code (\S+)$/gm;
 
 function jsonOrUndefined(text: string): unknown {
   try {
@@ -688,10 +705,18 @@ export function registryState(answer: CommandAnswer): RegistryState {
   if (answer.status === 0 && text === '') return { published: false };
   if (answer.status === 0 && typeof value === 'string' && INTEGRITY.test(value))
     return { published: true, integrity: value };
-  // Only an exit status counts: npm killed or never started (no status) answered nothing.
-  const code = (value as { error?: { code?: unknown } } | undefined)?.error?.code;
+  // Only an exit status counts: npm killed or never started (no status) answered nothing. A
+  // failure means "not found" only when every error npm names, on either stream, is E404, and
+  // standard output holds nothing but that error.
   const failed = typeof answer.status === 'number' && answer.status !== 0;
-  if (failed && (code === 'E404' || NOT_FOUND.test(answer.stderr))) return { published: false };
+  const stdoutCode = (value as { error?: { code?: unknown } } | undefined)?.error?.code;
+  const stdoutHolds = text === '' ? 'nothing' : stdoutCode === undefined ? 'other' : 'error';
+  const codes = new Set([
+    ...(stdoutHolds === 'error' ? [String(stdoutCode)] : []),
+    ...[...answer.stderr.matchAll(ERROR_CODE)].map((match) => match[1] as string),
+  ]);
+  if (failed && stdoutHolds !== 'other' && codes.size === 1 && codes.has('E404'))
+    return { published: false };
   throw new Error(
     `npm view gave no readable answer (exit ${answer.status}): ${(text || answer.stderr.trim()).slice(0, 400)}`,
   );
