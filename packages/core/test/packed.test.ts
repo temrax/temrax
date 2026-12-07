@@ -55,31 +55,12 @@ test('packed core and schema expose compiled entries to an offline consumer', (t
         recursive: true,
       });
   }
-  for (const schema of [
-    'result-v1.schema.json',
-    'config-v1.schema.json',
-    'config-v2.schema.json',
-    'config-v3.schema.json',
-    'config-v4.schema.json',
-    'config-v5.schema.json',
-    'observer-event-v1.schema.json',
-    'slot-state-v1.schema.json',
-    'verify-contract-head-v1.schema.json',
-    'verify-contract-head-v2.schema.json',
-    'verify-step-v1.schema.json',
-    'verify-base-plan-v1.schema.json',
-    'verify-plan-scaffold-v1.schema.json',
-    'verify-plan-approval-v1.schema.json',
-    'verify-dispatch-v1.schema.json',
-    'verify-step-record-v1.schema.json',
-    'verify-green-record-v1.schema.json',
-    'verify-marker-v1.schema.json',
-    'stack-request-v1.schema.json',
-    'stack-response-v1.schema.json',
-    'verify-result-v1.schema.json',
-    'ci-dispatch-v1.schema.json',
-    'ci-shard-result-v1.schema.json',
-  ])
+  // Every schema file the schema package exports, as the packed package ships it.
+  for (const schema of Object.keys(
+    JSON.parse(readFileSync(join(root, 'packages/schema/package.json'), 'utf8')).exports,
+  )
+    .filter((entry: string) => entry.endsWith('.schema.json'))
+    .map((entry: string) => entry.slice(2)))
     cpSync(join(root, 'packages/schema', schema), join(stage, 'packages/schema', schema));
   const scope = join(stage, 'packages/core/node_modules/@temrax');
   mkdirSync(scope, { recursive: true });
