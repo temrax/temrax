@@ -1,9 +1,9 @@
-// Shared fixtures of the claim 7 tests (claim-7-router.test.ts, claim-7-verify-run.test.ts and
-// claim-7-default-predicate.test.ts): the observer states a repository is put into, the observer
-// step the invented CLI runs during a model call, the byte-exact namespace snapshot, and the real
-// `temrax verify` run of an invented project. The tests are registered in those files and never
-// here: Node's JUnit reporter names the file that registers a case as its file, and that mapping
-// feeds execution evidence (test/support-modules.test.mjs).
+// Shared fixtures of the claim 7 tests (claim-7-router.test.ts, claim-7-verify-run.test.ts,
+// claim-7-verify-replay.test.ts and claim-7-default-predicate.test.ts): the observer states a
+// repository is put into, the observer step the invented CLI runs during a model call, the
+// byte-exact namespace snapshot, and the real `temrax verify` run of an invented project. The tests
+// are registered in those files and never here: Node's JUnit reporter names the file that registers
+// a case as its file, and that mapping feeds execution evidence (test/support-modules.test.mjs).
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';

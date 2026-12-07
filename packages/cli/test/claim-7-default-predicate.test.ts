@@ -1,8 +1,8 @@
 // Claim 7 (REQ-OBS-001, REQ-CORE-011) through `temrax observe`: an invalid record is excluded and
 // disclosed while the delivery is judged as before, and under the default predicate live results of
 // real `temrax verify` runs are bound to a delivery and count only when passed, bound and
-// gate-valid. The other parts of claim 7 are claim-7-router.test.ts and claim-7-verify-run.test.ts;
-// the shared fixtures are in support/claim-7.ts.
+// gate-valid. The other parts of claim 7 are claim-7-router.test.ts, claim-7-verify-run.test.ts and
+// claim-7-verify-replay.test.ts; the shared fixtures are in support/claim-7.ts.
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
