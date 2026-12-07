@@ -69,6 +69,40 @@ test('doctor reports the verify state of a repository from what it read', async 
     reason: 'no_grant',
     detail: { grants: 0, reuse: 'tier_unqualified' },
   });
+  // A configuration before version 5 has no review section to check.
+  assert.deepEqual(
+    report(world).checks.find((entry) => entry.id === 'review.roles.base'),
+    {
+      id: 'review.roles.base',
+      status: 'not_run',
+      reason: 'review_unconfigured',
+      detail: { version: 4 },
+    },
+  );
+});
+
+test('REQ-REVIEW-011 probe: doctor names a role list of the base configuration the family policy always skips', async (t) => {
+  const world = makeWorld(t, {
+    config: {
+      schemaVersion: 5,
+      router: { assignments: [{ role: 'review-of-claude', profiles: ['toy-gpt'] }] },
+      models: [
+        { id: 'toy-gpt', provider: 'openai', family: 'gpt', model: 'toy-model', effort: 'high' },
+      ],
+    },
+    candidateFiles: PROJECT,
+  });
+  assert.equal(await run(doctor(world), world.host), EXIT.domainBlocked);
+  assert.deepEqual(
+    report(world).checks.find((entry) => entry.id === 'review.roles.base'),
+    {
+      id: 'review.roles.base',
+      status: 'blocked',
+      reason: 'role_entries_skipped',
+      detail: { roles: [{ role: 'review-of-claude', policy: null, skipped: ['toy-gpt'] }] },
+    },
+  );
+  assert.ok(report(world).operatorSteps.some((step) => step.includes('review-of-claude')));
 });
 
 test('the configuration of the named base is read, not the checkout head', async (t) => {

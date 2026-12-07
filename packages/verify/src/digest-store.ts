@@ -6,6 +6,7 @@
 import { sha256 } from './canonical.ts';
 import {
   blobBytes,
+  decodeText,
   gitText,
   objectIdPattern,
   objectTypes,
@@ -29,9 +30,18 @@ export function isDigestName(digest: string): boolean {
   return digestName.test(digest);
 }
 
+// `check-ref-format` reads nothing but the name: a store's ref, once found well formed, is not
+// checked again for the same store with the same repository, Git executable and ref.
+const wellFormed = new WeakMap<DigestStore, string>();
+
 export async function checkStoreRef(store: DigestStore, broken: BrokenStore): Promise<void> {
-  const answer = await runGit(store, ['check-ref-format', store.ref]);
-  if (answer.code !== 0 || !store.ref.startsWith('refs/')) throw new VerifyRefusal(broken);
+  const checked = [store.repository, store.git, store.ref].join('\0');
+  if (wellFormed.get(store) !== checked) {
+    const answer = await runGit(store, ['check-ref-format', store.ref]);
+    if (answer.code !== 0) throw new VerifyRefusal(broken);
+    wellFormed.set(store, checked);
+  }
+  if (!store.ref.startsWith('refs/')) throw new VerifyRefusal(broken);
 }
 
 /** The commit the ref names, `null` before the first write; anything else is broken. */
@@ -39,21 +49,36 @@ export async function readStoreTip(
   store: DigestStore,
   broken: BrokenStore,
 ): Promise<string | null> {
-  // A symbolic ref, even one whose target is missing (which `for-each-ref` skips), is broken.
-  const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
-  if (symbolic.code !== 1) throw new VerifyRefusal(broken);
-  const listing = await gitText(store, [
+  // A symbolic ref is broken, also one whose target is missing (`for-each-ref` skips it) or names a
+  // missing object (the listing fails): Git is asked whenever the listing alone does not decide.
+  const refuseSymbolic = async () => {
+    const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
+    if (symbolic.code !== 1) throw new VerifyRefusal(broken);
+  };
+  const answer = await runGit(store, [
     'for-each-ref',
     '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)',
     store.ref,
   ]);
+  let listing: string | null = null;
+  try {
+    if (answer.code === 0) listing = decodeText(answer.stdout);
+  } catch {
+    // Not UTF-8 text: decided below like a failed listing.
+  }
+  if (listing === null) {
+    await refuseSymbolic();
+    throw new VerifyRefusal('git_failed');
+  }
   for (const line of listing.split('\n')) {
     const [name, object, type, target] = line.split('\0');
     if (name !== store.ref) continue;
+    // A symbolic ref whose target exists is listed with that target.
     if (target) throw new VerifyRefusal(broken);
     if (type !== 'commit' || !objectIdPattern.test(object ?? '')) throw new VerifyRefusal(broken);
     return object!;
   }
+  await refuseSymbolic();
   return null;
 }
 

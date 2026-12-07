@@ -950,3 +950,38 @@ test('doctor reports a slot state location that is no real folder instead of ski
     [['slots', 'blocked', 'state_unreadable']],
   );
 });
+
+test('REQ-REVIEW-011 probe: doctor names a role list of --config-dir the family policy always skips', async (t) => {
+  const world = makeWorld(t);
+  const folder = join(world.root, 'toy-installation');
+  mkdirSync(folder);
+  const configure = (familyPolicy: unknown[]) =>
+    writeFileSync(
+      join(folder, 'temrax.config.json'),
+      JSON.stringify({
+        schemaVersion: 5,
+        router: { assignments: [{ role: 'review-of-claude', profiles: ['toy-gpt'] }] },
+        models: [
+          { id: 'toy-gpt', provider: 'openai', family: 'gpt', model: 'toy-model', effort: 'high' },
+        ],
+        review: { familyPolicy },
+      }),
+    );
+  // The faulty role list: its role has no family policy, so every entry is skipped.
+  configure([]);
+  assert.equal(await run(['doctor', '--config-dir', folder], world.host), EXIT.domainBlocked);
+  assert.deepEqual(find(report(world), 'review.roles'), {
+    id: 'review.roles',
+    status: 'blocked',
+    reason: 'role_entries_skipped',
+    detail: { roles: [{ role: 'review-of-claude', policy: null, skipped: ['toy-gpt'] }] },
+  });
+  assert.ok(report(world).operatorSteps.some((step) => step.includes('review-of-claude')));
+  // Its twin names a policy for the role and passes.
+  configure([{ role: 'review-of-claude', policy: 'other-family' }]);
+  assert.equal(await run(['doctor', '--config-dir', folder], world.host), EXIT.passed);
+  assert.equal(find(report(world), 'review.roles')?.status, 'passed');
+  // Without the option there is no review check.
+  await run(['doctor'], world.host);
+  assert.equal(find(report(world), 'review.roles'), undefined);
+});

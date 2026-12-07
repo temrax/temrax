@@ -1,7 +1,6 @@
 {
   "name": "@temrax/supervisor",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.4.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -50,9 +49,9 @@
     }
   },
   "dependencies": {
-    "@temrax/core": "workspace:0.0.0"
+    "@temrax/core": "workspace:0.4.0"
   },
   "optionalDependencies": {
-    "@temrax/keeper-win32-x64": "workspace:0.0.0"
+    "@temrax/keeper-win32-x64": "workspace:0.4.0"
   }
 }

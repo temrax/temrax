@@ -6,12 +6,12 @@ import { lstatSync } from 'node:fs';
 import { resolve } from 'node:path';
 import type { MarkerStore } from '@temrax/core/evidence';
 import { readCanonicalRecord } from './canonical.ts';
+import { checkStoreRef, readStoreTip } from './digest-store.ts';
 import {
-  blobBytes,
   decodeText,
   gitText,
+  objectContent,
   objectIdPattern,
-  objectTypes,
   runGit,
   type GitRepository,
 } from './git.ts';
@@ -40,32 +40,13 @@ function checkedMarker(text: string): string {
   return text;
 }
 
-async function checkRef(store: GitMarkerStoreInput): Promise<void> {
-  const answer = await runGit(store, ['check-ref-format', store.ref]);
-  if (answer.code !== 0 || !store.ref.startsWith('refs/')) throw broken();
-}
+const checkRef = (store: GitMarkerStoreInput) => checkStoreRef(store, 'marker_store_broken');
 
 /** How often the listing and the ref's path may disagree before the store counts as broken. */
 const readAttempts = 3;
 
 /** The ref's listing: its commit, `null` when Git lists no ref of that name; anything else is broken. */
-async function listTip(store: GitMarkerStoreInput): Promise<string | null> {
-  // A symbolic ref, even one whose target is missing, is broken.
-  const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
-  if (symbolic.code !== 1) throw broken();
-  const listing = await gitText(store, [
-    'for-each-ref',
-    '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)',
-    store.ref,
-  ]);
-  for (const line of listing.split('\n')) {
-    const [name, object, type, target] = line.split('\0');
-    if (name !== store.ref) continue;
-    if (target || type !== 'commit' || !objectIdPattern.test(object ?? '')) throw broken();
-    return object!;
-  }
-  return null;
-}
+const listTip = (store: GitMarkerStoreInput) => readStoreTip(store, 'marker_store_broken');
 
 /** Whether anything is at the ref's loose path, read without following a link. */
 async function pathTaken(store: GitMarkerStoreInput): Promise<boolean> {
@@ -105,10 +86,11 @@ async function readAt(store: GitMarkerStoreInput, tip: string): Promise<string> 
   const entries = listing.split('\0').filter((text) => text.length > 0);
   const match = entries.length === 1 ? entryForm.exec(entries[0]!) : null;
   if (match === null) throw broken();
-  const blob = match[1]!;
-  // The mode says blob; the object itself must be one (a forged tree can name a tag).
-  if ((await objectTypes(store, [blob])).get(blob) !== 'blob') throw broken();
-  const text = decodeText(await blobBytes(store, blob));
+  // The mode says blob; the object itself must be one (a forged tree can name a tag). Its type and
+  // bytes are read together.
+  const content = await objectContent(store, match[1]!);
+  if (content?.type !== 'blob') throw broken();
+  const text = decodeText(content.bytes);
   try {
     readCanonicalRecord(text, 'marker');
   } catch {

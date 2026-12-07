@@ -49,12 +49,13 @@ import {
   type PolicyState,
 } from './execution-record.ts';
 import {
+  commitIndex,
   isTreeIntact,
   isWorkingTreeClean,
   resolveCommit,
   trackedEntries,
   untrackedEntries,
-  untrackedFiles,
+  type CommitIndex,
   type GitRepository,
   type TrackedEntry,
 } from './git.ts';
@@ -368,12 +369,14 @@ function holdsIgnoreFile(checkout: string, entry: string): boolean {
  * outputs and report: what a step writes as its result is not its input. A report taken over is put
  * back on disk from the store, so later steps find and bind what its original left there.
  * Steps read untracked files although the tree does not hold them (record 0004 decision 5: no input
- * unbound).
+ * unbound). `entries` is the list of every untracked entry (`CommitIndex.untrackedEntries`) read
+ * right before, with nothing written in between; the files themselves are read here.
  */
-async function untrackedState(
+function untrackedState(
   context: RunContext,
   own: readonly string[],
-): Promise<{ readonly digest: string; readonly unbound: boolean }> {
+  entries: readonly string[],
+): { readonly digest: string; readonly unbound: boolean } {
   const checkout = context.input.checkout;
   const items: [string, string][] = [];
   let unbound = false;
@@ -397,8 +400,7 @@ async function untrackedState(
       for (const name of readdirSync(file).sort()) visit(path + '/' + name);
     else items.push([path, 'special']);
   };
-  for (const entry of await untrackedEntries(checkout, context.binding.head))
-    visit(entry.replace(/\/$/u, ''));
+  for (const entry of entries) visit(entry.replace(/\/$/u, ''));
   items.sort(([one], [two]) => (one < two ? -1 : one > two ? 1 : 0));
   return { digest: sha256(canonicalJson(items)), unbound };
 }
@@ -717,6 +719,22 @@ interface RunContext {
 }
 
 /**
+ * One moment of the binding check, right before or right after a dispatch. One index of the bound
+ * commit serves every untracked listing of the moment, each listing reading the working tree anew;
+ * `entries` keeps the check's own list of every untracked entry once it was read.
+ */
+interface Moment {
+  readonly when: 'before' | 'after';
+  readonly index: CommitIndex;
+  entries: readonly string[] | null;
+}
+
+/** A moment of the check; its index is made at the first listing and removed by `index.close()`. */
+function openMoment(context: RunContext, when: Moment['when']): Moment {
+  return { when, index: commitIndex(context.input.checkout, context.binding.head), entries: null };
+}
+
+/**
  * Whether the checkout and the profile are still what the binding names: `null`, or why not. At the
  * start the working tree must be exactly clean (as at admission); before and after each dispatch it
  * must hold the bound head and tree, and its only untracked, not ignored files are the outputs and
@@ -725,10 +743,11 @@ interface RunContext {
  */
 async function boundState(
   context: RunContext,
-  moment: 'start' | 'before' | 'after',
+  at: 'start' | Moment,
 ): Promise<'tree_changed' | 'profile_changed' | null> {
   const { input, binding } = context;
   const checkout = input.checkout;
+  const moment = at === 'start' ? at : at.when;
   if (moment !== 'after') {
     let profile: string;
     try {
@@ -739,7 +758,7 @@ async function boundState(
     if (profile !== binding.profile) return 'profile_changed';
   }
   if ((await resolveCommit(checkout, 'HEAD')) !== binding.head) return 'tree_changed';
-  if (moment === 'start') {
+  if (at === 'start') {
     if (!(await isWorkingTreeClean(checkout, binding.head))) return 'tree_changed';
     // Every untracked entry as Git lists it without any ignore rule, wholly untracked folders as one
     // entry: what a step adds beyond it is checked for ignore files of its own below.
@@ -750,7 +769,7 @@ async function boundState(
   const allowed = [...context.written];
   const outside = (path: string) =>
     !allowed.some((written) => path === written || path.startsWith(written + '/'));
-  const files = await untrackedFiles(checkout, binding.head);
+  const files = await at.index.untrackedFiles();
   if (files.some(outside)) return 'tree_changed';
   // An ignore file the run did not start with could hide what a step wrote: only the ignore files
   // the run started with may make a new untracked file invisible to the check above. A new ignore
@@ -758,8 +777,9 @@ async function boundState(
   // beyond it. A new folder holding one is foreign too, unless rules from outside it, which it
   // cannot change, already ignore it whole (Git then lists neither it nor a file below it among the
   // untracked entries it does not ignore): its own ignore file hides nothing more.
-  const shown = new Set(await untrackedFiles(checkout, binding.head, true));
-  for (const entry of await untrackedEntries(checkout, binding.head)) {
+  const shown = new Set(await at.index.untrackedFiles(true));
+  at.entries = await at.index.untrackedEntries();
+  for (const entry of at.entries) {
     if (context.baseline.has(entry) || !holdsIgnoreFile(checkout.repository, entry)) continue;
     if (!entry.endsWith('/')) return 'tree_changed';
     if (shown.has(entry) || files.some((path) => path.startsWith(entry))) return 'tree_changed';
@@ -944,17 +964,26 @@ async function dispatchOnce(
   if (step.needs.window && context.hold?.window !== true)
     return { kind: 'blocked', attempt: null, reason: 'window_missing', stop: false };
   // The binding is checked once the hold is there, right before the command starts, on every attempt.
-  const before = await boundState(context, 'before');
-  if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
-  // Every path the step may write is checked right before anything is removed, on every attempt:
-  // an earlier attempt may have left a link on the way.
-  if (!writable.every((path) => pathIsSafe(checkout, context.tracked, path)))
-    return { kind: 'blocked', attempt: null, reason: 'output_unsafe', stop: attempt > 1 };
-  prepareOutputs(checkout, step.outputs, report?.path ?? null);
-  for (const path of writable) context.written.add(path);
+  const checkBefore = openMoment(context, 'before');
+  let entriesBefore: readonly string[];
+  try {
+    const before = await boundState(context, checkBefore);
+    if (before !== null) return { kind: 'blocked', attempt: null, reason: before, stop: true };
+    // Every path the step may write is checked right before anything is removed, on every attempt:
+    // an earlier attempt may have left a link on the way.
+    if (!writable.every((path) => pathIsSafe(checkout, context.tracked, path)))
+      return { kind: 'blocked', attempt: null, reason: 'output_unsafe', stop: attempt > 1 };
+    prepareOutputs(checkout, step.outputs, report?.path ?? null);
+    for (const path of writable) context.written.add(path);
+    // Stale outputs were removed after the check listed the untracked entries: listed again.
+    entriesBefore = await checkBefore.index.untrackedEntries();
+  } finally {
+    await checkBefore.index.close();
+  }
+  // The files are read once the moment's index is gone: the temporary folder may lie in the checkout.
+  const inputsBefore = untrackedState(context, writable, entriesBefore);
 
   const environment = { ...hold.environment, ...input.environment };
-  const inputsBefore = await untrackedState(context, writable);
   const dispatch: Dispatch = {
     schemaVersion: 1,
     kind: 'dispatch',
@@ -1021,14 +1050,26 @@ async function dispatchOnce(
     context.locked.push(hold.acquisition);
     context.hold = null;
   }
-  const tree = ended
-    ? (await boundState(context, 'after')) === null
-      ? 'intact'
-      : 'changed'
-    : 'unknown';
+  const checkAfter = openMoment(context, 'after');
+  let tree: ExecutionRecordV2['tree'];
+  let entriesAfter: readonly string[] | null;
+  try {
+    tree = ended
+      ? (await boundState(context, checkAfter)) === null
+        ? 'intact'
+        : 'changed'
+      : 'unknown';
+    // Nothing is written between the check's list of the untracked entries and the inputs below,
+    // so the check's own list serves.
+    entriesAfter = ended
+      ? (checkAfter.entries ?? (await checkAfter.index.untrackedEntries()))
+      : null;
+  } finally {
+    await checkAfter.index.close();
+  }
   // The inputs right after the command, beside those right before it: an original whose inputs
-  // moved while it ran is never taken over.
-  const after = ended ? await untrackedState(context, writable) : null;
+  // moved while it ran is never taken over. The files are read once the moment's index is gone.
+  const after = entriesAfter === null ? null : untrackedState(context, writable, entriesAfter);
   const execution: ExecutionRecordV2 = {
     schemaVersion: 2,
     inputs:
@@ -1234,18 +1275,22 @@ async function reuseOriginal(
     return null;
   };
   if (step.resources.length > 0) return fresh('inputs_changed');
-  if ((await boundState(context, 'before')) !== null) return null;
   const checkout = input.checkout.repository;
   const writable = [...step.outputs, ...(report === null ? [] : [report.path])].map(trimmed);
-  // The journal folder is read again for every decision: another run may have added to it.
-  const index = await indexJournals(
-    input.journal,
-    input.run,
-    input.store,
-    context.records!.approvals,
-  );
-  if (index === null) return fresh('journal_unreadable');
-  const state = await untrackedState(context, writable);
+  const check = openMoment(context, 'before');
+  let index: Awaited<ReturnType<typeof indexJournals>>;
+  let entries: readonly string[];
+  try {
+    if ((await boundState(context, check)) !== null) return null;
+    // The journal folder is read again for every decision: another run may have added to it.
+    index = await indexJournals(input.journal, input.run, input.store, context.records!.approvals);
+    if (index === null) return fresh('journal_unreadable');
+    entries = await check.index.untrackedEntries();
+  } finally {
+    await check.index.close();
+  }
+  // The files are read once the moment's index is gone, as before a dispatch.
+  const state = untrackedState(context, writable, entries);
   if (state.unbound) return fresh('inputs_unbound');
   const outputs =
     step.outputs.length === 0 ? null : outputManifest(checkout, step.outputs, report?.path ?? null);

@@ -1,0 +1,183 @@
+/**
+ * The records review and the gate decide from (REQ-GATE-003): records only, never comment text.
+ * Each kind has its own schema and version; `docs/design/governance-records.md` describes them.
+ */
+export type GovernanceRecordKind = 'verdict' | 'role-result' | 'acceptance' | 'gate-decision';
+export type ReadProfile = 'strict' | 'non-strict';
+export type Billing = 'api' | 'subscription';
+
+/** One declared model author of the candidate: author, co-author or writer (REQ-REVIEW-002). */
+export interface DeclaredAuthor {
+  readonly kind: 'author' | 'co-author' | 'writer';
+  readonly family: string;
+  readonly model: string;
+}
+/** What a review job is bound to (REQ-REVIEW-005); object IDs share one length. */
+export interface ReviewBinding {
+  /** The repository's name at its VCS, such as `owner/name`. */
+  readonly repository: string;
+  readonly pullRequest: number;
+  readonly base: string;
+  /** The pull request head the job reviewed. */
+  readonly head: string;
+  /** The router's view hash and the sorted, unique paths of the view on either side. */
+  readonly view: { readonly sha256: string; readonly paths: readonly string[] };
+  /** SHA-256 of the retained original diff. */
+  readonly diff: string;
+  /** SHA-256 of the exact request text (the router's `requestSha256`). */
+  readonly request: string;
+  /** SHA-256 of each attachment, in the router's order. */
+  readonly attachments: readonly string[];
+  /** Items of the view the reviewer could not read, sorted by item. */
+  readonly omissions: readonly {
+    readonly item: string;
+    readonly reason: 'excluded' | 'redacted' | 'unreadable';
+  }[];
+  /** The declared author set, sorted by kind, family and model, at least one. */
+  readonly authors: readonly DeclaredAuthor[];
+  readonly assignment: { readonly role: string; readonly round: number };
+}
+/** A switch of the router between attempts: of billing on one profile, or to the next profile. */
+export interface ProfileSwitch {
+  readonly kind: 'billing' | 'model';
+  readonly reason: 'unavailable' | 'credit_exhausted' | 'spending_limit';
+  readonly from: { readonly profile: string; readonly billing: Billing };
+  readonly to: { readonly profile: string; readonly billing: Billing };
+}
+/** The model profile the job asked for, the one it ran on, and every switch between them. */
+export interface ReviewerProfile {
+  readonly requested: string;
+  readonly used: {
+    readonly id: string;
+    readonly provider: string;
+    readonly family: string;
+    readonly model: string;
+    readonly effort: string;
+  };
+  readonly switches: readonly ProfileSwitch[];
+}
+/** The router job and SHA-256 of the bytes of its `result.json`. */
+export interface JobReference {
+  readonly id: string;
+  readonly result: string;
+}
+interface ReviewRecordBase {
+  readonly schemaVersion: 1;
+  readonly binding: ReviewBinding;
+  readonly profile: ReviewerProfile;
+  readonly job: JobReference;
+  /** The read confinement the job ran under. */
+  readonly readProfile: ReadProfile;
+  /**
+   * The place of a team attestation and the person's account (REQ-GATE-013, REQ-TEAM-004); version
+   * 1 holds only `null`.
+   */
+  readonly team: null;
+}
+/** A review verdict (REQ-REVIEW-005, -006, -008, -014); it holds counts, never finding text. */
+export interface Verdict extends ReviewRecordBase {
+  readonly kind: 'verdict';
+  readonly familyMode: 'cross-family' | 'single-family';
+  readonly verdictLine: 'VERDICT: APPROVE' | 'VERDICT: REQUEST_CHANGES';
+  readonly findings: { readonly blocker: number; readonly major: number; readonly minor: number };
+}
+/** The result of a QA or role job, with the domain state the router read (REQ-REVIEW-013). */
+export interface RoleResult extends ReviewRecordBase {
+  readonly kind: 'role-result';
+  readonly operation: 'qa' | 'role';
+  readonly state: 'finished' | 'owner_needed' | 'blocked';
+}
+/**
+ * An approver's acceptance of a state (REQ-GATE-004, -005, REQ-PROD-016). It names no model: a
+ * model never writes one. `provenance` says how it was made; in version 1 only by an interactive
+ * command, where the approver's identity is a text rule.
+ */
+export interface Acceptance {
+  readonly schemaVersion: 1;
+  readonly kind: 'acceptance';
+  readonly approver: { readonly account: string };
+  readonly repository: string;
+  readonly accepted: {
+    readonly head: string;
+    readonly tree: string;
+    /** Sorted by `id`: the digest of the accepted image state of each surface. */
+    readonly surfaces: readonly { readonly id: string; readonly image: string }[];
+  };
+  /** SHA-256 of the contract head the acceptance is for. */
+  readonly contract: string;
+  readonly acceptedAt: string;
+  readonly provenance: 'interactive-text-rule';
+}
+export type GateOutcome = 'merge' | 'block' | 'would-merge' | 'would-block';
+export type Disclosure =
+  'non-strict-read-review' | 'observing-no-merge-guarantee' | 'same-family-review';
+/** A structured reason of a block (REQ-CORE-012); the gate owns the codes. */
+export interface BlockReason {
+  readonly code: string;
+  readonly role: string | null;
+  readonly surface: string | null;
+  /** The digest of the record the reason is about. */
+  readonly record: string | null;
+}
+/**
+ * One gate decision (REQ-GATE-001, -008, -016, -019). It holds no time, so a replay of the same
+ * inputs gives the same record and digest.
+ */
+export interface GateDecision {
+  readonly schemaVersion: 1;
+  readonly kind: 'gate-decision';
+  readonly decision: GateOutcome;
+  readonly effectLevel: 'observing' | 'required';
+  readonly subject: {
+    readonly repository: string;
+    readonly pullRequest: number;
+    readonly base: string;
+    readonly head: string;
+    /** The merge tree the decision is for. */
+    readonly tree: string;
+  };
+  /** Every input by digest; the lists sorted and unique. */
+  readonly inputs: {
+    readonly contract: string;
+    readonly configuration: string;
+    readonly diff: string;
+    /** The bound verify result, or `null` without one. */
+    readonly verify: string | null;
+    readonly verdicts: readonly string[];
+    readonly results: readonly string[];
+    readonly acceptances: readonly string[];
+  };
+  /** The required set the gate derived from contract head, configuration and diff. */
+  readonly required: {
+    /** Sorted by role; each required by a path class, by risk tags, or both. */
+    readonly assignments: readonly {
+      readonly role: string;
+      readonly paths: boolean;
+      readonly tags: readonly string[];
+    }[];
+    /** The sorted, unique surfaces that need an acceptance. */
+    readonly acceptances: readonly string[];
+  };
+  readonly disclosures: readonly Disclosure[];
+  /** Sorted by code, role, surface and record; empty exactly for a merge. */
+  readonly reasons: readonly BlockReason[];
+}
+export interface GovernanceRecords {
+  readonly verdict: Verdict;
+  readonly 'role-result': RoleResult;
+  readonly acceptance: Acceptance;
+  readonly 'gate-decision': GateDecision;
+}
+export type GovernanceRecord = GovernanceRecords[GovernanceRecordKind];
+export type GovernanceRecordRefusalCode =
+  'invalid_json' | 'invalid_document' | 'unsupported_version' | 'secret_value';
+
+export class GovernanceRecordRefusal extends Error {
+  readonly code: GovernanceRecordRefusalCode;
+
+  constructor(code: GovernanceRecordRefusalCode) {
+    super(code);
+    this.name = 'GovernanceRecordRefusal';
+    this.code = code;
+  }
+}

@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Governance record: QA or role result, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "kind": {
+      "const": "role-result"
+    },
+    "binding": {
+      "$ref": "#/$defs/binding"
+    },
+    "profile": {
+      "$ref": "#/$defs/profile"
+    },
+    "job": {
+      "$ref": "#/$defs/job"
+    },
+    "readProfile": {
+      "$ref": "#/$defs/readProfile"
+    },
+    "operation": {
+      "enum": ["qa", "role"]
+    },
+    "state": {
+      "enum": ["finished", "owner_needed", "blocked"]
+    },
+    "team": {
+      "type": "null"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "binding",
+    "profile",
+    "job",
+    "readProfile",
+    "operation",
+    "state",
+    "team"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "objectId": {
+      "type": "string",
+      "pattern": "^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "repository": {
+      "type": "string",
+      "pattern": "^(?=.{1,200}$)[A-Za-z0-9][A-Za-z0-9._-]*(?:/[A-Za-z0-9][A-Za-z0-9._-]*)*$"
+    },
+    "model": {
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f]{1,256}$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*$"
+    },
+    "omissionItem": {
+      "type": "string",
+      "pattern": "^(?:base|candidate):(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*/?$"
+    },
+    "jobId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+    },
+    "positive": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "readProfile": {
+      "enum": ["strict", "non-strict"]
+    },
+    "billing": {
+      "enum": ["api", "subscription"]
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "$ref": "#/$defs/repository"
+        },
+        "pullRequest": {
+          "$ref": "#/$defs/positive"
+        },
+        "base": {
+          "$ref": "#/$defs/objectId"
+        },
+        "head": {
+          "$ref": "#/$defs/objectId"
+        },
+        "view": {
+          "type": "object",
+          "properties": {
+            "sha256": {
+              "$ref": "#/$defs/digest"
+            },
+            "paths": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/path"
+              },
+              "minItems": 0,
+              "maxItems": 50000
+            }
+          },
+          "required": ["sha256", "paths"],
+          "additionalProperties": false
+        },
+        "diff": {
+          "$ref": "#/$defs/digest"
+        },
+        "request": {
+          "$ref": "#/$defs/digest"
+        },
+        "attachments": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/digest"
+          },
+          "minItems": 0,
+          "maxItems": 256
+        },
+        "omissions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "item": {
+                "$ref": "#/$defs/omissionItem"
+              },
+              "reason": {
+                "enum": ["excluded", "redacted", "unreadable"]
+              }
+            },
+            "required": ["item", "reason"],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 50000
+        },
+        "authors": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": ["author", "co-author", "writer"]
+              },
+              "family": {
+                "$ref": "#/$defs/identifier"
+              },
+              "model": {
+                "$ref": "#/$defs/model"
+              }
+            },
+            "required": ["kind", "family", "model"],
+            "additionalProperties": false
+          },
+          "minItems": 1,
+          "maxItems": 64
+        },
+        "assignment": {
+          "type": "object",
+          "properties": {
+            "role": {
+              "$ref": "#/$defs/identifier"
+            },
+            "round": {
+              "$ref": "#/$defs/positive"
+            }
+          },
+          "required": ["role", "round"],
+          "additionalProperties": false
+        }
+      },
+      "required": [
+        "repository",
+        "pullRequest",
+        "base",
+        "head",
+        "view",
+        "diff",
+        "request",
+        "attachments",
+        "omissions",
+        "authors",
+        "assignment"
+      ],
+      "additionalProperties": false
+    },
+    "side": {
+      "type": "object",
+      "properties": {
+        "profile": {
+          "$ref": "#/$defs/identifier"
+        },
+        "billing": {
+          "$ref": "#/$defs/billing"
+        }
+      },
+      "required": ["profile", "billing"],
+      "additionalProperties": false
+    },
+    "profile": {
+      "type": "object",
+      "properties": {
+        "requested": {
+          "$ref": "#/$defs/identifier"
+        },
+        "used": {
+          "type": "object",
+          "properties": {
+            "id": {
+              "$ref": "#/$defs/identifier"
+            },
+            "provider": {
+              "$ref": "#/$defs/identifier"
+            },
+            "family": {
+              "$ref": "#/$defs/identifier"
+            },
+            "model": {
+              "$ref": "#/$defs/model"
+            },
+            "effort": {
+              "$ref": "#/$defs/identifier"
+            }
+          },
+          "required": ["id", "provider", "family", "model", "effort"],
+          "additionalProperties": false
+        },
+        "switches": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "kind": {
+                "enum": ["billing", "model"]
+              },
+              "reason": {
+                "enum": ["unavailable", "credit_exhausted", "spending_limit"]
+              },
+              "from": {
+                "$ref": "#/$defs/side"
+              },
+              "to": {
+                "$ref": "#/$defs/side"
+              }
+            },
+            "required": ["kind", "reason", "from", "to"],
+            "additionalProperties": false
+          },
+          "minItems": 0,
+          "maxItems": 64
+        }
+      },
+      "required": ["requested", "used", "switches"],
+      "additionalProperties": false
+    },
+    "job": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/jobId"
+        },
+        "result": {
+          "$ref": "#/$defs/digest"
+        }
+      },
+      "required": ["id", "result"],
+      "additionalProperties": false
+    }
+  }
+}

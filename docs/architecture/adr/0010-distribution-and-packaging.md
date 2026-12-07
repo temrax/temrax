@@ -38,4 +38,6 @@ The owner sets the cut-off at the start of M1 after a trial extraction. Use a ma
 
 The GitHub and npm organizations are named `temrax`. Publish no placeholder before the trademark search. Complete the search before the first npm package. Use the existing account with a protected noreply address. The rights holder is The Temrax Authors. Record 0017 sets the target platforms. Releases name the qualified versions and platforms.
 
+Note of 2026-12-07: the trademark search that this record requires before the first npm package is complete, and the owner cleared the name TEMRAX as the product mark.
+
 Temrax development uses pnpm workspaces and Prettier. User projects have no pnpm requirement. Delivery packages settle export tooling, cross-package exports, release tooling, changelog format and CI publication. The startup procedure applies until the procedure package can be used.

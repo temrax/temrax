@@ -287,19 +287,11 @@ export async function isWorkingTreeClean(target: GitRepository, commit: string) 
   if (await holdsSpecialEntry(target, entries)) return false;
   // Untracked files and folders (empty ones too) are named against a fresh index read from the
   // commit's tree.
-  const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+  const index = commitIndex(target, commit);
   try {
-    const index = join(folder, 'index');
-    await gitText(target, ['read-tree', commit], undefined, index);
-    const others = await gitText(
-      target,
-      ['ls-files', '--others', '--directory', '--exclude-per-directory=.gitignore', '-z'],
-      undefined,
-      index,
-    );
-    return others.length === 0;
+    return (await index.untrackedFiles(true)).length === 0;
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await index.close();
   }
 }
 
@@ -327,7 +319,9 @@ async function holdsSpecialEntry(target: GitRepository, entries: readonly TreeEn
 /**
  * Whether the commit's tree is still on disk exactly, as `isWorkingTreeClean` checks it, without
  * the check for untracked files: the outputs and reports of verification's own steps are untracked
- * and may be there. Verification checks it right before and after each dispatch.
+ * and may be there. Verification checks it right before and after each dispatch. The tree is listed
+ * anew on every call, like the working tree: Git does not check that an object's bytes hash to its
+ * name, so a list read earlier can differ from what the object files name now.
  */
 export async function isTreeIntact(target: GitRepository, commit: string) {
   const staged = await runGit(target, ['diff-index', '--cached', '--quiet', commit]);
@@ -339,60 +333,78 @@ export async function isTreeIntact(target: GitRepository, commit: string) {
 }
 
 /**
- * The untracked files in the working tree that the `.gitignore` files of the working tree do not
- * ignore, each by its path as Git names it, against a fresh index read from the commit's tree (the
- * repository's own index and exclude files are not read, as in `isWorkingTreeClean`). Empty folders
- * are not listed.
+ * The untracked listings of one moment of a check, against one fresh index read from the commit's
+ * tree in a temporary folder of its own (the repository's own index and exclude files are not read,
+ * as in `isWorkingTreeClean`). Git reads the tree into it once, at the first listing; `ls-files`
+ * never writes an index, so every listing reads the working tree anew against exactly the commit's
+ * tree, as one against an index read right before it would.
  */
-export async function untrackedFiles(
-  target: GitRepository,
-  commit: string,
-  folders = false,
-): Promise<readonly string[]> {
-  const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
-  try {
-    const index = join(folder, 'index');
-    await gitText(target, ['read-tree', commit], undefined, index);
-    const others = await gitText(
-      target,
-      [
-        'ls-files',
-        '--others',
-        ...(folders ? ['--directory'] : []),
-        '--exclude-per-directory=.gitignore',
-        '-z',
-      ],
-      undefined,
-      index,
-    );
-    return others.split('\0').filter((path) => path.length > 0);
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
+export interface CommitIndex {
+  /**
+   * The untracked files that the `.gitignore` files of the working tree do not ignore, each by its
+   * path as Git names it. Empty folders are not listed; with `folders`, a folder that holds nothing
+   * tracked is one entry ending in `/`, an empty one too.
+   */
+  untrackedFiles(folders?: boolean): Promise<readonly string[]>;
+  /**
+   * Every untracked entry with no ignore rule applied: files by path, and a folder that holds
+   * nothing tracked as one entry ending in `/` (so an ignored dependency folder is one entry).
+   */
+  untrackedEntries(): Promise<readonly string[]>;
+  /** Removes the temporary folder; a later listing refuses. */
+  close(): Promise<void>;
 }
 
-/**
- * Every untracked entry of the working tree with no ignore rule applied, against a fresh index read
- * from the commit's tree: files by path, and a folder that holds nothing tracked as one entry ending
- * in `/` (so an ignored dependency folder is one entry).
- */
+export function commitIndex(target: GitRepository, commit: string): CommitIndex {
+  let folder: Promise<string> | null = null;
+  let closed = false;
+  const indexFile = async () => {
+    if (closed) throw new Error('The commit index is closed');
+    const pending = (folder ??= (async () => {
+      const created = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+      try {
+        await gitText(target, ['read-tree', commit], undefined, join(created, 'index'));
+      } catch (error) {
+        await rm(created, { recursive: true, force: true });
+        throw error;
+      }
+      return created;
+    })());
+    return join(await pending, 'index');
+  };
+  const others = async (options: readonly string[]) =>
+    (
+      await gitText(
+        target,
+        ['ls-files', '--others', ...options, '-z'],
+        undefined,
+        await indexFile(),
+      )
+    )
+      .split('\0')
+      .filter((path) => path.length > 0);
+  return {
+    untrackedFiles: (folders = false) =>
+      others([...(folders ? ['--directory'] : []), '--exclude-per-directory=.gitignore']),
+    untrackedEntries: () => others(['--directory']),
+    async close() {
+      closed = true;
+      const created = await folder?.catch(() => null);
+      if (created) await rm(created, { recursive: true, force: true });
+    },
+  };
+}
+
+/** Every untracked entry of the working tree with no ignore rule applied, as `CommitIndex` lists it. */
 export async function untrackedEntries(
   target: GitRepository,
   commit: string,
 ): Promise<readonly string[]> {
-  const folder = await mkdtemp(join(tmpdir(), 'temrax-verify-index-'));
+  const index = commitIndex(target, commit);
   try {
-    const index = join(folder, 'index');
-    await gitText(target, ['read-tree', commit], undefined, index);
-    const others = await gitText(
-      target,
-      ['ls-files', '--others', '--directory', '-z'],
-      undefined,
-      index,
-    );
-    return others.split('\0').filter((path) => path.length > 0);
+    return await index.untrackedEntries();
   } finally {
-    await rm(folder, { recursive: true, force: true });
+    await index.close();
   }
 }
 
@@ -553,13 +565,36 @@ export async function objectTypes(
   return types;
 }
 
+/**
+ * The real type (never peeled) and the bytes of one object, read together by one `cat-file --batch`;
+ * `null` when the object is missing. The answer must be exactly the header that names the object,
+ * then as many bytes as the header says, then a line feed.
+ */
+export async function objectContent(
+  target: GitRepository,
+  object: string,
+): Promise<{ readonly type: string; readonly bytes: Buffer } | null> {
+  if (!objectIdPattern.test(object)) throw new VerifyRefusal('git_failed');
+  const answer = await runGit(target, ['cat-file', '--batch'], Buffer.from(object + '\n', 'utf8'));
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  const output = answer.stdout;
+  const lineEnd = output.indexOf(0x0a);
+  if (lineEnd < 0) throw new VerifyRefusal('git_failed');
+  const header = decodeText(output.subarray(0, lineEnd));
+  if (header === object + ' missing' && output.length === lineEnd + 1) return null;
+  const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
+  if (!match || match[1] !== object) throw new VerifyRefusal('git_failed');
+  const start = lineEnd + 1;
+  const end = start + Number(match[3]);
+  if (output.length !== end + 1 || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
+  return { type: match[2]!, bytes: output.subarray(start, end) };
+}
+
 /** The bytes of an object that is a blob itself; anything else (a tag, a tree) refuses. */
 export async function blobBytes(target: GitRepository, blob: string): Promise<Buffer> {
-  if ((await objectTypes(target, [blob])).get(blob) !== 'blob')
-    throw new VerifyRefusal('git_failed');
-  const answer = await runGit(target, ['cat-file', 'blob', blob]);
-  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
-  return answer.stdout;
+  const content = await objectContent(target, blob);
+  if (content?.type !== 'blob') throw new VerifyRefusal('git_failed');
+  return content.bytes;
 }
 
 /** Whether a line (counted from 1) of a versioned regular text file at a commit exists and is not blank. */
