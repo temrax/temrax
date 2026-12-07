@@ -685,6 +685,13 @@ const pathForms: readonly FormRow[] = [
   ['with an escaped slash', new RawToken('"a\\/b"'), ok],
   ['with a lone surrogate', 'a' + character(0xdbff), bad],
   ['a number', 7, bad],
+  ['with U+2028 inside', 'docs/a' + character(0x2028) + 'b.md', bad],
+  ['with U+2029 inside', 'docs/a' + character(0x2029) + 'b.md', bad],
+  ['ending with U+2028', 'docs/a' + character(0x2028), bad],
+  ['starting with U+2029', character(0x2029) + 'docs/a', bad],
+  ['only U+2028', character(0x2028), bad],
+  ['with an escaped U+2028', new RawToken(`"a${escaped(0x2028)}b"`), bad],
+  ['with an escaped U+2029', new RawToken(`"a${escaped(0x2029)}b"`), bad],
 ];
 
 const omissionForms: readonly FormRow[] = [
@@ -715,6 +722,13 @@ const omissionForms: readonly FormRow[] = [
   ['with a backslash', 'base:a\\b', bad],
   ['with a tab', 'base:a' + character(9), bad],
   ['with a lone surrogate', 'base:a' + character(0xd834), bad],
+  ['file with U+2028 inside', 'base:src/a' + character(0x2028) + 'b.ts', bad],
+  ['file with U+2029 inside', 'candidate:src/a' + character(0x2029) + 'b.ts', bad],
+  ['folder with U+2028 inside', 'candidate:a' + character(0x2028) + 'b/', bad],
+  ['folder with U+2028 before the slash', 'base:src' + character(0x2028) + '/', bad],
+  ['folder with U+2029 before the slash', 'candidate:src' + character(0x2029) + '/', bad],
+  ['folder of U+2029 only', 'base:' + character(0x2029) + '/', bad],
+  ['with an escaped U+2028', new RawToken(`"base:a${escaped(0x2028)}"`), bad],
 ];
 
 const identifierForms: readonly FormRow[] = [
@@ -771,6 +785,11 @@ const modelForms: readonly FormRow[] = [
   ['with a lone low surrogate', 'm' + character(0xdc00), bad],
   ['with a reversed pair', 'm' + character(0xdc00) + character(0xd800), bad],
   ['a number', 1, bad],
+  ['with a paragraph separator', 'm' + character(0x2029), ok],
+  ['with both separators inside', 'Model' + character(0x2028) + 'A' + character(0x2029) + '1', ok],
+  ['only a line separator', character(0x2028), ok],
+  ['with an escaped line separator', new RawToken(`"m${escaped(0x2028)}"`), ok],
+  ['with an escaped paragraph separator', new RawToken(`"m${escaped(0x2029)}"`), ok],
 ];
 
 const jobForms: readonly FormRow[] = [
@@ -1218,6 +1237,7 @@ const reviewRows: readonly Row[] = [
   ...on('profile.used.effort', 'effort', identifierForms.slice(10, 14)),
   ...on('profile.used.model', 'used model', modelForms.slice(0, 3)),
   ...on('profile.used.model', 'used model', modelForms.slice(16, 20)),
+  ...on('profile.used.model', 'used model', modelForms.slice(-5)),
   ['profile with an extra field', { 'profile.extra': 1 }, bad],
   ['profile without switches', { 'profile.switches': absent }, bad],
   ['profile without requested', { 'profile.requested': absent }, bad],

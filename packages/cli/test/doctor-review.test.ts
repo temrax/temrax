@@ -151,9 +151,10 @@ function repositoryWith(t: TestContext, configuration: unknown): string {
 // The verify checks of doctor with the launcher not qualified: no adapter and no helper starts.
 async function baseChecks(t: TestContext, configuration: unknown) {
   const steps: string[] = [];
-  const host = { platform: process.platform, environment: { PATH: process.env.PATH } } as Host;
+  // Without a qualified launcher the verify checks read only the platform and the environment.
+  const host = { platform: process.platform, environment: { PATH: process.env.PATH } };
   const checks = await verifyChecks(
-    host,
+    host as unknown as Host,
     { candidate: { repository: repositoryWith(t, configuration), git: gitExecutable }, base: null },
     false,
     () => {

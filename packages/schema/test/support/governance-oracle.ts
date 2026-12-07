@@ -230,6 +230,8 @@ const timestampForm =
   /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:\.[0-9]{1,9})?Z$/;
 const modelForbidden = /[\x00-\x1f\x7f]/;
 const pathForbidden = /[\x00-\x1f\x7f\\:*?"<>|]/;
+// Line and paragraph separator: refused in a path, allowed in a model.
+const pathForbiddenSeparators = [String.fromCharCode(0x2028), String.fromCharCode(0x2029)];
 const largestSafeInteger = 2n ** 53n - 1n;
 
 function isRepository(value: string): boolean {
@@ -245,6 +247,7 @@ function isModel(value: string): boolean {
 function isPath(value: string): boolean {
   const length = characterCount(value);
   if (length < 1 || length > 1024 || pathForbidden.test(value)) return false;
+  if (pathForbiddenSeparators.some((separator) => value.includes(separator))) return false;
   return value.split('/').every((segment) => segment !== '' && segment !== '.' && segment !== '..');
 }
 
