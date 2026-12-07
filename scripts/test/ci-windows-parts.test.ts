@@ -127,7 +127,7 @@ test('partition proof: duplicates, missing, foreign and empty parts are refused'
   assert.match(partitionProblem([], suite)!, /not a list/);
   assert.match(
     partitionProblem(
-      Array.from({ length: 9 }, () => suite),
+      Array.from({ length: MAX_PARTS + 1 }, () => suite),
       suite,
     )!,
     /not a list/,

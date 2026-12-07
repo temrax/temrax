@@ -26,6 +26,7 @@ import {
 } from '../ci/plan.ts';
 import { queueProblem } from '../ci/queue-rules.ts';
 import type { RepositoryTree } from '../ci/select.ts';
+import { MAX_PARTS } from '../ci/windows-parts.ts';
 
 const SHA = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
@@ -488,10 +489,12 @@ test('gate: Linux tests must be a sorted list of test files, and only with test-
     gate(needsOf(withoutPart), 'merge_group').problems.join('\n'),
     /names Linux tests but does not require test-part/,
   );
-  assert.equal(linuxPartsOf(null), 3);
+  assert.equal(linuxPartsOf(null), 5);
   assert.equal(linuxPartsOf(['test/a.test.mjs']), 1);
   assert.equal(linuxPartsOf(Array.from({ length: 16 }, (_, at) => `test/${at}.test.mjs`)), 2);
-  assert.equal(linuxPartsOf(Array.from({ length: 99 }, (_, at) => `test/${at}.test.mjs`)), 3);
+  assert.equal(linuxPartsOf(Array.from({ length: 45 }, (_, at) => `test/${at}.test.mjs`)), 3);
+  // A selection never gets the parts of the whole suite, however long it is.
+  assert.equal(linuxPartsOf(Array.from({ length: 999 }, (_, at) => `test/${at}.test.mjs`)), 3);
 });
 
 test('plan: a run that owes Windows gives every package test file to exactly one part', async () => {
@@ -505,6 +508,24 @@ test('plan: a run that owes Windows gives every package test file to exactly one
   assert.equal(windowsPartsOutput(text), '');
   const admission = await plan(pullRequestEvent(), sources());
   assert.equal(admission.windowsParts, null);
+});
+
+test('gate: the plan contract and the matrices carry the most Windows parts and the whole-suite Linux parts', async () => {
+  const contract = await plan(mergeGroupEvent(), sources({ changes: ['packages/toy/src/toy.ts'] }));
+  const parts = Array.from({ length: MAX_PARTS }, (_, at) => [`packages/toy/test/${at}.test.ts`]);
+  const widest = { ...contract, windowsParts: parts };
+  assert.equal(typeof readContract(JSON.stringify(widest)), 'object');
+  assert.deepEqual(gate(needsOf(widest), 'merge_group').problems, []);
+  assert.deepEqual(JSON.parse(windowsMatrixOutput(widest)), {
+    part: Array.from({ length: MAX_PARTS }, (_, at) => at + 1),
+    parts: [MAX_PARTS],
+  });
+  const whole = { ...contract, linuxTests: null };
+  assert.deepEqual(JSON.parse(testMatrixOutput(whole)), {
+    line: ['24.12', '26'],
+    part: [1, 2, 3, 4, 5],
+    parts: [5],
+  });
 });
 
 test('gate: Windows parts must match the plan outputs, exist exactly with the job, and be disjoint', async () => {
@@ -526,7 +547,7 @@ test('gate: Windows parts must match the plan outputs, exist exactly with the jo
     [[toy], [toy]],
     [[toy, 'packages/toy/test/b.test.ts']],
     [['scripts/test/x.test.ts']],
-    Array.from({ length: 9 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
+    Array.from({ length: MAX_PARTS + 1 }, (_, at) => [`packages/toy/test/${at}.test.ts`]),
     'packages/toy/test/toy.test.ts',
   ])
     assert.match(

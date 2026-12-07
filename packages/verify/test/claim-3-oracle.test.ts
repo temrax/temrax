@@ -1,6 +1,6 @@
 // Counter-test of claim 3, written from the contract texts alone; the expected states, the toy
-// obligations and the fakes are in support/claim-3-oracle.ts. Scenarios: grant states, bytes, ignored
-// files, inputs that move while the command runs.
+// obligations and the fakes are in support/claim-3-oracle.ts. Scenarios: grant states and ignored
+// files; bytes and inputs that move while the command runs are in claim-3-oracle-5.test.ts.
 import assert from 'node:assert/strict';
 import {
   appendFileSync,
@@ -12,13 +12,10 @@ import {
 } from 'node:fs';
 import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
-import { temporaryFolder, toyFiles } from './support/world.ts';
+import { temporaryFolder } from './support/world.ts';
 import {
-  type Admitted,
   type Grant,
   outputsFolder,
-  groupsOf,
-  type Action,
   scenario,
   check,
   type Scenario,
@@ -73,40 +70,6 @@ test('claim 3 oracle: grant states and their twin', async (t) => {
   await step(t, s, 'grant/again', () => s.execute('again', full, grant({})));
 });
 
-test('claim 3 oracle: one byte inside and outside the declared scopes', async (t) => {
-  const s = await scenario(
-    t,
-    ['build', 'alpha', 'beta', 'scopeless'],
-    groupsOf('beta', 'scopeless'),
-  );
-  const reuse = { reuse: { grant: s.grant, resume: null } };
-  // A tracked shared runner configuration, outside every declared scope, that any step may read.
-  await s.moveHead({ 'toy-runner.json': '{"timeout":10}\n' }, 'Toy shared runner configuration');
-  await step(t, s, 'bytes/A', async () => s.execute('A', await s.admit()));
-  const docs = toyFiles()['docs/toy.md'] + 'More.\n';
-  let head: Admitted | null = null;
-  await step(t, s, 'bytes/outside', async () => {
-    await s.moveHead({ 'docs/toy.md': docs.replace('More.', 'More!') }, 'Toy docs byte');
-    head = await s.admit();
-    return s.execute('outside', head, reuse);
-  });
-  await step(t, s, 'bytes/outside-twin', () => s.execute('outside-twin', head!, reuse));
-  await step(t, s, 'bytes/config', async () => {
-    await s.moveHead({ 'toy-runner.json': '{"timeout":20}\n' }, 'Toy configuration byte');
-    head = await s.admit();
-    return s.execute('config', head, reuse);
-  });
-  await step(t, s, 'bytes/config-twin', () => s.execute('config-twin', head!, reuse));
-  await step(t, s, 'bytes/inside', async () => {
-    await s.moveHead({ 'toy/src/beta.ts': 'export const beta = 5;\n' }, 'Toy beta byte');
-    return s.execute('inside', await s.admit(), reuse);
-  });
-  await step(t, s, 'bytes/flip', async () => {
-    await s.moveHead({ 'toy/src/beta.ts': 'export const beta = broken;\n' }, 'Toy beta flip');
-    return s.execute('flip', await s.admit(['toy-alpha', 'toy-scopeless']), reuse);
-  });
-});
-
 test('claim 3 oracle: ignored files and a step own outputs', async (t) => {
   const s = await scenario(t, ['build', 'alpha', 'beta']);
   const reuse = { reuse: { grant: s.grant, resume: null } };
@@ -146,14 +109,4 @@ test('claim 3 oracle: ignored files and a step own outputs', async (t) => {
       else unlinkSync(link);
     }
   });
-});
-
-test('claim 3 oracle: inputs that move while the command runs', async (t) => {
-  const s = await scenario(t, ['build', 'alpha']);
-  const reuse = { reuse: { grant: s.grant, resume: null } };
-  const alphaRun = await s.admit(['toy-beta']);
-  const touch = { script: { alpha: ['touch'] as Action[] } };
-  await step(t, s, 'during/A', () => s.execute('A', alphaRun, touch));
-  await step(t, s, 'during/after', () => s.execute('after', alphaRun, { ...reuse, ...touch }));
-  await step(t, s, 'during/twin', () => s.execute('twin', alphaRun, { ...reuse, ...touch }));
 });
