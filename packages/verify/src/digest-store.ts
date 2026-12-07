@@ -29,9 +29,18 @@ export function isDigestName(digest: string): boolean {
   return digestName.test(digest);
 }
 
+// `check-ref-format` reads nothing but the name: a store's ref, once found well formed, is not
+// checked again for the same store with the same repository, Git executable and ref.
+const wellFormed = new WeakMap<DigestStore, string>();
+
 export async function checkStoreRef(store: DigestStore, broken: BrokenStore): Promise<void> {
-  const answer = await runGit(store, ['check-ref-format', store.ref]);
-  if (answer.code !== 0 || !store.ref.startsWith('refs/')) throw new VerifyRefusal(broken);
+  const checked = [store.repository, store.git, store.ref].join('\0');
+  if (wellFormed.get(store) !== checked) {
+    const answer = await runGit(store, ['check-ref-format', store.ref]);
+    if (answer.code !== 0) throw new VerifyRefusal(broken);
+    wellFormed.set(store, checked);
+  }
+  if (!store.ref.startsWith('refs/')) throw new VerifyRefusal(broken);
 }
 
 /** The commit the ref names, `null` before the first write; anything else is broken. */
@@ -39,9 +48,6 @@ export async function readStoreTip(
   store: DigestStore,
   broken: BrokenStore,
 ): Promise<string | null> {
-  // A symbolic ref, even one whose target is missing (which `for-each-ref` skips), is broken.
-  const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
-  if (symbolic.code !== 1) throw new VerifyRefusal(broken);
   const listing = await gitText(store, [
     'for-each-ref',
     '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)',
@@ -50,10 +56,15 @@ export async function readStoreTip(
   for (const line of listing.split('\n')) {
     const [name, object, type, target] = line.split('\0');
     if (name !== store.ref) continue;
+    // A symbolic ref whose target exists is listed with that target.
     if (target) throw new VerifyRefusal(broken);
     if (type !== 'commit' || !objectIdPattern.test(object ?? '')) throw new VerifyRefusal(broken);
     return object!;
   }
+  // `for-each-ref` skips a symbolic ref whose target is missing: a ref it does not list must not be
+  // symbolic either, or the store is broken.
+  const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
+  if (symbolic.code !== 1) throw new VerifyRefusal(broken);
   return null;
 }
 
