@@ -127,5 +127,6 @@ test('configuration works from packed JavaScript and schemas across the installe
   const manifest = JSON.parse(
     readFileSync(join(consumer, 'node_modules/@temrax/core/package.json'), 'utf8'),
   );
-  assert.equal(manifest.dependencies['@temrax/schema'], '0.0.0');
+  const { version } = JSON.parse(readFileSync(join(root, 'packages/schema/package.json'), 'utf8'));
+  assert.equal(manifest.dependencies['@temrax/schema'], version);
 });

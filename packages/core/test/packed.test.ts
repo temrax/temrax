@@ -71,6 +71,8 @@ test('packed core and schema expose compiled entries to an offline consumer', (t
       ['pack', '--pack-destination', '../../../consumer'],
       join(stage, 'packages', name),
     );
+  // The version the workspace carries: 0.0.0 until a release sets it, then the release version.
+  const { version } = JSON.parse(readFileSync(join(root, 'packages/core/package.json'), 'utf8'));
   writeFileSync(join(consumer, 'package.json'), '{"private":true,"type":"module"}');
   command(
     'npm',
@@ -82,15 +84,15 @@ test('packed core and schema expose compiled entries to an offline consumer', (t
       '--no-fund',
       '--cache',
       './empty-cache',
-      './temrax-schema-0.0.0.tgz',
-      './temrax-core-0.0.0.tgz',
+      `./temrax-schema-${version}.tgz`,
+      `./temrax-core-${version}.tgz`,
     ],
     consumer,
   );
   const installed = JSON.parse(
     readFileSync(join(consumer, 'node_modules/@temrax/core/package.json'), 'utf8'),
   );
-  assert.equal(installed.dependencies['@temrax/schema'], '0.0.0');
+  assert.equal(installed.dependencies['@temrax/schema'], version);
   assert.match(installed.exports['.'].types, /\.d\.ts$/);
   assert.match(installed.exports['.'].default, /\.js$/);
   assert.match(installed.exports['./config'].types, /\.d\.ts$/);
