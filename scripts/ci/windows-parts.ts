@@ -19,7 +19,7 @@
 import { globSync } from 'node:fs';
 
 /** The parts the plan may give; the job's limit of 10 minutes holds the slowest part. */
-export const MAX_PARTS = 8;
+export const MAX_PARTS = 16;
 /** The weight of a test file with no measured time: above most measured files. */
 export const UNKNOWN_MS = 30_000;
 /** The test files a Windows part runs at once: `--test-concurrency` in ci.yml. */
