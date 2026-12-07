@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "kind": "acceptance",
+  "approver": {
+    "account": "Toy.Owner_2"
+  },
+  "repository": "toy-org/toy-repo",
+  "accepted": {
+    "head": "2222222222222222222222222222222222222222",
+    "tree": "9999999999999999999999999999999999999999",
+    "surfaces": [
+      {
+        "id": "toy-panel",
+        "image": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      {
+        "id": "toy-view",
+        "image": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      }
+    ]
+  },
+  "contract": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+  "acceptedAt": "2026-12-07T21:40:00.123Z",
+  "provenance": "interactive-text-rule"
+}

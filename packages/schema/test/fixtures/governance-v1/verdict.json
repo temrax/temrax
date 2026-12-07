@@ -1,0 +1,99 @@
+{
+  "schemaVersion": 1,
+  "kind": "verdict",
+  "binding": {
+    "repository": "toy-org/toy-repo",
+    "pullRequest": 7,
+    "base": "1111111111111111111111111111111111111111",
+    "head": "2222222222222222222222222222222222222222",
+    "view": {
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333",
+      "paths": [
+        "packages/toy/src/alpha.ts",
+        "packages/toy/src/beta.ts",
+        "packages/toy/test/alpha.test.ts"
+      ]
+    },
+    "diff": "4444444444444444444444444444444444444444444444444444444444444444",
+    "request": "5555555555555555555555555555555555555555555555555555555555555555",
+    "attachments": [
+      "6666666666666666666666666666666666666666666666666666666666666666",
+      "6666666666666666666666666666666666666666666666666666666666666666"
+    ],
+    "omissions": [
+      {
+        "item": "base:.env",
+        "reason": "excluded"
+      },
+      {
+        "item": "candidate:packages/toy/keys/",
+        "reason": "redacted"
+      }
+    ],
+    "authors": [
+      {
+        "kind": "author",
+        "family": "claude",
+        "model": "claude-toy-1"
+      },
+      {
+        "kind": "writer",
+        "family": "claude",
+        "model": "claude-toy-2"
+      }
+    ],
+    "assignment": {
+      "role": "review-of-claude",
+      "round": 2
+    }
+  },
+  "profile": {
+    "requested": "toy-primary",
+    "used": {
+      "id": "toy-fallback",
+      "provider": "openai",
+      "family": "gpt",
+      "model": "gpt-toy-3",
+      "effort": "xhigh"
+    },
+    "switches": [
+      {
+        "kind": "billing",
+        "reason": "credit_exhausted",
+        "from": {
+          "profile": "toy-primary",
+          "billing": "api"
+        },
+        "to": {
+          "profile": "toy-primary",
+          "billing": "subscription"
+        }
+      },
+      {
+        "kind": "model",
+        "reason": "unavailable",
+        "from": {
+          "profile": "toy-primary",
+          "billing": "subscription"
+        },
+        "to": {
+          "profile": "toy-fallback",
+          "billing": "subscription"
+        }
+      }
+    ]
+  },
+  "job": {
+    "id": "toy-job.7",
+    "result": "7777777777777777777777777777777777777777777777777777777777777777"
+  },
+  "readProfile": "strict",
+  "team": null,
+  "familyMode": "cross-family",
+  "verdictLine": "VERDICT: APPROVE",
+  "findings": {
+    "blocker": 0,
+    "major": 1,
+    "minor": 2
+  }
+}

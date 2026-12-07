@@ -1,0 +1,61 @@
+{
+  "schemaVersion": 1,
+  "kind": "gate-decision",
+  "decision": "would-block",
+  "effectLevel": "observing",
+  "subject": {
+    "repository": "toy-org/toy-repo",
+    "pullRequest": 7,
+    "base": "1111111111111111111111111111111111111111",
+    "head": "2222222222222222222222222222222222222222",
+    "tree": "9999999999999999999999999999999999999999"
+  },
+  "inputs": {
+    "contract": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "configuration": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "diff": "4444444444444444444444444444444444444444444444444444444444444444",
+    "verify": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "verdicts": [
+      "0000000000000000000000000000000000000000000000000000000000000000",
+      "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff"
+    ],
+    "results": ["8888888888888888888888888888888888888888888888888888888888888888"],
+    "acceptances": []
+  },
+  "required": {
+    "assignments": [
+      {
+        "role": "review-of-claude",
+        "paths": true,
+        "tags": []
+      },
+      {
+        "role": "second-review",
+        "paths": false,
+        "tags": ["toy-risk", "toy-ui"]
+      }
+    ],
+    "acceptances": ["toy-panel"]
+  },
+  "disclosures": ["non-strict-read-review", "observing-no-merge-guarantee"],
+  "reasons": [
+    {
+      "code": "acceptance_missing",
+      "role": null,
+      "surface": "toy-panel",
+      "record": null
+    },
+    {
+      "code": "assignment_missing",
+      "role": "second-review",
+      "surface": null,
+      "record": null
+    },
+    {
+      "code": "verify_not_valid",
+      "role": null,
+      "surface": null,
+      "record": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    }
+  ]
+}
