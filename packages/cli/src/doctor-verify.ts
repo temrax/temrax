@@ -74,13 +74,20 @@ export function verifyDoctorRequest(
 const refusalCode = (error: unknown) =>
   error instanceof VerifyRefusal || error instanceof ConfigRefusal ? error.code : null;
 
-async function configurationCheck(
-  request: VerifyDoctorRequest,
-): Promise<{ check: Check; configuration: BaseConfiguration | null; commit: string | null }> {
+// `configuration` is what verify may plan with; `read` is the configuration read at the commit even
+// when verify refuses it for a reason of its own (store, adapter, check kinds), so the review check
+// still reports its role lists.
+async function configurationCheck(request: VerifyDoctorRequest): Promise<{
+  check: Check;
+  configuration: BaseConfiguration | null;
+  read: BaseConfiguration | null;
+  commit: string | null;
+}> {
   const id = 'verify.configuration';
   const failed = (reason: string, detail: Record<string, unknown> = {}) => ({
     check: check(id, 'blocked', reason, detail),
     configuration: null,
+    read: null,
     commit: null,
   });
   try {
@@ -104,14 +111,22 @@ async function configurationCheck(
       // The slot state folder verify runs take from this commit.
       slotStateDir: verifyExecutionSettings(config).slots.stateDir,
     };
-    if (settings.store.destination !== 'local')
-      return { ...failed('store_unsupported', detail), commit };
-    if (!isInstalledStack(settings.stack.adapter))
-      return { ...failed('adapter_unknown', detail), commit };
+    const unusable = (reason: string) => ({
+      ...failed(reason, detail),
+      read: configuration,
+      commit,
+    });
+    if (settings.store.destination !== 'local') return unusable('store_unsupported');
+    if (!isInstalledStack(settings.stack.adapter)) return unusable('adapter_unknown');
     // Only the `node` adapter has build and static parts; required kinds of another are refused.
     if (settings.stack.adapter !== 'node' && (settings.stack.checks ?? []).length > 0)
-      return { ...failed('checks_unsupported', detail), commit };
-    return { check: check(id, 'passed', null, detail), configuration, commit };
+      return unusable('checks_unsupported');
+    return {
+      check: check(id, 'passed', null, detail),
+      configuration,
+      read: configuration,
+      commit,
+    };
   } catch (error) {
     const code = refusalCode(error);
     if (code === null) throw error;
@@ -123,8 +138,10 @@ async function configurationCheck(
  * The verify checks for the repository the request names: the configuration at its commit, the
  * installed adapter's `describe`, the runners' qualification of the whole suite and the reuse
  * grants. The adapter runs in the disposable job directory `slot` gives, only when the native
- * launcher passed. The role lists of the same configuration are checked as `review.roles.base`;
- * its operator steps go to `steps`.
+ * launcher passed. The role lists of the configuration read at the commit are checked as
+ * `review.roles.base`, also when verify refuses that configuration for a reason of its own; without
+ * a configuration read the check is not run, with the reason of `verify.configuration`. Its
+ * operator steps go to `steps`.
  */
 export async function verifyChecks(
   host: Host,
@@ -133,12 +150,12 @@ export async function verifyChecks(
   slot: (name: string) => Execution,
   steps: string[],
 ): Promise<Check[]> {
-  const { check: configured, configuration, commit } = await configurationCheck(request);
+  const { check: configured, configuration, read, commit } = await configurationCheck(request);
   const checks: Check[] = [
     configured,
-    configuration === null
-      ? check('review.roles.base', 'not_run', 'configuration_refused')
-      : roleListCheck('review.roles.base', configuration.config, steps),
+    read === null
+      ? check('review.roles.base', 'not_run', configured.reason)
+      : roleListCheck('review.roles.base', read.config, steps),
   ];
   const notRun = (reason: string) => [
     check('verify.adapter', 'not_run', reason),

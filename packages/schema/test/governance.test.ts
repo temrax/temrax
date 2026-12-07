@@ -351,6 +351,23 @@ test('claim 8 bounds: each limit refuses one past it and accepts the limit', () 
 test('claim 8 forms: object IDs, digests, names, paths, items, jobs and models', () => {
   const sha1 = (c: string) => c.repeat(40);
   const sha256 = (c: string) => c.repeat(64);
+  // The line and paragraph separators: the path form of the verify records refuses them, a model
+  // name may hold them.
+  const separators = [String.fromCharCode(0x2028), String.fromCharCode(0x2029)];
+  for (const separator of separators)
+    expectAll('verdict', [
+      [
+        'a separator in a view path',
+        (r) => (r.binding.view.paths = [`a${separator}b.ts`]),
+        'invalid_document',
+      ],
+      [
+        'a separator in an omitted item',
+        (r) => (r.binding.omissions = [{ item: `base:a${separator}b`, reason: 'excluded' }]),
+        'invalid_document',
+      ],
+      ['a separator in a model', (r) => (r.profile.used.model = `toy${separator}model`), 'accept'],
+    ]);
   expectAll('verdict', [
     [
       'SHA-256 object IDs',
