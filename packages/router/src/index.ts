@@ -90,7 +90,14 @@ export {
   releaseRules,
 } from './view/release-rules.ts';
 export type { ReleaseRules, SecurityRules, WithheldReason } from './view/release-rules.ts';
-export { buildView, changedItems, VIEW_FORMAT, ViewRefusal } from './view/view.ts';
+export {
+  buildView,
+  changedItems,
+  isIntactView,
+  VIEW_FORMAT,
+  viewItems,
+  ViewRefusal,
+} from './view/view.ts';
 export type { Change, Omission, ReleasedFile, ReviewView, Side, ViewInput } from './view/view.ts';
 export { bindRequest, carriesRawDiff } from './view/request.ts';
 export type {

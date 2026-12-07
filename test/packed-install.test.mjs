@@ -39,6 +39,7 @@ const folders = [
   'slots',
   'verify',
   'router',
+  'review',
   'cli',
 ];
 // Files beside `src` that a package ships.
