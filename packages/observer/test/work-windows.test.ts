@@ -11,7 +11,17 @@ import {
   stretchesOf,
   type DeliveryMerge,
 } from '../src/index.ts';
-import { git, ID_PATTERN, MAIN, REGISTRY, registry, toy, type Toy } from './support/deliveries.ts';
+import {
+  bareLink,
+  git,
+  hashLink,
+  ID_PATTERN,
+  MAIN,
+  REGISTRY,
+  registry,
+  toy,
+  type Toy,
+} from './support/deliveries.ts';
 
 const settings = { main: MAIN, registry: REGISTRY, idPattern: ID_PATTERN };
 const session = (name: string) => createHash('sha256').update(`toy-session\n${name}`).digest('hex');
@@ -87,6 +97,77 @@ test('registry rows link pull requests to delivery ids that match the pattern wh
     ).map((row) => row.id),
     [],
   );
+});
+
+test('a registry link names the pull request of its target, unless its label names another', () => {
+  const pull = (n: number) => `https://example.invalid/pull/${n}`;
+  const read = (cell: string) =>
+    registryRows(`| TOY.1 | toy | | | ${cell} |`, ID_PATTERN).flatMap((row) => [
+      ...row.pullRequests,
+    ]);
+  assert.deepEqual(read(`[#21](${pull(21)})`), [21]);
+  assert.deepEqual(read(`[22](${pull(22)})`), [22]);
+  assert.deepEqual(read(`[the pull request](${pull(23)})`), [23]);
+  assert.deepEqual(read(`[024](${pull(24)})`), [24]);
+  // A label that names a different number than the target links nothing.
+  assert.deepEqual(read(`[25](${pull(26)})`), []);
+  assert.deepEqual(read(`[#27](${pull(28)})`), []);
+  assert.deepEqual(read(`[#29](${pull(29)}), [30](${pull(31)}), [32](${pull(32)})`), [29, 32]);
+  // A target that names no pull request: only the first form's `#n` label links.
+  assert.deepEqual(read('[#33](../changes/33)'), [33]);
+  assert.deepEqual(read('[34](../changes/34)'), []);
+  assert.deepEqual(read(`[35](${pull(35)}/files)`), []);
+  assert.deepEqual(read(`[36](${pull(36)}?tab=checks)`), []);
+  assert.deepEqual(read(`[37](${pull(0)})`), []);
+  // Text that is no link links nothing.
+  assert.deepEqual(read(`#38 ${pull(38)} [39] (${pull(39)})`), []);
+});
+
+test('merges whose rows use the bare link form count when read again at their own commits', async (t) => {
+  const repo = toy(t);
+  const rows = (...lines: readonly string[]) =>
+    [
+      '| ID | Title | Requirements | Status | PR |',
+      '| --- | --- | --- | --- | --- |',
+      ...lines.map((cells) => `| ${cells} |`),
+      '',
+    ].join('\n');
+  const first = 'TOY.1 | first form | | delivered | ' + hashLink(41);
+  const second = 'TOY.2 | bare form | | delivered | ' + bareLink(42);
+  const mislabelled = 'TOY.3 | mislabelled | | delivered | [44](https://example.invalid/pull/43)';
+  const twice = [
+    'TOY.4 | twice | | delivered | ' + bareLink(45),
+    'TOY.5 | twice | | | ' + bareLink(45),
+  ];
+  const at = (hour: number, minute = 0) =>
+    `2026-01-01T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`;
+  const deliver = (hour: number, number: number, text: string) => {
+    const branch = `toy/pr-${number}`;
+    const folder = repo.worktree(`toy-pr-${number}`, branch, at(hour));
+    repo.commitIn(folder, at(hour, 10), REGISTRY, text, `TOY Row for ${number}`);
+    return repo.squash(branch, at(hour, 30), `TOY Change (#${number})`);
+  };
+  const one = deliver(1, 41, rows(first));
+  const two = deliver(2, 42, rows(first, second));
+  deliver(3, 43, rows(first, second, mislabelled));
+  deliver(4, 45, rows(first, second, mislabelled, ...twice));
+  // A later fix of the mislabelled row does not reach back: rows are read at each merge's commit.
+  repo.write(
+    at(5),
+    REGISTRY,
+    rows(first, second, 'TOY.3 | fixed | | delivered | ' + bareLink(43), ...twice),
+    'TOY.3 Row fixed (#46)',
+  );
+  const read = await readDeliveryMerges(repo.repository, settings);
+  assert.deepEqual(
+    read.merges.map((merge) => [merge.delivery, merge.commit, merge.pullRequest]),
+    [
+      ['TOY.1', one, 41],
+      ['TOY.2', two, 42],
+    ],
+  );
+  // 43 (mislabelled at its merge) and 46 (no row) are unregistered; 45 is linked twice.
+  assert.deepEqual([read.unregistered, read.ambiguous], [2, 1]);
 });
 
 test('a merge that two registry rows link is ambiguous, never given to either', async (t) => {
