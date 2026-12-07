@@ -44,6 +44,10 @@ Core's tests run a stub stack adapter as a child process over stdio, a stub runn
 
 `@temrax/core/ci` holds the provider-neutral `CiAdapter` (REQ-VCS-008; see the [design note](../../docs/design/ci-github-actions.md)): `dispatch(head, obligations)` starts one CI run for verify step IDs at a commit and returns the `ci-dispatch` record the caller keeps; `collect(dispatch, store)` observes that run once and returns `pending` (no run found yet, or not ended) or `completed` with every dispatched obligation once (`passed`, `failed`, or `blocked` with a `CiBlockedReason`) and `green` only for a run that concluded with success and whose every obligation passed with evidence; the accepted evidence is written to `store`. A refused call throws `CiRefusal` with a fixed code and stores nothing. The records are read with `parseCiRecord` from `@temrax/schema/ci`; `@temrax/ci-github-actions` implements the seam for GitHub Actions.
 
+## VCS seam
+
+`@temrax/core/vcs` holds the VCS contract and the commit-status `Ci` contract with their refusal class `AdapterRefusal` (REQ-VCS-001; see the [design note](../../docs/design/vcs-contracts.md)). Domain packages take an `Adapters` value or a `Vcs` as a parameter; the entry layer and the bench supply the adapter. `merge({ id, base, head, tree })` merges or enqueues exactly the bound states and answers `{ outcome: 'merged' | 'enqueued', pull }`; a request whose base, head or tree differs is refused with `base_mismatch`, `head_mismatch` or `tree_mismatch`, and a moved target with `stale_base`. `@temrax/vcs-local` implements the contract for the bench, with or without a merge queue.
+
 ## Project files
 
 `@temrax/core/project-files` holds what stack and runner adapters share without importing each

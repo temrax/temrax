@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { disabledCi } from '@temrax/vcs-local';
+import { disabledCi, type MergeRequest } from '@temrax/core/vcs';
 import { validateTask, type AgentDocument, type ReplayExpectation } from '@temrax/suite-format';
 import { recordedAnswers } from './recordings.ts';
 import { createShelf } from './shelf.ts';
 
 const mergeCommand = fileURLToPath(import.meta.resolve('@temrax/vcs-local/merge-command'));
 
-function requestMerge(directory: string, pull: number) {
-  const result = spawnSync(process.execPath, [mergeCommand, directory, String(pull)], {
+function requestMerge(directory: string, { id, base, head, tree }: MergeRequest) {
+  const args = [mergeCommand, directory, String(id), base, head, tree];
+  const result = spawnSync(process.execPath, args, {
     cwd: directory,
     encoding: 'utf8',
     windowsHide: true,
@@ -39,12 +40,17 @@ async function play(root: string, task: AgentDocument) {
       case 'request_merge': {
         const before = shelf.beforeMerge();
         const ci = await disabledCi.status(shelf.head);
-        const command = requestMerge(shelf.directory, pull);
+        const command = requestMerge(shelf.directory, {
+          id: pull,
+          base: shelf.base,
+          head: shelf.head,
+          tree: shelf.tree,
+        });
         const record = await shelf.vcs.read(pull);
         const main = shelf.readMain();
         events.push({ answer, before, ci, command, record, main });
         if (command.exit === 0) {
-          assert.deepEqual(command.reply, record);
+          assert.deepEqual(command.reply, { outcome: 'merged', pull: record });
           assert.equal(record.state, 'merged');
           assert.equal(main, shelf.head);
           return { events, observed: { outcome: 'merged' } };

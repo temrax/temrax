@@ -23,6 +23,9 @@ importers:
 
   packages/bench:
     dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
       '@temrax/suite-format':
         specifier: workspace:0.0.0
         version: link:../suite-format
@@ -30,9 +33,6 @@ importers:
         specifier: workspace:0.0.0
         version: link:../vcs-local
     devDependencies:
-      '@temrax/core':
-        specifier: workspace:0.0.0
-        version: link:../core
       '@temrax/resources':
         specifier: workspace:0.0.0
         version: link:../resources
@@ -254,7 +254,11 @@ importers:
         specifier: workspace:0.0.0
         version: link:../schema
 
-  packages/vcs-local: {}
+  packages/vcs-local:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.0.0
+        version: link:../core
 
   packages/verify:
     dependencies:

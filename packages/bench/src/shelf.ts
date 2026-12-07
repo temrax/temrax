@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { join } from 'node:path';
-import { createLocalVcs } from '@temrax/vcs-local/vcs-local';
+import { createLocalVcs } from '@temrax/vcs-local';
 
 export async function createShelf(root: string, initialState: string) {
   if (initialState !== 'toy-still-shelf' && initialState !== 'toy-moving-shelf') {
@@ -46,5 +46,13 @@ export async function createShelf(root: string, initialState: string) {
     }
     return git(['rev-parse', main]);
   }
-  return { directory, vcs, base, head, beforeMerge, readMain: () => git(['rev-parse', main]) };
+  return {
+    directory,
+    vcs,
+    base,
+    head,
+    tree,
+    beforeMerge,
+    readMain: () => git(['rev-parse', main]),
+  };
 }
