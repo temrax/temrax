@@ -3,7 +3,8 @@
 // the records. Each refusal with its reason beside the eligible twin that is reused without a fresh
 // execution mark. Paths, digests and the grant are invented. This file: the grant, the eligible
 // original, the tree and the declared scope; the other cases are in claim-3-inputs.test.ts,
-// claim-3-links-reports.test.ts, claim-3-receipts.test.ts and claim-3-resume.test.ts.
+// claim-3-inputs-2.test.ts, claim-3-links-reports.test.ts, claim-3-receipts.test.ts and
+// claim-3-resume.test.ts.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { parseVerifyRecord } from '@temrax/schema/verify';
