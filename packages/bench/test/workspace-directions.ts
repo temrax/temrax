@@ -7,6 +7,7 @@ import { isCallExpression, isStringLiteralLikeNode, type Node } from 'typescript
 interface Component {
   name: string;
   version: string;
+  private?: boolean;
   exports?: Record<string, unknown>;
   dependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
@@ -106,10 +107,11 @@ export function checkWorkspace(root: string, register: string) {
   const packages = join(root, 'packages');
   const { byName, byFolder } = workspace(packages);
   const allowed = readDirections(register);
+  // The release set moves in lockstep; packages outside it keep their own private version.
   assert.equal(
-    new Set([...byName.values()].map((c) => c.version)).size,
+    new Set([...byName.values()].filter((c) => c.private !== true).map((c) => c.version)).size,
     1,
-    'Workspace versions must match',
+    'Release set versions must match',
   );
   for (const component of byName.values()) {
     const targets = allowed.get(blockName(component.name));

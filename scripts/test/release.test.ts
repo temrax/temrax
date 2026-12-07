@@ -765,13 +765,17 @@ test('a release-candidate tag is accepted only where its final tag would be, and
   assert.ok(checkCandidateTag('v0.1.0-rc.1', workspace, current).length > 0);
 });
 
-test('no tag publishes the workspace as it stands', () => {
+test('no tag other than the version of the release set publishes the workspace', () => {
   const set = releaseSet(readWorkspace(root));
   const changelog = readFileSync(join(root, 'CHANGELOG.md'), 'utf8');
+  const version = set[0]?.manifest.version as string;
+  // One lockstep version, no private package, and no package outside the set is in it.
+  assert.ok(set.every(({ manifest }) => manifest.version === version && manifest.private !== true));
+  assert.ok(set.every(({ manifest }) => !/bench|suite-format|vcs-local/.test(manifest.name)));
   const problems = checkTag('v0.0.0', set, changelog);
   assert.ok(problems.includes('0.0.0 is the unreleased workspace version'));
-  assert.ok(problems.some((line) => line.endsWith('is private')));
-  assert.ok(checkTag('v0.1.0', set, changelog).length > 0);
+  assert.ok(problems.some((line) => line.includes('not 0.0.0')));
+  assert.ok(checkTag('v999.0.0', set, changelog).length > 0);
 });
 
 // ---- Shipped files ----

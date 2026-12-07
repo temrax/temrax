@@ -154,7 +154,10 @@ function verifyInstalledEntries(stage, consumer) {
       [],
     );
     for (const name of Object.keys(source.dependencies ?? {}))
-      assert.equal(packed.dependencies[name], source.version);
+      assert.equal(
+        packed.dependencies[name],
+        manifest(join(stage, 'packages', name.replace('@temrax/', ''))).version,
+      );
     assert.deepEqual(Object.keys(packed.exports ?? {}), Object.keys(source.exports ?? {}));
     for (const [key, target] of Object.entries(packed.exports ?? {})) {
       if (typeof target === 'string') {

@@ -24,7 +24,7 @@ importers:
   packages/bench:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/suite-format':
         specifier: workspace:0.0.0
@@ -34,85 +34,85 @@ importers:
         version: link:../vcs-local
     devDependencies:
       '@temrax/resources':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../resources
       '@temrax/runner-pytest':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../runner-pytest
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
       '@temrax/stack-python':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../stack-python
       '@temrax/supervisor':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../supervisor
       '@temrax/verify':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../verify
 
   packages/ci-github-actions:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/cli:
     dependencies:
       '@temrax/ci-github-actions':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../ci-github-actions
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/observer':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../observer
       '@temrax/pricing':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../pricing
       '@temrax/resources':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../resources
       '@temrax/router':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../router
       '@temrax/runner-node':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../runner-node
       '@temrax/runner-playwright':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../runner-playwright
       '@temrax/runner-pytest':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../runner-pytest
       '@temrax/runner-vitest':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../runner-vitest
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
       '@temrax/slots':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../slots
       '@temrax/stack-node':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../stack-node
       '@temrax/stack-python':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../stack-python
       '@temrax/supervisor':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../supervisor
       '@temrax/telemetry':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../telemetry
       '@temrax/verify':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../verify
     devDependencies:
       '@temrax/bench':
@@ -122,7 +122,7 @@ importers:
   packages/core:
     dependencies:
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/keeper-win32-x64: {}
@@ -130,13 +130,13 @@ importers:
   packages/observer:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/pricing':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../pricing
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/pricing: {}
@@ -144,61 +144,61 @@ importers:
   packages/resources:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/router:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/pricing':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../pricing
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
       '@temrax/supervisor':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../supervisor
 
   packages/runner-node:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/runner-playwright:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/runner-pytest:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/runner-vitest:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/schema: {}
@@ -206,31 +206,31 @@ importers:
   packages/slots:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
       '@temrax/supervisor':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../supervisor
 
   packages/stack-node:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/stack-python:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/suite-format: {}
@@ -238,41 +238,41 @@ importers:
   packages/supervisor:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
     optionalDependencies:
       '@temrax/keeper-win32-x64':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../keeper-win32-x64
 
   packages/telemetry:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
 
   packages/vcs-local:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
 
   packages/verify:
     dependencies:
       '@temrax/core':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../core
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
       '@temrax/slots':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../slots
       '@temrax/supervisor':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../supervisor
 
 packages:
