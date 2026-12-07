@@ -128,6 +128,40 @@ test('release.yml runs on final tags only and publishes after the suite and the 
     '        run: echo skipped\n',
   );
   assert.ok(checkReleaseWorkflow(noSuite).some((line) => line.includes('release.ts suite')));
+  // Nothing lets publish run after a failed need, or a failed proof count as passed.
+  const always = changed(
+    releaseYml,
+    '    environment: npm-release\n',
+    '    environment: npm-release\n    if: always()\n',
+  );
+  assert.ok(
+    checkReleaseWorkflow(always).includes('release.yml must make no job or step conditional'),
+  );
+  const skipped = changed(
+    releaseYml,
+    '      - name: Install the tarballs cleanly and start the keeper\n',
+    "      - name: Install the tarballs cleanly and start the keeper\n        if: github.ref_name == 'never'\n",
+  );
+  assert.ok(
+    checkReleaseWorkflow(skipped).includes('release.yml must make no job or step conditional'),
+  );
+  for (const anchor of [
+    '    needs: build\n    runs-on: windows-latest\n',
+    '      - name: Run the suite against the packed packages\n',
+  ]) {
+    const lenient = changed(
+      releaseYml,
+      anchor,
+      anchor.replace(/\n$/, '\n') +
+        (anchor.startsWith('    needs')
+          ? '    continue-on-error: true\n'
+          : '        continue-on-error: true\n'),
+    );
+    assert.ok(
+      checkReleaseWorkflow(lenient).includes('release.yml lets a failed step or job pass'),
+      anchor,
+    );
+  }
   const noTagCheck = changed(
     releaseYml,
     'run: node scripts/release.ts check-tag "$GITHUB_REF_NAME"',
@@ -227,6 +261,22 @@ test('the candidate workflow publishes nothing and runs only on rc tags and read
       '    shell: bash\n        run: git merge-base',
     ),
     /merge-base .* on a tag/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      '    needs: build\n    runs-on: windows-latest\n',
+      '    needs: build\n    if: always()\n    runs-on: windows-latest\n',
+    ),
+    /job windows-install must not have the condition if: always\(\)/,
+  );
+  refused(
+    changed(
+      candidateYml,
+      '      - name: Run the suite against the packed packages\n',
+      '      - name: Run the suite against the packed packages\n        continue-on-error: true\n',
+    ),
+    /lets a failed step or job pass/,
   );
   // The packed suite and the install proof of a candidate are the release's own jobs.
   const drifted = changed(

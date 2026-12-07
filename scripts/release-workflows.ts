@@ -107,6 +107,8 @@ function commonProblems(file: string, text: string, expectedJobs: readonly strin
   const problems: string[] = [];
   for (const [pattern, reason] of FORBIDDEN)
     if (pattern.test(text)) problems.push(`${file} ${reason}`);
+  // A failure that counts as success would let a job that needs the proof run without it.
+  if (/continue-on-error/.test(text)) problems.push(`${file} lets a failed step or job pass`);
   problems.push(...pinProblems(lines).map((line) => `${file}: ${line}`));
   const topLevel = lines.filter((line) => /^\S/.test(line)).map((line) => line.split(':')[0]);
   if (
@@ -171,6 +173,9 @@ export function checkReleaseWorkflow(text: string): string[] {
   const publishLines = found.find((job) => job.name === 'publish')?.lines ?? [];
   if (tokenLines.length !== 1 || !publishLines.includes(tokenLines[0] as string))
     problems.push('release.yml must name id-token exactly once, in job publish');
+  // A condition could run `publish` after a failed need (`always()`) or skip a check: none at all.
+  if (lines.some((line) => /^\s*(?:-\s+)?if:/.test(line)))
+    problems.push('release.yml must make no job or step conditional');
   const build = found.find((job) => job.name === 'build')?.lines ?? [];
   if (!build.includes('        run: node scripts/release.ts check-tag "$GITHUB_REF_NAME"'))
     problems.push('job build must check the tag with scripts/release.ts check-tag');
@@ -240,6 +245,11 @@ export function checkCandidateWorkflow(text: string): string[] {
   const build = found.find((job) => job.name === 'build')?.lines ?? [];
   if (!build.includes(CANDIDATE_BUILD_CONDITION))
     problems.push('job build must skip draft pull requests');
+  // Only `build` has a job condition; the jobs after it run exactly when it passed.
+  for (const job of found)
+    for (const line of job.lines.filter((entry) => /^ {4}if:/.test(entry)))
+      if (job.name !== 'build' || line !== CANDIDATE_BUILD_CONDITION)
+        problems.push(`job ${job.name} must not have the condition ${line.trim()}`);
   // Each tag step: its `- name:` line, then `if:` on a tag, then `shell:`, then the command.
   for (const step of CANDIDATE_TAG_STEPS) {
     const index = build.indexOf('        ' + step);
