@@ -3,6 +3,8 @@ export type VerifyRefusalCode =
   | 'invalid_plan'
   | 'forged_record'
   | 'approval_store_broken'
+  | 'contract_store_broken'
+  | 'invalid_contract'
   | 'store_conflict'
   | 'git_failed'
   | 'candidate_source'

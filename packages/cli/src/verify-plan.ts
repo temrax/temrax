@@ -4,7 +4,7 @@
 // supervisor. Every rule is `@temrax/verify`'s; this module only wires the trusted parts.
 import { lstatSync, mkdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { ConfigRefusal } from '@temrax/core/config';
+import { ConfigRefusal, mergeGovernanceSettings } from '@temrax/core/config';
 import {
   identifyStep,
   stackAdapter,
@@ -19,6 +19,7 @@ import {
   baseConfiguration,
   canonicalJson,
   changedPaths,
+  checkContract,
   planChange,
   resolveCommit,
   treeOf,
@@ -114,6 +115,8 @@ export type PlanStop =
   | 'store_unsupported'
   | 'adapter_unknown'
   | 'checks_unsupported'
+  | 'contract_unauthorized'
+  | 'contract_superseded'
   | 'adapter_refused'
   | 'steps_conflicting'
   | 'selection_unknown'
@@ -236,12 +239,30 @@ export async function checkedBase(
 }
 
 /**
+ * Stops the plan unless the contract head may be a delivery's input: a version-2 head must be its
+ * package's latest authorized revision in the contract store the base's configuration names, judged
+ * with the base's approvers; a version-1 head reads as before.
+ */
+async function checkBoundContract(
+  candidate: GitRepository,
+  configuration: BaseConfiguration,
+  contract: ContractHead,
+): Promise<void> {
+  const ref = configuration.settings.git.contractRef;
+  const store = ref === undefined ? null : { ...candidate, ref };
+  const { approvers } = mergeGovernanceSettings(configuration.config);
+  const check = await checkContract(store, contract, approvers);
+  if (check.outcome === 'refused') throw new PlanStopped(check.reason);
+}
+
+/**
  * The base's configuration and the change plan of the checkout's `HEAD` against `base`, with the
  * step facts of every planned step. Throws `PlanStopped` when there is nothing to count.
  */
 export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const { candidate, base, host } = input;
   const configuration = await checkedBase(candidate, base);
+  await checkBoundContract(candidate, configuration, input.contract);
   const head = await resolveCommit(candidate, 'HEAD');
   if (head === null) throw new PlanStopped('head_unresolved');
   const settings = configuration.settings;

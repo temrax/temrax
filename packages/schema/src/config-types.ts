@@ -109,7 +109,12 @@ export interface EvidenceConfig {
      */
     readonly stateDir?: string;
   };
-  readonly git?: { readonly approvalRef?: string; readonly markerRef?: string };
+  readonly git?: {
+    readonly approvalRef?: string;
+    readonly markerRef?: string;
+    /** Version 5 only: the ref of the contract store. */
+    readonly contractRef?: string;
+  };
   readonly collection?: { readonly recommendAfter?: number };
   readonly store?: { readonly destination?: EvidenceDestination };
   readonly stack?: { readonly adapter?: string; readonly checks?: readonly CheckKind[] };
@@ -122,11 +127,77 @@ export interface EvidenceSettings {
     /** Absent: verify runs use `execution.slots.stateDir`. */
     readonly stateDir?: string;
   };
-  readonly git: { readonly approvalRef: string; readonly markerRef: string };
+  readonly git: {
+    readonly approvalRef: string;
+    readonly markerRef: string;
+    /** Present in version 5 only; without it no contract revision can be authorized. */
+    readonly contractRef?: string;
+  };
   readonly collection: { readonly recommendAfter: number };
   readonly store: { readonly destination: EvidenceDestination };
   /** `checks` absent: no kind required. */
   readonly stack: { readonly adapter: string; readonly checks?: readonly CheckKind[] };
+}
+/** The operating mode of version 5 (REQ-TEAM-001); `team` sets every effect level to `required`. */
+export type OperationMode = 'single-user' | 'team';
+export interface OperationConfig {
+  readonly mode?: OperationMode;
+}
+export type OperationSettings = Required<OperationConfig>;
+/**
+ * The family rule of a review role (REQ-REVIEW-003, -004): `other-family` takes a reviewer from a
+ * family other than every author's, `other-model` any family but a model other than the first
+ * review's whenever the role's list has one, `any` no family rule.
+ */
+export type FamilyPolicy = 'other-family' | 'other-model' | 'any';
+/**
+ * `single-family` is the explicit switch of REQ-REVIEW-014: an `other-family` role then takes a
+ * model of the authors' family that is none of the authors' models.
+ */
+export type FamilyMode = 'cross-family' | 'single-family';
+export type FindingLevel = 'blocker' | 'major' | 'minor';
+export interface FamilyPolicyEntry {
+  readonly role: string;
+  readonly policy: FamilyPolicy;
+}
+/** A path class that needs an assignment of `role` when a change touches it. */
+export interface RequiredReview {
+  readonly role: string;
+  /** `repository` or sorted, unique path prefixes. */
+  readonly paths: 'repository' | readonly string[];
+}
+export interface ReviewConfig {
+  readonly familyMode?: FamilyMode;
+  readonly familyPolicy?: readonly FamilyPolicyEntry[];
+  readonly required?: readonly RequiredReview[];
+  readonly rounds?: number;
+  readonly shortCheck?: boolean;
+  readonly fixLevels?: readonly FindingLevel[];
+  /** A contract risk tag in `tags` requires an assignment of `role` (REQ-REVIEW-009). */
+  readonly second?: { readonly role?: string; readonly tags?: readonly string[] };
+  /** Whether a `non-strict` review may satisfy a required assignment; never by default. */
+  readonly acceptNonStrict?: boolean;
+}
+export interface ReviewSettings {
+  readonly familyMode: FamilyMode;
+  readonly familyPolicy: readonly FamilyPolicyEntry[];
+  readonly required: readonly RequiredReview[];
+  readonly rounds: number;
+  readonly shortCheck: boolean;
+  readonly fixLevels: readonly FindingLevel[];
+  readonly second: { readonly role: string; readonly tags: readonly string[] };
+  readonly acceptNonStrict: boolean;
+}
+export interface MergeGovernanceConfig {
+  /** VCS accounts of this repository's approvers (REQ-GATE-005). */
+  readonly approvers?: readonly string[];
+  readonly gate?: { readonly effectLevel?: EffectLevel };
+  readonly verdict?: { readonly effectLevel?: EffectLevel };
+}
+export interface MergeGovernanceSettings {
+  readonly approvers: readonly string[];
+  readonly gate: { readonly effectLevel: EffectLevel };
+  readonly verdict: { readonly effectLevel: EffectLevel };
 }
 interface SharedSections {
   readonly router?: Partial<RouterConfig>;
@@ -157,7 +228,18 @@ export interface ConfigLayerV4 extends SharedSections {
   readonly execution?: ExecutionConfig;
   readonly evidence?: EvidenceConfig;
 }
-export type ConfigLayer = ConfigLayerV1 | ConfigLayerV2 | ConfigLayerV3 | ConfigLayerV4;
+/** Version 5 equals version 4 plus the operation, review and merge governance sections. */
+export interface ConfigLayerV5 extends SharedSections {
+  readonly schemaVersion: 5;
+  readonly observation?: ObservationConfig;
+  readonly execution?: ExecutionConfig;
+  readonly evidence?: EvidenceConfig;
+  readonly operation?: OperationConfig;
+  readonly review?: ReviewConfig;
+  readonly mergeGovernance?: MergeGovernanceConfig;
+}
+export type ConfigLayer =
+  ConfigLayerV1 | ConfigLayerV2 | ConfigLayerV3 | ConfigLayerV4 | ConfigLayerV5;
 export type ConfigVersion = ConfigLayer['schemaVersion'];
 interface EffectiveSections {
   readonly router: RouterConfig;
@@ -186,8 +268,17 @@ export type EffectiveConfigV4 = ConfigLayerV4 &
     readonly execution: ExecutionSettings;
     readonly evidence: EvidenceSettings;
   };
+export type EffectiveConfigV5 = ConfigLayerV5 &
+  EffectiveSections & {
+    readonly observation: ObservationSettings;
+    readonly execution: ExecutionSettings;
+    readonly evidence: EvidenceSettings;
+    readonly operation: OperationSettings;
+    readonly review: ReviewSettings;
+    readonly mergeGovernance: MergeGovernanceSettings;
+  };
 export type EffectiveConfig =
-  EffectiveConfigV1 | EffectiveConfigV2 | EffectiveConfigV3 | EffectiveConfigV4;
+  EffectiveConfigV1 | EffectiveConfigV2 | EffectiveConfigV3 | EffectiveConfigV4 | EffectiveConfigV5;
 export type ConfigLayerName = 'defaults' | 'project' | 'override' | 'effective';
 export type ConfigRefusalCode =
   | 'invalid_json'

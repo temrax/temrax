@@ -6,17 +6,28 @@ import {
   type ConfigLayer,
   type ConfigLayerName,
   type EffectiveConfig,
+  type MergeGovernanceSettings,
+  type OperationSettings,
+  type ReviewSettings,
+  contractRefDefault,
   evidenceDefaults,
   executionDefaults,
+  mergeGovernanceDefaults,
   observationDefaults,
+  operationDefaults,
+  reviewDefaults,
 } from '@temrax/schema/config';
 import { readConfigSource, validateConfigSource, type ConfigSource } from './config-source.ts';
 
 export {
   ConfigRefusal,
+  contractRefDefault,
   evidenceDefaults,
   executionDefaults,
+  mergeGovernanceDefaults,
   observationDefaults,
+  operationDefaults,
+  reviewDefaults,
   routerReadDefaults,
 } from '@temrax/schema/config';
 export type {
@@ -27,9 +38,19 @@ export type {
   EffectiveConfigV2,
   EffectiveConfigV3,
   EffectiveConfigV4,
+  EffectiveConfigV5,
   EvidenceSettings,
   ExecutionSettings,
+  FamilyMode,
+  FamilyPolicy,
+  FamilyPolicyEntry,
+  FindingLevel,
+  MergeGovernanceSettings,
   ObservationSettings,
+  OperationMode,
+  OperationSettings,
+  RequiredReview,
+  ReviewSettings,
 } from '@temrax/schema/config';
 export type { ConfigSource } from './config-source.ts';
 
@@ -119,6 +140,30 @@ function checkReferences(config: ConfigLayer): void {
   }
 }
 
+/** What the `team` preset sets below the project layer of a version-5 project. */
+export const teamPreset = Object.freeze({
+  evidence: Object.freeze({ verify: Object.freeze({ effectLevel: 'required' }) }),
+  mergeGovernance: Object.freeze({
+    gate: Object.freeze({ effectLevel: 'required' }),
+    verdict: Object.freeze({ effectLevel: 'required' }),
+  }),
+} as const);
+
+/** The operation section of version 5; versions 1 to 4 run as `single-user`. */
+export function operationSettings(config: EffectiveConfig): OperationSettings {
+  return config.schemaVersion === 5 ? config.operation : operationDefaults;
+}
+
+/** The review section of version 5; versions 1 to 4 get the defaults. */
+export function reviewSettings(config: EffectiveConfig): ReviewSettings {
+  return config.schemaVersion === 5 ? config.review : reviewDefaults;
+}
+
+/** The merge governance section of version 5; versions 1 to 4 get the defaults. */
+export function mergeGovernanceSettings(config: EffectiveConfig): MergeGovernanceSettings {
+  return config.schemaVersion === 5 ? config.mergeGovernance : mergeGovernanceDefaults;
+}
+
 /** Pure layer seam. Project and override text must be supplied by a trusted launcher. */
 export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
   checkOptions(layers, ['project', 'override']);
@@ -144,7 +189,19 @@ export function resolveConfig(layers: ConfigLayers = {}): EffectiveConfig {
     merged = mergeObjects(merged, {
       execution: { slots: { ...executionDefaults.slots }, resources: [] },
     });
-  if (version === 4) merged = mergeObjects(merged, { evidence: structuredClone(evidenceDefaults) });
+  if (version >= 4) merged = mergeObjects(merged, { evidence: structuredClone(evidenceDefaults) });
+  if (version === 5) {
+    merged = mergeObjects(merged, {
+      evidence: { git: { contractRef: contractRefDefault } },
+      operation: { ...operationDefaults },
+      review: structuredClone(reviewDefaults),
+      mergeGovernance: structuredClone(mergeGovernanceDefaults),
+    });
+    // The team preset sets every effect level to `required` (REQ-TEAM-001, -006); the project may
+    // state them again, but never `observing`, which the reader refuses in team mode.
+    if (project?.schemaVersion === 5 && project.operation?.mode === 'team')
+      merged = mergeObjects(merged, structuredClone(teamPreset));
+  }
   if (project) merged = mergeObjects(merged, { ...project });
   if (override) merged = mergeObjects(merged, { ...override });
   merged.schemaVersion = version;

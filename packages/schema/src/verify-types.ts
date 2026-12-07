@@ -30,7 +30,8 @@ export interface Criterion {
   readonly id: string;
   readonly tests: readonly string[];
 }
-export interface ContractHead {
+/** Version 1 declares no surfaces and carries no authorization; it is never authorized. */
+export interface ContractHeadV1 {
   readonly schemaVersion: 1;
   readonly kind: 'contract-head';
   readonly package: string;
@@ -39,6 +40,36 @@ export interface ContractHead {
   readonly criteria: readonly Criterion[];
   readonly protective: boolean;
 }
+/**
+ * A declared surface (REQ-PROD-016): the paths it covers, the committed accepted image state, and
+ * how it is guarded. `regression` runs the comparison as the named criterion of the head; `owner`
+ * needs an approver's acceptance of a new or changed surface.
+ */
+export interface Surface {
+  readonly id: string;
+  readonly mode: 'regression' | 'owner';
+  /** Sorted, unique path prefixes. */
+  readonly paths: readonly string[];
+  /** Sorted, unique path prefixes of the committed accepted image state. */
+  readonly baseline: readonly string[];
+  /** A criterion ID of the same head; required in `regression` mode. */
+  readonly criterion: string | null;
+}
+/** Who authorized a contract revision; a model is never an approver. */
+export type ContractAuthorizer =
+  | { readonly role: 'architect'; readonly profile: string | null }
+  | { readonly role: 'approver'; readonly account: string };
+/** Version 2: version 1 plus surfaces, and the revision with its authorizer. */
+export interface ContractHeadV2 extends Omit<ContractHeadV1, 'schemaVersion'> {
+  readonly schemaVersion: 2;
+  readonly surfaces: readonly Surface[];
+  /** 1 for the first authorized revision of the package. */
+  readonly revision: number;
+  /** SHA-256 of the preceding revision's head; `null` exactly at revision 1. */
+  readonly previous: string | null;
+  readonly authorizer: ContractAuthorizer;
+}
+export type ContractHead = ContractHeadV1 | ContractHeadV2;
 /** A command as data; `tool` names an executable the core resolves from trusted settings. */
 export interface StepCommand {
   readonly tool: string;

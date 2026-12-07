@@ -19,12 +19,14 @@
     "./config-v2.schema.json": "./config-v2.schema.json",
     "./config-v3.schema.json": "./config-v3.schema.json",
     "./config-v4.schema.json": "./config-v4.schema.json",
+    "./config-v5.schema.json": "./config-v5.schema.json",
     "./observer-event": "./src/observer-event.ts",
     "./observer-event-v1.schema.json": "./observer-event-v1.schema.json",
     "./slot-state": "./src/slot-state.ts",
     "./slot-state-v1.schema.json": "./slot-state-v1.schema.json",
     "./verify": "./src/verify.ts",
     "./verify-contract-head-v1.schema.json": "./verify-contract-head-v1.schema.json",
+    "./verify-contract-head-v2.schema.json": "./verify-contract-head-v2.schema.json",
     "./verify-step-v1.schema.json": "./verify-step-v1.schema.json",
     "./verify-base-plan-v1.schema.json": "./verify-base-plan-v1.schema.json",
     "./verify-plan-scaffold-v1.schema.json": "./verify-plan-scaffold-v1.schema.json",
@@ -66,6 +68,7 @@
       "./config-v2.schema.json": "./dist/config-v2.schema.json",
       "./config-v3.schema.json": "./dist/config-v3.schema.json",
       "./config-v4.schema.json": "./dist/config-v4.schema.json",
+      "./config-v5.schema.json": "./dist/config-v5.schema.json",
       "./observer-event": {
         "types": "./dist/src/observer-event.d.ts",
         "default": "./dist/src/observer-event.js"
@@ -81,6 +84,7 @@
         "default": "./dist/src/verify.js"
       },
       "./verify-contract-head-v1.schema.json": "./dist/verify-contract-head-v1.schema.json",
+      "./verify-contract-head-v2.schema.json": "./dist/verify-contract-head-v2.schema.json",
       "./verify-step-v1.schema.json": "./dist/verify-step-v1.schema.json",
       "./verify-base-plan-v1.schema.json": "./dist/verify-base-plan-v1.schema.json",
       "./verify-plan-scaffold-v1.schema.json": "./dist/verify-plan-scaffold-v1.schema.json",
