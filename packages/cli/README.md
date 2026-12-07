@@ -157,9 +157,11 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    could not be learned names why in `gap`: `reason` (`version_call_failed`, `version_unreadable`,
    `installation_unreadable`, `installation_unknown`, `parts_invalid`) and, for a call that threw,
    its `message`. After the probes, `probeExceptions` lists each probe that threw instead of
-   answering, with `kind` `probe_exception`, its adapter, billing and message (redacted, at most
-   500 characters, the home folder written as `~`); such a job is blocked `probe_failed` as for a
-   failed probe. `result.json` stays at version 1. The result,
+   answering, with `kind` `probe_exception`, its adapter, billing and message; such a job is blocked
+   `probe_failed` as for a failed probe. Every recorded message has each configured key redacted
+   first, then the home folder written as `~` (on Windows in any letter case and with either
+   separator), then is cut to 500 characters; when the keys cannot be read for the redaction, the
+   message is withheld. `result.json` stays at version 1. The result,
    answer and probe record files are checked before the job: new, different files in existing
    folders, else nothing starts (`output_exists`, `invalid_option`, `output_folder_missing`).
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
@@ -171,8 +173,8 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    first, at most one job timeout of its configuration (`router.timeoutMs`), until the last job
    there is no longer reserved, running, asked to stop or starting; it inspects the job directory
    every 5 seconds as the supervisor's own start does, and says on standard error when it waits,
-   when it starts and when it gives up. Still occupied at the bound, the job is blocked
-   (`native_slot_occupied`) before any call. A record that cannot be read does not wait: the
+   when it starts and when it gives up. An inspection counts only when it ends within the bound.
+   Not found free within the bound, the job is blocked (`native_slot_occupied`) before any call. A record that cannot be read does not wait: the
    supervisor decides at the start as before. The wait is not a queue: two jobs that wait for the
    same end may still meet, and the later one is then refused at its start as before.
 

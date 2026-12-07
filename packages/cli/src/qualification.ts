@@ -360,7 +360,8 @@ async function wslInstallationDigest(source: PartsSource): Promise<string | null
 
 // Why the key parts of a Codex adapter could not be learned: the version call threw, its answer is
 // no version, reading the installation threw, the installation cannot be named, or the parts fall
-// outside their form. The message is the thrown error's, cut to `PARTS_MESSAGE_LIMIT` characters.
+// outside their form. The message is the thrown error's, whole: whoever records it redacts and cuts
+// it.
 export type PartsGapReason =
   | 'version_call_failed'
   | 'version_unreadable'
@@ -377,18 +378,14 @@ export type PartsAnswer =
   | { readonly parts: QualificationParts; readonly gap: null }
   | { readonly parts: null; readonly gap: PartsGap };
 
-export const PARTS_MESSAGE_LIMIT = 500;
-
 /** A probe entry of a job; when the probe ran because a Codex key could not be learned, why. */
 export interface JobProbeEntry extends ProbeEntry {
   readonly gap?: PartsGap;
 }
 
+// Whole, so that a caller can redact it before it cuts it.
 const thrownMessage = (error: unknown): string =>
-  (error instanceof Error ? `${error.name}: ${error.message}` : `thrown ${typeof error}`).slice(
-    0,
-    PARTS_MESSAGE_LIMIT,
-  );
+  error instanceof Error ? `${error.name}: ${error.message}` : `thrown ${typeof error}`;
 
 /**
  * The key parts of one adapter and profile, or the reason they cannot be learned exactly; then

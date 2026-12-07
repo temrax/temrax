@@ -15,12 +15,15 @@ import { bundledCatalog } from '@temrax/pricing';
 import {
   bindRequest,
   buildView,
+  PROBE_MESSAGE_LIMIT,
   ProviderRegistry,
+  redactor,
   refusedResult,
   RouterRefusal,
   ROUTES,
   routerLimits,
   runJob,
+  Secret,
   writeResultFile,
 } from '@temrax/router';
 import type {
@@ -402,6 +405,39 @@ export function jobProbeRecordText(
   return `${JSON.stringify({ ...record, probeExceptions }, null, 2)}\n`;
 }
 
+const SEPARATOR = /[\\/]/u;
+
+// The user's home folder written as `~`: on Windows in any letter case and with either separator,
+// as a thrown message may spell it.
+export function scrubHome(text: string, home: string, platform: NodeJS.Platform): string {
+  if (home === '') return text;
+  const pattern = [...home]
+    .map((char) =>
+      SEPARATOR.test(char) ? '[\\\\/]' : char.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'),
+    )
+    .join('');
+  return text.replace(new RegExp(pattern, platform === 'win32' ? 'giu' : 'gu'), () => '~');
+}
+
+// A thrown message as the probe record and the output line hold it: every configured key
+// redacted first, then the home folder written as `~`, then cut to `PROBE_MESSAGE_LIMIT`
+// characters. When the keys cannot be read for the redaction, the message is withheld.
+export function recordedMessage(
+  message: string,
+  keys: () => readonly string[],
+  home: string,
+  platform: NodeJS.Platform,
+): string {
+  let values: readonly string[];
+  try {
+    values = keys().filter((value) => value.trim() !== '');
+  } catch {
+    return 'message withheld: the keys for its redaction could not be read';
+  }
+  const redacted = redactor(values.map((value) => new Secret(value))).redact(message);
+  return scrubHome(redacted, home, platform).slice(0, PROBE_MESSAGE_LIMIT);
+}
+
 // Runs one router job standalone and writes its `result.json`.
 export async function route(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, ROUTE_OPTIONS);
@@ -430,8 +466,24 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   let text: string | null = null;
   const probes: JobProbeEntry[] = [];
   let probeExceptions: readonly ProbeException[] = [];
-  // A thrown message may name a host path; the user's home folder is written as `~`.
-  const scrub = (message: string) => message.split(host.home).join('~');
+  // A thrown message may name a key or a host path: redacted, the home folder written as `~`. The
+  // keys are read only when there is a message to record.
+  const scrub = (message: string) =>
+    recordedMessage(
+      message,
+      () => {
+        const source = cliCredentials({
+          environment: host.environment,
+          keyFile: places.keyFile,
+          names: configuredKeyNames(config),
+        });
+        return configuredKeyNames(config)
+          .map((name) => source.read(name))
+          .filter((value): value is string => typeof value === 'string');
+      },
+      host.home,
+      host.platform,
+    );
   const codexJob = codexJobSettings(config, host.home, places, settings);
   if (bound.result) result = bound.result;
   else {

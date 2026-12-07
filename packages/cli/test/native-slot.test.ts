@@ -63,7 +63,49 @@ test('a native job directory still occupied at the bound: the wait ends at the b
   assert.ok(sleeps.every((ms) => ms > 0 && ms <= NATIVE_SLOT_POLL_MS));
   assert.equal(checks.length, sleeps.length + 1);
   assert.equal(lines.length, 2);
-  assert.match(lines[1]!, /still occupied after 60 s; the job does not start/u);
+  assert.match(lines[1]!, /not found free within 60 s; the job does not start/u);
+});
+
+// Inspections that take time of their own: each check moves the clock by `inspectionMs`.
+async function slowWait(busyChecks: number, inspectionMs: number, boundMs: number) {
+  let now = 0;
+  let checks = 0;
+  const lines: string[] = [];
+  const outcome = await waitForNativeSlot(
+    JOB_DIRECTORY,
+    boundMs,
+    {
+      occupied: () => {
+        checks += 1;
+        now += inspectionMs;
+        return checks <= busyChecks;
+      },
+      now: () => now,
+      sleep: async (ms) => {
+        now += ms;
+      },
+    },
+    (line) => lines.push(line),
+  );
+  return { outcome, lines, checks };
+}
+
+test('an inspection that ends after the bound does not count: the job does not start late', async () => {
+  // Occupied at 200 ms, a sleep to the bound, then an inspection that finds it free at 1200 ms.
+  const late = await slowWait(1, 200, 1000);
+  assert.deepEqual(late.outcome, { outcome: 'occupied', waitedMs: 1200 });
+  assert.equal(late.checks, 2);
+  assert.match(late.lines.at(-1)!, /not found free within 1 s; the job does not start/u);
+  // A first inspection that already ends after the bound does not count either.
+  assert.deepEqual((await slowWait(0, 1500, 1000)).outcome, {
+    outcome: 'occupied',
+    waitedMs: 1500,
+  });
+  // A free answer from an inspection that ends within the bound counts, its own time included.
+  assert.deepEqual((await slowWait(1, 200, 10_000)).outcome, {
+    outcome: 'free',
+    waitedMs: 200 + NATIVE_SLOT_POLL_MS + 200,
+  });
 });
 
 test('a bound that is not a whole number of polls: the last sleep is cut to the bound', async () => {

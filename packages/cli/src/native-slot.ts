@@ -55,8 +55,10 @@ export function nativeSlotSeams(platform: NodeJS.Platform): NativeSlotSeams {
 const seconds = (ms: number) => Math.ceil(ms / 1000);
 
 /**
- * Waits until the native job directory holds no live job, at most `boundMs`. Each step is reported
- * through `notify`: the wait begins, the job directory is free, or it is still occupied at the bound.
+ * Waits until the native job directory holds no live job, at most `boundMs`. An inspection's
+ * answer counts only when the inspection ended within the bound; one that ends after it stops the
+ * wait as occupied, whatever it found. Each step is reported through `notify`: the wait begins, the
+ * job directory is free, or it is not found free within the bound.
  */
 export async function waitForNativeSlot(
   jobDirectory: string,
@@ -65,26 +67,26 @@ export async function waitForNativeSlot(
   notify: (line: string) => void,
 ): Promise<NativeSlotWait> {
   const started = seams.now();
-  if (!seams.occupied(jobDirectory)) return { outcome: 'free', waitedMs: 0 };
-  notify(
-    `temrax route: the native job slot is occupied by another job; waiting up to ${seconds(boundMs)} s for it to end`,
-  );
-  for (;;) {
-    const left = started + boundMs - seams.now();
-    if (left <= 0) {
-      const waitedMs = seams.now() - started;
+  for (let first = true; ; first = false) {
+    const occupied = seams.occupied(jobDirectory);
+    const waitedMs = seams.now() - started;
+    if (waitedMs > boundMs || (occupied && waitedMs >= boundMs)) {
       notify(
-        `temrax route: the native job slot is still occupied after ${seconds(waitedMs)} s; the job does not start`,
+        `temrax route: the native job slot was not found free within ${seconds(boundMs)} s; the job does not start`,
       );
       return { outcome: 'occupied', waitedMs };
     }
-    await seams.sleep(Math.min(NATIVE_SLOT_POLL_MS, left));
-    if (!seams.occupied(jobDirectory)) {
-      const waitedMs = seams.now() - started;
-      notify(
-        `temrax route: the native job slot is free after ${seconds(waitedMs)} s; the job starts`,
-      );
+    if (!occupied) {
+      if (!first)
+        notify(
+          `temrax route: the native job slot is free after ${seconds(waitedMs)} s; the job starts`,
+        );
       return { outcome: 'free', waitedMs };
     }
+    if (first)
+      notify(
+        `temrax route: the native job slot is occupied by another job; waiting up to ${seconds(boundMs)} s for it to end`,
+      );
+    await seams.sleep(Math.min(NATIVE_SLOT_POLL_MS, boundMs - waitedMs));
   }
 }
