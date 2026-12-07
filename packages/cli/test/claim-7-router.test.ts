@@ -5,8 +5,9 @@
 // Claude CLI, no network) in each observer state, while the real observer writes into the
 // namespace before the job and during each model call. Exit, `result.json` bytes, answer, summary
 // line and the review request must be equal; the only field allowed to differ is derived from two
-// runs without an observer. The other parts of claim 7 are claim-7-verify-run.test.ts and
-// claim-7-default-predicate.test.ts; the observer states are in support/claim-7.ts.
+// runs without an observer. The other parts of claim 7 are claim-7-verify-run.test.ts,
+// claim-7-verify-replay.test.ts and claim-7-default-predicate.test.ts; the observer states are in
+// support/claim-7.ts.
 import assert from 'node:assert/strict';
 import {
   existsSync,

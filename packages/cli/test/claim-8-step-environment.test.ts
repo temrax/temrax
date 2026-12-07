@@ -2,7 +2,7 @@
 // one environment name with different values stop every command that builds the step environment
 // (`environment_ambiguous`) before a state folder is made or a step starts, beside the twins that
 // are accepted (one spelling, or two spellings with one value). The fixed lists of names and the
-// valid environments are shown in `verify.test.ts` and `doctor-verify.test.ts`.
+// valid environments are shown in `verify-run.test.ts` and `doctor-verify.test.ts`.
 //
 // A Windows environment block with two spellings of one name exists only on Windows, so the command
 // cases run there and skip elsewhere with that reason. The nearest public entry that runs on every
