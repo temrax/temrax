@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import contractHeadV1 from '../verify-contract-head-v1.schema.json' with { type: 'json' };
+import contractHeadV2 from '../verify-contract-head-v2.schema.json' with { type: 'json' };
 import stepV1 from '../verify-step-v1.schema.json' with { type: 'json' };
 import basePlanV1 from '../verify-base-plan-v1.schema.json' with { type: 'json' };
 import planScaffoldV1 from '../verify-plan-scaffold-v1.schema.json' with { type: 'json' };
@@ -14,6 +15,7 @@ import {
   VerifyRecordRefusal,
   type BasePlan,
   type ContractHead,
+  type ContractHeadV2,
   type GreenRecord,
   type Marker,
   type PathScope,
@@ -29,17 +31,24 @@ import {
 export * from './verify-types.ts';
 
 type Check = (value: unknown) => boolean;
-// Each kind has its own schema and version list; all are at version 1.
-const schemas = new Map<VerifyRecordKind, Check>([
-  ['contract-head', compileResultSchema(contractHeadV1)],
-  ['step', compileResultSchema(stepV1)],
-  ['base-plan', compileResultSchema(basePlanV1)],
-  ['plan-scaffold', compileResultSchema(planScaffoldV1)],
-  ['plan-approval', compileResultSchema(planApprovalV1)],
-  ['dispatch', compileResultSchema(dispatchV1)],
-  ['step-record', compileResultSchema(stepRecordV1)],
-  ['green-record', compileResultSchema(greenRecordV1)],
-  ['marker', compileResultSchema(markerV1)],
+// Each kind has its own schemas by exact version; the contract head reads versions 1 and 2, every
+// other kind version 1.
+const schemas = new Map<VerifyRecordKind, ReadonlyMap<number, Check>>([
+  [
+    'contract-head',
+    new Map([
+      [1, compileResultSchema(contractHeadV1)],
+      [2, compileResultSchema(contractHeadV2)],
+    ]),
+  ],
+  ['step', new Map([[1, compileResultSchema(stepV1)]])],
+  ['base-plan', new Map([[1, compileResultSchema(basePlanV1)]])],
+  ['plan-scaffold', new Map([[1, compileResultSchema(planScaffoldV1)]])],
+  ['plan-approval', new Map([[1, compileResultSchema(planApprovalV1)]])],
+  ['dispatch', new Map([[1, compileResultSchema(dispatchV1)]])],
+  ['step-record', new Map([[1, compileResultSchema(stepRecordV1)]])],
+  ['green-record', new Map([[1, compileResultSchema(greenRecordV1)]])],
+  ['marker', new Map([[1, compileResultSchema(markerV1)]])],
 ]);
 /** Every record kind, in the order of the design note. */
 export const verifyRecordKinds: readonly VerifyRecordKind[] = Object.freeze([...schemas.keys()]);
@@ -127,6 +136,20 @@ function checkContractHead(head: ContractHead): void {
   invalidUnless(scopeIsCanonical(head.scope) && sortedUnique(head.risks));
   invalidUnless(sortedUnique(head.criteria.map((criterion) => criterion.id)));
   for (const criterion of head.criteria) invalidUnless(sortedUnique(criterion.tests));
+  if (head.schemaVersion === 2) checkSurfacesAndRevision(head);
+}
+
+function checkSurfacesAndRevision(head: ContractHeadV2): void {
+  const criteria = new Set(head.criteria.map((criterion) => criterion.id));
+  invalidUnless(sortedUnique(head.surfaces.map((surface) => surface.id)));
+  for (const surface of head.surfaces) {
+    invalidUnless(sortedUnique(surface.paths) && sortedUnique(surface.baseline));
+    // A surface names a criterion of its own head; `regression` runs as one (REQ-PROD-016).
+    invalidUnless(surface.criterion === null || criteria.has(surface.criterion));
+    invalidUnless(surface.mode !== 'regression' || surface.criterion !== null);
+  }
+  // The first revision has no predecessor, every later one names exactly one.
+  invalidUnless((head.revision === 1) === (head.previous === null));
 }
 
 function checkBasePlan(plan: BasePlan): void {
@@ -284,13 +307,13 @@ export function parseVerifyRecord<K extends VerifyRecordKind>(
   text: string,
   kind: K,
 ): VerifyRecords[K] {
-  const matches = schemas.get(kind);
-  if (matches === undefined) throw new TypeError('Unknown verify record kind');
+  const versions = schemas.get(kind);
+  if (versions === undefined) throw new TypeError('Unknown verify record kind');
   if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > maximumRecordBytes)
     throw new VerifyRecordRefusal('invalid_document');
   const document = decodeJsonText(text, maximumRecordBytes, refuse);
-  readSchemaVersion(document, [1], refuse);
-  invalidUnless(isRecord(document) && document.kind === kind && matches(document));
+  const version = readSchemaVersion(document, [...versions.keys()], refuse);
+  invalidUnless(isRecord(document) && document.kind === kind && versions.get(version)!(document));
   const record: VerifyRecords[K] = JSON.parse(text);
   checkSemantics<K>(record);
   return record;

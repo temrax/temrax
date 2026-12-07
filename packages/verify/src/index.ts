@@ -25,6 +25,17 @@ export {
   type ApprovalRecords,
   type ApprovalStore,
 } from './approval-store.ts';
+export {
+  authorizedContract,
+  checkContract,
+  isAddendum,
+  resolveChain,
+  storeContract,
+  type ContractChain,
+  type ContractCheck,
+  type ContractRevision,
+  type ContractStore,
+} from './contract-store.ts';
 export { admitPlan, type Admission, type AdmissionInput } from './admission.ts';
 export {
   baseConfiguration,

@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
-import type { CaseInventory, ContractHead } from '@temrax/schema/verify';
+import type { CaseInventory, ContractHeadV1 } from '@temrax/schema/verify';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import type { AdapterGroup, PathClass, StepDraft } from '../../src/index.ts';
 
@@ -147,7 +147,7 @@ export function toyGroups(): AdapterGroup[] {
   ];
 }
 
-export function toyContract(overrides: Partial<ContractHead> = {}): ContractHead {
+export function toyContract(overrides: Partial<ContractHeadV1> = {}): ContractHeadV1 {
   return {
     schemaVersion: 1,
     kind: 'contract-head',

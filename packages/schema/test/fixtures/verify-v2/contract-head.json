@@ -1,0 +1,40 @@
+{
+  "schemaVersion": 2,
+  "kind": "contract-head",
+  "package": "M9.1",
+  "scope": ["docs/toy.md", "packages/toy/"],
+  "risks": ["toy-risk"],
+  "criteria": [
+    {
+      "id": "toy-criterion",
+      "tests": ["packages/toy/test/alpha.test.ts"]
+    },
+    {
+      "id": "toy-look",
+      "tests": ["packages/toy/test/look.test.ts"]
+    }
+  ],
+  "protective": true,
+  "surfaces": [
+    {
+      "id": "toy-panel",
+      "mode": "owner",
+      "paths": ["packages/toy/src/panel/"],
+      "baseline": ["packages/toy/look/panel.png"],
+      "criterion": null
+    },
+    {
+      "id": "toy-view",
+      "mode": "regression",
+      "paths": ["packages/toy/src/view.ts", "packages/toy/src/view/"],
+      "baseline": ["packages/toy/look/view/"],
+      "criterion": "toy-look"
+    }
+  ],
+  "revision": 2,
+  "previous": "2222222222222222222222222222222222222222222222222222222222222222",
+  "authorizer": {
+    "role": "approver",
+    "account": "toy-owner"
+  }
+}

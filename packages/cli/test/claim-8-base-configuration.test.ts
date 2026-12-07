@@ -31,7 +31,7 @@ const CONTRACT = {
 // Versions the loader reads as an integer token it does not support, and tokens it refuses as no
 // version at all.
 const UNKNOWN: [string, unknown, string][] = [
-  ['version 5', 5, 'unsupported_version'],
+  ['version 6', 6, 'unsupported_version'],
   ['version 1000', 1000, 'unsupported_version'],
   ['version 0', 0, 'invalid_document'],
   ['a fractional version', 1.5, 'invalid_document'],
