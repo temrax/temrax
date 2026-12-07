@@ -26,7 +26,7 @@ test(
       ],
       [
         'an unknown version',
-        { ...config({ stateDir: 'example-verify' }), schemaVersion: 5 },
+        { ...config({ stateDir: 'example-verify' }), schemaVersion: 6 },
         'unsupported_version',
       ],
     ];

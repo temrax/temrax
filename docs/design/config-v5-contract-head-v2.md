@@ -71,9 +71,10 @@ package's contract among the stored revisions, and `authorizedContract(store, pa
 applies it to the store:
 
 - The chain is whole: exactly one head per revision 1 to N, each `previous` the digest of the one
-  before. Otherwise it is `unauthorized` (`chain_broken`).
+  before. Otherwise it is `unauthorized` (`chain_broken`) at the first revision where the chain
+  breaks: the missing one, the one with a second head, or the one naming another predecessor.
 - An `approver` authorizer must always be listed in the base's `mergeGovernance.approvers`, compared
-  without case (`approver_unlisted`).
+  without case (`approver_unlisted`); this is checked before the narrowing rule below.
 - A revision that **narrows** its predecessor counts only with a listed approver
   (`narrowing_unapproved`). It narrows when it changes `scope`, drops a risk tag, lowers
   `protective`, drops a criterion or a criterion test, drops a surface, changes a surface's mode or

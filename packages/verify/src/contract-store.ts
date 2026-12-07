@@ -106,8 +106,14 @@ export function resolveChain(
   for (const [index, current] of ordered.entries()) {
     const { head } = current;
     const previous = index === 0 ? null : ordered[index - 1]!;
+    // The first revision at which the chain breaks: a missing one, a second head of a revision, or
+    // a head that names another predecessor.
     if (head.revision !== index + 1 || head.previous !== (previous?.digest ?? null))
-      return { outcome: 'unauthorized', revision: index + 1, reason: 'chain_broken' };
+      return {
+        outcome: 'unauthorized',
+        revision: Math.min(head.revision, index + 1),
+        reason: 'chain_broken',
+      };
     if (head.authorizer.role === 'approver' && !isListed(head.authorizer.account, approvers))
       return { outcome: 'unauthorized', revision: head.revision, reason: 'approver_unlisted' };
     if (

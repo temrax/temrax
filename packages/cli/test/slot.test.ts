@@ -196,7 +196,7 @@ test(
       V3({ load: 0 }),
       V3({ load: 1, lanes: 2 }),
       V3({ stateDir: '../escape' }),
-      { schemaVersion: 5 },
+      { schemaVersion: 6 },
       { schemaVersion: 2, execution: { slots: {} } },
     ]) {
       const refused = await slot(world, 'status', '--config-dir', project(world, config));
