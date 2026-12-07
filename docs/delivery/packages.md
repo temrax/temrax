@@ -173,3 +173,4 @@ M0.9 architecture register — reviewed 2026-11-30.
 | CI-8    | Windows weights per file, shorter Windows setup                        | none         | delivered | [126](https://github.com/temrax/temrax/pull/126) |
 | CI-9    | Runner size from the variable; plan and ci-gate on GitHub              | none         | delivered | [127](https://github.com/temrax/temrax/pull/127) |
 | W-3     | Without --git, Windows starts the real git.exe, not the launcher       | none         | delivered | [128](https://github.com/temrax/temrax/pull/128) |
+| CI-10   | Up to 16 Windows parts and 5 Linux parts per Node line                 | none         | delivered | [129](https://github.com/temrax/temrax/pull/129) |

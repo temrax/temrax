@@ -6,8 +6,8 @@
 // Every part prints one line per test file (scripts/ci/test-file-times-reporter.ts), measured from
 // the test runner's own events that name the file: `TEMRAX_FILE_TIME {"file":…,"ms":…}`. A saved
 // log of a part holds each file of the part once. A file's weight is the median of its lines over
-// all the logs given: pass the eight logs of each of three full runs and a file is measured three
-// times. The weight of a file is never guessed: a file of the suite without a line, or with a time
+// all the logs given: pass the logs of all parts of each of three full runs and a file is measured
+// three times. The weight of a file is never guessed: a file of the suite without a line, or with a time
 // of 0, stops the tool with the file named, and nothing is written.
 import { execFileSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';

@@ -123,8 +123,8 @@ jobs:
         run: pnpm typecheck
 
   # The package, hook and script tests on Linux, once per supported Node version. The plan gives
-  # the matrix: the whole suite in three parts per version, or the selected test files
-  # (`test-files`) in fewer parts. Node's own `--test-shard` sorts the files and gives each to
+  # the matrix: the whole suite in five parts per version, or the selected test files
+  # (`test-files`) in at most three. Node's own `--test-shard` sorts the files and gives each to
   # exactly one part. The job runs only on a successful plan, which writes the matrix; the fallback
   # only keeps the expression readable while the job is skipped, and its part 0 of 0 would fail.
   # `ci-gate` reads the result of all parts.
