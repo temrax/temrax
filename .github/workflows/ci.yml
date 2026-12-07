@@ -16,6 +16,11 @@ permissions: {}
 env:
   GITLEAKS_VERSION: 8.30.1
   GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+  # The Windows jobs install the pnpm that package.json pins from its release, not through
+  # pnpm/action-setup: the version, and the SHA-256 digest of pnpm-win32-x64.zip as the release
+  # page of pnpm v11.9.0 publishes it for that file.
+  PNPM_VERSION: 11.9.0
+  PNPM_WIN32_X64_SHA256: 82c130717a59f237c49e8eaa8a7ed75c1d8d351a5b6dedeee3196b8e1b597c6e
 
 # A newer run of the same pull request cancels the older one. Draft runs and ready runs are in
 # separate groups, so a draft run, which does nothing, never cancels a ready run. Merge groups have
@@ -315,7 +320,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install the pinned pnpm with a checked digest
+        # The Windows program of the pnpm release that package.json pins. pnpm/action-setup would
+        # install another pnpm through npm first and then switch to the pinned one.
+        shell: pwsh
+        run: |
+          $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
+          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
+          $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
+          & "$env:SystemRoot\System32\tar.exe" --extract --file $archive --directory $folder.FullName
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # The tests start `pnpm.cmd`, as the install through npm provided it.
+          Set-Content -Path "$($folder.FullName)\pnpm.cmd" -Value '@"%~dp0pnpm.exe" %*' -Encoding ascii
+          Add-Content -Path $env:GITHUB_PATH -Value $folder.FullName
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.13.1
@@ -374,7 +393,7 @@ jobs:
           $env:TMP = $folder
           $files = @(node scripts/ci/windows-parts.ts part ${{ matrix.part }})
           if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }
-          node --test --test-concurrency=3 @files
+          node --test --test-concurrency=3 --test-reporter=spec --test-reporter-destination=stdout --test-reporter=./scripts/ci/test-file-times-reporter.ts --test-reporter-destination=stdout @files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-proof:
@@ -392,7 +411,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - name: Install the pinned pnpm with a checked digest
+        # The Windows program of the pnpm release that package.json pins. pnpm/action-setup would
+        # install another pnpm through npm first and then switch to the pinned one.
+        shell: pwsh
+        run: |
+          $archive = "$env:RUNNER_TEMP\pnpm-win32-x64.zip"
+          & "$env:SystemRoot\System32\curl.exe" --fail --silent --show-error --location --output $archive "https://github.com/pnpm/pnpm/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ((Get-FileHash -Algorithm SHA256 -Path $archive).Hash.ToLowerInvariant() -ne $env:PNPM_WIN32_X64_SHA256) { throw "pnpm-win32-x64.zip does not match its digest" }
+          $folder = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP\pnpm"
+          & "$env:SystemRoot\System32\tar.exe" --extract --file $archive --directory $folder.FullName
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          # The tests start `pnpm.cmd`, as the install through npm provided it.
+          Set-Content -Path "$($folder.FullName)\pnpm.cmd" -Value '@"%~dp0pnpm.exe" %*' -Encoding ascii
+          Add-Content -Path $env:GITHUB_PATH -Value $folder.FullName
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 26.13.1

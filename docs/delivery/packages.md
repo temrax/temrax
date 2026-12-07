@@ -170,3 +170,4 @@ M0.9 architecture register — reviewed 2026-11-30.
 | T-2a    | The cli verify tests split at their independent top-level tests        | none         | delivered | [123](https://github.com/temrax/temrax/pull/123) |
 | W-2     | Tests call the real git.exe, not the Windows launchers                 | none         | delivered | [124](https://github.com/temrax/temrax/pull/124) |
 | CI-7    | Test jobs need only plan and start right after it                      | none         | delivered | [125](https://github.com/temrax/temrax/pull/125) |
+| CI-8    | Windows weights per file, shorter Windows setup                        | none         | delivered | [126](https://github.com/temrax/temrax/pull/126) |
