@@ -606,6 +606,17 @@ test('claim 8 rules: the switches lead from the requested profile to the one use
         'invalid_document',
       ],
       [
+        'a billing switch that stays on the subscription',
+        set('toy-a', 'toy-a', [
+          {
+            ...billing('toy-a'),
+            from: side('toy-a', 'subscription'),
+            to: side('toy-a', 'subscription'),
+          },
+        ]),
+        'invalid_document',
+      ],
+      [
         'a billing switch that keeps the billing',
         set('toy-a', 'toy-a', [{ ...billing('toy-a'), to: side('toy-a', 'api') }]),
         'invalid_document',

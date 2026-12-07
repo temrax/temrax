@@ -18,6 +18,7 @@ import {
 } from '@temrax/verify';
 import { ConfigRefusal } from '@temrax/core/config';
 import type { Check, CheckStatus } from './doctor.ts';
+import { roleListCheck } from './doctor-review.ts';
 import type { Host } from './host.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal } from './outcome.ts';
@@ -122,16 +123,23 @@ async function configurationCheck(
  * The verify checks for the repository the request names: the configuration at its commit, the
  * installed adapter's `describe`, the runners' qualification of the whole suite and the reuse
  * grants. The adapter runs in the disposable job directory `slot` gives, only when the native
- * launcher passed.
+ * launcher passed. The role lists of the same configuration are checked as `review.roles.base`;
+ * its operator steps go to `steps`.
  */
 export async function verifyChecks(
   host: Host,
   request: VerifyDoctorRequest,
   launcherPassed: boolean,
   slot: (name: string) => Execution,
+  steps: string[],
 ): Promise<Check[]> {
   const { check: configured, configuration, commit } = await configurationCheck(request);
-  const checks: Check[] = [configured];
+  const checks: Check[] = [
+    configured,
+    configuration === null
+      ? check('review.roles.base', 'not_run', 'configuration_refused')
+      : roleListCheck('review.roles.base', configuration.config, steps),
+  ];
   const notRun = (reason: string) => [
     check('verify.adapter', 'not_run', reason),
     check('verify.runners', 'not_run', reason),
