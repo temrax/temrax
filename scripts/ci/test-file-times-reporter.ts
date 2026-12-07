@@ -7,9 +7,12 @@
 //     --test-reporter=./scripts/ci/test-file-times-reporter.ts --test-reporter-destination=stdout …
 //
 // The time of a file is the duration the test runner itself reports when the file is complete: the
-// `test:complete` event of the file, which `node --test` names after the file (`data.name` is the
-// file's name, `data.file` its path). It is the wall time of the file, module loading included,
-// not a sum over test titles. The path is relative to the working directory, with forward slashes.
+// `test:complete` event of the file, the wall time of the file with its module loading, not a sum
+// over test titles. The runner names that event after the argument the file was started with (a
+// relative path as given, or the bare file name), so the name is no key. What sets the event of a
+// file apart is that no `test:pass` or `test:fail` event goes with it: every test or suite at the
+// top level of a file completes with one, whatever its title. The path in the line is relative to
+// the working directory, with forward slashes.
 import path from 'node:path';
 
 export const MARKER = 'TEMRAX_FILE_TIME';
@@ -24,12 +27,6 @@ interface TestEvent {
   };
 }
 
-/** The path of the file an event completes, or undefined when it is anything else. */
-function completedFile({ type, data }: TestEvent): string | undefined {
-  if (type !== 'test:complete' || data.nesting !== 0 || data.file === undefined) return undefined;
-  return data.name === path.basename(data.file) || data.name === data.file ? data.file : undefined;
-}
-
 /** One line per file, ordered by path. */
 export function fileTimeLines(totals: ReadonlyMap<string, number>): string[] {
   return [...totals.entries()]
@@ -37,13 +34,34 @@ export function fileTimeLines(totals: ReadonlyMap<string, number>): string[] {
     .map(([file, ms]) => `${MARKER} ${JSON.stringify({ file, ms: Number(ms.toFixed(3)) })}\n`);
 }
 
+/** The file and duration of a top-level event, or undefined for anything else. */
+function topLevel({ data }: TestEvent): { file: string; name: string; ms: number } | undefined {
+  if (data.nesting !== 0 || data.file === undefined) return undefined;
+  return { file: data.file, name: data.name ?? '', ms: data.details?.duration_ms ?? 0 };
+}
+
 export default async function* reporter(source: AsyncIterable<TestEvent>): AsyncGenerator<string> {
-  const totals = new Map<string, number>();
+  const completed: { file: string; name: string; ms: number }[] = [];
+  const results = new Map<string, number>();
+  const key = ({ file, name, ms }: { file: string; name: string; ms: number }) =>
+    JSON.stringify([file, name, ms]);
   for await (const event of source) {
-    const completed = completedFile(event);
-    if (completed === undefined) continue;
-    const file = path.relative(process.cwd(), completed).replaceAll('\\', '/');
-    totals.set(file, (totals.get(file) ?? 0) + (event.data.details?.duration_ms ?? 0));
+    const top = topLevel(event);
+    if (top === undefined) continue;
+    if (event.type === 'test:complete') completed.push(top);
+    else if (event.type === 'test:pass' || event.type === 'test:fail')
+      results.set(key(top), (results.get(key(top)) ?? 0) + 1);
+  }
+  // A completion that a result accounts for is a test or suite; one left over is a file.
+  const totals = new Map<string, number>();
+  for (const top of completed) {
+    const left = results.get(key(top)) ?? 0;
+    if (left > 0) {
+      results.set(key(top), left - 1);
+      continue;
+    }
+    const file = path.relative(process.cwd(), top.file).replaceAll('\\', '/');
+    totals.set(file, Math.max(totals.get(file) ?? 0, top.ms));
   }
   yield* fileTimeLines(totals);
 }

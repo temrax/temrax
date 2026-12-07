@@ -620,11 +620,16 @@ test('ci.yml: the Windows jobs install the pinned pnpm from its release; version
   for (const name of ['windows-test-part', 'windows-proof']) {
     const block = JOBS.get(name)!.block;
     assert.ok(!block.includes(PNPM_ACTION), `${name} does not use pnpm/action-setup`);
-    const step = stepText(block, PNPM_STEP);
-    steps.push(step);
+    const whole = stepText(block, PNPM_STEP);
+    steps.push(whole);
+    // What the step runs: its comments say nothing about a check that is not made.
+    const step = whole
+      .split('\n')
+      .filter((line) => !/^\s*#/.test(line))
+      .join('\n');
     // The version and the digest are read from the constants, never written into the step.
     assert.ok(!step.includes(version!) && !step.includes(digest!), `${name}: constants only`);
-    assert.match(step, /\n {8}shell: pwsh\n/);
+    assert.match(step, /(^|\n) {8}shell: pwsh\n/);
     assert.ok(step.includes('/releases/download/v$env:PNPM_VERSION/pnpm-win32-x64.zip'));
     // A mismatch stops the step before the archive is unpacked or put on the PATH.
     const check = step.indexOf(

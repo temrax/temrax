@@ -20,24 +20,44 @@ const ROOT = path.resolve(import.meta.dirname, '..', '..');
 export const TIMES_FILE = 'scripts/ci/windows-times.json';
 /** The measurements a file should rest on; fewer are named in the output. */
 export const WANTED_RUNS = 3;
-const FILE_LINE = new RegExp(`(?:^|\\s)${MARKER} (.*?)\\s*$`);
+/** No file takes longer than the job that runs it (10 minutes): anything above is no measurement. */
+export const MAX_FILE_MS = 600_000;
 
-/** The measured time of each file in one job log, in milliseconds. */
+/** A repository-relative path with forward slashes, as the reporter writes it. */
+function isRelativePath(file: string): boolean {
+  return (
+    file !== '' &&
+    !file.includes('\\') &&
+    !/^[a-zA-Z]:/.test(file) &&
+    !path.posix.isAbsolute(file) &&
+    path.posix.normalize(file) === file &&
+    !file.startsWith('../')
+  );
+}
+
+/**
+ * The measured time of each file in one job log, in milliseconds. A line that carries the marker is
+ * read exactly or refused: nothing is skipped, so a damaged record cannot drop a measurement.
+ */
 export function measurementsFromLog(log: string): Map<string, number> {
   const measured = new Map<string, number>();
   for (const [at, line] of log.split('\n').entries()) {
-    const match = FILE_LINE.exec(line);
-    if (match === null) continue;
+    const start = line.indexOf(MARKER);
+    if (start < 0) continue;
+    const where = `line ${at + 1}`;
+    const rest = /^ (\{.*\})$/.exec(line.slice(start + MARKER.length).trimEnd());
     let value: unknown;
     try {
-      value = JSON.parse(match[1] ?? '');
+      value = JSON.parse(rest?.[1] ?? '');
     } catch {
-      throw new Error(`line ${at + 1}: ${MARKER} is not followed by JSON`);
+      throw new Error(`${where}: ${MARKER} is not followed by one space and a JSON object`);
     }
-    const { file, ms } = (value ?? {}) as { file?: unknown; ms?: unknown };
-    if (typeof file !== 'string' || typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0)
-      throw new Error(`line ${at + 1}: ${MARKER} needs a file name and a time of 0 or more`);
-    if (measured.has(file)) throw new Error(`line ${at + 1}: ${file} is measured twice in one log`);
+    const { file, ms } = value as { file?: unknown; ms?: unknown };
+    if (typeof file !== 'string' || !isRelativePath(file))
+      throw new Error(`${where}: ${MARKER} needs a relative path with forward slashes`);
+    if (typeof ms !== 'number' || !Number.isFinite(ms) || ms < 0 || ms > MAX_FILE_MS)
+      throw new Error(`${where}: ${MARKER} needs a time from 0 to ${MAX_FILE_MS} ms for ${file}`);
+    if (measured.has(file)) throw new Error(`${where}: ${file} is measured twice in one log`);
     measured.set(file, ms);
   }
   return measured;
