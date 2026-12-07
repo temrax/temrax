@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join, parse, posix, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import type { Host } from './host.ts';
 import { choice } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -31,7 +31,7 @@ export function hostPath(host: Pick<Host, 'platform'>, value: string, name: stri
   if (
     value.includes('\0') ||
     !path.isAbsolute(value) ||
-    (host.platform === 'win32' && parse(value).root.length < 2)
+    (host.platform === 'win32' && path.parse(value).root.length < 2)
   )
     throw new CliRefusal('invalid_option', `option ${name} needs a fully qualified path`);
   return value;

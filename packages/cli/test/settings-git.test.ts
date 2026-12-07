@@ -62,6 +62,11 @@ test('--git is taken as given, even a launcher, and no usual place is checked', 
     );
     assert.deepEqual(check.asked, []);
   }
+  // Read with the Windows path rules on every host: a path without a drive or share is refused.
+  assert.throws(
+    () => gitExecutable(windows, parseOptions(['--git', '\\git.exe'], CLIENT_OPTIONS), () => true),
+    (error: unknown) => error instanceof CliRefusal && error.code === 'invalid_option',
+  );
 });
 
 test('Linux takes /usr/bin/git or refuses naming it', () => {
