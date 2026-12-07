@@ -150,6 +150,18 @@ importers:
         specifier: workspace:0.4.0
         version: link:../schema
 
+  packages/review:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.4.0
+        version: link:../core
+      '@temrax/router':
+        specifier: workspace:0.4.0
+        version: link:../router
+      '@temrax/schema':
+        specifier: workspace:0.4.0
+        version: link:../schema
+
   packages/router:
     dependencies:
       '@temrax/core':
