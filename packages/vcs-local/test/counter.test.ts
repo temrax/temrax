@@ -248,6 +248,7 @@ interface Context {
 
 type Attempt = ({ readonly ok: unknown } | { readonly reason: string }) & {
   readonly refBefore: string;
+  readonly stateBefore: string | undefined;
 };
 
 // The object the request ref names, or '' when there is none.
@@ -261,10 +262,15 @@ async function attempt(
   call: () => Promise<unknown>,
 ): Promise<Attempt> {
   const refBefore = Number.isSafeInteger(id) && id > 0 ? readPullRef(context.repo, id) : '';
+  // Read with Git, not through the adapter under test.
+  const stateBefore = refBefore
+    ? String(JSON.parse(git(context.repo, ['cat-file', 'blob', `${refBefore}:pr.json`])).state)
+    : undefined;
   try {
-    return { ok: await call(), refBefore };
+    return { ok: await call(), refBefore, stateBefore };
   } catch (error) {
-    if (error instanceof AdapterRefusal) return { reason: String(error.reason), refBefore };
+    if (error instanceof AdapterRefusal)
+      return { reason: String(error.reason), refBefore, stateBefore };
     throw error;
   }
 }
@@ -312,13 +318,14 @@ async function verify(
     { result: actualResult, state: actualState, main: readMain(repo) },
     { result: predictedResult, state: predicted.stateAfter, main: predicted.mainAfter },
   );
-  // No call ever changes the stored base or head; a refusal does not even rewrite the ref.
+  // No call ever changes the stored base or head. A refusal that keeps the state does not even
+  // rewrite the ref; only a stale `land` puts the request back to `ready`.
   const expected =
     stored === undefined || predicted.stateAfter === undefined
       ? undefined
       : { version: 1, id, base: stored.base, head: stored.head, state: predicted.stateAfter };
   if (expected !== undefined) assert.deepEqual(await vcs.read(id), expected, 'stored request');
-  if (predicted.kind === 'refused')
+  if (predicted.kind === 'refused' && predicted.stateAfter === actual.stateBefore)
     assert.equal(readPullRef(repo, id), actual.refBefore, 'a refusal leaves the request ref');
   if (predicted.kind === 'ok' && 'ok' in actual) {
     const pull = (actual.ok as { pull?: { state: string } }).pull;
