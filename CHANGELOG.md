@@ -3,7 +3,7 @@
 All notable changes to the published Temrax packages are recorded here: the CLI `temrax` and the
 `@temrax/*` packages it ships with. Each release gets a section `## <version>` with the date of its
 tag; a release of 0.x may break compatibility only in a new minor version, and every break names
-how to move over. Nothing has been published yet.
+how to move over. Nothing has been published yet; the first version to publish is 0.4.0.
 
 Every release section carries the four release items of REQ-DIST-013: the guarantees, each labelled
 as mechanics (enforced and tested) or as a text rule (a rule people and agents follow, not
@@ -11,10 +11,27 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 ## Unreleased
 
-Everything since the start of the repository; the first release takes it over. The release set is
-the CLI `temrax` and `@temrax/router` with every workspace package they depend on, in one version:
-19 packages, listed below. `@temrax/bench`, `@temrax/suite-format` and `@temrax/vcs-local` are
+Nothing yet.
+
+## 0.4.0
+
+The first release. It takes over everything since the start of the repository. Versions 0.1.0 to
+0.3.0 were skipped: nothing was published under them, and the first published version is 0.4.0. The
+release set is the CLI `temrax` and `@temrax/router` with every workspace package they depend on,
+in one version: 19 packages, listed below. `@temrax/bench`, `@temrax/suite-format` and `@temrax/vcs-local` are
 workspace packages outside the release set and are not published.
+
+The release commit also carries the first parts of the next milestone, which landed on `main`
+before the version was set. They are mixed content of this release, not a promise of review or
+gate:
+
+- The version control and CI contracts in `@temrax/core`, with the local adapter bound to the
+  base, the head and the tree of a merge. They are interfaces and a local implementation; they add
+  no merge guarantee.
+- The router debts: the recorded probe exception, the guarded version call of a client and the
+  wait for the native job slot.
+- The tests of the Python keeper on the Windows host: a host skip applies only to the tests that
+  compile a toy executable.
 
 ### Packages
 
@@ -100,7 +117,8 @@ workspace packages outside the release set and are not published.
 ### Non-promises
 
 - No merge guarantee: `review` and `gate` are not in this version, so claims 1 and 6 are not
-  offered.
+  offered. The first parts of the next milestone in this release (the version control and CI
+  contracts, the router debts, the keeper tests) promise neither a review nor a gate.
 - Claim 9 does not promise that no process survives every failure: an unconfirmed end costs
   availability, never a false green. Deliberate interference by the workload, privilege
   separation and multi-user hosts stay outside the contract.
@@ -128,6 +146,8 @@ workspace packages outside the release set and are not published.
 
 ### Gaps
 
+- Windows is not a qualified environment in the sense of record 0017, decision 6: the table above
+  names what has run, and the gap below names what has not.
 - Linux compiles its keeper at first start with a local `cc` and the C library headers (record
   0017, decisions 12 and 18); `temrax doctor` checks the compiler. Until prebuilt Linux helpers
   ship, no release claims normal installation.
