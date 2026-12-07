@@ -140,6 +140,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M5.1a | Configuration v5 and contract head v2                                                        | REQ-REVIEW-003, REQ-REVIEW-004, REQ-REVIEW-009, REQ-REVIEW-014, REQ-GATE-005, REQ-GATE-016, REQ-TEAM-001, REQ-TEAM-006, REQ-PROD-016 | delivered | [137](https://github.com/temrax/temrax/pull/137) |
 | M5.2  | Router debts: a recorded probe exception, a guarded version call, a wait for the native slot | REQ-ROUTER-006, REQ-ROUTER-014, REQ-ROUTER-017                                                                                       | delivered | [133](https://github.com/temrax/temrax/pull/133) |
 | M5.S  | VCS and CI contracts in the core, merge bound to the reviewed states                         | REQ-VCS-001, REQ-VCS-006                                                                                                             | delivered | [135](https://github.com/temrax/temrax/pull/135) |
+| M5.W  | Fewer Git starts in the binding check and the record read                                    | REQ-VERIFY-006, REQ-VERIFY-007, REQ-VCS-007                                                                                          | delivered | [140](https://github.com/temrax/temrax/pull/140) |
 
 ## Platform prototypes
 
