@@ -1,7 +1,7 @@
 // A verify run with its own slot state folder (`evidence.verify.stateDir`, configuration version 4)
 // does not wait for a holder of the `execution.slots` folder, and without it does. The other folder
-// tests are verify-state-dir.test.ts and verify-state-dir-base.test.ts, the shared fixtures in
-// support/verify-state-dir.ts. No network, no port; every name and value is invented.
+// tests are verify-state-dir.test.ts, verify-state-dir-twins.test.ts and
+// verify-state-dir-base.test.ts, the shared fixtures in support/verify-state-dir.ts. No network, no port; every name and value is invented.
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { executionDefaults } from '@temrax/core/execution';

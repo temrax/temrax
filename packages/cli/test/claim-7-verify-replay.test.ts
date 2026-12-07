@@ -1,7 +1,8 @@
 // Claim 7 (REQ-OBS-001) for recorded verification results: they are replayed through the observer
 // in each observer state and stay byte-identical. The real `temrax verify` run in every state is
-// claim-7-verify-run.test.ts; the other parts of claim 7 are claim-7-router.test.ts and
-// claim-7-default-predicate.test.ts; the observer states are in support/claim-7.ts.
+// claim-7-verify-run.test.ts (and its groups -2 and -3); the other parts of claim 7 are
+// claim-7-router.test.ts (and -2) and claim-7-default-predicate.test.ts (and -2); the observer
+// states are in support/claim-7.ts.
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';

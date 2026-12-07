@@ -1,5 +1,6 @@
-// Shared fixtures of the claim 7 tests (claim-7-router.test.ts, claim-7-verify-run.test.ts,
-// claim-7-verify-replay.test.ts and claim-7-default-predicate.test.ts): the observer states a
+// Shared fixtures of the claim 7 tests (claim-7-router.test.ts and -2,
+// claim-7-verify-run.test.ts and -2, -3, claim-7-verify-replay.test.ts and
+// claim-7-default-predicate.test.ts and -2): the observer states a
 // repository is put into, the observer step the invented CLI runs during a model call, the
 // byte-exact namespace snapshot, and the real `temrax verify` run of an invented project. The tests
 // are registered in those files and never here: Node's JUnit reporter names the file that registers
