@@ -130,17 +130,27 @@ test('a registry link names the pull request of its target, unless its label nam
   assert.deepEqual(read(`[45](${pull(45)} [46](${pull(46)})`), [46]);
 });
 
-// The bound: a quadratic scan takes seconds on this text, a linear one milliseconds.
-test('a registry row full of unclosed brackets is read in linear time', { timeout: 5000 }, () => {
-  const brackets = '['.repeat(200_000);
+// Unclosed brackets with no `]` after them: a scan that runs to the end of the text from each one
+// is quadratic (about 10 s here on a desktop), a linear one takes milliseconds. The bound leaves a
+// wide margin both ways.
+test('a registry row full of unclosed brackets is read in linear time', () => {
+  const started = performance.now();
   const rows = registryRows(
-    `| TOY.1 | toy | ${brackets} | ${'[x]('.repeat(50_000)} | [47](https://example.invalid/pull/47) |`,
+    [
+      `| TOY.1 | toy | [47](https://example.invalid/pull/47) | ${'['.repeat(200_000)} |`,
+      `| TOY.2 | toy | ${'[x]('.repeat(50_000)} | [48](https://example.invalid/pull/48) |`,
+    ].join('\n'),
     ID_PATTERN,
   );
+  const elapsed = performance.now() - started;
   assert.deepEqual(
     rows.map((row) => [row.id, [...row.pullRequests]]),
-    [['TOY.1', [47]]],
+    [
+      ['TOY.1', [47]],
+      ['TOY.2', [48]],
+    ],
   );
+  assert.ok(elapsed < 2000, `read in ${Math.round(elapsed)} ms`);
 });
 
 test('merges whose rows use the bare link form count when read again at their own commits', async (t) => {
