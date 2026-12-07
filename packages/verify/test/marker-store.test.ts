@@ -1,6 +1,8 @@
 // The marker store as a Git ref (REQ-VCS-007): read, compare-and-set, concurrent writers, and the
 // marker ref read exactly (claim 8). Markers, refs and hosts are invented.
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
 import type { Marker } from '@temrax/schema/verify';
 import { canonicalText, gitMarkerStore, type GitMarkerStoreInput } from '../src/index.ts';
@@ -106,6 +108,14 @@ test('the marker ref is read exactly: anything but one canonical marker blob is 
     ['a ref to a blob', (toy) => toy.run('update-ref', ref, hashObject(toy, markerOf()))],
     ['a ref to a tree', (toy) => toy.run('update-ref', ref, toy.feed('', 'mktree'))],
     ['a symbolic ref', (toy) => toy.run('symbolic-ref', ref, 'refs/heads/missing')],
+    [
+      'a symbolic ref to a ref whose object is missing',
+      (toy) => {
+        mkdirSync(join(toy.repository, '.git', 'refs', 'toy'), { recursive: true });
+        writeFileSync(join(toy.repository, '.git', 'refs', 'toy', 'lost'), '1'.repeat(40) + '\n');
+        toy.run('symbolic-ref', ref, 'refs/toy/lost');
+      },
+    ],
     [
       'two entries',
       (toy) => {
