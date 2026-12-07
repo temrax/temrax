@@ -8,6 +8,8 @@ import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { ContractHeadV2 } from '@temrax/schema/verify';
+import { recordDigest, storeContract } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { MAXIMUM_CONTRACT_BYTES } from '../src/verify.ts';
@@ -182,6 +184,54 @@ test('a base whose configuration the loader refuses stops the plan; nothing is p
     [python.line().reason, python.line().detail],
     ['checks_unsupported', { checks: ['lint'] }],
   );
+});
+
+test('REQ-GATE-016: a version-2 contract head plans only as its package contract in the base store', async (t) => {
+  const world = verifyWorld(t, { schemaVersion: 5 });
+  const head: ContractHeadV2 = {
+    schemaVersion: 2,
+    kind: 'contract-head',
+    package: CONTRACT.package,
+    scope: 'repository',
+    risks: [],
+    criteria: [],
+    protective: false,
+    surfaces: [],
+    revision: 1,
+    previous: null,
+    authorizer: { role: 'architect', profile: 'example-architect' },
+  };
+  const file = world.file('contract-v2.json', JSON.stringify(head));
+  const plan = (contract: string, target = world) => {
+    const line = target.shared();
+    line[line.indexOf('--contract') + 1] = contract;
+    return run(['verify', 'plan', ...line], target.host);
+  };
+  // Not in the store: refused before any adapter runs.
+  assert.equal(await plan(file), EXIT.domainBlocked);
+  assert.deepEqual([world.line().stage, world.line().reason], ['plan', 'contract_unauthorized']);
+  const store = { repository: world.repository, git: gitPath(), ref: 'refs/temrax/contracts' };
+  await storeContract(store, head, []);
+  assert.equal(await plan(file), EXIT.passed);
+  // An authorized addendum supersedes it: the earlier revision no longer plans.
+  const addendum: ContractHeadV2 = {
+    ...head,
+    risks: ['example-risk'],
+    revision: 2,
+    previous: recordDigest(head),
+  };
+  await storeContract(store, addendum, []);
+  assert.equal(await plan(file), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'contract_superseded');
+  assert.equal(await plan(world.file('addendum.json', JSON.stringify(addendum))), EXIT.passed);
+  // A base before version 5 names no contract store; a version-1 head plans there as before.
+  const older = verifyWorld(t, { schemaVersion: 4 });
+  assert.equal(
+    await plan(older.file('contract-v2.json', JSON.stringify(head)), older),
+    EXIT.domainBlocked,
+  );
+  assert.equal(older.line().reason, 'contract_unauthorized');
+  assert.equal(await plan(older.contract, older), EXIT.passed);
 });
 
 test('a repository configuration that could steer Git stops the plan before Git reads anything else', async (t) => {

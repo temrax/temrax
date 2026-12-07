@@ -2,6 +2,7 @@ import schemaV1 from '../config-v1.schema.json' with { type: 'json' };
 import schemaV2 from '../config-v2.schema.json' with { type: 'json' };
 import schemaV3 from '../config-v3.schema.json' with { type: 'json' };
 import schemaV4 from '../config-v4.schema.json' with { type: 'json' };
+import schemaV5 from '../config-v5.schema.json' with { type: 'json' };
 import { compileResultSchema } from './schema.ts';
 import {
   ConfigRefusal,
@@ -9,7 +10,10 @@ import {
   type ConfigVersion,
   type EvidenceSettings,
   type ExecutionSettings,
+  type MergeGovernanceSettings,
   type ObservationSettings,
+  type OperationSettings,
+  type ReviewSettings,
 } from './config-types.ts';
 import { compileSecretPatterns, checkConfiguredSecrets } from './config-secrets.ts';
 import { decodeJsonText, isCalendarDate, readSchemaVersion } from './json-text.ts';
@@ -21,18 +25,19 @@ export {
   fixedSecretPatterns,
 } from './config-secrets.ts';
 
-// The reader picks the schema by the exact integer version; versions 1 to 3 stay frozen beside 4.
+// The reader picks the schema by the exact integer version; versions 1 to 4 stay frozen beside 5.
 const schemas = new Map<ConfigVersion, (value: unknown) => boolean>([
   [1, compileResultSchema(schemaV1)],
   [2, compileResultSchema(schemaV2)],
   [3, compileResultSchema(schemaV3)],
   [4, compileResultSchema(schemaV4)],
+  [5, compileResultSchema(schemaV5)],
 ]);
-const supportedVersions: readonly ConfigVersion[] = [1, 2, 3, 4];
+const supportedVersions: readonly ConfigVersion[] = [1, 2, 3, 4, 5];
 const maximumConfigLength = 1024 * 1024;
 /** Variable names with this prefix belong to observation; credentials cannot use them. */
 export const observationVariablePrefix = 'TEMRAX_OBS_';
-/** Layer 1 of the observation section: versions 2 to 4, and observers of version 1. */
+/** Layer 1 of the observation section: versions 2 to 5, and observers of version 1. */
 export const observationDefaults: ObservationSettings = Object.freeze({
   destination: 'file',
   namespace: 'observation',
@@ -43,7 +48,7 @@ export const observationDefaults: ObservationSettings = Object.freeze({
 
 /**
  * What an absent `router.readConfinement` and `router.qualificationMaxAgeDays` mean: the `strict`
- * read confinement, and a remembered qualification valid for 7 days. Version 4 may state them; no
+ * read confinement, and a remembered qualification valid for 7 days. Versions 4 and 5 may state them; no
  * version fills them in.
  */
 export const routerReadDefaults = Object.freeze({
@@ -51,7 +56,7 @@ export const routerReadDefaults = Object.freeze({
   qualificationMaxAgeDays: 7,
 } as const);
 
-/** Layer 1 of the execution section: versions 3 and 4, and slots of versions 1 and 2. */
+/** Layer 1 of the execution section: versions 3 to 5, and slots of versions 1 and 2. */
 export const executionDefaults: ExecutionSettings = Object.freeze({
   slots: Object.freeze({
     load: 2,
@@ -66,7 +71,7 @@ export const executionDefaults: ExecutionSettings = Object.freeze({
   resources: Object.freeze([]),
 });
 
-/** Layer 1 of the evidence section: version 4, and verification of versions 1 to 3. */
+/** Layer 1 of the evidence section: versions 4 and 5, and verification of versions 1 to 3. */
 export const evidenceDefaults: EvidenceSettings = Object.freeze({
   verify: Object.freeze({ unknown: 'broad', growthApproval: 20, effectLevel: 'observing' }),
   git: Object.freeze({ approvalRef: 'refs/temrax/approvals', markerRef: 'refs/temrax/marker' }),
@@ -74,11 +79,41 @@ export const evidenceDefaults: EvidenceSettings = Object.freeze({
   store: Object.freeze({ destination: 'local' }),
   stack: Object.freeze({ adapter: 'node' }),
 });
+/** Layer 1 of `evidence.git.contractRef`, version 5 only: the ref of the contract store. */
+export const contractRefDefault = 'refs/temrax/contracts';
+/** Layer 1 of the operation section: version 5, and the meaning of versions 1 to 4. */
+export const operationDefaults: OperationSettings = Object.freeze({ mode: 'single-user' });
+/**
+ * Layer 1 of the review section: version 5, and the meaning of versions 1 to 4. No role has a
+ * family policy, so a review of any role is blocked until the project names one (REQ-REVIEW-003).
+ */
+export const reviewDefaults: ReviewSettings = Object.freeze({
+  familyMode: 'cross-family',
+  familyPolicy: Object.freeze([]),
+  required: Object.freeze([]),
+  rounds: 2,
+  shortCheck: true,
+  fixLevels: Object.freeze(['blocker', 'major'] as const),
+  second: Object.freeze({ role: 'second-review', tags: Object.freeze([]) }),
+  acceptNonStrict: false,
+});
+/** Layer 1 of the merge governance section: no approver, gate and verdict `observing`. */
+export const mergeGovernanceDefaults: MergeGovernanceSettings = Object.freeze({
+  approvers: Object.freeze([]),
+  gate: Object.freeze({ effectLevel: 'observing' }),
+  verdict: Object.freeze({ effectLevel: 'observing' }),
+});
 
 const refuse = (code: ConfigRefusal['code']) => new ConfigRefusal(code);
 
 function checkUnique(values: readonly string[]): void {
   if (new Set(values).size !== values.length) throw new ConfigRefusal('invalid_document');
+}
+
+/** Sorted by JavaScript string order (UTF-16 code units) and free of duplicates. */
+function checkSortedUnique(values: readonly string[]): void {
+  if (!values.every((value, index) => index === 0 || values[index - 1]! < value))
+    throw new ConfigRefusal('invalid_document');
 }
 
 /** Two refs collide when they are equal or one lies inside the other (Git cannot hold both). */
@@ -88,10 +123,12 @@ export function refsCollide(left: string, right: string): boolean {
 
 // Checked where a layer states the refs; the effective result states all of them.
 function checkEvidenceRefs(layer: ConfigLayer): void {
-  if (layer.schemaVersion !== 4) return;
-  const refs = [layer.evidence?.git?.approvalRef, layer.evidence?.git?.markerRef].filter(
-    (ref) => ref !== undefined,
-  );
+  if (layer.schemaVersion !== 4 && layer.schemaVersion !== 5) return;
+  const refs = [
+    layer.evidence?.git?.approvalRef,
+    layer.evidence?.git?.markerRef,
+    layer.evidence?.git?.contractRef,
+  ].filter((ref) => ref !== undefined);
   const namespace = layer.observation?.namespace;
   // Evidence never lies in the observation namespace (REQ-VERIFY-021).
   if (namespace !== undefined) refs.push('refs/temrax/' + namespace);
@@ -121,7 +158,7 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   for (const record of layer.delivery?.stages ?? []) {
     if (!isCalendarDate(record.date)) throw new ConfigRefusal('invalid_document');
   }
-  // Versions 2 to 4 reserve the observation prefix; version 1 keeps its meaning.
+  // Versions 2 to 5 reserve the observation prefix; version 1 keeps its meaning.
   if (layer.schemaVersion !== 1) {
     const names = [
       ...(layer.credentials?.names ?? []).map((credential) => credential.name),
@@ -130,7 +167,7 @@ function checkSectionSemantics(layer: ConfigLayer): void {
     if (names.some((name) => name.startsWith(observationVariablePrefix)))
       throw new ConfigRefusal('invalid_document');
   }
-  if (layer.schemaVersion === 3 || layer.schemaVersion === 4) {
+  if (layer.schemaVersion === 3 || layer.schemaVersion === 4 || layer.schemaVersion === 5) {
     checkUnique((layer.execution?.resources ?? []).map((resource) => resource.name));
     const slots = layer.execution?.slots;
     // Checked where a layer states both; the effective result always states both.
@@ -139,8 +176,32 @@ function checkSectionSemantics(layer: ConfigLayer): void {
   }
   checkEvidenceRefs(layer);
   // A required check kind is named once.
-  if (layer.schemaVersion === 4) checkUnique(layer.evidence?.stack?.checks ?? []);
+  if (layer.schemaVersion === 4 || layer.schemaVersion === 5)
+    checkUnique(layer.evidence?.stack?.checks ?? []);
+  if (layer.schemaVersion === 5) checkGovernance(layer);
   checkConfiguredSecrets(layer, compileSecretPatterns(layer.security?.secretPatterns ?? []));
+}
+
+/** The rules of version 5's review and merge governance sections beyond the schema. */
+function checkGovernance(layer: Extract<ConfigLayer, { schemaVersion: 5 }>): void {
+  const review = layer.review;
+  checkUnique((review?.familyPolicy ?? []).map((entry) => entry.role));
+  checkUnique((review?.required ?? []).map((entry) => entry.role));
+  for (const entry of review?.required ?? [])
+    if (entry.paths !== 'repository') checkSortedUnique(entry.paths);
+  checkUnique(review?.fixLevels ?? []);
+  checkUnique(review?.second?.tags ?? []);
+  // Accounts of the usual platforms compare without case; one account is named once.
+  checkUnique((layer.mergeGovernance?.approvers ?? []).map((account) => account.toLowerCase()));
+  // Team mode never runs below its guarantee (REQ-TEAM-006): checked where a layer states the mode
+  // and an effect level; the effective result states all of them.
+  if (layer.operation?.mode !== 'team') return;
+  const levels = [
+    layer.mergeGovernance?.gate?.effectLevel,
+    layer.mergeGovernance?.verdict?.effectLevel,
+    layer.evidence?.verify?.effectLevel,
+  ];
+  if (levels.includes('observing')) throw new ConfigRefusal('invalid_document');
 }
 
 export function parseConfig(text: string): ConfigLayer {

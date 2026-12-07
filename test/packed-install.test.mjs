@@ -44,29 +44,12 @@ const folders = [
 // Files beside `src` that a package ships.
 const extraFiles = {
   'suite-format': ['task-v1.schema.json'],
-  schema: [
-    'result-v1.schema.json',
-    'config-v1.schema.json',
-    'config-v2.schema.json',
-    'config-v3.schema.json',
-    'config-v4.schema.json',
-    'observer-event-v1.schema.json',
-    'slot-state-v1.schema.json',
-    'verify-contract-head-v1.schema.json',
-    'verify-step-v1.schema.json',
-    'verify-base-plan-v1.schema.json',
-    'verify-plan-scaffold-v1.schema.json',
-    'verify-plan-approval-v1.schema.json',
-    'verify-dispatch-v1.schema.json',
-    'verify-step-record-v1.schema.json',
-    'verify-green-record-v1.schema.json',
-    'verify-marker-v1.schema.json',
-    'stack-request-v1.schema.json',
-    'stack-response-v1.schema.json',
-    'verify-result-v1.schema.json',
-    'ci-dispatch-v1.schema.json',
-    'ci-shard-result-v1.schema.json',
-  ],
+  // Every schema file the schema package exports, as the packed package ships it.
+  schema: Object.keys(
+    JSON.parse(readFileSync(join(root, 'packages/schema/package.json'), 'utf8')).exports,
+  )
+    .filter((entry) => entry.endsWith('.schema.json'))
+    .map((entry) => entry.slice(2)),
   pricing: ['price-catalog.json', 'price-catalog-v1.schema.json'],
   supervisor: ['check-storage.js'],
 };

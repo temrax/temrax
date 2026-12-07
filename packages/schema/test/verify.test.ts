@@ -55,7 +55,13 @@ test('claim 8: every kind reads its example and refuses an unknown version besid
   for (const kind of verifyRecordKinds) {
     const text = json(read(kind));
     assert.deepEqual(parseVerifyRecord(text, kind), JSON.parse(text));
-    refused(text.replace('"schemaVersion":1', '"schemaVersion":2'), kind, 'unsupported_version');
+    // The contract head also reads version 2; every other kind only version 1.
+    const next = kind === 'contract-head' ? 3 : 2;
+    refused(
+      text.replace('"schemaVersion":1', `"schemaVersion":${next}`),
+      kind,
+      'unsupported_version',
+    );
     refused(
       text.replace('"schemaVersion":1', '"schemaVersion":1e400'),
       kind,

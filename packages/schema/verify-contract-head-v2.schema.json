@@ -1,0 +1,210 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Verify record: Contract head, version 2",
+  "type": "object",
+  "properties": {
+    "schemaVersion": {
+      "const": 2
+    },
+    "kind": {
+      "const": "contract-head"
+    },
+    "package": {
+      "$ref": "#/$defs/package"
+    },
+    "scope": {
+      "anyOf": [
+        {
+          "const": "repository"
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pathPrefix"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        }
+      ]
+    },
+    "risks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/identifier"
+      },
+      "minItems": 0,
+      "maxItems": 256
+    },
+    "criteria": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "$ref": "#/$defs/identifier"
+          },
+          "tests": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/path"
+            },
+            "minItems": 1,
+            "maxItems": 1024
+          }
+        },
+        "required": ["id", "tests"],
+        "additionalProperties": false
+      },
+      "minItems": 0,
+      "maxItems": 256
+    },
+    "protective": {
+      "type": "boolean"
+    },
+    "surfaces": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/surface"
+      },
+      "minItems": 0,
+      "maxItems": 256
+    },
+    "revision": {
+      "$ref": "#/$defs/revision"
+    },
+    "previous": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/digest"
+        }
+      ]
+    },
+    "authorizer": {
+      "$ref": "#/$defs/authorizer"
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "package",
+    "scope",
+    "risks",
+    "criteria",
+    "protective",
+    "surfaces",
+    "revision",
+    "previous",
+    "authorizer"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "digest": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "identifier": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,63}$"
+    },
+    "package": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "path": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*$"
+    },
+    "pathPrefix": {
+      "type": "string",
+      "pattern": "^(?=.{1,1024}$)(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+(?:/(?!\\.\\.?(?:/|$))[^\\u0000-\\u001f\\u007f/\\\\:*?\"<>|]+)*/?$"
+    },
+    "account": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$"
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "surface": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/identifier"
+        },
+        "mode": {
+          "enum": ["regression", "owner"]
+        },
+        "paths": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pathPrefix"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        },
+        "baseline": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/pathPrefix"
+          },
+          "minItems": 1,
+          "maxItems": 1024
+        },
+        "criterion": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/identifier"
+            }
+          ]
+        }
+      },
+      "required": ["id", "mode", "paths", "baseline", "criterion"],
+      "additionalProperties": false
+    },
+    "authorizer": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "role": {
+              "const": "architect"
+            },
+            "profile": {
+              "anyOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "$ref": "#/$defs/identifier"
+                }
+              ]
+            }
+          },
+          "required": ["role", "profile"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "role": {
+              "const": "approver"
+            },
+            "account": {
+              "$ref": "#/$defs/account"
+            }
+          },
+          "required": ["role", "account"],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

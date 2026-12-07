@@ -383,7 +383,11 @@ level, the growth threshold, the store, the approval ref and the slot settings. 
 configuration plays no part, and a candidate that changes it together with product code is refused
 at admission (`mixed_change`). Required check kinds of an adapter that has no build and static parts (any but `node`) stop
 the plan (`checks_unsupported`), and so do conflicting facts the adapter gives for one step that
-several groups name (`steps_conflicting`); doctor blocks on both too. Before any other Git call the repository's own Git configuration is
+several groups name (`steps_conflicting`); doctor blocks on both too. A version-2 contract head
+must be its package's authorized contract in the contract store the base's version-5
+configuration names, judged with its approvers, before any adapter runs; else the plan stops
+(`contract_unauthorized`, or `contract_superseded` for an earlier revision). A version-1 head
+plans as before. Before any other Git call the repository's own Git configuration is
 read: a key that could steer Git stops the plan (`unsafe_git_configuration`).
 
 1. **Plan** (all three operations): the installed adapter runs out of process through the
