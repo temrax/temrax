@@ -373,7 +373,7 @@ jobs:
           $env:TMP = $folder
           $files = @(node scripts/ci/windows-parts.ts part ${{ matrix.part }})
           if ($LASTEXITCODE -ne 0 -or $files.Count -eq 0) { exit 1 }
-          node --test --test-concurrency=2 @files
+          node --test --test-concurrency=3 @files
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
   windows-proof:

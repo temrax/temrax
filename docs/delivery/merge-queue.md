@@ -70,7 +70,7 @@ When a run owes the Windows package tests, `plan` balances the test files over a
 by their measured times (`scripts/ci/windows-parts.ts`): long files go to different parts, a file
 without a measurement weighs 30 seconds, and the part count is the smallest that still shortens the
 run. Each part first proves on its checkout that every package test file is in exactly one part,
-then runs its files two at a time (`--test-concurrency=2`): the balance models exactly that value
+then runs its files three at a time (`--test-concurrency=3`): the balance models exactly that value
 (`TEST_CONCURRENCY`), so prediction and run agree. The times are read from the logs of earlier
 `windows-test` parts, never from extra runs:
 
