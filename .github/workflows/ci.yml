@@ -33,8 +33,9 @@ concurrency:
 # contract; `ci-gate` (scripts/ci/gate.ts) holds the run to it. A pull request run is admission to
 # the merge queue only; a merge group owes the jobs its change set selects (scripts/ci/select.ts).
 # Every planned job starts only on a successful plan and an explicit `true` for it, so a failed plan
-# starts nothing and `ci-gate` reports it red. The expensive jobs start only after `static` and
-# `secrets` succeeded. See docs/delivery/merge-queue.md.
+# starts nothing and `ci-gate` reports it red. Every job needs only `plan` and starts at once, so a
+# failed `static` or `secrets` never delays the tests; `ci-gate` still requires them green. See
+# docs/delivery/merge-queue.md.
 jobs:
   plan:
     name: plan
@@ -117,8 +118,8 @@ jobs:
   # `ci-gate` reads the result of all parts.
   test-part:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of ${{ matrix.parts }})
-    needs: [plan, static, secrets]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.test-part == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.test-part == 'true' }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -222,8 +223,8 @@ jobs:
   # pulls one PostgreSQL image pinned by digest and publishes one loopback port.
   resources-docker:
     name: resources-docker
-    needs: [plan, static, secrets]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.resources-docker == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.resources-docker == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -254,8 +255,8 @@ jobs:
   # pytest itself, and the stack adapter test.
   synthetic-suite:
     name: synthetic-suite
-    needs: [plan, static, secrets]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.synthetic-suite == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.synthetic-suite == 'true' }}
     runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
     timeout-minutes: 10
     permissions:
@@ -301,8 +302,8 @@ jobs:
   # while the job is skipped, and its part 0 would fail. `ci-gate` reads the result of all parts.
   windows-test-part:
     name: windows-test (part ${{ matrix.part }} of ${{ matrix.parts }})
-    needs: [plan, static, secrets]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows-test-part == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows-test-part == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:
@@ -378,8 +379,8 @@ jobs:
 
   windows-proof:
     name: windows-proof
-    needs: [plan, static, secrets]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows-proof == 'true' && needs.static.result == 'success' && needs.secrets.result == 'success' }}
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.windows-proof == 'true' }}
     runs-on: windows-latest
     timeout-minutes: 5
     permissions:

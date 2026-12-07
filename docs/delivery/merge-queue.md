@@ -10,9 +10,11 @@ queue.
   job starts only on a successful plan and an explicit `true` for it, so a failed plan starts
   nothing; a valid plan that cannot narrow the change set writes the full set, every output
   included.
-- `static` and `secrets` are the preflight: the expensive jobs (Linux and Windows tests,
-  `resources-docker`, `synthetic-suite`, `windows-proof`) start only after both
-  succeeded. `secrets` scans the whole history, which on a merge group is the queue's history audit.
+- Every job needs only `plan`, so they all start together once the plan has succeeded: the
+  expensive jobs (Linux and Windows tests, `resources-docker`, `synthetic-suite`, `windows-proof`)
+  do not wait for `static` or `secrets`. A failure of either one saves no runner minutes, but it
+  keeps `ci-gate` red, which requires every job. `secrets` scans the whole history, which on a
+  merge group is the queue's history audit.
 - `ci-gate` (`scripts/ci/gate.ts`) holds the run to the contract. It runs whatever the other jobs'
   result, a failed plan included, and it is red when the planner did not succeed, when the contract
   is unreadable, names another event or commit, misses an obligation or names an unknown one, or

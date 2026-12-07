@@ -2,7 +2,7 @@
 // and of the step conditions of the short text path, and a small evaluator of the `if` expressions
 // that plays whole runs through the real plan and the real gate (admission, merge groups with their
 // selections, a failed plan, a plan that left an output out, a cancelled run, a draft, a failed
-// preflight or obligation). GitHub counts a skipped required check as passed, so a run that should
+// obligation). GitHub counts a skipped required check as passed, so a run that should
 // do work must show that work as run, a red case must reach a red `ci-gate`, and a failed plan must
 // start nothing but the gate.
 import assert from 'node:assert/strict';
@@ -27,14 +27,10 @@ const BASE = 'c'.repeat(40);
 const NOT_DRAFT = "(github.event_name != 'pull_request' || !github.event.pull_request.draft)";
 const PLANNED = "needs.plan.result == 'success'";
 const owed = (name: string) => `needs.plan.outputs.${name} == 'true'`;
-const PREFLIGHT = "needs.static.result == 'success' && needs.secrets.result == 'success'";
-const preflight = (name: string) => ({
+// Every job but the gate needs only `plan`: no job waits for `static` or `secrets`.
+const job = (name: string) => ({
   needs: ['plan'],
   if: `!cancelled() && ${PLANNED} && ${owed(name)}`,
-});
-const expensive = (name: string) => ({
-  needs: ['plan', 'static', 'secrets'],
-  if: `!cancelled() && ${PLANNED} && ${owed(name)} && ${PREFLIGHT}`,
 });
 
 const EXPECTED: Readonly<Record<string, { needs: string[]; if: string }>> = {
@@ -42,13 +38,13 @@ const EXPECTED: Readonly<Record<string, { needs: string[]; if: string }>> = {
     needs: [],
     if: "github.event_name != 'pull_request' || !github.event.pull_request.draft",
   },
-  static: preflight('static'),
-  secrets: preflight('secrets'),
-  'test-part': expensive('test-part'),
-  'resources-docker': expensive('resources-docker'),
-  'synthetic-suite': expensive('synthetic-suite'),
-  'windows-test-part': expensive('windows-test-part'),
-  'windows-proof': expensive('windows-proof'),
+  static: job('static'),
+  secrets: job('secrets'),
+  'test-part': job('test-part'),
+  'resources-docker': job('resources-docker'),
+  'synthetic-suite': job('synthetic-suite'),
+  'windows-test-part': job('windows-test-part'),
+  'windows-proof': job('windows-proof'),
   'ci-gate': {
     needs: [
       'plan',
@@ -429,8 +425,6 @@ async function run(scenario: Scenario): Promise<Record<string, string>> {
   return results;
 }
 
-const COSTLY = OBLIGATIONS.filter((name) => name !== 'static' && name !== 'secrets');
-
 /** The jobs that ran, sorted by name. */
 function jobsThatRan(results: Record<string, string>): string[] {
   return [...JOBS.keys()].filter((name) => results[name] !== 'skipped').sort();
@@ -481,11 +475,11 @@ test('run: a merge group; a failed obligation turns the gate red', async () => {
   }
 });
 
-test('run: a failed preflight skips the expensive jobs, and the gate is red', async () => {
+test('run: a failed static or secrets holds back no other job, and the gate is red', async () => {
   for (const failing of ['static', 'secrets']) {
     const results = await run({ eventName: 'merge_group', failing: [failing] });
-    for (const name of COSTLY) assert.equal(results[name], 'skipped', name);
-    assert.equal(results['ci-gate'], 'failure');
+    for (const name of OBLIGATIONS) assert.equal(results[name] === 'skipped', false, name);
+    assert.equal(results['ci-gate'], 'failure', failing);
   }
 });
 

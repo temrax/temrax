@@ -150,7 +150,7 @@ test('CI never requests an OIDC token, reads a secret or publishes', () => {
   );
   assert.ok(checkCiWorkflow(oidc).includes('ci.yml requests an OIDC token'));
   // The job `secrets` in a condition is no secret; the secrets context is.
-  assert.ok(ciYml.includes("needs.secrets.result == 'success'"));
+  assert.ok(ciYml.includes("needs.plan.outputs.secrets == 'true'"));
   for (const form of ['${{ secrets.NPM }}', '${{secrets.NPM}}', 'x: secrets.NPM']) {
     const secret = changed(
       ciYml,
