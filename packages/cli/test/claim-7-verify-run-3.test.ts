@@ -4,12 +4,7 @@
 // support/claim-7-verify-run.ts.
 import test from 'node:test';
 import { liveRunsAreEqual } from './support/claim-7-verify-run.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
-test(
-  'claim 7: a real verify run with invalid inbox records equals the run without an observer, and its live result passes the observer unchanged',
-  helperOptions(),
-  async (t) => {
-    await liveRunsAreEqual(t, ['invalid-record']);
-  },
-);
+test('claim 7: a real verify run with invalid inbox records equals the run without an observer, and its live result passes the observer unchanged', async (t) => {
+  await liveRunsAreEqual(t, ['invalid-record']);
+});

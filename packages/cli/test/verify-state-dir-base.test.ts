@@ -8,9 +8,8 @@ import { mkdirSync, readdirSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { approveAndRun, config, stateWorld } from './support/verify-state-dir.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
-test('the folder comes from the base, never from the candidate', helperOptions(), async (t) => {
+test('the folder comes from the base, never from the candidate', async (t) => {
   // A change of the rules alone is admitted and runs; the candidate names another folder, and the
   // base's own (none: the shared one; then one of verify's own) decides where the run holds its slot
   // and puts its job directories.
@@ -27,22 +26,18 @@ test('the folder comes from the base, never from the candidate', helperOptions()
   }
 });
 
-test(
-  'a link in place of the verify folder is never used as slot state',
-  helperOptions(),
-  async (t) => {
-    const world = stateWorld(t, config({ stateDir: 'example-verify' }));
-    const elsewhere = join(world.root, 'elsewhere');
-    mkdirSync(elsewhere);
-    mkdirSync(join(world.state, 'execution'), { recursive: true });
-    symlinkSync(
-      elsewhere,
-      join(world.state, 'execution', 'example-verify'),
-      process.platform === 'win32' ? 'junction' : 'dir',
-    );
-    const ran = await approveAndRun(world);
-    assert.deepEqual([ran.outcome, ran.reason], ['blocked', 'interrupted']);
-    // Nothing was written through the link.
-    assert.deepEqual(readdirSync(elsewhere), []);
-  },
-);
+test('a link in place of the verify folder is never used as slot state', async (t) => {
+  const world = stateWorld(t, config({ stateDir: 'example-verify' }));
+  const elsewhere = join(world.root, 'elsewhere');
+  mkdirSync(elsewhere);
+  mkdirSync(join(world.state, 'execution'), { recursive: true });
+  symlinkSync(
+    elsewhere,
+    join(world.state, 'execution', 'example-verify'),
+    process.platform === 'win32' ? 'junction' : 'dir',
+  );
+  const ran = await approveAndRun(world);
+  assert.deepEqual([ran.outcome, ran.reason], ['blocked', 'interrupted']);
+  // Nothing was written through the link.
+  assert.deepEqual(readdirSync(elsewhere), []);
+});

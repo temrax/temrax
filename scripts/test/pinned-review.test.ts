@@ -28,7 +28,6 @@ import {
   StarterRefusal,
 } from '../pinned-review.ts';
 import type { StarterInput } from '../pinned-review.ts';
-import { helperOptions } from '../../packages/supervisor/test/support/host-guard.ts';
 import { realGitBehind } from '../../packages/supervisor/test/support/real-git.ts';
 
 const STARTER_FILE = fileURLToPath(new URL('../pinned-review.ts', import.meta.url));
@@ -340,136 +339,124 @@ function refusal(action: () => unknown): string {
   return 'accepted';
 }
 
-test(
-  'the starter reads pin and configuration at the base and builds its own argument list',
-  helperOptions(),
-  (t) => {
-    const f = fixture(t);
-    const prepared = prepare(f.input(), STARTER);
-    assert.deepEqual(prepared.pin, { tag: 'pin-1', commit: f.pinned });
-    // The candidate names another pin commit and an Anthropic reviewer for Claude authors; neither
-    // reaches the run, since both come from the base.
-    assert.equal(prepared.role, 'review-of-claude');
-    const argv = prepared.argv;
-    assert.equal(argv[0], join(f.tool, 'packages', 'cli', 'src', 'main.ts'));
-    assert.equal(argv[1], 'route');
-    const option = (name: string) => argv[argv.indexOf(name) + 1];
-    assert.equal(option('--route'), 'api-first');
-    assert.equal(option('--caller-provider'), 'anthropic');
-    assert.equal(option('--role'), 'review-of-claude');
-    assert.equal(option('--base'), f.base);
-    assert.equal(option('--candidate'), f.head);
-    assert.equal(option('--result'), join(f.root, 'out', 'result.json'));
-    // Every probe's grammar audit is kept beside the result; the read confinement is the router's
-    // default, so the starter passes none.
-    assert.equal(option('--probe-record'), join(f.root, 'out', 'probe-record.json'));
-    for (const never of [
-      '--codex',
-      '--config-dir',
-      '--launcher',
-      '--claude',
-      '--codex-home',
-      '--read-confinement',
-    ])
-      assert.ok(!argv.includes(never), never);
+test('the starter reads pin and configuration at the base and builds its own argument list', (t) => {
+  const f = fixture(t);
+  const prepared = prepare(f.input(), STARTER);
+  assert.deepEqual(prepared.pin, { tag: 'pin-1', commit: f.pinned });
+  // The candidate names another pin commit and an Anthropic reviewer for Claude authors; neither
+  // reaches the run, since both come from the base.
+  assert.equal(prepared.role, 'review-of-claude');
+  const argv = prepared.argv;
+  assert.equal(argv[0], join(f.tool, 'packages', 'cli', 'src', 'main.ts'));
+  assert.equal(argv[1], 'route');
+  const option = (name: string) => argv[argv.indexOf(name) + 1];
+  assert.equal(option('--route'), 'api-first');
+  assert.equal(option('--caller-provider'), 'anthropic');
+  assert.equal(option('--role'), 'review-of-claude');
+  assert.equal(option('--base'), f.base);
+  assert.equal(option('--candidate'), f.head);
+  assert.equal(option('--result'), join(f.root, 'out', 'result.json'));
+  // Every probe's grammar audit is kept beside the result; the read confinement is the router's
+  // default, so the starter passes none.
+  assert.equal(option('--probe-record'), join(f.root, 'out', 'probe-record.json'));
+  for (const never of [
+    '--codex',
+    '--config-dir',
+    '--launcher',
+    '--claude',
+    '--codex-home',
+    '--read-confinement',
+  ])
+    assert.ok(!argv.includes(never), never);
 
-    // A Codex author gets the Anthropic reviewer through the given Claude CLI.
-    const claudeCli = join(f.root, 'claude.exe');
-    const codex = prepare(f.input({ author: 'codex', claude: claudeCli }), STARTER).argv;
-    assert.equal(codex[codex.indexOf('--role') + 1], 'review-of-codex');
-    assert.equal(
-      codex[codex.indexOf('--probe-record') + 1],
-      join(f.root, 'out', 'probe-record.json'),
-    );
-    assert.equal(codex[codex.indexOf('--caller-provider') + 1], 'openai');
-    assert.equal(codex[codex.indexOf('--claude') + 1], claudeCli);
-    assert.ok(!codex.includes('--codex'));
-  },
-);
+  // A Codex author gets the Anthropic reviewer through the given Claude CLI.
+  const claudeCli = join(f.root, 'claude.exe');
+  const codex = prepare(f.input({ author: 'codex', claude: claudeCli }), STARTER).argv;
+  assert.equal(codex[codex.indexOf('--role') + 1], 'review-of-codex');
+  assert.equal(
+    codex[codex.indexOf('--probe-record') + 1],
+    join(f.root, 'out', 'probe-record.json'),
+  );
+  assert.equal(codex[codex.indexOf('--caller-provider') + 1], 'openai');
+  assert.equal(codex[codex.indexOf('--claude') + 1], claudeCli);
+  assert.ok(!codex.includes('--codex'));
+});
 
-test(
-  'the Codex CLI joins only as the subscription fallback of a Claude author, in its own home',
-  helperOptions(),
-  (t) => {
-    const f = fixture(t);
-    const executable = join(f.root, 'codex.exe');
-    write(f.root, 'codex.exe', 'invented client\n');
-    const home = codexHomeOf(join(f.root, 'user'));
-    mkdirSync(home, { recursive: true });
-    const argv = prepare(f.input({ codex: { executable, home } }), STARTER).argv;
-    const option = (name: string) => argv[argv.indexOf(name) + 1];
-    // The job still starts on the API: route, caller and role are those of a Claude author.
-    assert.equal(option('--route'), 'api-first');
-    assert.equal(option('--caller-provider'), 'anthropic');
-    assert.equal(option('--role'), 'review-of-claude');
-    assert.deepEqual(argv.slice(argv.indexOf('--codex')), [
-      '--codex',
-      executable,
-      '--codex-home',
-      join(f.root, 'user', '.temrax', 'codex-native'),
-      '--launcher',
-      'native',
-    ]);
-    for (const never of ['--config-dir', '--claude', '--wsl-distribution'])
-      assert.ok(!argv.includes(never), never);
+test('the Codex CLI joins only as the subscription fallback of a Claude author, in its own home', (t) => {
+  const f = fixture(t);
+  const executable = join(f.root, 'codex.exe');
+  write(f.root, 'codex.exe', 'invented client\n');
+  const home = codexHomeOf(join(f.root, 'user'));
+  mkdirSync(home, { recursive: true });
+  const argv = prepare(f.input({ codex: { executable, home } }), STARTER).argv;
+  const option = (name: string) => argv[argv.indexOf(name) + 1];
+  // The job still starts on the API: route, caller and role are those of a Claude author.
+  assert.equal(option('--route'), 'api-first');
+  assert.equal(option('--caller-provider'), 'anthropic');
+  assert.equal(option('--role'), 'review-of-claude');
+  assert.deepEqual(argv.slice(argv.indexOf('--codex')), [
+    '--codex',
+    executable,
+    '--codex-home',
+    join(f.root, 'user', '.temrax', 'codex-native'),
+    '--launcher',
+    'native',
+  ]);
+  for (const never of ['--config-dir', '--claude', '--wsl-distribution'])
+    assert.ok(!argv.includes(never), never);
 
-    assert.equal(
-      refusal(() =>
-        prepare(f.input({ codex: { executable: join(f.root, 'none.exe'), home } }), STARTER),
-      ),
-      'codex_missing',
-    );
-    assert.equal(
-      refusal(() =>
-        prepare(f.input({ codex: { executable, home: join(f.root, 'no-home') } }), STARTER),
-      ),
-      'codex_home_missing',
-    );
-    const inCheckout = join(f.candidate, '.temrax', 'codex-native');
-    mkdirSync(inCheckout, { recursive: true });
-    assert.equal(
-      refusal(() => prepare(f.input({ codex: { executable, home: inCheckout } }), STARTER)),
-      'codex_home_inside_checkout',
-    );
-    assert.equal(
-      refusal(() => prepare(f.input({ codex: { executable, home: f.tool } }), STARTER)),
-      'codex_home_inside_checkout',
-    );
-    assert.ok(!existsSync(join(f.root, 'out')));
-  },
-);
+  assert.equal(
+    refusal(() =>
+      prepare(f.input({ codex: { executable: join(f.root, 'none.exe'), home } }), STARTER),
+    ),
+    'codex_missing',
+  );
+  assert.equal(
+    refusal(() =>
+      prepare(f.input({ codex: { executable, home: join(f.root, 'no-home') } }), STARTER),
+    ),
+    'codex_home_missing',
+  );
+  const inCheckout = join(f.candidate, '.temrax', 'codex-native');
+  mkdirSync(inCheckout, { recursive: true });
+  assert.equal(
+    refusal(() => prepare(f.input({ codex: { executable, home: inCheckout } }), STARTER)),
+    'codex_home_inside_checkout',
+  );
+  assert.equal(
+    refusal(() => prepare(f.input({ codex: { executable, home: f.tool } }), STARTER)),
+    'codex_home_inside_checkout',
+  );
+  assert.ok(!existsSync(join(f.root, 'out')));
+});
 
-test(
-  'a Windows tool clone without the keeper runtime is refused, naming the install step',
-  helperOptions(),
-  (t) => {
-    const f = fixture(t);
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER, 'win32')),
-      'accepted',
-    );
-    rmSync(join(f.tool, KEEPER_RUNTIME_PATH));
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER, 'win32')),
-      'keeper_runtime_missing',
-    );
-    // A folder where the interpreter belongs is no runtime either.
-    mkdirSync(join(f.tool, KEEPER_RUNTIME_PATH), { recursive: true });
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER, 'win32')),
-      'keeper_runtime_missing',
-    );
-    // Other hosts have no such runtime; their keeper needs no install step.
-    rmSync(join(f.tool, KEEPER_RUNTIME_PATH), { recursive: true });
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER, 'linux')),
-      'accepted',
-    );
-    assert.ok(!existsSync(join(f.root, 'out')));
-  },
-);
+test('a Windows tool clone without the keeper runtime is refused, naming the install step', (t) => {
+  const f = fixture(t);
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER, 'win32')),
+    'accepted',
+  );
+  rmSync(join(f.tool, KEEPER_RUNTIME_PATH));
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER, 'win32')),
+    'keeper_runtime_missing',
+  );
+  // A folder where the interpreter belongs is no runtime either.
+  mkdirSync(join(f.tool, KEEPER_RUNTIME_PATH), { recursive: true });
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER, 'win32')),
+    'keeper_runtime_missing',
+  );
+  // Other hosts have no such runtime; their keeper needs no install step.
+  rmSync(join(f.tool, KEEPER_RUNTIME_PATH), { recursive: true });
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER, 'linux')),
+    'accepted',
+  );
+  assert.ok(!existsSync(join(f.root, 'out')));
+});
 
-test('a starter or base taken from the pull request is refused', helperOptions(), (t) => {
+test('a starter or base taken from the pull request is refused', (t) => {
   const f = fixture(t);
   const changed = Buffer.concat([STARTER, Buffer.from('// changed in the pull request\n')]);
   assert.equal(
@@ -494,97 +481,85 @@ test('a starter or base taken from the pull request is refused', helperOptions()
   );
 });
 
-test(
-  'a moved, deleted or missing pin tag is refused, locally and at origin',
-  helperOptions(),
-  (t) => {
-    const f = fixture(t);
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER)),
-      'accepted',
-    );
+test('a moved, deleted or missing pin tag is refused, locally and at origin', (t) => {
+  const f = fixture(t);
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER)),
+    'accepted',
+  );
 
-    // Moved at origin only: the clone still names the pinned commit.
-    git(f.source, 'tag', '-f', '-a', 'pin-1', '-m', 'moved', f.base);
-    git(f.source, 'push', '-q', '--force', 'origin', 'refs/tags/pin-1');
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER)),
-      'tag_moved_remote',
-    );
+  // Moved at origin only: the clone still names the pinned commit.
+  git(f.source, 'tag', '-f', '-a', 'pin-1', '-m', 'moved', f.base);
+  git(f.source, 'push', '-q', '--force', 'origin', 'refs/tags/pin-1');
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER)),
+    'tag_moved_remote',
+  );
 
-    // Deleted at origin.
-    git(f.source, 'push', '-q', 'origin', ':refs/tags/pin-1');
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER)),
-      'tag_missing_remote',
-    );
+  // Deleted at origin.
+  git(f.source, 'push', '-q', 'origin', ':refs/tags/pin-1');
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER)),
+    'tag_missing_remote',
+  );
 
-    // Moved in the clone.
-    git(f.tool, 'tag', '-f', '-a', 'pin-1', '-m', 'moved here', f.base);
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER)),
-      'tag_moved_local',
-    );
+  // Moved in the clone.
+  git(f.tool, 'tag', '-f', '-a', 'pin-1', '-m', 'moved here', f.base);
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER)),
+    'tag_moved_local',
+  );
 
-    // Missing in the clone.
-    git(f.tool, 'tag', '-d', 'pin-1');
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER)),
-      'tag_missing_local',
-    );
-  },
-);
+  // Missing in the clone.
+  git(f.tool, 'tag', '-d', 'pin-1');
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER)),
+    'tag_missing_local',
+  );
+});
 
-test(
-  'the tool clone must be clean, at the pinned commit and outside the repository',
-  helperOptions(),
-  (t) => {
-    const f = fixture(t);
-    write(f.tool, 'stray.txt', 'not committed\n');
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER)),
-      'tool_dirty',
-    );
-    rmSync(join(f.tool, 'stray.txt'));
-    git(f.tool, 'checkout', '-q', '--detach', f.base);
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER)),
-      'tool_head_not_pinned',
-    );
-    assert.equal(
-      refusal(() => prepare(f.input({ tool: join(f.candidate) }), STARTER)),
-      'tool_inside_repository',
-    );
-    assert.equal(
-      refusal(() => prepare(f.input({ out: join(f.candidate, 'out') }), STARTER)),
-      'out_inside_checkout',
-    );
-    mkdirSync(join(f.root, 'out'));
-    assert.equal(
-      refusal(() => prepare(f.input(), STARTER)),
-      'out_exists',
-    );
-  },
-);
+test('the tool clone must be clean, at the pinned commit and outside the repository', (t) => {
+  const f = fixture(t);
+  write(f.tool, 'stray.txt', 'not committed\n');
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER)),
+    'tool_dirty',
+  );
+  rmSync(join(f.tool, 'stray.txt'));
+  git(f.tool, 'checkout', '-q', '--detach', f.base);
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER)),
+    'tool_head_not_pinned',
+  );
+  assert.equal(
+    refusal(() => prepare(f.input({ tool: join(f.candidate) }), STARTER)),
+    'tool_inside_repository',
+  );
+  assert.equal(
+    refusal(() => prepare(f.input({ out: join(f.candidate, 'out') }), STARTER)),
+    'out_inside_checkout',
+  );
+  mkdirSync(join(f.root, 'out'));
+  assert.equal(
+    refusal(() => prepare(f.input(), STARTER)),
+    'out_exists',
+  );
+});
 
-test(
-  'the base configuration must use the router and name a reviewer of the other provider',
-  helperOptions(),
-  (t) => {
-    const sameFamily = fixture(t, config({ claudeReviewer: 'anthropic' }));
-    assert.equal(
-      refusal(() => prepare(sameFamily.input(), STARTER)),
-      'reviewer_not_allowed',
-    );
-    const notInUse = fixture(t, config({ stage: 'built' }));
-    assert.equal(
-      refusal(() => prepare(notInUse.input(), STARTER)),
-      'router_not_in_use',
-    );
-  },
-);
+test('the base configuration must use the router and name a reviewer of the other provider', (t) => {
+  const sameFamily = fixture(t, config({ claudeReviewer: 'anthropic' }));
+  assert.equal(
+    refusal(() => prepare(sameFamily.input(), STARTER)),
+    'reviewer_not_allowed',
+  );
+  const notInUse = fixture(t, config({ stage: 'built' }));
+  assert.equal(
+    refusal(() => prepare(notInUse.input(), STARTER)),
+    'router_not_in_use',
+  );
+});
 
-test('options are an allow-list with absolute paths and full commit ids', helperOptions(), () => {
+test('options are an allow-list with absolute paths and full commit ids', () => {
   const root = process.platform === 'win32' ? 'C:\\fixture' : '/fixture';
   const id = 'a'.repeat(40);
   const good = [
@@ -645,199 +620,175 @@ test('options are an allow-list with absolute paths and full commit ids', helper
   assert.ok(!existsSync(join(root, 'o')));
 });
 
-test(
-  'slots: the stage at the base decides; only observing takes a slot and required refuses',
-  helperOptions(),
-  (t) => {
-    assert.equal(slotStage(JSON.parse(configV3())), 'observing');
-    assert.equal(slotStage(JSON.parse(config())), 'not_in_use');
-    for (const stage of ['built', 'accepted', 'suspended'])
-      assert.equal(slotStage(JSON.parse(configV3({ slots: stage }))), 'not_in_use');
-    assert.equal(
-      refusal(() => slotStage(JSON.parse(configV3({ slots: 'required' })))),
-      'slots_required_unsupported',
-    );
-    // The last record of slots counts, as for the router.
-    const lowered = JSON.parse(configV3());
-    lowered.delivery.stages.push({ ...lowered.delivery.stages.at(-1), stage: 'suspended' });
-    assert.equal(slotStage(lowered), 'not_in_use');
+test('slots: the stage at the base decides; only observing takes a slot and required refuses', (t) => {
+  assert.equal(slotStage(JSON.parse(configV3())), 'observing');
+  assert.equal(slotStage(JSON.parse(config())), 'not_in_use');
+  for (const stage of ['built', 'accepted', 'suspended'])
+    assert.equal(slotStage(JSON.parse(configV3({ slots: stage }))), 'not_in_use');
+  assert.equal(
+    refusal(() => slotStage(JSON.parse(configV3({ slots: 'required' })))),
+    'slots_required_unsupported',
+  );
+  // The last record of slots counts, as for the router.
+  const lowered = JSON.parse(configV3());
+  lowered.delivery.stages.push({ ...lowered.delivery.stages.at(-1), stage: 'suspended' });
+  assert.equal(slotStage(lowered), 'not_in_use');
 
-    // The candidate's stage plan never reaches the starter.
-    const observing = fixture(t, configV3(), { candidateConfig: configV3({ slots: 'required' }) });
-    assert.equal(prepare(observing.input(), STARTER).slots, 'observing');
-    const required = fixture(t, configV3({ slots: 'required' }), { candidateConfig: configV3() });
-    assert.equal(
-      refusal(() => prepare(required.input(), STARTER)),
-      'slots_required_unsupported',
-    );
-  },
-);
+  // The candidate's stage plan never reaches the starter.
+  const observing = fixture(t, configV3(), { candidateConfig: configV3({ slots: 'required' }) });
+  assert.equal(prepare(observing.input(), STARTER).slots, 'observing');
+  const required = fixture(t, configV3({ slots: 'required' }), { candidateConfig: configV3() });
+  assert.equal(
+    refusal(() => prepare(required.input(), STARTER)),
+    'slots_required_unsupported',
+  );
+});
 
-test(
-  'slots: a second starter waits in arrival order for the slot of the review, then runs',
-  helperOptions(),
-  async (t) => {
-    // The candidate names another state folder and two slots; the base's settings apply.
-    const f = fixture(t, configV3(), {
-      tool: SLOT_TOOL,
-      candidateConfig: configV3({ stateDir: 'candidate-reviews', load: 2 }),
-    });
-    const home = join(f.root, 'home');
+test('slots: a second starter waits in arrival order for the slot of the review, then runs', async (t) => {
+  // The candidate names another state folder and two slots; the base's settings apply.
+  const f = fixture(t, configV3(), {
+    tool: SLOT_TOOL,
+    candidateConfig: configV3({ stateDir: 'candidate-reviews', load: 2 }),
+  });
+  const home = join(f.root, 'home');
 
-    // A check takes and frees the slot without running the review.
-    const check = await starter(f.args(join(f.root, 'check'), '--check'), home);
-    assert.equal(check.status, 0, check.stderr);
-    const checked = json(join(f.root, 'check', 'starter.json'));
-    assert.equal(checked.slot.outcome, 'held');
-    assert.equal(checked.slot.queued, false);
-    assert.equal(checked.slot.release, 'released');
-    assert.ok(!existsSync(join(f.root, 'check', 'route-started')));
+  // A check takes and frees the slot without running the review.
+  const check = await starter(f.args(join(f.root, 'check'), '--check'), home);
+  assert.equal(check.status, 0, check.stderr);
+  const checked = json(join(f.root, 'check', 'starter.json'));
+  assert.equal(checked.slot.outcome, 'held');
+  assert.equal(checked.slot.queued, false);
+  assert.equal(checked.slot.release, 'released');
+  assert.ok(!existsSync(join(f.root, 'check', 'route-started')));
 
-    // The first review stays until the second starter waits in the queue.
-    const gate = join(f.root, 'gate');
-    const watch = openSlots({ stateRoot: placesOf(home).state, settings: fixtureSettings({}) });
-    const first = starter(f.args(join(f.root, 'first')), home, gate);
-    await until(() => existsSync(join(f.root, 'first', 'route-started')), 'the first review');
-    const pending = starter(f.args(join(f.root, 'second')), home);
-    for (const start = Date.now(); (await watch.status()).waiting.length === 0; await delay(50))
-      if (Date.now() - start > 60000) throw new Error('timed out waiting for the second starter');
-    assert.ok(!existsSync(join(f.root, 'second', 'route-started')));
-    writeFileSync(gate, '');
-    const [done, second] = await Promise.all([first, pending]);
-    assert.equal(done.status, 0, done.stderr);
-    assert.equal(second.status, 0, second.stderr);
+  // The first review stays until the second starter waits in the queue.
+  const gate = join(f.root, 'gate');
+  const watch = openSlots({ stateRoot: placesOf(home).state, settings: fixtureSettings({}) });
+  const first = starter(f.args(join(f.root, 'first')), home, gate);
+  await until(() => existsSync(join(f.root, 'first', 'route-started')), 'the first review');
+  const pending = starter(f.args(join(f.root, 'second')), home);
+  for (const start = Date.now(); (await watch.status()).waiting.length === 0; await delay(50))
+    if (Date.now() - start > 60000) throw new Error('timed out waiting for the second starter');
+  assert.ok(!existsSync(join(f.root, 'second', 'route-started')));
+  writeFileSync(gate, '');
+  const [done, second] = await Promise.all([first, pending]);
+  assert.equal(done.status, 0, done.stderr);
+  assert.equal(second.status, 0, second.stderr);
 
-    const a = json(join(f.root, 'first', 'starter.json'));
-    const b = json(join(f.root, 'second', 'starter.json'));
-    for (const record of [a, b]) {
-      assert.equal(record.slot.stage, 'observing');
-      assert.equal(record.slot.outcome, 'held');
-      assert.equal(record.slot.stateDir, 'fixture-reviews');
-      assert.deepEqual(record.slot.slots, [1]);
-      assert.equal(record.slot.release, 'released');
-      assert.equal(record.exit, 0);
-    }
-    assert.equal(a.slot.queued, false);
-    assert.equal(b.slot.queued, true);
-    assert.ok(b.slot.waitedMs > 0);
-    assert.match(second.stdout, /"starter":"waiting_for_slot"/u);
-    // The second review ran only after the first ended.
-    const ranFirst = json(join(f.root, 'first', 'route.json'));
-    const ranSecond = json(join(f.root, 'second', 'route.json'));
-    assert.ok(ranSecond.startedAt >= ranFirst.endedAt);
+  const a = json(join(f.root, 'first', 'starter.json'));
+  const b = json(join(f.root, 'second', 'starter.json'));
+  for (const record of [a, b]) {
+    assert.equal(record.slot.stage, 'observing');
+    assert.equal(record.slot.outcome, 'held');
+    assert.equal(record.slot.stateDir, 'fixture-reviews');
+    assert.deepEqual(record.slot.slots, [1]);
+    assert.equal(record.slot.release, 'released');
+    assert.equal(record.exit, 0);
+  }
+  assert.equal(a.slot.queued, false);
+  assert.equal(b.slot.queued, true);
+  assert.ok(b.slot.waitedMs > 0);
+  assert.match(second.stdout, /"starter":"waiting_for_slot"/u);
+  // The second review ran only after the first ended.
+  const ranFirst = json(join(f.root, 'first', 'route.json'));
+  const ranSecond = json(join(f.root, 'second', 'route.json'));
+  assert.ok(ranSecond.startedAt >= ranFirst.endedAt);
 
-    const execution = join(placesOf(home).state, 'execution');
-    assert.ok(existsSync(join(execution, 'fixture-reviews', 'state.json')));
-    assert.ok(!existsSync(join(execution, 'candidate-reviews')));
-    const state = await watch.status();
-    assert.deepEqual([state.holds.length, state.waiting.length], [0, 0]);
-  },
-);
+  const execution = join(placesOf(home).state, 'execution');
+  assert.ok(existsSync(join(execution, 'fixture-reviews', 'state.json')));
+  assert.ok(!existsSync(join(execution, 'candidate-reviews')));
+  const state = await watch.status();
+  assert.deepEqual([state.holds.length, state.waiting.length], [0, 0]);
+});
 
-test(
-  'slots: an unreadable slot state never blocks the review; the record says why',
-  helperOptions(),
-  async (t) => {
-    const f = fixture(t, configV3(), { tool: SLOT_TOOL });
-    const home = join(f.root, 'home');
-    const folder = join(stateRootOf(home), 'execution', 'fixture-reviews');
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, 'state.json'), 'not a slot record\n');
+test('slots: an unreadable slot state never blocks the review; the record says why', async (t) => {
+  const f = fixture(t, configV3(), { tool: SLOT_TOOL });
+  const home = join(f.root, 'home');
+  const folder = join(stateRootOf(home), 'execution', 'fixture-reviews');
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, 'state.json'), 'not a slot record\n');
 
+  const run = await starter(f.args(join(f.root, 'out')), home);
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(existsSync(join(f.root, 'out', 'route.json')));
+  const slot = json(join(f.root, 'out', 'starter.json')).slot;
+  assert.equal(slot.outcome, 'none');
+  assert.equal(slot.reason, 'slot_refused');
+  assert.equal(slot.code, 'state_unreadable');
+  // The record is left as it was.
+  assert.equal(readFileSync(join(folder, 'state.json'), 'utf8'), 'not a slot record\n');
+});
+
+test('slots: a hold no path can end never blocks the review; the record names it', async (t) => {
+  const f = fixture(t, configV3(), { tool: SLOT_TOOL });
+  const home = join(f.root, 'home');
+  // A hold whose holder this host cannot judge: an invented identity of the other platform's form.
+  const posixForm = ['0'.repeat(8), '0000', '4000', '8000', '0'.repeat(11) + '1'].join('-');
+  const foreign = {
+    pid: 4242,
+    created: process.platform === 'win32' ? `${posixForm}:12345` : `1${'0'.repeat(16)}`,
+  };
+  const stranger = openSlotsWith(
+    { stateRoot: stateRootOf(home), settings: fixtureSettings({}) },
+    { identity: { current: () => foreign, state: () => 'unknown' } },
+  );
+  const stuck = await stranger.acquire({ request: 'load' }, { label: 'invented' });
+
+  const run = await starter(f.args(join(f.root, 'out')), home);
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(existsSync(join(f.root, 'out', 'route.json')));
+  const slot = json(join(f.root, 'out', 'starter.json')).slot;
+  assert.equal(slot.outcome, 'none');
+  assert.equal(slot.reason, 'stuck_hold');
+  assert.deepEqual(slot.kept, ['holder_unknown']);
+  assert.equal(slot.waitedMs, null);
+  // The starter changed nothing of the hold.
+  const state = await stranger.status();
+  assert.deepEqual(
+    state.holds.map((hold) => hold.acquisition),
+    [stuck.acquisition],
+  );
+});
+
+test('slots: past the acquisition deadline the review runs without a slot, recorded', async (t) => {
+  const f = fixture(t, configV3({ deadlineMs: 1500 }), { tool: SLOT_TOOL });
+  const home = join(f.root, 'home');
+  // A living holder: this test process keeps the only slot past the starter's deadline.
+  const holder = openSlots({
+    stateRoot: stateRootOf(home),
+    settings: fixtureSettings({ acquisitionDeadlineMs: 1500 }),
+  });
+  const held = await holder.acquire({ request: 'load' }, { label: 'invented' });
+  try {
     const run = await starter(f.args(join(f.root, 'out')), home);
     assert.equal(run.status, 0, run.stderr);
     assert.ok(existsSync(join(f.root, 'out', 'route.json')));
     const slot = json(join(f.root, 'out', 'starter.json')).slot;
     assert.equal(slot.outcome, 'none');
     assert.equal(slot.reason, 'slot_refused');
-    assert.equal(slot.code, 'state_unreadable');
-    // The record is left as it was.
-    assert.equal(readFileSync(join(folder, 'state.json'), 'utf8'), 'not a slot record\n');
-  },
-);
+    assert.equal(slot.code, 'deadline_passed');
+    assert.equal(slot.queued, true);
+    assert.ok(slot.waitedMs >= 1500);
+  } finally {
+    await held.release();
+  }
+});
 
-test(
-  'slots: a hold no path can end never blocks the review; the record names it',
-  helperOptions(),
-  async (t) => {
-    const f = fixture(t, configV3(), { tool: SLOT_TOOL });
-    const home = join(f.root, 'home');
-    // A hold whose holder this host cannot judge: an invented identity of the other platform's form.
-    const posixForm = ['0'.repeat(8), '0000', '4000', '8000', '0'.repeat(11) + '1'].join('-');
-    const foreign = {
-      pid: 4242,
-      created: process.platform === 'win32' ? `${posixForm}:12345` : `1${'0'.repeat(16)}`,
-    };
-    const stranger = openSlotsWith(
-      { stateRoot: stateRootOf(home), settings: fixtureSettings({}) },
-      { identity: { current: () => foreign, state: () => 'unknown' } },
-    );
-    const stuck = await stranger.acquire({ request: 'load' }, { label: 'invented' });
+test('slots: a pinned clone without slot code, or slots not in use, leave the review as it was', async (t) => {
+  const older = fixture(t, configV3(), { tool: ROUTE_TOOL });
+  const home = join(older.root, 'home');
+  const run = await starter(older.args(join(older.root, 'out')), home);
+  assert.equal(run.status, 0, run.stderr);
+  assert.ok(existsSync(join(older.root, 'out', 'route.json')));
+  const slot = json(join(older.root, 'out', 'starter.json')).slot;
+  assert.equal(slot.outcome, 'none');
+  assert.equal(slot.reason, 'slot_code_unavailable');
 
-    const run = await starter(f.args(join(f.root, 'out')), home);
-    assert.equal(run.status, 0, run.stderr);
-    assert.ok(existsSync(join(f.root, 'out', 'route.json')));
-    const slot = json(join(f.root, 'out', 'starter.json')).slot;
-    assert.equal(slot.outcome, 'none');
-    assert.equal(slot.reason, 'stuck_hold');
-    assert.deepEqual(slot.kept, ['holder_unknown']);
-    assert.equal(slot.waitedMs, null);
-    // The starter changed nothing of the hold.
-    const state = await stranger.status();
-    assert.deepEqual(
-      state.holds.map((hold) => hold.acquisition),
-      [stuck.acquisition],
-    );
-  },
-);
-
-test(
-  'slots: past the acquisition deadline the review runs without a slot, recorded',
-  helperOptions(),
-  async (t) => {
-    const f = fixture(t, configV3({ deadlineMs: 1500 }), { tool: SLOT_TOOL });
-    const home = join(f.root, 'home');
-    // A living holder: this test process keeps the only slot past the starter's deadline.
-    const holder = openSlots({
-      stateRoot: stateRootOf(home),
-      settings: fixtureSettings({ acquisitionDeadlineMs: 1500 }),
-    });
-    const held = await holder.acquire({ request: 'load' }, { label: 'invented' });
-    try {
-      const run = await starter(f.args(join(f.root, 'out')), home);
-      assert.equal(run.status, 0, run.stderr);
-      assert.ok(existsSync(join(f.root, 'out', 'route.json')));
-      const slot = json(join(f.root, 'out', 'starter.json')).slot;
-      assert.equal(slot.outcome, 'none');
-      assert.equal(slot.reason, 'slot_refused');
-      assert.equal(slot.code, 'deadline_passed');
-      assert.equal(slot.queued, true);
-      assert.ok(slot.waitedMs >= 1500);
-    } finally {
-      await held.release();
-    }
-  },
-);
-
-test(
-  'slots: a pinned clone without slot code, or slots not in use, leave the review as it was',
-  helperOptions(),
-  async (t) => {
-    const older = fixture(t, configV3(), { tool: ROUTE_TOOL });
-    const home = join(older.root, 'home');
-    const run = await starter(older.args(join(older.root, 'out')), home);
-    assert.equal(run.status, 0, run.stderr);
-    assert.ok(existsSync(join(older.root, 'out', 'route.json')));
-    const slot = json(join(older.root, 'out', 'starter.json')).slot;
-    assert.equal(slot.outcome, 'none');
-    assert.equal(slot.reason, 'slot_code_unavailable');
-
-    const plain = fixture(t, config(), { tool: SLOT_TOOL });
-    const plainHome = join(plain.root, 'home');
-    const check = await starter(plain.args(join(plain.root, 'out'), '--check'), plainHome);
-    assert.equal(check.status, 0, check.stderr);
-    assert.deepEqual(json(join(plain.root, 'out', 'starter.json')).slot, { stage: 'not_in_use' });
-    assert.ok(!existsSync(join(plainHome, '.temrax')));
-    assert.equal(SLOT_LABEL, 'pinned-review');
-  },
-);
+  const plain = fixture(t, config(), { tool: SLOT_TOOL });
+  const plainHome = join(plain.root, 'home');
+  const check = await starter(plain.args(join(plain.root, 'out'), '--check'), plainHome);
+  assert.equal(check.status, 0, check.stderr);
+  assert.deepEqual(json(join(plain.root, 'out', 'starter.json')).slot, { stage: 'not_in_use' });
+  assert.ok(!existsSync(join(plainHome, '.temrax')));
+  assert.equal(SLOT_LABEL, 'pinned-review');
+});

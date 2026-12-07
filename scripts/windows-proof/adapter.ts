@@ -30,6 +30,9 @@ const slot = join(scratch, 'slot');
 const helpers = join(scratch, 'helpers');
 process.env.TEMRAX_HELPER_STORE = helpers;
 const client = fileURLToPath(new URL('./adapter-client.ts', import.meta.url));
+// The witnesses are a Python script, run by the keeper's own signed python.exe: nothing is compiled.
+const witnessScript = fileURLToPath(new URL('./witness.py', import.meta.url));
+const witness = (args: readonly string[]) => ['-I', '-S', '-B', witnessScript, ...args];
 const command = (args: readonly string[]): Command => ({
   executable: process.execPath,
   args,
@@ -99,20 +102,12 @@ async function proof() {
   cases.push(
     'Pre-intent death, post-intent witness loss, incomplete and stale receipts, and output failure passed their controls.',
   );
-  const compiler = join(
-    process.env.SystemRoot!,
-    'Microsoft.NET',
-    'Framework64',
-    'v4.0.30319',
-    'csc.exe',
-  );
-  const group = join(scratch, 'GroupWitness.exe');
-  execFileSync(
-    compiler,
-    ['/nologo', '/out:' + group, fileURLToPath(new URL('./GroupWitness.cs', import.meta.url))],
-    { cwd: scratch, env: { ...process.env, TEMP: scratch, TMP: scratch }, windowsHide: true },
-  );
-  const groupTicket = await direct({ executable: group, args: ['contained'], cwd: scratch });
+  const python = provision().path;
+  const groupTicket = await direct({
+    executable: python,
+    args: witness(['contained']),
+    cwd: scratch,
+  });
   await until(
     () => ['member.ready', 'leader.ready'].every((f) => existsSync(join(scratch, f))),
     'Console receivers missing',
@@ -120,7 +115,7 @@ async function proof() {
   const identity = inspect(groupTicket);
   assert(identity.state === 'running' && identity.root);
   // The detached sender has its own group and attaches to the receivers' console.
-  const sender = spawn(group, ['sender', String(identity.root!.pid)], {
+  const sender = spawn(python, witness(['sender', String(identity.root!.pid)]), {
     cwd: scratch,
     detached: true,
     windowsHide: true,
@@ -185,13 +180,11 @@ async function proof() {
     'Cancellation removed the live root, branch, grandchild and detached orphan from the OS process table.',
   );
 
-  const peer = join(scratch, 'PipeWitness.exe');
-  execFileSync(
-    compiler,
-    ['/nologo', '/out:' + peer, fileURLToPath(new URL('./PipeWitness.cs', import.meta.url))],
-    { cwd: scratch, env: { ...process.env, TEMP: scratch, TMP: scratch }, windowsHide: true },
-  );
-  const ordinary = await direct({ executable: peer, args: ['ordinary-root'], cwd: scratch });
+  const ordinary = await direct({
+    executable: python,
+    args: witness(['ordinary-root']),
+    cwd: scratch,
+  });
   await until(() => existsSync(join(scratch, 'grandchild.ready')), 'Ordinary grandchild missing');
   const grandchild = Number(readFileSync(join(scratch, 'grandchild.ready'), 'utf8'));
   const ordinaryState = inspect(ordinary);
@@ -212,7 +205,7 @@ async function proof() {
   cases.push('An ordinary grandchild held admission after its root exited.');
 
   const pipe = 'temrax-writer-' + run;
-  const holding = exec(peer, ['hold', pipe], {
+  const holding = exec(python, witness(['hold', pipe]), {
     cwd: scratch,
     windowsHide: true,
     timeout: 25000,
@@ -222,7 +215,11 @@ async function proof() {
   );
   try {
     await until(() => existsSync(join(scratch, 'peer.ready')), 'Pipe peer missing');
-    const output = await direct({ executable: peer, args: ['share', pipe], cwd: scratch });
+    const output = await direct({
+      executable: python,
+      args: witness(['share', pipe]),
+      cwd: scratch,
+    });
     await until(
       () => existsSync(join(scratch, 'writer.held')) && existsSync(join(folder(output), 'empty')),
       'Writer or zero-member proof missing',
@@ -256,21 +253,11 @@ async function proof() {
   assert.equal(readFileSync(join(folder(nestedTicket), 'output'), 'utf8'), 'finished');
   cases.push('A nested workload completed inside the enclosing job.');
 
-  const crashWitness = join(scratch, 'CrashWitness.exe');
-  execFileSync(
-    compiler,
-    [
-      '/nologo',
-      '/out:' + crashWitness,
-      fileURLToPath(new URL('./CrashWitness.cs', import.meta.url)),
-    ],
-    { cwd: scratch, windowsHide: true, env: { ...process.env, TEMP: scratch, TMP: scratch } },
-  );
   for (const mode of ['close', 'hold', 'wrong-type']) {
     const crashRun = randomUUID();
     const work = join(scratch, crashRun);
     mkdirSync(work);
-    let witness: Promise<void> | undefined;
+    let crashWitness: Promise<void> | undefined;
     try {
       const crashTree = await direct(command([fixture, work, crashRun, 'root']));
       await until(() => observe(crashRun).size === 5, 'Missing crash fixture processes');
@@ -281,15 +268,16 @@ async function proof() {
       );
       const observed = observe(crashRun);
       assert(observed.has('orphan') && observed.has('grandchild'));
-      // The witness stops only the helper running the version this job recorded.
+      // The witness stops only the helper running the version this job recorded: it runs on that
+      // version's python.exe and requires the helper's image to be its own.
       const recorded = readArtifactRecord(folder(crashTree))!.path;
-      witness = exec(
-        crashWitness,
-        [slot, String(crashTree.generation), crashTree.token, mode, recorded],
+      crashWitness = exec(
+        recorded,
+        witness(['crash', slot, String(crashTree.generation), crashTree.token, mode]),
         { cwd: work, windowsHide: true, timeout: 50000 },
       ).then(() => {});
       // Keep the native witness outcome available even if it fails before the ready file appears.
-      void witness.catch(() => {});
+      void crashWitness.catch(() => {});
       await until(() => existsSync(join(work, 'helper.exited')), 'Helper crash was not witnessed');
       if (mode === 'hold')
         assert(sameProcess(observed.get('orphan')!, observe(crashRun).get('orphan')));
@@ -301,7 +289,7 @@ async function proof() {
         assert.equal(pending.state === 'unconfirmed' && pending.helper?.cause.status, 4);
         await blocked();
         writeFileSync(join(work, 'release.job'), '');
-        await witness;
+        await crashWitness;
       }
       await until(
         () => inspect(crashTree).state === 'crash-cleanup',
@@ -314,7 +302,7 @@ async function proof() {
     } finally {
       writeFileSync(join(work, 'release.job'), '');
       writeFileSync(join(work, 'stop'), '');
-      await witness;
+      await crashWitness;
       await until(() => observe(crashRun).size === 0, 'Crash fixture cleanup incomplete');
     }
   }

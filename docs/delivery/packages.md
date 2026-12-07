@@ -134,10 +134,11 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## M5
 
-| ID   | Title                                                                | Requirements                                                                           | Status      | PR                                               |
-| ---- | -------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------ |
-| M5.0 | Registers and claims to the M5 cut; the `non-strict` rule            | REQ-GATE-003, REQ-GATE-018, REQ-GATE-019, REQ-REVIEW-009, REQ-REVIEW-013, REQ-PROD-010 | delivered   | [132](https://github.com/temrax/temrax/pull/132) |
-| M5.S | VCS and CI contracts in the core, merge bound to the reviewed states | REQ-VCS-001, REQ-VCS-006                                                               | in_progress | [135](https://github.com/temrax/temrax/pull/135) |
+| ID   | Title                                                                                        | Requirements                                                                           | Status    | PR                                               |
+| ---- | -------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------- | ------------------------------------------------ |
+| M5.0 | Registers and claims to the M5 cut; the `non-strict` rule                                    | REQ-GATE-003, REQ-GATE-018, REQ-GATE-019, REQ-REVIEW-009, REQ-REVIEW-013, REQ-PROD-010 | delivered | [132](https://github.com/temrax/temrax/pull/132) |
+| M5.2 | Router debts: a recorded probe exception, a guarded version call, a wait for the native slot | REQ-ROUTER-006, REQ-ROUTER-014, REQ-ROUTER-017                                         | delivered | [133](https://github.com/temrax/temrax/pull/133) |
+| M5.S | VCS and CI contracts in the core, merge bound to the reviewed states                         | REQ-VCS-001, REQ-VCS-006                                                               | delivered | [135](https://github.com/temrax/temrax/pull/135) |
 
 ## Platform prototypes
 
@@ -154,6 +155,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 | K1a   | Platform package, pins and setup step of the Windows keeper's runtime | REQ-SUP-001, REQ-DIST-014              | delivered | [108](https://github.com/temrax/temrax/pull/108) |
 | K1-CI | The Windows jobs install the pinned runtime of the Windows keeper     | REQ-SUP-001                            | delivered | [109](https://github.com/temrax/temrax/pull/109) |
 | K1b   | The Windows supervisor runs keeper.py on the pinned CPython runtime   | REQ-SUP-001, REQ-SUP-002, REQ-DIST-014 | delivered | [111](https://github.com/temrax/temrax/pull/111) |
+| K2    | Tests on the Python keeper: host skips only for compiled toys         | REQ-SUP-001, REQ-SUP-005, REQ-NFR-004  | delivered | [134](https://github.com/temrax/temrax/pull/134) |
 
 ## Pinned review
 

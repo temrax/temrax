@@ -27,7 +27,6 @@ import type {
 } from '../src/index.ts';
 import { realProbe } from './support/probe.ts';
 import { acquisition, invented, record, settings, stateRoot } from './support/world.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const stateDir = 'default';
 const at = '2026-12-01T10:00:00Z';
@@ -538,15 +537,11 @@ async function runCase(t: TestContext, item: Case): Promise<void> {
 
 // ---------------------------------------------------------------------------------------------
 
-test(
-  'fixture: the host probe judges the three holders as the oracle assumes',
-  helperOptions(),
-  () => {
-    assert.equal(probe.state(identities.living()), 'living');
-    assert.equal(probe.state(identities.ended()), 'ended');
-    assert.equal(probe.state(identities.unknown()), 'unknown');
-  },
-);
+test('fixture: the host probe judges the three holders as the oracle assumes', () => {
+  assert.equal(probe.state(identities.living()), 'living');
+  assert.equal(probe.state(identities.ended()), 'ended');
+  assert.equal(probe.state(identities.unknown()), 'unknown');
+});
 
 const cases: readonly Case[] = [
   // Holder states.
@@ -674,146 +669,133 @@ const cases: readonly Case[] = [
   },
 ];
 
-for (const item of cases)
-  test(`operator release: ${item.name}`, helperOptions(), (t) => runCase(t, item));
+for (const item of cases) test(`operator release: ${item.name}`, (t) => runCase(t, item));
 
-test(
-  'operator release: record throws, nothing is released; the twin then releases',
-  helperOptions(),
-  async (t) => {
-    const root = stateRoot(t);
-    const held = acquisition(1);
-    const holder = identities.ended();
-    const events: string[] = [];
-    const reaps: ReapCall[] = [];
-    const adapter = stubAdapter({ outcome: 'ended' }, events, reaps);
-    writeState(
-      root,
-      holdState({
-        acquisition: held,
-        entry: 'load',
-        holder,
-        job: null,
-        leases: [{ resource: 'db', provider: 'none', adapterVersion: 1, lease: 'lease-1' }],
-      }),
-    );
-    const { slots } = open(root, { adapter });
-    const before = readState(root);
-    let calls = 0;
-    const failed = await attempt(slots, held, () => {
-      calls += 1;
-      throw new Error('operator log unavailable');
-    });
-    const afterFailure = readState(root);
-    assert.notEqual(failed.kind, 'released', show(failed));
-    assert.equal(calls, 1);
-    const slotsOf = (state: SlotState) => state.load.map((hold) => [hold.acquisition, hold.slots]);
-    assert.deepEqual(slotsOf(afterFailure), slotsOf(before), 'the hold stays held');
-    assert.deepEqual(afterFailure.reaped, before.reaped, 'nothing is recorded as reaped');
-    assert.ok((await slots.status()).holds.some((hold) => hold.acquisition === held));
+test('operator release: record throws, nothing is released; the twin then releases', async (t) => {
+  const root = stateRoot(t);
+  const held = acquisition(1);
+  const holder = identities.ended();
+  const events: string[] = [];
+  const reaps: ReapCall[] = [];
+  const adapter = stubAdapter({ outcome: 'ended' }, events, reaps);
+  writeState(
+    root,
+    holdState({
+      acquisition: held,
+      entry: 'load',
+      holder,
+      job: null,
+      leases: [{ resource: 'db', provider: 'none', adapterVersion: 1, lease: 'lease-1' }],
+    }),
+  );
+  const { slots } = open(root, { adapter });
+  const before = readState(root);
+  let calls = 0;
+  const failed = await attempt(slots, held, () => {
+    calls += 1;
+    throw new Error('operator log unavailable');
+  });
+  const afterFailure = readState(root);
+  assert.notEqual(failed.kind, 'released', show(failed));
+  assert.equal(calls, 1);
+  const slotsOf = (state: SlotState) => state.load.map((hold) => [hold.acquisition, hold.slots]);
+  assert.deepEqual(slotsOf(afterFailure), slotsOf(before), 'the hold stays held');
+  assert.deepEqual(afterFailure.reaped, before.reaped, 'nothing is recorded as reaped');
+  assert.ok((await slots.status()).holds.some((hold) => hold.acquisition === held));
 
-    let twinCalls = 0;
-    const twin = await attempt(slots, held, () => {
-      twinCalls += 1;
-    });
-    assert.equal(twin.kind, 'released', show(twin));
-    assert.equal(twinCalls, 1);
-    assert.ok(!heldAcquisitions(readState(root)).includes(held));
-    // Once released, the hold is no longer held.
-    const again = await attempt(slots, held, () => {});
-    assert.deepEqual(again, { kind: 'refused', code: 'not_held' });
+  let twinCalls = 0;
+  const twin = await attempt(slots, held, () => {
+    twinCalls += 1;
+  });
+  assert.equal(twin.kind, 'released', show(twin));
+  assert.equal(twinCalls, 1);
+  assert.ok(!heldAcquisitions(readState(root)).includes(held));
+  // Once released, the hold is no longer held.
+  const again = await attempt(slots, held, () => {});
+  assert.deepEqual(again, { kind: 'refused', code: 'not_held' });
 
-    // When `record` throws nothing changes (first comparison: a disagreement on the ended lease; the
-    // implementation follows it since the redesign of round 1).
-    assert.deepEqual(content(afterFailure), content(before), 'the record is unchanged');
-  },
-);
+  // When `record` throws nothing changes (first comparison: a disagreement on the ended lease; the
+  // implementation follows it since the redesign of round 1).
+  assert.deepEqual(content(afterFailure), content(before), 'the record is unchanged');
+});
 
-test(
-  'operator release: not_held for an unknown acquisition and for a waiting contender',
-  helperOptions(),
-  async (t) => {
-    const root = stateRoot(t);
-    const waiting = acquisition(7);
-    writeState(
-      root,
-      record({
-        revision: 1,
-        waiting: [
-          {
-            acquisition: waiting,
-            holder: identities.ended(),
-            label: 'earlier',
-            request: 'load',
-            lanes: 1,
-            arrival: 1,
-            arrivedAt: at,
-            deadline: far,
-          },
-        ],
-      }),
-    );
-    const { slots } = open(root);
-    let calls = 0;
-    const recorder = () => {
-      calls += 1;
-    };
-    assert.deepEqual(await attempt(slots, acquisition(9), recorder), {
-      kind: 'refused',
-      code: 'not_held',
-    });
-    assert.deepEqual(await attempt(slots, waiting, recorder), {
-      kind: 'refused',
-      code: 'not_held',
-    });
-    assert.equal(calls, 0);
-  },
-);
+test('operator release: not_held for an unknown acquisition and for a waiting contender', async (t) => {
+  const root = stateRoot(t);
+  const waiting = acquisition(7);
+  writeState(
+    root,
+    record({
+      revision: 1,
+      waiting: [
+        {
+          acquisition: waiting,
+          holder: identities.ended(),
+          label: 'earlier',
+          request: 'load',
+          lanes: 1,
+          arrival: 1,
+          arrivedAt: at,
+          deadline: far,
+        },
+      ],
+    }),
+  );
+  const { slots } = open(root);
+  let calls = 0;
+  const recorder = () => {
+    calls += 1;
+  };
+  assert.deepEqual(await attempt(slots, acquisition(9), recorder), {
+    kind: 'refused',
+    code: 'not_held',
+  });
+  assert.deepEqual(await attempt(slots, waiting, recorder), {
+    kind: 'refused',
+    code: 'not_held',
+  });
+  assert.equal(calls, 0);
+});
 
-test(
-  'twin: a slot the operator release freed is taken within capacity',
-  helperOptions(),
-  async (t) => {
-    const root = stateRoot(t);
-    const held = acquisition(1);
-    const directory = jobDirectory(root, held);
-    mkdirSync(directory, { recursive: true }); // a reserved start whose marker is gone
-    writeState(
-      root,
-      holdState({
-        acquisition: held,
-        entry: 'load',
-        holder: identities.ended(),
-        job: { generation: 1, token: reservedToken },
-        leases: [],
-      }),
-    );
-    const { slots } = open(root, {
-      load: 1,
-      deadlineMs: 300,
-      scenes: new Map([[key(directory), {}]]),
-    });
-    await assert.rejects(
-      slots.acquire({ request: 'load', lanes: 1 }, { label: 'twin' }),
-      refusal('deadline_passed'),
-    );
-    const report = await slots.reap();
-    assert.deepEqual(report.released, []);
-    assert.deepEqual(
-      report.kept.map((kept) => [kept.acquisition, kept.reason]),
-      [[held, 'run_unconfirmed']],
-    );
-    const result = await attempt(slots, held, () => {});
-    assert.equal(result.kind, 'released', show(result));
-    // The freed slot is taken at once; a long deadline keeps a slow host's first round out of it.
-    const { slots: twin } = open(root, { load: 1, deadlineMs: 60000 });
-    const hold = await twin.acquire({ request: 'load', lanes: 1 }, { label: 'twin' });
-    assert.deepEqual([...hold.slots], [1]);
-    await hold.release();
-  },
-);
+test('twin: a slot the operator release freed is taken within capacity', async (t) => {
+  const root = stateRoot(t);
+  const held = acquisition(1);
+  const directory = jobDirectory(root, held);
+  mkdirSync(directory, { recursive: true }); // a reserved start whose marker is gone
+  writeState(
+    root,
+    holdState({
+      acquisition: held,
+      entry: 'load',
+      holder: identities.ended(),
+      job: { generation: 1, token: reservedToken },
+      leases: [],
+    }),
+  );
+  const { slots } = open(root, {
+    load: 1,
+    deadlineMs: 300,
+    scenes: new Map([[key(directory), {}]]),
+  });
+  await assert.rejects(
+    slots.acquire({ request: 'load', lanes: 1 }, { label: 'twin' }),
+    refusal('deadline_passed'),
+  );
+  const report = await slots.reap();
+  assert.deepEqual(report.released, []);
+  assert.deepEqual(
+    report.kept.map((kept) => [kept.acquisition, kept.reason]),
+    [[held, 'run_unconfirmed']],
+  );
+  const result = await attempt(slots, held, () => {});
+  assert.equal(result.kind, 'released', show(result));
+  // The freed slot is taken at once; a long deadline keeps a slow host's first round out of it.
+  const { slots: twin } = open(root, { load: 1, deadlineMs: 60000 });
+  const hold = await twin.acquire({ request: 'load', lanes: 1 }, { label: 'twin' });
+  assert.deepEqual([...hold.slots], [1]);
+  await hold.release();
+});
 
-test('twin: a living holder slot is never freed and never taken', helperOptions(), async (t) => {
+test('twin: a living holder slot is never freed and never taken', async (t) => {
   const root = stateRoot(t);
   const held = acquisition(1);
   writeState(
@@ -867,7 +849,7 @@ function assertOneNotice(calls: readonly Notice[], window: boolean): void {
   assert.ok(first.waitingOnDisk, 'the request has joined the queue when the notice comes');
 }
 
-test('queued: not called when admitted at once', helperOptions(), async (t) => {
+test('queued: not called when admitted at once', async (t) => {
   const root = stateRoot(t);
   // A long deadline: an admission at once never races a slow host's first round.
   const { slots } = open(root, { deadlineMs: 60000 });
@@ -887,29 +869,25 @@ test('queued: not called when admitted at once', helperOptions(), async (t) => {
 });
 
 for (const fail of [false, true])
-  test(
-    `queued: called once, window false, then admitted${fail ? ' (a throwing notice changes nothing)' : ''}`,
-    helperOptions(),
-    async (t) => {
-      const root = stateRoot(t);
-      const { slots } = open(root, { load: 1, deadlineMs: 30_000 });
-      const first = await slots.acquire({ request: 'load', lanes: 1 }, { label: 'first' });
-      const notice = spy(root, fail);
-      const pending = slots.acquire(
-        { request: 'load', lanes: 1 },
-        { label: 'second', queued: notice.queued },
-      );
-      pending.catch(() => {});
-      await until(() => notice.calls.length > 0);
-      await new Promise((resolve) => setTimeout(resolve, 200)); // several polls
-      assertOneNotice(notice.calls, false);
-      await first.release();
-      const second = await pending;
-      assert.equal(second.acquisition, notice.calls[0]!.acquisition);
-      assert.equal(notice.calls.length, 1);
-      await second.release();
-    },
-  );
+  test(`queued: called once, window false, then admitted${fail ? ' (a throwing notice changes nothing)' : ''}`, async (t) => {
+    const root = stateRoot(t);
+    const { slots } = open(root, { load: 1, deadlineMs: 30_000 });
+    const first = await slots.acquire({ request: 'load', lanes: 1 }, { label: 'first' });
+    const notice = spy(root, fail);
+    const pending = slots.acquire(
+      { request: 'load', lanes: 1 },
+      { label: 'second', queued: notice.queued },
+    );
+    pending.catch(() => {});
+    await until(() => notice.calls.length > 0);
+    await new Promise((resolve) => setTimeout(resolve, 200)); // several polls
+    assertOneNotice(notice.calls, false);
+    await first.release();
+    const second = await pending;
+    assert.equal(second.acquisition, notice.calls[0]!.acquisition);
+    assert.equal(notice.calls.length, 1);
+    await second.release();
+  });
 
 interface WaitCase {
   readonly name: string;
@@ -975,27 +953,23 @@ const waitCases: readonly WaitCase[] = [
 ];
 
 for (const item of waitCases)
-  test(
-    `queued: ${item.name} gives window ${item.window}, once, until the deadline`,
-    helperOptions(),
-    async (t) => {
-      const root = stateRoot(t);
-      // The blocker is admitted at once through a world with a long deadline; the waiting request
-      // joins the queue in its first round, well inside its own 2 s, and is refused at that deadline.
-      const { slots: blockers } = open(root, { load: 2, deadlineMs: 60000 });
-      const { slots } = open(root, { load: 2, deadlineMs: 2000 });
-      const end = await item.block(blockers, root);
-      const notice = spy(root);
-      await assert.rejects(
-        slots.acquire(item.request, { label: 'second', queued: notice.queued }),
-        refusal('deadline_passed'),
-      );
-      assertOneNotice(notice.calls, item.window);
-      const status = await slots.status();
-      assert.ok(
-        !status.waiting.some((waiting) => waiting.acquisition === notice.calls[0]!.acquisition),
-        'it left the queue',
-      );
-      if (end !== undefined) await end();
-    },
-  );
+  test(`queued: ${item.name} gives window ${item.window}, once, until the deadline`, async (t) => {
+    const root = stateRoot(t);
+    // The blocker is admitted at once through a world with a long deadline; the waiting request
+    // joins the queue in its first round, well inside its own 2 s, and is refused at that deadline.
+    const { slots: blockers } = open(root, { load: 2, deadlineMs: 60000 });
+    const { slots } = open(root, { load: 2, deadlineMs: 2000 });
+    const end = await item.block(blockers, root);
+    const notice = spy(root);
+    await assert.rejects(
+      slots.acquire(item.request, { label: 'second', queued: notice.queued }),
+      refusal('deadline_passed'),
+    );
+    assertOneNotice(notice.calls, item.window);
+    const status = await slots.status();
+    assert.ok(
+      !status.waiting.some((waiting) => waiting.acquisition === notice.calls[0]!.acquisition),
+      'it left the queue',
+    );
+    if (end !== undefined) await end();
+  });

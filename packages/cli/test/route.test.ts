@@ -12,7 +12,7 @@ import { claudeStub } from './support/stub-cli.ts';
 import type { StubBehaviour } from './support/stub-cli.ts';
 import { gitPath, KEY_NAME, KEY_VALUE, makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
 
@@ -58,7 +58,7 @@ const reviewCalls = <T extends { readonly input: string }>(calls: readonly T[]):
 
 test(
   'route end to end on the native launcher: probe, review, result.json and exit 0 for an approval',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
     const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
@@ -92,7 +92,7 @@ test(
 
 test(
   'the probe record beside result.json names the read profile and each probe; a blocked probe says which checks failed',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     for (const leaky of [false, true]) {
       const { world, stub } = setup(t, {
@@ -146,7 +146,7 @@ test(
 
 test(
   'output files are checked before the job: two options naming one file, or a missing folder, start nothing',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
     for (const [extra, refusal] of [
@@ -166,7 +166,7 @@ test(
 
 test(
   'a read confinement override needs a version-4 configuration: on an older one nothing starts',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
     const exit = await run(
@@ -188,7 +188,7 @@ test(
 
 test(
   'a finished review that requests changes exits 1, apart from a blocked job',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, {
       billing: 'subscription',
@@ -202,7 +202,7 @@ test(
 
 test(
   'a failed profile probe blocks the job before the review reaches the CLI (exit 2)',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, {
       billing: 'subscription',
@@ -220,7 +220,7 @@ test(
 
 test(
   'a prompt that embeds a raw diff has no bound view: nothing starts and the job is blocked',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
     const args = routeArgs(world, stub.executable, SUBSCRIPTION);
@@ -238,7 +238,7 @@ test(
 
 test(
   'the key from the key file reaches only the CLI child: no output, result or answer holds it',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, {
       billing: 'api',
@@ -261,7 +261,7 @@ test(
 
 test(
   'a key under another name or in another file is never read: the job stops before any start',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
     writeFileSync(join(world.repository, 'keys.env'), `${KEY_NAME}=${KEY_VALUE}\n`);
@@ -281,7 +281,7 @@ test(
 
 test(
   'the configured key name in the environment is read (twin of the refused places)',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
     const host = {
@@ -297,7 +297,7 @@ test(
 
 test(
   'a key file holding a name the configuration does not know is refused without its value',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, { billing: 'api', answer: 'VERDICT: APPROVE' });
     writeFileSync(
@@ -315,7 +315,7 @@ test(
 
 test(
   'a CLI child gets only the allow-listed variables of a full environment',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub } = setup(t, { billing: 'subscription', answer: 'VERDICT: APPROVE' });
     // A real environment holds names the supervisor refuses and account variables of other tools.

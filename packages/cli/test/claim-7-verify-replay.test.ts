@@ -19,73 +19,68 @@ import {
   type State,
 } from './support/claim-7.ts';
 import { makeWorld } from './support/world.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
-test(
-  'claim 7: recorded verification results replayed through the observer stay unchanged in every state',
-  helperOptions(),
-  async (t) => {
-    const world = makeWorld(t);
-    const repository = world.repository;
-    const outcomes = join(world.root, 'observer-outcomes.jsonl');
-    const results = join(world.root, 'verify-results');
-    mkdirSync(results);
-    const recorded = readFileSync(
-      new URL('../../telemetry/test/fixtures/verify-result-recorded.json', import.meta.url),
-    );
-    writeFileSync(join(results, 'recorded.json'), recorded);
-    const snapshot = () =>
-      readdirSync(results)
-        .sort()
-        .map((name) => [name, sha256(readFileSync(join(results, name)))]);
-    const original = snapshot();
-    const context = {
-      stream: 'operational' as const,
-      observedAt: '2030-01-01T00:00:00.000Z',
-      context: {},
-    };
-    const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
-      healthy: ['written', 'collected'],
-      'destination-unwritable': ['failed', 'failed'],
-      'journal-corrupt': ['written', 'journal_broken'],
-      'inbox-failing': ['failed', 'failed'],
-      'invalid-record': ['written', 'collected'],
-    };
-    for (const state of ['absent', ...ALL_STATES] as const) {
-      prepare(repository, state, outcomes);
-      if (state !== 'absent') {
-        // The observer reads the recorded result as the verify-result source and journals it.
-        const record = readRecordFile(results, join(results, 'recorded.json'), 1024 * 1024);
-        const lines = readTelemetryRecord(verifyResultSource, record, context);
-        for (const destination of DESTINATIONS) {
-          const settings = settingsOf(destination);
-          const inbox = createInbox({ root: repository, settings });
-          const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
-          const collected = await collect({
-            root: repository,
-            settings,
-            stream: 'operational',
-            destination: destinationOf(repository, destination),
-          });
-          assert.deepEqual(
-            [[...new Set(emitted)].join(','), collected.status],
-            expected[state],
-            `${state}, ${destination}`,
+test('claim 7: recorded verification results replayed through the observer stay unchanged in every state', async (t) => {
+  const world = makeWorld(t);
+  const repository = world.repository;
+  const outcomes = join(world.root, 'observer-outcomes.jsonl');
+  const results = join(world.root, 'verify-results');
+  mkdirSync(results);
+  const recorded = readFileSync(
+    new URL('../../telemetry/test/fixtures/verify-result-recorded.json', import.meta.url),
+  );
+  writeFileSync(join(results, 'recorded.json'), recorded);
+  const snapshot = () =>
+    readdirSync(results)
+      .sort()
+      .map((name) => [name, sha256(readFileSync(join(results, name)))]);
+  const original = snapshot();
+  const context = {
+    stream: 'operational' as const,
+    observedAt: '2030-01-01T00:00:00.000Z',
+    context: {},
+  };
+  const expected: Record<Exclude<State, 'absent'>, readonly [string, string]> = {
+    healthy: ['written', 'collected'],
+    'destination-unwritable': ['failed', 'failed'],
+    'journal-corrupt': ['written', 'journal_broken'],
+    'inbox-failing': ['failed', 'failed'],
+    'invalid-record': ['written', 'collected'],
+  };
+  for (const state of ['absent', ...ALL_STATES] as const) {
+    prepare(repository, state, outcomes);
+    if (state !== 'absent') {
+      // The observer reads the recorded result as the verify-result source and journals it.
+      const record = readRecordFile(results, join(results, 'recorded.json'), 1024 * 1024);
+      const lines = readTelemetryRecord(verifyResultSource, record, context);
+      for (const destination of DESTINATIONS) {
+        const settings = settingsOf(destination);
+        const inbox = createInbox({ root: repository, settings });
+        const emitted = lines.map((line) => inbox.emit(JSON.parse(line)).status);
+        const collected = await collect({
+          root: repository,
+          settings,
+          stream: 'operational',
+          destination: destinationOf(repository, destination),
+        });
+        assert.deepEqual(
+          [[...new Set(emitted)].join(','), collected.status],
+          expected[state],
+          `${state}, ${destination}`,
+        );
+        if (state === 'healthy') {
+          const journal = await readJournal(destinationOf(repository, destination));
+          const outcome = journal.entries.find(
+            (entry) => entry.event.kind === 'verification_outcome',
           );
-          if (state === 'healthy') {
-            const journal = await readJournal(destinationOf(repository, destination));
-            const outcome = journal.entries.find(
-              (entry) => entry.event.kind === 'verification_outcome',
-            );
-            assert.equal(
-              outcome?.event.kind === 'verification_outcome' && outcome.event.payload.candidate,
-              '6'.repeat(40),
-            );
-          }
+          assert.equal(
+            outcome?.event.kind === 'verification_outcome' && outcome.event.payload.candidate,
+            '6'.repeat(40),
+          );
         }
       }
-      // The recorded results are byte-identical and their folder holds the same files.
-      assert.deepEqual(snapshot(), original, state);
     }
-  },
-);
+    // The recorded results are byte-identical and their folder holds the same files.
+    assert.deepEqual(snapshot(), original, state);
+  }
+});

@@ -37,7 +37,7 @@ async function until(check: () => boolean) {
 }
 test(
   'Windows stalled output forwarding cannot prevent an incomplete terminal receipt',
-  helperOptions({ skip: process.platform !== 'win32' }),
+  { skip: process.platform !== 'win32' },
   async () => {
     const folder = scratch(),
       generation = join(folder, 'generation-1'),
@@ -81,7 +81,7 @@ test(
 );
 test(
   'Windows legacy file output honors its accepted timeout',
-  helperOptions({ skip: process.platform !== 'win32' }),
+  { skip: process.platform !== 'win32' },
   async () => {
     const folder = scratch();
     let ticket;
@@ -101,7 +101,7 @@ test(
 );
 test(
   'oversized WSL request is rejected before transport spawn',
-  helperOptions({ skip: process.platform !== 'win32' }),
+  { skip: process.platform !== 'win32' },
   () => {
     const original = childProcess.spawn;
     let calls = 0;
@@ -133,11 +133,10 @@ test(
   },
 );
 import { nativeExecution } from '../src/execution.ts';
-import { helperOptions } from './support/host-guard.ts';
 
 test(
   'Windows streaming preserves a multi-megabyte output burst',
-  helperOptions({ skip: process.platform !== 'win32' }),
+  { skip: process.platform !== 'win32' },
   async () => {
     const folder = scratch();
     try {
@@ -160,7 +159,7 @@ test(
 
 test(
   'Windows setup failure retains its ticket and observes the launch-failed receipt',
-  helperOptions({ skip: process.platform !== 'win32' }),
+  { skip: process.platform !== 'win32' },
   async () => {
     const folder = scratch();
     const original = childProcess.spawn;
@@ -196,7 +195,7 @@ test(
 
 test(
   'Windows disconnected forwarding records lost bytes',
-  helperOptions({ skip: process.platform !== 'win32' }),
+  { skip: process.platform !== 'win32' },
   async () => {
     const folder = scratch(),
       generation = join(folder, 'generation-1'),

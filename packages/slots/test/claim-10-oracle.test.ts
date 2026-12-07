@@ -24,7 +24,6 @@ import { fileURLToPath } from 'node:url';
 import { executionDefaults, type ExecutionSettings } from '@temrax/core/execution';
 import { openSlots, SlotRefusal } from '../src/index.ts';
 import { realProbe } from './support/probe.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 import { provisionCurrentHelper } from '../../supervisor/src/host.ts';
 
 type Slots = ReturnType<typeof openSlots>;
@@ -687,12 +686,12 @@ async function waitUntil(condition: () => boolean, ms: number, what: string): Pr
 // 0. The oracle itself: it flags what claim 10 forbids and passes a lawful sequence.
 
 // Every case below runs the helper of this process's store; the run names it (digest and path).
-test('the helper these cases run', helperOptions(), (t) => {
+test('the helper these cases run', (t) => {
   const { path, sha256 } = provisionCurrentHelper();
   t.diagnostic(`helper ${sha256} ${path}`);
 });
 
-test('oracle self-check: the counter flags what claim 10 forbids', helperOptions(), () => {
+test('oracle self-check: the counter flags what claim 10 forbids', () => {
   const id = (n: number): string => n.toString(16).padStart(32, '0');
   const lawful = new Oracle(2);
   lawful.admit('a', loadRequest(1), 'load', [1], id(1));
@@ -731,7 +730,7 @@ test('oracle self-check: the counter flags what claim 10 forbids', helperOptions
 
 test(
   'claim 10: load slots and the window exclude each other in both orders and when started together',
-  helperOptions({ timeout: 180000 }),
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -830,7 +829,7 @@ test(
 
 test(
   'claim 10: of N+1 contenders exactly N are admitted at once and the next waits',
-  helperOptions({ timeout: 180000 }),
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -878,7 +877,7 @@ test(
 // ---------------------------------------------------------------------------------------------
 // 3. Arrival order: nobody overtakes (README "Arrival order").
 
-test('claim 10: arrival order, nobody overtakes', helperOptions({ timeout: 360000 }), async (t) => {
+test('claim 10: arrival order, nobody overtakes', { timeout: 360000 }, async (t) => {
   const fx = fixture(t);
 
   await t.test('a later load that fits waits behind an earlier load that does not', async () => {
@@ -1004,7 +1003,7 @@ test('claim 10: arrival order, nobody overtakes', helperOptions({ timeout: 36000
 
 test(
   'claim 10: a dead holder keeps its slot until reap, reap never frees a living holder',
-  helperOptions({ timeout: 180000 }),
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -1127,7 +1126,7 @@ test(
 
 test(
   'claim 10: a protected run ends only through cancel; release is refused while it runs',
-  helperOptions({ timeout: 180000 }),
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -1196,7 +1195,7 @@ test(
 
 test(
   'REQ-SUP-005: a run past the runtime limit is cancelled with runtime_limit and reaches a confirmed end',
-  helperOptions({ timeout: 120000 }),
+  { timeout: 120000 },
   async (t) => {
     const fx = fixture(t);
     // Long enough that the protected process publishes its identity before the limit ends it.
@@ -1238,7 +1237,7 @@ test(
 
 test(
   'refusals: lanes beyond the configured lanes, window not offered, deadline passed, aborted wait',
-  helperOptions({ timeout: 120000 }),
+  { timeout: 120000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({
@@ -1298,7 +1297,7 @@ test(
 
 test(
   'claim 10: concurrent load and exclusive contenders in four processes never overlap',
-  helperOptions({ timeout: 180000 }),
+  { timeout: 180000 },
   async (t) => {
     const fx = fixture(t);
     const settings = settingsWith({

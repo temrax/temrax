@@ -16,7 +16,6 @@ import { openSlotsWith, type RunOutcome } from '../src/slots.ts';
 import { SlotRefusal } from '../src/refusal.ts';
 import { realProbe } from './support/probe.ts';
 import { settings, stateRoot } from './support/world.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const classOf = (outcome: RunOutcome): OracleClass =>
   outcome.outcome === 'ended'
@@ -29,7 +28,7 @@ for (const entry of oracleCases()) {
   const behaviour = scenario(entry.id);
   test(
     `slots: release oracle ${entry.id} (${entry.class}, release ${entry.release})`,
-    helperOptions({ skip: behaviour.skip }),
+    { skip: behaviour.skip },
     async (t) => {
       const supervisor = scenarioSupervisor(behaviour);
       const api = openSlotsWith(

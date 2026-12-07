@@ -12,11 +12,11 @@ import {
   jobsAreEqual,
   routerWorld,
 } from './support/claim-7-router.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 
 test(
   'claim 7: router results are equal with an absent, a healthy and a broken observer, for a job blocked by its probe and one refused before any model call; the comparison is not blind',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const router = routerWorld(t);
     await jobsAreEqual(router, [PROBE_FAILED, REFUSED]);
