@@ -34,22 +34,22 @@ importers:
         version: link:../vcs-local
     devDependencies:
       '@temrax/resources':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../resources
       '@temrax/runner-pytest':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../runner-pytest
       '@temrax/schema':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../schema
       '@temrax/stack-python':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../stack-python
       '@temrax/supervisor':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../supervisor
       '@temrax/verify':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../verify
 
   packages/ci-github-actions:

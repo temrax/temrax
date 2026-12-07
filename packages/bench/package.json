@@ -31,11 +31,11 @@
     "@temrax/vcs-local": "workspace:0.0.0"
   },
   "devDependencies": {
-    "@temrax/resources": "workspace:0.0.0",
-    "@temrax/runner-pytest": "workspace:0.0.0",
-    "@temrax/schema": "workspace:0.0.0",
-    "@temrax/stack-python": "workspace:0.0.0",
-    "@temrax/supervisor": "workspace:0.0.0",
-    "@temrax/verify": "workspace:0.0.0"
+    "@temrax/resources": "workspace:0.4.0",
+    "@temrax/runner-pytest": "workspace:0.4.0",
+    "@temrax/schema": "workspace:0.4.0",
+    "@temrax/stack-python": "workspace:0.4.0",
+    "@temrax/supervisor": "workspace:0.4.0",
+    "@temrax/verify": "workspace:0.4.0"
   }
 }
