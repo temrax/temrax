@@ -34,8 +34,9 @@ export interface DeliveryMerges {
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 // GitHub's squash and merge subjects end with the pull request number.
 const PULL_REQUEST_SUFFIX = / \(#([1-9][0-9]{0,8})\)$/u;
-// A Markdown link in a row: its label and its target, each on one line.
-const LINK = /\[([^\]\n]*)\]\(([^)\s]*)\)/gu;
+// A Markdown link inside one cell. Neither label nor target holds a bracket, so an unclosed `[`
+// cannot swallow the link after it, and each scan stops at the next bracket: linear in the cell.
+const LINK = /\[([^[\]]*)\]\(([^()[\]\s]*)\)/gu;
 // A target that ends in a pull request path names that pull request.
 const TARGET_PULL_REQUEST = /\/pull\/([1-9][0-9]{0,8})$/u;
 // A label that is a number, with or without `#`, names that number.
@@ -78,10 +79,12 @@ export function registryRows(text: string, idPattern: string) {
     const whole = matcher.exec(id);
     if (whole === null || whole[0] !== id) continue;
     const pullRequests = new Set<number>();
-    for (const [, label, target] of line.matchAll(LINK)) {
-      const number = linkedPullRequest(label!, target!);
-      if (number !== null) pullRequests.add(number);
-    }
+    // Cell by cell: a link never spans a cell boundary.
+    for (const cell of cells)
+      for (const [, label, target] of cell.matchAll(LINK)) {
+        const number = linkedPullRequest(label!, target!);
+        if (number !== null) pullRequests.add(number);
+      }
     if (pullRequests.size > 0) rows.push({ id, pullRequests });
   }
   return rows;

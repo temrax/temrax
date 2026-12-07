@@ -121,6 +121,26 @@ test('a registry link names the pull request of its target, unless its label nam
   assert.deepEqual(read(`[37](${pull(0)})`), []);
   // Text that is no link links nothing.
   assert.deepEqual(read(`#38 ${pull(38)} [39] (${pull(39)})`), []);
+  // A link never spans cells.
+  assert.deepEqual(read(`[4 | 0](${pull(40)})`), []);
+  assert.deepEqual(read(`[41] | (${pull(41)})`), []);
+  // An unclosed bracket neither swallows the link after it nor hides its label.
+  assert.deepEqual(read(`[99]([#42](${pull(42)})`), [42]);
+  assert.deepEqual(read(`[unfinished [43](${pull(44)})`), []);
+  assert.deepEqual(read(`[45](${pull(45)} [46](${pull(46)})`), [46]);
+});
+
+// The bound: a quadratic scan takes seconds on this text, a linear one milliseconds.
+test('a registry row full of unclosed brackets is read in linear time', { timeout: 5000 }, () => {
+  const brackets = '['.repeat(200_000);
+  const rows = registryRows(
+    `| TOY.1 | toy | ${brackets} | ${'[x]('.repeat(50_000)} | [47](https://example.invalid/pull/47) |`,
+    ID_PATTERN,
+  );
+  assert.deepEqual(
+    rows.map((row) => [row.id, [...row.pullRequests]]),
+    [['TOY.1', [47]]],
+  );
 });
 
 test('merges whose rows use the bare link form count when read again at their own commits', async (t) => {
