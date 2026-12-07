@@ -7,6 +7,7 @@ import { isCallExpression, isStringLiteralLikeNode, type Node } from 'typescript
 interface Component {
   name: string;
   version: string;
+  private?: boolean;
   exports?: Record<string, unknown>;
   dependencies?: Record<string, string>;
   optionalDependencies?: Record<string, string>;
