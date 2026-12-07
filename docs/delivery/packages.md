@@ -141,13 +141,13 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## Windows keeper on signed CPython
 
-| ID    | Title                                                                 | Requirements                           | Status      | PR                                               |
-| ----- | --------------------------------------------------------------------- | -------------------------------------- | ----------- | ------------------------------------------------ |
-| K0    | Record 0017 amendment: the Windows keeper on signed CPython           | REQ-SUP-001, REQ-DIST-014              | delivered   | [105](https://github.com/temrax/temrax/pull/105) |
-| K1a   | Platform package, pins and setup step of the Windows keeper's runtime | REQ-SUP-001, REQ-DIST-014              | delivered   | [108](https://github.com/temrax/temrax/pull/108) |
-| K1-CI | The Windows jobs install the pinned runtime of the Windows keeper     | REQ-SUP-001                            | delivered   | [109](https://github.com/temrax/temrax/pull/109) |
-| K1b   | The Windows supervisor runs keeper.py on the pinned CPython runtime   | REQ-SUP-001, REQ-SUP-002, REQ-DIST-014 | delivered   | [111](https://github.com/temrax/temrax/pull/111) |
-| K2    | Tests on the Python keeper: host skips only for compiled toys         | REQ-SUP-001, REQ-SUP-005, REQ-NFR-004  | in progress | –                                                |
+| ID    | Title                                                                 | Requirements                           | Status    | PR                                               |
+| ----- | --------------------------------------------------------------------- | -------------------------------------- | --------- | ------------------------------------------------ |
+| K0    | Record 0017 amendment: the Windows keeper on signed CPython           | REQ-SUP-001, REQ-DIST-014              | delivered | [105](https://github.com/temrax/temrax/pull/105) |
+| K1a   | Platform package, pins and setup step of the Windows keeper's runtime | REQ-SUP-001, REQ-DIST-014              | delivered | [108](https://github.com/temrax/temrax/pull/108) |
+| K1-CI | The Windows jobs install the pinned runtime of the Windows keeper     | REQ-SUP-001                            | delivered | [109](https://github.com/temrax/temrax/pull/109) |
+| K1b   | The Windows supervisor runs keeper.py on the pinned CPython runtime   | REQ-SUP-001, REQ-SUP-002, REQ-DIST-014 | delivered | [111](https://github.com/temrax/temrax/pull/111) |
+| K2    | Tests on the Python keeper: host skips only for compiled toys         | REQ-SUP-001, REQ-SUP-005, REQ-NFR-004  | delivered | [134](https://github.com/temrax/temrax/pull/134) |
 
 ## Pinned review
 
