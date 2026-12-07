@@ -166,3 +166,4 @@ M0.9 architecture register — reviewed 2026-11-30.
 | T-1     | Claim 7 and claim 3 oracle tests split at their scenario boundaries    | none         | delivered | [119](https://github.com/temrax/temrax/pull/119) |
 | CI-5    | A failed plan starts nothing; submit waits for a green admission       | none         | delivered | [120](https://github.com/temrax/temrax/pull/120) |
 | CI-6    | Windows parts run three test files at a time, the runner's value       | none         | delivered | [121](https://github.com/temrax/temrax/pull/121) |
+| T-2a    | The cli verify tests split at their independent top-level tests        | none         | delivered | [123](https://github.com/temrax/temrax/pull/123) |
