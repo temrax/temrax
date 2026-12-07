@@ -14,6 +14,7 @@ import {
 } from './canonical.ts';
 import {
   addToStore,
+  checkStoreHistory,
   checkStoreRef,
   readStoreBlob,
   readStoreEntries,
@@ -147,11 +148,22 @@ async function readRevisions(
   return revisions;
 }
 
+/** The revisions the tip holds, once its history is checked to have only grown. */
+async function revisionsAt(
+  store: ContractStore,
+  tip: string | null,
+  entries: ReadonlyMap<string, string>,
+): Promise<ContractRevision[]> {
+  if (tip === null) return [];
+  await checkStoreHistory(store, tip, entries, broken);
+  return readRevisions(store, entries);
+}
+
 async function storedRevisions(store: ContractStore): Promise<ContractRevision[]> {
   await checkStoreRef(store, broken);
   const tip = await readStoreTip(store, broken);
   if (tip === null) return [];
-  return readRevisions(store, await readStoreEntries(store, tip, broken));
+  return revisionsAt(store, tip, await readStoreEntries(store, tip, broken));
 }
 
 /** The package's authorized contract as the store holds it now, with `approvers` of the base. */
@@ -189,15 +201,18 @@ export async function storeContract(
     texts: [text],
     message: 'temrax contract revision',
     broken,
-    admit: async (entries) => {
-      const revisions = await readRevisions(store, entries);
+    admit: async (tip, entries) => {
+      const revisions = await revisionsAt(store, tip, entries);
       const before = resolveChain(revisions, head.package, approvers);
+      if (before.outcome === 'unauthorized') throw new VerifyRefusal('invalid_contract');
+      // A head stored already counts only while it is still the package's contract.
+      if (entries.has(digest)) {
+        if (before.outcome !== 'authorized' || before.latest.digest !== digest)
+          throw new VerifyRefusal('invalid_contract');
+        return;
+      }
       const after = resolveChain([...revisions, { head, digest }], head.package, approvers);
-      if (
-        before.outcome === 'unauthorized' ||
-        after.outcome !== 'authorized' ||
-        after.latest.digest !== digest
-      )
+      if (after.outcome !== 'authorized' || after.latest.digest !== digest)
         throw new VerifyRefusal('invalid_contract');
     },
   });

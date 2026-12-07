@@ -57,13 +57,13 @@ export async function readStoreTip(
   return null;
 }
 
-/** The entries of the tip's tree by digest; any other entry form means the store is broken. */
-export async function readStoreEntries(
+/** The entries of a commit's tree by digest; any other entry form means the store is broken. */
+async function listStoreEntries(
   store: DigestStore,
-  tip: string,
+  commit: string,
   broken: BrokenStore,
 ): Promise<Map<string, string>> {
-  const listing = await gitText(store, ['ls-tree', '-z', '--full-tree', tip]);
+  const listing = await gitText(store, ['ls-tree', '-z', '--full-tree', commit]);
   const entries = new Map<string, string>();
   for (const entry of listing.split('\0').filter((text) => text.length > 0)) {
     const match = entryForm.exec(entry);
@@ -71,11 +71,41 @@ export async function readStoreEntries(
     if (!match || entries.has(match[2]!)) throw new VerifyRefusal(broken);
     entries.set(match[2]!, match[1]!);
   }
+  return entries;
+}
+
+/** The entries of the tip's tree by digest; any other entry form means the store is broken. */
+export async function readStoreEntries(
+  store: DigestStore,
+  tip: string,
+  broken: BrokenStore,
+): Promise<Map<string, string>> {
+  const entries = await listStoreEntries(store, tip, broken);
   // The mode says blob; the object itself must be one (a forged tree can name a tag).
   const types = await objectTypes(store, [...new Set(entries.values())]);
   for (const object of entries.values())
     if (types.get(object) !== 'blob') throw new VerifyRefusal(broken);
   return entries;
+}
+
+/**
+ * Checks that the store only ever grew: every commit the tip reaches holds no entry that the tip's
+ * tree lacks or names with another blob. A later commit that drops or replaces a record breaks the
+ * store; only a move of the ref itself to an older commit stays undetected.
+ */
+export async function checkStoreHistory(
+  store: DigestStore,
+  tip: string,
+  entries: ReadonlyMap<string, string>,
+  broken: BrokenStore,
+): Promise<void> {
+  const listing = await gitText(store, ['rev-list', tip]);
+  for (const commit of listing.split('\n').filter((line) => line.length > 0)) {
+    if (!objectIdPattern.test(commit)) throw new VerifyRefusal(broken);
+    if (commit === tip) continue;
+    for (const [digest, blob] of await listStoreEntries(store, commit, broken))
+      if (entries.get(digest) !== blob) throw new VerifyRefusal(broken);
+  }
 }
 
 /** The bytes of a stored blob, which must hash to the digest it is named by. */
@@ -115,10 +145,11 @@ export interface StoreWrite {
   readonly message: string;
   readonly broken: BrokenStore;
   /**
-   * Checked against the tip's entries before each attempt to add, so a write that another writer
-   * made invalid in the meantime is refused, never added.
+   * Checked against the tip and its entries before each attempt, also when every text is stored
+   * already, so a write that another writer made invalid in the meantime is refused, never added,
+   * and a repeated write is judged like a first one.
    */
-  readonly admit?: (entries: ReadonlyMap<string, string>) => Promise<void>;
+  readonly admit?: (tip: string | null, entries: ReadonlyMap<string, string>) => Promise<void>;
 }
 
 /**
@@ -133,8 +164,8 @@ export async function addToStore(store: DigestStore, write: StoreWrite): Promise
     const tip = await readStoreTip(store, write.broken);
     const entries =
       tip === null ? new Map<string, string>() : await readStoreEntries(store, tip, write.broken);
+    await write.admit?.(tip, entries);
     if ([...blobs].every(([digest, blob]) => entries.get(digest) === blob)) return;
-    await write.admit?.(entries);
     for (const [digest, blob] of blobs) entries.set(digest, blob);
     const tree = (
       await gitText(
