@@ -134,7 +134,11 @@ published through trusted publishing without a token. The order is:
 
 1. **Protect the environment, before any tag.** The owner creates the environment `npm-release`
    with a required reviewer and a deployment rule for tags `v*`. A workflow run that uses an
-   environment that does not exist creates it unprotected.
+   environment that does not exist creates it unprotected. **Done on 2026-12-07**, and checked
+   through the GitHub API: the required reviewer is the owner's account, administrators
+   cannot bypass the protection, and deployments are allowed only for tags matching `v*`. The
+   trademark search that record 0010 requires before the first npm package is complete, and the
+   owner cleared the name TEMRAX on the same day.
 2. **Tag.** The release steps above: the candidate tag, then, on the owner's word, the final tag
    on the same commit.
 3. **Publish by hand from the run's artifacts.** Only after the owner's word and a green

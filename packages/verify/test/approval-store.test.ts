@@ -3,6 +3,8 @@
 // compare-and-set.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   canonicalText,
@@ -123,7 +125,13 @@ test('a broken store refuses: foreign entries, a symbolic ref, a ref to another 
 
   const symbolic = await toyWorld(t);
   const branch = symbolic.toy.run('symbolic-ref', 'HEAD');
-  for (const target of ['refs/heads/elsewhere', branch]) {
+  // A ref to an object that is missing: Git's listing of a symbolic ref to it fails.
+  mkdirSync(join(symbolic.toy.repository, '.git', 'refs', 'toy'), { recursive: true });
+  writeFileSync(
+    join(symbolic.toy.repository, '.git', 'refs', 'toy', 'lost'),
+    '1'.repeat(40) + '\n',
+  );
+  for (const target of ['refs/heads/elsewhere', branch, 'refs/toy/lost']) {
     symbolic.toy.run('symbolic-ref', symbolic.store.ref, target);
     await assert.rejects(
       readApproval(symbolic.store, digest),

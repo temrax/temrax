@@ -1,7 +1,6 @@
 {
   "name": "@temrax/core",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.4.0",
   "type": "module",
   "license": "Apache-2.0",
   "repository": {
@@ -30,7 +29,7 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "dependencies": {
-    "@temrax/schema": "workspace:0.0.0"
+    "@temrax/schema": "workspace:0.4.0"
   },
   "publishConfig": {
     "access": "public",
