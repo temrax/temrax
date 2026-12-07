@@ -699,6 +699,27 @@ test('a packed package lists the ordinary and optional dependencies of its sourc
     assert.ok(checkPacked(write(optional), withOptional, '0.1.0').includes(line), line);
 });
 
+test('an export of package.json is shipped; any other export outside dist and files is refused', (t) => {
+  const source = sourcePackage(t);
+  const exporting = (target: string): WorkspacePackage => ({
+    ...source,
+    manifest: {
+      ...source.manifest,
+      exports: { './package.json': target },
+      publishConfig: { access: 'public', exports: { './package.json': target } },
+    },
+  });
+  const files = EXPECTED.filter((file) => file !== 'dist/data.json');
+  const manifestOnly = exporting('./package.json');
+  assert.deepEqual(checkPacked(packedCopy(t, manifestOnly, files), manifestOnly, '0.1.0'), []);
+  const other = exporting('./README.md');
+  assert.ok(
+    checkPacked(packedCopy(t, other, files), other, '0.1.0').includes(
+      '@temrax/lantern: export ./package.json points outside the shipped files: ./README.md',
+    ),
+  );
+});
+
 test('the platform package ships its licence files, the keeper script and exactly the pinned runtime files', () => {
   const directory = join(root, 'packages/keeper-win32-x64');
   const manifest = JSON.parse(readFileSync(join(directory, 'package.json'), 'utf8')) as Manifest;

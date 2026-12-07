@@ -1,16 +1,26 @@
 # Releasing
 
 How a Temrax version reaches npm. Nothing is published before the owner authorizes a release;
-until then the packages stay `private` at version `0.0.0`, and the dry run in CI shows what a
-publish would ship.
+until then the packages stay `private` at version `0.0.0`. A release candidate packs and tests
+exactly what a release would ship and publishes nothing.
 
 ## What ships
 
 The release set is the CLI package `temrax` and `@temrax/router` with every workspace package they
-depend on, in one version (lockstep), each internal dependency pinned to that exact version. A
-package ships `package.json`, its README, `dist/LICENSE`, `dist/NOTICE`, and per source module a
-`.js` and a `.d.ts` file under `dist/src/`, plus the JSON files its exports name. No TypeScript
-source, test or map ships. Only `temrax` has a binary, named `temrax`.
+depend on, through `dependencies` and `optionalDependencies`, in one version (lockstep), each
+internal dependency pinned to that exact version. A package ships `package.json`, its README,
+`dist/LICENSE`, `dist/NOTICE`, and per source module a `.js` and a `.d.ts` file under `dist/src/`,
+plus the JSON files its exports name. No TypeScript source, test or map ships. Only `temrax` has a
+binary, named `temrax`.
+
+The one optional dependency is the platform package `@temrax/keeper-win32-x64` of the supervisor
+(record 0017, decision 13 and its amendment of 2026-12-06). npm installs it only on Windows x64
+(`os`, `cpu`). It ships `keeper.py` and, under `runtime/`, the files of the pinned CPython
+embeddable runtime, besides its licence files. Git never holds the runtime: the pack step takes it
+from the pinned archive (`packages/supervisor/src/windows/runtime-pin.ts`), downloaded from
+python.org and checked against the archive's pinned SHA-256, and every runtime file and `keeper.py`
+are checked against their pins before packing and again in the packed tarball. A platform package
+without pins is refused.
 
 Every shipped manifest names the licence `Apache-2.0`, the repository with its package folder (npm
 provenance requires the exact repository URL), the supported Node range and public access.
@@ -20,47 +30,89 @@ provenance requires the exact repository URL), the supported Node range and publ
 `scripts/build-package.ts` builds one package with TypeScript 7 and, as reference, with 5.9.3.
 When every declaration file of both compilers is byte-equal, the package ships the TypeScript 7
 build; otherwise it ships the 5.9.3 build, and the build record lists the differing files. The
-record of each package is part of `release.json` and of the dry-run output.
+record of each package is part of `release.json` and of the dry-run output; for the platform
+package the record names the runtime version and the archive digest instead.
 
 ## Tooling
 
 `node scripts/release.ts <verb>`; each verb builds its own command lines and refuses any other
 argument.
 
-| Verb                             | Effect                                                                                                                                                                       |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pack --out <dir>`               | checks the manifests, builds and packs the release set, checks every tarball against the file list derived from the sources, writes `<dir>/release.json` and prints the list |
-| `publish --from <dir> --dry-run` | checks every tarball against `release.json`, runs `npm publish --dry-run` and compares npm's file list with the checked one                                                  |
-| `suite --from <dir>`             | runs the tests of every shipped package with their sources replaced by the files of the packed tarballs                                                                      |
-| `check-tag <tag>`                | refuses a tag that is not `v<x.y.z>`, a version the release set does not carry, `0.0.0`, a private package, or a version without a `CHANGELOG.md` section                    |
-| `check-workflows`                | checks `release.yml` and `ci.yml` against the release rules below                                                                                                            |
-| `version <x.y.z>`                | sets the release set to that version, pins internal dependencies to it and removes `private`                                                                                 |
-| `publish --from <dir>`           | publishes the checked tarballs in dependency order; refuses private packages and npm older than 11.5.1                                                                       |
+| Verb                             | Effect                                                                                                                                                                                                          |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pack --out <dir>`               | checks the manifests, builds and packs the release set (fetching and checking the platform package's runtime), checks every tarball against the file list derived from the sources, writes `<dir>/release.json` |
+| `digests --from <dir>`           | checks every tarball against `release.json` and prints one line per tarball: its sha512 digest, file name, package and version                                                                                  |
+| `publish --from <dir> --dry-run` | checks every tarball against `release.json` and the registry, runs `npm publish --dry-run` and compares npm's file list with the checked one                                                                    |
+| `suite --from <dir>`             | runs the tests of every shipped package with their sources replaced by the files of the packed tarballs                                                                                                         |
+| `check-tag <tag>`                | refuses a tag that is not `v<x.y.z>`, a version the release set does not carry, `0.0.0`, a private package, or a version without a `CHANGELOG.md` section                                                       |
+| `check-candidate <tag>`          | refuses a tag that is not `v<x.y.z>-rc.<n>` (`n` from 1), and one whose final tag `v<x.y.z>` `check-tag` would refuse at the same commit                                                                        |
+| `check-workflows`                | checks `release.yml`, `release-candidate.yml` and `ci.yml` against the release rules below                                                                                                                      |
+| `version <x.y.z>`                | sets the release set to that version, pins internal ordinary and optional dependencies to it and removes `private`                                                                                              |
+| `publish --from <dir>`           | publishes the checked tarballs in dependency order; refuses private packages and npm older than 11.5.1; see "Registry check"                                                                                    |
+
+`node scripts/release-install.ts --from <dir>` is the Windows install proof: see below.
+
+### Registry check
+
+Before it publishes anything, `publish` asks the registry (`npm view <name>@<version>
+dist.integrity`) for every package of `release.json`. A version npm does not hold is published; one
+it holds with the tarball's digest was published before and is skipped; one it holds with another
+digest stops the whole publication before any package is published. An answer the tool cannot read
+stops it too: an unreadable registry never counts as an empty one. The dry run asks the same
+question and prints the same decision, so a candidate shows it before the release.
+
+### Windows install proof
+
+`release-install.ts` installs the tarballs of `release.json`, after checking their digests, with
+npm into a fresh folder, offline and against a registry that cannot answer, so every package comes
+from its checked tarball. It then runs the installed `temrax doctor` through npm's command shim
+with a fresh helper store: the helper check provisions the keeper from the installed platform
+package and supervises one job through it to a confirmed end, and the launcher check supervises a
+process tree. Its twin installs the same tarballs without the platform package; the same check must
+refuse with `helper-runtime-missing`. The hosted runner runs as an elevated administrator, so the
+workflow step first makes the user the default owner of new folders, as on a host where the user is
+no administrator. The proof is a smoke test of the installation, not the qualification of record
+0017, decision 6 (see `CHANGELOG.md`, "Gaps").
 
 ## Workflows
 
-- `ci.yml` has no release job. `pack`, `publish --dry-run` and `suite` against the packed packages
-  run in `release.yml` on every tag, before `publish`, which needs both; nothing unchecked reaches
-  npm. `check-workflows` still holds `ci.yml` to the rules: no OIDC token, no secret, no publish.
-  `ci.yml` runs on pull requests and the merge queue only; see [merge-queue.md](merge-queue.md).
-- `release.yml` runs only on a pushed tag `v*`. Job `build` checks that the tagged commit is on
-  `main`, checks the tag, the workflows and the types, packs and dry-runs; job `suite` runs the
-  suite against the packed tarballs on Node 24.12 and 26; job `publish` verifies the manifest digest
-  from `build` and publishes. Only `publish` requests `id-token: write`; it runs on
-  `ubuntu-latest` (trusted publishing needs GitHub-hosted runners) in the environment
-  `npm-release`, installs no package tools and reads no secret. Every action is pinned to a commit.
+- `ci.yml` has no release job; `check-workflows` still holds it to the rules: no OIDC token, no
+  secret, no publish. It runs on pull requests and the merge queue only; see
+  [merge-queue.md](merge-queue.md).
+- `release-candidate.yml` is the candidate path. It runs on a pushed tag `v<x.y.z>-rc.<n>` and on a
+  ready pull request that changes the release tooling (the workflows, `scripts/release*.ts`, the
+  build scripts, `scripts/keeper-runtime.ts`, the platform package or the runtime pins). Job
+  `build` checks, on a tag, that the commit is on `main` and that `check-candidate` accepts the tag;
+  then the workflows and the types; it packs, records the tarball digests in the run summary and
+  dry-runs. Job `suite` runs the packed suite on Node 24.12 and 26, and job `windows-install` the
+  Windows install proof on both lines. No job requests an OIDC token, reads a secret or uses an
+  environment; nothing is published. It is not a required check of `main`.
+- `release.yml` runs only on a pushed final tag `v<x.y.z>`; a tag with a hyphen never starts it.
+  Its jobs `build`, `suite` and `windows-install` are those of the candidate path (`suite` and
+  `windows-install` line for line, which `check-workflows` holds), with `check-tag` in place of
+  `check-candidate`. Job `publish` needs all three, verifies the manifest digest from `build` and
+  publishes. Only `publish` requests `id-token: write`; it runs on `ubuntu-latest` (trusted
+  publishing needs GitHub-hosted runners) in the environment `npm-release`, installs no package
+  tools and reads no secret. Every action is pinned to a commit.
+
+Both workflows pack at the same commit with the same tools, so a candidate and its final tag on
+that commit produce the same tarball digests; the digests in the two run summaries are compared
+before anything is published.
 
 ## Release steps
 
-1. The milestone is accepted.
+1. The milestone is accepted, and the owner decides the version.
 2. A tooling pull request runs `version <x.y.z>`, `pnpm install --lockfile-only`, and adds the
-   `CHANGELOG.md` section with the release items (guarantees, non-promises, qualified versions and
-   platforms, gaps). Its merge commit on `main` is the release candidate.
-3. The candidate gets the tag `v<x.y.z>-rc.<n>`. A release candidate tag does not publish.
-4. On the owner's authorization, the tag `v<x.y.z>` goes on the same commit. `release.yml`
-   publishes. Tags matching `v*` can be neither moved nor deleted.
+   `CHANGELOG.md` section with the four release items (guarantees, non-promises, qualified
+   environments, gaps), taken over from "Unreleased". Its merge commit on `main` is the release
+   commit.
+3. The owner tags the release commit `v<x.y.z>-rc.<n>`. `release-candidate.yml` must be green: the
+   packed suite on both Node lines, the Windows install proof, the digests in its summary.
+4. On the owner's authorization, the tag `v<x.y.z>` goes on the same commit. `release.yml` builds,
+   tests and proves again; its digests must equal the candidate's. Then its `publish` job waits for
+   the environment's reviewer. Tags matching `v*` can be neither moved nor deleted.
 
-## First publish
+## The first publication
 
 npm's documentation, read on 2026-12-01: a trusted publisher can only be configured for a package
 that already exists on the registry. The page
@@ -68,18 +120,35 @@ that already exists on the registry. The page
 that the package must already exist; the page
 [Trusted publishing](https://docs.npmjs.com/trusted-publishers) configures the publisher in the
 package's settings and names no other way. So the first version of each new package cannot be
-published through trusted publishing without a token.
+published through trusted publishing without a token. The order is:
 
-Before the first tag `v0.1.0` the owner:
+1. **Protect the environment, before any tag.** The owner creates the environment `npm-release`
+   with a required reviewer and a deployment rule for tags `v*`. A workflow run that uses an
+   environment that does not exist creates it unprotected.
+2. **Tag.** The release steps above: the candidate tag, then, on the owner's word, the final tag
+   on the same commit.
+3. **Publish by hand from the run's artifacts.** Only after the owner's word and a green
+   `release.yml` run up to `publish`: the packed suite on both lines and the Windows install proof
+   passed, and the digests equal the candidate's. The owner rejects the run's `publish` job,
+   downloads the artifact `release` of that run, checks its `release.json` against the digests in
+   the run summary, and runs `node scripts/release.ts publish --from <downloaded artifact>` signed
+   in to npm with two-factor authentication. The first, hand-published version has no provenance.
+4. **Set up trusted publishing per name.** For each published package: a trusted publisher with
+   organization `temrax`, repository `temrax`, workflow `release.yml` and environment
+   `npm-release`; then two-factor authentication required and tokens disallowed. From the next
+   version on, `release.yml` publishes these names through trusted publishing, and npm adds
+   provenance on its own.
+5. **Handle a half-finished publication.** A publication that stopped part way (a network error,
+   a refused name, a rejected two-factor prompt) leaves some packages at the new version and some
+   not. Run `publish --from` again from the same artifact, by hand or by re-running the `publish`
+   job of the same run: the registry check skips every version npm holds with the checked digest
+   and publishes the rest in dependency order. Never re-pack for this; a tarball from another run
+   is another artifact. A version npm holds with another digest stops the publication: npm never
+   accepts a version twice, so that version is lost for the name, and the release goes on with the
+   next patch version through the release steps. Do not unpublish a version others may have
+   installed; deprecate it instead.
 
-1. creates the environment `npm-release` with a required reviewer and a deployment rule for tags
-   `v*` (a workflow run that uses an environment that does not exist creates it unprotected);
-2. publishes the first version of each package once by hand, from the tarballs the `build` job of
-   that release run uploaded (`node scripts/release.ts publish --from <downloaded artifact>`, signed
-   in to npm with two-factor authentication), and rejects the `publish` job of that run;
-3. adds a trusted publisher to each package: organization `temrax`, repository `temrax`, workflow
-   `release.yml`, environment `npm-release`;
-4. sets each package to require two-factor authentication and disallow tokens.
-
-From the second version on, `release.yml` publishes through trusted publishing; npm then adds
-provenance on its own. The first, hand-published version has no provenance.
+A later release that adds a package name npm does not hold yet is half-finished by construction:
+trusted publishing publishes the names before it in dependency order and fails at the new one.
+Publish the rest by hand from the same artifact as in step 5, then add the new name's trusted
+publisher as in step 4.

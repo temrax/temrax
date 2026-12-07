@@ -402,9 +402,11 @@ export function checkPacked(
           ];
     if (typeof target !== 'string' && !(files[0]?.endsWith('.d.ts') && files[1]?.endsWith('.js')))
       problems.push(`${at}: export ${key} must name a .d.ts and a .js file`);
+    // npm ships `package.json` with every package; a platform package exports only that file.
     for (const file of files)
       if (
         !file.startsWith('./dist/') &&
+        file !== './package.json' &&
         !(source.manifest.files ?? []).includes(file.replace(/^\.\//, ''))
       )
         problems.push(`${at}: export ${key} points outside the shipped files: ${file}`);
