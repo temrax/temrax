@@ -60,6 +60,21 @@ const EXPECTED: Readonly<Record<string, { needs: string[]; if: string }>> = {
   },
 };
 
+// The runner of every job, written by hand: GitHub for the two jobs that need no compute and for
+// the Docker and Windows jobs, the plan's `linux-runner` output for the four Linux jobs.
+const PLAN_RUNNER = '${{ needs.plan.outputs.linux-runner }}';
+const EXPECTED_RUNNERS: Readonly<Record<string, string>> = {
+  plan: 'ubuntu-latest',
+  static: PLAN_RUNNER,
+  secrets: PLAN_RUNNER,
+  'test-part': PLAN_RUNNER,
+  'resources-docker': 'ubuntu-latest',
+  'synthetic-suite': PLAN_RUNNER,
+  'windows-test-part': 'windows-latest',
+  'windows-proof': 'windows-latest',
+  'ci-gate': 'ubuntu-latest',
+};
+
 const TYPES = 'Check types';
 const GITLEAKS = 'Install gitleaks with a checked digest for the hook tests';
 
@@ -78,6 +93,7 @@ const PLAN_OUTPUTS = [
   'windows-parts',
   'windows-matrix',
   'typecheck',
+  'linux-runner',
 ];
 
 // ---- Reading ci.yml ------------------------------------------------------------------------
@@ -132,6 +148,23 @@ test('ci.yml: exactly the expected jobs, each with exactly the expected needs an
     assert.equal(JOBS.get(name)?.if, expected.if, `if of ${name}`);
   }
   assert.deepEqual(EXPECTED['ci-gate']?.needs, ['plan', ...OBLIGATIONS]);
+});
+
+test('ci.yml: plan and ci-gate run on GitHub, the four Linux jobs on the plan output, the rest as before', () => {
+  for (const [name, runner] of Object.entries(EXPECTED_RUNNERS))
+    assert.deepEqual(
+      [...JOBS.get(name)!.block.matchAll(/^ {4}runs-on: (.+)$/gm)].map((match) => match[1]),
+      [runner],
+      `runs-on of ${name}`,
+    );
+  // The plan alone reads the variable and passes it on as CI_RUNNER.
+  assert.equal(CI.split('vars.CI_RUNNER').length - 1, 1);
+  assert.ok(
+    JOBS.get('plan')!.block.includes(
+      '          CI_RUNNER: ${{ vars.CI_RUNNER }}\n        run: node scripts/ci/plan.ts\n',
+    ),
+  );
+  assert.equal(CI.split('needs.plan.outputs.linux-runner').length - 1, 4);
 });
 
 test('ci.yml: the type check and gitleaks steps run on the plan outputs, every other step as before', () => {
@@ -668,6 +701,14 @@ test('main-audit.yml scans the whole history with the gitleaks pin of ci.yml and
     AUDIT,
     /run: PATH="\$RUNNER_TEMP:\$PATH" node \.githooks\/temrax-hook\.ts scan-history HEAD/,
   );
+});
+
+test('main-audit.yml always runs on GitHub: it needs no slot and ignores the variable', () => {
+  assert.deepEqual(
+    [...AUDIT.matchAll(/^ +runs-on: (.+)$/gm)].map((match) => match[1]),
+    ['ubuntu-latest'],
+  );
+  assert.ok(!/CI_RUNNER|ubicloud/.test(AUDIT));
 });
 
 test('main-audit.yml is the tripwire of the queue: it proves the rules on every push, after a failed scan too', () => {

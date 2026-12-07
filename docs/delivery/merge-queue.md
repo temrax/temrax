@@ -102,6 +102,28 @@ program, because a package test starts `pnpm.cmd`. Raising pnpm changes both con
 Draft runs and ready runs of a pull request are in separate concurrency groups, so a draft run never
 cancels a ready one. Merge group runs have a group per commit and never cancel each other.
 
+## Runners
+
+`plan` and `ci-gate` need no compute and always run on GitHub's `ubuntu-latest`: every run waits for
+`plan` and ends with `ci-gate`, and GitHub starts them in seconds. `resources-docker` (it needs the
+Docker of GitHub's image) and the Windows jobs also stay on GitHub, and so does `main-audit.yml`,
+which runs after a merge and never depends on the variable.
+
+The four other Linux jobs (`static`, `secrets`, `synthetic-suite` and the Linux `test-part`) take
+their runner from the `linux-runner` output of `plan` (`scripts/ci/runner.ts`). The input is the
+repository variable `CI_RUNNER`:
+
+| `CI_RUNNER`                                                         | Label of the four Linux jobs |
+| ------------------------------------------------------------------- | ---------------------------- |
+| `ubuntu-latest` (the default in `.github/repository-settings.json`) | `ubuntu-latest`              |
+| `ubicloud-standard-2`, `ubicloud-standard-4`, `ubicloud-standard-8` | that label                   |
+| anything else, an empty or an unset value included                  | the plan fails               |
+
+A pull request from a fork always gets `ubuntu-latest`, whatever the variable says. A failed plan
+starts nothing and leaves `ci-gate` red, so no job can ask for a label outside this list. The Linux
+`test-part` keeps the default concurrency of `node --test`, which grows with the cores of the
+runner; the Ubicloud sizes other than the default are for measuring and set only temporarily.
+
 ## Submitting a pull request
 
 ```sh

@@ -29,10 +29,15 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number && format('{0}-{1}', github.event.pull_request.number, github.event.pull_request.draft && 'draft' || 'ready') || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Runner choice: pull requests from forks always run on GitHub-hosted runners. Otherwise the
-# repository variable CI_RUNNER decides: only the exact value `ubuntu-latest` selects GitHub, any
-# other value selects the Ubicloud runner. Only `ci-gate` is a required check of `main`; renaming it
-# needs the ruleset and .github/repository-settings.json changed in the same PR.
+# Runner choice: `plan` and `ci-gate` need no compute and always run on GitHub-hosted
+# `ubuntu-latest`, which starts them in seconds. `plan` also chooses the runner of the Linux jobs
+# `static`, `secrets`, `synthetic-suite` and `test-part` (its output `linux-runner`,
+# scripts/ci/runner.ts): pull requests from forks always get `ubuntu-latest`; otherwise the
+# repository variable CI_RUNNER must be `ubuntu-latest`, `ubicloud-standard-2`,
+# `ubicloud-standard-4` or `ubicloud-standard-8`, and any other value, an empty one included, fails
+# the plan. `resources-docker` and the Windows jobs stay on GitHub. Only `ci-gate` is a required
+# check of `main`; renaming it needs the ruleset and .github/repository-settings.json changed in
+# the same PR.
 #
 # Obligations: the job `plan` (scripts/ci/plan.ts) decides which jobs this run owes and writes a
 # contract; `ci-gate` (scripts/ci/gate.ts) holds the run to it. A pull request run is admission to
@@ -45,7 +50,7 @@ jobs:
   plan:
     name: plan
     if: ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -65,6 +70,7 @@ jobs:
       windows-parts: ${{ steps.plan.outputs.windows-parts }}
       windows-matrix: ${{ steps.plan.outputs.windows-matrix }}
       typecheck: ${{ steps.plan.outputs.typecheck }}
+      linux-runner: ${{ steps.plan.outputs.linux-runner }}
     steps:
       # The whole history (a few megabytes): the change set is the diff from the base commit of the
       # event to the commit of the run.
@@ -82,6 +88,7 @@ jobs:
         id: plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          CI_RUNNER: ${{ vars.CI_RUNNER }}
         run: node scripts/ci/plan.ts
 
   # The format of every change; the full type check unless the change is Markdown alone (the plan's
@@ -90,7 +97,7 @@ jobs:
     name: static
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.static == 'true' }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    runs-on: ${{ needs.plan.outputs.linux-runner }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -125,7 +132,7 @@ jobs:
     name: test (${{ matrix.line }}, part ${{ matrix.part }} of ${{ matrix.parts }})
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.test-part == 'true' }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    runs-on: ${{ needs.plan.outputs.linux-runner }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -191,7 +198,7 @@ jobs:
     name: secrets
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.secrets == 'true' }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    runs-on: ${{ needs.plan.outputs.linux-runner }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -262,7 +269,7 @@ jobs:
     name: synthetic-suite
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.synthetic-suite == 'true' }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    runs-on: ${{ needs.plan.outputs.linux-runner }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -471,7 +478,7 @@ jobs:
       - windows-test-part
       - windows-proof
     if: ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft) }}
-    runs-on: ${{ (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository || vars.CI_RUNNER == 'ubuntu-latest') && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read

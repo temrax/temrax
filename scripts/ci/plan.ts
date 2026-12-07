@@ -4,7 +4,9 @@
 //   node scripts/ci/plan.ts
 //
 // Environment: GITHUB_EVENT_NAME, GITHUB_EVENT_PATH, GITHUB_SHA, GITHUB_REPOSITORY, GITHUB_API_URL,
-// GITHUB_OUTPUT (set by GitHub Actions) and GITHUB_TOKEN (read access).
+// GITHUB_OUTPUT (set by GitHub Actions), GITHUB_TOKEN (read access) and CI_RUNNER (the repository
+// variable of the same name). The extra output `linux-runner` is the label of the Linux jobs that
+// may use a larger runner (scripts/ci/runner.ts); a value outside the allowed labels fails the plan.
 //
 // The merge queue is the only path into `main`. A pull request run admits the pull request to the
 // queue and runs nothing else: an open, non-draft pull request into `main` at the head of the run,
@@ -35,6 +37,7 @@ import {
   type Obligation,
 } from './gate.ts';
 import { RULES_OF_MAIN, queueProblem, readRepository, requiredEnvironment } from './queue-rules.ts';
+import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
 import { select, type RepositoryTree } from './select.ts';
 import { PACKAGE_TEST, readTimes, windowsParts } from './windows-parts.ts';
 
@@ -247,15 +250,18 @@ async function main(): Promise<void> {
     const sha = requiredEnvironment('GITHUB_SHA');
     if (gitOutput(['rev-parse', 'HEAD']).trim() !== sha)
       throw new PlanRefused('the checked-out commit is not the commit of the run');
-    const contract = await plan(
-      {
-        eventName: requiredEnvironment('GITHUB_EVENT_NAME'),
-        sha,
-        event: JSON.parse(readFileSync(requiredEnvironment('GITHUB_EVENT_PATH'), 'utf8')),
-      },
-      liveSources(),
+    const input: PlanInput = {
+      eventName: requiredEnvironment('GITHUB_EVENT_NAME'),
+      sha,
+      event: JSON.parse(readFileSync(requiredEnvironment('GITHUB_EVENT_PATH'), 'utf8')),
+    };
+    // Before anything is written: a variable outside the allowed runners fails the plan.
+    const runner = linuxRunner(
+      process.env.CI_RUNNER,
+      isForkPullRequest(input.eventName, input.event, requiredEnvironment('GITHUB_REPOSITORY')),
     );
-    const lines = outputLines(contract);
+    const contract = await plan(input, liveSources());
+    const lines = [...outputLines(contract), `${RUNNER_OUTPUT}=${runner}`];
     process.stdout.write(
       `plan:\n${[...contract.reasons, ...lines.slice(1)].map((line) => `  ${line}`).join('\n')}\n`,
     );

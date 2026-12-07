@@ -22,7 +22,7 @@ env:
 jobs:
   main-audit:
     name: main-audit
-    runs-on: ${{ vars.CI_RUNNER == 'ubuntu-latest' && 'ubuntu-latest' || 'ubicloud-standard-2' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
