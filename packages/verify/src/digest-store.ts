@@ -1,0 +1,167 @@
+// Records as Git objects under one ref (record 0008 decision 4), shared by the approval store and
+// the contract store. The ref names a commit whose tree holds one blob per stored record, each entry
+// named by the SHA-256 of its canonical bytes. A write adds its records in a new commit on top of the
+// previous tip and moves the ref with a compare-and-set on the old value; every record stays
+// reachable from the ref, so garbage collection never discards one.
+import { sha256 } from './canonical.ts';
+import {
+  blobBytes,
+  gitText,
+  objectIdPattern,
+  objectTypes,
+  runGit,
+  type GitRepository,
+} from './git.ts';
+import { VerifyRefusal, type VerifyRefusalCode } from './refusal.ts';
+
+export interface DigestStore extends GitRepository {
+  /** The ref of the store, from the evidence settings. */
+  readonly ref: string;
+}
+/** The refusal a store gives when its ref, tree or entries are not in the store's form. */
+export type BrokenStore = Extract<VerifyRefusalCode, `${string}_store_broken`>;
+
+const digestName = /^[0-9a-f]{64}$/u;
+const entryForm = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/u;
+const casAttempts = 8;
+
+export function isDigestName(digest: string): boolean {
+  return digestName.test(digest);
+}
+
+export async function checkStoreRef(store: DigestStore, broken: BrokenStore): Promise<void> {
+  const answer = await runGit(store, ['check-ref-format', store.ref]);
+  if (answer.code !== 0 || !store.ref.startsWith('refs/')) throw new VerifyRefusal(broken);
+}
+
+/** The commit the ref names, `null` before the first write; anything else is broken. */
+export async function readStoreTip(
+  store: DigestStore,
+  broken: BrokenStore,
+): Promise<string | null> {
+  // A symbolic ref, even one whose target is missing (which `for-each-ref` skips), is broken.
+  const symbolic = await runGit(store, ['symbolic-ref', '--quiet', store.ref]);
+  if (symbolic.code !== 1) throw new VerifyRefusal(broken);
+  const listing = await gitText(store, [
+    'for-each-ref',
+    '--format=%(refname)%00%(objectname)%00%(objecttype)%00%(symref)',
+    store.ref,
+  ]);
+  for (const line of listing.split('\n')) {
+    const [name, object, type, target] = line.split('\0');
+    if (name !== store.ref) continue;
+    if (target) throw new VerifyRefusal(broken);
+    if (type !== 'commit' || !objectIdPattern.test(object ?? '')) throw new VerifyRefusal(broken);
+    return object!;
+  }
+  return null;
+}
+
+/** The entries of the tip's tree by digest; any other entry form means the store is broken. */
+export async function readStoreEntries(
+  store: DigestStore,
+  tip: string,
+  broken: BrokenStore,
+): Promise<Map<string, string>> {
+  const listing = await gitText(store, ['ls-tree', '-z', '--full-tree', tip]);
+  const entries = new Map<string, string>();
+  for (const entry of listing.split('\0').filter((text) => text.length > 0)) {
+    const match = entryForm.exec(entry);
+    // A raw tree can name one entry twice; only the last would remain in the map.
+    if (!match || entries.has(match[2]!)) throw new VerifyRefusal(broken);
+    entries.set(match[2]!, match[1]!);
+  }
+  // The mode says blob; the object itself must be one (a forged tree can name a tag).
+  const types = await objectTypes(store, [...new Set(entries.values())]);
+  for (const object of entries.values())
+    if (types.get(object) !== 'blob') throw new VerifyRefusal(broken);
+  return entries;
+}
+
+/** The bytes of a stored blob, which must hash to the digest it is named by. */
+export async function readStoreBlob(
+  store: DigestStore,
+  digest: string,
+  blob: string,
+): Promise<Buffer> {
+  const bytes = await blobBytes(store, blob);
+  if (sha256(bytes) !== digest) throw new VerifyRefusal('forged_record');
+  return bytes;
+}
+
+async function zeroId(store: DigestStore): Promise<string> {
+  const format = (await gitText(store, ['rev-parse', '--show-object-format'])).trim();
+  if (format === 'sha1') return '0'.repeat(40);
+  if (format === 'sha256') return '0'.repeat(64);
+  throw new VerifyRefusal('git_failed');
+}
+
+async function writeBlob(store: DigestStore, text: string): Promise<string> {
+  const blob = (
+    await gitText(
+      store,
+      ['hash-object', '-w', '--no-filters', '--stdin'],
+      Buffer.from(text, 'utf8'),
+    )
+  ).trim();
+  if (!objectIdPattern.test(blob)) throw new VerifyRefusal('git_failed');
+  return blob;
+}
+
+export interface StoreWrite {
+  /** The canonical texts to add. */
+  readonly texts: readonly string[];
+  /** The commit message of the new tip. */
+  readonly message: string;
+  readonly broken: BrokenStore;
+  /**
+   * Checked against the tip's entries before each attempt to add, so a write that another writer
+   * made invalid in the meantime is refused, never added.
+   */
+  readonly admit?: (entries: ReadonlyMap<string, string>) => Promise<void>;
+}
+
+/**
+ * Adds the texts as blobs named by their digests in a new commit on top of the tip and moves the
+ * ref by compare-and-set. Texts already stored change nothing.
+ */
+export async function addToStore(store: DigestStore, write: StoreWrite): Promise<void> {
+  await checkStoreRef(store, write.broken);
+  const blobs = new Map<string, string>();
+  for (const text of write.texts) blobs.set(sha256(text), await writeBlob(store, text));
+  for (let attempt = 0; attempt < casAttempts; attempt += 1) {
+    const tip = await readStoreTip(store, write.broken);
+    const entries =
+      tip === null ? new Map<string, string>() : await readStoreEntries(store, tip, write.broken);
+    if ([...blobs].every(([digest, blob]) => entries.get(digest) === blob)) return;
+    await write.admit?.(entries);
+    for (const [digest, blob] of blobs) entries.set(digest, blob);
+    const tree = (
+      await gitText(
+        store,
+        ['mktree', '-z'],
+        Buffer.from(
+          [...entries].map(([digest, blob]) => `100644 blob ${blob}\t${digest}\0`).join(''),
+          'utf8',
+        ),
+      )
+    ).trim();
+    const parents = tip === null ? [] : ['-p', tip];
+    const commit = (
+      await gitText(store, ['commit-tree', '--no-gpg-sign', tree, ...parents, '-m', write.message])
+    ).trim();
+    if (!objectIdPattern.test(tree) || !objectIdPattern.test(commit))
+      throw new VerifyRefusal('git_failed');
+    const moved = await runGit(store, [
+      'update-ref',
+      '--no-deref',
+      store.ref,
+      commit,
+      tip ?? (await zeroId(store)),
+    ]);
+    if (moved.code === 0) return;
+    // Another writer moved the ref first: read its tip again and add to it.
+    if ((await readStoreTip(store, write.broken)) === tip) throw new VerifyRefusal('git_failed');
+  }
+  throw new VerifyRefusal('store_conflict');
+}

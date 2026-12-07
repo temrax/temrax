@@ -93,7 +93,7 @@ async function configurationCheck(
     const detail = {
       commit,
       version: config.schemaVersion,
-      evidence: config.schemaVersion === 4 ? 'configured' : 'defaults',
+      evidence: config.schemaVersion >= 4 ? 'configured' : 'defaults',
       adapter: settings.stack.adapter,
       checks: settings.stack.checks ?? [],
       effectLevel: settings.verify.effectLevel,
