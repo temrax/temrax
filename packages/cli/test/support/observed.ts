@@ -13,6 +13,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
+import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { MODEL, type World } from './world.ts';
 
 export const REGISTRY = 'docs/delivery/packages.md';
@@ -30,7 +31,7 @@ export function git(folder: string, at: string | null, ...args: string[]): strin
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
-  return execFileSync('git', args, {
+  return execFileSync(testGit, args, {
     cwd: folder,
     env: {
       ...env,

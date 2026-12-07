@@ -15,6 +15,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 
 import type {
   BasePlan,
@@ -267,16 +268,8 @@ const W = {
 const INSTALLATION = path.resolve(verifierLocation, '..');
 
 function findGit(): string {
-  const out =
-    process.platform === 'win32'
-      ? execFileSync('where.exe', ['git.exe'], { encoding: 'utf8' })
-      : execFileSync('which', ['git'], { encoding: 'utf8' });
-  const first = out
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .find((line) => line.length > 0);
-  if (first === undefined) throw new Error('toy oracle: no git executable found');
-  return first;
+  if (!path.isAbsolute(testGit)) throw new Error('toy oracle: no git executable found');
+  return testGit;
 }
 
 function gitEnv(): NodeJS.ProcessEnv {

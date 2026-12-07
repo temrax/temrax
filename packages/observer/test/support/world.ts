@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { observationDefaults, type ObservationSettings } from '@temrax/core/observation';
 import type { ObservationStream } from '@temrax/schema/observer-event';
+import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { sha256 } from '../../src/digest.ts';
 import {
   collect,
@@ -25,7 +26,7 @@ export function git(root: string, ...args: string[]): string {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
-  return execFileSync('git', args, {
+  return execFileSync(testGit, args, {
     cwd: root,
     env: {
       ...env,
@@ -162,7 +163,9 @@ export function allBytes(folder: string): string {
  * of 1,700), which a search for excluded strings would take for a leak.
  */
 export function objectsText(root: string): string {
-  const batch = execFileSync('git', ['cat-file', '--batch-all-objects', '--batch'], { cwd: root });
+  const batch = execFileSync(testGit, ['cat-file', '--batch-all-objects', '--batch'], {
+    cwd: root,
+  });
   let text = '';
   let at = 0;
   while (at < batch.length) {

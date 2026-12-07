@@ -5,15 +5,10 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { CaseInventory, ContractHead } from '@temrax/schema/verify';
+import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import type { AdapterGroup, PathClass, StepDraft } from '../../src/index.ts';
 
-export const gitExecutable = execFileSync(
-  process.platform === 'win32' ? 'where.exe' : 'which',
-  [process.platform === 'win32' ? 'git.exe' : 'git'],
-  { encoding: 'utf8', cwd: tmpdir() },
-)
-  .trim()
-  .split(/\r?\n/)[0]!;
+export const gitExecutable = testGit;
 
 const gitEnvironment = {
   ...Object.fromEntries(

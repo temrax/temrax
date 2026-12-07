@@ -15,6 +15,7 @@ import {
   streamLayout,
   type JournalDestination,
 } from '../src/index.ts';
+import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { sha256 } from '../src/digest.ts';
 import { git, intervention, settings, world } from './support/world.ts';
 
@@ -136,7 +137,7 @@ function inject(root: string, kind: 'file' | 'git-ref', lines: readonly string[]
   }
   const ref = 'refs/temrax/observation/operational/journal';
   const run = (args: string[], input?: string) =>
-    execFileSync('git', args, { cwd: root, input, encoding: 'utf8' }).trim();
+    execFileSync(testGit, args, { cwd: root, input, encoding: 'utf8' }).trim();
   const blob = run(['hash-object', '-w', '--stdin'], text);
   const tree = run(['mktree'], `100644 blob ${blob}\tentries.jsonl\n`);
   const parent = run(['rev-parse', ref]);
