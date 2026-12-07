@@ -15,7 +15,6 @@ import {
   type ToolCommand,
 } from '../src/index.ts';
 import { executionWorld, ownedFolder } from './support/execution.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 // The toy tools as real programs: the test tool writes a toy report for its member and checks that
 // the explicit environment reached it; the build tool ends at once.
@@ -38,57 +37,53 @@ const environment = {
   ...(process.platform === 'win32' ? { SystemRoot: process.env.SystemRoot ?? '' } : {}),
 };
 
-test(
-  'a plan runs through the slot API and the supervisor and is journalled with receipts',
-  helperOptions(),
-  async (t) => {
-    const world = await executionWorld(t, {
-      environment,
-      profile: environmentProfileDigest(environment, tools),
-    });
-    const stateRoot = ownedFolder(t, 'temrax-verify-slots-');
-    const slots = openSlots({
-      stateRoot,
-      settings: {
-        ...executionDefaults,
-        slots: {
-          ...executionDefaults.slots,
-          stateDir: 'verify-test',
-          acquisitionDeadlineMs: 120000,
-        },
+test('a plan runs through the slot API and the supervisor and is journalled with receipts', async (t) => {
+  const world = await executionWorld(t, {
+    environment,
+    profile: environmentProfileDigest(environment, tools),
+  });
+  const stateRoot = ownedFolder(t, 'temrax-verify-slots-');
+  const slots = openSlots({
+    stateRoot,
+    settings: {
+      ...executionDefaults,
+      slots: {
+        ...executionDefaults.slots,
+        stateDir: 'verify-test',
+        acquisitionDeadlineMs: 120000,
       },
-    });
-    const base = world.input({}, { tools, environment, slots });
-    const run = (await executePlan({
-      ...base,
-      host: { ...base.host, platform: process.platform, arch: process.arch },
-    })) as Extract<ExecutionRun, { outcome: 'executed' }>;
-    assert.equal(run.outcome, 'executed');
-    assert.deepEqual(
-      run.obligations.map((entry) => entry.outcome),
-      ['passed', 'passed', 'passed'],
-      JSON.stringify(run.obligations),
+    },
+  });
+  const base = world.input({}, { tools, environment, slots });
+  const run = (await executePlan({
+    ...base,
+    host: { ...base.host, platform: process.platform, arch: process.arch },
+  })) as Extract<ExecutionRun, { outcome: 'executed' }>;
+  assert.equal(run.outcome, 'executed');
+  assert.deepEqual(
+    run.obligations.map((entry) => entry.outcome),
+    ['passed', 'passed', 'passed'],
+    JSON.stringify(run.obligations),
+  );
+  assert.equal(run.verdict, 'passed');
+  assert.deepEqual(run.locked, []);
+  const journal = loadJournal(world.journalRoot, run.run);
+  assert.equal(journal.dispatches.length, 3);
+  for (const entry of journal.dispatches) {
+    assert.equal(entry.terminal?.entry, 'end');
+    if (entry.terminal?.entry !== 'end') continue;
+    const execution = readExecutionRecord(
+      Buffer.from((await world.store.get(entry.terminal.execution))!).toString('utf8'),
     );
-    assert.equal(run.verdict, 'passed');
-    assert.deepEqual(run.locked, []);
-    const journal = loadJournal(world.journalRoot, run.run);
-    assert.equal(journal.dispatches.length, 3);
-    for (const entry of journal.dispatches) {
-      assert.equal(entry.terminal?.entry, 'end');
-      if (entry.terminal?.entry !== 'end') continue;
-      const execution = readExecutionRecord(
-        Buffer.from((await world.store.get(entry.terminal.execution))!).toString('utf8'),
-      );
-      assert.equal(execution.outcome, 'ended');
-      assert.equal(execution.exit, 0);
-      const record = parseVerifyRecord(
-        Buffer.from((await world.store.get(entry.terminal.record))!).toString('utf8'),
-        'step-record',
-      );
-      assert.equal(record.outcome, 'passed');
-    }
-    // The hold is released: the slot state holds nothing.
-    const status = await slots.status();
-    assert.deepEqual(status.holds, []);
-  },
-);
+    assert.equal(execution.outcome, 'ended');
+    assert.equal(execution.exit, 0);
+    const record = parseVerifyRecord(
+      Buffer.from((await world.store.get(entry.terminal.record))!).toString('utf8'),
+      'step-record',
+    );
+    assert.equal(record.outcome, 'passed');
+  }
+  // The hold is released: the slot state holds nothing.
+  const status = await slots.status();
+  assert.deepEqual(status.holds, []);
+});

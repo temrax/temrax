@@ -1,11 +1,17 @@
-// The guard of tests that build or start a helper or compile a toy executable. On a Windows host
-// whose Smart App Control is in enforce mode, every freshly built unsigned executable is blocked,
-// each block with a notice to the user. Such tests are skipped there, with the reason below, and
-// run in CI. `TEMRAX_HOST_HELPER_TESTS=1` runs them anyway, for an evidence run announced to the
-// host's owner. Anything but Windows, or any other answer of the registry, runs the tests.
+// The guard of tests that compile a toy executable. On a Windows host whose Smart App Control is in
+// enforce mode, every freshly built unsigned executable is blocked, each block with a notice to the
+// user. Such tests are skipped there, with the reason below, and run in CI.
+// `TEMRAX_HOST_TOY_TESTS=1` runs them anyway, for an evidence run announced to the host's owner.
+// Anything but Windows, or any other answer of the registry, runs the tests.
+//
+// A test that starts the keeper needs no skip: the Windows keeper is `keeper.py` on the signed
+// `python.exe` of the pinned CPython runtime, and nothing is built for it. The toys that stay
+// compiled are the starters of the stub Claude and Codex CLIs (`cli/test/support/stub-cli.ts`):
+// the router starts a client as one executable with the client's own arguments, which no signed
+// interpreter accepts in place of its own options, so a script alone cannot stand in for it.
 //
 // A support module never registers a test case, so a test file asks for the skip itself:
-// `test(name, helperOptions(), run)`.
+// `test(name, compiledToyOptions(), run)`.
 import childProcess, { spawnSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
 import { win32 } from 'node:path';
@@ -14,9 +20,9 @@ import type { TestOptions } from 'node:test';
 /** The registry key and value that hold the Smart App Control state; `1` is enforce mode. */
 export const POLICY_KEY = 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\CI\\Policy';
 export const POLICY_VALUE = 'VerifiedAndReputablePolicyState';
-export const OPT_IN_VARIABLE = 'TEMRAX_HOST_HELPER_TESTS';
+export const OPT_IN_VARIABLE = 'TEMRAX_HOST_TOY_TESTS';
 export const SKIP_REASON =
-  'Smart App Control enforce mode: runs in CI (set TEMRAX_HOST_HELPER_TESTS=1 for an announced evidence run)';
+  'Smart App Control enforce mode blocks the compiled toy executable: runs in CI (set TEMRAX_HOST_TOY_TESTS=1 for an announced evidence run)';
 
 /** What a run of `reg.exe` gave, as far as the detector reads it. */
 export interface RegistryAnswer {
@@ -64,7 +70,7 @@ export interface HostFacts {
 }
 
 /**
- * The reason to skip helper-building tests on a host, or `false` when they run. The registry is
+ * The reason to skip toy-compiling tests on a host, or `false` when they run. The registry is
  * asked only on Windows and only without the opt-in.
  */
 export function skipReason(host: HostFacts): string | false {
@@ -91,8 +97,8 @@ export function withHostSkip(options: TestOptions, reason: string | false): Test
   return { ...options, skip: options.skip ? options.skip : reason };
 }
 
-/** Options of a test that builds or starts a helper or compiles a toy executable. */
-export function helperOptions(options: TestOptions = {}): TestOptions {
+/** Options of a test that compiles a toy executable. */
+export function compiledToyOptions(options: TestOptions = {}): TestOptions {
   return withHostSkip(options, hostSkipReason());
 }
 
@@ -103,7 +109,7 @@ type Starts = Record<(typeof COMPILER_STARTS)[number], (...args: never[]) => unk
 /**
  * Makes every start of the .NET compiler through `target` fail with `reason` before a process is
  * made, the one step that gives a fresh unsigned executable. A test that reached a build without
- * the skip of `helperOptions` fails loudly here instead of making the host block it.
+ * the skip of `compiledToyOptions` fails loudly here instead of making the host block it.
  */
 export function refuseCompilerStarts(target: Starts, reason: string): void {
   for (const name of COMPILER_STARTS) {
@@ -111,7 +117,7 @@ export function refuseCompilerStarts(target: Starts, reason: string): void {
     target[name] = function refusing(this: unknown, file: unknown, ...rest: unknown[]) {
       if (typeof file === 'string' && COMPILER.test(file))
         throw new Error(
-          `${name} of the compiler refused: ${reason}; the test needs helperOptions()`,
+          `${name} of the compiler refused: ${reason}; the test needs compiledToyOptions()`,
         );
       return Reflect.apply(original, this, [file, ...rest]);
     } as never;
@@ -122,10 +128,10 @@ export function refuseCompilerStarts(target: Starts, reason: string): void {
 export function assertMayBuildExecutables(what: string): void {
   const reason = hostSkipReason();
   if (reason !== false)
-    throw new Error(`${what} refused: ${reason}; the test needs helperOptions()`);
+    throw new Error(`${what} refused: ${reason}; the test needs compiledToyOptions()`);
 }
 
-/** On a host that skips helper-building tests, the compiler cannot be started by mistake. */
+/** On a host that skips toy-compiling tests, the compiler cannot be started by mistake. */
 export function guardCompilerOnHost(): void {
   const reason = hostSkipReason();
   if (reason === false) return;

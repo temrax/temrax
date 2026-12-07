@@ -11,60 +11,55 @@ import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
 import { approve, marker, markerWorld } from './support/verify-marker.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
-test(
-  'aggregate: only the assigned window starts; its green run moves the marker; the next window starts there',
-  helperOptions(),
-  async (t) => {
-    const world = markerWorld(t);
-    const approval = await approve(world);
-    const aggregate = (assigned: string, base = world.base, digest = approval) =>
-      run(
-        [
-          'verify',
-          'aggregate',
-          ...world.shared(base),
-          '--approval',
-          digest,
-          '--assign-candidate',
-          assigned,
-        ],
-        world.host,
-      );
-    // The owner assigned another candidate: nothing starts, nothing runs, the marker is untouched.
-    assert.equal(await aggregate(world.base), EXIT.domainBlocked);
-    assert.deepEqual(
-      [world.line().stage, world.line().reason, world.line().counts],
-      ['aggregate', 'assignment_mismatch', undefined],
+test('aggregate: only the assigned window starts; its green run moves the marker; the next window starts there', async (t) => {
+  const world = markerWorld(t);
+  const approval = await approve(world);
+  const aggregate = (assigned: string, base = world.base, digest = approval) =>
+    run(
+      [
+        'verify',
+        'aggregate',
+        ...world.shared(base),
+        '--approval',
+        digest,
+        '--assign-candidate',
+        assigned,
+      ],
+      world.host,
     );
-    assert.equal(await marker(world), null);
-    const journals = readdirSync(join(world.state, 'journal'));
-    assert.ok(
-      journals.every((folder) => readdirSync(join(world.state, 'journal', folder)).length === 0),
-      'no run was journalled',
-    );
+  // The owner assigned another candidate: nothing starts, nothing runs, the marker is untouched.
+  assert.equal(await aggregate(world.base), EXIT.domainBlocked);
+  assert.deepEqual(
+    [world.line().stage, world.line().reason, world.line().counts],
+    ['aggregate', 'assignment_mismatch', undefined],
+  );
+  assert.equal(await marker(world), null);
+  const journals = readdirSync(join(world.state, 'journal'));
+  assert.ok(
+    journals.every((folder) => readdirSync(join(world.state, 'journal', folder)).length === 0),
+    'no run was journalled',
+  );
 
-    // The assigned window: one green run of base..HEAD moves the marker to HEAD.
-    assert.equal(await aggregate(world.candidate), EXIT.passed);
-    const ran = world.line();
-    assert.deepEqual([ran.outcome, ran.mode, ran.counts.passed], ['passed', 'observing', 1]);
-    assert.deepEqual(ran.aggregate, {
-      since: world.base,
-      candidate: world.candidate,
-      merges: 1,
-      end: { outcome: 'advanced', lastGreen: world.candidate },
-    });
-    const moved = await marker(world);
-    assert.deepEqual([moved?.lastGreen, moved?.running], [world.candidate, null]);
-    assert.equal(await run(['verify', 'aggregate-status', ...world.location()], world.host), 0);
-    assert.deepEqual(
-      [world.line().since, world.line().merges, world.line().revision],
-      [world.candidate, [], 2],
-    );
-    // The window starts at the marker now: the old start is refused before anything runs.
-    assert.equal(await aggregate(world.candidate), EXIT.domainBlocked);
-    assert.equal(world.line().reason, 'assignment_mismatch');
-    assert.equal((await marker(world))?.revision, 2);
-  },
-);
+  // The assigned window: one green run of base..HEAD moves the marker to HEAD.
+  assert.equal(await aggregate(world.candidate), EXIT.passed);
+  const ran = world.line();
+  assert.deepEqual([ran.outcome, ran.mode, ran.counts.passed], ['passed', 'observing', 1]);
+  assert.deepEqual(ran.aggregate, {
+    since: world.base,
+    candidate: world.candidate,
+    merges: 1,
+    end: { outcome: 'advanced', lastGreen: world.candidate },
+  });
+  const moved = await marker(world);
+  assert.deepEqual([moved?.lastGreen, moved?.running], [world.candidate, null]);
+  assert.equal(await run(['verify', 'aggregate-status', ...world.location()], world.host), 0);
+  assert.deepEqual(
+    [world.line().since, world.line().merges, world.line().revision],
+    [world.candidate, [], 2],
+  );
+  // The window starts at the marker now: the old start is refused before anything runs.
+  assert.equal(await aggregate(world.candidate), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'assignment_mismatch');
+  assert.equal((await marker(world))?.revision, 2);
+});

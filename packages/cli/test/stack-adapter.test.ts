@@ -20,7 +20,6 @@ import { nativeExecution } from '@temrax/supervisor/execution';
 import { createPrivateFolder } from '../src/places.ts';
 import type { CheckKind } from '@temrax/stack-node';
 import { supervisedStackTransport, type InstalledStack } from '../src/stacks.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
 const tree = 'b'.repeat(40);
 const passing =
@@ -73,56 +72,52 @@ const toyFiles = {
   'test/b.test.mjs': passing,
 };
 
-test(
-  'the node adapter answers through the supervisor and its test step is read back',
-  helperOptions(),
-  async (t) => {
-    const { project, execution, environment, adapter } = world(t, toyFiles);
-    const node = adapter('node');
-    const described = await node.describe();
-    assert.equal(described.outcome, 'answered');
-    assert.deepEqual(described.outcome === 'answered' && described.output.runners, [
-      { runner: 'node', runnerVersion: 1 },
-      { runner: 'playwright', runnerVersion: 1 },
-      { runner: 'vitest', runnerVersion: 1 },
-    ]);
-    const affected = await node.affected(['test/a.test.mjs']);
-    assert.equal(affected.outcome, 'answered');
-    if (affected.outcome !== 'answered') return;
-    const proposed = await node.steps(affected.output.groups);
-    assert.equal(proposed.outcome, 'answered');
-    if (proposed.outcome !== 'answered') return;
-    const [entry] = proposed.output.steps;
-    assert.deepEqual(entry!.qualification, { outcome: 'qualified', reason: null });
-    const step = identifyStep(entry!.step);
-    const inventory = await node.inventory([step]);
-    assert.deepEqual(
-      inventory.outcome === 'answered' && inventory.output.steps[0]!.outcome,
-      'not_listable',
-    );
-    // What the core does with the step: resolve the tool to the project's Node (here this host's
-    // only Node), prepare the output folder and run the argument vector through the supervisor.
-    assert.equal(step.command.tool, 'node');
-    mkdirSync(join(project, '.temrax', 'reports'), { recursive: true });
-    const ran = await execution()({
-      executable: process.execPath,
-      cwd: project,
-      args: step.command.args,
-      env: environment,
-      input: '',
-    });
-    assert.equal(ran.confirmedEnd, true);
-    const evidence = await node.evidence(step, step.outputs[0]!, ran.code);
-    assert.deepEqual(evidence.outcome === 'answered' && evidence.output.cases, {
-      total: 4,
-      passed: 2,
-      failed: 0,
-      skipped: 2,
-    });
-  },
-);
+test('the node adapter answers through the supervisor and its test step is read back', async (t) => {
+  const { project, execution, environment, adapter } = world(t, toyFiles);
+  const node = adapter('node');
+  const described = await node.describe();
+  assert.equal(described.outcome, 'answered');
+  assert.deepEqual(described.outcome === 'answered' && described.output.runners, [
+    { runner: 'node', runnerVersion: 1 },
+    { runner: 'playwright', runnerVersion: 1 },
+    { runner: 'vitest', runnerVersion: 1 },
+  ]);
+  const affected = await node.affected(['test/a.test.mjs']);
+  assert.equal(affected.outcome, 'answered');
+  if (affected.outcome !== 'answered') return;
+  const proposed = await node.steps(affected.output.groups);
+  assert.equal(proposed.outcome, 'answered');
+  if (proposed.outcome !== 'answered') return;
+  const [entry] = proposed.output.steps;
+  assert.deepEqual(entry!.qualification, { outcome: 'qualified', reason: null });
+  const step = identifyStep(entry!.step);
+  const inventory = await node.inventory([step]);
+  assert.deepEqual(
+    inventory.outcome === 'answered' && inventory.output.steps[0]!.outcome,
+    'not_listable',
+  );
+  // What the core does with the step: resolve the tool to the project's Node (here this host's
+  // only Node), prepare the output folder and run the argument vector through the supervisor.
+  assert.equal(step.command.tool, 'node');
+  mkdirSync(join(project, '.temrax', 'reports'), { recursive: true });
+  const ran = await execution()({
+    executable: process.execPath,
+    cwd: project,
+    args: step.command.args,
+    env: environment,
+    input: '',
+  });
+  assert.equal(ran.confirmedEnd, true);
+  const evidence = await node.evidence(step, step.outputs[0]!, ran.code);
+  assert.deepEqual(evidence.outcome === 'answered' && evidence.output.cases, {
+    total: 4,
+    passed: 2,
+    failed: 0,
+    skipped: 2,
+  });
+});
 
-test('a report that was never written is no result', helperOptions(), async (t) => {
+test('a report that was never written is no result', async (t) => {
   const { adapter } = world(t, toyFiles);
   const node = adapter('node');
   const affected = await node.affected([]);
@@ -137,7 +132,7 @@ test('a report that was never written is no result', helperOptions(), async (t) 
   });
 });
 
-test('an adapter the installation does not have gives no answer', helperOptions(), async (t) => {
+test('an adapter the installation does not have gives no answer', async (t) => {
   const { project, execution, environment } = world(t, toyFiles);
   // Both calls share one lane: the installed adapter answering through the same supervisor is the
   // positive control, so a launcher the host blocks cannot make this test pass.
@@ -163,79 +158,75 @@ test('an adapter the installation does not have gives no answer', helperOptions(
   assert.equal((await through('node').describe()).outcome, 'answered');
 });
 
-test(
-  'required check kinds reach the installed adapter in one fixed argument',
-  helperOptions(),
-  async (t) => {
-    const { project, execution, environment } = world(t, {
-      ...toyFiles,
-      'tsconfig.json': '{}',
-      'node_modules/typescript/package.json': JSON.stringify({
-        name: 'typescript',
-        version: '7.0.2',
-        bin: { tsc: './bin/tsc' },
-      }),
-      'node_modules/typescript/bin/tsc': '',
-      'node_modules/prettier/package.json': JSON.stringify({
-        name: 'prettier',
-        version: '3.10.1',
-        bin: './bin/prettier.cjs',
-      }),
-      'node_modules/prettier/bin/prettier.cjs': '',
-    });
-    // One lane: the positive control and the refusals share it, so a launcher the host blocks cannot
-    // make a refusal pass.
-    const lane = execution();
-    const through = (name: InstalledStack, checks: readonly CheckKind[]) =>
-      stackAdapter(
-        {
-          exchange: (request) =>
-            supervisedStackTransport({
-              execution: lane,
-              node: process.execPath,
-              adapter: name,
-              checks,
-              cwd: project,
-              environment,
-            }).exchange(request),
-        },
-        tree,
-      );
-    const formatted = await through('node', ['format']);
-    const described = await formatted.describe();
-    assert.deepEqual(
-      described.outcome === 'answered' &&
-        described.output.fixed.map((step) => [step.label, step.command.args.slice(1)]),
-      [
-        [
-          'typecheck',
-          [
-            '--noEmit',
-            '--incremental',
-            'false',
-            '--composite',
-            'false',
-            '--pretty',
-            'false',
-            '-p',
-            'tsconfig.json',
-          ],
-        ],
-        ['format', ['--check', '.']],
-      ],
+test('required check kinds reach the installed adapter in one fixed argument', async (t) => {
+  const { project, execution, environment } = world(t, {
+    ...toyFiles,
+    'tsconfig.json': '{}',
+    'node_modules/typescript/package.json': JSON.stringify({
+      name: 'typescript',
+      version: '7.0.2',
+      bin: { tsc: './bin/tsc' },
+    }),
+    'node_modules/typescript/bin/tsc': '',
+    'node_modules/prettier/package.json': JSON.stringify({
+      name: 'prettier',
+      version: '3.10.1',
+      bin: './bin/prettier.cjs',
+    }),
+    'node_modules/prettier/bin/prettier.cjs': '',
+  });
+  // One lane: the positive control and the refusals share it, so a launcher the host blocks cannot
+  // make a refusal pass.
+  const lane = execution();
+  const through = (name: InstalledStack, checks: readonly CheckKind[]) =>
+    stackAdapter(
+      {
+        exchange: (request) =>
+          supervisedStackTransport({
+            execution: lane,
+            node: process.execPath,
+            adapter: name,
+            checks,
+            cwd: project,
+            environment,
+          }).exchange(request),
+      },
+      tree,
     );
-    // A required kind the project cannot run is no plan, and an adapter without build and static
-    // parts refuses to start with one.
-    assert.deepEqual(await (await through('node', ['lint'])).describe(), {
-      outcome: 'refused',
-      reason: 'unavailable',
-    });
-    assert.deepEqual(await through('python', ['format']).describe(), {
-      outcome: 'invalid',
-      reason: 'transport_failed',
-    });
-  },
-);
+  const formatted = await through('node', ['format']);
+  const described = await formatted.describe();
+  assert.deepEqual(
+    described.outcome === 'answered' &&
+      described.output.fixed.map((step) => [step.label, step.command.args.slice(1)]),
+    [
+      [
+        'typecheck',
+        [
+          '--noEmit',
+          '--incremental',
+          'false',
+          '--composite',
+          'false',
+          '--pretty',
+          'false',
+          '-p',
+          'tsconfig.json',
+        ],
+      ],
+      ['format', ['--check', '.']],
+    ],
+  );
+  // A required kind the project cannot run is no plan, and an adapter without build and static
+  // parts refuses to start with one.
+  assert.deepEqual(await (await through('node', ['lint'])).describe(), {
+    outcome: 'refused',
+    reason: 'unavailable',
+  });
+  assert.deepEqual(await through('python', ['format']).describe(), {
+    outcome: 'invalid',
+    reason: 'transport_failed',
+  });
+});
 
 // An invented Python project; its pytest step runs only where TEMRAX_PYTHON names a Python with
 // pytest (the project's own Python, as the core resolves the tool `python` from trusted settings).
@@ -256,7 +247,7 @@ async function pythonPlan(adapter: StackAdapter) {
   return { affected: affected.output, entry: proposed.output.steps[0]! };
 }
 
-test('the python adapter answers through the supervisor', helperOptions(), async (t) => {
+test('the python adapter answers through the supervisor', async (t) => {
   const { adapter } = world(t, pythonFiles);
   const python = adapter('python');
   const described = await python.describe();
@@ -287,9 +278,9 @@ test('the python adapter answers through the supervisor', helperOptions(), async
 
 test(
   'the pytest listing and step run through the supervisor with the project Python',
-  helperOptions({
+  {
     skip: projectPython === undefined ? 'TEMRAX_PYTHON names no Python with pytest' : false,
-  }),
+  },
   async (t) => {
     const { project, execution, environment, adapter } = world(t, pythonFiles);
     const python = adapter('python');

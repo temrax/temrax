@@ -41,29 +41,21 @@ function supervisor(role: string) {
 }
 
 async function witnessGroup() {
-  const compiler = join(
-    process.env.SystemRoot!,
-    'Microsoft.NET',
-    'Framework64',
-    'v4.0.30319',
-    'csc.exe',
+  // The witness is a Python script on the signed python.exe of the keeper's installed runtime.
+  const python = fileURLToPath(
+    new URL('../../packages/keeper-win32-x64/runtime/python.exe', import.meta.url),
   );
-  const source = fileURLToPath(new URL('./GroupWitness.cs', import.meta.url));
-  const witness = join(folder, 'GroupWitness.exe');
-  execFileSync(compiler, ['/nologo', '/target:exe', '/out:' + witness, source], {
-    cwd: folder,
-    env: { ...process.env, TMP: folder, TEMP: folder },
-    windowsHide: true,
-  });
+  const script = fileURLToPath(new URL('./witness.py', import.meta.url));
+  const witness = (args: readonly string[]) => ['-I', '-S', '-B', script, ...args];
   const options = { cwd: folder, detached: true, windowsHide: true, stdio: 'ignore' } as const;
-  const leader = spawn(witness, ['leader'], options);
+  const leader = spawn(python, witness(['leader']), options);
   const leaderExit = once(leader, 'exit');
   try {
     await until(
       () => existsSync(join(folder, 'member.ready')) && existsSync(join(folder, 'leader.ready')),
       'Console receivers missing',
     );
-    const sender = spawn(witness, ['sender', String(leader.pid)], options);
+    const sender = spawn(python, witness(['sender', String(leader.pid)]), options);
     const [senderCode] = await once(sender, 'exit');
     assert.equal(senderCode, 0, 'Group routing or the other-group control failed');
   } finally {
