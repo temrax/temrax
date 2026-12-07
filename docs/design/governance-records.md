@@ -16,12 +16,15 @@ adds them merges; a change is a new version beside it.
 `parseGovernanceRecord(text, kind)`, with `kind` one of `verdict`, `role-result`, `acceptance` and
 `gate-decision`. It reads in the order of the verify records' reader:
 
-1. Text above 8 MiB of UTF-8 is `invalid_document`; text that is no JSON is `invalid_json`; a
-   duplicate key in one object or the key `__proto__`, `constructor` or `prototype` is
-   `invalid_document`; a string in a fixed secret shape (the recognizers of configuration and router)
-   is `secret_value`.
-2. `schemaVersion` must be a JSON integer token. Missing, not an integer, or below 1 is
-   `invalid_document`; any other integer than 1 is `unsupported_version`. It is never rounded to 1.
+1. Text above 8 MiB of UTF-8 is `invalid_document`; text that is no JSON (a leading byte order
+   mark included) is `invalid_json`; a duplicate key in one object or the key `__proto__`,
+   `constructor` or `prototype` is `invalid_document`; a key or string value in a fixed secret shape
+   (the recognizers of configuration and router) is `secret_value`.
+2. `schemaVersion` is read by the exact value of its number token, as in every reader of this
+   package: `1`, `1.0`, `1e0` and `10e-1` are the integer 1. Missing, not a number, a value with a
+   fraction, or below 1 is `invalid_document`; any other integer value (`2.0` and `1e400` included)
+   is `unsupported_version`. A value is never rounded, so `1.00000000000000000001` is
+   `invalid_document`.
 3. `kind` must equal the kind asked for, and the document must match the kind's schema exactly:
    every listed field present, no other field, every value in its form and bound. Else
    `invalid_document`.
@@ -55,6 +58,12 @@ stored record is immutable.
 
 "Sorted" means strictly ascending in JavaScript string order (UTF-16 code units), so sorted lists
 hold no duplicates. Objects are sorted by a tuple of fields, compared field by field.
+
+Lengths count Unicode code points. A timestamp's date exists in the proleptic Gregorian calendar,
+years 0000 to 9999. Integers, like the version, are read by the exact value of their number token:
+`42`, `42.0` and `4.2e1` are the integer 42 and `-0` is 0; a value with a fraction is no integer.
+Every string must be well-formed Unicode, so a lone surrogate, escaped or not, is
+`invalid_document`.
 
 ## The review parts (verdict and role result)
 
