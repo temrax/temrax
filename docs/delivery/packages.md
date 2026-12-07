@@ -132,6 +132,12 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M4.31  | The release dry-run runs only for pull requests that can change it                         | –                                                                                                                                     | delivered | [107](https://github.com/temrax/temrax/pull/107)                                                 |
 | M4.27b | Read confinement profiles `strict` and `non-strict`, remembered qualification              | REQ-ROUTER-006, REQ-SEC-002, REQ-SEC-005, REQ-CONFIG-009                                                                              | delivered | [#98](https://github.com/temrax/temrax/pull/98)                                                  |
 
+## M5
+
+| ID   | Title                                                     | Requirements                                                                           | Status    | PR                                               |
+| ---- | --------------------------------------------------------- | -------------------------------------------------------------------------------------- | --------- | ------------------------------------------------ |
+| M5.0 | Registers and claims to the M5 cut; the `non-strict` rule | REQ-GATE-003, REQ-GATE-018, REQ-GATE-019, REQ-REVIEW-009, REQ-REVIEW-013, REQ-PROD-010 | delivered | [132](https://github.com/temrax/temrax/pull/132) |
+
 ## Platform prototypes
 
 | ID    | Title                                                                      | Requirements | Status    | PR                                               |
@@ -147,6 +153,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 | K1a   | Platform package, pins and setup step of the Windows keeper's runtime | REQ-SUP-001, REQ-DIST-014              | delivered | [108](https://github.com/temrax/temrax/pull/108) |
 | K1-CI | The Windows jobs install the pinned runtime of the Windows keeper     | REQ-SUP-001                            | delivered | [109](https://github.com/temrax/temrax/pull/109) |
 | K1b   | The Windows supervisor runs keeper.py on the pinned CPython runtime   | REQ-SUP-001, REQ-SUP-002, REQ-DIST-014 | delivered | [111](https://github.com/temrax/temrax/pull/111) |
+| K2    | Tests on the Python keeper: host skips only for compiled toys         | REQ-SUP-001, REQ-SUP-005, REQ-NFR-004  | delivered | [134](https://github.com/temrax/temrax/pull/134) |
 
 ## Pinned review
 

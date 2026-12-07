@@ -8,12 +8,7 @@
 // claim-7-default-predicate.test.ts; the observer states are in support/claim-7.ts.
 import test from 'node:test';
 import { liveRunsAreEqual } from './support/claim-7-verify-run.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
 
-test(
-  'claim 7: a real verify run with a healthy observer or an unwritable destination equals the run without one, and its live result passes the observer unchanged',
-  helperOptions(),
-  async (t) => {
-    await liveRunsAreEqual(t, ['healthy', 'destination-unwritable']);
-  },
-);
+test('claim 7: a real verify run with a healthy observer or an unwritable destination equals the run without one, and its live result passes the observer unchanged', async (t) => {
+  await liveRunsAreEqual(t, ['healthy', 'destination-unwritable']);
+});

@@ -23,56 +23,52 @@ import {
   routerWorld,
 } from './support/claim-7-router.ts';
 import { makeWorld } from './support/world.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 
 test(
   'claim 7: router results are equal with an absent, a healthy and a broken observer, for an approving review and one that requests changes',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     await jobsAreEqual(routerWorld(t), [APPROVING, REQUESTING_CHANGES]);
   },
 );
 
-test(
-  'the namespace snapshot sees every change: an inbox file, refs, a folder turned link, packed ref name bytes',
-  helperOptions(),
-  (t) => {
-    const world = makeWorld(t);
-    const repository = world.repository;
-    const outcomes = join(world.root, 'observer-outcomes.jsonl');
-    prepare(repository, 'invalid-record', outcomes);
-    const records = namespaceSnapshot(repository);
-    assert.deepEqual(namespaceSnapshot(repository), records);
-    rmSync(join(repository, ...STREAM, 'inbox', INBOX_NAME(1)));
-    assert.notDeepEqual(namespaceSnapshot(repository), records);
-    prepare(repository, 'journal-corrupt', outcomes);
-    const corrupt = namespaceSnapshot(repository);
-    const garbage = join(repository, '.git', 'refs', 'temrax', 'observation', 'garbage');
-    writeFileSync(garbage, 'another text that is no object id\n');
-    const changedRef = namespaceSnapshot(repository);
-    assert.notDeepEqual(changedRef, corrupt);
-    git(repository, 'update-ref', 'refs/temrax/observation/operational/journal', world.base);
-    assert.notDeepEqual(namespaceSnapshot(repository), changedRef);
-    // The namespace folder moved aside and replaced by a link to it: every path below it reads the
-    // same through the link, but the folder itself is now a link.
-    prepare(repository, 'invalid-record', outcomes);
-    const folder = namespaceSnapshot(repository);
-    const moved = join(world.root, 'moved-namespace');
-    renameSync(join(repository, '.temrax'), moved);
-    symlinkSync(moved, join(repository, '.temrax'), 'junction');
-    assert.notDeepEqual(namespaceSnapshot(repository), folder);
-    // A packed ref whose name ends in a byte that is not UTF-8, renamed to another such byte with
-    // the same object: both names would decode to the same replacement character.
-    prepare(repository, 'absent', outcomes);
-    const packed = (last: number) =>
-      Buffer.concat([
-        Buffer.from(`${world.base} refs/temrax/observation/name`),
-        Buffer.from([last, 10]),
-      ]);
-    writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x80));
-    const first = namespaceSnapshot(repository);
-    writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x81));
-    assert.notDeepEqual(namespaceSnapshot(repository), first);
-    rmSync(join(repository, '.git', 'packed-refs'));
-  },
-);
+test('the namespace snapshot sees every change: an inbox file, refs, a folder turned link, packed ref name bytes', (t) => {
+  const world = makeWorld(t);
+  const repository = world.repository;
+  const outcomes = join(world.root, 'observer-outcomes.jsonl');
+  prepare(repository, 'invalid-record', outcomes);
+  const records = namespaceSnapshot(repository);
+  assert.deepEqual(namespaceSnapshot(repository), records);
+  rmSync(join(repository, ...STREAM, 'inbox', INBOX_NAME(1)));
+  assert.notDeepEqual(namespaceSnapshot(repository), records);
+  prepare(repository, 'journal-corrupt', outcomes);
+  const corrupt = namespaceSnapshot(repository);
+  const garbage = join(repository, '.git', 'refs', 'temrax', 'observation', 'garbage');
+  writeFileSync(garbage, 'another text that is no object id\n');
+  const changedRef = namespaceSnapshot(repository);
+  assert.notDeepEqual(changedRef, corrupt);
+  git(repository, 'update-ref', 'refs/temrax/observation/operational/journal', world.base);
+  assert.notDeepEqual(namespaceSnapshot(repository), changedRef);
+  // The namespace folder moved aside and replaced by a link to it: every path below it reads the
+  // same through the link, but the folder itself is now a link.
+  prepare(repository, 'invalid-record', outcomes);
+  const folder = namespaceSnapshot(repository);
+  const moved = join(world.root, 'moved-namespace');
+  renameSync(join(repository, '.temrax'), moved);
+  symlinkSync(moved, join(repository, '.temrax'), 'junction');
+  assert.notDeepEqual(namespaceSnapshot(repository), folder);
+  // A packed ref whose name ends in a byte that is not UTF-8, renamed to another such byte with
+  // the same object: both names would decode to the same replacement character.
+  prepare(repository, 'absent', outcomes);
+  const packed = (last: number) =>
+    Buffer.concat([
+      Buffer.from(`${world.base} refs/temrax/observation/name`),
+      Buffer.from([last, 10]),
+    ]);
+  writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x80));
+  const first = namespaceSnapshot(repository);
+  writeFileSync(join(repository, '.git', 'packed-refs'), packed(0x81));
+  assert.notDeepEqual(namespaceSnapshot(repository), first);
+  rmSync(join(repository, '.git', 'packed-refs'));
+});

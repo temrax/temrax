@@ -1,4 +1,4 @@
-// The Smart App Control guard of the helper-building tests, against answers of `reg.exe` that the
+// The Smart App Control guard of the toy-compiling tests, against answers of `reg.exe` that the
 // cases make up. Nothing here reads the real registry or starts a program.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -75,8 +75,9 @@ test('enforce mode on Windows skips with the stated reason', () => {
   assert.equal(reads.length, 1);
   assert.equal(
     SKIP_REASON,
-    'Smart App Control enforce mode: runs in CI (set TEMRAX_HOST_HELPER_TESTS=1 for an announced evidence run)',
+    'Smart App Control enforce mode blocks the compiled toy executable: runs in CI (set TEMRAX_HOST_TOY_TESTS=1 for an announced evidence run)',
   );
+  assert.equal(OPT_IN_VARIABLE, 'TEMRAX_HOST_TOY_TESTS');
 });
 
 test('every other answer on Windows runs the tests', () => {

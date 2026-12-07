@@ -12,7 +12,7 @@ import { placesOf } from '../src/places.ts';
 import { parseQualification, readQualification, writeQualification } from '../src/qualification.ts';
 import { codexStub } from './support/codex-stub.ts';
 import { gitPath, makeWorld } from './support/world.ts';
-import { helperOptions } from '../../supervisor/test/support/host-guard.ts';
+import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import type { World } from './support/world.ts';
 
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
@@ -98,7 +98,7 @@ async function age(world: World, daysAgo: number): Promise<string> {
 
 test(
   'strict by default: the first job probes and remembers, the second starts without a probe',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub, route } = setup(t);
     const first = await route();
@@ -123,7 +123,7 @@ test(
 
 test(
   'a pass older than the configured maximum age is probed again; within it, it is remembered',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const short = setup(t, { qualificationMaxAgeDays: 1 });
     await short.route();
@@ -148,7 +148,7 @@ test(
 
 test(
   'a failed probe blocks the job and forgets the pass of its key',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     const { world, stub, route } = setup(t);
     await route();
@@ -169,7 +169,7 @@ test(
 
 test(
   'non-strict from the configuration or the option: no probe, the read-only profile with the credential files denied',
-  helperOptions(),
+  compiledToyOptions(),
   async (t) => {
     for (const [router, extra] of [
       [{ readConfinement: 'non-strict' }, []],
@@ -193,9 +193,13 @@ test(
   },
 );
 
-test('strict from the option overrides a non-strict configuration', helperOptions(), async (t) => {
-  const { stub, route } = setup(t, { readConfinement: 'non-strict' });
-  const job = await route(['--read-confinement', 'strict']);
-  assert.equal(job.record.readConfinement, 'strict');
-  assert.equal(stub.exec().length, 2);
-});
+test(
+  'strict from the option overrides a non-strict configuration',
+  compiledToyOptions(),
+  async (t) => {
+    const { stub, route } = setup(t, { readConfinement: 'non-strict' });
+    const job = await route(['--read-confinement', 'strict']);
+    assert.equal(job.record.readConfinement, 'strict');
+    assert.equal(stub.exec().length, 2);
+  },
+);

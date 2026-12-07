@@ -30,9 +30,8 @@ import {
   provisionCurrentHelper,
 } from '../src/host.ts';
 import { KEEPER_RUNTIME, KEEPER_SCRIPT } from '../src/windows/runtime-pin.ts';
-import { helperOptions } from './support/host-guard.ts';
 
-const onWindows = helperOptions({ skip: process.platform !== 'win32' });
+const onWindows = { skip: process.platform !== 'win32' };
 const pinned = [...KEEPER_RUNTIME.files, KEEPER_SCRIPT];
 const sha256 = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 const quick = (cwd: string) => ({
