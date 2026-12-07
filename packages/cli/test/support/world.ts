@@ -47,9 +47,9 @@ export const CONFIG = {
   credentials: { names: [{ provider: 'anthropic', name: KEY_NAME }] },
 };
 
-// The test's own choice of Git: on Windows the real executable behind the launcher the product
-// names as its default, because each call through the launcher costs a second process. A test about
-// that default does not call this.
+// The test's own choice of Git: on Windows the real executable behind the launcher in `cmd`,
+// because each call through the launcher costs a second process. A test about the product's default
+// does not call this.
 export function gitPath(): string {
   if (process.platform === 'win32') return realGitBehind('C:\\Program Files\\Git\\cmd\\git.exe');
   return '/usr/bin/git';

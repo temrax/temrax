@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs';
-import { join, parse, posix, win32 } from 'node:path';
+import { join, posix, win32 } from 'node:path';
 import type { Host } from './host.ts';
 import { choice } from './options.ts';
 import type { OptionSpec, ParsedOptions } from './options.ts';
@@ -31,7 +31,7 @@ export function hostPath(host: Pick<Host, 'platform'>, value: string, name: stri
   if (
     value.includes('\0') ||
     !path.isAbsolute(value) ||
-    (host.platform === 'win32' && parse(value).root.length < 2)
+    (host.platform === 'win32' && path.parse(value).root.length < 2)
   )
     throw new CliRefusal('invalid_option', `option ${name} needs a fully qualified path`);
   return value;
@@ -43,18 +43,31 @@ function linuxPath(value: string, name: string): string {
   return value;
 }
 
-// The Git executable: the option, else the platform's usual place if it exists. Git is never
-// looked up on the search path, which a candidate could steer.
-export function gitExecutable(host: Pick<Host, 'platform'>, options: ParsedOptions): string {
+// The usual places of Git, in order. On Windows the real executable comes first: the launcher in
+// `cmd` starts it as a child, so each call through the launcher costs a second process start.
+const USUAL_GIT: Readonly<Record<'win32' | 'other', readonly string[]>> = {
+  win32: ['C:\\Program Files\\Git\\mingw64\\bin\\git.exe', 'C:\\Program Files\\Git\\cmd\\git.exe'],
+  other: ['/usr/bin/git'],
+};
+
+// The Git executable: the option as given, else the first usual place that exists. Git is never
+// looked up on the search path, which a candidate could steer, and no place is derived from the
+// environment. `exists` is the file check; tests replace it.
+export function gitExecutable(
+  host: Pick<Host, 'platform'>,
+  options: ParsedOptions,
+  exists: (path: string) => boolean = existsSync,
+): string {
   const given = options.value('--git');
   if (given !== undefined) return hostPath(host, given, '--git');
-  const usual = host.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
-  if (!existsSync(usual))
+  const usual = USUAL_GIT[host.platform === 'win32' ? 'win32' : 'other'];
+  const found = usual.find((place) => exists(place));
+  if (found === undefined)
     throw new CliRefusal(
       'missing_option',
-      'option --git is required: Git is not at its usual place',
+      `option --git is required: Git is not at its usual place (${usual.join(', ')})`,
     );
-  return usual;
+  return found;
 }
 
 // The settings of the `wsl` launcher, all or none; null when none is given.

@@ -176,8 +176,11 @@ supervisor (`--wsl-slot`), and Windows interop already disabled in that distribu
 and every writing job run native. Paths are fully qualified; `--codex` is a Linux path under `wsl`,
 of a system install of the client (such as `/usr/local/bin/codex`): Codex's sandbox cannot start its
 helper from a user install under the home, and the read-profile probe then fails. Git is never
-looked up on the search path: `--git`, else the platform's usual place
-(`C:\Program Files\Git\cmd\git.exe`, `/usr/bin/git`).
+looked up on the search path and no place comes from the environment: `--git` as given, else the
+platform's usual place. On Windows that is `C:\Program Files\Git\mingw64\bin\git.exe` when it
+exists, else the launcher `C:\Program Files\Git\cmd\git.exe`, which starts the former as a child
+and so costs a second process per call; elsewhere it is `/usr/bin/git`. With none of them present
+the command refuses and asks for `--git`.
 
 ## `temrax doctor`
 
