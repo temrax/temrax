@@ -10,12 +10,15 @@
 //
 // Where the contract is silent or allows two readings, the row says `OPEN READING` and the
 // assertion accepts every reading the contract allows.
-import '../../supervisor/test/support/helper-store.ts';
+//
+// The table and the bench are shared by claim-18-oracle-std.test.ts, claim-18-oracle-plans.test.ts
+// and claim-18-oracle-refusals.test.ts; the test registrations stay in those files.
+import '../../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import test, { type TestContext } from 'node:test';
+import type { TestContext } from 'node:test';
 import type { Qualification, StackAdapter, StepDraft } from '@temrax/core/evidence';
 import { parseVerifyRecord, stepIdentity, type ContractHead } from '@temrax/schema/verify';
 import {
@@ -32,14 +35,14 @@ import {
   loadJournal,
   localEvidenceStore,
   readExecutionRecord,
-} from '../src/index.ts';
-import { toyWorld, type ToyWorld } from './support/approved.ts';
-import { buildStep, temporaryFolder, testStep, toyContract } from './support/world.ts';
+} from '../../src/index.ts';
+import { toyWorld, type ToyWorld } from './approved.ts';
+import { buildStep, temporaryFolder, testStep, toyContract } from './world.ts';
 
 // ---------------------------------------------------------------------------------------------
 // Types learnt from the public signatures.
 
-type ExecutionInput = Parameters<typeof executePlan>[0];
+export type ExecutionInput = Parameters<typeof executePlan>[0];
 type Obligation = ExecutionInput['obligations'][number];
 type Admitted = ExecutionInput['admission'];
 type ExecutionRun = Awaited<ReturnType<typeof executePlan>>;
@@ -77,7 +80,7 @@ function toyTest(name: Key, member: string, overrides: Partial<StepDraft> = {}):
   });
 }
 
-const drafts: Readonly<Record<Key, StepDraft>> = {
+export const drafts: Readonly<Record<Key, StepDraft>> = {
   build: buildStep(),
   static: buildStep({
     label: 'toy-lint',
@@ -106,8 +109,8 @@ const drafts: Readonly<Record<Key, StepDraft>> = {
 
 const reportPath = (key: Key) => `toy-build-output/${key}/report.json`;
 
-type PlanName = 'std' | 'spec' | 'risk' | 'crit' | 'static' | 'nocase' | 'unsafe';
-const plans: Readonly<Record<PlanName, readonly (readonly [string, readonly Key[]])[]>> = {
+export type PlanName = 'std' | 'spec' | 'risk' | 'crit' | 'static' | 'nocase' | 'unsafe';
+export const plans: Readonly<Record<PlanName, readonly (readonly [string, readonly Key[]])[]>> = {
   std: [
     ['toy-build', ['build']],
     ['toy-beta', ['beta']],
@@ -203,7 +206,7 @@ const throws = (code: SlotRefusal['code'], helper: HelperRecord | null = null): 
   helper,
 });
 
-const qualified: Qualification = { outcome: 'qualified', reason: null };
+export const qualified: Qualification = { outcome: 'qualified', reason: null };
 const blockedBy = (reason: 'runner_unqualified' | 'capture_unproven' | 'window_required') =>
   ({ outcome: 'blocked', reason }) as const;
 
@@ -292,7 +295,7 @@ const interrupted = (classes: readonly ExecutionClass[], locked = false): Expect
   locked,
 });
 
-const rows: readonly Row[] = [
+export const rows: readonly Row[] = [
   // The permitted twin of every row below.
   {
     name: 'every obligation passes: green',
@@ -682,40 +685,45 @@ type Mutation =
   | 'tool'
   | 'journal_in_ignored_folder'
   | 'journal_at_root';
-const refusals: readonly { name: string; mutation: Mutation; reason: Refused['reason'] }[] = [
-  {
-    name: 'an admitted step without obligation',
-    mutation: 'missing',
-    reason: 'unbound_obligations',
-  },
-  { name: 'an obligation given twice', mutation: 'duplicate', reason: 'unbound_obligations' },
-  { name: 'an obligation that was not admitted', mutation: 'extra', reason: 'unbound_obligations' },
-  { name: 'an admitted step changed', mutation: 'changed', reason: 'unbound_obligations' },
-  { name: 'another environment variable', mutation: 'environment', reason: 'profile_mismatch' },
-  { name: 'another tool executable', mutation: 'tool', reason: 'profile_mismatch' },
-  {
-    name: 'a journal folder inside the checkout (ignored)',
-    mutation: 'journal_in_ignored_folder',
-    reason: 'journal_inside_checkout',
-  },
-  {
-    name: 'the checkout itself as journal folder',
-    mutation: 'journal_at_root',
-    reason: 'journal_inside_checkout',
-  },
-];
+export const refusals: readonly { name: string; mutation: Mutation; reason: Refused['reason'] }[] =
+  [
+    {
+      name: 'an admitted step without obligation',
+      mutation: 'missing',
+      reason: 'unbound_obligations',
+    },
+    { name: 'an obligation given twice', mutation: 'duplicate', reason: 'unbound_obligations' },
+    {
+      name: 'an obligation that was not admitted',
+      mutation: 'extra',
+      reason: 'unbound_obligations',
+    },
+    { name: 'an admitted step changed', mutation: 'changed', reason: 'unbound_obligations' },
+    { name: 'another environment variable', mutation: 'environment', reason: 'profile_mismatch' },
+    { name: 'another tool executable', mutation: 'tool', reason: 'profile_mismatch' },
+    {
+      name: 'a journal folder inside the checkout (ignored)',
+      mutation: 'journal_in_ignored_folder',
+      reason: 'journal_inside_checkout',
+    },
+    {
+      name: 'the checkout itself as journal folder',
+      mutation: 'journal_at_root',
+      reason: 'journal_inside_checkout',
+    },
+  ];
 
 // ---------------------------------------------------------------------------------------------
 // The bench: a toy world per plan with its admitted plan.
 
 const sha256 = (data: string | Uint8Array) => createHash('sha256').update(data).digest('hex');
-const allTools = new Map([
+export const allTools = new Map([
   ['node', { executable: process.execPath, args: [] }],
   ['toy-compiler', { executable: process.execPath, args: [] }],
   ['toy-lint', { executable: process.execPath, args: [] }],
 ]);
-const noCompilerTools = new Map([...allTools].filter(([name]) => name !== 'toy-compiler'));
-const toyEnvironment = { TOY_LANG: 'en', TOY_MODE: 'check' };
+export const noCompilerTools = new Map([...allTools].filter(([name]) => name !== 'toy-compiler'));
+export const toyEnvironment = { TOY_LANG: 'en', TOY_MODE: 'check' };
 const criterionContract: ContractHead = toyContract({
   criteria: [{ id: 'toy-criterion', tests: ['toy/test/beta.test.ts'] }],
 });
@@ -743,7 +751,7 @@ interface Bench {
   readonly environment: Readonly<Record<string, string>>;
 }
 
-async function bench(
+export async function bench(
   t: TestContext,
   plan: PlanName,
   options: { tools?: ExecutionInput['tools']; environment?: Record<string, string> } = {},
@@ -773,7 +781,7 @@ async function bench(
   return { world, admission, keys, ids, keyOf, tools, environment };
 }
 
-function obligationsOf(b: Bench, given: Given = {}): Obligation[] {
+export function obligationsOf(b: Bench, given: Given = {}): Obligation[] {
   return b.admission.steps.map((step) => {
     const key = b.keyOf.get(step.id)!;
     const report =
@@ -996,7 +1004,7 @@ function fakeAdapter(b: Bench, witness: Witness): StackAdapter {
 // ---------------------------------------------------------------------------------------------
 // Running one execution and reading what it left.
 
-async function execute(
+export async function execute(
   t: TestContext,
   b: Bench,
   given: Given = {},
@@ -1044,7 +1052,10 @@ function storedDigests(folder: string): string[] {
     .filter((name) => /^[0-9a-f]{64}$/u.test(name));
 }
 
-function assertNothingStarted(execution: Execution, journalRoot = execution.journalRoot): void {
+export function assertNothingStarted(
+  execution: Execution,
+  journalRoot = execution.journalRoot,
+): void {
   assert.equal(execution.witness.acquires.length, 0, 'no slot was acquired');
   assert.equal(execution.witness.calls.length, 0, 'no command was run');
   assert.equal(existsSync(join(journalRoot, execution.run)), false, 'no journal was created');
@@ -1052,7 +1063,11 @@ function assertNothingStarted(execution: Execution, journalRoot = execution.jour
 }
 
 /** Checks one executed run against its row. */
-async function assertRow(b: Bench, row: Row, execution: { result: ExecutionRun } & Execution) {
+export async function assertRow(
+  b: Bench,
+  row: Row,
+  execution: { result: ExecutionRun } & Execution,
+) {
   const { result, witness, store } = execution;
   assert.deepEqual(witness.unknown, [], 'every command the core ran is a step of the plan');
   assert.equal(result.outcome, 'executed', `executed, not refused (${JSON.stringify(result)})`);
@@ -1263,133 +1278,5 @@ async function assertRow(b: Bench, row: Row, execution: { result: ExecutionRun }
   }
 }
 
-// ---------------------------------------------------------------------------------------------
-// The cases.
-
-const rowsOf = (plan: PlanName, noCompiler = false) =>
+export const rowsOf = (plan: PlanName, noCompiler = false) =>
   rows.filter((row) => row.plan === plan && (row.noCompiler ?? false) === noCompiler);
-
-for (const plan of Object.keys(plans) as PlanName[]) {
-  if (rowsOf(plan).length === 0) continue;
-  test(`executePlan over the ${plan} plan`, async (t) => {
-    const b = await bench(t, plan);
-    for (const row of rowsOf(plan)) {
-      await t.test(row.name, async (s) => {
-        await assertRow(b, row, await execute(s, b, row.given));
-      });
-    }
-  });
-}
-
-test('executePlan with a tool the profile does not resolve', async (t) => {
-  const b = await bench(t, 'std', { tools: noCompilerTools });
-  for (const row of rowsOf('std', true)) {
-    await t.test(row.name, async (s) => {
-      await assertRow(b, row, await execute(s, b, row.given));
-    });
-  }
-});
-
-test('claim 18: an unqualified runner keeps the plan, which then runs green', async (t) => {
-  const b = await bench(t, 'std');
-  const before = structuredClone(b.admission);
-  const row = rows.find((r) => r.name === 'claim 18: runner_unqualified')!;
-  await assertRow(b, row, await execute(t, b, row.given));
-  assert.deepEqual(b.admission, before, 'the admission is unchanged');
-  const again = await admitPlan(b.world.admission());
-  assert.deepEqual(again, before, 'the same plan is admitted again');
-  await assertRow(b, rows[0]!, await execute(t, b));
-});
-
-test('start refusals start nothing, journal included', async (t) => {
-  const b = await bench(t, 'std');
-  const base = obligationsOf(b);
-  const other = temporaryFolder(t, 'other-tool');
-  const otherExecutable = join(other, 'toy-tool.exe');
-  writeFileSync(otherExecutable, 'not the profiled tool\n');
-  const extraStep = { id: stepIdentity(drafts.risky), ...drafts.risky };
-  for (const refusal of refusals) {
-    await t.test(refusal.name, async (s) => {
-      let override: Partial<ExecutionInput> = {};
-      let journalRoot: string | undefined;
-      switch (refusal.mutation) {
-        case 'missing':
-          override = { obligations: base.slice(1) };
-          break;
-        case 'duplicate':
-          override = { obligations: [...base, base[0]!] };
-          break;
-        case 'extra':
-          override = {
-            obligations: [...base, { step: extraStep, qualification: qualified, report: null }],
-          };
-          break;
-        case 'changed':
-          override = {
-            obligations: base.map((o, i) =>
-              i === 0
-                ? { ...o, step: { ...o.step, command: { ...o.step.command, args: ['--changed'] } } }
-                : o,
-            ),
-          };
-          break;
-        case 'environment':
-          override = { environment: { ...toyEnvironment, TOY_EXTRA: 'x' } };
-          break;
-        case 'tool':
-          override = {
-            tools: new Map([...allTools, ['node', { executable: otherExecutable, args: [] }]]),
-          };
-          break;
-        case 'journal_in_ignored_folder':
-          journalRoot = join(b.world.toy.repository, 'toy-build-output', 'journals');
-          mkdirSync(journalRoot, { recursive: true });
-          override = { journal: journalRoot };
-          break;
-        case 'journal_at_root':
-          journalRoot = b.world.toy.repository;
-          override = { journal: journalRoot };
-          break;
-      }
-      const execution = await execute(s, b, {}, override);
-      assert.deepEqual(execution.result, { outcome: 'refused', reason: refusal.reason });
-      assertNothingStarted(execution, journalRoot);
-    });
-  }
-  await t.test('twin: exactly the admitted obligations start', async (s) => {
-    await assertRow(b, rows[0]!, await execute(s, b, {}, { obligations: base }));
-  });
-  // OPEN READING: "exactly the admitted steps (each once and unchanged)" says nothing of order.
-  await t.test('twin: the admitted obligations in another order start', async (s) => {
-    await assertRow(b, rows[0]!, await execute(s, b, {}, { obligations: [...base].reverse() }));
-  });
-});
-
-test('start refusal: an empty environment never gives the profile', async (t) => {
-  const b = await bench(t, 'std', { environment: {} });
-  const execution = await execute(t, b);
-  assert.deepEqual(execution.result, { outcome: 'refused', reason: 'profile_mismatch' });
-  assertNothingStarted(execution);
-});
-
-test('start refusal: the checkout no longer holds the bound tree', async (t) => {
-  const b = await bench(t, 'std');
-  const file = join(b.world.toy.repository, 'docs', 'toy.md');
-  const original = readFileSync(file);
-  await t.test('a tracked file changed', async (s) => {
-    writeFileSync(file, Buffer.concat([original, Buffer.from('Changed.\n')]));
-    const execution = await execute(s, b);
-    writeFileSync(file, original);
-    assert.deepEqual(execution.result, { outcome: 'refused', reason: 'tree_changed' });
-    assertNothingStarted(execution);
-  });
-  await t.test('twin: the bound tree restored starts', async (s) => {
-    await assertRow(b, rows[0]!, await execute(s, b));
-  });
-  await t.test('the head moved', async (s) => {
-    b.world.toy.commit({ 'docs/later.md': 'Later.\n' }, 'Toy later');
-    const execution = await execute(s, b);
-    assert.deepEqual(execution.result, { outcome: 'refused', reason: 'tree_changed' });
-    assertNothingStarted(execution);
-  });
-});
