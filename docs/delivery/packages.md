@@ -176,3 +176,9 @@ M0.9 architecture register — reviewed 2026-11-30.
 | T-3b    | Verify tests split at independent top-level tests                      | none         | delivered | [131](https://github.com/temrax/temrax/pull/131) |
 | CI-10   | Up to 16 Windows parts and 5 Linux parts per Node line                 | none         | delivered | [129](https://github.com/temrax/temrax/pull/129) |
 | T-3a    | The long cli Windows tests split at independent cases                  | none         | delivered | [130](https://github.com/temrax/temrax/pull/130) |
+
+## Release track
+
+| ID  | Title                                                                     | Requirements                             | Status      | PR  |
+| --- | ------------------------------------------------------------------------- | ---------------------------------------- | ----------- | --- |
+| R1  | Release tooling: candidate path, keeper package and Windows install proof | REQ-DIST-001, REQ-DIST-013, REQ-DIST-014 | in_progress | –   |
