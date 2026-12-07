@@ -11,10 +11,9 @@
 // of earlier runs by scripts/ci/windows-times.ts), or UNKNOWN_MS when it has none: a new file is
 // placed like any other, deterministically. A part runs its files as `node --test` does, in sorted
 // order, TEST_CONCURRENCY at a time: ci.yml passes exactly this value as `--test-concurrency`, so
-// the model and the run agree (Node's default follows the runner's processors). Two fit the measured
-// part times best, since many tests start processes of their own. Files go longest first to the
-// part whose predicted end stays
-// earliest, ties to the lower part. The part count is the smallest one from 1 to MAX_PARTS whose
+// the model and the run agree. Three fit the hosted runner best: it has four cores, and the
+// measured run at two was slower than at three. Files go longest first to the part whose predicted
+// end stays earliest, ties to the lower part. The part count is the smallest one from 1 to MAX_PARTS whose
 // predicted end is within SLACK of the best count, so a small set gets few parts and the whole
 // suite as many as still shorten the run (the longest file bounds every count from below).
 import { globSync } from 'node:fs';
@@ -24,7 +23,7 @@ export const MAX_PARTS = 8;
 /** The weight of a test file with no measured time: above most measured files. */
 export const UNKNOWN_MS = 30_000;
 /** The test files a Windows part runs at once: `--test-concurrency` in ci.yml. */
-export const TEST_CONCURRENCY = 2;
+export const TEST_CONCURRENCY = 3;
 const SLACK = 1.05;
 const SUITE_PATTERN = 'packages/*/test/**/*.test.ts';
 export const PACKAGE_TEST = /^packages\/[^/]+\/test\/.+\.test\.ts$/;

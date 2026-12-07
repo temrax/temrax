@@ -592,7 +592,7 @@ test('ci.yml: windows-test-part runs the parts of the plan at the concurrency th
   );
   // One way to run the parts: no shard fallback, no second `node --test` line.
   assert.equal(part.split('node --test').length - 1, 1);
-  assert.equal(TEST_CONCURRENCY, 2);
+  assert.equal(TEST_CONCURRENCY, 3);
 });
 
 // ---- main-audit.yml --------------------------------------------------------------------------
