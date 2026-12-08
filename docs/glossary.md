@@ -77,6 +77,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **approver** — An account authorized to give acceptance. The owner can hold this role.
 - **surface image** — The digest of a surface's baseline at a commit. An acceptance holds the image it accepted; the gate compares it with the image at the merge commit.
 - **decision record** — The gate's decision with its inputs, required set, disclosures and reasons. It holds no time, so a replay of the same inputs gives the same record.
+- **merge commit** — The commit the gate judges a pull request at. With the local VCS adapter it is the head; with a platform's merge queue it is the merge of base and head, computed locally with a fixed identity and never pushed.
 - **server gate** — The gate that judges the actual merge tree on the server.
 - **required check** — A platform check that must succeed before the merge can proceed.
 - **merge queue** — The platform path that prepares and checks a candidate together with earlier queued changes.

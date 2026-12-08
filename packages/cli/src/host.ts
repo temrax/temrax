@@ -5,6 +5,7 @@ import { createInterface } from 'node:readline';
 import type { Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
+import type { GitHubRunner } from '@temrax/vcs-github';
 import type { NativeSlotSeams } from './native-slot.ts';
 
 // Where a shell runs inside a WSL distribution.
@@ -59,6 +60,9 @@ export interface Host {
   readonly terminal?: () => Terminal | null;
   // The host's clock; `Date` when absent.
   readonly now?: () => Date;
+  // How the GitHub VCS adapter reaches GitHub: `gh` at the given path when absent; tests answer
+  // with recorded answers.
+  readonly github?: (gh: string) => GitHubRunner;
 }
 
 const SHELL_MS = 60_000;

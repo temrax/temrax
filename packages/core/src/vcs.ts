@@ -24,6 +24,38 @@ export type ReviewReport = Readonly<{ head: string; record: string; body: string
 /** `repeated`: the record was reported before; the first text stays. */
 export type ReportReceipt = Readonly<{ repeated: boolean }>;
 
+/**
+ * Where an adapter keeps the reports of a request it does not hold itself (single-user mode on a
+ * platform, where reports stay local). The adapter checks the request's head before it stores.
+ */
+export interface ReportStore {
+  add(id: number, report: ReviewReport): Promise<ReportReceipt>;
+}
+
+/** The largest report text, in bytes of UTF-8. */
+export const REPORT_BYTES = 1 << 20;
+const objectId = /^[0-9a-f]{40}$/u;
+const recordDigest = /^[0-9a-f]{64}$/u;
+
+/**
+ * Whether `value` is a report every adapter takes: a full commit ID as head, a record digest, and a
+ * non-empty, well-formed text of at most `REPORT_BYTES`.
+ */
+export function isReviewReport(value: unknown): value is ReviewReport {
+  if (!value || typeof value !== 'object') return false;
+  const { head, record, body } = value as Record<string, unknown>;
+  return (
+    typeof head === 'string' &&
+    objectId.test(head) &&
+    typeof record === 'string' &&
+    recordDigest.test(record) &&
+    typeof body === 'string' &&
+    body !== '' &&
+    body.isWellFormed() &&
+    Buffer.byteLength(body, 'utf8') <= REPORT_BYTES
+  );
+}
+
 export interface Vcs {
   openDraft(pair: RevisionPair): Promise<PullRequest>;
   read(id: number): Promise<PullRequest>;
@@ -53,7 +85,13 @@ export type RefusalReason =
   | 'tree_mismatch'
   | 'stale_base'
   | 'non_fast_forward'
-  | 'concurrent_edit';
+  | 'concurrent_edit'
+  /** The request targets another branch than the adapter's target branch. */
+  | 'wrong_target'
+  /** The target has no merge queue, and the adapter never merges directly. */
+  | 'queue_required'
+  /** The adapter does not offer this operation. */
+  | 'unsupported';
 
 export class AdapterRefusal extends Error {
   readonly reason: RefusalReason;

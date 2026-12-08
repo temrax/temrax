@@ -142,8 +142,12 @@ decisions 6 and 8).
 3. **The pin is unknown.** The product gate reads no pin: the launcher reads the pin from the base or
    the tool checkout (record 0016, decisions 1 and 4). The owner sees the launcher refuse before any
    gate runs; nothing is judged and nothing merges. The way back is the rule change of case 2 that
-   names the preceding pin. The launcher of Temrax's own gate and the case pair of this refusal come
-   with the GitHub entrance of the merge path.
+   names the preceding pin. The launcher of Temrax's own gate (`scripts/pinned-gate.ts`) and the
+   case pair of this refusal are described in [the GitHub note](vcs-github.md).
+
+On GitHub (`--vcs github`) the merge commit is not the head: the command computes the merge of the
+tip of the base branch and the head and judges it in a worktree of its own;
+[the GitHub note](vcs-github.md) describes it.
 
 ## Trust boundaries
 

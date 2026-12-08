@@ -1,0 +1,216 @@
+// The GitHub adapter of the core `Vcs` contract for single-user mode (REQ-VCS-002 in part,
+// REQ-GATE-012 in part). It reads a pull request, puts it into the target's merge queue bound to the
+// expected head, and keeps reports in the local records repository. It never merges directly: a
+// platform cannot be held to the bound tree before a direct merge, so a target without a merge
+// queue is refused. `docs/design/vcs-github.md` is the note.
+import { AdapterRefusal, isReviewReport } from '@temrax/core/vcs';
+import type {
+  MergeRequest,
+  MergeResult,
+  PullRequest,
+  ReportReceipt,
+  ReportStore,
+  ReviewReport,
+  Vcs,
+} from '@temrax/core/vcs';
+import {
+  ANSWER_LIMIT,
+  branchName,
+  decodeAnswer,
+  ENQUEUE_MUTATION,
+  enqueuedHead,
+  isMissingPull,
+  READ_QUERY,
+  readPullAnswer,
+  type PlatformPull,
+} from './answers.ts';
+import { mergeTree, type LocalRepository } from './git.ts';
+
+/**
+ * Runs `gh` once with an argument vector the adapter built and returns its exit code (`null` when
+ * it did not complete) and standard output; the shape of `ci-github-actions`' `GhRunner`.
+ */
+export interface GitHubRunner {
+  run(
+    args: readonly string[],
+    input: Uint8Array | null,
+    limit: number,
+  ): Promise<{ readonly exit: number | null; readonly stdout: Uint8Array }>;
+}
+
+export interface GitHubVcsOptions {
+  /** The repository at the platform, `owner/name`. */
+  readonly repository: string;
+  /** The platform host; `github.com` when absent. */
+  readonly host?: string;
+  /** The branch pull requests merge into; `main` when absent. */
+  readonly target?: string;
+  readonly runner: GitHubRunner;
+  /** The local records repository, where merge trees are computed. */
+  readonly local: LocalRepository;
+  /** Where reports are kept; nothing is written to the platform. */
+  readonly reports: ReportStore;
+}
+
+/** A platform call that did not complete or failed in a way no answer names. */
+export class PlatformUnavailable extends Error {
+  override readonly name = 'PlatformUnavailable';
+}
+
+const repositoryName = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/u;
+const hostName =
+  /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/u;
+const objectId = /^[0-9a-f]{40}$/u;
+// A pull request number is a GraphQL `Int`.
+const isNumber = (id: unknown): id is number =>
+  Number.isSafeInteger(id) && (id as number) > 0 && (id as number) <= 2_147_483_647;
+
+class GitHubAdapter implements Vcs {
+  private readonly owner: string;
+  private readonly name: string;
+  private readonly host: string;
+  private readonly target: string;
+  private readonly runner: GitHubRunner;
+  private readonly local: LocalRepository;
+  private readonly reports: ReportStore;
+
+  constructor(options: GitHubVcsOptions) {
+    const host = options.host ?? 'github.com';
+    const target = options.target ?? 'main';
+    if (
+      typeof options.repository !== 'string' ||
+      !repositoryName.test(options.repository) ||
+      !hostName.test(host) ||
+      !branchName.test(target)
+    )
+      throw new AdapterRefusal('invalid_repository');
+    const [owner = '', name = ''] = options.repository.split('/');
+    this.owner = owner;
+    this.name = name;
+    this.host = host;
+    this.target = target;
+    this.runner = options.runner;
+    this.local = options.local;
+    this.reports = options.reports;
+  }
+
+  private async graphql(fields: readonly string[]) {
+    const answer = await this.runner.run(
+      ['api', 'graphql', '--hostname', this.host, ...fields],
+      null,
+      ANSWER_LIMIT,
+    );
+    if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
+    return { exit: answer.exit, document: decodeAnswer(answer.stdout) };
+  }
+
+  /** The pull request as the platform holds it now. */
+  private async snapshot(id: number): Promise<PlatformPull> {
+    const { exit, document } = await this.graphql([
+      '-f',
+      `query=${READ_QUERY}`,
+      '-f',
+      `owner=${this.owner}`,
+      '-f',
+      `name=${this.name}`,
+      '-F',
+      `number=${id}`,
+      '-f',
+      `target=${this.target}`,
+    ]);
+    if (document !== null && isMissingPull(document)) throw new AdapterRefusal('missing_pr');
+    if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed');
+    if (document === null) throw new AdapterRefusal('invalid_record');
+    return readPullAnswer(document, id);
+  }
+
+  async openDraft(): Promise<PullRequest> {
+    throw new AdapterRefusal('unsupported');
+  }
+
+  async ready(): Promise<PullRequest> {
+    throw new AdapterRefusal('unsupported');
+  }
+
+  async read(id: number): Promise<PullRequest> {
+    if (!isNumber(id)) throw new AdapterRefusal('invalid_input');
+    return pullOf(id, await this.snapshot(id));
+  }
+
+  async merge({ id, base, head, tree }: MergeRequest): Promise<MergeResult> {
+    if (!isNumber(id) || ![base, head, tree].every((value) => objectId.test(value)))
+      throw new AdapterRefusal('invalid_input');
+    const platform = await this.snapshot(id);
+    const pull = pullOf(id, platform);
+    // The binding: the head now, the commit a merged request landed on, and the merge tree.
+    if (head !== pull.head) throw new AdapterRefusal('head_mismatch');
+    if (pull.state === 'merged' && base !== pull.base) throw new AdapterRefusal('base_mismatch');
+    const merged = await mergeTree(this.local, base, head);
+    if ('conflict' in merged || merged.tree !== tree) throw new AdapterRefusal('tree_mismatch');
+    // The state: repeats answer again only on a matching binding.
+    if (pull.state === 'merged') return { outcome: 'merged', pull };
+    if (pull.state === 'queued') {
+      if (platform.queuedHead === head) return { outcome: 'enqueued', pull };
+      throw new AdapterRefusal('wrong_state');
+    }
+    if (pull.state !== 'ready') throw new AdapterRefusal('wrong_state');
+    // The target: its branch, its tip, and a merge queue; never a direct merge.
+    if (platform.branch !== this.target) throw new AdapterRefusal('wrong_target');
+    if (base !== pull.base) throw new AdapterRefusal('stale_base');
+    if (!platform.queue) throw new AdapterRefusal('queue_required');
+    const { document } = await this.graphql([
+      '-f',
+      `query=${ENQUEUE_MUTATION}`,
+      '-f',
+      `id=${platform.node}`,
+      '-f',
+      `head=${head}`,
+    ]);
+    if (enqueuedHead(document) === head)
+      return { outcome: 'enqueued', pull: { ...pull, state: 'queued' } };
+    return this.afterRefusedEnqueue(id, base, head);
+  }
+
+  // The enqueue answered something else: what the platform holds now decides.
+  private async afterRefusedEnqueue(id: number, base: string, head: string): Promise<MergeResult> {
+    const platform = await this.snapshot(id);
+    const pull = pullOf(id, platform);
+    if (pull.state === 'queued' && platform.queuedHead === head && pull.head === head)
+      return { outcome: 'enqueued', pull };
+    if (pull.head !== head) throw new AdapterRefusal('head_mismatch');
+    if (pull.state !== 'merged' && pull.base !== base) throw new AdapterRefusal('stale_base');
+    throw new AdapterRefusal('wrong_state');
+  }
+
+  async report(id: number, report: ReviewReport): Promise<ReportReceipt> {
+    if (!isNumber(id) || !isReviewReport(report)) throw new AdapterRefusal('invalid_input');
+    const pull = await this.read(id);
+    if (report.head !== pull.head) throw new AdapterRefusal('head_mismatch');
+    return this.reports.add(id, report);
+  }
+}
+
+/** The pull request of the contract from what the platform holds. */
+function pullOf(id: number, platform: PlatformPull): PullRequest {
+  const { state } = platform;
+  if (state === 'CLOSED') throw new AdapterRefusal('unknown_state');
+  if (state === 'MERGED') {
+    if (platform.landedOn === null) throw new AdapterRefusal('invalid_record');
+    return { version: 1, id, base: platform.landedOn, head: platform.head, state: 'merged' };
+  }
+  // An open pull request lands on the tip of its base branch, which must exist.
+  if (platform.branchTip === null) throw new AdapterRefusal('invalid_record');
+  if (platform.queuedHead !== null && platform.draft) throw new AdapterRefusal('invalid_record');
+  return {
+    version: 1,
+    id,
+    base: platform.branchTip,
+    head: platform.head,
+    state: platform.queuedHead !== null ? 'queued' : platform.draft ? 'draft' : 'ready',
+  };
+}
+
+/** The GitHub adapter on `options.repository`. */
+export function githubVcs(options: GitHubVcsOptions): Vcs {
+  return new GitHubAdapter(options);
+}

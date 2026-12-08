@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { createPrivateFolder, placesOf } from '../packages/cli/src/places.ts';
 import type { loadConfig } from '../packages/core/src/config.ts';
@@ -238,7 +238,8 @@ function gitText(git: string, directory: string, args: readonly string[]): strin
   return result.status === 0 ? result.stdout.toString('utf8').trim() : null;
 }
 
-function resolveCommit(git: string, directory: string, revision: string): string | null {
+/** The commit a revision names in `directory`, read with Git's configuration isolated; or null. */
+export function resolveCommit(git: string, directory: string, revision: string): string | null {
   return gitText(git, directory, ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`]);
 }
 
@@ -246,21 +247,55 @@ function isAncestor(git: string, directory: string, older: string, newer: string
   return runGit(git, directory, ['merge-base', '--is-ancestor', older, newer]).status === 0;
 }
 
-function blobAtBase(git: string, repository: string, base: string, path: string): Buffer {
+/**
+ * JSON read exactly: a key twice in one object, a reserved key, or a number whose text is not the
+ * number JavaScript reads (rounded, an exponent, a trailing zero) throws, where `JSON.parse` would
+ * keep the last value or round. Shared with `checked-gh.ts`.
+ */
+export function parseExactJson(text: string): unknown {
+  const value: unknown = JSON.parse(
+    text,
+    (_key, parsed: unknown, context?: { readonly source?: string }) => {
+      if (typeof parsed === 'number' && String(parsed) !== context?.source)
+        throw new SyntaxError('a number is not read exactly');
+      return parsed;
+    },
+  );
+  // Syntax was checked by the parse; every key token is compared within its own object.
+  const tokens = text.match(/"(?:[^"\\]|\\[\s\S])*"|[{}[\]:,]/gu) ?? [];
+  const scopes: (Set<string> | null)[] = [];
+  tokens.forEach((token, index) => {
+    if (token === '{') scopes.push(new Set());
+    else if (token === '[') scopes.push(null);
+    else if (token === '}' || token === ']') scopes.pop();
+    else if (token.startsWith('"') && tokens[index + 1] === ':') {
+      const key = JSON.parse(token) as string;
+      const keys = scopes.at(-1);
+      if (!keys || keys.has(key) || ['__proto__', 'constructor', 'prototype'].includes(key))
+        throw new SyntaxError('a key is given twice or reserved');
+      keys.add(key);
+    }
+  });
+  return value;
+}
+
+/** The bytes of `path` at the base commit; a missing file refuses. */
+export function blobAtBase(git: string, repository: string, base: string, path: string): Buffer {
   const result = runGit(git, repository, ['cat-file', 'blob', `${base}:${path}`]);
   if (result.status !== 0)
     throw new StarterRefusal('base_file_missing', `${path} is missing at the base`);
   return result.stdout;
 }
 
-function jsonAtBase(git: string, repository: string, base: string, path: string): unknown {
+/** The JSON document of `path` at the base commit; a missing or invalid file refuses. */
+export function jsonAtBase(git: string, repository: string, base: string, path: string): unknown {
   try {
-    return JSON.parse(
+    return parseExactJson(
       new TextDecoder('utf-8', { fatal: true }).decode(blobAtBase(git, repository, base, path)),
     );
   } catch (error) {
     if (error instanceof StarterRefusal) throw error;
-    throw new StarterRefusal('base_file_invalid', `${path} at the base is not valid JSON`);
+    throw new StarterRefusal('base_file_invalid', `${path} at the base is not JSON read exactly`);
   }
 }
 
@@ -336,12 +371,15 @@ export function slotStage(config: unknown): SlotStage {
   return 'not_in_use';
 }
 
-function inside(parent: string, child: string): boolean {
+/** Whether `child` is `parent` or lies below it. */
+export function inside(parent: string, child: string): boolean {
   const path = relative(parent, child);
-  return path === '' || (!path.startsWith('..') && !isAbsolute(path));
+  // Only the parent folder itself leads out: a name that merely starts with two dots is inside.
+  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
 }
 
-function realDirectory(path: string, code: string): string {
+/** The real path of an existing folder; a missing one refuses with `code`. */
+export function realDirectory(path: string, code: string): string {
   try {
     return realpathSync(path);
   } catch {
@@ -353,10 +391,21 @@ function realDirectory(path: string, code: string): string {
 function remoteTagCommit(git: string, tool: string, tag: string): string | null {
   const listed = gitText(git, tool, ['ls-remote', '--tags', 'origin']);
   if (listed === null) throw new StarterRefusal('tag_unverified', 'origin could not be asked');
+  return tagCommitOf(listed, tag);
+}
+
+/**
+ * The tag's commit in a tag advertisement of `git ls-remote --tags`: the peeled line of an
+ * annotated tag, else the tag's own line. Every line is read exactly, and a ref named twice makes
+ * the advertisement ambiguous: both refuse.
+ */
+export function tagCommitOf(listed: string, tag: string): string | null {
   const refs = new Map<string, string>();
   for (const line of listed.split('\n').filter(Boolean)) {
-    const [id, ref] = line.split('\t');
-    if (id !== undefined && ref !== undefined) refs.set(ref, id);
+    const match = /^([0-9a-f]{40}|[0-9a-f]{64})\t(refs\/tags\/\S+)$/u.exec(line);
+    if (match === null || refs.has(match[2]!))
+      throw new StarterRefusal('tag_unverified', 'origin answered a tag list that is not exact');
+    refs.set(match[2]!, match[1]!);
   }
   return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`) ?? null;
 }
@@ -377,6 +426,67 @@ function checkKeeperRuntime(tool: string, platform: NodeJS.Platform): void {
       'keeper_runtime_missing',
       'the tool checkout has no Windows keeper runtime; run node scripts/keeper-runtime.ts install there',
     );
+}
+
+/**
+ * The pin checks every launcher of the pinned tool shares (the review starter and the gate
+ * launcher): the tool checkout is clean and at the pinned commit, the pin tag names that commit here
+ * and at `origin`, and on Windows the keeper runtime is installed. A failure refuses with the
+ * check's code: the pin is unknown to this host.
+ */
+export function checkPinnedTool(
+  git: string,
+  tool: string,
+  pin: Pin,
+  platform: NodeJS.Platform,
+): void {
+  // Git's work tree is the tool folder itself: a configured work tree elsewhere would let status
+  // look at other files.
+  const top = gitText(git, tool, ['rev-parse', '--show-toplevel']);
+  let same = false;
+  try {
+    same = top !== null && realpathSync.native(top) === realpathSync.native(tool);
+  } catch {
+    same = false;
+  }
+  if (!same)
+    throw new StarterRefusal('tool_dirty', 'the tool checkout is not the work tree Git reads');
+  // No file-system monitor answers for the files, and no index entry hides a change from status
+  // (assume-unchanged, a lower-case tag, or skip-worktree, `S`).
+  const status = gitText(git, tool, [
+    '-c',
+    'core.fsmonitor=false',
+    'status',
+    '--porcelain=v1',
+    '--untracked-files=all',
+  ]);
+  if (status === null || status !== '')
+    throw new StarterRefusal('tool_dirty', 'the tool checkout has changes or untracked files');
+  const entries = gitText(git, tool, ['ls-files', '-v', '-z']);
+  if (
+    entries === null ||
+    entries
+      .split('\0')
+      .filter(Boolean)
+      .some((entry) => entry[0] === 'S' || entry[0] !== entry[0]!.toUpperCase())
+  )
+    throw new StarterRefusal('tool_dirty', 'the tool checkout hides changes from status');
+  if (resolveCommit(git, tool, 'HEAD') !== pin.commit)
+    throw new StarterRefusal(
+      'tool_head_not_pinned',
+      'the tool checkout is not at the pinned commit',
+    );
+  const local = resolveCommit(git, tool, `refs/tags/${pin.tag}`);
+  if (local === null)
+    throw new StarterRefusal('tag_missing_local', 'the pin tag is missing locally');
+  if (local !== pin.commit)
+    throw new StarterRefusal('tag_moved_local', 'the local pin tag names another commit');
+  const remote = remoteTagCommit(git, tool, pin.tag);
+  if (remote === null)
+    throw new StarterRefusal('tag_missing_remote', 'the pin tag is missing at origin');
+  if (remote !== pin.commit)
+    throw new StarterRefusal('tag_moved_remote', 'the pin tag at origin names another commit');
+  checkKeeperRuntime(tool, platform);
 }
 
 // Every check before any model call. Returns the argument list of `temrax route`.
@@ -446,25 +556,7 @@ export function prepare(
   const slots = slotStage(config);
 
   // The tool checkout is clean, at the pinned commit, and the tag peels to it here and at origin.
-  const status = gitText(git, tool, ['status', '--porcelain=v1', '--untracked-files=all']);
-  if (status === null || status !== '')
-    throw new StarterRefusal('tool_dirty', 'the tool checkout has changes or untracked files');
-  if (resolveCommit(git, tool, 'HEAD') !== pin.commit)
-    throw new StarterRefusal(
-      'tool_head_not_pinned',
-      'the tool checkout is not at the pinned commit',
-    );
-  const local = resolveCommit(git, tool, `refs/tags/${pin.tag}`);
-  if (local === null)
-    throw new StarterRefusal('tag_missing_local', 'the pin tag is missing locally');
-  if (local !== pin.commit)
-    throw new StarterRefusal('tag_moved_local', 'the local pin tag names another commit');
-  const remote = remoteTagCommit(git, tool, pin.tag);
-  if (remote === null)
-    throw new StarterRefusal('tag_missing_remote', 'the pin tag is missing at origin');
-  if (remote !== pin.commit)
-    throw new StarterRefusal('tag_moved_remote', 'the pin tag at origin names another commit');
-  checkKeeperRuntime(tool, platform);
+  checkPinnedTool(git, tool, pin, platform);
 
   const argv = [
     join(tool, 'packages', 'cli', 'src', 'main.ts'),

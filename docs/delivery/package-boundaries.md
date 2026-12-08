@@ -6,10 +6,11 @@ Each building block has one scoped package, including the independently installa
 | ------------------------------------------------- | ------------------------------------------------ |
 | `temrax` (formerly `@temrax/cli`)                 | The `temrax` executable                          |
 | `@temrax/vcs-local` (formerly `@temrax/adapters`) | Root local adapter, `./merge-command` subprocess |
+| `@temrax/vcs-github`                              | Root GitHub adapter of single-user mode          |
 | `@temrax/suite-format`                            | Root validator and `./task-v1.schema.json`       |
 | `@temrax/bench`                                   | Root replay                                      |
 
-The VCS and CI contracts and their refusal class live in the kernel at `@temrax/core/vcs`, because the first domain consumers, `review` and `gate`, need them ([design note](../design/vcs-contracts.md)). `@temrax/vcs-local` implements them as a row-3 adapter. Domain packages take adapters as parameters, the entry layer and the bench supply them, and the dependency table alone decides who may declare an adapter.
+The VCS and CI contracts and their refusal class live in the kernel at `@temrax/core/vcs`, because the first domain consumers, `review` and `gate`, need them ([design note](../design/vcs-contracts.md)). `@temrax/vcs-local` and `@temrax/vcs-github` implement them as row-3 adapters. Domain packages take adapters as parameters, the entry layer and the bench supply them, and the dependency table alone decides who may declare an adapter.
 
 ## Resolution and packing
 

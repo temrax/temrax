@@ -67,6 +67,7 @@ const terms = [
   'approver',
   'surface image',
   'decision record',
+  'merge commit',
   'server gate',
   'required check',
   'merge queue',

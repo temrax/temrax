@@ -1,10 +1,13 @@
 // `temrax gate`: the merge path of single-user mode (REQ-GATE-001, -009, REQ-CORE-005), and
 // `temrax gate accept`, the only way an acceptance is made (REQ-GATE-004, -005): interactive, at a
-// terminal, by an approver who types the account. The pull request comes from the local VCS
-// adapter, every rule from the base configuration in Git, every record from its store's reader.
-// Merging happens only in `runMergeStep`; no option of either command skips a check
-// (REQ-GATE-007). `docs/design/gate-command.md` is the note.
-import { mkdirSync, realpathSync } from 'node:fs';
+// terminal, by an approver who types the account. The pull request comes from the VCS adapter (the
+// local one, or GitHub's with records and reports kept locally), every rule from the base
+// configuration in Git, every record from its store's reader. Merging happens only in
+// `runMergeStep`; no option of either command skips a check (REQ-GATE-007).
+// `docs/design/gate-command.md` and `docs/design/vcs-github.md` are the notes.
+import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { join } from 'node:path';
+import { ghCommand } from '@temrax/ci-github-actions';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import { judgeGate, snapshotRefs, surfaceImages, writeAcceptance } from '@temrax/gate';
@@ -12,7 +15,15 @@ import type { GateAnswer, GateInput, PairView } from '@temrax/gate';
 import { releasedPaths } from '@temrax/review';
 import { routerLimits } from '@temrax/router';
 import type { ContractHead } from '@temrax/schema/verify';
-import { openLocalVcs } from '@temrax/vcs-local';
+import {
+  addCheckout,
+  githubVcs,
+  LocalGitFailure,
+  mergeCommit,
+  PlatformUnavailable,
+  removeCheckout,
+} from '@temrax/vcs-github';
+import { localReportStore, openLocalVcs } from '@temrax/vcs-local';
 import {
   commonDirectory,
   gitGovernanceStore,
@@ -30,7 +41,7 @@ import {
 import { runMergeStep, type MergeRun } from './gate-merge.ts';
 import type { Host, Terminal } from './host.ts';
 import { readJobView } from './job-run.ts';
-import { parseOptions, requiredValue } from './options.ts';
+import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
@@ -56,7 +67,13 @@ const PULL_OPTIONS = {
   '--pull-request': 'value',
   '--contract': 'value',
   '--git': 'value',
+  '--vcs': 'value',
+  '--gh': 'value',
 } as const;
+
+/** The VCS adapters the commands compose: `local` unless `--vcs` names `github`. */
+export const VCS_ADAPTERS = ['local', 'github'] as const;
+type VcsAdapter = (typeof VCS_ADAPTERS)[number];
 
 /** The options of `temrax gate`. None of them answers for a check. */
 export const GATE_OPTIONS = { ...PULL_OPTIONS, '--green': 'value', '--checkout': 'value' } as const;
@@ -73,19 +90,31 @@ export const ACCEPT_QUESTION =
 
 /** The delivery the command is about: the pull request, where it lives, and its contract. */
 interface Delivery {
-  /** The local VCS adapter's bare repository: pull requests, objects and every store. */
+  /**
+   * The repository of the records: with the local adapter its bare repository (pull requests,
+   * objects and every store), with GitHub's a local repository of the platform's (objects, every
+   * store and the reports).
+   */
   readonly repository: GitRepository;
   readonly name: string;
   readonly number: number;
   readonly contract: ContractHead;
   /** The record digest of the contract head: the delivery's contract. */
   readonly digest: string;
+  readonly vcs: VcsAdapter;
+  /** The `gh` executable of the GitHub adapter; `null` with the local one. */
+  readonly gh: string | null;
 }
 
 function deliveryOf(host: Host, options: ParsedOptions): Delivery {
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
   const name = repositoryName(requiredValue(options, '--repository-name'));
   const number = pullRequestNumber(requiredValue(options, '--pull-request'));
+  const vcs = choice(options, '--vcs', VCS_ADAPTERS, 'local');
+  const ghValue = options.value('--gh');
+  if (vcs === 'local' && ghValue !== undefined)
+    throw new CliRefusal('invalid_option', 'option --gh is taken with --vcs github only');
+  const gh = vcs === 'github' ? hostPath(host, requiredValue(options, '--gh'), '--gh') : null;
   const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return {
     repository: { repository, git: gitExecutable(host, options) },
@@ -93,17 +122,42 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
     number,
     contract,
     digest: recordDigest(contract),
+    vcs,
+    gh,
   };
 }
 
-// The pull request as the adapter holds it now; the local adapter is the only one of this phase.
-async function readPull(delivery: Delivery): Promise<{ vcs: Vcs; pull: PullRequest }> {
+/**
+ * The adapter of the delivery. GitHub's keeps its reports in the records repository's common Git
+ * directory and computes merge trees there; it reaches GitHub through `gh` alone.
+ */
+async function openVcs(host: Host, delivery: Delivery): Promise<Vcs> {
+  if (delivery.vcs === 'local') return openLocalVcs(delivery.repository.repository);
+  let common: string;
   try {
-    const vcs = await openLocalVcs(delivery.repository.repository);
+    common = await commonFolder(delivery.repository);
+  } catch {
+    throw new CliRefusal('vcs_refused', 'the records repository cannot be read');
+  }
+  const gh = delivery.gh!;
+  return githubVcs({
+    repository: delivery.name,
+    runner: host.github?.(gh) ?? ghCommand({ program: gh }),
+    local: delivery.repository,
+    reports: localReportStore(common),
+  });
+}
+
+// The pull request as the adapter holds it now.
+async function readPull(host: Host, delivery: Delivery): Promise<{ vcs: Vcs; pull: PullRequest }> {
+  try {
+    const vcs = await openVcs(host, delivery);
     return { vcs, pull: await vcs.read(delivery.number) };
   } catch (error) {
     if (error instanceof AdapterRefusal)
       throw new CliRefusal('vcs_refused', `the pull request could not be read: ${error.reason}`);
+    if (error instanceof PlatformUnavailable)
+      throw new CliRefusal('vcs_unavailable', 'the platform could not be read');
     throw error;
   }
 }
@@ -147,11 +201,14 @@ async function recheckBase(
   }
 }
 
-/** The checkout's files must be exactly the merge commit's: the stack adapter answers for them. */
+/**
+ * The checkout's files must be exactly the merge commit's: the stack adapter answers for them.
+ * With the local adapter the merge commit is the head; with GitHub's it is the computed merge.
+ */
 async function checkCheckout(checkout: GitRepository, merge: string): Promise<void> {
   try {
     if ((await resolveCommit(checkout, 'HEAD')) !== merge)
-      throw unusable('the checkout is not at the head of the pull request');
+      throw unusable('the checkout is not at the merge commit of the pull request');
     if (!(await isWorkingTreeClean(checkout, merge))) throw unusable('the checkout is not clean');
   } catch (error) {
     if (error instanceof VerifyRefusal) throw unusable('the checkout cannot be read');
@@ -190,6 +247,7 @@ async function gateInput(
   configuration: BaseConfiguration,
   pull: PullRequest,
   green: string,
+  merge: string,
 ): Promise<{ readonly input: GateInput; readonly tree: string }> {
   const places = placesOf(host.home);
   createPrivateFolder(places.state, host.platform, host.environment);
@@ -206,11 +264,11 @@ async function gateInput(
   let tree: string;
   try {
     journal = await journalFolder(checkout, configuration.settings.git.approvalRef, verifying);
-    tree = await treeOf(checkout, pull.head);
+    tree = await treeOf(checkout, merge);
   } catch (error) {
     return stopped(error);
   }
-  // `vcs-local` merges fast-forward only: the merge commit is the head, its tree what lands.
+  // The stack adapter answers for the merge commit's tree: what lands when nothing is ahead.
   const adapter = installedAdapter(host, checkout, configuration, tree, {
     profile: { environment },
     places: verifying,
@@ -222,7 +280,7 @@ async function gateInput(
       pullRequest: delivery.number,
       base: pull.base,
       head: pull.head,
-      merge: pull.head,
+      merge,
     },
     contract: delivery.digest,
     green,
@@ -260,6 +318,103 @@ function mergeSummary(run: MergeRun) {
   return null;
 }
 
+/** Writes the one output line of `temrax gate` and answers its exit code. */
+type GateOut = (exit: ExitCode, fields: Record<string, unknown>) => ExitCode;
+
+/** Nothing can land: refused before any judgement, nothing written. */
+const notLanding = (out: GateOut, refused: string) =>
+  out(EXIT.domainBlocked, {
+    outcome: 'merge_refused',
+    decision: null,
+    report: null,
+    merge: { refused },
+    judgements: 0,
+  });
+
+/** Judges at `merge` read in `checkout`, reports, and merges an open decision of a required gate. */
+async function judgeAndMerge(
+  host: Host,
+  delivery: Delivery,
+  checkout: GitRepository,
+  configuration: BaseConfiguration,
+  run: { readonly vcs: Vcs; readonly pull: PullRequest; readonly green: string },
+  merge: string,
+  out: GateOut,
+): Promise<ExitCode> {
+  await checkCheckout(checkout, merge);
+  const { input, tree } = await gateInput(
+    host,
+    delivery,
+    checkout,
+    configuration,
+    run.pull,
+    run.green,
+    merge,
+  );
+  const refs = snapshotRefs(configuration.config);
+  const step = await runMergeStep({
+    pull: run.pull,
+    vcs: run.vcs,
+    tips: () => refTips(delivery.repository, refs),
+    judge: () => judgeGate(input),
+  });
+  return out(step.exit, {
+    outcome: step.outcome,
+    tree,
+    decision: 'answer' in step ? decisionSummary(step.answer) : null,
+    report: 'report' in step ? step.report : null,
+    merge: mergeSummary(step),
+    ...(step.outcome === 'refused' ? { reason: step.reason } : {}),
+    judgements: step.judgements,
+  });
+}
+
+/**
+ * The platform path: the merge commit of base and head, computed in the records repository after
+ * its configuration passed the base checks, judged in a worktree of it that the command adds and
+ * removes. A conflict is refused before any judgement.
+ */
+async function decideOnPlatform(
+  host: Host,
+  delivery: Delivery,
+  run: { readonly vcs: Vcs; readonly pull: PullRequest; readonly green: string },
+  out: GateOut,
+): Promise<ExitCode> {
+  let configuration: BaseConfiguration;
+  try {
+    configuration = await checkedBase(delivery.repository, run.pull.base);
+  } catch (error) {
+    return stopped(error);
+  }
+  let merged: Awaited<ReturnType<typeof mergeCommit>>;
+  try {
+    merged = await mergeCommit(delivery.repository, run.pull.base, run.pull.head);
+  } catch (error) {
+    if (error instanceof LocalGitFailure)
+      throw new CliRefusal('git_failed', 'the merge commit could not be computed');
+    throw error;
+  }
+  if ('conflict' in merged) return notLanding(out, 'merge_conflict');
+  const places = placesOf(host.home);
+  createPrivateFolder(places.state, host.platform, host.environment);
+  const parent = join(places.state, 'gate', 'checkouts');
+  mkdirSync(parent, { recursive: true });
+  const folder = mkdtempSync(join(parent, 'merge-'));
+  try {
+    try {
+      await addCheckout(delivery.repository, merged.commit, folder);
+    } catch (error) {
+      if (error instanceof LocalGitFailure)
+        throw new CliRefusal('checkout_unusable', 'the checkout of the merge commit failed');
+      throw error;
+    }
+    const checkout = { repository: folder, git: delivery.repository.git };
+    return await judgeAndMerge(host, delivery, checkout, configuration, run, merged.commit, out);
+  } finally {
+    await removeCheckout(delivery.repository, folder);
+  }
+}
+
 /** `temrax gate`: judge, report, and merge an open decision of a required gate. */
 async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, GATE_OPTIONS);
@@ -267,11 +422,19 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
   const green = requiredValue(options, '--green');
   if (!DIGEST.test(green))
     throw new CliRefusal('invalid_option', 'option --green takes a green record digest');
-  const checkout = {
-    repository: hostPath(host, requiredValue(options, '--checkout'), '--checkout'),
-    git: delivery.repository.git,
-  };
-  const { vcs, pull } = await readPull(delivery);
+  if (delivery.vcs === 'github' && options.value('--checkout') !== undefined)
+    throw new CliRefusal(
+      'invalid_option',
+      'option --checkout is not taken with --vcs github: the gate checks out the merge commit',
+    );
+  const checkout =
+    delivery.vcs === 'local'
+      ? {
+          repository: hostPath(host, requiredValue(options, '--checkout'), '--checkout'),
+          git: delivery.repository.git,
+        }
+      : null;
+  const { vcs, pull } = await readPull(host, delivery);
   const out = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
     host.write(
       JSON.stringify({
@@ -287,6 +450,7 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
     );
     return exit;
   };
+  if (checkout === null) return decideOnPlatform(host, delivery, { vcs, pull, green }, out);
   const configuration = await recheckBase(checkout, delivery, pull.base);
   let fastForward: boolean;
   try {
@@ -294,33 +458,18 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
   } catch (error) {
     return stopped(error);
   }
-  // Nothing can land: the adapter publishes only a head that descends from the base.
-  if (!fastForward)
-    return out(EXIT.domainBlocked, {
-      outcome: 'merge_refused',
-      decision: null,
-      report: null,
-      merge: { refused: 'non_fast_forward' },
-      judgements: 0,
-    });
-  await checkCheckout(checkout, pull.head);
-  const { input, tree } = await gateInput(host, delivery, checkout, configuration, pull, green);
-  const refs = snapshotRefs(configuration.config);
-  const run = await runMergeStep({
-    pull,
-    vcs,
-    tips: () => refTips(delivery.repository, refs),
-    judge: () => judgeGate(input),
-  });
-  return out(run.exit, {
-    outcome: run.outcome,
-    tree,
-    decision: 'answer' in run ? decisionSummary(run.answer) : null,
-    report: 'report' in run ? run.report : null,
-    merge: mergeSummary(run),
-    ...(run.outcome === 'refused' ? { reason: run.reason } : {}),
-    judgements: run.judgements,
-  });
+  // Nothing can land: the local adapter publishes only a head that descends from the base, so its
+  // merge commit is the head.
+  if (!fastForward) return notLanding(out, 'non_fast_forward');
+  return judgeAndMerge(
+    host,
+    delivery,
+    checkout,
+    configuration,
+    { vcs, pull, green },
+    pull.head,
+    out,
+  );
 }
 
 /** The surfaces the owner names, each a surface of the contract head, in ID order. */
@@ -366,7 +515,7 @@ async function accept(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, GATE_ACCEPT_OPTIONS);
   const delivery = deliveryOf(host, options);
   const surfaces = namedSurfaces(options, delivery.contract);
-  const { pull } = await readPull(delivery);
+  const { pull } = await readPull(host, delivery);
   let configuration: BaseConfiguration;
   let tree: string;
   let images: Awaited<ReturnType<typeof surfaceImages>>;

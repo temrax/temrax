@@ -262,8 +262,11 @@ line, the findings and the outcome or the state, `readProfile`, `standing`, `eff
 ```text
 temrax gate --repository <bare repository> --repository-name <owner/name> --pull-request <n>
             --contract <file> --green <digest> --checkout <worktree> [--git <file>]
+temrax gate --vcs github --repository <records repository> --repository-name <owner/name>
+            --pull-request <n> --contract <file> --green <digest> --gh <file> [--git <file>]
 temrax gate accept --repository <bare repository> --repository-name <owner/name>
             --pull-request <n> --contract <file> --surface <id> [--surface <id> ...] [--git <file>]
+            [--vcs github --gh <file>]
 ```
 
 The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
@@ -272,6 +275,15 @@ commits and every record. `--contract` is the contract head file `temrax verify`
 names it, and the output names its package and digest (a text rule of single-user mode, see the
 note). `--green` is the green record of the delivery's verify run. `--checkout` is a worktree of the
 repository at the pull request's head, with nothing changed: the recheck reads its files.
+
+With `--vcs github` ([design note](../../docs/design/vcs-github.md)) the pull request is read from
+GitHub through `gh` (`--gh`, a fully qualified path; Temrax holds no token), and `--repository` is
+a local repository of the project that holds its commits and every record. The gate judges the merge
+commit of the tip of the base branch and the head, computed there and never pushed, in a worktree it
+adds and removes itself, so it takes no `--checkout`; a conflict exits 1 with `merge_refused` and
+`merge_conflict` before any judgement. Reports stay in that repository and nothing is written to
+GitHub but the merge: the adapter only puts the head into the merge queue, bound to the expected
+head, and refuses a target without a merge queue (`queue_required`).
 
 `gate` judges the pull request with the base's configuration and the stored records, writes the
 decision to `refs/temrax/decisions`, reports it on the pull request, and merges only an open decision
