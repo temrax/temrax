@@ -197,4 +197,4 @@ M0.9 architecture register — reviewed 2026-11-30.
 | --- | ------------------------------------------------------------------------- | ---------------------------------------- | --------- | ------------------------------------------------ |
 | R1  | Release tooling: candidate path, keeper package and Windows install proof | REQ-DIST-001, REQ-DIST-013, REQ-DIST-014 | delivered | [136](https://github.com/temrax/temrax/pull/136) |
 | R2  | Version 0.4.0 for the first publication                                   | REQ-DIST-013                             | delivered | [138](https://github.com/temrax/temrax/pull/138) |
-| R1b | Release tooling before 0.5.0: new names and version pins                  | REQ-DIST-013                             | delivered | PR                                               |
+| R1b | Release tooling before 0.5.0: new names and version pins                  | REQ-DIST-013                             | delivered | [143](https://github.com/temrax/temrax/pull/143) |
