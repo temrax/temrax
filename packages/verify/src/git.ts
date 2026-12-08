@@ -597,6 +597,42 @@ export async function blobBytes(target: GitRepository, blob: string): Promise<Bu
   return content.bytes;
 }
 
+/**
+ * The bytes of several objects that are blobs themselves, by object, read by one `cat-file
+ * --batch`. The answer must hold, for each object in the order asked, exactly the header that names
+ * it as a blob, as many bytes as the header says and a line feed, and nothing after the last.
+ */
+export async function blobContents(
+  target: GitRepository,
+  blobs: readonly string[],
+): Promise<Map<string, Buffer>> {
+  const contents = new Map<string, Buffer>();
+  const asked = [...new Set(blobs)];
+  if (asked.length === 0) return contents;
+  if (!asked.every((blob) => objectIdPattern.test(blob))) throw new VerifyRefusal('git_failed');
+  const answer = await runGit(
+    target,
+    ['cat-file', '--batch'],
+    Buffer.from(asked.join('\n') + '\n', 'utf8'),
+  );
+  if (answer.code !== 0) throw new VerifyRefusal('git_failed');
+  const output = answer.stdout;
+  let start = 0;
+  for (const blob of asked) {
+    const lineEnd = output.indexOf(0x0a, start);
+    if (lineEnd < 0) throw new VerifyRefusal('git_failed');
+    const header = decodeText(output.subarray(start, lineEnd));
+    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) blob (0|[1-9][0-9]{0,14})$/u.exec(header);
+    if (!match || match[1] !== blob) throw new VerifyRefusal('git_failed');
+    const end = lineEnd + 1 + Number(match[2]);
+    if (end >= output.length || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
+    contents.set(blob, output.subarray(lineEnd + 1, end));
+    start = end + 1;
+  }
+  if (start !== output.length) throw new VerifyRefusal('git_failed');
+  return contents;
+}
+
 /** Whether a line (counted from 1) of a versioned regular text file at a commit exists and is not blank. */
 export async function hasLine(
   target: GitRepository,
