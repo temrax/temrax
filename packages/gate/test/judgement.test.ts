@@ -440,6 +440,7 @@ test('no force switch exists', () => {
     'judgeGate',
     'reasonCodes',
     'renderGateReport',
+    'snapshotRefs',
     'surfaceImages',
     'writeAcceptance',
   ]);
