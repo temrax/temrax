@@ -343,6 +343,25 @@ test('a record or contract ref that moves during the judgement makes it not curr
   assert.equal(decided(await world.judge()).current, true);
 });
 
+test('an absent ref that turns into a dangling symbolic ref makes it not current', async (t) => {
+  const world = await gateWorld(t);
+  const { repository } = world;
+  await bothReviews(world);
+  // The result store has no ref yet; during the judgement it becomes a symbolic ref to nothing,
+  // which Git does not list and the store reader would refuse.
+  const answer = decided(
+    await world.judge({
+      viewOf: async () => {
+        repository.run('symbolic-ref', governanceRefs['role-result'], 'refs/temrax/nowhere');
+        return { sha256: reviewView.sha256, paths: [...reviewView.paths] };
+      },
+    }),
+  );
+  assert.equal(answer.current, false);
+  // The next judgement reads the broken store and refuses.
+  assert.equal(refused(await world.judge(), 'store_refused').store, 'results');
+});
+
 test('the observer healthy, absent or broken changes nothing in the decision', async (t) => {
   const world = await gateWorld(t);
   const { repository } = world;

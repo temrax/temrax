@@ -515,8 +515,9 @@ export async function treePaths(target: GitRepository, commit: string): Promise<
 
 /**
  * The tips of the named refs as comparable lines, one per existing ref in the order of `refs`:
- * the name, the object it names and the target of a symbolic ref. Two answers are equal exactly
- * when no named ref was created, moved, removed or redirected in between.
+ * the name, the object it names and the target of a symbolic ref. A symbolic ref whose target is
+ * missing, which the listing skips, is a line of its own with no object. Two answers are equal
+ * exactly when no named ref was created, moved, removed or redirected in between.
  */
 export async function refTips(
   target: GitRepository,
@@ -532,6 +533,13 @@ export async function refTips(
   for (const line of listing.split('\n')) {
     const name = line.split('\0')[0]!;
     if (refs.includes(name)) lines.set(name, line);
+  }
+  for (const ref of refs) {
+    if (lines.has(ref)) continue;
+    // Not listed: absent, or a symbolic ref whose target does not exist.
+    const symbolic = await runGit(target, ['symbolic-ref', '--quiet', '--', ref]);
+    if (symbolic.code === 0) lines.set(ref, `${ref}\0\0${decodeText(symbolic.stdout).trim()}`);
+    else if (symbolic.code !== 1) throw new VerifyRefusal('git_failed');
   }
   return refs.flatMap((ref) => (lines.has(ref) ? [lines.get(ref)!] : []));
 }

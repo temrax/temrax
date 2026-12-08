@@ -39,4 +39,16 @@ test('ref tips change exactly when a named ref is created, moved or removed', as
   ]);
   toy.run('update-ref', '-d', 'refs/temrax/verdicts');
   assert.deepEqual(await refTips(git, refs), [`refs/temrax/results\0${second}\0`]);
+  // A symbolic ref whose target is missing is not listed by Git, yet it is a change.
+  toy.run('symbolic-ref', 'refs/temrax/verdicts', 'refs/temrax/nowhere');
+  assert.deepEqual(await refTips(git, refs), [
+    'refs/temrax/verdicts\0\0refs/temrax/nowhere',
+    `refs/temrax/results\0${second}\0`,
+  ]);
+  // A symbolic ref to an existing ref names its target.
+  toy.run('symbolic-ref', 'refs/temrax/verdicts', 'refs/temrax/results');
+  assert.deepEqual(await refTips(git, refs), [
+    `refs/temrax/verdicts\0${second}\0refs/temrax/results`,
+    `refs/temrax/results\0${second}\0`,
+  ]);
 });
