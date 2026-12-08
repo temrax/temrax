@@ -1,0 +1,152 @@
+// The governance records (verdicts, role results, acceptances, gate decisions) as Git objects under
+// their fixed refs, in the form of `digest-store.ts`: one commit chain per kind whose tree holds one
+// blob per record, named by the SHA-256 of its canonical bytes, moved by compare-and-set and only
+// ever added to. This is the Git implementation of `@temrax/core/governance-store`;
+// `docs/design/verdict-record.md` describes it.
+import {
+  GovernanceStoreRefusal,
+  type GovernanceStore,
+  type GovernanceStoreRefusalReason,
+  type StoredGovernanceRecord,
+} from '@temrax/core/governance-store';
+import {
+  canonicalGovernanceText,
+  GovernanceRecordRefusal,
+  governanceRefs,
+  parseGovernanceRecord,
+  type GovernanceRecordKind,
+  type GovernanceRecords,
+} from '@temrax/schema/governance';
+import { sha256 } from './canonical.ts';
+import {
+  addToStore,
+  checkStoreRef,
+  readStoreEntries,
+  readStoreTip,
+  type DigestStore,
+} from './digest-store.ts';
+import { blobContents, type GitRepository } from './git.ts';
+import { VerifyRefusal } from './refusal.ts';
+
+const broken = 'governance_store_broken';
+// Exact UTF-8: a byte order mark stays in the text, so the reader refuses it.
+const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+const unreadable = (digest: string | null, refusal: GovernanceRecordRefusal['code'] | null) =>
+  new GovernanceStoreRefusal('record_unreadable', digest, refusal);
+
+/** A store's own refusals as the port's; any other throw (an `admit` refusal) passes unchanged. */
+function portRefusal(error: unknown): unknown {
+  if (!(error instanceof VerifyRefusal)) return error;
+  const reasons: Partial<Record<VerifyRefusal['code'], GovernanceStoreRefusalReason>> = {
+    [broken]: 'store_broken',
+    store_conflict: 'store_conflict',
+  };
+  return new GovernanceStoreRefusal(reasons[error.code] ?? 'git_failed');
+}
+
+/**
+ * The record a stored blob holds: its bytes hash to its name, are exact UTF-8, the record reader
+ * accepts them, and they are exactly the canonical text of what it read (the only form a store
+ * writes).
+ */
+function storedRecord<K extends GovernanceRecordKind>(
+  digest: string,
+  bytes: Buffer,
+  kind: K,
+): StoredGovernanceRecord<K> {
+  if (sha256(bytes) !== digest) throw unreadable(digest, null);
+  let text: string;
+  try {
+    text = decoder.decode(bytes);
+  } catch {
+    throw unreadable(digest, null);
+  }
+  let record: GovernanceRecords[K];
+  try {
+    record = parseGovernanceRecord(text, kind);
+  } catch (error) {
+    if (error instanceof GovernanceRecordRefusal) throw unreadable(digest, error.code);
+    throw error;
+  }
+  if (canonicalGovernanceText(record) !== text) throw unreadable(digest, null);
+  return { digest, record };
+}
+
+/** Every record of a tip's entries (blob by digest), sorted by digest; one read for all blobs. */
+async function readRecords<K extends GovernanceRecordKind>(
+  store: DigestStore,
+  entries: ReadonlyMap<string, string>,
+  kind: K,
+): Promise<StoredGovernanceRecord<K>[]> {
+  const contents = await blobContents(store, [...entries.values()]);
+  return [...entries.keys()]
+    .sort()
+    .map((digest) => storedRecord(digest, contents.get(entries.get(digest)!)!, kind));
+}
+
+/** The canonical text of a record to add, which the reader must accept as it is. */
+function textToAdd<K extends GovernanceRecordKind>(record: GovernanceRecords[K], kind: K): string {
+  let text: string;
+  try {
+    text = canonicalGovernanceText(record);
+  } catch {
+    // No JSON value: no text, so no digest.
+    throw unreadable(null, 'invalid_document');
+  }
+  try {
+    if (canonicalGovernanceText(parseGovernanceRecord(text, kind)) !== text)
+      throw unreadable(sha256(text), 'invalid_document');
+  } catch (error) {
+    if (error instanceof GovernanceRecordRefusal) throw unreadable(sha256(text), error.code);
+    throw error;
+  }
+  return text;
+}
+
+/** The store of one kind's records in a repository, at the kind's fixed ref. */
+export function gitGovernanceStore<K extends GovernanceRecordKind>(
+  repository: GitRepository,
+  kind: K,
+): GovernanceStore<K> {
+  const store: DigestStore = {
+    repository: repository.repository,
+    git: repository.git,
+    ref: governanceRefs[kind],
+  };
+  const list = async (): Promise<StoredGovernanceRecord<K>[]> => {
+    try {
+      await checkStoreRef(store, broken);
+      const tip = await readStoreTip(store, broken);
+      if (tip === null) return [];
+      return await readRecords(store, await readStoreEntries(store, tip, broken), kind);
+    } catch (error) {
+      throw portRefusal(error);
+    }
+  };
+  const add = async (
+    record: GovernanceRecords[K],
+    admit?: (stored: readonly StoredGovernanceRecord<K>[]) => void,
+  ) => {
+    const text = textToAdd(record, kind);
+    const digest = sha256(text);
+    let repeated = false;
+    try {
+      await addToStore(store, {
+        texts: [text],
+        message: `temrax ${kind}`,
+        broken,
+        admit: async (tip, entries) => {
+          const stored = tip === null ? [] : await readRecords(store, entries, kind);
+          // Every stored blob hashes to its name, so an entry under this digest holds this text.
+          repeated = entries.has(digest);
+          admit?.(stored);
+        },
+      });
+    } catch (error) {
+      throw portRefusal(error);
+    }
+    return { digest, repeated };
+  };
+  return Object.freeze({ kind, list, add });
+}

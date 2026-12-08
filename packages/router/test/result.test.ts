@@ -329,7 +329,7 @@ test('a fallback after unavailability keeps both attempts in order; switches end
     anthropicApi: [ended('unavailable'), answer('VERDICT: APPROVE')],
     anthropicSubscription: [ended('unavailable')],
   });
-  const { result } = await runJob(
+  const { result, switches } = await runJob(
     job({ operation: 'review', profiles: [anthropicPrimary, anthropicFallback] }),
     context(registry),
   );
@@ -349,6 +349,23 @@ test('a fallback after unavailability keeps both attempts in order; switches end
   assert.equal(result.status, 'finished');
   // The subscription attempt is free; its API equivalent stays unknown without usage.
   assert.equal(result.attempts[1]!.amountPaidUsd, 0);
+  // The job hands out the switch chain dispatch recorded; result.json has no place for it.
+  const primary = anthropicPrimary.id;
+  assert.deepEqual(switches, [
+    {
+      kind: 'billing',
+      reason: 'unavailable',
+      from: { profile: primary, billing: 'api' },
+      to: { profile: primary, billing: 'subscription' },
+    },
+    {
+      kind: 'model',
+      reason: 'unavailable',
+      from: { profile: primary, billing: 'subscription' },
+      to: { profile: anthropicFallback.id, billing: 'api' },
+    },
+  ]);
+  assert.equal('switches' in result, false);
 
   const exhausted = await runJob(
     job({ operation: 'review', profiles: [anthropicPrimary] }),
@@ -365,12 +382,13 @@ test('a fallback after unavailability keeps both attempts in order; switches end
 test('a refusal before any call is blocked with its code, the bound view and no attempt', async () => {
   const { registry, calls } = scripted({});
   const request = job({ operation: 'review' });
-  const { result } = await runJob(
+  const { result, switches } = await runJob(
     request,
     context(registry, { credentials: { read: () => undefined } }),
   );
   assert.equal(blocked(result), 'key_missing');
   assert.deepEqual(result.attempts, []);
+  assert.deepEqual(switches, []);
   assert.deepEqual(result.binding, request.binding);
   assert.deepEqual(calls, []);
   const crossing = await runJob(

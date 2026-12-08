@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import type { PathFileSystem } from '@temrax/core';
 import type { Result } from '@temrax/schema';
 import { dispatch } from './dispatch.ts';
-import type { DispatchContext, DispatchResult, ProbeException } from './dispatch.ts';
+import type { DispatchContext, DispatchResult, ProbeException, Switch } from './dispatch.ts';
 import { checkLimits } from './limits.ts';
 import type { LimitCause, RouterLimits } from './limits.ts';
 import { checkQaTargets, fileWorkspaceGuard } from './qa.ts';
@@ -49,6 +49,10 @@ export interface JobResult {
   // Every profile probe of the job that threw, with its message; result.json version 1 has no
   // place for them, so the caller records them beside it.
   readonly probeExceptions: readonly ProbeException[];
+  // The switches between attempts as dispatch recorded them, in order: with the first profile of
+  // the request, the chain a caller checks the used profile with. result.json version 1 has no place
+  // for them; empty when no attempt ran.
+  readonly switches: readonly Switch[];
 }
 
 // Halts keep the partial state of a writing job; every other failed end restores it.
@@ -77,6 +81,7 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     text: null,
     workspace: request.operation === 'qa' ? 'unchanged' : null,
     probeExceptions: [],
+    switches: [],
   });
 
   if (typeof request.prompt !== 'string') return refused('invalid_request');
@@ -194,5 +199,6 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     text: dispatched.text,
     workspace,
     probeExceptions: dispatched.probeExceptions,
+    switches: dispatched.switches,
   };
 }
