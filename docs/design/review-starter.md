@@ -116,7 +116,8 @@ lists, the exit and `failure`.
   …) or a shell (`bash`, `cmd`, `pwsh`, …) is refused when a word naming the CLI is directly
   followed by `gate`, or by `review run`; a shell's later words are also judged as lines of their
   own (`bash -c "…"`). A word names the CLI when its last path part is `temrax`,
-  `temrax.cmd|.exe|.ps1` (bare, as a package specifier such as `temrax@0.4.0`, or in any folder) or
+  `temrax.cmd|.exe|.ps1` (bare, in any folder, or as a package specifier, scoped or not, with a
+  version or none, such as `temrax@0.4.0` or `@scope/temrax@1`; a scope alone is no program) or
   it ends in a checkout's `cli/src/main.ts` or the installed package's `temrax/dist/src/main.js`. A
   commit message that names the command is one quoted word and passes. A folder that is merely
   called `temrax` and is directly followed by `gate` is refused too: a cheap false positive.

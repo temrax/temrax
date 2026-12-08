@@ -202,15 +202,18 @@ function programName(word: string): string {
 }
 
 /**
- * Whether a word names the Temrax CLI: an installed name, bare, as a package specifier or as the
- * last part of a path, or an entry file. A folder that is merely called `temrax` matches too; the
- * guard then refuses only when `gate` or `review run` follows it, a cheap false positive.
+ * Whether a word names the Temrax CLI: an installed name, bare, as a package specifier (scoped or
+ * not, with a version or none) or as the last part of a path, or an entry file. A folder that is
+ * merely called `temrax` matches too; the guard then refuses only when `gate` or `review run`
+ * follows it, a cheap false positive.
  */
 function isCliWord(word: string): boolean {
   const path = word.replaceAll('\\', '/').toLowerCase();
   if (CLI_ENTRIES.some((entry) => path.endsWith(entry) || path === entry.slice(1))) return true;
-  const name = path.includes('/') ? path.split('/').at(-1)! : path.replace(/@[^@]*$/u, '');
-  return CLI_NAMES.has(name);
+  const last = path.split('/').at(-1)!;
+  // A version after `@` is no part of the name; an `@` that starts the part is a scope's.
+  const at = last.indexOf('@', 1);
+  return CLI_NAMES.has(at < 0 ? last : last.slice(0, at));
 }
 
 export type Entrance = 'gate' | 'review run';

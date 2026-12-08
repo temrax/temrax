@@ -184,6 +184,31 @@ const ENTRANCES: ReadonlyArray<readonly [string, string, 'gate' | 'review run', 
     'pnpm exec prettier gate.md',
   ],
   ['a package specifier', 'npx temrax@0.4.0 gate', 'gate', 'npx temrax@0.4.0 route'],
+  // Review round 2: a scoped package specifier with a version.
+  [
+    'round 2: a scoped specifier',
+    'npx @scope/temrax@0.4.0 gate',
+    'gate',
+    'npx @scope/temrax@0.4.0 route',
+  ],
+  [
+    'round 2: a scoped specifier, accept',
+    'pnpm dlx @scope/temrax@latest gate accept',
+    'gate',
+    'pnpm dlx @scope/temrax@latest doctor',
+  ],
+  [
+    'round 2: a scoped specifier, review',
+    'npx @scope/temrax@0.4.0 review run --role r',
+    'review run',
+    'npx @scope/temrax@0.4.0 review status --role r',
+  ],
+  [
+    'round 2: a scoped specifier without version',
+    'npx @scope/temrax gate',
+    'gate',
+    'npx @scope/temrax route',
+  ],
   ['an assignment first', 'TEMRAX_X=1 temrax gate', 'gate', 'TEMRAX_X=1 temrax verify run'],
   ['after a chain', 'cd /r && temrax gate --pull-request 7', 'gate', 'cd /r && temrax route'],
   [
@@ -264,6 +289,9 @@ const ENTRANCE_ALLOWED: readonly string[] = [
   'node D:\\work\\temrax\\scripts\\checked-gh.ts pr submit 7 --expected-head x',
   'git -C D:\\work\\temrax gate',
   'node scripts/x.ts --repository /srv/temrax --pull-request 7',
+  // A scope is no program, and another package of a scope called temrax is none either.
+  'npx @temrax gate',
+  'npx @temrax/other-tool gate',
   // A mark of the other family inside a quote closes nothing: the separator stays quoted text.
   `pnpm exec echo "it's; temrax gate"`,
   `pnpm exec echo ${LQ}it${RS}s; temrax gate${RQ}`,
