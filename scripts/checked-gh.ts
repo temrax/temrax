@@ -499,9 +499,12 @@ export const SUBMIT_QUERY =
   BASE_CONFIG_PATH +
   '") { object { ... on Blob { text isTruncated } } } } } } } } }';
 
+// The enqueue selects the entry's head, which `enqueuedHeadOf` reads. It is the text of
+// `@temrax/vcs-github`'s mutation; this script loads no workspace package, so a test holds the two
+// equal and ties each query's selection to its reader.
 export const ENQUEUE_MUTATION =
   'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
-  '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { position } } }';
+  '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { headCommit { oid } } } }';
 
 /** What GitHub says about the pull request to submit. */
 export interface SubmitState {
