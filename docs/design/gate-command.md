@@ -40,14 +40,19 @@ The options are an allow-list. None of them answers for a check.
 3. The tips of `snapshotRefs` are read (T0). Then `judgeGate` runs with the local evidence store, the
    journal folder, the installed adapter bound to the merge tree and the router's view of a pair
    (`readJobView` and the released paths; a view that cannot be built makes that record's validity
-   unknown).
-4. The decision's report (`renderGateReport`) is published through `Vcs.report` in every mode. If
-   the adapter refuses the report, the command exits 2 with `report_failed` and nothing merges.
-5. The command merges only when all of these hold: the answer is `decided`, the effect level is
-   `required`, the decision is `merge`, the answer is `current`, and the tips read again right
-   before the merge equal T0. The merge is `Vcs.merge` with the base, head and tree of the decision
-   record. An open decision that is not current is judged again, at most three judgements in all;
-   then the command exits 2 with `not_current`.
+   unknown). A tips read that fails does not stop the run: it counts as tips that moved, so it never
+   lets a merge through.
+4. An open decision is a decision `merge` of a required gate. When the answer is open but not
+   `current`, or T0 could not be read, the decision is judged again before anything is published.
+5. Otherwise the decision's report (`renderGateReport`) is published through `Vcs.report`, in every
+   mode. If the adapter refuses the report, the command exits 2 with `report_failed` and nothing
+   merges. A decision that is not open ends the run here: `block` exits 1, an observing decision
+   exits 0.
+6. For an open decision the tips are read again right before the merge. When they differ from T0,
+   or cannot be read, the decision is judged again; its report stays published. When they equal T0,
+   the command calls `Vcs.merge` with the base, head and tree of the decision record.
+7. A run judges at most three times. When the third judgement does not reach the merge, the command
+   exits 2 with `not_current`; that line carries the last decision and no report status.
 
 **Exit codes**, as for `route` and `review`:
 
@@ -83,12 +88,15 @@ The acceptance is interactive only. No option names an account, gives an answer 
 of the question, so each such option is refused as `invalid_option`.
 
 1. Without a terminal (standard input and standard error both terminals) the command exits 3 with
-   `terminal_required` before it reads anything.
+   `terminal_required` before it reads anything, its command line included: with no terminal an
+   answering option gives `terminal_required` too.
 2. Each named surface must be a surface of the contract head; otherwise the command exits 3 before
-   it asks.
+   it asks: `surface_unknown` for an ID the head does not declare, `invalid_option` for a value that
+   is no surface ID, `missing_option` without `--surface`.
 3. The terminal shows the repository, the pull request, the head, its tree, the contract's package
    and digest, and each named surface with its mode and its image at the head.
-4. The approver types the account. An empty line or the end of input exits 1 with `not_accepted`.
+4. The approver types the account. White space around it is removed. An empty line, a line of only
+   white space, or the end of input (an interrupt included) exits 1 with `not_accepted`.
 5. `writeAcceptance` computes the tree and the images again, checks the account against the base's
    `mergeGovernance.approvers` (ignoring case) and writes the record with provenance
    `interactive-text-rule` and the host clock's time. Written: exit 0 with the record's digest,
