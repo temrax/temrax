@@ -22,7 +22,7 @@ import {
   CI_WORKFLOW,
   CommandRefused,
   ENQUEUE_MUTATION,
-  enqueuedHeadOf,
+  enqueuedEntryOf,
   planCall,
   gateStageOf,
   readSubmitAnswer,
@@ -215,7 +215,7 @@ function fixture(
           stdout:
             options.enqueueAnswer?.(head) ??
             JSON.stringify({
-              data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } } } },
+              data: { enqueuePullRequest: { mergeQueueEntry: { id: `MQE_${head.slice(0, 8)}` } } },
             }),
         };
       },
@@ -622,7 +622,7 @@ test('submit: a ready pull request is only enqueued; a failed ready step enqueue
 
 test('submit: the same head again is a no-op; a merged pull request changes nothing', (t) => {
   const queued = fixture(t, {
-    readSubmit: () => submitAnswer({ mergeQueueEntry: { headCommit: { oid: COMMIT } } }),
+    readSubmit: () => submitAnswer({ mergeQueueEntry: { id: 'MQE_kwDOAbc123' } }),
     // Even with a red admission now: the queued head is not enqueued again or taken out.
     jobs: () => jobsAnswer('completed', 'failure'),
   });
@@ -638,7 +638,6 @@ test('submit: the same head again is a no-op; a merged pull request changes noth
 test('submit: another head, on the pull request or in the queue, is refused before any write', (t) => {
   const refusals: ReadonlyArray<readonly [string, Record<string, unknown>]> = [
     ['head moved', { headRefOid: OTHER_COMMIT }],
-    ['other head queued', { mergeQueueEntry: { headCommit: { oid: OTHER_COMMIT } } }],
     ['closed', { state: 'CLOSED' }],
     ['other base', { baseRefName: 'release' }],
   ];
@@ -656,7 +655,8 @@ test('submit: an unreadable answer blocks; options are exact; there is no admin 
     submitAnswer({ id: 'MDExO..' }),
     submitAnswer({ headRefOid: 'abc' }),
     submitAnswer({ isDraft: 'false' }),
-    submitAnswer({ mergeQueueEntry: { headCommit: {} } }),
+    submitAnswer({ mergeQueueEntry: { id: 7 } }),
+    submitAnswer({ mergeQueueEntry: {} }),
     submitAnswer({ mergeQueueEntry: undefined }),
     submitAnswer({ headRefName: undefined }),
     submitAnswer({ headRepository: {} }),
@@ -1063,12 +1063,15 @@ test('submit: every answer is read exactly; a doubled key, a malformed job or a 
   // The enqueue's answer must name the expected head; anything else is no submission.
   for (const answer of [
     JSON.stringify({
-      data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: OTHER_COMMIT } } } },
+      data: { enqueuePullRequest: { mergeQueueEntry: null } },
+    }),
+    JSON.stringify({
+      data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: COMMIT } } } },
     }),
     JSON.stringify({ data: null }),
     JSON.stringify({
       data: {
-        enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: COMMIT } }, extra: true },
+        enqueuePullRequest: { mergeQueueEntry: { id: 'MQE_kwDOAbc123' }, extra: true },
       },
     }),
     '',
@@ -1108,15 +1111,53 @@ test('each GraphQL text selects what its reader reads, and the enqueue is the ad
     base: 'main',
     headBranch: 'claude/topic',
     headRepository: 'o/r',
-    queuedHead: BASE_TIP,
+    queued: true,
     baseTip: BASE_TIP,
     baseConfig: config,
   });
   // The enqueue's answer, built from its selection, names the head the submit confirms.
-  assert.equal(enqueuedHeadOf(answerFor(ENQUEUE_MUTATION, { oid: COMMIT })), COMMIT);
+  assert.equal(enqueuedEntryOf(answerFor(ENQUEUE_MUTATION, { id: 'MQE_kwDOAbc123' })), true);
   assert.equal(ENQUEUE_MUTATION, ADAPTER_ENQUEUE_MUTATION);
   // Its twin: the earlier selection of the entry's position names no head, so the submit that sent
   // it could never confirm the head it had enqueued.
-  const position = ENQUEUE_MUTATION.replace('headCommit { oid }', 'position');
-  assert.equal(enqueuedHeadOf(answerFor(position, { position: 1 })), null);
+  for (const [selection, leaves] of [
+    ['position', { position: 1 }],
+    ['headCommit { oid }', { oid: COMMIT }],
+  ] as const) {
+    const earlier = ENQUEUE_MUTATION.replace(
+      'mergeQueueEntry { id }',
+      `mergeQueueEntry { ${selection} }`,
+    );
+    assert.equal(enqueuedEntryOf(answerFor(earlier, leaves)), false, selection);
+  }
+});
+
+test('a queue entry names the merge group commit, not the head: the live shape is queued at the head', (t) => {
+  // Read live on 2026-12-08: a pull request in the queue at its head 1d4b708, whose entry's
+  // `headCommit` was dab2095, the commit of its merge-group run on the queue branch.
+  const head = '1d4b7087a62667059a36942aecbdb4a47e555e78';
+  const group = 'dab209516660ac89e42c7418a719fd37d2697051';
+  const submit = ['pr', 'submit', '7', '--expected-head', head];
+  const queued = fixture(t, {
+    readSubmit: () =>
+      submitAnswer({
+        headRefOid: head,
+        mergeQueueEntry: { id: 'MQE_kwDOAbc123', headCommit: { oid: group } },
+      }),
+  });
+  assert.equal(queued.run(submit), 0);
+  assert.ok(
+    queued.output.some((line) => /already in the merge queue at the expected head/.test(line)),
+  );
+  assert.equal(queued.calls.length, 0);
+  // Its twin: the same entry while the pull request's own head moved is refused before any write.
+  const moved = fixture(t, {
+    readSubmit: () =>
+      submitAnswer({
+        headRefOid: group,
+        mergeQueueEntry: { id: 'MQE_kwDOAbc123', headCommit: { oid: group } },
+      }),
+  });
+  assert.throws(() => moved.run(submit), CommandRefused);
+  assert.equal(moved.calls.length, 0);
 });

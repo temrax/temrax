@@ -18,7 +18,7 @@ import {
   branchName,
   decodeAnswer,
   ENQUEUE_MUTATION,
-  enqueuedHead,
+  enqueuedEntry,
   isMissingPull,
   READ_QUERY,
   readPullAnswer,
@@ -149,10 +149,8 @@ class GitHubAdapter implements Vcs {
     if ('conflict' in merged || merged.tree !== tree) throw new AdapterRefusal('tree_mismatch');
     // The state: repeats answer again only on a matching binding.
     if (pull.state === 'merged') return { outcome: 'merged', pull };
-    if (pull.state === 'queued') {
-      if (platform.queuedHead === head) return { outcome: 'enqueued', pull };
-      throw new AdapterRefusal('wrong_state');
-    }
+    // A queue entry is the entry of the pull request's head, which the binding matched.
+    if (pull.state === 'queued') return { outcome: 'enqueued', pull };
     if (pull.state !== 'ready') throw new AdapterRefusal('wrong_state');
     // The target: its branch, its tip, and a merge queue; never a direct merge.
     if (platform.branch !== this.target) throw new AdapterRefusal('wrong_target');
@@ -166,8 +164,8 @@ class GitHubAdapter implements Vcs {
       '-f',
       `head=${head}`,
     ]);
-    if (enqueuedHead(document) === head)
-      return { outcome: 'enqueued', pull: { ...pull, state: 'queued' } };
+    // `expectedHeadOid` binds the enqueue to the head: an entry in the answer is its entry.
+    if (enqueuedEntry(document)) return { outcome: 'enqueued', pull: { ...pull, state: 'queued' } };
     return this.afterRefusedEnqueue(id, base, head);
   }
 
@@ -175,8 +173,7 @@ class GitHubAdapter implements Vcs {
   private async afterRefusedEnqueue(id: number, base: string, head: string): Promise<MergeResult> {
     const platform = await this.snapshot(id);
     const pull = pullOf(id, platform);
-    if (pull.state === 'queued' && platform.queuedHead === head && pull.head === head)
-      return { outcome: 'enqueued', pull };
+    if (pull.state === 'queued' && pull.head === head) return { outcome: 'enqueued', pull };
     if (pull.head !== head) throw new AdapterRefusal('head_mismatch');
     if (pull.state !== 'merged' && pull.base !== base) throw new AdapterRefusal('stale_base');
     throw new AdapterRefusal('wrong_state');
@@ -200,13 +197,13 @@ function pullOf(id: number, platform: PlatformPull): PullRequest {
   }
   // An open pull request lands on the tip of its base branch, which must exist.
   if (platform.branchTip === null) throw new AdapterRefusal('invalid_record');
-  if (platform.queuedHead !== null && platform.draft) throw new AdapterRefusal('invalid_record');
+  if (platform.queued && platform.draft) throw new AdapterRefusal('invalid_record');
   return {
     version: 1,
     id,
     base: platform.branchTip,
     head: platform.head,
-    state: platform.queuedHead !== null ? 'queued' : platform.draft ? 'draft' : 'ready',
+    state: platform.queued ? 'queued' : platform.draft ? 'draft' : 'ready',
   };
 }
 

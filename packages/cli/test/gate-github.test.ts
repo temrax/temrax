@@ -225,7 +225,7 @@ test('the merge step enqueues through the GitHub adapter only at the decided hea
   const step = (vcsAnswer: string, tree: string) => {
     const github = platform({
       read: () => ok(vcsAnswer),
-      enqueue: (head) => ok(enqueueAnswer(head)),
+      enqueue: () => ok(enqueueAnswer()),
     });
     const vcs = githubVcs({
       repository: NAME,

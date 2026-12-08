@@ -25,14 +25,21 @@ exactly. Tests use recorded answers through the port; no test reaches the networ
 ## `read(id)`
 
 One GraphQL query reads the pull request (node ID, number, state, draft flag, head commit, base
-branch, the tip of the base branch, the parents of a merge commit, the merge queue entry's head) and
-whether the adapter's target branch has a merge queue.
+branch, the tip of the base branch, the parents of a merge commit, the ID of its merge queue entry)
+and whether the adapter's target branch has a merge queue.
 
 - `head` is the head commit.
 - `base` is the commit the merge lands on: the tip of the base branch now; for a merged pull request
   the first parent of its merge commit.
 - The state is `draft` (open, draft), `ready` (open, not queued), `queued` (open, with a queue entry)
   or `merged`. A closed pull request is `unknown_state`: the contract has no such state.
+- **A queue entry is the entry of the pull request's head.** The entry is read by its ID only. Its
+  `headCommit` is not the pull request's head but the merge group's commit, the commit that lands
+  (checked live: a pull request queued at its head had an entry whose `headCommit` was the group
+  commit of its merge-group run). The enqueue binds the entry to the head (`expectedHeadOid`), and
+  a head that moves removes the pull request from the queue, so "queued at the head" means: an entry
+  exists and the pull request's own head is that head. The group commit is exactly the landed commit
+  a gate inside the queue run (team mode) needs; single-user mode does not read it.
 - A missing pull request is `missing_pr`: no pull request in the answer, and every error, if any, of
   type `NOT_FOUND`. Any other GraphQL error, a missing or malformed field, an open pull request
   whose base branch is gone, a merged one without a merge commit, and a draft in the queue are
@@ -71,19 +78,19 @@ In the order of the contract:
 2. The binding: a head other than the head now is `head_mismatch`. For a merged pull request, a base
    other than the commit it landed on is `base_mismatch`. The merge tree of the request's base and
    head is computed again; a conflict or another tree than the request's is `tree_mismatch`.
-3. The state: `merged` answers `merged` again, `queued` with the request's head answers `enqueued`
-   again; any state other than `ready` is `wrong_state`.
+3. The state: `merged` answers `merged` again, `queued` answers `enqueued` again (the binding
+   already matched the pull request's head); any state other than `ready` is `wrong_state`.
 4. The target: a base branch other than the adapter's target is `wrong_target`. For an open pull
    request the bound base is the tip of the target, so a target that moved is `stale_base`. A target
    without a merge queue is `queue_required`: **the adapter never merges directly**, because it
    cannot hold the platform to the bound tree.
 5. `enqueuePullRequest` with `expectedHeadOid` set to the head, so the platform refuses any other
-   head. The answer's entry must name the head: `enqueued`, with the state `queued`. Any other answer
-   is read again, and a refused read refuses with its reason. Then, in this order: an open pull
-   request in the queue whose head and queue entry's head are both the request's head is
-   `enqueued` (a merged one is not); a head other than
-   the request's is `head_mismatch` (a queue entry at the request's head does not change that); an open pull request whose
-   target tip is not the request's base is `stale_base`; anything else is `wrong_state`.
+   head. An answer that names a queue entry (its ID) is `enqueued`, with the state `queued`. Any
+   other answer (an error, or no entry) is read again, and a refused read refuses with its reason.
+   Then, in this order: an open pull request in the queue whose head is the request's head is
+   `enqueued` (a merged one is not); a head other than the request's is `head_mismatch`; an open
+   pull request whose target tip is not the request's base is `stale_base`; anything else is
+   `wrong_state`.
 
 A refusal at any step sends no enqueue. Every refusal of the read in step 1 refuses `merge` with its
 reason.
@@ -156,15 +163,18 @@ is passed through.
 4. Today's submit, in shared code, reading the pull request again, in this order: a merged pull
    request ends with nothing changed; one that is not open is refused; a base branch other than
    `main` is refused; a tip of the base branch other than the base of step 1 is refused; a head other
-   than the expected head is refused; a queue entry at another head is refused, and one at the
-   expected head ends with nothing changed; a merging account whose name hits the search list is
-   refused; a draft is marked ready (a failed call ends there with its exit); the admission
-   `ci-gate` of the expected head must be green within the wait, or the submit is refused.
+   than the expected head is refused; a pull request in the queue (an entry, whose pull request is
+   at the expected head as just checked) ends with nothing changed, and one not in the queue goes on;
+   a merging account whose name hits the search list is refused; a draft is marked ready (a failed
+   call ends there with its exit); the admission `ci-gate` of the expected head must be green within
+   the wait, or the submit is refused.
 5. The pinned `temrax gate --vcs github` runs. Its output line and exit are recorded; an observing
    gate never blocks, so the enqueue follows whatever it answered, a gate that could not start
    included.
-6. The expected head is enqueued with `expectedHeadOid`. The output is one JSON line: pin, base, the
-   gate's line and exit, and the submit's exit.
+6. The expected head is enqueued with `expectedHeadOid`; an answer that names a queue entry (its ID)
+   confirms it, and any other answer exits 2 without reporting an enqueue (the call was sent: read
+   the queue before any retry). The output is one JSON line: pin, base, the gate's line and exit, and
+   the submit's exit.
 
 Exit codes: 3 for a refusal of steps 1 to 3, with nothing written and no gate run; otherwise the
 submit's: 0 enqueued, or nothing to change (merged, or queued at the expected head; no gate runs);

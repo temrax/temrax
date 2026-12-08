@@ -8,6 +8,7 @@ import { mergeTree } from '../src/git.ts';
 import { PlatformUnavailable } from '../src/github.ts';
 import {
   adapter,
+  ENTRY,
   enqueueAnswer,
   NODE,
   ok,
@@ -26,7 +27,7 @@ function setup(
     { headRefOid: world.head, baseRef: { target: { oid: world.base } }, ...pull },
     repository,
   );
-  const github = platform({ read: () => ok(answer), enqueue: (head) => ok(enqueueAnswer(head)) });
+  const github = platform({ read: () => ok(answer), enqueue: () => ok(enqueueAnswer()) });
   const vcs = adapter(github.runner, world.local);
   const request = { id: 7, base: world.base, head: world.head, tree: world.merged };
   return { world, github, vcs, request };
@@ -68,7 +69,7 @@ test('a moved head, a wrong tree and a conflict refuse the binding before any en
     headRefOid: clash.world.clash,
     baseRef: { target: { oid: clash.world.base } },
   });
-  const clashing = platform({ read: () => ok(answer), enqueue: (head) => ok(enqueueAnswer(head)) });
+  const clashing = platform({ read: () => ok(answer), enqueue: () => ok(enqueueAnswer()) });
   await assert.rejects(
     adapter(clashing.runner, clash.world.local).merge({
       id: 7,
@@ -109,24 +110,24 @@ test('the state: draft refused; queued at the head and merged answer again only 
   const queuedAnswer = pullAnswer({
     headRefOid: atHead.world.head,
     baseRef: { target: { oid: atHead.world.base } },
-    mergeQueueEntry: { headCommit: { oid: atHead.world.head } },
+    mergeQueueEntry: ENTRY,
   });
   const again = platform({ read: () => ok(queuedAnswer) });
   assert.equal(
     (await adapter(again.runner, atHead.world.local).merge(atHead.request)).outcome,
     'enqueued',
   );
-  // A queue entry at another head is no repeat of this request.
+  // A queued pull request whose head moved is no repeat of this request: the binding refuses.
   const otherEntry = pullAnswer({
-    headRefOid: atHead.world.head,
+    headRefOid: atHead.world.fork,
     baseRef: { target: { oid: atHead.world.base } },
-    mergeQueueEntry: { headCommit: { oid: atHead.world.fork } },
+    mergeQueueEntry: ENTRY,
   });
   await assert.rejects(
     adapter(platform({ read: () => ok(otherEntry) }).runner, atHead.world.local).merge(
       atHead.request,
     ),
-    { reason: 'wrong_state' },
+    { reason: 'head_mismatch' },
   );
   // A merged request answers `merged` for the commit it landed on, and refuses another base.
   const landed = setup(t);
@@ -168,7 +169,7 @@ test('an enqueue answer that names no entry at the head is read again', async (t
     pullAnswer({
       headRefOid: world.head,
       baseRef: { target: { oid: world.base } },
-      mergeQueueEntry: { headCommit: { oid: world.head } },
+      mergeQueueEntry: ENTRY,
     }),
   );
   assert.equal((await adapter(queued.runner, world.local).merge(request)).outcome, 'enqueued');
@@ -185,10 +186,10 @@ test('an enqueue answer that names no entry at the head is read again', async (t
   ];
   for (const [after, reason] of cases)
     await assert.rejects(adapter(refused(after).runner, world.local).merge(request), { reason });
-  // An enqueue that names another head is no enqueue of this one.
+  // An enqueue answer without a queue entry is no enqueue.
   const other = platform({
-    read: (count) => ok(count === 1 ? open : open),
-    enqueue: () => ok(enqueueAnswer(world.fork)),
+    read: () => ok(open),
+    enqueue: () => ok(JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: null } } })),
   });
   await assert.rejects(adapter(other.runner, world.local).merge(request), {
     reason: 'wrong_state',
@@ -200,7 +201,7 @@ test('an enqueue answer that names no entry at the head is read again', async (t
       ok(
         JSON.stringify({
           data: {
-            enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } }, extra: 1 },
+            enqueuePullRequest: { mergeQueueEntry: ENTRY, extra: 1 },
           },
         }),
       ),

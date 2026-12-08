@@ -255,7 +255,7 @@ function desk(
         return {
           status: 0,
           stdout: JSON.stringify({
-            data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } } } },
+            data: { enqueuePullRequest: { mergeQueueEntry: { id: `MQE_${head.slice(0, 8)}` } } },
           }),
         };
       },
