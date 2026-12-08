@@ -60,8 +60,10 @@ Binding and family are checked on records only, never on comment text (REQ-GATE-
 
 Per required assignment, with the roles whose policy is `other-model` last:
 
-1. A role without any received record is `assignment_missing`. A role with both verdicts and results
-   is `kinds_mixed`. Records of one role that share a round give `round_conflict`, each.
+1. A record received twice, under one digest, is one record. A role without any received record is
+   `assignment_missing`. A role with both verdicts and results is `kinds_mixed`, and nothing else of
+   the role is checked. Otherwise records of the role that share a round, in any round, give
+   `round_conflict`, each; then no record of the role decides or counts.
 2. The record of the highest round alone decides; an earlier round never counts, even when it is
    still effective. Each failing check below gives its reason, with the role and the record:
    - `binding_mismatch`: the record is bound to another repository or pull request;
@@ -77,10 +79,14 @@ Per required assignment, with the roles whose policy is `other-model` last:
 3. For a verdict, the family rule on the record: `eligibleUse({ role, authors, used, firstReviews },
 config)` of `@temrax/review`, built on the eligibility rule the assignment uses. `used` must be an
    entry of the role's list in the base configuration with the same provider, family and model; an
-   override's list does not count. `role_unconfigured`: the role has no family policy or no list.
-   `first_review_missing`: the role's policy is `other-model` and no first review counted. Any other
-   ineligible use is `family_ineligible`. A use eligible only through the single-family mark counts
-   and is disclosed `same-family-review`.
+   override's list does not count. The rule gives at most one reason, the first that applies in
+   this order: `role_unconfigured`, the configuration is older than version 5 or the role has no
+   family policy or no list; `first_review_missing`, the role's policy is `other-model` and no first
+   review counted; `family_ineligible`, any other ineligible use (an author set without an author, an
+   author whose family no configured profile has or whose model a profile has under another family,
+   a used profile outside the list, or a skip of
+   the eligibility rule). A use eligible only through the single-family mark counts and is disclosed
+   `same-family-review`.
 4. A record counts when it gave no reason. `counted` and the disclosures take counted records only.
    Received records of roles outside the required set change nothing.
 
@@ -102,6 +108,11 @@ At the level of the delivery:
 - `verify_contract_mismatch`: the green record is bound to another contract digest.
 - `acceptance_missing`: one per required surface. Nothing satisfies it here; the acceptance
   judgement replaces this reason.
+
+These reasons name no role. `record` names the record the reason is about: the contract head's
+digest (`contract.digest`) for the two contract reasons, the green record's digest for the three
+verify reasons of a present green record, and `null` for the others. `surface` is the surface's ID
+for `acceptance_missing` and `null` otherwise.
 
 Reasons take the form of the gate decision record `{ code, role, surface, record }`, unique and
 sorted by code, role, surface and record with `null` first. `verify` is the green record's digest

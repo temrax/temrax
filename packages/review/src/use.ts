@@ -54,6 +54,10 @@ export function eligibleUse(use: RecordedUse, config: EffectiveConfig): UseEligi
     return ineligible(
       role.reason.code === 'role_without_policy' ? 'role_without_policy' : 'role_unassigned',
     );
+  // In the order of the note: the role, the first reviews, then the authors, the list and the rule.
+  const firstReviews: readonly (ReviewedModel | null)[] =
+    role.policy === 'other-model' ? use.firstReviews : [null];
+  if (firstReviews.length === 0) return ineligible('first_review_missing');
   if (!use.authors.some((author) => author.kind === 'author')) return ineligible('author_missing');
   if (use.authors.some((author) => unknownAuthor(config, author) !== null))
     return ineligible('author_unknown');
@@ -66,9 +70,6 @@ export function eligibleUse(use: RecordedUse, config: EffectiveConfig): UseEligi
       entry.model === used.model,
   );
   if (!listed) return ineligible('profile_unlisted');
-  const firstReviews: readonly (ReviewedModel | null)[] =
-    role.policy === 'other-model' ? use.firstReviews : [null];
-  if (firstReviews.length === 0) return ineligible('first_review_missing');
   let disclosure: Disclosure = null;
   for (const firstReview of firstReviews) {
     const { eligible, skipped } = judgeEntries({
