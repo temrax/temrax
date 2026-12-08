@@ -72,7 +72,7 @@ export async function readReports(directory: string, tree: string): Promise<Stor
   const listing = checked(await git(directory, ['ls-tree', '-z', tree]));
   if (listing === '') return [];
   if (!listing.endsWith('\0')) throw new AdapterRefusal('invalid_record');
-  return listing
+  const reports = listing
     .slice(0, -1)
     .split('\0')
     .map((entry) => {
@@ -80,6 +80,10 @@ export async function readReports(directory: string, tree: string): Promise<Stor
       if (!match) throw new AdapterRefusal('invalid_record');
       return { blob: match[1]!, record: match[2]! };
     });
+  // One blob per reported record: a record named twice is no reports tree.
+  if (new Set(reports.map((entry) => entry.record)).size !== reports.length)
+    throw new AdapterRefusal('invalid_record');
+  return reports;
 }
 
 export async function writeTree(directory: string, record: PullRequest): Promise<string> {

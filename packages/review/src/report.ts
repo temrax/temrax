@@ -5,7 +5,8 @@
 import type { FamilyPolicy, FindingLevel } from '@temrax/core/config';
 import type { FindingLine } from '@temrax/router';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
-import type { DomainAnswer, DomainBlockCode } from './outcome.ts';
+import { verdictOutcome } from './outcome.ts';
+import type { DomainAnswer, DomainBlockCode, VerdictOutcome } from './outcome.ts';
 
 export type Locale = 'en' | 'de';
 export const LOCALES: readonly Locale[] = ['en', 'de'];
@@ -16,6 +17,7 @@ interface Labels {
   readonly verdictTitle: string;
   readonly resultTitle: string;
   readonly verdict: Record<Verdict['verdictLine'], string>;
+  readonly outcome: Record<VerdictOutcome, string>;
   readonly state: Record<RoleResult['state'], string>;
   readonly operation: Record<RoleResult['operation'], string>;
   readonly severity: Record<FindingLevel, string>;
@@ -49,6 +51,7 @@ const LABELS: Readonly<Record<Locale, Labels>> = {
     verdictTitle: 'Temrax review',
     resultTitle: 'Temrax role result',
     verdict: { 'VERDICT: APPROVE': 'approved', 'VERDICT: REQUEST_CHANGES': 'changes requested' },
+    outcome: { approve: 'no fix needed', changes: 'fixes needed' },
     state: { finished: 'finished', owner_needed: 'owner needed', blocked: 'blocked' },
     operation: { qa: 'QA', role: 'role' },
     severity: { blocker: 'Blocker', major: 'Major', minor: 'Minor' },
@@ -92,6 +95,7 @@ const LABELS: Readonly<Record<Locale, Labels>> = {
       'VERDICT: APPROVE': 'freigegeben',
       'VERDICT: REQUEST_CHANGES': 'Änderungen angefordert',
     },
+    outcome: { approve: 'keine Korrektur nötig', changes: 'Korrekturen nötig' },
     state: { finished: 'fertig', owner_needed: 'Owner nötig', blocked: 'blockiert' },
     operation: { qa: 'QA', role: 'Rolle' },
     severity: { blocker: 'Blocker', major: 'schwerwiegend', minor: 'geringfügig' },
@@ -180,7 +184,9 @@ export function renderReport(input: ReportInput): string {
   const field = labels.field;
   const title =
     record.kind === 'verdict'
-      ? `${labels.verdictTitle}: ${labels.verdict[record.verdictLine]}`
+      ? `${labels.verdictTitle}: ${labels.verdict[record.verdictLine]}; ${
+          labels.outcome[verdictOutcome(record, input.fixLevels).outcome]
+        }`
       : `${labels.resultTitle} (${labels.operation[record.operation]}): ${labels.state[record.state]}`;
   const effect =
     labels.effect[answer.effectLevel] + (answer.wouldBlock ? `; ${field.wouldBlock}` : '');

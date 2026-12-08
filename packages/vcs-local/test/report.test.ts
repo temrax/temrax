@@ -2,11 +2,12 @@
 // record in the request's reports tree, bound to the request's head now.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openLocalVcs, REPORT_BYTES } from '../src/local.ts';
+import { openLocalVcs, REPORT_BYTES, reportChange } from '../src/local.ts';
 import { fixture } from './fixture.ts';
 
 const RECORD = 'a'.repeat(64);
 const OTHER = 'b'.repeat(64);
+const PULL = 1;
 const ref = (id: number) => `refs/temrax/reports/${id}`;
 
 test('a report is kept as its record digest in the request reports tree; a repeat keeps the first text', async (t) => {
@@ -104,5 +105,60 @@ test('reports of two requests stay apart; a foreign entry in a reports tree is r
   git(['update-ref', ref(1), blob]);
   await assert.rejects(vcs.report(1, { head: pair.head, record: OTHER, body: 'x' }), {
     reason: 'invalid_record',
+  });
+});
+
+test('the report transaction publishes only while the request ref still names the checked state', async (t) => {
+  const { vcs, pair, git, commit } = await fixture(t);
+  await vcs.openDraft(pair);
+  const pullRef = `refs/temrax/pulls/${PULL}`;
+  const checked = git(['rev-parse', pullRef]).trim();
+  const tree = git(['mktree'], '').trim();
+  assert.equal(
+    reportChange(pullRef, checked, ref(PULL), undefined, tree),
+    `verify ${pullRef} ${checked}\ncreate ${ref(PULL)} ${tree}\n`,
+  );
+  assert.equal(
+    reportChange(pullRef, checked, ref(PULL), 'c'.repeat(40), tree),
+    `verify ${pullRef} ${checked}\nupdate ${ref(PULL)} ${tree} ${'c'.repeat(40)}\n`,
+  );
+  // The request moves between the check and the publication (a push to its head): Git refuses the
+  // whole transaction and the reports ref is not created.
+  const later = commit('later', pair.head);
+  const moved = JSON.stringify({ version: 1, ...pair, head: later, state: 'draft' }) + '\n';
+  const blob = git(['hash-object', '-w', '--stdin'], moved).trim();
+  git(['update-ref', pullRef, git(['mktree'], `100644 blob ${blob}\tpr.json\n`).trim()]);
+  assert.throws(() =>
+    git(['update-ref', '--stdin'], reportChange(pullRef, checked, ref(PULL), undefined, tree)),
+  );
+  assert.equal(git(['for-each-ref', ref(PULL)]), '');
+  // The adapter checks the moved request again: the old head is refused, the new one reported.
+  await assert.rejects(vcs.report(PULL, { head: pair.head, record: RECORD, body: 'x' }), {
+    reason: 'head_mismatch',
+  });
+  assert.deepEqual(await vcs.report(PULL, { head: later, record: RECORD, body: 'x' }), {
+    repeated: false,
+  });
+});
+
+test('a reports tree that names one record twice is refused, also for that record', async (t) => {
+  const { vcs, pair, git } = await fixture(t);
+  await vcs.openDraft(pair);
+  const blob = git(['hash-object', '-w', '--stdin'], 'first').trim();
+  const twice = git(
+    ['mktree'],
+    `100644 blob ${blob}\t${RECORD}.md\n100644 blob ${blob}\t${RECORD}.md\n`,
+  ).trim();
+  git(['update-ref', ref(PULL), twice]);
+  for (const record of [RECORD, OTHER])
+    await assert.rejects(vcs.report(PULL, { head: pair.head, record, body: 'x' }), {
+      reason: 'invalid_record',
+    });
+  assert.equal(git(['rev-parse', ref(PULL)]).trim(), twice);
+  // Its twin: the same record once is a reports tree, and reporting it again is a repeat.
+  const once = git(['mktree'], `100644 blob ${blob}\t${RECORD}.md\n`).trim();
+  git(['update-ref', ref(PULL), once]);
+  assert.deepEqual(await vcs.report(PULL, { head: pair.head, record: RECORD, body: 'x' }), {
+    repeated: true,
   });
 });

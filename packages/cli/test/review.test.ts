@@ -225,7 +225,7 @@ test(
     assert.equal(result.status, 'finished');
     const digest = (line.record as { digest: string }).digest;
     const report = reportOf(pull, digest);
-    assert.match(report, /^## Temrax review: approved\n/u);
+    assert.match(report, /^## Temrax review: approved; no fix needed\n/u);
     assert.ok(report.includes('- Findings: Blocker 0, Major 0, Minor 1 ('));
     assert.ok(report.includes('### Minor\n\n- FINDING: minor | in-scope | T1 | example.ts:1'));
     // The bound request named round 1 and its required items.

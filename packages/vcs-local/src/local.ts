@@ -21,6 +21,24 @@ export const REPORT_BYTES = 1 << 20;
 // How often a report is added again after another writer moved the reports ref first.
 const REPORT_ATTEMPTS = 3;
 
+/**
+ * The one transaction that publishes a report: the request ref must still name the state whose head
+ * was checked, and the reports ref moves by compare-and-set from `stored` (absent: created).
+ */
+export function reportChange(
+  pullRef: string,
+  pullStored: string,
+  reportsRef: string,
+  stored: string | undefined,
+  tree: string,
+): string {
+  const move =
+    stored === undefined
+      ? `create ${reportsRef} ${tree}`
+      : `update ${reportsRef} ${tree} ${stored}`;
+  return `verify ${pullRef} ${pullStored}\n${move}\n`;
+}
+
 function isReport(report: unknown): report is ReviewReport {
   if (!report || typeof report !== 'object') return false;
   const { head, record, body } = report as Record<string, unknown>;
@@ -144,9 +162,10 @@ class LocalAdapter implements LocalVcs {
     const ref = reportRef(id);
     if (!isReport(report)) throw new AdapterRefusal('invalid_input');
     const { head, record, body } = report;
-    const pull = (await this.snapshot(id)).record;
-    if (pull.head !== head) throw new AdapterRefusal('head_mismatch');
     for (let attempt = 0; attempt < REPORT_ATTEMPTS; attempt += 1) {
+      // The request as it is now: the transaction below publishes only while it stays so.
+      const pull = await this.snapshot(id);
+      if (pull.record.head !== head) throw new AdapterRefusal('head_mismatch');
       const stored = await refValue(this.directory, ref);
       const reports = stored === undefined ? [] : await readReports(this.directory, stored);
       if (reports.some((entry) => entry.record === record)) return { repeated: true };
@@ -157,12 +176,16 @@ class LocalAdapter implements LocalVcs {
         .map((entry) => `100644 blob ${entry.blob}\t${entry.record}.md\n`)
         .join('');
       const tree = checked(await git(this.directory, ['mktree'], listing)).trim();
-      const change =
-        stored === undefined ? `create ${ref} ${tree}\n` : `update ${ref} ${tree} ${stored}\n`;
+      const change = reportChange(pull.ref, pull.stored, ref, stored, tree);
       const result = await git(this.directory, ['update-ref', '--stdin'], change);
       if (result.code === 0) return { repeated: false };
-      // Only another writer's move is retried; a failure on an unmoved ref is Git's own.
-      if ((await refValue(this.directory, ref)) === stored) checked(result);
+      // Only another writer's move of either ref is retried (a moved request is checked again);
+      // a failure with both refs unmoved is Git's own.
+      if (
+        (await refValue(this.directory, ref)) === stored &&
+        (await refValue(this.directory, pull.ref)) === pull.stored
+      )
+        checked(result);
     }
     throw new AdapterRefusal('concurrent_edit');
   }

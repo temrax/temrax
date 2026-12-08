@@ -38,7 +38,7 @@ test('the English report shows the verdict, the binding, the counts per severity
   assert.equal(
     renderReport(input()),
     [
-      '## Temrax review: changes requested',
+      '## Temrax review: changes requested; fixes needed',
       '',
       '- Role: review-of-claude, round 2 of 2',
       '- Pull request: toy-org/toy-repo 7',
@@ -116,7 +116,7 @@ test('the German report shows the glossary displays; the stored identifiers are 
       disclosures: ['non-strict-read-review'],
     }),
   );
-  assert.match(text, /^## Temrax-Review: Änderungen angefordert\n/u);
+  assert.match(text, /^## Temrax-Review: Änderungen angefordert; Korrekturen nötig\n/u);
   assert.ok(text.includes('- Rolle: review-of-claude, Runde 2 von 2\n'));
   assert.ok(text.includes('- Wirkstufe: mitlaufend; würde sperren\n'));
   assert.ok(
@@ -175,4 +175,31 @@ test('disclosures: a counted non-strict read, and a same-family first review onl
     [],
   );
   assert.deepEqual(recordDisclosures(exampleResult, strict, 'any'), []);
+});
+
+test('the heading names the outcome under the fix levels: an approval with a finding to fix needs fixes', () => {
+  const approveMajor = verdictWith({
+    verdictLine: 'VERDICT: APPROVE',
+    findings: { blocker: 0, major: 1, minor: 0 },
+  });
+  const heading = (fields: Partial<ReportInput>) => renderReport(input(fields)).split('\n')[0];
+  assert.equal(heading({ record: approveMajor }), '## Temrax review: approved; fixes needed');
+  // Its twins: the same approval when majors are listed, not fixed; and one without findings.
+  assert.equal(
+    heading({ record: approveMajor, fixLevels: ['blocker'] }),
+    '## Temrax review: approved; no fix needed',
+  );
+  assert.equal(
+    heading({
+      record: verdictWith({
+        verdictLine: 'VERDICT: APPROVE',
+        findings: { blocker: 0, major: 0, minor: 0 },
+      }),
+    }),
+    '## Temrax review: approved; no fix needed',
+  );
+  assert.equal(
+    heading({ record: approveMajor, locale: 'de' }),
+    '## Temrax-Review: freigegeben; Korrekturen nötig',
+  );
 });
