@@ -22,16 +22,20 @@ import {
   CI_WORKFLOW,
   CommandRefused,
   ENQUEUE_MUTATION,
+  enqueuedHeadOf,
   planCall,
   gateStageOf,
   readSubmitAnswer,
   runCheckedGh,
   submitToQueue,
+  SUBMIT_QUERY,
   targetOfOrigin,
   type GatedSubmit,
   type GhSeams,
   type MergingAccount,
 } from '../checked-gh.ts';
+import { ENQUEUE_MUTATION as ADAPTER_ENQUEUE_MUTATION } from '../../packages/vcs-github/src/answers.ts';
+import { answerFor } from '../../packages/vcs-github/test/support/graphql-shape.ts';
 
 const CHECKED_GH = path.resolve(import.meta.dirname, '..', 'checked-gh.ts');
 const EXIT_FINDINGS = 1;
@@ -1077,4 +1081,42 @@ test('submit: every answer is read exactly; a doubled key, a malformed job or a 
   const confirmed = fixture(t);
   assert.equal(confirmed.run(SUBMIT), 0);
   assert.ok(confirmed.output.some((line) => /enqueued at the expected head/.test(line)));
+});
+
+test('each GraphQL text selects what its reader reads, and the enqueue is the adapter text', () => {
+  // The answer built from the submit query's own selection is read whole.
+  const config = configText({ component: 'router', stage: 'required' });
+  const state = readSubmitAnswer(
+    answerFor(SUBMIT_QUERY, {
+      id: 'PR_kwDOAbc123',
+      state: 'OPEN',
+      isDraft: false,
+      headRefOid: COMMIT,
+      baseRefName: 'main',
+      headRefName: 'claude/topic',
+      nameWithOwner: 'o/r',
+      oid: BASE_TIP,
+      text: config,
+      isTruncated: false,
+    }),
+  );
+  assert.deepEqual(state, {
+    id: 'PR_kwDOAbc123',
+    state: 'OPEN',
+    isDraft: false,
+    head: COMMIT,
+    base: 'main',
+    headBranch: 'claude/topic',
+    headRepository: 'o/r',
+    queuedHead: BASE_TIP,
+    baseTip: BASE_TIP,
+    baseConfig: config,
+  });
+  // The enqueue's answer, built from its selection, names the head the submit confirms.
+  assert.equal(enqueuedHeadOf(answerFor(ENQUEUE_MUTATION, { oid: COMMIT })), COMMIT);
+  assert.equal(ENQUEUE_MUTATION, ADAPTER_ENQUEUE_MUTATION);
+  // Its twin: the earlier selection of the entry's position names no head, so the submit that sent
+  // it could never confirm the head it had enqueued.
+  const position = ENQUEUE_MUTATION.replace('headCommit { oid }', 'position');
+  assert.equal(enqueuedHeadOf(answerFor(position, { position: 1 })), null);
 });
