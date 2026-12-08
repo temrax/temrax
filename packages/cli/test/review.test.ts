@@ -45,6 +45,14 @@ function reviewOnly(effectLevel: 'observing' | 'required') {
         model: MODEL,
         effort: 'high',
       },
+      // The authors' family and model: a declared author needs a profile of its family.
+      {
+        id: 'gpt-author',
+        provider: 'openai',
+        family: 'gpt',
+        model: 'gpt-example-1',
+        effort: 'high',
+      },
     ],
     credentials: { names: [{ provider: 'anthropic', name: KEY_NAME }] },
     review: {
