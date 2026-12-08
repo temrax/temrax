@@ -63,6 +63,8 @@ export interface GateWorldOptions {
   /** The base configuration; the gate is `required` unless it says otherwise. */
   readonly config?: ConfigOptions;
   readonly delivery?: Readonly<Record<string, string>>;
+  /** Further files of the base, such as a project a verify run can test. */
+  readonly files?: Readonly<Record<string, string>>;
   readonly contract?: ContractHeadV2;
   /** Open the adapter in queue mode: a merge enqueues. */
   readonly queue?: boolean;
@@ -147,6 +149,7 @@ export async function gateWorld(
   };
   writeFiles(work, {
     ...BASE_FILES,
+    ...options.files,
     'temrax.config.json': projectText({ gateEffect: 'required', ...options.config }),
   });
   const base = commit('Invented base');
