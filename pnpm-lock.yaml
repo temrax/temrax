@@ -30,7 +30,7 @@ importers:
         specifier: workspace:0.0.0
         version: link:../suite-format
       '@temrax/vcs-local':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../vcs-local
     devDependencies:
       '@temrax/resources':
@@ -115,7 +115,7 @@ importers:
         specifier: workspace:0.4.0
         version: link:../telemetry
       '@temrax/vcs-local':
-        specifier: workspace:0.0.0
+        specifier: workspace:0.4.0
         version: link:../vcs-local
       '@temrax/verify':
         specifier: workspace:0.4.0

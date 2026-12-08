@@ -1,8 +1,16 @@
 {
   "name": "@temrax/vcs-local",
-  "version": "0.0.0",
-  "private": true,
+  "version": "0.4.0",
   "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/temrax/temrax.git",
+    "directory": "packages/vcs-local"
+  },
+  "engines": {
+    "node": ">=24.12.0"
+  },
   "exports": {
     ".": "./src/local.ts",
     "./merge-command": "./src/merge.ts"
@@ -14,6 +22,7 @@
     "prepack": "node ../../scripts/build-package.ts"
   },
   "publishConfig": {
+    "access": "public",
     "exports": {
       ".": {
         "types": "./dist/src/local.d.ts",
