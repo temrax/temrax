@@ -13,6 +13,7 @@ export { decisionRecord, diffDigest } from './decision.ts';
 export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decision.ts';
 export { renderGateReport } from './report.ts';
 export { judgeGate } from './compose.ts';
+export { snapshotRefs } from './refs.ts';
 export type {
   GateAnswer,
   GateInput,

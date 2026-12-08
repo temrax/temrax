@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { homedir, tmpdir } from 'node:os';
 import { realpathSync } from 'node:fs';
+import { createInterface } from 'node:readline';
 import type { Transport } from '@temrax/router';
 import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
@@ -10,6 +11,14 @@ import type { NativeSlotSeams } from './native-slot.ts';
 export interface WslTarget {
   readonly executable: string;
   readonly distribution: string;
+}
+
+// The terminal the owner works at: `show` writes text for them to read, `ask` writes a question and
+// answers the one line they type, or `null` at the end of input. Nothing written here is the
+// command's output line.
+export interface Terminal {
+  show(text: string): void;
+  ask(question: string): Promise<string | null>;
 }
 
 export interface ShellAnswer {
@@ -45,6 +54,11 @@ export interface Host {
   // How `route` waits for the shared native job directory; the host's supervisor and clock when
   // absent.
   readonly nativeSlot?: NativeSlotSeams;
+  // The terminal of an interactive command, or `null` when standard input or standard error is no
+  // terminal. Absent: there is none.
+  readonly terminal?: () => Terminal | null;
+  // The host's clock; `Date` when absent.
+  readonly now?: () => Date;
 }
 
 const SHELL_MS = 60_000;
@@ -71,6 +85,32 @@ function runWslShell(target: WslTarget, script: string): Promise<ShellAnswer> {
   });
 }
 
+// The process's terminal: questions and text on standard error, answers from standard input. Only
+// when both are terminals, so a pipe or a file can never answer for the owner.
+function processTerminal(): Terminal | null {
+  if (process.stdin.isTTY !== true || process.stderr.isTTY !== true) return null;
+  return {
+    show: (text) => process.stderr.write(`${text}\n`),
+    ask: (question) =>
+      new Promise((resolve) => {
+        const lines = createInterface({
+          input: process.stdin,
+          output: process.stderr,
+          terminal: true,
+        });
+        let answered = false;
+        lines.once('close', () => {
+          if (!answered) resolve(null);
+        });
+        lines.question(question, (answer) => {
+          answered = true;
+          lines.close();
+          resolve(answer);
+        });
+      }),
+  };
+}
+
 export function processHost(): Host {
   return {
     platform: process.platform,
@@ -84,5 +124,7 @@ export function processHost(): Host {
     execution: (slot) => nativeExecution(slot),
     wslExecution: (options) => wslExecution(options),
     wslShell: runWslShell,
+    terminal: processTerminal,
+    now: () => new Date(),
   };
 }
