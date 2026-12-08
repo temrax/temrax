@@ -55,6 +55,7 @@ export {
 export {
   changedPaths,
   commonDirectory,
+  isAncestor,
   isWorkingTreeClean,
   refTips,
   resolveCommit,

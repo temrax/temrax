@@ -29,6 +29,7 @@
   "dependencies": {
     "@temrax/ci-github-actions": "workspace:0.4.0",
     "@temrax/core": "workspace:0.4.0",
+    "@temrax/gate": "workspace:0.4.0",
     "@temrax/observer": "workspace:0.4.0",
     "@temrax/pricing": "workspace:0.4.0",
     "@temrax/resources": "workspace:0.4.0",

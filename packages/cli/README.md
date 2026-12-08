@@ -1,6 +1,6 @@
 # The `temrax` command
 
-`temrax <command> [options]` is the primary contract of Temrax. This phase delivers six commands:
+`temrax <command> [options]` is the primary contract of Temrax. This phase delivers seven commands:
 
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
@@ -11,8 +11,10 @@
 - `verify` plans, approves and runs the verification of a checkout against its base.
 - `review` plans and runs the round of a review role on a pull request, writes its record and
   reports it.
+- `gate` decides a pull request, reports the decision and merges it when the gate allows;
+  `gate accept` records an approver's acceptance at a terminal.
 
-`gate` and `render` belong to later phases. They answer with
+`render` belongs to a later phase. It answers with
 the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
 from an unknown command (`unknown_command`) and from a failed run. `temrax` without a command
 prints the usage and exits 0.
@@ -254,6 +256,42 @@ authors file, the pull request, a blocked assignment), 4 an unexpected failure. 
 `refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
 line, the findings and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
 `reasons`, `wouldBlock`, `report`, `result` and `answer`.
+
+## `temrax gate`
+
+```text
+temrax gate --repository <bare repository> --repository-name <owner/name> --pull-request <n>
+            --contract <file> --green <digest> --checkout <worktree> [--git <file>]
+temrax gate accept --repository <bare repository> --repository-name <owner/name>
+            --pull-request <n> --contract <file> --surface <id> [--surface <id> ...] [--git <file>]
+```
+
+The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
+`--repository` is the bare repository of the local VCS adapter, which holds the pull request, its
+commits and every record. `--contract` is the contract head file `temrax verify` took; the operator
+names it, and the output names its package and digest (a text rule of single-user mode, see the
+note). `--green` is the green record of the delivery's verify run. `--checkout` is a worktree of the
+repository at the pull request's head, with nothing changed: the recheck reads its files.
+
+`gate` judges the pull request with the base's configuration and the stored records, writes the
+decision to `refs/temrax/decisions`, reports it on the pull request, and merges only an open decision
+of a required gate (`mergeGovernance.gate.effectLevel`) that is still current, bound to the base,
+head and tree the decision names. An observing gate records `would-merge` or `would-block` and never
+merges. There is no option that skips a check, and no command `merge`.
+
+`gate accept` runs only at a terminal. It shows the head, its tree, the contract and the images of
+the named surfaces, and the approver types the account. The record is written only for an account
+the base lists in `mergeGovernance.approvers`; no option can name the account or answer in advance.
+
+The exit codes are those of `route`: 0 merged, enqueued or an observing decision (accept: written);
+1 a block, or a merge the adapter refused on the request or its target such as `stale_base`
+(accept: not accepted or an unlisted account); 2 a refused composition, a decision that stayed not
+current over three judgements, a failed report or another adapter refusal (accept: a refused write);
+3 a refusal before any judgement (an option, the pull request, the checkout, the base, no terminal);
+4 an unexpected failure. The output line of `gate`: `command`, `exit`, `outcome` (`merged`,
+`enqueued`, `observed`, `blocked`, `merge_refused`, `refused`, `not_current`, `report_failed`),
+`pullRequest`, `base`, `head`, `tree`, `contract`, `green`, `decision`, `report`, `merge`, `reason`
+and `judgements`.
 
 ## `temrax doctor`
 

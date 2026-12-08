@@ -1,4 +1,5 @@
 import { doctor } from './doctor.ts';
+import { gateCommand } from './gate.ts';
 import type { Host } from './host.ts';
 import { observe } from './observe.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -8,8 +9,8 @@ import { route } from './route.ts';
 import { slot } from './slot.ts';
 import { verify } from './verify.ts';
 
-// The commands of the primary contract. `route`, `doctor`, `observe`, `slot`, `verify` and
-// `review` exist in this phase; the others belong to later phases and answer with a structured
+// The commands of the primary contract. `route`, `doctor`, `observe`, `slot`, `verify`, `review`
+// and `gate` exist in this phase; `render` belongs to a later phase and answers with a structured
 // refusal instead of a placeholder result.
 const COMMANDS = {
   route,
@@ -18,12 +19,12 @@ const COMMANDS = {
   slot,
   verify,
   review: reviewCommand,
-  gate: null,
+  gate: gateCommand,
   render: null,
 } as const;
 
 // The phase this build of the CLI delivers.
-export const PHASE = 'P4';
+export const PHASE = 'RG';
 
 type CommandName = keyof typeof COMMANDS;
 
@@ -37,9 +38,10 @@ export const USAGE = [
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
   '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
   '  review   status and run: the round of a role on a pull request, its record and report',
+  '  gate     decide a pull request, report it and merge it when the gate allows; accept surfaces',
   '',
   'Commands of later phases (refused with command_not_in_phase):',
-  '  gate, render',
+  '  render',
   '',
   'See the CLI documentation of the temrax package for every option and exit code.',
 ].join('\n');

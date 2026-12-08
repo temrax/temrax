@@ -19,6 +19,9 @@ enforced), the non-promises, the qualified environments and the gaps.
 | The gate discloses each weaker guarantee in its result, its decision record and its report: "same-family review" when a counted first code review was eligible only through the explicitly configured single-family mode, "non-strict read review" when a counted review ran under the explicitly allowed non-strict read profile, and "observing: no merge guarantee" for every decision of an observing gate | Mechanics | [gate](docs/design/gate.md) |
 | An acceptance counts only from a listed approver and only for the accepted head, its tree, the contract and the image that lands | Mechanics | [gate](docs/design/gate.md) |
 | The person at the interactive `temrax gate accept` is the approver the acceptance names (single-user mode) | Text rule | [gate](docs/design/gate.md) |
+| In single-user mode `temrax gate` merges a pull request only on an open decision of a required gate judged in the same run and still current, through the VCS adapter bound to the decided base, head and tree; an observing gate never merges, and no option of the command skips a check | Mechanics | [gate command](docs/design/gate-command.md) |
+| `temrax gate accept` writes an acceptance only at a terminal, for the account typed there and only when the base lists it as an approver; no option names the account or answers in advance | Mechanics | [gate command](docs/design/gate-command.md) |
+| The operator names the delivery's contract to `temrax gate` (single-user mode); the gate checks that it is its package's latest authorized revision and the one the green record is bound to, not that it is the pull request's package | Text rule | [gate command](docs/design/gate-command.md) |
 
 ## 0.4.0
 
