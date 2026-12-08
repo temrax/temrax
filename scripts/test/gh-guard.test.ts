@@ -264,6 +264,9 @@ const ENTRANCE_ALLOWED: readonly string[] = [
   'node D:\\work\\temrax\\scripts\\checked-gh.ts pr submit 7 --expected-head x',
   'git -C D:\\work\\temrax gate',
   'node scripts/x.ts --repository /srv/temrax --pull-request 7',
+  // A mark of the other family inside a quote closes nothing: the separator stays quoted text.
+  `pnpm exec echo "it's; temrax gate"`,
+  `pnpm exec echo ${LQ}it${RS}s; temrax gate${RQ}`,
 ];
 
 test('refused: every form in the table is denied', () => {
