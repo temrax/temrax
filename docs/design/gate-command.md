@@ -42,8 +42,9 @@ The options are an allow-list. None of them answers for a check.
    (`readJobView` and the released paths; a view that cannot be built makes that record's validity
    unknown). A tips read that fails does not stop the run: it counts as tips that moved, so it never
    lets a merge through.
-4. An open decision is a decision `merge` of a required gate. When the answer is open but not
-   `current`, or T0 could not be read, the decision is judged again before anything is published.
+4. An open decision is a decision `merge` of a required gate. When an open decision is not
+   `current`, or is open while T0 could not be read, it is judged again before anything is
+   published. A decision that is not open is never judged again.
 5. Otherwise the decision's report (`renderGateReport`) is published through `Vcs.report`, in every
    mode. If the adapter refuses the report, the command exits 2 with `report_failed` and nothing
    merges. A decision that is not open ends the run here: `block` exits 1, an observing decision
@@ -51,8 +52,9 @@ The options are an allow-list. None of them answers for a check.
 6. For an open decision the tips are read again right before the merge. When they differ from T0,
    or cannot be read, the decision is judged again; its report stays published. When they equal T0,
    the command calls `Vcs.merge` with the base, head and tree of the decision record.
-7. A run judges at most three times. When the third judgement does not reach the merge, the command
-   exits 2 with `not_current`; that line carries the last decision and no report status.
+7. A run judges at most three times. When the third judgement would be judged again under step 4
+   or 6, the command exits 2 with `not_current`; that line carries the last decision and no report
+   status. Any other answer of the third judgement ends the run as in steps 5 and 6.
 
 **Exit codes**, as for `route` and `review`:
 
