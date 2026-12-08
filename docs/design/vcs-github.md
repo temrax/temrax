@@ -76,8 +76,10 @@ In the order of the contract:
    cannot hold the platform to the bound tree.
 5. `enqueuePullRequest` with `expectedHeadOid` set to the head, so the platform refuses any other
    head. The answer's entry must name the head: `enqueued`, with the state `queued`. Any other answer
-   is read again, and a refused read refuses with its reason. Then, in this order: queued at the
-   head is `enqueued`; a head other than the request's is `head_mismatch`; an open pull request whose
+   is read again, and a refused read refuses with its reason. Then, in this order: an open pull
+   request in the queue whose head and queue entry's head are both the request's head is
+   `enqueued` (a merged one is not); a head other than
+   the request's is `head_mismatch` (a queue entry at the request's head does not change that); an open pull request whose
    target tip is not the request's base is `stale_base`; anything else is `wrong_state`.
 
 A refusal at any step sends no enqueue. Every refusal of the read in step 1 refuses `merge` with its
@@ -143,9 +145,11 @@ is passed through.
    records repository, or the records repository inside it, exits 3 with `tool_inside_repository`.
 3. The stage, from the configuration at the base (unreadable: `config_unreadable`): the stage plan's
    last `gate` record must be `observing`, and `mergeGovernance.gate.effectLevel` must be `observing`
-   explicitly. `required` exits 3 with `gate_required_unsupported` (a required gate needs the
-   queue-run binding of team mode); no record or another stage exits 3 with `gate_not_in_use`;
-   another or no effect level exits 3 with `gate_not_observing`.
+   explicitly. The stage record is checked first: a last `gate` record in `required` exits 3 with
+   `gate_required_unsupported` (a required gate needs the queue-run binding of team mode), and no
+   record or another stage exits 3 with `gate_not_in_use`. Only then the effect level: with an
+   `observing` record, an effect level other than `observing`, `required` included, or none exits 3
+   with `gate_not_observing`.
 4. Today's submit, in shared code, reading the pull request again, in this order: a merged pull
    request ends with nothing changed; one that is not open is refused; a base branch other than
    `main` is refused; a tip of the base branch other than the base of step 1 is refused; a head other
