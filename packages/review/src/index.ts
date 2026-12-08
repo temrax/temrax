@@ -1,6 +1,8 @@
 export { assignReview, releasedPaths } from './assignment.ts';
 export { checkUsedProfile } from './used-profile.ts';
 export { MAX_AUTHORS } from './input.ts';
+export { readVerdicts, writeVerdict } from './verdict.ts';
+export { verdictValidity } from './validity.ts';
 export { domainAnswer, readProfileStanding, recordReasons, verdictOutcome } from './outcome.ts';
 export type {
   DomainAnswer,
@@ -29,3 +31,18 @@ export type {
   UsedProfile,
   UsedReviewer,
 } from './types.ts';
+export type {
+  CurrentReview,
+  ReviewedPullRequest,
+  StaleCause,
+  StaleReason,
+  Validity,
+  VerdictInput,
+  VerdictRead,
+  VerdictReadRefusalCode,
+  VerdictRefusalCode,
+  VerdictRefused,
+  VerdictsRead,
+  VerdictWrite,
+  VerdictWritten,
+} from './verdict-types.ts';

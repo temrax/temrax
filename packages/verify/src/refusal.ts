@@ -10,6 +10,7 @@ export type VerifyRefusalCode =
   | 'candidate_source'
   | 'unresolvable_source'
   | 'marker_store_broken'
+  | 'governance_store_broken'
   | 'invalid_marker';
 
 export class VerifyRefusal extends Error {
