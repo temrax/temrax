@@ -60,11 +60,16 @@ const RUNNERS = new Set([
   'call',
   'start',
 ]);
-// Shells whose later words are command lines of their own.
+// Shells: they run the command their later words form, and each later word may be a command line
+// of its own (`bash -c "..."`).
 const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell', 'cmd']);
-// The forms of the Temrax CLI program: the installed names, and the entry file of a checkout.
+// The forms of the Temrax CLI program: the installed names (bare or as the last part of a path),
+// and the entry file of a checkout or of the installed package.
 const CLI_NAMES = new Set(['temrax', 'temrax.cmd', 'temrax.exe', 'temrax.ps1']);
-const CLI_ENTRIES = ['/cli/src/main.ts', '/cli/dist/src/main.js', '/node_modules/.bin/temrax'];
+const CLI_ENTRIES = ['/cli/src/main.ts', '/cli/dist/src/main.js', '/temrax/dist/src/main.js'];
+// Quotation marks by family: PowerShell closes a quote with any mark of the family that opened it.
+const DOUBLE_QUOTES = new Set([0x22, 0x201c, 0x201d, 0x201e, 0x201f]);
+const SINGLE_QUOTES = new Set([0x27, 0x2018, 0x2019, 0x201a, 0x201b]);
 
 // White space and every character that quotes, groups, separates or redirects in a common shell.
 // PowerShell also quotes with typographic quotation marks.
@@ -140,21 +145,25 @@ export function isAllowedReadCall(words: readonly string[]): boolean {
   return reads !== undefined && subcommand !== undefined && reads.has(subcommand);
 }
 
-const isTypographicQuote = (char: string) => {
+/** The quotation family of a character: a straight or typographic double or single mark. */
+function quoteFamily(char: string): ReadonlySet<number> | null {
   const code = char.codePointAt(0)!;
-  return code >= 0x2018 && code <= 0x201f;
-};
+  if (DOUBLE_QUOTES.has(code)) return DOUBLE_QUOTES;
+  if (SINGLE_QUOTES.has(code)) return SINGLE_QUOTES;
+  return null;
+}
 
 /**
- * The command segments of a line as words: quotes removed (quoted text stays one word), split at
- * white space and, outside quotes, at the characters that end a segment.
+ * The command segments of a line as words: quotes removed (quoted text stays one word; a quote
+ * opened by a straight or typographic mark closes with any mark of its family, as in PowerShell),
+ * split at white space and, outside quotes, at the characters that end a segment.
  */
 export function segmentsOf(line: string): string[][] {
   const segments: string[][] = [];
   let words: string[] = [];
   let word = '';
   let started = false;
-  let quote: string | null = null;
+  let quote: ReadonlySet<number> | null = null;
   const endWord = () => {
     if (started) words.push(word);
     word = '';
@@ -166,13 +175,12 @@ export function segmentsOf(line: string): string[][] {
     words = [];
   };
   for (const char of line) {
+    const family = quoteFamily(char);
     if (quote !== null) {
-      if (char === quote) quote = null;
+      if (family === quote) quote = null;
       else word += char;
-    } else if (char === '"' || char === "'") {
-      quote = char;
-      started = true;
-    } else if (isTypographicQuote(char)) {
+    } else if (family !== null) {
+      quote = family;
       started = true;
     } else if (SEGMENT_ENDS.has(char)) {
       endSegment();
@@ -193,13 +201,16 @@ function programName(word: string): string {
   return base.replace(/\.(?:exe|cmd)$/u, '');
 }
 
-/** Whether a word names the Temrax CLI: an installed name or a checkout's entry file. */
+/**
+ * Whether a word names the Temrax CLI: an installed name, bare, as a package specifier or as the
+ * last part of a path, or an entry file. A folder that is merely called `temrax` matches too; the
+ * guard then refuses only when `gate` or `review run` follows it, a cheap false positive.
+ */
 function isCliWord(word: string): boolean {
   const path = word.replaceAll('\\', '/').toLowerCase();
   if (CLI_ENTRIES.some((entry) => path.endsWith(entry) || path === entry.slice(1))) return true;
-  // A bare name or a package specifier; a folder that happens to be called `temrax` is no program.
   const name = path.includes('/') ? path.split('/').at(-1)! : path.replace(/@[^@]*$/u, '');
-  return CLI_NAMES.has(name) && (!path.includes('/') || name !== 'temrax');
+  return CLI_NAMES.has(name);
 }
 
 export type Entrance = 'gate' | 'review run';
@@ -211,14 +222,14 @@ export function entranceOf(line: string, depth = 0): Entrance | undefined {
     if (start < 0) continue;
     const first = words[start]!;
     const program = programName(first);
-    if (SHELLS.has(program) && depth < 4) {
+    const shell = SHELLS.has(program);
+    // A shell's later words may each be a command line of their own (`bash -c "..."`).
+    if (shell && depth < 4)
       for (const inner of words.slice(start + 1)) {
         const found = entranceOf(inner, depth + 1);
         if (found !== undefined) return found;
       }
-      continue;
-    }
-    if (!isCliWord(first) && !RUNNERS.has(program)) continue;
+    if (!shell && !isCliWord(first) && !RUNNERS.has(program)) continue;
     for (let index = start; index < words.length; index += 1) {
       if (!isCliWord(words[index]!)) continue;
       const command = words[index + 1];

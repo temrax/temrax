@@ -143,6 +143,8 @@ const ALLOWED: readonly string[] = [
 // The entrances that would merge or count without the pinned tooling, each with the entrance the
 // guard names, and a twin that passes.
 const PIN = 'D:\\work\\example-pin\\pin-8\\packages\\cli\\src\\main.ts';
+// Typographic quotation marks, built from their code points.
+const [LQ, RQ, LS, RS] = [0x201c, 0x201d, 0x2018, 0x2019].map((code) => String.fromCharCode(code));
 const ENTRANCES: ReadonlyArray<readonly [string, string, 'gate' | 'review run', string]> = [
   [
     'the installed CLI',
@@ -216,9 +218,42 @@ const ENTRANCES: ReadonlyArray<readonly [string, string, 'gate' | 'review run', 
     'gate',
     'git commit -m "M5.6 temrax gate and temrax review run"',
   ],
+  // Review round 1: an installed program without an extension, the commands of a shell without
+  // quotes, and PowerShell's typographic quotes, which group a word as the straight ones do.
+  [
+    'round 1: a path without extension',
+    '/usr/local/bin/temrax gate',
+    'gate',
+    '/usr/local/bin/temrax route',
+  ],
+  [
+    'round 1: the installed package entry',
+    'node /usr/lib/node_modules/temrax/dist/src/main.js gate',
+    'gate',
+    'node /usr/lib/node_modules/temrax/dist/src/main.js doctor',
+  ],
+  ['round 1: cmd /c', 'cmd /c temrax gate accept', 'gate', 'cmd /c temrax verify run'],
+  [
+    'round 1: pwsh -Command without quotes',
+    'pwsh -Command temrax review run --role r',
+    'review run',
+    'pwsh -Command temrax review status --role r',
+  ],
+  [
+    'round 1: typographic quotes around the program',
+    `& ${LQ}C:\\Program Files\\nodejs\\temrax.cmd${RQ} gate`,
+    'gate',
+    `pnpm exec echo ${LQ}temrax gate${RQ}`,
+  ],
+  [
+    'round 1: a straight quote closed by a typographic one',
+    `& "C:\\Program Files\\nodejs\\temrax.cmd${RQ} review run`,
+    'review run',
+    `pnpm exec echo ${LS}temrax review run${RS}`,
+  ],
 ];
 
-// The pinned launchers and the starter pass, as does a folder that is merely called temrax.
+// The pinned launchers and the starter pass, as does a folder called temrax that no `gate` follows.
 const ENTRANCE_ALLOWED: readonly string[] = [
   'node D:\\work\\temrax\\scripts\\pinned-gate.ts --pull-request 7 --expected-head ' +
     'a'.repeat(40) +
@@ -228,7 +263,7 @@ const ENTRANCE_ALLOWED: readonly string[] = [
   'node scripts/pinned-review.ts --author claude --repository D:\\work\\temrax --base x',
   'node D:\\work\\temrax\\scripts\\checked-gh.ts pr submit 7 --expected-head x',
   'git -C D:\\work\\temrax gate',
-  'node scripts/x.ts --repository /srv/temrax gate',
+  'node scripts/x.ts --repository /srv/temrax --pull-request 7',
 ];
 
 test('refused: every form in the table is denied', () => {
