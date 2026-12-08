@@ -774,7 +774,7 @@ test('no tag other than the version of the release set publishes the workspace',
   const version = set[0]?.manifest.version as string;
   // One lockstep version, no private package, and no package outside the set is in it.
   assert.ok(set.every(({ manifest }) => manifest.version === version && manifest.private !== true));
-  assert.ok(set.every(({ manifest }) => !/bench|suite-format|vcs-local/.test(manifest.name)));
+  assert.ok(set.every(({ manifest }) => !/bench|suite-format/.test(manifest.name)));
   const problems = checkTag('v0.0.0', set, changelog);
   assert.ok(problems.includes('0.0.0 is the unreleased workspace version'));
   assert.ok(problems.some((line) => line.includes('not 0.0.0')));

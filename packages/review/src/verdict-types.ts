@@ -1,6 +1,6 @@
 import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
 import type { JobResult, ViewBinding } from '@temrax/router';
-import type { ReadProfile, Verdict } from '@temrax/schema/governance';
+import type { ReadProfile, RoleResult, Verdict } from '@temrax/schema/governance';
 import type { Assigned, SwitchChain } from './types.ts';
 
 /** What a finished review job is bound to; values between Temrax modules. */
@@ -64,6 +64,30 @@ export interface VerdictsRead {
 }
 
 export type VerdictRead = VerdictsRead | VerdictRefused<VerdictReadRefusalCode>;
+
+/** What a finished QA or role job is bound to: the verdict's input and the job's operation. */
+export interface RoleResultInput extends VerdictInput {
+  readonly operation: 'qa' | 'role';
+}
+
+export interface RoleResultWritten {
+  readonly status: 'written';
+  readonly digest: string;
+  readonly record: RoleResult;
+  /** The store held this result already; nothing moved. */
+  readonly repeated: boolean;
+}
+
+/** The writer's refusals are the verdict writer's, with the same codes. */
+export type RoleResultWrite = RoleResultWritten | VerdictRefused;
+
+export interface RoleResultsRead {
+  readonly status: 'read';
+  /** Sorted by role and round. */
+  readonly results: readonly StoredGovernanceRecord<'role-result'>[];
+}
+
+export type RoleResultRead = RoleResultsRead | VerdictRefused<VerdictReadRefusalCode>;
 
 /** The pull request now, as the validity of a verdict is judged against it (REQ-REVIEW-006). */
 export interface CurrentReview {
