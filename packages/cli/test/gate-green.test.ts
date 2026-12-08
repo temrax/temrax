@@ -10,7 +10,7 @@ import { parseVerifyRecord } from '@temrax/schema/verify';
 import type { ContractHeadV2 } from '@temrax/schema/verify';
 import type { Host, Terminal } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
-import { screens } from '../../../gate/test/support/world.ts';
+import { screens } from '../../gate/test/support/world.ts';
 import { VERIFIED_PROJECT } from './support/claim-7.ts';
 import { APPROVER, gateWorld, git } from './support/gate-world.ts';
 import type { GateWorld } from './support/gate-world.ts';
