@@ -54,6 +54,34 @@ export async function readRecord(
   return decodeRecord(checked(await git(directory, ['cat-file', 'blob', match[1]])), id);
 }
 
+/** The reports of a request: a tree with one blob `<record digest>.md` per reported record. */
+export function reportRef(id: number): string {
+  if (!Number.isSafeInteger(id) || id <= 0) throw new AdapterRefusal('invalid_input');
+  return `refs/temrax/reports/${id}`;
+}
+
+export type StoredReport = Readonly<{ blob: string; record: string }>;
+
+const REPORT_ENTRY = /^100644 blob ([a-f0-9]{40})\t([a-f0-9]{64})\.md$/u;
+
+/** Every entry of a reports tree; anything else in it, or another object, is `invalid_record`. */
+export async function readReports(directory: string, tree: string): Promise<StoredReport[]> {
+  if (checked(await git(directory, ['cat-file', '-t', tree])).trim() !== 'tree') {
+    throw new AdapterRefusal('invalid_record');
+  }
+  const listing = checked(await git(directory, ['ls-tree', '-z', tree]));
+  if (listing === '') return [];
+  if (!listing.endsWith('\0')) throw new AdapterRefusal('invalid_record');
+  return listing
+    .slice(0, -1)
+    .split('\0')
+    .map((entry) => {
+      const match = REPORT_ENTRY.exec(entry);
+      if (!match) throw new AdapterRefusal('invalid_record');
+      return { blob: match[1]!, record: match[2]! };
+    });
+}
+
 export async function writeTree(directory: string, record: PullRequest): Promise<string> {
   const file = checked(
     await git(directory, ['hash-object', '-w', '--stdin'], JSON.stringify(record) + '\n'),
