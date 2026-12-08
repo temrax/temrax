@@ -2,7 +2,7 @@
 // record in the request's reports tree, bound to the request's head now.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { openLocalVcs, REPORT_BYTES, reportChange } from '../src/local.ts';
+import { localReportStore, openLocalVcs, REPORT_BYTES, reportChange } from '../src/local.ts';
 import { fixture } from './fixture.ts';
 
 const RECORD = 'a'.repeat(64);
@@ -161,4 +161,30 @@ test('a reports tree that names one record twice is refused, also for that recor
   assert.deepEqual(await vcs.report(PULL, { head: pair.head, record: RECORD, body: 'x' }), {
     repeated: true,
   });
+});
+
+test('the local report store of a platform adapter keeps the same reports tree with no request to bind', async (t) => {
+  const { directory, git } = await fixture(t);
+  const store = localReportStore(directory);
+  // No local request exists: the platform adapter that holds it checked the head before.
+  assert.deepEqual(await store.add(7, { head: 'f'.repeat(40), record: RECORD, body: 'first\n' }), {
+    repeated: false,
+  });
+  assert.deepEqual(await store.add(7, { head: 'f'.repeat(40), record: RECORD, body: 'second\n' }), {
+    repeated: true,
+  });
+  assert.equal(git(['show', `${ref(7)}:${RECORD}.md`]), 'first\n');
+  assert.deepEqual(await store.add(7, { head: 'e'.repeat(40), record: OTHER, body: 'other\n' }), {
+    repeated: false,
+  });
+  assert.equal(git(['ls-tree', '--name-only', ref(7)]), `${RECORD}.md\n${OTHER}.md\n`);
+  assert.equal(git(['for-each-ref', 'refs/temrax/pulls']), '');
+  // Its twin of form: a malformed report or number is refused and writes nothing.
+  await assert.rejects(store.add(8, { head: 'f'.repeat(40), record: RECORD, body: '' }), {
+    reason: 'invalid_input',
+  });
+  await assert.rejects(store.add(0, { head: 'f'.repeat(40), record: RECORD, body: 'x' }), {
+    reason: 'invalid_input',
+  });
+  assert.equal(git(['for-each-ref', ref(8)]), '');
 });

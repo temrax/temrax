@@ -2,10 +2,13 @@ import { mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import {
   AdapterRefusal,
+  isReviewReport,
+  REPORT_BYTES,
   type MergeRequest,
   type MergeResult,
   type PullRequest,
   type ReportReceipt,
+  type ReportStore,
   type ReviewReport,
   type RevisionPair,
   type Vcs,
@@ -15,9 +18,7 @@ import { isObjectId, pullRef, readRecord, readReports, reportRef, writeTree } fr
 
 const main = 'refs/heads/main';
 const queueKey = 'temrax.mergeQueue';
-const digest = /^[a-f0-9]{64}$/u;
-/** The largest report text, in bytes of UTF-8. */
-export const REPORT_BYTES = 1 << 20;
+export { REPORT_BYTES };
 // How often a report is added again after another writer moved the reports ref first.
 const REPORT_ATTEMPTS = 3;
 
@@ -39,18 +40,58 @@ export function reportChange(
   return `verify ${pullRef} ${pullStored}\n${move}\n`;
 }
 
-function isReport(report: unknown): report is ReviewReport {
-  if (!report || typeof report !== 'object') return false;
-  const { head, record, body } = report as Record<string, unknown>;
-  return (
-    isObjectId(head) &&
-    typeof record === 'string' &&
-    digest.test(record) &&
-    typeof body === 'string' &&
-    body !== '' &&
-    body.isWellFormed() &&
-    Buffer.byteLength(body, 'utf8') <= REPORT_BYTES
-  );
+/** The request state a report publication is bound to: its ref and the value read; none outside. */
+type RequestGuard = () => Promise<Readonly<{ ref: string; stored: string }> | null>;
+
+// One blob `<record>.md` per reported record in the request's reports tree, added by
+// compare-and-set; a record reported before keeps its first text. With a request, the same
+// transaction verifies that the request still is in the state the guard read.
+async function publishReport(
+  directory: string,
+  id: number,
+  report: ReviewReport,
+  guard: RequestGuard,
+): Promise<ReportReceipt> {
+  const ref = reportRef(id);
+  if (!isReviewReport(report)) throw new AdapterRefusal('invalid_input');
+  const { record, body } = report;
+  for (let attempt = 0; attempt < REPORT_ATTEMPTS; attempt += 1) {
+    // The request as it is now: the transaction below publishes only while it stays so.
+    const request = await guard();
+    const stored = await refValue(directory, ref);
+    const reports = stored === undefined ? [] : await readReports(directory, stored);
+    if (reports.some((entry) => entry.record === record)) return { repeated: true };
+    const blob = checked(await git(directory, ['hash-object', '-w', '--stdin'], body)).trim();
+    const listing = [...reports, { blob, record }]
+      .map((entry) => `100644 blob ${entry.blob}\t${entry.record}.md\n`)
+      .join('');
+    const tree = checked(await git(directory, ['mktree'], listing)).trim();
+    const change =
+      request === null
+        ? `${stored === undefined ? `create ${ref} ${tree}` : `update ${ref} ${tree} ${stored}`}\n`
+        : reportChange(request.ref, request.stored, ref, stored, tree);
+    const result = await git(directory, ['update-ref', '--stdin'], change);
+    if (result.code === 0) return { repeated: false };
+    // Only another writer's move of either ref is retried (a moved request is checked again);
+    // a failure with both refs unmoved is Git's own.
+    if (
+      (await refValue(directory, ref)) === stored &&
+      (request === null || (await refValue(directory, request.ref)) === request.stored)
+    )
+      checked(result);
+  }
+  throw new AdapterRefusal('concurrent_edit');
+}
+
+/**
+ * The report store of a repository whose requests another adapter holds (a platform adapter in
+ * single-user mode, where records and reports stay local): the same reports tree per request,
+ * `refs/temrax/reports/<id>` in the Git directory `path`, with no local request to bind. The
+ * adapter that holds the request checks its head before it stores.
+ */
+export function localReportStore(path: string): ReportStore {
+  const directory = resolve(path);
+  return { add: (id, report) => publishReport(directory, id, report, async () => null) };
 }
 
 /** `queue`: `merge` enqueues and `land` publishes, as a platform merge queue does. */
@@ -156,38 +197,13 @@ class LocalAdapter implements LocalVcs {
     }
   }
 
-  // One blob `<record>.md` per reported record in the request's reports tree, added by
-  // compare-and-set; a record reported before keeps its first text.
+  // The report is bound to the request's head now, in the transaction that publishes it.
   async report(id: number, report: ReviewReport): Promise<ReportReceipt> {
-    const ref = reportRef(id);
-    if (!isReport(report)) throw new AdapterRefusal('invalid_input');
-    const { head, record, body } = report;
-    for (let attempt = 0; attempt < REPORT_ATTEMPTS; attempt += 1) {
-      // The request as it is now: the transaction below publishes only while it stays so.
+    return publishReport(this.directory, id, report, async () => {
       const pull = await this.snapshot(id);
-      if (pull.record.head !== head) throw new AdapterRefusal('head_mismatch');
-      const stored = await refValue(this.directory, ref);
-      const reports = stored === undefined ? [] : await readReports(this.directory, stored);
-      if (reports.some((entry) => entry.record === record)) return { repeated: true };
-      const blob = checked(
-        await git(this.directory, ['hash-object', '-w', '--stdin'], body),
-      ).trim();
-      const listing = [...reports, { blob, record }]
-        .map((entry) => `100644 blob ${entry.blob}\t${entry.record}.md\n`)
-        .join('');
-      const tree = checked(await git(this.directory, ['mktree'], listing)).trim();
-      const change = reportChange(pull.ref, pull.stored, ref, stored, tree);
-      const result = await git(this.directory, ['update-ref', '--stdin'], change);
-      if (result.code === 0) return { repeated: false };
-      // Only another writer's move of either ref is retried (a moved request is checked again);
-      // a failure with both refs unmoved is Git's own.
-      if (
-        (await refValue(this.directory, ref)) === stored &&
-        (await refValue(this.directory, pull.ref)) === pull.stored
-      )
-        checked(result);
-    }
-    throw new AdapterRefusal('concurrent_edit');
+      if (pull.record.head !== report.head) throw new AdapterRefusal('head_mismatch');
+      return { ref: pull.ref, stored: pull.stored };
+    });
   }
 
   private async requireTarget({ base, head }: PullRequest): Promise<void> {

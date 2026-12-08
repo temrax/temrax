@@ -1,0 +1,169 @@
+# Design note: `vcs-github` for single-user mode and the launcher of Temrax's own gate
+
+Scope: REQ-VCS-002 in part (the GitHub VCS adapter of single-user mode), REQ-GATE-007 (every merge
+entrance goes through the gate or is refused; the third recovery case of
+[record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 8), and REQ-GATE-012 in
+part (the merge goes through the platform's queue). Team mode, check runs and the switch of
+Temrax's own daily submissions to the launcher are later work.
+
+## Placement
+
+`@temrax/vcs-github` is a new package beside `@temrax/vcs-local`: an adapter of row 3 of the
+[dependency table](../architecture/README.md#building-blocks-and-permitted-dependencies) that depends
+on `@temrax/core` only. It is not part of the CLI, because other users compose the adapter, and not
+part of `@temrax/ci-github-actions`, which implements the CI contract. It joins the release set at
+the workspace version and is first published with the new-names path.
+
+The adapter reaches GitHub through a runner port of the shape of `ci-github-actions`' `GhRunner`
+(`run(args, input, limit)` → exit code and standard output). The CLI passes that package's
+`ghCommand` with the `gh` executable it was given: `gh` authenticates itself, Temrax never reads or
+holds a token, `GH_REPO` and `GH_HOST` are dropped and prompts are off. Every call targets the
+configured host and repository by name. The adapter sends three fixed GraphQL texts, built from
+checked values only: the read query, the enqueue mutation and nothing else. Every answer is read
+exactly. Tests use recorded answers through the port; no test reaches the network or calls a write.
+
+## `read(id)`
+
+One GraphQL query reads the pull request (node ID, number, state, draft flag, head commit, base
+branch, the tip of the base branch, the parents of a merge commit, the merge queue entry's head) and
+whether the adapter's target branch has a merge queue.
+
+- `head` is the head commit.
+- `base` is the commit the merge lands on: the tip of the base branch now; for a merged pull request
+  the first parent of its merge commit.
+- The state is `draft` (open, draft), `ready` (open, not queued), `queued` (open, with a queue entry)
+  or `merged`. A closed pull request is `unknown_state`: the contract has no such state.
+- A missing pull request is `missing_pr`. Any other GraphQL error, a missing or malformed field, or a
+  number other than the one asked is `invalid_record`. A call that cannot run throws.
+
+## The merge commit
+
+The platform's queue does not need branches that contain the tip of `main`, so the gate does not
+require a fast-forward on GitHub. It judges the merge commit of base and head, computed in the local
+records repository:
+
+- `git merge-tree --write-tree` of base and head gives the merge tree. A conflict is a refusal before
+  any judgement: the command exits 1 with `merge_refused` and `merge_conflict`.
+- `git commit-tree` writes the merge commit with base and head as parents, a fixed message, a fixed
+  invented identity and a fixed date, so the same base and head always give the same commit. It is
+  never pushed.
+- The decision's tree is that merge tree. The recheck runs on a clean worktree at that merge commit,
+  which the command adds below its state folder and removes at the end.
+
+`vcs-local` stays fast-forward only: its merge commit is the head.
+
+**Known limit.** Entries ahead in the queue change what lands: the queue builds a group commit on
+them after the enqueue. The queue's own required check verifies that commit. Binding the decision to
+it needs the gate inside the queue run, on the group commit, which is a step of team mode.
+
+## `merge(request)`
+
+In the order of the contract:
+
+1. A bad number or object ID is `invalid_input`. The pull request is read as above.
+2. The binding: a head other than the head now is `head_mismatch`. For a merged pull request, a base
+   other than the commit it landed on is `base_mismatch`. The merge tree of the request's base and
+   head is computed again; a conflict or another tree than the request's is `tree_mismatch`.
+3. The state: `merged` answers `merged` again, `queued` with the request's head answers `enqueued`
+   again; any state other than `ready` is `wrong_state`.
+4. The target: a base branch other than the adapter's target is `wrong_target`. For an open pull
+   request the bound base is the tip of the target, so a target that moved is `stale_base`. A target
+   without a merge queue is `queue_required`: **the adapter never merges directly**, because it
+   cannot hold the platform to the bound tree.
+5. `enqueuePullRequest` with `expectedHeadOid` set to the head, so the platform refuses any other
+   head. The answer's entry must name the head: `enqueued`, with the state `queued`. Any other answer
+   is read again: queued at the head is `enqueued`, a moved head `head_mismatch`, a moved target
+   `stale_base`, anything else `wrong_state`.
+
+`openDraft` and `ready` are `unsupported`: in single-user mode pull requests are opened and marked
+ready through the repository's own write path. The core gains the refusal reasons `wrong_target`,
+`queue_required` and `unsupported`; the merge step of `temrax gate` maps them to exit 2.
+
+## `report(id, report)`
+
+In single-user mode records stay local, and so do reports. The adapter checks the report's form
+(`invalid_input`), reads the pull request (`missing_pr`) and compares the report's head with the head
+now (`head_mismatch`). It then stores the report through a report store port. The CLI fills the port
+with `vcs-local`'s store in the local records repository: one blob `<record digest>.md` per record in
+a tree at `refs/temrax/reports/<id>`, added by compare-and-set; a record reported before keeps its
+first text. Nothing is written to GitHub: no comment and no check run. A refused report would end
+every gate run in `report_failed`; a comment would be a write of text by the product that the
+repository's checked write path never sees.
+
+## `temrax gate` and `temrax gate accept`
+
+`--vcs local|github` chooses the adapter, `local` by default. With `github`:
+
+- `--repository` is the local records repository (any Git repository; its common Git directory
+  holds the records and the journal), `--repository-name` the platform repository, and `--gh <file>`
+  the `gh` executable, a fully qualified path;
+- `gate` takes no `--checkout`: it makes the worktree of the merge commit itself, after the base
+  configuration was read from the repository and passed its checks;
+- `gate accept` reads the head through the adapter and is otherwise unchanged.
+
+The merge step stays the only call of `Vcs.merge`.
+
+## The merge entrances of Temrax's own repository
+
+- `checked-gh pr merge` is always refused: it is a direct merge.
+- `checked-gh pr submit` reads, in the same GraphQL query as the pull request, the tip of its base
+  branch and `temrax.config.json` there. While the stage plan of that configuration has no `gate`
+  record in `observing` or `required`, the submit is today's path. With one, it is refused and names
+  the launcher. The switch of daily use is therefore a configuration change.
+
+## The launcher of the own gate
+
+```text
+node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <records>
+     --contract <file> --green <digest> --tool <pinned clone> [--git <file>] [--gh <file>]
+```
+
+It runs from the main checkout and builds the gate's argument list itself; nothing the caller gives
+is passed through.
+
+1. The base is the tip of the pull request's base branch as the platform names it, and must be a
+   commit of the records repository. The launcher, `pinned-review.ts` and `checked-gh.ts` must equal
+   their copies at the base.
+2. **The pin must be known.** The pin checks of `pinned-review.ts`, now one exported function both
+   use: the pin record's form at the base, the tool checkout clean and at the pinned commit, the tag
+   naming that commit here and at `origin`, the keeper runtime on Windows. Any failure exits 3 with
+   `pin_unknown` and the check's code, before any write and before any gate: nothing is judged and
+   nothing is enqueued. The way back is the rule change that names the preceding pin. While the base
+   names the unknown pin the launcher refuses that change too, so it lands through the repository's
+   own merge path on the owner's word, recorded with it.
+3. The stage: the stage plan's last `gate` record must be `observing`, and
+   `mergeGovernance.gate.effectLevel` must be `observing` explicitly. `required` exits 3 with
+   `gate_required_unsupported` (a required gate needs the queue-run binding of team mode); no record
+   exits 3 with `gate_not_in_use`, another effect level with `gate_not_observing`.
+4. Today's submit, in shared code: open, base branch `main`, head equal to the expected head, no
+   other queued head, the merging account's name, ready, and the admission `ci-gate` of the expected
+   head green. The base must still be the one checked in step 1.
+5. The pinned `temrax gate --vcs github` runs. Its output line and exit are recorded; an observing
+   gate never blocks, so the enqueue follows whatever it answered.
+6. The expected head is enqueued with `expectedHeadOid`. The output is one JSON line: pin, base, the
+   gate's line and exit, and the submit's exit.
+
+## Trust boundaries
+
+External, read exactly: GitHub's answers (GraphQL and REST text), the arguments, files (the pin
+record and configuration at the base, the contract), Git (the base's blobs, the tool checkout, the
+tags at `origin`, the records repository) and the exits of `gh`, Git and the gate. Internal, trusted
+and out of scope: values between Temrax modules, such as the gate's answer and the adapter's.
+
+## Evidence
+
+Each case with its twin:
+
+- `read` in each state, and a malformed or foreign answer;
+- the enqueue bound to the head, and a moved head refused;
+- a direct merge refused without a queue, and the enqueue with one;
+- each kept check: target, merging account, admission, expected head;
+- `pr merge` refused; `pr submit` with and without a gate stage at the base;
+- the launcher with an observing gate that would block and with a gate that fails: the enqueue
+  follows both;
+- the pin unknown (no gate run, no write) and the pin known (gate, then enqueue);
+- the report stored, repeated, and refused for a moved head;
+- the merge commit: a conflict refused before judging, and a moved `main` judged at the merge tree.
+
+An oracle written by a separate author from this note decides the order of `merge` and the
+launcher's table independently.

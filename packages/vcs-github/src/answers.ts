@@ -1,0 +1,157 @@
+// The GraphQL texts of the GitHub adapter and the exact readers of their answers. An answer is read
+// field by field: a missing, extra-typed or malformed field refuses, and nothing of an answer is
+// used before it passed its reader. `docs/design/vcs-github.md` is the note.
+import { AdapterRefusal } from '@temrax/core/vcs';
+import { decodeJsonText } from '@temrax/schema/json-text';
+
+/** The one read: the pull request and whether the target branch has a merge queue. */
+export const READ_QUERY =
+  'query($owner: String!, $name: String!, $number: Int!, $target: String!) { ' +
+  'repository(owner: $owner, name: $name) { mergeQueue(branch: $target) { id } ' +
+  'pullRequest(number: $number) { id state isDraft headRefOid baseRefName ' +
+  'baseRef { target { oid } } mergeCommit { parents(first: 2) { nodes { oid } } } ' +
+  'mergeQueueEntry { headCommit { oid } } } } }';
+
+/** The one write: the pull request into the merge queue, only at the expected head. */
+export const ENQUEUE_MUTATION =
+  'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
+  '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { headCommit { oid } } } }';
+
+/** The largest answer the adapter reads, in characters. */
+export const ANSWER_LIMIT = 1 << 20;
+
+const objectId = /^[0-9a-f]{40}$/u;
+const nodeId = /^PR_[A-Za-z0-9_-]{1,80}$/u;
+// A branch name as GitHub shows it: no control characters, spaces or Git's forbidden marks.
+export const branchName = /^(?!\/|.*\/\/|.*\/$|.*\.\.|.*@\{)[A-Za-z0-9._/-]{1,255}$/u;
+
+/** What the platform says about a pull request, read exactly. */
+export interface PlatformPull {
+  /** The pull request's node ID, the handle of the enqueue. */
+  readonly node: string;
+  readonly state: 'OPEN' | 'CLOSED' | 'MERGED';
+  readonly draft: boolean;
+  readonly head: string;
+  /** The name of its base branch. */
+  readonly branch: string;
+  /** The tip of its base branch now; `null` when the branch is gone. */
+  readonly branchTip: string | null;
+  /** The first parent of its merge commit; `null` while it has none. */
+  readonly landedOn: string | null;
+  /** The head of its merge queue entry; `null` when it is not queued. */
+  readonly queuedHead: string | null;
+  /** Whether the adapter's target branch has a merge queue. */
+  readonly queue: boolean;
+}
+
+type Json = Record<string, unknown>;
+
+const invalid = () => new AdapterRefusal('invalid_record');
+
+function isObject(value: unknown): value is Json {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/** The JSON document of an answer, or `null` when the bytes are no JSON object at all. */
+export function decodeAnswer(bytes: Uint8Array): Json | null {
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+  try {
+    const document = decodeJsonText(text, ANSWER_LIMIT, () => invalid());
+    return isObject(document) ? document : null;
+  } catch {
+    return null;
+  }
+}
+
+function member(object: Json, key: string): unknown {
+  if (!Object.hasOwn(object, key)) throw invalid();
+  return object[key];
+}
+
+function nested(object: Json, key: string): Json {
+  const value = member(object, key);
+  if (!isObject(value)) throw invalid();
+  return value;
+}
+
+function optional(object: Json, key: string): Json | null {
+  const value = member(object, key);
+  if (value === null) return null;
+  if (!isObject(value)) throw invalid();
+  return value;
+}
+
+function text(object: Json, key: string, pattern: RegExp): string {
+  const value = member(object, key);
+  if (typeof value !== 'string' || !pattern.test(value)) throw invalid();
+  return value;
+}
+
+/**
+ * Whether the answer says only that the pull request does not exist: no pull request in the data,
+ * and every error, if any, of type `NOT_FOUND`.
+ */
+export function isMissingPull(document: Json): boolean {
+  const data = document.data;
+  if (!isObject(data) || !isObject(data.repository)) return false;
+  if (!Object.hasOwn(data.repository, 'pullRequest') || data.repository.pullRequest !== null)
+    return false;
+  const errors = document.errors;
+  if (errors === undefined) return true;
+  return (
+    Array.isArray(errors) && errors.every((error) => isObject(error) && error.type === 'NOT_FOUND')
+  );
+}
+
+/** Reads the answer of `READ_QUERY` exactly; any deviation is `invalid_record`. */
+export function readPullAnswer(document: Json): PlatformPull {
+  if (Object.hasOwn(document, 'errors')) throw invalid();
+  const repository = nested(nested(document, 'data'), 'repository');
+  const queue = optional(repository, 'mergeQueue');
+  if (queue !== null && typeof member(queue, 'id') !== 'string') throw invalid();
+  const pull = nested(repository, 'pullRequest');
+  const state = member(pull, 'state');
+  if (state !== 'OPEN' && state !== 'CLOSED' && state !== 'MERGED') throw invalid();
+  const draft = member(pull, 'isDraft');
+  if (typeof draft !== 'boolean') throw invalid();
+  const baseRef = optional(pull, 'baseRef');
+  const mergeCommit = optional(pull, 'mergeCommit');
+  let landedOn: string | null = null;
+  if (mergeCommit !== null) {
+    const parents = member(nested(mergeCommit, 'parents'), 'nodes');
+    if (!Array.isArray(parents) || parents.length === 0 || parents.length > 2) throw invalid();
+    const oids = parents.map((parent) => {
+      if (!isObject(parent)) throw invalid();
+      return text(parent, 'oid', objectId);
+    });
+    landedOn = oids[0]!;
+  }
+  const entry = optional(pull, 'mergeQueueEntry');
+  return {
+    node: text(pull, 'id', nodeId),
+    state,
+    draft,
+    head: text(pull, 'headRefOid', objectId),
+    branch: text(pull, 'baseRefName', branchName),
+    branchTip: baseRef === null ? null : text(nested(baseRef, 'target'), 'oid', objectId),
+    landedOn,
+    queuedHead: entry === null ? null : text(nested(entry, 'headCommit'), 'oid', objectId),
+    queue: queue !== null,
+  };
+}
+
+/** The head the enqueue answer names, or `null` when the answer is anything else. */
+export function enqueuedHead(document: Json | null): string | null {
+  try {
+    if (document === null || Object.hasOwn(document, 'errors')) return null;
+    const result = nested(nested(document, 'data'), 'enqueuePullRequest');
+    return text(nested(nested(result, 'mergeQueueEntry'), 'headCommit'), 'oid', objectId);
+  } catch {
+    return null;
+  }
+}

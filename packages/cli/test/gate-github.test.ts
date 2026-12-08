@@ -1,0 +1,273 @@
+// `temrax gate --vcs github` end to end without a green record: GitHub answers with recorded
+// answers through the host's seam, records and reports stay in the local records repository, and
+// the gate judges the merge commit of base and head, which it computes and checks out itself. No
+// helper starts and nothing reaches the network: an observing or blocking decision never enqueues,
+// and the merge step's enqueue is answered by a recorded answer. Repositories, records and accounts
+// are invented.
+import assert from 'node:assert/strict';
+import { existsSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { decisionRecord, renderGateReport } from '@temrax/gate';
+import type { GateAnswer, Judgement } from '@temrax/gate';
+import { governanceRecordDigest } from '@temrax/schema/governance';
+import { githubVcs, READ_QUERY } from '@temrax/vcs-github';
+import { localReportStore } from '@temrax/vcs-local';
+import { runMergeStep } from '../src/gate-merge.ts';
+import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import type { Host, Terminal } from '../src/host.ts';
+import { APPROVER, gateWorld, git, NAME, PULL, type GateWorld } from './support/gate-world.ts';
+import { gitPath } from './support/world.ts';
+import {
+  enqueueAnswer,
+  MISSING,
+  ok,
+  platform,
+  pullAnswer,
+  type Answer,
+} from '../../vcs-github/test/support/world.ts';
+
+const DECISIONS = 'refs/temrax/decisions';
+
+/** The world with `main` moved by another delivery's change, and GitHub answering for PR 7. */
+async function onGitHub(
+  t: Parameters<typeof gateWorld>[0],
+  options: Parameters<typeof gateWorld>[1] & { readonly mainFiles?: Record<string, string> } = {},
+) {
+  const world = await gateWorld(t, options);
+  const moved = world.commitOn(
+    world.base,
+    options.mainFiles ?? { 'docs/other.md': 'another delivery\n' },
+    'Another delivery',
+  );
+  git(world.bare, ['update-ref', 'refs/heads/main', moved]);
+  const github = platform({
+    read: () => ok(pullAnswer({ headRefOid: world.head, baseRef: { target: { oid: moved } } })),
+  });
+  return { world, moved, github, host: hostWith(world, () => github.runner) };
+}
+
+function hostWith(world: GateWorld, runner: Host['github']): Host {
+  return { ...world.host, github: runner };
+}
+
+/** The gate's arguments on GitHub: no checkout, the adapter and a `gh` path the seam replaces. */
+function githubArgs(world: GateWorld, extra: readonly string[] = []): string[] {
+  const args = world.gateArgs();
+  args.splice(args.indexOf('--checkout'), 2);
+  return [...args, '--vcs', 'github', '--gh', join(world.world.root, 'gh-stand-in'), ...extra];
+}
+
+function checkoutsLeft(world: GateWorld): string[] {
+  const folder = join(placesOf(world.world.host.home).state, 'gate', 'checkouts');
+  return existsSync(folder) ? readdirSync(folder) : [];
+}
+
+test('an observing gate on GitHub judges the merge commit of the moved main and the head, reports locally', async (t) => {
+  const { world, moved, github, host } = await onGitHub(t, { config: { gateEffect: 'observing' } });
+  assert.equal(await world.run(githubArgs(world), host), EXIT.passed);
+  const line = world.last();
+  assert.equal(line.outcome, 'observed');
+  assert.equal(line.decision.decision, 'would-block');
+  assert.equal(line.base, moved);
+  assert.equal(line.head, world.head);
+  // The decision's tree is the merge of main and the head, not the head's own tree.
+  const merged = git(world.bare, ['merge-tree', '--write-tree', moved, world.head]);
+  assert.equal(line.tree, merged);
+  assert.notEqual(line.tree, git(world.bare, ['rev-parse', `${world.head}^{tree}`]));
+  // The report is in the records repository; GitHub was only read, never written.
+  assert.deepEqual(line.report, { status: 'reported' });
+  const report = git(world.bare, [
+    'cat-file',
+    'blob',
+    `refs/temrax/reports/7:${line.decision.digest}.md`,
+  ]);
+  assert.match(report, /^# Gate decision: would block$/mu);
+  assert.match(report, new RegExp(`Merge tree: \`${merged}\``, 'u'));
+  assert.ok(github.calls.length > 0 && github.calls.every((call) => call.query === READ_QUERY));
+  assert.equal(github.enqueues().length, 0);
+  assert.equal(world.main(), moved);
+  // The checkout of the merge commit is gone again.
+  assert.deepEqual(checkoutsLeft(world), []);
+  assert.equal(git(world.bare, ['worktree', 'list', '--porcelain']).split('\n\n').length, 2);
+  // The same run again repeats the decision: the merge commit is the same.
+  assert.equal(await world.run(githubArgs(world), host), EXIT.passed);
+  assert.equal(world.last().decision.digest, line.decision.digest);
+  assert.equal(world.last().decision.repeated, true);
+  assert.deepEqual(world.last().report, { status: 'repeated' });
+});
+
+test('a required gate on GitHub without a green record blocks and enqueues nothing', async (t) => {
+  const { world, github, host } = await onGitHub(t);
+  assert.equal(await world.run(githubArgs(world), host), EXIT.domainBlocked);
+  const line = world.last();
+  assert.equal(line.outcome, 'blocked');
+  assert.equal(line.decision.decision, 'block');
+  assert.ok(line.decision.reasons.some((reason: any) => reason.code === 'verify_missing'));
+  assert.equal(line.merge, null);
+  assert.equal(github.enqueues().length, 0);
+  assert.deepEqual(checkoutsLeft(world), []);
+});
+
+test('a head that conflicts with main is refused before any judgement; its twin without the conflict is judged', async (t) => {
+  const clash = await onGitHub(t, { mainFiles: { 'src/a.ts': 'export const a = 3;\n' } });
+  assert.equal(await clash.world.run(githubArgs(clash.world), clash.host), EXIT.domainBlocked);
+  const line = clash.world.last();
+  assert.equal(line.outcome, 'merge_refused');
+  assert.deepEqual(line.merge, { refused: 'merge_conflict' });
+  assert.equal(line.decision, null);
+  assert.equal(line.judgements, 0);
+  assert.equal(clash.world.tip(DECISIONS), null);
+  assert.equal(clash.github.enqueues().length, 0);
+  assert.deepEqual(checkoutsLeft(clash.world), []);
+  const twin = await onGitHub(t, { mainFiles: { 'src/b.ts': 'export const b = 3;\n' } });
+  assert.equal(await twin.world.run(githubArgs(twin.world), twin.host), EXIT.domainBlocked);
+  assert.equal(twin.world.last().outcome, 'blocked');
+  assert.equal(twin.world.last().judgements, 1);
+});
+
+test('the adapter options are read exactly before any record is written', async (t) => {
+  const { world, host } = await onGitHub(t);
+  const gh = join(world.world.root, 'gh-stand-in');
+  const local = world.gateArgs();
+  const cases: [readonly string[], string][] = [
+    [[...githubArgs(world), '--checkout', world.checkout], 'invalid_option'],
+    [githubArgs(world).slice(0, -2), 'missing_option'],
+    [[...local, '--gh', gh], 'invalid_option'],
+    [[...local, '--vcs', 'gitlab'], 'invalid_option'],
+    [[...githubArgs(world).slice(0, -2), '--gh', 'relative/gh'], 'invalid_option'],
+  ];
+  for (const [args, refusal] of cases) {
+    assert.equal(await world.run(args, host), EXIT.refused, args.join(' '));
+    assert.equal(world.last().refusal, refusal);
+  }
+  const answering = (answer: Answer) =>
+    hostWith(world, () => platform({ read: () => answer }).runner);
+  assert.equal(
+    await world.run(githubArgs(world), answering({ exit: 1, stdout: MISSING })),
+    EXIT.refused,
+  );
+  assert.equal(world.last().refusal, 'vcs_refused');
+  assert.equal(
+    await world.run(githubArgs(world), answering({ exit: null, stdout: '' })),
+    EXIT.refused,
+  );
+  assert.equal(world.last().refusal, 'vcs_unavailable');
+  assert.equal(
+    await world.run(githubArgs(world), answering(ok(pullAnswer({ state: 'CLOSED' })))),
+    EXIT.refused,
+  );
+  assert.equal(world.last().refusal, 'vcs_refused');
+  assert.equal(world.tip(DECISIONS), null);
+  assert.deepEqual(checkoutsLeft(world), []);
+});
+
+test('gate accept on GitHub shows and accepts the head the platform names', async (t) => {
+  const { world, host } = await onGitHub(t);
+  const asked: string[] = [];
+  const terminal: Terminal = {
+    show: () => undefined,
+    ask: async (question) => {
+      asked.push(question);
+      return APPROVER;
+    },
+  };
+  const args = [
+    ...world.acceptArgs(['--surface', 'screens']),
+    '--vcs',
+    'github',
+    '--gh',
+    join(world.world.root, 'gh-stand-in'),
+  ];
+  assert.equal(
+    await world.run(args, { ...host, terminal: () => terminal, now: () => new Date(0) }),
+    EXIT.passed,
+  );
+  const line = world.last();
+  assert.equal(line.outcome, 'accepted');
+  assert.equal(line.head, world.head);
+  assert.equal(asked.length, 1);
+});
+
+/** An open decision of a required gate for PR 7 bound to `tree`. */
+function openDecision(world: GateWorld, base: string, tree: string): GateAnswer {
+  const judgement: Judgement = {
+    open: true,
+    required: { assignments: [], acceptances: [] },
+    counted: { verdicts: [], results: [], acceptances: [] },
+    verify: null,
+    disclosures: [],
+    reasons: [],
+  };
+  const decision = decisionRecord({
+    judgement,
+    effectLevel: 'required',
+    subject: { repository: NAME, pullRequest: PULL, base, head: world.head, tree },
+    inputs: { contract: 'c'.repeat(64), configuration: 'd'.repeat(64), diff: 'e'.repeat(64) },
+  });
+  const digest = governanceRecordDigest(decision);
+  return {
+    status: 'decided',
+    decision,
+    digest,
+    repeated: false,
+    current: true,
+    judgement,
+    report: renderGateReport(decision, digest),
+  };
+}
+
+test('the merge step enqueues through the GitHub adapter only at the decided head and merge tree', async (t) => {
+  const { world, moved } = await onGitHub(t);
+  const merged = git(world.bare, ['merge-tree', '--write-tree', moved, world.head]);
+  const answer = pullAnswer({ headRefOid: world.head, baseRef: { target: { oid: moved } } });
+  const step = (vcsAnswer: string, tree: string) => {
+    const github = platform({
+      read: () => ok(vcsAnswer),
+      enqueue: (head) => ok(enqueueAnswer(head)),
+    });
+    const vcs = githubVcs({
+      repository: NAME,
+      runner: github.runner,
+      local: { repository: world.bare, git: gitPath() },
+      reports: localReportStore(world.bare),
+    });
+    const pull = { version: 1, id: PULL, base: moved, head: world.head, state: 'ready' } as const;
+    return {
+      github,
+      run: runMergeStep({
+        pull,
+        vcs,
+        tips: async () => ['refs/temrax/verdicts\0' + 'a'.repeat(40) + '\0'],
+        judge: async () => openDecision(world, moved, tree),
+      }),
+    };
+  };
+  const enqueued = step(answer, merged);
+  const run = await enqueued.run;
+  assert.equal(run.outcome, 'enqueued');
+  assert.equal(run.exit, EXIT.passed);
+  assert.deepEqual(
+    enqueued.github.enqueues().map((call) => call.variables.head),
+    [world.head],
+  );
+  assert.equal(world.main(), moved);
+  // Its twins: a decision bound to the head's own tree, and a target without a merge queue.
+  const headTree = step(answer, git(world.bare, ['rev-parse', `${world.head}^{tree}`]));
+  const refused = await headTree.run;
+  assert.equal(refused.outcome, 'merge_refused');
+  assert.equal('reason' in refused && refused.reason, 'tree_mismatch');
+  assert.equal(refused.exit, EXIT.jobBlocked);
+  const noQueue = step(
+    pullAnswer(
+      { headRefOid: world.head, baseRef: { target: { oid: moved } } },
+      { mergeQueue: null },
+    ),
+    merged,
+  );
+  const direct = await noQueue.run;
+  assert.equal('reason' in direct && direct.reason, 'queue_required');
+  assert.equal(direct.exit, EXIT.jobBlocked);
+  assert.equal(headTree.github.enqueues().length + noQueue.github.enqueues().length, 0);
+});
