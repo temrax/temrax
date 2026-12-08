@@ -175,6 +175,30 @@ test('a second, different verdict in a taken round is refused; the same verdict 
   assert.equal(store.moves, 3);
 });
 
+test('a verdict stored beside a second one in its round is refused in either digest order', async () => {
+  const input = verdictInput();
+  const probe = memoryStore();
+  const own = written(await writeVerdict(probe, input, config));
+  // Second verdicts of the round whose digests sort before and after the verdict's own.
+  const seconds = Array.from({ length: 16 }, (_, minor) => ({
+    ...own.record,
+    findings: { blocker: 0, major: 0, minor: minor + 10 },
+  }));
+  const digests = seconds.map((record) => governanceRecordDigest(record));
+  const before = seconds[digests.findIndex((digest) => digest < own.digest)]!;
+  const after = seconds[digests.findIndex((digest) => digest > own.digest)]!;
+  for (const second of [before, after]) {
+    const store = memoryStore();
+    store.plant(own.record);
+    const planted = store.plant(second);
+    assert.deepEqual(refusedAs(await writeVerdict(store, input, config)), {
+      code: 'round_taken',
+      detail: { digest: planted },
+    });
+    assert.equal(store.moves, 0);
+  }
+});
+
 test('a job that did not finish writes nothing, so its round stays free for a rerun', async () => {
   const store = memoryStore();
   const input = verdictInput();

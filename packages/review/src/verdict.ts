@@ -197,8 +197,12 @@ export async function writeVerdict(
   const digest = governanceRecordDigest(record);
   try {
     const added = await store.add(record, (stored) => {
-      const taken = stored.find((entry) => sameRound(entry.record, record));
-      if (taken !== undefined && taken.digest !== digest) throw new RoundTaken(taken.digest);
+      // Any other verdict in the round refuses, also beside this one (the store's digest order
+      // decides nothing).
+      const taken = stored.find(
+        (entry) => entry.digest !== digest && sameRound(entry.record, record),
+      );
+      if (taken !== undefined) throw new RoundTaken(taken.digest);
     });
     return { status: 'written', digest: added.digest, record, repeated: added.repeated };
   } catch (error) {
