@@ -10,8 +10,6 @@ import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PUBLIC_LIST_FOLDER, loadSearchList } from '../../.githooks/lib/search-list.ts';
-import { writePrivateList } from '../../.githooks/test/sandbox.ts';
 import { realGitBehind } from '../../packages/supervisor/test/support/real-git.ts';
 import { ENQUEUE_MUTATION, type MergingAccount } from '../checked-gh.ts';
 import {
@@ -31,6 +29,7 @@ import {
   StarterRefusal,
   tagCommitOf,
 } from '../pinned-review.ts';
+import { testSearchList } from './support/search-list.ts';
 
 const GIT =
   process.platform === 'win32'
@@ -285,10 +284,7 @@ function desk(
 const searchList = (t: TestContext) => {
   const folder = mkdtempSync(join(tmpdir(), 'pinned-gate-list-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  return loadSearchList({
-    publicFolder: PUBLIC_LIST_FOLDER,
-    privateFile: writePrivateList(join(folder, 'private')),
-  });
+  return testSearchList(join(folder, 'private'));
 };
 
 const enqueues = (record: Desk) =>

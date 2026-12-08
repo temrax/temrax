@@ -9,8 +9,6 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { PUBLIC_LIST_FOLDER, loadSearchList } from '../../.githooks/lib/search-list.ts';
-import { PRIVATE_WORD, writePrivateList } from '../../.githooks/test/sandbox.ts';
 import { realGitBehind } from '../../packages/supervisor/test/support/real-git.ts';
 import { ENQUEUE_MUTATION } from '../checked-gh.ts';
 import { launch, LAUNCHER_FILES, type GateRun, type LauncherSeams } from '../pinned-gate.ts';
@@ -21,6 +19,7 @@ import {
   type LaunchExpectation,
   type LaunchScenario,
 } from './support/launcher-oracle.ts';
+import { LISTED_WORD, testSearchList } from './support/search-list.ts';
 
 const GIT =
   process.platform === 'win32'
@@ -126,10 +125,7 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
   git(root, 'clone', '-q', remote, tool);
   git(tool, '-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', pinned);
   write(tool, KEEPER_RUNTIME_PATH, 'invented runtime\n');
-  const list = loadSearchList({
-    publicFolder: PUBLIC_LIST_FOLDER,
-    privateFile: writePrivateList(join(root, 'private')),
-  });
+  const list = testSearchList(join(root, 'private'));
   const working = join(root, 'working');
   mkdirSync(working);
 
@@ -242,7 +238,7 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
       sleep: () => undefined,
       now: () => 0,
       readMergingAccount: () => ({
-        name: scenario.account === 'clean' ? 'Ada Example' : `Ada ${PRIVATE_WORD}`,
+        name: scenario.account === 'clean' ? 'Ada Example' : `Ada ${LISTED_WORD}`,
         login: 'ada-example',
       }),
       say: () => undefined,
