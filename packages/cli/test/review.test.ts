@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { parseResult } from '@temrax/schema';
 import { parseGovernanceRecord } from '@temrax/schema/governance';
+import type { GovernanceRecords } from '@temrax/schema/governance';
 import { createLocalVcs } from '@temrax/vcs-local';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -172,7 +173,11 @@ async function setup(
 const reviewCalls = (stub: Stub) => stub.calls().filter((call) => call.input.includes(PROMPT));
 
 // The records of a store ref, each read by its version-1 reader.
-function stored(pull: Pull, ref: string, kind: 'verdict' | 'role-result') {
+function stored<K extends 'verdict' | 'role-result'>(
+  pull: Pull,
+  ref: string,
+  kind: K,
+): GovernanceRecords[K][] {
   if (pull.git(['for-each-ref', ref]).trim() === '') return [];
   return pull
     .git(['ls-tree', '--name-only', ref])
