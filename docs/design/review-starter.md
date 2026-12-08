@@ -54,8 +54,11 @@ The starter builds the argument list itself:
   `origin` URL of `--repository` in the form the checked command reads, after trimming white space:
   `https://`, `ssh://git@` or `git@`; a host of letters, digits, dots and hyphens; `/` or `:`; the
   owner; `/`; the name; then optionally `.git` and optionally `/`, nothing else. Owner and name are
-  letters, digits, `_`, `.` and `-`; a trailing `.git` is not part of the name. The host must be
-  `github.com` (compared without case). Anything else, or no `origin`, refuses `origin_not_github`.
+  ASCII letters, digits, `_`, `.` and `-`, at least one character each. One trailing `.git` is not
+  part of the name as long as a name remains (`r.git.git` is `r.git`; a last part that is `.git`
+  alone is the name `.git`). The host must be `github.com` (compared without case). Anything else,
+  or no `origin`, refuses `origin_not_github`. The review command then reads the name in its own
+  form and refuses, for example, a part that starts with a dot.
 - The review command reads its configuration at the platform's base tip, the starter at `--base`;
   they differ only across a change of the stage plan, where the command's own refusals hold. Nothing
   falls back to route.
@@ -107,12 +110,16 @@ lists, the exit and `failure`.
   `temrax review run …`: a review must run from the pinned tool, because the gate counts the record
   it writes. `review status`, `route` and `verify` pass.
 - Recognition: the line is split into command segments at unquoted `;`, `&`, `|`, redirections,
-  brackets and line breaks, with quoted text as one word. A segment whose first word (after variable
-  assignments) is the Temrax CLI (`temrax`, `temrax.cmd|.exe|.ps1`, a checkout's
-  `cli/src/main.ts`) or a runner (`node`, `pnpm`, `npx`, …) is refused when a word naming the CLI is
-  directly followed by `gate`, or by `review run`; a shell's later words are judged as lines of their
-  own. A commit message that names the command is one quoted word and passes; a folder that is
-  merely called `temrax` is no program.
+  brackets and line breaks, with quoted text as one word; as in PowerShell, a quote opened by a
+  straight or typographic mark closes with any mark of its family (double or single). A segment
+  whose first word (after variable assignments) is the Temrax CLI, a runner (`node`, `pnpm`, `npx`,
+  …) or a shell (`bash`, `cmd`, `pwsh`, …) is refused when a word naming the CLI is directly
+  followed by `gate`, or by `review run`; a shell's later words are also judged as lines of their
+  own (`bash -c "…"`). A word names the CLI when its last path part is `temrax`,
+  `temrax.cmd|.exe|.ps1` (bare, as a package specifier such as `temrax@0.4.0`, or in any folder) or
+  it ends in a checkout's `cli/src/main.ts` or the installed package's `temrax/dist/src/main.js`. A
+  commit message that names the command is one quoted word and passes. A folder that is merely
+  called `temrax` and is directly followed by `gate` is refused too: a cheap false positive.
 - `pr merge` stays refused by the checked command, `gh pr merge` and `gh api` writes by the guard,
   and a direct merge to `main` is impossible by the repository's rules (merge queue only).
 
