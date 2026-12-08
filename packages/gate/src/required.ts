@@ -1,0 +1,56 @@
+// The required set (REQ-GATE-016): derived only from the contract head, the base configuration and
+// the diff. Received verdicts, results and acceptances never reach this function, so they can
+// neither add to the set nor remove from it. `docs/design/gate.md` is the note.
+import { reviewSettings } from '@temrax/core/config';
+import type { EffectiveConfig } from '@temrax/core/config';
+import type { ContractHead } from '@temrax/schema/verify';
+import { coveredPaths } from './paths.ts';
+import type { RequiredAssignment, RequiredSet } from './types.ts';
+
+export interface RequiredInput {
+  /** The delivery's contract head; only an authorized version-2 head contributes. */
+  readonly contract: ContractHead | null;
+  /** The effective configuration of the base, resolved without a per-run override. */
+  readonly config: EffectiveConfig;
+  /** Sorted paths the merge changes on the base. */
+  readonly changed: readonly string[];
+}
+
+const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+const sortedUnique = (values: readonly string[]) => [...new Set(values)].sort(byString);
+
+/**
+ * The assignments and acceptances a delivery needs. Pass `contract` only when the contract store
+ * authorizes it; a version-1 head declares no surfaces and is ignored here.
+ */
+export function deriveRequired(input: RequiredInput): RequiredSet {
+  const { config, changed } = input;
+  const contract = input.contract?.schemaVersion === 2 ? input.contract : null;
+  const review = reviewSettings(config);
+  const needs = new Map<string, { paths: boolean; tags: string[] }>();
+  const need = (role: string) => {
+    const entry = needs.get(role) ?? { paths: false, tags: [] };
+    needs.set(role, entry);
+    return entry;
+  };
+  for (const entry of review.required)
+    if (coveredPaths(entry.paths, changed).length > 0) need(entry.role).paths = true;
+  if (contract !== null) {
+    const second = new Set(review.second.tags);
+    const tags = contract.risks.filter((tag) => second.has(tag));
+    if (tags.length > 0) need(review.second.role).tags.push(...tags);
+  }
+  const assignments: RequiredAssignment[] = [...needs]
+    .map(([role, entry]) => ({ role, paths: entry.paths, tags: sortedUnique(entry.tags) }))
+    .sort((a, b) => byString(a.role, b.role));
+  // An owner surface needs an acceptance when the diff touches what it covers or its accepted
+  // image; a regression surface only when its accepted image changes.
+  const acceptances = (contract?.surfaces ?? [])
+    .filter((surface) => {
+      const baseline = coveredPaths(surface.baseline, changed).length > 0;
+      if (surface.mode === 'regression') return baseline;
+      return baseline || coveredPaths(surface.paths, changed).length > 0;
+    })
+    .map((surface) => surface.id);
+  return { assignments, acceptances: sortedUnique(acceptances) };
+}

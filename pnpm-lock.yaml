@@ -125,6 +125,18 @@ importers:
         specifier: workspace:0.4.0
         version: link:../schema
 
+  packages/gate:
+    dependencies:
+      '@temrax/core':
+        specifier: workspace:0.4.0
+        version: link:../core
+      '@temrax/review':
+        specifier: workspace:0.4.0
+        version: link:../review
+      '@temrax/schema':
+        specifier: workspace:0.4.0
+        version: link:../schema
+
   packages/keeper-win32-x64: {}
 
   packages/observer:

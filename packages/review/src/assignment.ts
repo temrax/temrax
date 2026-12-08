@@ -16,7 +16,7 @@ const byString = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const UNKNOWN_AUTHOR_REMEDY =
   'add a model profile of that family to models, or correct the declared family';
 
-interface Role {
+export interface Role {
   readonly role: string;
   readonly policy: FamilyPolicy;
   readonly entries: readonly ModelProfile[];
@@ -24,7 +24,7 @@ interface Role {
 
 // The role's policy before its list: a role without a policy is blocked whatever the list, an
 // override's included (REQ-REVIEW-003).
-function resolveRole(config: EffectiveConfigV5, role: unknown): Role | Blocked {
+export function resolveRole(config: EffectiveConfigV5, role: unknown): Role | Blocked {
   const policy = config.review.familyPolicy.find((entry) => entry.role === role);
   if (!policy) return blocked('role_without_policy', { role });
   const assignment = config.router.assignments.find((entry) => entry.role === role);
@@ -47,7 +47,7 @@ function checkView(
 }
 
 // An author whose family no profile has, or whose model a profile has under another family.
-function unknownAuthor(
+export function unknownAuthor(
   config: EffectiveConfigV5,
   author: DeclaredAuthor,
 ): Readonly<Record<string, unknown>> | null {
