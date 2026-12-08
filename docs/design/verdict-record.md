@@ -71,8 +71,9 @@ this order; the first that fails decides, and nothing is written on any of them:
 6. `invalid_record`: the built record fails the reader, for example a round of 0. The detail names the
    reader's code.
 7. `round_taken`: the store holds a verdict with the same repository, pull request, role and round
-   and another digest. The detail names that digest, also when the same verdict is stored beside it. The same content again is idempotent while no other verdict holds the round. A refusal
-   of the store is `store_refused`, its detail the store's reason and, for an unreadable record, the
+   and another digest. The detail names that digest, also when the same verdict is stored beside
+   it. The same content again is idempotent while no other verdict holds the round. A refusal of
+   the store is `store_refused`, its detail the store's reason and, for an unreadable record, the
    digest and the reader's code.
 
 Who numbers the rounds is the review command's matter; the writer only refuses a second, different
