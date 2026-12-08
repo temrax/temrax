@@ -71,7 +71,8 @@ on any refusal; the first refusal in this order decides:
    ref root, collides with a governance ref (detail: the kinds).
 3. `approver_unlisted`: `account` is not in `mergeGovernance.approvers`, compared ignoring case.
 4. `contract_unauthorized`: the contract head stored under `contract` in the approval store is
-   missing, of version 1, or not its package's latest authorized revision in the contract store.
+   missing, of version 1, or not its package's latest authorized revision in the contract store;
+   a store that cannot be read authorizes nothing (detail: verify's refusal code).
 5. `surface_unknown`: `surfaces` is empty or names an ID that is no surface of that head.
 6. `git_failed`: `head` is not a commit of the repository, or its tree cannot be listed.
 7. `invalid_record`: the record reader refuses the built record (detail: the reader's code).

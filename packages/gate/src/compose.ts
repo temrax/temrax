@@ -172,7 +172,14 @@ async function readVerify(input: GateInput, approvalRef: string): Promise<Verify
   const { git, subject, verification } = input;
   const digest = input.green;
   return reading('verify_refused', async () => {
-    const green = await readGreenRecord(verification.evidence, digest);
+    let green;
+    try {
+      green = await readGreenRecord(verification.evidence, digest);
+    } catch (error) {
+      // Stored bytes that are not UTF-8 text are no record the gate can read.
+      if (error instanceof TypeError) throw new VerifyRefusal('forged_record');
+      throw error;
+    }
     if (green === null) return null;
     const answer = await recheck({
       repository: git,
