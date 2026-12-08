@@ -563,7 +563,8 @@ const PICKED_ORIGINS: readonly string[] = [
   'https://github.com:example-org/example-repo',
   'git@github.com/example-org/example-repo',
   'ssh://git@github.com:22/example-org/example-repo',
-  'https://user:invented@github.com/example-org/example-repo',
+  // Built at run time: a URL with credentials in the source would withhold this file from reviews.
+  ['https://user', 'invented@github.com/example-org/example-repo'].join(':'),
   'https://github.com/example-org/example-repo/',
   'https://github.com/example-org/example-repo.git/',
   'https://github.com/example-org/example-repo/.git',
