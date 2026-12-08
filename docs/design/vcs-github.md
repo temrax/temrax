@@ -53,6 +53,9 @@ records repository:
   never pushed.
 - The decision's tree is that merge tree. The recheck runs on a clean worktree at that merge commit,
   which the command adds below its state folder and removes at the end.
+- The merge depends on base and head alone: Git runs with fixed merge settings and no attributes
+  file outside the two commits, and a records repository with merge settings of its own
+  (`merge.*`) or an `info/attributes` file that is not empty is refused.
 
 `vcs-local` stays fast-forward only: its merge commit is the head.
 

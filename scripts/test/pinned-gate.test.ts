@@ -542,3 +542,18 @@ test('folder containment and the tag advertisement are read exactly', () => {
       listed,
     );
 });
+
+test('a tool checkout whose Git reads another work tree makes the pin unknown', (t) => {
+  const w = world(t);
+  // A clean copy of the pinned files elsewhere, named as the work tree; the tool folder changes.
+  const copy = join(w.root, 'clean-copy');
+  git(w.root, 'clone', '-q', w.remote, copy);
+  git(copy, '-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', w.pinned);
+  write(copy, KEEPER_RUNTIME_PATH, 'invented runtime\n');
+  git(w.tool, 'config', 'core.worktree', copy);
+  write(w.tool, 'notes.txt', 'changed where status does not look\n');
+  const record = desk(t, [w.base]);
+  assert.equal(launch(w.input(), searchList(t), record.seams, OWN), 3);
+  assert.deepEqual([record.lines[0]?.code, record.lines[0]?.check], ['pin_unknown', 'tool_dirty']);
+  assert.equal(record.gates.length + record.writes.length, 0);
+});

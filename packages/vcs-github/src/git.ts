@@ -141,20 +141,25 @@ async function requireCommits(local: LocalRepository, ...ids: readonly string[])
  * its own (`info/attributes` with a rule) and no merge driver of its own (`merge.<name>.*`).
  */
 async function requirePlainMerge(local: LocalRepository): Promise<void> {
-  const drivers = await runGit(local, ['config', '--name-only', '--get-regexp', '^merge\\..+\\.']);
-  if (drivers.code !== 1)
-    throw new LocalGitFailure('the repository defines merge drivers of its own');
+  // Every setting of the repository's own configuration, without those of this command line.
+  const listed = await runGit(local, ['config', '--list', '--show-scope', '--name-only']);
+  if (listed.code !== 0) throw new LocalGitFailure('Git could not list the configuration');
+  const own = listed.stdout
+    .split('\n')
+    .filter((line) => line !== '' && !line.startsWith('command\t'));
+  if (own.some((line) => /\tmerge\./u.test(line)))
+    throw new LocalGitFailure('the repository has merge settings of its own');
   const where = await runGit(local, ['rev-parse', '--git-path', 'info/attributes']);
   if (where.code !== 0) throw new LocalGitFailure('Git could not name the attributes file');
-  let rules = '';
+  let size = 0;
   try {
-    rules = readFileSync(resolve(local.repository, where.stdout.trim()), 'utf8');
+    size = readFileSync(resolve(local.repository, where.stdout.trim())).length;
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
       throw new LocalGitFailure('the attributes file cannot be read');
   }
-  if (rules.split(/\r?\n/u).some((line) => line.trim() !== '' && !line.trim().startsWith('#')))
-    throw new LocalGitFailure('the repository has attributes of its own');
+  // Any content counts: what Git reads as a rule is not decided here.
+  if (size > 0) throw new LocalGitFailure('the repository has attributes of its own');
 }
 
 /**

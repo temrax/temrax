@@ -63,7 +63,14 @@ export function decodeAnswer(bytes: Uint8Array): Json | null {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
     // The shared reader refuses duplicated keys and secret forms; its values are not used.
     decodeJsonText(text, ANSWER_LIMIT, () => invalid());
-    const document: unknown = JSON.parse(text);
+    // A number must be the number its text names: never rounded, no exponent, no trailing zero.
+    const document: unknown = JSON.parse(
+      text,
+      (_key, value: unknown, context?: { readonly source?: string }) => {
+        if (typeof value === 'number' && String(value) !== context?.source) throw invalid();
+        return value;
+      },
+    );
     return isObject(document) ? document : null;
   } catch {
     return null;

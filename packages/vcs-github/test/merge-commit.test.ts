@@ -46,17 +46,32 @@ test('local attributes or an own merge driver of the records repository are refu
     mergeCommit(attributes.local, attributes.base, attributes.clash),
     LocalGitFailure,
   );
-  // Its twin: a file of comments and blank lines only changes nothing.
-  writeFileSync(join(attributes.local.repository, 'info', 'attributes'), '# none\n\n');
+  // Any content counts, a line that only looks like a comment included; an empty file is none.
+  const lookAlike = String.fromCharCode(0xa0) + '#b.txt merge=union\n';
+  writeFileSync(join(attributes.local.repository, 'info', 'attributes'), lookAlike);
+  await assert.rejects(
+    mergeCommit(attributes.local, attributes.base, attributes.clash),
+    LocalGitFailure,
+  );
+  writeFileSync(join(attributes.local.repository, 'info', 'attributes'), '');
   assert.deepEqual(await mergeCommit(attributes.local, attributes.base, attributes.clash), {
     conflict: true,
   });
-  const driver = records(t);
-  driver.git(['config', 'merge.ours.driver', 'true']);
-  await assert.rejects(mergeCommit(driver.local, driver.base, driver.head), LocalGitFailure);
-  // Settings of two parts cannot change the merge: fixed ones win.
+  // A merge setting of the repository's own, a driver or the default driver, is refused.
+  for (const [key, value] of [
+    ['merge.ours.driver', 'true'],
+    ['merge.default', 'union'],
+  ] as const) {
+    const driver = records(t);
+    driver.git(['config', key, value]);
+    await assert.rejects(
+      mergeCommit(driver.local, driver.base, driver.clash),
+      LocalGitFailure,
+      key,
+    );
+  }
+  // A global attributes file the repository names cannot change the merge: the fixed one wins.
   const settings = records(t);
-  settings.git(['config', 'merge.renormalize', 'true']);
   settings.git(['config', 'core.attributesFile', join(settings.root, 'attributes')]);
   writeFileSync(join(settings.root, 'attributes'), 'b.txt merge=union\n');
   assert.deepEqual(await mergeCommit(settings.local, settings.base, settings.clash), {

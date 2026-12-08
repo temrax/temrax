@@ -440,6 +440,17 @@ export function checkPinnedTool(
   pin: Pin,
   platform: NodeJS.Platform,
 ): void {
+  // Git's work tree is the tool folder itself: a configured work tree elsewhere would let status
+  // look at other files.
+  const top = gitText(git, tool, ['rev-parse', '--show-toplevel']);
+  let same = false;
+  try {
+    same = top !== null && realpathSync.native(top) === realpathSync.native(tool);
+  } catch {
+    same = false;
+  }
+  if (!same)
+    throw new StarterRefusal('tool_dirty', 'the tool checkout is not the work tree Git reads');
   // No file-system monitor answers for the files, and no index entry hides a change from status
   // (assume-unchanged, a lower-case tag, or skip-worktree, `S`).
   const status = gitText(git, tool, [
