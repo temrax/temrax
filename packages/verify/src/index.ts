@@ -209,3 +209,4 @@ export {
   type GreenRecordSources,
 } from './green-record.ts';
 export { completeReceipt, recordedCompletion } from './reuse.ts';
+export { gitGovernanceStore } from './governance-store.ts';

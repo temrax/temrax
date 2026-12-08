@@ -20,7 +20,8 @@
     "./project-files": "./src/project-files.ts",
     "./workspaces": "./src/workspaces.ts",
     "./ci": "./src/ci.ts",
-    "./vcs": "./src/vcs.ts"
+    "./vcs": "./src/vcs.ts",
+    "./governance-store": "./src/governance-store.ts"
   },
   "files": [
     "dist"
@@ -69,6 +70,10 @@
       "./vcs": {
         "types": "./dist/src/vcs.d.ts",
         "default": "./dist/src/vcs.js"
+      },
+      "./governance-store": {
+        "types": "./dist/src/governance-store.d.ts",
+        "default": "./dist/src/governance-store.js"
       }
     }
   }

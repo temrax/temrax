@@ -70,6 +70,18 @@ export const otherView: ReviewView = await buildView({
   candidate: otherCandidate,
   security,
 });
+// A pair whose view withholds a file on each side (the fixed exclusions of the router).
+const withheldBase = repository.commit({ 'kept.ts': 'export const kept = 1;\n', '.env': 'A=1\n' });
+const withheldCandidate = repository.commit({
+  'kept.ts': 'export const kept = 2;\n',
+  '.env.local': 'B=2\n',
+});
+export const withheldView: ReviewView = await buildView({
+  objects: repository.objects,
+  base: withheldBase,
+  candidate: withheldCandidate,
+  security,
+});
 export const diff = createHash('sha256').update('the retained diff').digest('hex');
 
 export const profiles = {
@@ -104,6 +116,8 @@ export interface ConfigOptions {
   readonly familyMode?: 'cross-family' | 'single-family';
   readonly override?: Readonly<Record<string, readonly string[]>>;
   readonly version?: 4 | 5;
+  /** Further sections of the project layer, such as `observation`. */
+  readonly sections?: Readonly<Record<string, unknown>>;
 }
 
 const toAssignments = (lists: Readonly<Record<string, readonly string[]>>) =>
@@ -116,6 +130,7 @@ export function configOf(options: ConfigOptions = {}): EffectiveConfig {
     schemaVersion: version,
     router: { assignments: toAssignments(options.assignments ?? {}) },
     models: Object.values(profiles),
+    ...options.sections,
     ...(version === 5
       ? {
           review: {
