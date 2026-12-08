@@ -170,30 +170,32 @@ M0.9 architecture register — reviewed 2026-11-30.
 
 ## CI efficiency
 
-| ID      | Title                                                                  | Requirements | Status    | PR                                               |
-| ------- | ---------------------------------------------------------------------- | ------------ | --------- | ------------------------------------------------ |
-| CI-0    | The release scope counts package tests, fixtures and test support      | none         | delivered | [110](https://github.com/temrax/temrax/pull/110) |
-| CI-1    | Merge queue with one gate: plan, ci-gate, main audit, pr submit        | none         | delivered | [112](https://github.com/temrax/temrax/pull/112) |
-| PG-RACE | Parallel leases of postgres-docker serialize the shared catalog change | none         | delivered | [114](https://github.com/temrax/temrax/pull/114) |
-| CI-2    | The plan selects the jobs a change set owes                            | none         | delivered | [116](https://github.com/temrax/temrax/pull/116) |
-| CI-3    | Windows test parts balanced by measured times                          | none         | delivered | [117](https://github.com/temrax/temrax/pull/117) |
-| T-1     | Claim 7 and claim 3 oracle tests split at their scenario boundaries    | none         | delivered | [119](https://github.com/temrax/temrax/pull/119) |
-| CI-5    | A failed plan starts nothing; submit waits for a green admission       | none         | delivered | [120](https://github.com/temrax/temrax/pull/120) |
-| CI-6    | Windows parts run three test files at a time, the runner's value       | none         | delivered | [121](https://github.com/temrax/temrax/pull/121) |
-| T-2b    | Verify reuse and claim 18 oracle tests split at independent tests      | none         | delivered | [122](https://github.com/temrax/temrax/pull/122) |
-| T-2a    | The cli verify tests split at their independent top-level tests        | none         | delivered | [123](https://github.com/temrax/temrax/pull/123) |
-| W-2     | Tests call the real git.exe, not the Windows launchers                 | none         | delivered | [124](https://github.com/temrax/temrax/pull/124) |
-| CI-7    | Test jobs need only plan and start right after it                      | none         | delivered | [125](https://github.com/temrax/temrax/pull/125) |
-| CI-8    | Windows weights per file, shorter Windows setup                        | none         | delivered | [126](https://github.com/temrax/temrax/pull/126) |
-| CI-9    | Runner size from the variable; plan and ci-gate on GitHub              | none         | delivered | [127](https://github.com/temrax/temrax/pull/127) |
-| W-3     | Without --git, Windows starts the real git.exe, not the launcher       | none         | delivered | [128](https://github.com/temrax/temrax/pull/128) |
-| T-3b    | Verify tests split at independent top-level tests                      | none         | delivered | [131](https://github.com/temrax/temrax/pull/131) |
-| CI-10   | Up to 16 Windows parts and 5 Linux parts per Node line                 | none         | delivered | [129](https://github.com/temrax/temrax/pull/129) |
-| T-3a    | The long cli Windows tests split at independent cases                  | none         | delivered | [130](https://github.com/temrax/temrax/pull/130) |
+| ID      | Title                                                                  | Requirements | Status      | PR                                               |
+| ------- | ---------------------------------------------------------------------- | ------------ | ----------- | ------------------------------------------------ |
+| CI-0    | The release scope counts package tests, fixtures and test support      | none         | delivered   | [110](https://github.com/temrax/temrax/pull/110) |
+| CI-1    | Merge queue with one gate: plan, ci-gate, main audit, pr submit        | none         | delivered   | [112](https://github.com/temrax/temrax/pull/112) |
+| PG-RACE | Parallel leases of postgres-docker serialize the shared catalog change | none         | delivered   | [114](https://github.com/temrax/temrax/pull/114) |
+| CI-2    | The plan selects the jobs a change set owes                            | none         | delivered   | [116](https://github.com/temrax/temrax/pull/116) |
+| CI-3    | Windows test parts balanced by measured times                          | none         | delivered   | [117](https://github.com/temrax/temrax/pull/117) |
+| T-1     | Claim 7 and claim 3 oracle tests split at their scenario boundaries    | none         | delivered   | [119](https://github.com/temrax/temrax/pull/119) |
+| CI-5    | A failed plan starts nothing; submit waits for a green admission       | none         | delivered   | [120](https://github.com/temrax/temrax/pull/120) |
+| CI-6    | Windows parts run three test files at a time, the runner's value       | none         | delivered   | [121](https://github.com/temrax/temrax/pull/121) |
+| T-2b    | Verify reuse and claim 18 oracle tests split at independent tests      | none         | delivered   | [122](https://github.com/temrax/temrax/pull/122) |
+| T-2a    | The cli verify tests split at their independent top-level tests        | none         | delivered   | [123](https://github.com/temrax/temrax/pull/123) |
+| W-2     | Tests call the real git.exe, not the Windows launchers                 | none         | delivered   | [124](https://github.com/temrax/temrax/pull/124) |
+| CI-7    | Test jobs need only plan and start right after it                      | none         | delivered   | [125](https://github.com/temrax/temrax/pull/125) |
+| CI-8    | Windows weights per file, shorter Windows setup                        | none         | delivered   | [126](https://github.com/temrax/temrax/pull/126) |
+| CI-9    | Runner size from the variable; plan and ci-gate on GitHub              | none         | delivered   | [127](https://github.com/temrax/temrax/pull/127) |
+| W-3     | Without --git, Windows starts the real git.exe, not the launcher       | none         | delivered   | [128](https://github.com/temrax/temrax/pull/128) |
+| T-3b    | Verify tests split at independent top-level tests                      | none         | delivered   | [131](https://github.com/temrax/temrax/pull/131) |
+| CI-10   | Up to 16 Windows parts and 5 Linux parts per Node line                 | none         | delivered   | [129](https://github.com/temrax/temrax/pull/129) |
+| T-3a    | The long cli Windows tests split at independent cases                  | none         | delivered   | [130](https://github.com/temrax/temrax/pull/130) |
+| CI-11   | Windows pnpm download tolerates an offline revocation server           | none         | in_progress | –                                                |
 
 ## Release track
 
-| ID  | Title                                                                     | Requirements                             | Status    | PR                                               |
-| --- | ------------------------------------------------------------------------- | ---------------------------------------- | --------- | ------------------------------------------------ |
-| R1  | Release tooling: candidate path, keeper package and Windows install proof | REQ-DIST-001, REQ-DIST-013, REQ-DIST-014 | delivered | [136](https://github.com/temrax/temrax/pull/136) |
-| R2  | Version 0.4.0 for the first publication                                   | REQ-DIST-013                             | delivered | [138](https://github.com/temrax/temrax/pull/138) |
+| ID  | Title                                                                     | Requirements                             | Status      | PR                                               |
+| --- | ------------------------------------------------------------------------- | ---------------------------------------- | ----------- | ------------------------------------------------ |
+| R1  | Release tooling: candidate path, keeper package and Windows install proof | REQ-DIST-001, REQ-DIST-013, REQ-DIST-014 | delivered   | [136](https://github.com/temrax/temrax/pull/136) |
+| R2  | Version 0.4.0 for the first publication                                   | REQ-DIST-013                             | delivered   | [138](https://github.com/temrax/temrax/pull/138) |
+| R1b | Release tooling before 0.5.0: new names and version pins                  | REQ-DIST-013                             | in_progress | –                                                |
