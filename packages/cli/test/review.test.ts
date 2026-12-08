@@ -11,7 +11,9 @@ import { parseGovernanceRecord } from '@temrax/schema/governance';
 import type { GovernanceRecords } from '@temrax/schema/governance';
 import { createLocalVcs } from '@temrax/vcs-local';
 import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { json, message, reasoning, response } from '../../router/test/support/openai.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import type { Stub } from './support/stub-cli.ts';
 import { gitPath, KEY_NAME, makeWorld, MODEL } from './support/world.ts';
@@ -21,6 +23,33 @@ import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts'
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
 const PULL = 7;
 const NAME = 'example-org/example-repo';
+// A priced model of the bundled catalog: under a job budget the router starts no API attempt for a
+// model it cannot price.
+const API_MODEL = 'gpt-6.1-sol';
+const OPENAI_KEY = 'TEMRAX_EXAMPLE_OPENAI_KEY';
+
+// The world's host with an invented OpenAI key and a stub of the Responses API transport that
+// answers every response request with `answer()`; no network.
+function apiHost(world: World, answer: () => string): Host {
+  return {
+    ...world.host,
+    environment: { ...world.host.environment, [OPENAI_KEY]: 'invented-openai-value-never-real' },
+    transport: async (url, init) => {
+      const body =
+        typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      if (url.endsWith('/responses/input_tokens'))
+        return json({ object: 'response.input_tokens', input_tokens: 1000 });
+      if (url.endsWith('/responses'))
+        return json(
+          response(API_MODEL, [reasoning, message(answer())], {
+            tools: body.tools as readonly unknown[],
+            effort: 'high',
+          }),
+        );
+      return json({ error: { code: 'not_found' } }, 404);
+    },
+  };
+}
 
 // A version-5 configuration that sets up only review: router, models, credentials, review and the
 // verdict's effect level; no verify, stack, observation or procedure section.
@@ -31,8 +60,9 @@ function reviewOnly(effectLevel: 'observing' | 'required') {
       route: 'api-first',
       assignments: [
         { role: 'code-review', profiles: ['claude-review'] },
-        { role: 'qa-check', profiles: ['claude-review'] },
-        { role: 'qa-other', profiles: ['claude-review'] },
+        // A role call runs only through the Responses API.
+        { role: 'qa-check', profiles: ['sol'] },
+        { role: 'qa-other', profiles: ['sol'] },
       ],
       maxBudgetUsd: 2,
       timeoutMs: 120000,
@@ -53,8 +83,20 @@ function reviewOnly(effectLevel: 'observing' | 'required') {
         model: 'gpt-example-1',
         effort: 'high',
       },
+      {
+        id: 'sol',
+        provider: 'openai',
+        family: 'gpt',
+        model: API_MODEL,
+        effort: 'high',
+      },
     ],
-    credentials: { names: [{ provider: 'anthropic', name: KEY_NAME }] },
+    credentials: {
+      names: [
+        { provider: 'anthropic', name: KEY_NAME },
+        { provider: 'openai', name: OPENAI_KEY },
+      ],
+    },
     review: {
       familyPolicy: [
         { role: 'code-review', policy: 'other-family' },
@@ -168,8 +210,7 @@ async function setup(
         world.file(`prompt-${round}.txt`, PROMPT),
         '--result',
         join(world.root, `result-${round}.json`),
-        '--route',
-        'subscription-only',
+        ...(extra.includes('--route') ? [] : ['--route', 'subscription-only']),
         '--claude',
         stub.executable,
         ...extra,
@@ -347,11 +388,11 @@ test(
   'review: a role job that finishes with a blocked state writes its result and blocks; a finished one passes',
   compiledToyOptions(),
   async (t) => {
-    const pull = await setup(t, 'blocked\nThe check cannot run without the fixture.');
-    assert.equal(
-      await run(pull.args('run', ['--role', 'qa-check', '--operation', 'role']), pull.world.host),
-      EXIT.domainBlocked,
-    );
+    const pull = await setup(t, 'VERDICT: APPROVE');
+    let answer = 'blocked\nThe check cannot run without the fixture.';
+    const host = apiHost(pull.world, () => answer);
+    const role = (name: string) => ['--role', name, '--operation', 'role', '--route', 'api-first'];
+    assert.equal(await run(pull.args('run', role('qa-check')), host), EXIT.domainBlocked);
     const line = pull.lastLine();
     assert.equal(line.status, 'written');
     assert.equal(line.state, 'blocked');
@@ -362,11 +403,10 @@ test(
     assert.equal(results[0]!.state, 'blocked');
     assert.equal(results[0]!.readProfile, 'strict');
     assert.deepEqual(stored(pull, 'refs/temrax/verdicts', 'verdict'), []);
-    pull.stub.behave({ billing: 'subscription', answer: 'finished\nAll checks ran.' });
-    assert.equal(
-      await run(pull.args('run', ['--role', 'qa-other', '--operation', 'role']), pull.world.host),
-      EXIT.passed,
-    );
+    answer = 'finished\nAll checks ran.';
+    assert.equal(await run(pull.args('run', role('qa-other')), host), EXIT.passed);
+    // The role calls went to the Responses API, never to the client executable.
+    assert.equal(reviewCalls(pull.stub).length, 0);
     assert.equal(pull.lastLine().state, 'finished');
     assert.equal(stored(pull, 'refs/temrax/results', 'role-result').length, 2);
   },
