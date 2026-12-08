@@ -107,9 +107,10 @@ its package: another package's latest contract, with a green record bound to it,
 with that contract's risk tags and surfaces. A check of the changed paths against the contract's
 `scope` would not close this (a scope of `repository` covers every path, and delivery-wide files
 would fall outside narrower scopes). The gate's output names the contract's package and digest, so
-the choice is visible. The mechanical binding comes with team mode: the server plans with the
-contracts of the packages the pull request includes from protected inputs
-([record 0011](../architecture/adr/0011-operating-modes-and-gate.md), decision 5).
+the choice is visible. The planned closure is the mechanical binding of team mode: the server plans
+with the contracts of the packages the pull request includes through protected inputs, not with an
+operator's choice ([record 0011](../architecture/adr/0011-operating-modes-and-gate.md),
+decision 5). Until then it is a known limit of single-user mode.
 
 ## The three recovery cases
 
