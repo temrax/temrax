@@ -141,6 +141,8 @@ async function setup(
         NAME,
         '--git',
         gitPath(),
+        // The code review role, unless the case names another.
+        ...(extra.includes('--role') ? [] : ['--role', 'code-review']),
       ];
       if (subcommand === 'status') return [...common, ...extra];
       const round = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
