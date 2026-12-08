@@ -129,11 +129,32 @@ job, a refused write or a failed report; 3 a refusal before any job (an option, 
 `review_unconfigured`, the authors file, the adapter's read, a blocked assignment); 4 an unexpected
 failure. The command writes one JSON line.
 
+## GitHub's adapter
+
+Added with the [review starter](review-starter.md). `--vcs local|github` and `--gh` choose the
+adapter exactly as for `temrax gate`, through one composition both commands share; with GitHub's,
+`--repository` is a local repository of the project that holds its commits, the records and the
+reports (`localReportStore`), and GitHub is only read.
+
+The platform's base is the tip of the base branch now, which the head need not contain: the merge
+queue does not ask for it. The reviewed pair is therefore the merge base of the tip and the head,
+then the head, which is exactly what the pull request introduces. The view, the assignment, the job
+and the record's binding use that pair. Validity is judged as the gate judges it, against the tip
+and the head, so a record stays effective while the base branch changes no path of its view.
+
+If the base branch changed a path of the pair's view since the merge base, every record of the pair
+is stale at the gate (`base_moved_in_view`), and a round on it could never count: both subcommands
+refuse before any job with `base_moved_in_view` (exit 3), and the base branch is merged first. Two
+commits without a common ancestor refuse `no_merge_base`; commits missing from the records
+repository refuse `git_failed`. With the local adapter nothing changes: its pair is the request's
+base and head.
+
 ## Trust boundaries
 
 External, read exactly: the arguments; the authors file (the strict JSON reader) and the prompt file
-(exact UTF-8); the base configuration (the loader); Git objects and refs (the store and `vcs-local`);
-the reviewer's answer (the router's readers). Internal, trusted and out of scope: values passed
+(exact UTF-8); the base configuration (the loader); Git objects and refs (the store, `vcs-local` and
+the merge base); the platform's answers (the readers of `vcs-github`); the reviewer's answer (the
+router's readers). Internal, trusted and out of scope: values passed
 between Temrax modules.
 
 ## Evidence

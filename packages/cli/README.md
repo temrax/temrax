@@ -210,21 +210,33 @@ the command refuses and asks for `--git`.
 ```text
 temrax review status --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
+             [--vcs github --gh <file>]
 temrax review run --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> --authors <file>
              --prompt-file <file> --result <new file> [--answer <new file>]
              [--operation review|role] [--first-role <role>] [--locale en|de]
              [--route api-first|subscription-only] [--read-confinement strict|non-strict]
-             [--caller-provider <provider>] [--git <file>] and the client options of `route`
+             [--caller-provider <provider>] [--git <file>] [--vcs github --gh <file>]
+             and the client options of `route`
 ```
 
 The review of one role on one pull request
 ([design note](../../docs/design/review-command.md)). `--repository` is the bare repository of the
-local VCS adapter (`vcs-local`), the only adapter of this phase: it holds the pull request, its
-commits and the records. Base and head are the pull request's now; the configuration is the base
-commit's, never an installation folder or the candidate. A base configuration before version 5 has
-no review section and exits 3 (`review_unconfigured`). A version-5 file that sets up only the router,
-the models and the review sections is enough.
+local VCS adapter (`vcs-local`): it holds the pull request, its commits and the records. Base and
+head are the pull request's now; the configuration is the base commit's, never an installation
+folder or the candidate. A base configuration before version 5 has no review section and exits 3
+(`review_unconfigured`). A version-5 file that sets up only the router, the models and the review
+sections is enough.
+
+With `--vcs github`, as for `temrax gate`, the pull request is read from GitHub through `gh` (`--gh`,
+a fully qualified path), and `--repository` is a local repository of the project that holds its
+commits (fetch the tip of the base branch first), the records and the reports; nothing is written to
+GitHub. The reviewed pair is the merge base of the base tip and the head, then the head: exactly
+what the pull request introduces, since the merge queue does not need branches that contain the
+tip. Records are still judged against the tip, as the gate judges them. When the base branch changed
+a path of that pair's view since the merge base, no record of the pair could count at the gate, so
+both subcommands exit 3 with `base_moved_in_view` before any job: merge the base branch first.
+`status` names the reviewed pair's base as `reviewBase`.
 
 Both subcommands read the role's records on the pull request (verdicts for `review`, role results
 for `role`; `qa` is refused `qa_not_available` as in `route`) and plan the round:
@@ -251,7 +263,8 @@ profile counts (`non-strict` only with `review.acceptNonStrict`, which the repor
 
 The exit codes are those of `route`: 0 passes (or observing), 1 a blocking answer, 2 a blocked job,
 a refused write or a failed report, 3 a refusal before any job (an option, the configuration, the
-authors file, the pull request, a blocked assignment), 4 an unexpected failure. The output line:
+authors file, the pull request, `base_moved_in_view`, a blocked assignment), 4 an unexpected
+failure. The output line:
 `command`, `subcommand`, `exit`, `status` (`written`, `current`, `blocked`, `job_blocked` or
 `refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
 line, the findings and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
