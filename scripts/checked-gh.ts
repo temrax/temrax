@@ -572,7 +572,11 @@ export function readSubmitAnswer(answer: string): SubmitState {
     typeof base !== 'string' ||
     typeof headBranch !== 'string' ||
     (headRepository !== null && typeof headRepository !== 'string') ||
-    (entry !== null && (typeof entryId !== 'string' || !ENTRY_ID.test(entryId))) ||
+    // The entry holds exactly the field selected: its group commit, or any other, is not read.
+    (entry !== null &&
+      (typeof entryId !== 'string' ||
+        !ENTRY_ID.test(entryId) ||
+        Object.keys(entry as object).join() !== 'id')) ||
     (baseRef !== null && (typeof baseTip !== 'string' || !COMMIT.test(baseTip))) ||
     (file !== null && (typeof baseConfig !== 'string' || field(blob, 'isTruncated') !== false))
   )

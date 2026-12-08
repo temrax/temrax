@@ -1138,12 +1138,9 @@ test('a queue entry names the merge group commit, not the head: the live shape i
   const head = '1d4b7087a62667059a36942aecbdb4a47e555e78';
   const group = 'dab209516660ac89e42c7418a719fd37d2697051';
   const submit = ['pr', 'submit', '7', '--expected-head', head];
+  // The answer to the selection of the entry's ID: queued at the head, whatever its group commit.
   const queued = fixture(t, {
-    readSubmit: () =>
-      submitAnswer({
-        headRefOid: head,
-        mergeQueueEntry: { id: 'MQE_kwDOAbc123', headCommit: { oid: group } },
-      }),
+    readSubmit: () => submitAnswer({ headRefOid: head, mergeQueueEntry: { id: 'MQE_kwDOAbc123' } }),
   });
   assert.equal(queued.run(submit), 0);
   assert.ok(
@@ -1153,11 +1150,19 @@ test('a queue entry names the merge group commit, not the head: the live shape i
   // Its twin: the same entry while the pull request's own head moved is refused before any write.
   const moved = fixture(t, {
     readSubmit: () =>
-      submitAnswer({
-        headRefOid: group,
-        mergeQueueEntry: { id: 'MQE_kwDOAbc123', headCommit: { oid: group } },
-      }),
+      submitAnswer({ headRefOid: group, mergeQueueEntry: { id: 'MQE_kwDOAbc123' } }),
   });
   assert.throws(() => moved.run(submit), CommandRefused);
   assert.equal(moved.calls.length, 0);
+  // The group commit is never read: an entry with a field the query does not select blocks.
+  for (const entry of [
+    { id: 'MQE_kwDOAbc123', headCommit: { oid: group } },
+    { id: 'MQE_kwDOAbc123', extra: true },
+  ]) {
+    const foreign = fixture(t, {
+      readSubmit: () => submitAnswer({ headRefOid: head, mergeQueueEntry: entry }),
+    });
+    assert.throws(() => foreign.run(submit), HookBlocked, JSON.stringify(entry));
+    assert.equal(foreign.calls.length, 0);
+  }
 });
