@@ -1,3 +1,4 @@
+import type { Validity } from '@temrax/review';
 import type { BlockReason, RoleResult, Verdict } from '@temrax/schema/governance';
 import type { ContractHead } from '@temrax/schema/verify';
 
@@ -83,9 +84,6 @@ export interface VerifyInput {
   readonly recheck: RecheckAnswer;
 }
 
-/** The answer of `verdictValidity` of `@temrax/review` on the record's binding. */
-export type ValidityAnswer = { readonly status: 'effective' } | { readonly status: 'stale' };
-
 /**
  * The answer of `readProfileStanding` of `@temrax/review` on the record's read profile. A local copy
  * of that type until the review package exports it; then it is imported from there.
@@ -98,7 +96,8 @@ export type ReadProfileStanding =
 export interface Received<R> {
   readonly digest: string;
   readonly record: R;
-  readonly validity: ValidityAnswer;
+  /** The answer of `verdictValidity` of `@temrax/review` on the record's binding. */
+  readonly validity: Validity;
   readonly standing: ReadProfileStanding;
 }
 

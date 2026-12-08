@@ -15,6 +15,5 @@ export type {
   RequiredAssignment,
   RequiredSet,
   Subject,
-  ValidityAnswer,
   VerifyInput,
 } from './types.ts';

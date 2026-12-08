@@ -9,6 +9,7 @@ import {
   governanceRecordDigest,
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
+import type { Validity } from '@temrax/review';
 import type { DeclaredAuthor, RoleResult, Verdict } from '@temrax/schema/governance';
 import { parseVerifyRecord } from '@temrax/schema/verify';
 import type { ContractHead, ContractHeadV1, ContractHeadV2, Surface } from '@temrax/schema/verify';
@@ -18,7 +19,6 @@ import type {
   ReadProfileStanding,
   Received,
   Subject,
-  ValidityAnswer,
   VerifyInput,
 } from '../../src/index.ts';
 
@@ -251,15 +251,20 @@ export function roleResult(options: ResultOptions = {}): RoleResult {
   return parseGovernanceRecord(canonicalGovernanceText(record), 'role-result');
 }
 
-export const effective: ValidityAnswer = { status: 'effective' };
-export const stale: ValidityAnswer = { status: 'stale' };
+export const effective: Validity = { status: 'effective' };
+/** A head change after the review: the same role reviews the changed path again. */
+export const stale: Validity = {
+  status: 'stale',
+  reasons: [{ code: 'head_changed', paths: ['src/a.ts'] }],
+  delta: { role: 'review', paths: ['src/a.ts'] },
+};
 export const strict: ReadProfileStanding = { counts: true, disclosure: null };
 export const unaccepted: ReadProfileStanding = { counts: false, reason: 'non_strict_unaccepted' };
 
 /** A received record with its digest and the composition's answers. */
 export function received<R extends Verdict | RoleResult>(
   record: R,
-  answers: { validity?: ValidityAnswer; standing?: ReadProfileStanding } = {},
+  answers: { validity?: Validity; standing?: ReadProfileStanding } = {},
 ): Received<R> {
   return {
     digest: governanceRecordDigest(record),
