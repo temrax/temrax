@@ -513,6 +513,29 @@ export async function treePaths(target: GitRepository, commit: string): Promise<
     .sort();
 }
 
+/**
+ * The tips of the named refs as comparable lines, one per existing ref in the order of `refs`:
+ * the name, the object it names and the target of a symbolic ref. Two answers are equal exactly
+ * when no named ref was created, moved, removed or redirected in between.
+ */
+export async function refTips(
+  target: GitRepository,
+  refs: readonly string[],
+): Promise<readonly string[]> {
+  const listing = await gitText(target, [
+    'for-each-ref',
+    '--format=%(refname)%00%(objectname)%00%(symref)',
+    '--',
+    ...refs,
+  ]);
+  const lines = new Map<string, string>();
+  for (const line of listing.split('\n')) {
+    const name = line.split('\0')[0]!;
+    if (refs.includes(name)) lines.set(name, line);
+  }
+  return refs.flatMap((ref) => (lines.has(ref) ? [lines.get(ref)!] : []));
+}
+
 /** The paths that differ between two commits, a rename as both of its paths, sorted. */
 export async function changedPaths(target: GitRepository, from: string, to: string) {
   const listing = await gitText(target, [

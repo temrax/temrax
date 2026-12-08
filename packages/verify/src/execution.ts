@@ -60,6 +60,7 @@ import {
   type TrackedEntry,
 } from './git.ts';
 import { createJournal, type JournalWriter } from './journal.ts';
+import { scopeCovers } from './scope.ts';
 import {
   appendReuseList,
   chooseOriginal,
@@ -1211,13 +1212,8 @@ function inputsDigest(
   tracked: readonly TrackedEntry[],
   ignored: string,
 ): string {
-  const within = (path: string) =>
-    step.inputs === 'repository' ||
-    step.inputs.some((prefix) =>
-      prefix.endsWith('/') ? path.startsWith(prefix) : path === prefix,
-    );
   const entries = tracked
-    .filter((entry) => entry.mode !== '040000' && within(entry.path))
+    .filter((entry) => entry.mode !== '040000' && scopeCovers(step.inputs, entry.path))
     .map((entry) => [entry.path, entry.mode, entry.object]);
   return sha256(canonicalJson({ tree, inputs: step.inputs, entries, ignored }));
 }

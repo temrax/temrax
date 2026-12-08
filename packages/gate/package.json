@@ -32,6 +32,7 @@
   "dependencies": {
     "@temrax/core": "workspace:0.4.0",
     "@temrax/review": "workspace:0.4.0",
-    "@temrax/schema": "workspace:0.4.0"
+    "@temrax/schema": "workspace:0.4.0",
+    "@temrax/verify": "workspace:0.4.0"
   }
 }

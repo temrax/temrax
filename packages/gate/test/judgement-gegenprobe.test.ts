@@ -9,6 +9,7 @@ import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { judgeDelivery } from '../src/index.ts';
 import type { JudgementInput, Received, VerifyInput } from '../src/index.ts';
 import { expectJudgement } from './support/gate-oracle.ts';
+import type { OracleInput, OracleReceived } from './support/gate-oracle.ts';
 import {
   configOf,
   contractHead,
@@ -167,6 +168,15 @@ const contracts = {
 };
 
 // Every disagreement is collected, so one run names them all; the first one is shown in full.
+// The matrices never hold an unknown validity; the oracle of M5.5a knows only the other two.
+function oracleInput(input: JudgementInput): OracleInput {
+  const known = <R>(entry: Received<R>): OracleReceived<R> => {
+    if (entry.validity.status === 'unknown') throw new Error('an unknown validity in the matrix');
+    return { ...entry, validity: entry.validity };
+  };
+  return { ...input, verdicts: input.verdicts.map(known), results: input.results.map(known) };
+}
+
 interface Disagreement {
   readonly label: string;
   readonly actual: unknown;
@@ -179,8 +189,12 @@ function compare(
   input: JudgementInput,
   config: EffectiveConfig,
 ): void {
-  const actual = JSON.parse(JSON.stringify(judgeDelivery(input, config)));
-  const expected = JSON.parse(JSON.stringify(expectJudgement(input, config)));
+  const judged = judgeDelivery(input, config);
+  // This oracle predates acceptances: these matrices receive none, so none counts.
+  assert.deepEqual(judged.counted.acceptances, []);
+  const counted = { verdicts: judged.counted.verdicts, results: judged.counted.results };
+  const actual = JSON.parse(JSON.stringify({ ...judged, counted }));
+  const expected = JSON.parse(JSON.stringify(expectJudgement(oracleInput(input), config)));
   if (!isDeepStrictEqual(actual, expected)) disagreements.push({ label, actual, expected });
 }
 

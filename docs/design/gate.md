@@ -1,16 +1,22 @@
-# Design note: the gate's required set and judgement
+# Design note: the merge gate
 
-Scope: what the gate requires of a delivery, and whether what it received meets it. REQ-GATE-002,
--003, -006, -007, -016, and the parts of REQ-GATE-001 and -019 named below; REQ-CORE-012; claims 1,
-5 (an omitted mandatory item) and 6. Not here: acceptances and approvers (REQ-GATE-004, -005), the
-surfaces' guarantee (REQ-PROD-016), the observing gate and its disclosure (REQ-GATE-008), the
-decision record and its replay, and reading the stores; then the merge path and the command
-`temrax gate`.
+Scope: what the gate requires of a delivery, whether what it received meets it, what it decides
+and how the decision is recorded. REQ-GATE-002 to -008, -016, -019, the gate's part of -001,
+REQ-PROD-016, REQ-CORE-012; claims 1, 5 (an omitted mandatory item) and 6. Not here: the merge
+path and the commands `temrax gate` and `temrax gate accept`, which call what this note defines,
+and the platform.
 
-`@temrax/gate` (row 9 of the register) holds two pure functions, `deriveRequired` and
-`judgeDelivery`. They read no file, start no process and write nothing, and they never throw for a
-domain case. The package depends on `schema`, `core` and `review`; `verify` joins when the stores are
-composed.
+`@temrax/gate` (row 9 of the register) depends on `schema`, `core`, `verify` and `review`, never on
+`router` or an adapter. Two functions are pure and never throw for a domain case:
+`deriveRequired` and `judgeDelivery`. Three functions read Git and the stores: `surfaceImages`,
+`writeAcceptance` and the composition `judgeGate`. The caller passes the router's view and the stack
+adapter in as parameters.
+
+## Path prefixes
+
+A path prefix ending in `/` covers every path below that folder; any other prefix covers exactly
+that path; `repository` covers every path. This is the rule of verify's step input scopes,
+exported once by `@temrax/verify` (`prefixCovers`, `scopeCovers`) and used by verify and the gate.
 
 ## The required set (REQ-GATE-016)
 
@@ -24,38 +30,98 @@ composed.
 
 Received verdicts, results and acceptances never add to the set or remove from it.
 
-A path prefix ending in `/` covers every path below that folder; any other prefix covers exactly
-that path; `repository` covers every path. This is the rule of verify's step input scopes. The gate
-holds a copy of it for now; the composition replaces the copy with a single export of `verify`.
-
 - Each `review.required` entry `{ role, paths }` needs its role, with `paths: true`, when a changed
   path is covered. An empty diff needs no path class.
 - `review.second` `{ role, tags }` needs its role with `tags` the contract's risk tags that are in
   `tags`, when there is one. A risk tag with a second assignment configured requires it.
 - One assignment per role, sorted by role, with its tags sorted.
 - `acceptances`: the sorted IDs of every `owner` surface whose `paths` or `baseline` a changed path
-  touches, and of every `regression` surface whose `baseline` a changed path touches (its accepted
-  image changed).
+  touches, and of every `regression` surface whose `baseline` a changed path touches.
 
 Without an authorized version-2 head (a version-1 head, none, or one the contract store does not
 authorize), tags and surfaces stay empty and the judgement blocks.
 
+## Surfaces and their image (REQ-PROD-016)
+
+A surface's `baseline` is its committed, accepted image state. The image of a surface at a commit
+is the SHA-256 (lower-case hex) of the UTF-8 bytes of the canonical JSON text (no white space) of
+the list `[path, mode, object]` of every entry of the commit's tree that is not a folder (files,
+links and gitlinks), whose path a `baseline` prefix covers, sorted by path in UTF-16 code units.
+`mode` is the six-digit mode Git lists, `object` the entry's object ID. No covered entry gives the
+image of the empty list. `surfaceImages(git, commit, surfaces)` computes the images of several
+surfaces from one listing of the tree.
+
+- `regression`: the run is the criterion. The surface's criterion belongs to the contract head the
+  green record is bound to, so the verify reasons below cover it. An acceptance is needed only when
+  the diff touches the baseline, because then the accepted image changes.
+- `owner`: an acceptance is needed whenever the diff touches the surface's paths or its baseline.
+
+## Acceptances (REQ-GATE-004, -005)
+
+An acceptance names an approver account, the repository, the accepted head, that head's tree, the
+image of each accepted surface at that head, and the contract digest. No field names a model.
+
+**The writer.** `writeAcceptance(store, input, config)`, with `input` `{ git, repository,
+account, head, contract, surfaces, acceptedAt }`, is what the interactive `temrax gate accept`
+calls. It computes the tree and every image itself; the caller supplies neither. It writes nothing
+on any refusal; the first refusal in this order decides:
+
+1. `gate_unconfigured`: the configuration is older than version 5.
+2. `ref_collision`: a configured approval, marker or contract ref, or the observation namespace's
+   ref root, collides with a governance ref (detail: the kinds).
+3. `approver_unlisted`: `account` is not in `mergeGovernance.approvers`, compared ignoring case.
+4. `contract_unauthorized`: the contract head stored under `contract` in the approval store is
+   missing, of version 1, or not its package's latest authorized revision in the contract store.
+5. `surface_unknown`: `surfaces` is empty or names an ID that is no surface of that head.
+6. `git_failed`: `head` is not a commit of the repository, or its tree cannot be listed.
+7. `invalid_record`: the record reader refuses the built record (detail: the reader's code).
+8. `store_refused`: the store refuses the addition (detail: reason, digest, reader code).
+
+The record holds the sorted, unique surface IDs with their images, `provenance:
+interactive-text-rule` and `acceptedAt` as given. The same record twice is stored once
+(`repeated`). That the account at the keyboard is the approver stays a text rule in single-user
+mode, disclosed as such; team mode makes it mechanics later.
+
+**The judgement.** The received acceptances are those of the subject's repository; one received
+twice is one. For each required surface, an acceptance names the surface when its `accepted.surfaces`
+holds the surface's ID. Each failing check of a naming acceptance gives its reason, with the surface
+and the acceptance's digest:
+
+- `acceptance_unlisted`: the approver is not in the base's `mergeGovernance.approvers`, compared
+  ignoring case;
+- `acceptance_stale`: `accepted.head` is not the subject's head, `accepted.tree` is not the tree of
+  the subject's head, or `contract` is not the delivery's contract digest;
+- `image_changed`: its image for the surface is not the surface's image at the merge commit.
+
+A naming acceptance without a failing check satisfies the surface: the surface then gives no reason,
+and every satisfying acceptance counts. An unsatisfied surface gives the reasons of its naming
+acceptances, or `acceptance_missing` (surface, record `null`) when none names it. An acceptance that
+satisfies no required surface does not count and gives no reason.
+
+So the image compared is the one that lands: a base move outside the baseline keeps an acceptance,
+a move inside it changes the landing image and needs a fresh acceptance, and so does any new head.
+
 ## The judgement
 
-`judgeDelivery(input, config)` answers `{ open, required, counted: { verdicts, results }, verify,
-disclosures, reasons }`. `open` holds exactly when `reasons` is empty. The input:
+`judgeDelivery(input, config)` answers `{ open, required, counted: { verdicts, results,
+acceptances }, verify, disclosures, reasons }`. `open` holds exactly when `reasons` is empty. The
+input:
 
-- `subject`: repository, pull request, base, head and merge tree;
+- `subject`: repository, pull request, base, head and the merge tree;
 - `changed`, as above;
 - `contract`: `{ digest, head, authorized }`, `head` `null` when there is no readable head;
 - `verify`: `{ digest, mode, contract, recheck }` or `null`: the green record's digest, its mode
   and bound contract digest, and the answer of `recheck` on the merge commit (`holds` or `stale`);
 - `verdicts` and `results`: each `{ digest, record, validity, standing }`. `validity` is the answer
-  of `verdictValidity` on the record's binding (`effective` or `stale`); `standing` is the answer of
-  `readProfileStanding(readProfile, reviewSettings(config))` of `@temrax/review` on the record's read
-  profile: `{ counts: true, disclosure }`, with `disclosure` `non-strict-read-review` or `null`, or
-  `{ counts: false, reason: 'non_strict_unaccepted' }`. The gate never computes either rule itself:
-  one rule, one place.
+  of `verdictValidity` on the record's binding (`effective` or `stale`), or `{ status: 'unknown' }`
+  when the composition could not compute it; `standing` is the answer of
+  `readProfileStanding(readProfile, reviewSettings(config))` of `@temrax/review` on the record's
+  read profile: `{ counts: true, disclosure }`, with `disclosure` `non-strict-read-review` or
+  `null`, or `{ counts: false, reason: 'non_strict_unaccepted' }`. The gate never computes either
+  rule itself: one rule, one place;
+- `acceptances`: each `{ digest, record }`;
+- `landing`: `{ headTree, images }`: the tree of the subject's head, and `[{ id, image }]` the image
+  of each surface at the merge commit. A required surface without an image here satisfies nothing.
 
 Reviews are judged by their verdict line, QA and role results by their domain state (REQ-GATE-002).
 Binding and family are checked on records only, never on comment text (REQ-GATE-003).
@@ -69,7 +135,8 @@ Per required assignment, with the roles whose policy is `other-model` last:
 2. The record of the highest round alone decides; an earlier round never counts, even when it is
    still effective. Each failing check below gives its reason, with the role and the record:
    - `binding_mismatch`: the record is bound to another repository or pull request;
-   - `record_stale`: `validity` is not `effective`;
+   - `validity_unknown`: `validity` is `unknown`;
+   - `record_stale`: `validity` is `stale`;
    - `non_strict_review`: `standing.counts` is `false`; a counting standing adds its disclosure
      when it is not `null`;
    - `content_omitted`: an omission of the record's view names a changed path the role needs (an
@@ -109,53 +176,146 @@ At the level of the delivery:
 - `verify_stale`: the recheck does not hold, so a reused result counts only when rechecked on the
   merge commit (REQ-GATE-001).
 - `verify_contract_mismatch`: the green record is bound to another contract digest.
-- `acceptance_missing`: one per required surface. Nothing satisfies it here; the acceptance
-  judgement replaces this reason.
+- The acceptance reasons above, per required surface.
 
 These reasons name no role. `record` names the record the reason is about: the contract head's
 digest (`contract.digest`) for the two contract reasons, the green record's digest for the three
-verify reasons of a present green record, and `null` for the others. `surface` is the surface's ID
-for `acceptance_missing` and `null` otherwise.
+verify reasons of a present green record, the acceptance's digest for the three acceptance reasons
+that name one, and `null` for the others. `surface` is the surface's ID for the acceptance reasons
+and `null` otherwise.
 
 Reasons take the form of the gate decision record `{ code, role, surface, record }`, unique and
 sorted by code, role, surface and record with `null` first. `verify` is the green record's digest
 or `null`. Counted digests and disclosures are sorted and unique.
 
-**The reason codes**, owned by the gate: `acceptance_missing`, `assignment_missing`,
-`binding_mismatch`, `changes_requested`, `content_omitted`, `contract_unauthorized`,
-`contract_unknown`, `family_ineligible`, `first_review_missing`, `gate_unconfigured`, `kinds_mixed`,
-`non_strict_review`, `record_stale`, `result_blocked`, `result_owner_needed`, `role_unconfigured`,
-`round_conflict`, `state_unknown`, `verify_contract_mismatch`, `verify_missing`, `verify_observing`,
-`verify_stale`. A new code is a change of this note.
+**The reason codes**, owned by the gate, 26: `acceptance_missing`, `acceptance_stale`,
+`acceptance_unlisted`, `assignment_missing`, `binding_mismatch`, `changes_requested`,
+`content_omitted`, `contract_unauthorized`, `contract_unknown`, `family_ineligible`,
+`first_review_missing`, `gate_unconfigured`, `image_changed`, `kinds_mixed`, `non_strict_review`,
+`record_stale`, `result_blocked`, `result_owner_needed`, `role_unconfigured`, `round_conflict`,
+`state_unknown`, `validity_unknown`, `verify_contract_mismatch`, `verify_missing`,
+`verify_observing`, `verify_stale`. A new code is a change of this note.
 
 ## Closed by default, no bypass
 
-The gate is open only with a counted record for every required assignment and a green, rechecked
-verify result of a required-mode run bound to the delivery's authorized contract. A missing required
-check or omitted required content keeps it closed (REQ-GATE-006). There is no switch of any kind
-that skips a check (REQ-GATE-007): no input field, no configuration key and no export, and input
-keys outside the ones above are never read.
+The gate is open only with a counted record for every required assignment, a satisfying acceptance
+for every required surface and a green, rechecked verify result of a required-mode run bound to the
+delivery's authorized contract. A missing required check or omitted required content keeps it
+closed (REQ-GATE-006). There is no switch of any kind that skips a check (REQ-GATE-007): no input
+field, no configuration key and no export, and input keys outside the ones above are never read.
 
-## For the composition and the merge path
+## The decision (REQ-GATE-008, -019)
 
-The composition reads the stores (`readVerdicts`, the role-result reader, `recheck`,
-`authorizedContract`), computes `validity` and `standing` per record, judges acceptances in place of
-`acceptance_missing`, adds the effect level and `observing-no-merge-guarantee`, and writes the
-decision record from this answer. The merge path merges only on an open judgement of a required
-gate.
+The effect level is the base configuration's `mergeGovernance.gate.effectLevel` (the default,
+`observing`, before version 5). A `required` gate decides `merge` when the judgement is open and
+`block` otherwise; an `observing` gate decides `would-merge` or `would-block` and always discloses
+`observing-no-merge-guarantee`: it says what it would do, and nothing may merge on it. The verdict
+effect level does not change the gate.
+
+The disclosures are the judgement's (`same-family-review`, `non-strict-read-review`) plus the
+observing one. Each appears in the composition's answer, in the decision record and in the report.
+`same-family-review` follows the family rule above: a counted verdict eligible only through the
+single-family mark discloses it; a cross-family verdict discloses nothing; without the configured
+single-family mode such a verdict is `family_ineligible`.
+
+`renderGateReport(decision, digest)` is the decision as English Markdown: the outcome, the effect
+level, the subject, each disclosure with its meaning, the reasons, the required set and the inputs.
+
+## The decision record
+
+`decisionRecord({ judgement, effectLevel, subject, inputs })` builds the record, pure:
+
+- `decision`, `effectLevel` and `disclosures` as above; `subject` with the merge tree;
+- `inputs`: `contract` the delivery's contract digest; `configuration` the SHA-256 of the base
+  configuration's bytes; `diff` the SHA-256 of the canonical JSON text of `changed`; `verify` the
+  judgement's; `verdicts`, `results` and `acceptances` the counted digests;
+- `required` and `reasons` as the judgement gives them.
+
+It has no time field, so two replays of the same inputs give the same text and digest; the store
+keeps it once and answers `repeated`. It is written to `refs/temrax/decisions` through
+`gitGovernanceStore`. Nothing is cut or widened: a record the record reader refuses (more than 256
+assignments, for instance 256 path roles plus the second role, or more than 1024 reasons) is not
+written, and the composition refuses `decision_unrecordable`. The gate stays closed.
+
+**No older approval over a newer block.**
+
+1. A decision is output only. No judgement reads `refs/temrax/decisions`, and the merge path merges
+   only on the decision it judged in the same run, for that head and merge commit.
+2. Every judgement reads the whole record stores, which only grow by compare-and-set, and per role
+   the record of the highest round alone decides. A stored block (a later round, a round conflict,
+   a second kind) is seen by every later judgement, and no earlier approval outranks it.
+3. The composition reads the tips of the verdict, result, acceptance and contract refs before it
+   reads the stores, and again after it has written the decision. If one moved, the answer says
+   `current: false`, and the merge path judges again instead of merging. The merge path repeats
+   this check right before its merge.
+
+## The composition
+
+`judgeGate(input)` reads every input of a judgement, judges, writes the decision and answers.
+`input`:
+
+- `git`: the repository holding the base, the head, the merge commit and the stores;
+- `subject`: `{ repository, pullRequest, base, head, merge }`, `merge` the merge commit;
+- `contract`: the delivery's contract digest. The merge path takes it from the green record, whose
+  binding names the contract head the approved plan was bound to; the two guards below keep any
+  caller from choosing a weaker contract;
+- `green`: the green record's digest, or `null`;
+- `verification`: `{ evidence, journal, adapter, checkers }`, the sources of verify's `recheck`;
+- `viewOf({ base, head })`: the router's view of a pair built under today's release rules,
+  `{ sha256, paths }` with the released paths on either side.
+
+It reads, in this order:
+
+1. The base configuration from the base commit (`baseConfiguration`), without an override.
+2. The tips of the verdict, result, acceptance and contract refs.
+3. The contract head stored under `contract` in the approval store; it is authorized when it is a
+   version-2 head and the latest authorized revision of its package in the contract store
+   (`checkContract`). Otherwise `contract_unknown` or `contract_unauthorized` (first guard).
+4. The green record from the evidence store: absent, `verify_missing`; else its mode, its bound
+   contract (second guard: another digest is `verify_contract_mismatch`) and `recheck` of it on the
+   merge commit.
+5. `changedPaths(base, merge)`, the merge tree and the tree of the head.
+6. The verdicts (`readVerdicts`) and role results (`readRoleResults`) of the pull request, and every
+   acceptance of the repository.
+7. For each record, `verdictValidity` against the subject's base and head with the view of the
+   record's own pair (one view per pair) and the changes from its base and head to the subject's;
+   a view that cannot be built or a Git read that fails gives `{ status: 'unknown' }`. Its standing
+   from `readProfileStanding`.
+8. The images at the merge commit of every surface of the authorized contract head.
+
+It then judges, builds and checks the record, writes it, reads the tips again and answers
+`{ status: 'decided', decision, digest, repeated, current, judgement, report }`. A technical failure
+answers `{ status: 'refused', reason: { code, detail } }` and writes nothing:
+
+- `configuration_refused`: the base configuration cannot be read (detail: the refusal code);
+- `ref_collision`: as for the writer;
+- `store_refused`: a governance store or its reader refused (detail: the store's reason and detail,
+  for instance `round_conflict` with role, round and digests);
+- `verify_refused`: the approval, contract or evidence store or the recheck refused (detail: code);
+- `git_failed`: a Git read of the subject failed;
+- `decision_unrecordable`: the record reader refuses the decision (detail: the reader's code).
+
+Either way the gate is closed. The gate reads no observation data: a healthy, absent or broken
+observer changes nothing in a decision.
 
 ## Trust boundaries
 
-External, read exactly by the existing readers before they reach the gate: records and refs in Git,
-the contract store and the configuration files. The judgement must be right for every record its
-schema admits. Internal, trusted and out of scope: values between Temrax modules, such as the
-validity, standing and recheck answers, the effective configuration, `changed` and `subject`.
+External, read exactly by the existing readers before they reach the gate: refs, trees and objects
+in Git; the governance stores (one unreadable record refuses the whole store); the contract,
+approval and evidence stores; the base configuration file. The judgement must be right for every
+record its schema admits. Internal, trusted and out of scope: values between Temrax modules, such
+as the subject, the digests the caller names, the answer of `viewOf`, the stack adapter, and the
+validity, standing and recheck answers.
 
 ## Evidence
 
 A refusal and its twin for each case: a hand-written truth table over the required set and the
-received records (missing, stale, wrong family, non-strict, blocked domain state, unknown state); a
-risk tag with and without its second assignment; an omitted mandatory item; a technically finished
-job with a blocked domain result; a received record outside the required set; and the absence of a
-force switch. A counter-test with an oracle written by a separate author from this note only decides
-the truth table independently.
+received records (missing, stale, unknown validity, wrong family, non-strict, blocked domain state,
+unknown state); a risk tag with and without its second assignment; an omitted mandatory item; a
+technically finished job with a blocked domain result; a received record outside the required set;
+the absence of a force switch; acceptances from an unlisted account, for another head, tree, contract
+or image, and a changed image after acceptance; `regression` with an unchanged and a changed
+baseline; `owner` with a touched surface; observing would-merge and would-block with the disclosure;
+same-family review with its cross-family twin; replay identity; a newer block beside an older
+approval; the observer healthy, absent and broken; an unknown domain state. Counter-tests with
+oracles written by separate authors from this note only decide the truth tables independently.
