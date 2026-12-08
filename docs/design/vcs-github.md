@@ -33,8 +33,12 @@ whether the adapter's target branch has a merge queue.
   the first parent of its merge commit.
 - The state is `draft` (open, draft), `ready` (open, not queued), `queued` (open, with a queue entry)
   or `merged`. A closed pull request is `unknown_state`: the contract has no such state.
-- A missing pull request is `missing_pr`. Any other GraphQL error, a missing or malformed field, or a
-  number other than the one asked is `invalid_record`. A call that cannot run throws.
+- A missing pull request is `missing_pr`: no pull request in the answer, and every error, if any, of
+  type `NOT_FOUND`. Any other GraphQL error, a missing or malformed field, an open pull request
+  whose base branch is gone, a merged one without a merge commit, and a draft in the queue are
+  `invalid_record`. A call that does not complete, or that fails without naming a missing pull
+  request, throws.
+- A number that is not a positive GraphQL integer is `invalid_input`, before any call.
 
 ## The merge commit
 
@@ -72,8 +76,12 @@ In the order of the contract:
    cannot hold the platform to the bound tree.
 5. `enqueuePullRequest` with `expectedHeadOid` set to the head, so the platform refuses any other
    head. The answer's entry must name the head: `enqueued`, with the state `queued`. Any other answer
-   is read again: queued at the head is `enqueued`, a moved head `head_mismatch`, a moved target
-   `stale_base`, anything else `wrong_state`.
+   is read again, and a refused read refuses with its reason. Then, in this order: queued at the
+   head is `enqueued`; a head other than the request's is `head_mismatch`; an open pull request whose
+   target tip is not the request's base is `stale_base`; anything else is `wrong_state`.
+
+A refusal at any step sends no enqueue. Every refusal of the read in step 1 refuses `merge` with its
+reason.
 
 `openDraft` and `ready` are `unsupported`: in single-user mode pull requests are opened and marked
 ready through the repository's own write path. The core gains the refusal reasons `wrong_target`,
@@ -121,27 +129,40 @@ node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --reposi
 It runs from the main checkout and builds the gate's argument list itself; nothing the caller gives
 is passed through.
 
-1. The base is the tip of the pull request's base branch as the platform names it, and must be a
-   commit of the records repository. The launcher, `pinned-review.ts` and `checked-gh.ts` must equal
-   their copies at the base.
+1. The base is the tip of the pull request's base branch as the platform names it (none:
+   `base_unknown`), and must be a commit of the records repository (`base_missing`). The launcher,
+   `pinned-review.ts` and `checked-gh.ts` must equal their copies at the base
+   (`launcher_not_from_base`).
 2. **The pin must be known.** The pin checks of `pinned-review.ts`, now one exported function both
-   use: the pin record's form at the base, the tool checkout clean and at the pinned commit, the tag
-   naming that commit here and at `origin`, the keeper runtime on Windows. Any failure exits 3 with
-   `pin_unknown` and the check's code, before any write and before any gate: nothing is judged and
-   nothing is enqueued. The way back is the rule change that names the preceding pin. While the base
-   names the unknown pin the launcher refuses that change too, so it lands through the repository's
-   own merge path on the owner's word, recorded with it.
-3. The stage: the stage plan's last `gate` record must be `observing`, and
-   `mergeGovernance.gate.effectLevel` must be `observing` explicitly. `required` exits 3 with
-   `gate_required_unsupported` (a required gate needs the queue-run binding of team mode); no record
-   exits 3 with `gate_not_in_use`, another effect level with `gate_not_observing`.
-4. Today's submit, in shared code: open, base branch `main`, head equal to the expected head, no
-   other queued head, the merging account's name, ready, and the admission `ci-gate` of the expected
-   head green. The base must still be the one checked in step 1.
+   use: the pin record's form at the base, the tool checkout present, clean and at the pinned commit,
+   the tag naming that commit here and at `origin`, the keeper runtime on Windows. Any failure exits
+   3 with `pin_unknown` and the check's code, before any write and before any gate: nothing is judged
+   and nothing is enqueued. The way back is the rule change that names the preceding pin. While the
+   base names the unknown pin the launcher refuses that change too, so it lands through the
+   repository's own merge path on the owner's word, recorded with it. A tool checkout inside the
+   records repository, or the records repository inside it, exits 3 with `tool_inside_repository`.
+3. The stage, from the configuration at the base (unreadable: `config_unreadable`): the stage plan's
+   last `gate` record must be `observing`, and `mergeGovernance.gate.effectLevel` must be `observing`
+   explicitly. `required` exits 3 with `gate_required_unsupported` (a required gate needs the
+   queue-run binding of team mode); no record or another stage exits 3 with `gate_not_in_use`;
+   another or no effect level exits 3 with `gate_not_observing`.
+4. Today's submit, in shared code, reading the pull request again, in this order: a merged pull
+   request ends with nothing changed; one that is not open is refused; a base branch other than
+   `main` is refused; a tip of the base branch other than the base of step 1 is refused; a head other
+   than the expected head is refused; a queue entry at another head is refused, and one at the
+   expected head ends with nothing changed; a merging account whose name hits the search list is
+   refused; a draft is marked ready (a failed call ends there with its exit); the admission
+   `ci-gate` of the expected head must be green within the wait, or the submit is refused.
 5. The pinned `temrax gate --vcs github` runs. Its output line and exit are recorded; an observing
-   gate never blocks, so the enqueue follows whatever it answered.
+   gate never blocks, so the enqueue follows whatever it answered, a gate that could not start
+   included.
 6. The expected head is enqueued with `expectedHeadOid`. The output is one JSON line: pin, base, the
    gate's line and exit, and the submit's exit.
+
+Exit codes: 3 for a refusal of steps 1 to 3, with nothing written and no gate run; otherwise the
+submit's: 0 enqueued, or nothing to change (merged, or queued at the expected head; no gate runs);
+1 the merging account's name hits the search list; 2 any other refusal of step 4, nothing enqueued
+and no gate run; the exit of the failed call when marking ready or enqueuing fails.
 
 ## Trust boundaries
 
