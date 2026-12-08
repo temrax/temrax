@@ -91,7 +91,8 @@ function sortedAuthors(entries: readonly DeclaredAuthor[]): DeclaredAuthor[] {
     );
 }
 
-function releasedPaths(view: ReviewView): string[] {
+/** The sorted paths of a view's released files on either side, as a binding names them. */
+export function releasedPaths(view: ReviewView): string[] {
   const paths = new Set([...view.files.base, ...view.files.candidate].map((file) => file.path));
   return [...paths].sort(byString);
 }

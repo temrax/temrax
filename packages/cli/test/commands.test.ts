@@ -9,7 +9,7 @@ import { EXIT } from '../src/outcome.ts';
 import { resultExit } from '../src/route.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 
-const LATER = ['gate', 'review', 'render'];
+const LATER = ['gate', 'render'];
 
 function lastLine(lines: string[]): Record<string, unknown> {
   return JSON.parse(lines.at(-1)!) as Record<string, unknown>;

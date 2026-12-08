@@ -72,7 +72,7 @@ interface RouteRequest {
 
 // The output files of a job, checked before it starts, so that no write after a paid job fails for
 // a reason known before: each is a new file in an existing folder, and no two name the same file.
-function checkOutputFiles(host: Host, files: readonly (string | null)[]): void {
+export function checkOutputFiles(host: Host, files: readonly (string | null)[]): void {
   const path = host.platform === 'win32' ? win32 : posix;
   const named = files.filter((file): file is string => file !== null);
   const identity = (file: string) =>

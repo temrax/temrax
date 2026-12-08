@@ -1,4 +1,4 @@
-export { assignReview } from './assignment.ts';
+export { assignReview, releasedPaths } from './assignment.ts';
 export { checkUsedProfile } from './used-profile.ts';
 export { MAX_AUTHORS } from './input.ts';
 export { domainAnswer, readProfileStanding, recordReasons, verdictOutcome } from './outcome.ts';

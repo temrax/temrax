@@ -1,6 +1,6 @@
 # The `temrax` command
 
-`temrax <command> [options]` is the primary contract of Temrax. This phase delivers five commands:
+`temrax <command> [options]` is the primary contract of Temrax. This phase delivers six commands:
 
 - `route` runs one router job standalone and writes its `result.json`.
 - `doctor` qualifies the host: launchers, clients, the WSL distribution and jobs whose end is not
@@ -9,8 +9,10 @@
 - `slot` runs a command in a load slot or the exclusive window of this host and offers the slot
   API's `status`, `cancel`, `reap` and the operator's release.
 - `verify` plans, approves and runs the verification of a checkout against its base.
+- `review` plans and runs the round of a review role on a pull request, writes its record and
+  reports it.
 
-`gate`, `review` and `render` belong to later phases. They answer with
+`gate` and `render` belong to later phases. They answer with
 the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
 from an unknown command (`unknown_command`) and from a failed run. `temrax` without a command
 prints the usage and exits 0.
@@ -200,6 +202,58 @@ platform's usual place. On Windows that is `C:\Program Files\Git\mingw64\bin\git
 exists, else the launcher `C:\Program Files\Git\cmd\git.exe`, which starts the former as a child
 and so costs a second process per call; elsewhere it is `/usr/bin/git`. With none of them present
 the command refuses and asks for `--git`.
+
+## `temrax review`
+
+```text
+temrax review status --repository <bare repository> --pull-request <n>
+             --repository-name <owner/name> --role <role> [--operation review|role] [--git <file>]
+temrax review run --repository <bare repository> --pull-request <n>
+             --repository-name <owner/name> --role <role> --authors <file>
+             --prompt-file <file> --result <new file> [--answer <new file>]
+             [--operation review|role] [--first-role <role>] [--locale en|de]
+             [--route api-first|subscription-only] [--read-confinement strict|non-strict]
+             [--caller-provider <provider>] [--git <file>] and the client options of `route`
+```
+
+The review of one role on one pull request
+([design note](../../docs/design/review-command.md)). `--repository` is the bare repository of the
+local VCS adapter (`vcs-local`), the only adapter of this phase: it holds the pull request, its
+commits and the records. Base and head are the pull request's now; the configuration is the base
+commit's, never an installation folder or the candidate. A base configuration before version 5 has
+no review section and exits 3 (`review_unconfigured`). A version-5 file that sets up only the router,
+the models and the review sections is enough.
+
+Both subcommands read the role's records on the pull request (verdicts for `review`, role results
+for `role`; `qa` is refused `qa_not_available` as in `route`) and plan the round:
+
+- no record: round 1, which requires every changed item of the view;
+- the newest record is effective for the pull request now: no job runs, and that record answers;
+- the newest record is stale (the head changed, the view changed, or the base moved inside the
+  view): round n + 1 by the same role, which requires the delta's view items and, unless it is the
+  last round under `review.shortCheck`, every changed item;
+- a round above `review.rounds`: `rounds_exhausted`, without a job.
+
+`status` writes the plan, the role's records and the newest record's answer, and runs no job.
+
+`run` reads the author declaration (`{ "candidate": "<head>", "entries": [{ "kind", "family",
+"model" }] }`; anything else is `authors_unreadable`), assigns the role, appends a fixed block that
+names the round and its required items to the prompt, and runs the job as `route` does. A finished
+job's record is written to `refs/temrax/verdicts` or `refs/temrax/results` and reported on the pull
+request in the language `--locale` names. A blocked job writes nothing, so its round stays free.
+
+The answer of a record: a verdict passes when it approves and has no finding of a severity in
+`review.fixLevels`; a role result when its state is `finished`; and either only when its read
+profile counts (`non-strict` only with `review.acceptNonStrict`, which the report discloses). Under
+`mergeGovernance.verdict.effectLevel` `observing`, a blocking answer exits 0 and says `wouldBlock`.
+
+The exit codes are those of `route`: 0 passes (or observing), 1 a blocking answer, 2 a blocked job,
+a refused write or a failed report, 3 a refusal before any job (an option, the configuration, the
+authors file, the pull request, a blocked assignment), 4 an unexpected failure. The output line:
+`command`, `subcommand`, `exit`, `status` (`written`, `current`, `blocked`, `job_blocked` or
+`refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
+line, the findings and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
+`reasons`, `wouldBlock`, `report`, `result` and `answer`.
 
 ## `temrax doctor`
 
