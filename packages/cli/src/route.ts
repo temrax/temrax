@@ -1,60 +1,30 @@
-import { createHash, randomUUID } from 'node:crypto';
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import { join, posix, win32 } from 'node:path';
-import { ConfigRefusal, loadConfig, routerReadDefaults } from '@temrax/core/config';
+import { randomUUID } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { posix, win32 } from 'node:path';
+import { ConfigRefusal, loadConfig } from '@temrax/core/config';
 import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
-import { bundledCatalog } from '@temrax/pricing';
-import {
-  bindRequest,
-  buildView,
-  PROBE_MESSAGE_LIMIT,
-  ProviderRegistry,
-  redactor,
-  refusedResult,
-  RouterRefusal,
-  ROUTES,
-  routerLimits,
-  runJob,
-  Secret,
-  writeResultFile,
-} from '@temrax/router';
-import type {
-  Binding,
-  CodexConfinement,
-  Launcher,
-  ModelProfile,
-  ProbeException,
-  ProviderAdapter,
-  ResultHead,
-  Route,
-} from '@temrax/router';
+import { ROUTES, routerLimits, writeResultFile } from '@temrax/router';
+import type { ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
-import { UnconfirmedEnd } from '@temrax/supervisor/execution';
-import { readGitObjects } from './git-objects.ts';
 import type { Host } from './host.ts';
-import { cliCredentials, configuredKeyNames } from './keys.ts';
+import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
-import type { Places } from './places.ts';
-import { nativeSlotSeams, waitForNativeSlot } from './native-slot.ts';
-import { probeFolders, probeRecordText } from './probe.ts';
-import { codexQualificationAnswer, qualifiedProbe } from './qualification.ts';
-import type { PartsSource } from './qualification.ts';
+import { probeRecordText } from './probe.ts';
 import type { JobProbeEntry } from './qualification.ts';
-import { cliBaseEnvironment, jobAdapters, launcherPaths, linuxEnvironment } from './providers.ts';
-import type { ClientSettings } from './providers.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
+
+// The job helpers moved to the shared job runner; their names stay importable from here.
+export {
+  codexJobSettings,
+  credentialFiles,
+  PRICE_CATALOG,
+  recordedMessage,
+  scrubHome,
+} from './job-run.ts';
 
 export const ROUTE_OPTIONS = {
   ...CLIENT_OPTIONS,
@@ -75,12 +45,6 @@ export const ROUTE_OPTIONS = {
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const PROVIDER = /^[a-z][a-z0-9-]{0,63}$/u;
-
-// The identifier of the price catalog the attempts are priced with: the bundled catalog's digest.
-export const PRICE_CATALOG = `temrax-bundled-${createHash('sha256')
-  .update(JSON.stringify(bundledCatalog))
-  .digest('hex')
-  .slice(0, 16)}`;
 
 function objectIdOption(options: ParsedOptions, name: string): string {
   const value = requiredValue(options, name);
@@ -269,131 +233,6 @@ function summary(
   };
 }
 
-interface Bound {
-  readonly result?: Result;
-  readonly binding?: Binding;
-  readonly bound?: ReturnType<typeof bindRequest>;
-}
-
-// Reads both commits through the supervisor, builds the view and binds the request. A failure is
-// a blocked result with its cause; nothing has been sent.
-async function bindJob(
-  host: Host,
-  places: Places,
-  request: RouteRequest,
-  config: EffectiveConfig,
-  head: ResultHead,
-  deadline: number,
-): Promise<Bound> {
-  const blocked = (cause: string, binding: Binding | null = null): Bound => ({
-    result: refusedResult(head, binding, cause),
-  });
-  let read;
-  try {
-    read = await readGitObjects({
-      execution: host.execution(places.gitJobDirectory),
-      node: host.node,
-      git: request.git,
-      repository: request.repository,
-      workingFolder: places.state,
-      base: request.base,
-      candidate: request.candidate,
-      environment:
-        host.platform === 'win32' ? { SystemRoot: host.environment.SystemRoot ?? '' } : {},
-      deadline,
-    });
-  } catch (error) {
-    return blocked(error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed');
-  }
-  let view;
-  try {
-    view = await buildView({
-      objects: read.objects,
-      base: request.base,
-      candidate: request.candidate,
-      security: config.security,
-    });
-  } catch {
-    return blocked('view_refused');
-  }
-  try {
-    const bound = bindRequest(view, { operation: request.operation, prompt: request.prompt });
-    return { bound, binding: { ...bound.binding, diffSha256: read.diffSha256 } };
-  } catch (error) {
-    if (!(error instanceof RouterRefusal)) throw error;
-    const incomplete = (error as RouterRefusal & { binding?: Omit<Binding, 'diffSha256'> }).binding;
-    return blocked(error.code, incomplete ? { ...incomplete, diffSha256: read.diffSha256 } : null);
-  }
-}
-
-// The credential files the `non-strict` confinement denies as a best effort: Temrax's key file, the
-// Codex home's login and the home's Claude login when it exists. Named, never read.
-export function credentialFiles(home: string, places: Places, settings: ClientSettings): string[] {
-  const codexLogin =
-    settings.launcher === 'wsl' && settings.wsl !== undefined
-      ? posix.join(settings.wsl.codexHome, 'auth.json')
-      : join(settings.codexHome, 'auth.json');
-  // The user's own Codex login, when the job's Codex home is another folder.
-  const defaultLogin = join(home, '.codex', 'auth.json');
-  const claudeLogin = join(home, '.claude', '.credentials.json');
-  return [
-    places.keyFile,
-    codexLogin,
-    ...(defaultLogin !== codexLogin && existsSync(defaultLogin) ? [defaultLogin] : []),
-    ...(existsSync(claudeLogin) ? [claudeLogin] : []),
-  ];
-}
-
-// The read confinement of the Codex CLI in a job and how long a remembered pass holds: from the
-// resolved configuration (the base commit's, or the installation folder's, with the per-run layer).
-export function codexJobSettings(
-  config: EffectiveConfig,
-  home: string,
-  places: Places,
-  settings: ClientSettings,
-): { readonly confinement: CodexConfinement; readonly maxAgeDays: number } {
-  const kind = config.router.readConfinement ?? routerReadDefaults.readConfinement;
-  return {
-    confinement:
-      kind === 'strict'
-        ? { kind: 'strict' }
-        : { kind: 'non-strict', credentials: credentialFiles(home, places, settings) },
-    maxAgeDays: config.router.qualificationMaxAgeDays ?? routerReadDefaults.qualificationMaxAgeDays,
-  };
-}
-
-// Where the key parts of the Codex adapter come from: its executable, run through its own launcher.
-function partsSource(
-  host: Host,
-  places: Places,
-  settings: ClientSettings,
-  launchers: ReadonlyMap<ProviderAdapter, Launcher>,
-  adapter: ProviderAdapter,
-): PartsSource {
-  const binding = launchers.get(adapter);
-  const wsl = settings.launcher === 'wsl' ? settings.wsl : undefined;
-  return {
-    executable: settings.codex ?? '',
-    launcher: wsl === undefined ? 'native' : 'wsl',
-    distribution: wsl?.distribution ?? null,
-    platform: host.platform,
-    run: async (executable, args) => {
-      if (binding === undefined) throw new Error('the Codex adapter has no launcher');
-      return binding.launch({
-        executable,
-        args,
-        input: '',
-        cwd: wsl === undefined ? places.state : '/',
-        env:
-          wsl === undefined
-            ? cliBaseEnvironment(host.platform, host.environment)
-            : linuxEnvironment(wsl.codexHome),
-        deadline: Date.now() + 60_000,
-      });
-    },
-  };
-}
-
 // The probe record of a job: the probe record of `probeRecordText` with every probe that threw
 // instead of answering, with its message, after the probes.
 export function jobProbeRecordText(
@@ -403,39 +242,6 @@ export function jobProbeRecordText(
 ): string {
   const record = JSON.parse(probeRecordText(probes, readConfinement)) as Record<string, unknown>;
   return `${JSON.stringify({ ...record, probeExceptions }, null, 2)}\n`;
-}
-
-const SEPARATOR = /[\\/]/u;
-
-// The user's home folder written as `~`: on Windows in any letter case and with either separator,
-// as a thrown message may spell it.
-export function scrubHome(text: string, home: string, platform: NodeJS.Platform): string {
-  if (home === '') return text;
-  const pattern = [...home]
-    .map((char) =>
-      SEPARATOR.test(char) ? '[\\\\/]' : char.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&'),
-    )
-    .join('');
-  return text.replace(new RegExp(pattern, platform === 'win32' ? 'giu' : 'gu'), () => '~');
-}
-
-// A thrown message as the probe record and the output line hold it: every configured key
-// redacted first, then the home folder written as `~`, then cut to `PROBE_MESSAGE_LIMIT`
-// characters. When the keys cannot be read for the redaction, the message is withheld.
-export function recordedMessage(
-  message: string,
-  keys: () => readonly string[],
-  home: string,
-  platform: NodeJS.Platform,
-): string {
-  let values: readonly string[];
-  try {
-    values = keys().filter((value) => value.trim() !== '');
-  } catch {
-    return 'message withheld: the keys for its redaction could not be read';
-  }
-  const redacted = redactor(values.map((value) => new Secret(value))).redact(message);
-  return scrubHome(redacted, home, platform).slice(0, PROBE_MESSAGE_LIMIT);
 }
 
 // Runs one router job standalone and writes its `result.json`.
@@ -454,137 +260,40 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     route: config.router.route,
   };
   const limits = routerLimits(config.router);
-  const bound = await bindJob(
+  const commits = {
+    repository: request.repository,
+    base: request.base,
+    candidate: request.candidate,
+    git: request.git,
+  };
+  const read = await readJobView(
     host,
     places,
-    request,
+    commits,
     config,
-    head,
     Date.now() + limits.limits.jobTimeoutMs,
   );
-  let result: Result;
-  let text: string | null = null;
-  const probes: JobProbeEntry[] = [];
-  let probeExceptions: readonly ProbeException[] = [];
-  // A thrown message may name a key or a host path: redacted, the home folder written as `~`. The
-  // keys are read only when there is a message to record.
-  const scrub = (message: string) =>
-    recordedMessage(
-      message,
-      () => {
-        const source = cliCredentials({
-          environment: host.environment,
-          keyFile: places.keyFile,
-          names: configuredKeyNames(config),
-        });
-        return configuredKeyNames(config)
-          .map((name) => source.read(name))
-          .filter((value): value is string => typeof value === 'string');
-      },
-      host.home,
-      host.platform,
-    );
+  const bound = bindJobRequest(head, read, {
+    operation: request.operation,
+    prompt: request.prompt,
+  });
   const codexJob = codexJobSettings(config, host.home, places, settings);
-  if (bound.result) result = bound.result;
-  else {
-    const credentials = cliCredentials({
-      environment: host.environment,
-      keyFile: places.keyFile,
-      names: configuredKeyNames(config),
-    });
-    const { adapters, launchers } = jobAdapters({
+  const { result, text, probes, probeExceptions } = await runBoundJob(
+    host,
+    places,
+    settings,
+    config,
+    {
+      head,
+      operation: request.operation,
+      commits,
       profiles,
-      settings,
-      nativeJobDirectory: places.nativeJobDirectory,
-      environment: cliBaseEnvironment(host.platform, host.environment),
-      transport: host.transport,
-      maxBudgetUsd: config.router.maxBudgetUsd,
-      codexConfinement: codexJob.confinement,
-    });
-    // A job that may start a native CLI waits, at most one job timeout of its configuration, for an
-    // earlier native job of the host to end, instead of being refused as `occupied` on its start.
-    const native = [...launchers.values()].some((binding) => binding.location === 'native');
-    const slot = native
-      ? await waitForNativeSlot(
-          places.nativeJobDirectory,
-          limits.limits.jobTimeoutMs,
-          host.nativeSlot ?? nativeSlotSeams(host.platform),
-          (line) => host.output('stderr', new TextEncoder().encode(`${line}\n`)),
-        )
-      : null;
-    if (slot?.outcome === 'occupied')
-      result = refusedResult(head, bound.binding!, 'native_slot_occupied');
-    else {
-      const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
-      const folders = probeFolders(probeRoot);
-      try {
-        const job = await runJob(
-          {
-            job: head.job,
-            operation: request.operation,
-            configuredRoute: config.router.route,
-            callerProvider: request.callerProvider,
-            profiles,
-            prompt: request.prompt,
-            bound: bound.bound!,
-            binding: bound.binding!,
-            limits,
-          },
-          {
-            registry: new ProviderRegistry(adapters),
-            credentials,
-            config,
-            catalog: bundledCatalog,
-            priceCatalog: PRICE_CATALOG,
-            cli: {
-              checkoutRoot: places.checkouts,
-              probe: qualifiedProbe(
-                {
-                  probe: {
-                    adapters,
-                    profiles,
-                    config,
-                    credentials,
-                    checkoutRoot: places.checkouts,
-                    folders,
-                    resolvePath: launcherPaths(launchers),
-                  },
-                  folder: places.qualifications,
-                  maxAgeDays: codexJob.maxAgeDays,
-                  now: Date.now,
-                  parts: (adapter, profile) =>
-                    codexQualificationAnswer(
-                      partsSource(host, places, settings, launchers, adapter),
-                      profile,
-                    ),
-                },
-                (entry) =>
-                  probes.push(
-                    entry.gap?.message
-                      ? { ...entry, gap: { ...entry.gap, message: scrub(entry.gap.message) } }
-                      : entry,
-                  ),
-              ),
-              hostDeny: [
-                request.repository,
-                places.keyFile,
-                folders.denied,
-                ...(request.configDir === null ? [] : [request.configDir]),
-              ],
-            },
-          },
-        );
-        result = job.result;
-        text = job.text;
-        probeExceptions = job.probeExceptions.map((entry) => ({
-          ...entry,
-          message: scrub(entry.message),
-        }));
-      } finally {
-        rmSync(probeRoot, { recursive: true, force: true });
-      }
-    }
-  }
+      prompt: request.prompt,
+      bound,
+      callerProvider: request.callerProvider,
+      configDir: request.configDir,
+    },
+  );
   writeResultFile(request.resultFile, result);
   let answerWritten = false;
   if (request.answerFile !== null && text !== null) {
