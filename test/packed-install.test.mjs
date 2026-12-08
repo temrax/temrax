@@ -36,6 +36,7 @@ const folders = [
   'stack-python',
   'runner-pytest',
   'ci-github-actions',
+  'vcs-github',
   'slots',
   'verify',
   'router',

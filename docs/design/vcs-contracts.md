@@ -59,8 +59,11 @@ A refusal changes neither `main` nor the stored request.
 
 A platform adapter reads `base` and `head` as the pull request's current commits and passes the
 expected head to the platform call. A platform adapter cannot enforce the tree condition before a
-direct merge. M5.7a will therefore refuse direct merges and only enqueue with the expected head.
-The check of the tree a queue builds belongs to the queue's own required check, a later package.
+direct merge. The GitHub adapter therefore refuses direct merges and only enqueues with the expected
+head ([vcs-github](vcs-github.md)); its tree is the merge tree of base and head, computed locally.
+The check of the tree a queue builds belongs to the queue's own required check, a later package. The
+core adds the refusal reasons `wrong_target` (another target branch), `queue_required` (no merge
+queue, so no merge) and `unsupported` (an operation the adapter does not offer).
 
 ## Enqueued and merged
 

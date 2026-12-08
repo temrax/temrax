@@ -22,6 +22,8 @@ enforced), the non-promises, the qualified environments and the gaps.
 | In single-user mode `temrax gate` merges a pull request only on an open decision of a required gate judged in the same run and still current, through the VCS adapter bound to the decided base, head and tree; an observing gate never merges, and no option of the command skips a check | Mechanics | [gate command](docs/design/gate-command.md) |
 | `temrax gate accept` writes an acceptance only at a terminal, for the account typed there and only when the base lists it as an approver; no option names the account or answers in advance | Mechanics | [gate command](docs/design/gate-command.md) |
 | The operator names the delivery's contract to `temrax gate` (single-user mode); the gate checks that it is its package's latest authorized revision and the one the green record is bound to, not that it is the pull request's package | Text rule | [gate command](docs/design/gate-command.md) |
+| On GitHub in single-user mode, `temrax gate` judges the merge commit of the tip of the base branch and the head, computed locally, and the adapter only puts the decided head into the merge queue, bound to that head; it never merges directly. Entries ahead in the queue can change what lands; the queue's own required check verifies that | Mechanics | [vcs-github](docs/design/vcs-github.md) |
+| On GitHub in single-user mode, records and reports stay in the local records repository; the adapter writes nothing to GitHub but the enqueue | Mechanics | [vcs-github](docs/design/vcs-github.md) |
 
 ## 0.4.0
 
