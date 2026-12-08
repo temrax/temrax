@@ -72,6 +72,15 @@ const secondReviews: Readonly<Record<string, Verdicts>> = {
   astra: [received(verdict({ role: 'second-review', used: 'astra' }))],
   sol: [received(verdict({ role: 'second-review', used: 'sol' }))],
   staleAstra: [received(verdict({ role: 'second-review', used: 'astra' }), { validity: stale })],
+  omittedAstra: [
+    received(
+      verdict({
+        role: 'second-review',
+        used: 'astra',
+        omissions: [{ item: 'candidate:src/b.ts', reason: 'redacted' }],
+      }),
+    ),
+  ],
 };
 
 const qa = (state: string, role = 'qa') =>
@@ -135,6 +144,7 @@ const diffs: Readonly<Record<string, readonly string[]>> = {
   testsOnly: ['tests/e2e.ts'],
   screens: ['ui/screen.ts'],
   chartImage: ['baselines/charts/line.png', 'charts/line.ts'],
+  chartSource: ['charts/line.ts', 'src/chart.ts'],
   empty: [],
 };
 

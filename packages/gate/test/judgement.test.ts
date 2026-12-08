@@ -245,6 +245,40 @@ for (const row of rows)
     assert.ok(judgement.counted.verdicts.every((digest) => digest !== null));
   });
 
+test('a role needed by a risk tag needs every changed path, also outside any path class', () => {
+  // `qa` needs only `tests/`; the tagged second review needs `src/b.ts` too.
+  const omitting = (item: string) =>
+    received(
+      verdict({ role: 'second-review', used: 'astra', omissions: [{ item, reason: 'redacted' }] }),
+    );
+  const omitted = omitting('candidate:src/b.ts');
+  assertJudgement(deliveryOf({ verdicts: [firstReview, omitted] }), config, [
+    ['content_omitted', 'second-review', null, omitted.digest],
+  ]);
+  assertJudgement(
+    deliveryOf({ verdicts: [firstReview, omitting('candidate:docs/b.md')] }),
+    config,
+    [],
+  );
+  // A path class alone needs only its covered paths.
+  const qaOmitting = received({
+    ...roleResult({ omissions: [{ item: 'candidate:src/b.ts', reason: 'excluded' }] }),
+  });
+  assertJudgement(
+    deliveryOf({ changed: ['src/b.ts', 'tests/e2e.ts'], results: [qaOmitting] }),
+    config,
+    [],
+  );
+  const qaOmittingTests = received(
+    roleResult({ omissions: [{ item: 'candidate:tests/', reason: 'excluded' }] }),
+  );
+  assertJudgement(
+    deliveryOf({ changed: ['src/b.ts', 'tests/e2e.ts'], results: [qaOmittingTests] }),
+    config,
+    [['content_omitted', 'qa', null, qaOmittingTests.digest]],
+  );
+});
+
 test('the twins: a change elsewhere, an omission outside the needed paths, a regression path', () => {
   assertJudgement(deliveryOf({ verdicts: [omittedElsewhere, secondReview] }), config, []);
   // A regression surface's own paths are verify's (its criterion), not an acceptance.
