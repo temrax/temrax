@@ -8,7 +8,7 @@ import { GovernanceStoreRefusal } from '@temrax/core/governance-store';
 import { resultText } from '@temrax/router';
 import type { Switch } from '@temrax/router';
 import { governanceRecordDigest, type Verdict } from '@temrax/schema/governance';
-import { readVerdicts, writeVerdict } from '../src/index.ts';
+import { assignReview, readVerdicts, writeVerdict } from '../src/index.ts';
 import type { VerdictInput, VerdictWrite } from '../src/index.ts';
 import {
   assignedOver,
@@ -19,7 +19,7 @@ import {
   reviewConfig,
   verdictInput,
 } from './support/verdict-world.ts';
-import { configOf, diff, profiles, view, withheldView } from './support/world.ts';
+import { configOf, diff, inputOf, profiles, view, withheldView } from './support/world.ts';
 
 const config = reviewConfig();
 const written = (answer: VerdictWrite) => {
@@ -149,6 +149,13 @@ test('a governance ref that collides with a configured ref refuses the write; th
     code: 'ref_collision',
     detail: { kinds: ['verdict'] },
   });
+  const contracts = reviewConfig({
+    sections: { evidence: { git: { contractRef: 'refs/temrax/results' } } },
+  });
+  assert.deepEqual(refusedAs(await writeVerdict(store, verdictInput(), contracts)), {
+    code: 'ref_collision',
+    detail: { kinds: ['role-result'] },
+  });
   assert.equal(store.moves, 0);
   written(await writeVerdict(store, verdictInput(), config));
 });
@@ -173,6 +180,21 @@ test('a second, different verdict in a taken round is refused; the same verdict 
   written(await writeVerdict(store, withRound(other, 2), config));
   written(await writeVerdict(store, { ...other, pullRequest: 8 }, config));
   assert.equal(store.moves, 3);
+  // Another role in the same round of the same pull request is free as well.
+  const roles = reviewConfig({
+    assignments: { review: ['sol', 'astra', 'opus'], audit: ['astra'] },
+    policies: { review: 'other-family', audit: 'other-family' },
+  });
+  const audit = assignReview(inputOf({ role: 'audit' }), roles);
+  assert.equal(audit.status, 'assigned');
+  written(
+    await writeVerdict(
+      store,
+      verdictInput({ assigned: audit as never, chain: { requested: 'astra', switches: [] } }),
+      roles,
+    ),
+  );
+  assert.equal(store.moves, 4);
 });
 
 test('a verdict stored beside a second one in its round is refused in either digest order', async () => {
@@ -209,6 +231,15 @@ test('a job that did not finish writes nothing, so its round stays free for a re
       detail: { status: 'blocked', operation: 'review', cause: 'key_missing' },
     },
   );
+  // A finished job of another operation holds no verdict.
+  const report = {
+    ...input.job,
+    result: { ...input.job.result, operation: 'role', reportState: 'finished' },
+  } as never;
+  assert.deepEqual(refusedAs(await writeVerdict(store, { ...input, job: report }, config)), {
+    code: 'job_not_finished',
+    detail: { status: 'finished', operation: 'role', cause: null },
+  });
   assert.equal(store.moves, 0);
   written(await writeVerdict(store, input, config));
 });
