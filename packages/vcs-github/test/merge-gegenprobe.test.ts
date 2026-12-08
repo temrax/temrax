@@ -13,6 +13,7 @@ import {
 } from './support/merge-oracle.ts';
 import {
   adapter,
+  ENTRY,
   enqueueAnswer,
   MISSING,
   ok,
@@ -69,8 +70,7 @@ test('the adapter answers every oracle scenario of merge as the note says', asyn
               read.landedOn === null
                 ? null
                 : { parents: { nodes: [{ oid: commit(read.landedOn) }] } },
-            mergeQueueEntry:
-              read.queuedHead === null ? null : { headCommit: { oid: commit(read.queuedHead) } },
+            mergeQueueEntry: read.queued ? ENTRY : null,
           },
           { mergeQueue: read.queue ? { id: 'MQ_kwDOExample0001' } : null },
         ),
@@ -79,11 +79,11 @@ test('the adapter answers every oracle scenario of merge as the note says', asyn
     const { request } = scenario;
     const github = platform({
       read: (count) => answerOf(count === 1 ? scenario.first : scenario.second),
-      enqueue: (head) =>
-        scenario.enqueue === 'names-head'
-          ? ok(enqueueAnswer(head))
-          : scenario.enqueue === 'names-other'
-            ? ok(enqueueAnswer(world.fork))
+      enqueue: () =>
+        scenario.enqueue === 'entry'
+          ? ok(enqueueAnswer())
+          : scenario.enqueue === 'no-entry'
+            ? ok(JSON.stringify({ data: { enqueuePullRequest: { mergeQueueEntry: null } } }))
             : { exit: 1, stdout: JSON.stringify({ errors: [{ message: 'refused' }] }) },
     });
     const base = commit(request.base);

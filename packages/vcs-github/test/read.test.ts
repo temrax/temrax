@@ -43,7 +43,7 @@ test('read maps draft, queued and merged; a merged request names the commit it l
   const world = records(t);
   const cases: [Record<string, unknown>, string, string][] = [
     [{ isDraft: true }, 'draft', TIP],
-    [{ mergeQueueEntry: { headCommit: { oid: HEAD } } }, 'queued', TIP],
+    [{ mergeQueueEntry: { id: 'MQE_kwDOExample0001' } }, 'queued', TIP],
     [
       {
         state: 'MERGED',
@@ -76,8 +76,10 @@ test('read refuses a missing, closed or malformed pull request; a call that fail
     [{ baseRefName: '../main' }],
     [{ baseRef: { target: {} } }],
     [{ baseRef: null }],
-    [{ mergeQueueEntry: { headCommit: { oid: 'x' } } }],
-    [{ isDraft: true, mergeQueueEntry: { headCommit: { oid: HEAD } } }],
+    [{ mergeQueueEntry: { id: 7 } }],
+    [{ mergeQueueEntry: { id: '' } }],
+    [{ mergeQueueEntry: {} }],
+    [{ isDraft: true, mergeQueueEntry: { id: 'MQE_kwDOExample0001' } }],
     [{ state: 'MERGED', mergeCommit: null }],
     [{ state: 'MERGED', mergeCommit: { parents: { nodes: [] } } }],
     [{ headRefOid: undefined }],
@@ -91,7 +93,8 @@ test('read refuses a missing, closed or malformed pull request; a call that fail
     [{ title: 'extra' }],
     [{}, { owner: 'extra' }],
     [{ baseRef: { target: { oid: TIP, abbreviatedOid: 'eeeeeee' } } }],
-    [{ mergeQueueEntry: { headCommit: { oid: HEAD }, position: 1 } }],
+    // The entry's group commit is no field the adapter reads.
+    [{ mergeQueueEntry: { id: 'MQE_kwDOExample0001', headCommit: { oid: HEAD } } }],
     [{ state: 'MERGED', mergeCommit: { parents: { nodes: [{ oid: LANDED }] }, oid: LANDED } }],
   ];
   for (const [pull, repository] of malformed)

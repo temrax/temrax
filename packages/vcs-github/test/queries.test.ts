@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import {
   decodeAnswer,
   ENQUEUE_MUTATION,
-  enqueuedHead,
+  enqueuedEntry,
   READ_QUERY,
   readPullAnswer,
 } from '../src/answers.ts';
@@ -34,17 +34,27 @@ test('the read query selects exactly the fields the exact reader reads', () => {
     branch: 'main',
     branchTip: TIP,
     landedOn: TIP,
-    queuedHead: TIP,
+    queued: true,
     queue: true,
   });
 });
 
-test('the enqueue mutation selects the entry head the reader reads; a selection without it fails', () => {
-  assert.equal(enqueuedHead(decodeAnswer(bytes(answerFor(ENQUEUE_MUTATION, { oid: HEAD })))), HEAD);
-  // The earlier selection of the own repository's submit, the entry's position, names no head.
-  const position = ENQUEUE_MUTATION.replace('headCommit { oid }', 'position');
-  assert.notEqual(position, ENQUEUE_MUTATION);
-  assert.equal(enqueuedHead(decodeAnswer(bytes(answerFor(position, { position: 1 })))), null);
+test('the enqueue mutation selects the entry the reader reads; earlier selections name none', () => {
+  const entry = (text: string, leaves: Record<string, unknown>) =>
+    enqueuedEntry(decodeAnswer(bytes(answerFor(text, leaves))));
+  assert.equal(entry(ENQUEUE_MUTATION, { id: 'MQE_kwDOExample0001' }), true);
+  // The entry's position, and its group commit, which is not the pull request's head.
+  for (const [selection, leaves] of [
+    ['position', { position: 1 }],
+    ['headCommit { oid }', { oid: HEAD }],
+  ] as const) {
+    const earlier = ENQUEUE_MUTATION.replace(
+      'mergeQueueEntry { id }',
+      `mergeQueueEntry { ${selection} }`,
+    );
+    assert.notEqual(earlier, ENQUEUE_MUTATION);
+    assert.equal(entry(earlier, leaves), false, selection);
+  }
 });
 
 test('the selection reader reads arguments, fragments and lists as GitHub answers them', () => {

@@ -19,7 +19,8 @@ export interface LaunchScenario {
   /** Whether the tip of the base branch at the read of step 4 differs from the base of step 1. */
   readonly tipMoves: boolean;
   readonly head: 'expected' | 'other';
-  readonly queued: 'none' | 'expected' | 'other';
+  /** Whether the pull request has a merge queue entry at the read of step 4. */
+  readonly queued: 'none' | 'queued';
   readonly account: 'clean' | 'hits-list';
   readonly draft: boolean;
   /** The admission `ci-gate` of the expected head; marking ready never fails here. */
@@ -114,10 +115,9 @@ function endBeforeReady(scenario: LaunchScenario): LaunchExpectation | null {
   if (scenario.tipMoves) return submitRefused(false);
   // "a head other than the expected head is refused"
   if (scenario.head !== 'expected') return submitRefused(false);
-  // "a queue entry at another head is refused"
-  if (scenario.queued === 'other') return submitRefused(false);
-  // "and one at the expected head ends with nothing changed"
-  if (scenario.queued === 'expected') return unchanged;
+  // "a pull request in the queue (an entry, whose pull request is at the expected head as just
+  // checked) ends with nothing changed, and one not in the queue goes on"
+  if (scenario.queued === 'queued') return unchanged;
   // "a merging account whose name hits the search list is refused"
   if (scenario.account === 'hits-list') {
     return {
@@ -138,7 +138,8 @@ function expectedAfterReady(scenario: LaunchScenario): LaunchExpectation {
   // "the admission `ci-gate` of the expected head must be green within the wait, or the submit is refused"
   if (scenario.admission !== 'green') return submitRefused(readyWritten);
   // "an observing gate never blocks, so the enqueue follows whatever it answered, a gate that could
-  // not start included": the gate's answer changes neither the enqueue nor the exit.
+  // not start included": the gate's answer changes neither the enqueue nor the exit. Step 6: "an
+  // answer that names a queue entry (its ID) confirms it"; here the enqueue always names one.
   return {
     exit: EXIT_SUBMITTED_OR_UNCHANGED,
     code: null,
@@ -188,7 +189,7 @@ const beforeSubmitDomains: Domains<LaunchScenario> = {
 /** The step-4 fields that can end with nothing changed, with exit 1 or with the ready write. */
 const submitEndDomains: Domains<LaunchScenario> = {
   state: ['OPEN', 'MERGED', 'CLOSED'],
-  queued: ['none', 'expected', 'other'],
+  queued: ['none', 'queued'],
   account: ['clean', 'hits-list'],
   draft: [false, true],
 };

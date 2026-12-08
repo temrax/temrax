@@ -14,8 +14,8 @@ export interface PlatformPull {
   readonly branchTip: 'B' | 'B2' | null;
   /** The first parent of its merge commit; null: it has none. */
   readonly landedOn: 'B' | 'B2' | null;
-  /** The head of its merge queue entry; null: not queued. */
-  readonly queuedHead: 'H' | 'X' | null;
+  /** Whether the pull request has a merge queue entry. */
+  readonly queued: boolean;
   /** Whether the adapter's target branch has a merge queue. */
   readonly queue: boolean;
 }
@@ -32,9 +32,9 @@ export interface MergeScenario {
   };
   /** Whether merging the request's base and head locally conflicts (then no tree is the merge tree). */
   readonly conflict: boolean;
-  /** The enqueue answer, if an enqueue is sent: its entry names the request's head, names another head, or is an error. */
-  readonly enqueue: 'names-head' | 'names-other' | 'error';
-  /** The read after an enqueue answer that does not name the head. */
+  /** The enqueue answer, if an enqueue is sent: it names a queue entry, its entry is null, or it is an error. */
+  readonly enqueue: 'entry' | 'no-entry' | 'error';
+  /** The read after an enqueue answer that names no queue entry. */
   readonly second: Read;
 }
 export type MergeExpectation =
@@ -56,7 +56,6 @@ interface ReadPull {
   /** The commit the merge lands on. */
   readonly base: 'B' | 'B2';
   readonly branch: PlatformPull['branch'];
-  readonly queuedHead: PlatformPull['queuedHead'];
   readonly queue: boolean;
 }
 
@@ -71,7 +70,7 @@ export function expectedMerge(scenario: MergeScenario): MergeExpectation {
   if (read.kind !== 'pull') return unsentAfterRead(read);
   const unbound = bindingRefusal(read.pull, scenario);
   if (unbound !== null) return refused(unbound, false);
-  const settled = settledByState(read.pull, scenario.request);
+  const settled = settledByState(read.pull);
   if (settled !== null) return settled;
   const offTarget = targetRefusal(read.pull, scenario.request);
   if (offTarget !== null) return refused(offTarget, false);
@@ -107,15 +106,15 @@ function readOpenPull(read: PlatformPull): ReadOutcome {
   // "an open pull request whose base branch is gone ... `invalid_record`"
   if (read.branchTip === null) return { kind: 'refused', reason: 'invalid_record' };
   // "a draft in the queue ... `invalid_record`": `draft` and `queued` are both open states.
-  if (read.draft && read.queuedHead !== null) return { kind: 'refused', reason: 'invalid_record' };
+  if (read.draft && read.queued) return { kind: 'refused', reason: 'invalid_record' };
   // "`draft` (open, draft), `ready` (open, not queued), `queued` (open, with a queue entry)"
-  const state = read.draft ? 'draft' : read.queuedHead === null ? 'ready' : 'queued';
+  const state = read.draft ? 'draft' : read.queued ? 'queued' : 'ready';
   // "the tip of the base branch now"
   return { kind: 'pull', pull: { ...readFields(read), state, base: read.branchTip } };
 }
 
 function readFields(read: PlatformPull): Omit<ReadPull, 'state' | 'base'> {
-  return { head: read.head, branch: read.branch, queuedHead: read.queuedHead, queue: read.queue };
+  return { head: read.head, branch: read.branch, queue: read.queue };
 }
 
 /** Step 2, in the order of its sentences; null: the request is bound to the pull request. */
@@ -130,12 +129,12 @@ function bindingRefusal(pull: ReadPull, scenario: MergeScenario): RefusalReason 
 }
 
 /** Step 3; null: the pull request is `ready` and the merge goes on. */
-function settledByState(pull: ReadPull, request: MergeRequest): MergeExpectation | null {
+function settledByState(pull: ReadPull): MergeExpectation | null {
   // "`merged` answers `merged` again"
   if (pull.state === 'merged')
     return { kind: 'answer', outcome: 'merged', state: 'merged', enqueueSent: false };
-  // "`queued` with the request's head answers `enqueued` again"
-  if (pull.state === 'queued' && pull.queuedHead === request.head) return enqueued(false);
+  // "`queued` answers `enqueued` again (the binding already matched the pull request's head)"
+  if (pull.state === 'queued') return enqueued(false);
   // "any state other than `ready` is `wrong_state`"
   if (pull.state !== 'ready') return refused('wrong_state', false);
   return null;
@@ -154,9 +153,10 @@ function targetRefusal(pull: ReadPull, request: MergeRequest): RefusalReason | n
 
 /** Step 5: the enqueue is sent. */
 function expectedEnqueue(scenario: MergeScenario): MergeExpectation {
-  // "The answer's entry must name the head: `enqueued`, with the state `queued`."
-  if (scenario.enqueue === 'names-head') return enqueued(true);
-  // "Any other answer is read again, and a refused read refuses with its reason."
+  // "An answer that names a queue entry (its ID) is `enqueued`, with the state `queued`."
+  if (scenario.enqueue === 'entry') return enqueued(true);
+  // "Any other answer (an error, or no entry) is read again, and a refused read refuses with its
+  // reason."
   const read = readPullRequest(scenario.second);
   if (read.kind === 'refused') return refused(read.reason, true);
   if (read.kind === 'throws') return { kind: 'throws', enqueueSent: true };
@@ -165,13 +165,10 @@ function expectedEnqueue(scenario: MergeScenario): MergeExpectation {
 
 /** "Then, in this order:" the four cases after the read again. */
 function judgeReadAgain(pull: ReadPull, request: MergeRequest): MergeExpectation {
-  // "an open pull request in the queue whose head and queue entry's head are both the request's head
-  // is `enqueued` (a merged one is not)"
-  if (pull.state === 'queued' && pull.head === request.head && pull.queuedHead === request.head) {
-    return enqueued(true);
-  }
-  // "a head other than the request's is `head_mismatch` (a queue entry at the request's head does not
-  // change that)"
+  // "an open pull request in the queue whose head is the request's head is `enqueued` (a merged one
+  // is not)"
+  if (pull.state === 'queued' && pull.head === request.head) return enqueued(true);
+  // "a head other than the request's is `head_mismatch`"
   if (pull.head !== request.head) return refused('head_mismatch', true);
   // "an open pull request whose target tip is not the request's base is `stale_base`"
   if (pull.state !== 'merged' && pull.base !== request.base) return refused('stale_base', true);
@@ -213,7 +210,7 @@ const pullDomains: Domains<PlatformPull> = {
   branch: ['target', 'other'],
   branchTip: ['B', 'B2', null],
   landedOn: [null, 'B', 'B2'],
-  queuedHead: [null, 'H', 'X'],
+  queued: [false, true],
   queue: [true, false],
 };
 
@@ -235,11 +232,11 @@ const readyPull: PlatformPull = {
   branch: 'target',
   branchTip: 'B',
   landedOn: null,
-  queuedHead: null,
+  queued: false,
   queue: true,
 };
 /** Queued at the head: `enqueued` again, and the answer of the read after an enqueue that took. */
-const queuedPull: PlatformPull = { ...readyPull, queuedHead: 'H' };
+const queuedPull: PlatformPull = { ...readyPull, queued: true };
 /** Landed on B while main moved on to B2: `merged` again. */
 const mergedPull: PlatformPull = { ...readyPull, state: 'MERGED', branchTip: 'B2', landedOn: 'B' };
 
@@ -272,14 +269,14 @@ function firstReadPairScenarios(): readonly MergeScenario[] {
   );
 }
 
-/** A sent enqueue, each answer, and after an answer without the head every read again. */
+/** A sent enqueue, each answer, and after an answer without an entry every read again. */
 function enqueueScenarios(): readonly MergeScenario[] {
   const sent = firstReadScenario(firstReadFactors(readyPull));
   const readsAgain: readonly Read[] = [...unreadable, ...pairsFrom(queuedPull, pullDomains)];
-  const unnamed = (['names-other', 'error'] as const).flatMap((enqueue) =>
+  const withoutEntry = (['no-entry', 'error'] as const).flatMap((enqueue) =>
     readsAgain.map((second) => ({ ...sent, enqueue, second })),
   );
-  return [{ ...sent, enqueue: 'names-head', second: queuedPull }, ...unnamed];
+  return [{ ...sent, enqueue: 'entry', second: queuedPull }, ...withoutEntry];
 }
 
 function firstReadFactors(pull: PlatformPull): FirstReadFactors {
@@ -298,7 +295,7 @@ function firstReadScenario(factors: FirstReadFactors): MergeScenario {
     first,
     request: { base: requestBase, head: requestHead, tree: requestTree },
     conflict,
-    enqueue: 'names-head',
+    enqueue: 'entry',
     second: queuedPull,
   };
 }

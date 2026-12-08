@@ -133,10 +133,13 @@ export const MISSING = JSON.stringify({
   ],
 });
 
-/** The recorded answer of an enqueue at `head`. */
-export const enqueueAnswer = (head: string) =>
+/** A merge queue entry as the adapter's selection answers it: its ID only. */
+export const ENTRY = { id: 'MQE_kwDOExample0001' };
+
+/** The recorded answer of an enqueue that names its queue entry. */
+export const enqueueAnswer = () =>
   JSON.stringify({
-    data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } } } },
+    data: { enqueuePullRequest: { mergeQueueEntry: ENTRY } },
   });
 
 /** A GitHub that answers each read with `read()` and each enqueue with `enqueue()`. */

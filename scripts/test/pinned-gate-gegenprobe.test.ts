@@ -160,14 +160,7 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
               baseRefName: scenario.baseBranch === 'main' ? 'main' : 'release',
               headRefName: 'claude/topic',
               headRepository: { nameWithOwner: 'o/r' },
-              mergeQueueEntry:
-                scenario.queued === 'none'
-                  ? null
-                  : {
-                      headCommit: {
-                        oid: scenario.queued === 'expected' ? EXPECTED_HEAD : OTHER_HEAD,
-                      },
-                    },
+              mergeQueueEntry: scenario.queued === 'none' ? null : { id: 'MQE_kwDOExample0007' },
               baseRef:
                 tip === null
                   ? null
@@ -197,7 +190,7 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
         return {
           status: 0,
           stdout: JSON.stringify({
-            data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } } } },
+            data: { enqueuePullRequest: { mergeQueueEntry: { id: `MQE_${head.slice(0, 8)}` } } },
           }),
         };
       },

@@ -11,18 +11,23 @@ export const READ_QUERY =
   'repository(owner: $owner, name: $name) { mergeQueue(branch: $target) { id } ' +
   'pullRequest(number: $number) { id number state isDraft headRefOid baseRefName ' +
   'baseRef { target { oid } } mergeCommit { parents(first: 2) { nodes { oid } } } ' +
-  'mergeQueueEntry { headCommit { oid } } } } }';
+  'mergeQueueEntry { id } } } }';
 
-/** The one write: the pull request into the merge queue, only at the expected head. */
+/**
+ * The one write: the pull request into the merge queue, only at the expected head. A queue entry is
+ * read by its ID only: its `headCommit` is the merge group's commit, the commit that lands, not the
+ * pull request's head. `expectedHeadOid` binds the entry to the head, and a head move ends it.
+ */
 export const ENQUEUE_MUTATION =
   'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
-  '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { headCommit { oid } } } }';
+  '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { id } } }';
 
 /** The largest answer the adapter reads, in characters. */
 export const ANSWER_LIMIT = 1 << 20;
 
 const objectId = /^[0-9a-f]{40}$/u;
 const nodeId = /^PR_[A-Za-z0-9_-]{1,80}$/u;
+const entryId = /^[A-Za-z0-9_=-]{1,100}$/u;
 // A branch name as GitHub shows it: no control characters, spaces or Git's forbidden marks.
 export const branchName = /^(?!\/|.*\/\/|.*\/$|.*\.\.|.*@\{)[A-Za-z0-9._/-]{1,255}$/u;
 
@@ -39,8 +44,8 @@ export interface PlatformPull {
   readonly branchTip: string | null;
   /** The first parent of its merge commit; `null` while it has none. */
   readonly landedOn: string | null;
-  /** The head of its merge queue entry; `null` when it is not queued. */
-  readonly queuedHead: string | null;
+  /** Whether it has a merge queue entry, which is the entry of its head. */
+  readonly queued: boolean;
   /** Whether the adapter's target branch has a merge queue. */
   readonly queue: boolean;
 }
@@ -182,23 +187,19 @@ export function readPullAnswer(document: Json, id: number): PlatformPull {
         ? null
         : text(exactly(nested(exactly(baseRef, 'target'), 'target'), 'oid'), 'oid', objectId),
     landedOn,
-    queuedHead:
-      entry === null
-        ? null
-        : text(exactly(nested(exactly(entry, 'headCommit'), 'headCommit'), 'oid'), 'oid', objectId),
+    queued: entry !== null && text(exactly(entry, 'id'), 'id', entryId) !== '',
     queue: queue !== null,
   };
 }
 
-/** The head the enqueue answer names, or `null` when the answer is anything else. */
-export function enqueuedHead(document: Json | null): string | null {
+/** Whether the enqueue answer names a queue entry, read exactly; any other answer names none. */
+export function enqueuedEntry(document: Json | null): boolean {
   try {
-    if (document === null) return null;
+    if (document === null) return false;
     const data = exactly(nested(exactly(document, 'data'), 'data'), 'enqueuePullRequest');
     const result = exactly(nested(data, 'enqueuePullRequest'), 'mergeQueueEntry');
-    const entry = exactly(nested(result, 'mergeQueueEntry'), 'headCommit');
-    return text(exactly(nested(entry, 'headCommit'), 'oid'), 'oid', objectId);
+    return text(exactly(nested(result, 'mergeQueueEntry'), 'id'), 'id', entryId) !== '';
   } catch {
-    return null;
+    return false;
   }
 }

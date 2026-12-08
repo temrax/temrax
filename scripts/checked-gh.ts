@@ -494,17 +494,21 @@ export const BASE_CONFIG_PATH = 'temrax.config.json';
 export const SUBMIT_QUERY =
   'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) ' +
   '{ pullRequest(number: $number) { id state isDraft headRefOid baseRefName headRefName ' +
-  'headRepository { nameWithOwner } mergeQueueEntry { headCommit { oid } } ' +
+  'headRepository { nameWithOwner } mergeQueueEntry { id } ' +
   'baseRef { target { oid ... on Commit { file(path: "' +
   BASE_CONFIG_PATH +
   '") { object { ... on Blob { text isTruncated } } } } } } } } }';
 
-// The enqueue selects the entry's head, which `enqueuedHeadOf` reads. It is the text of
+// A queue entry is read by its ID only. Its `headCommit` is the merge group's commit, the commit
+// that lands, not the pull request's head: the pull request is queued at the expected head when it
+// has an entry and its own head is the expected head, which `expectedHeadOid` binds and a head
+// move ends. The enqueue selects the entry, which `enqueuedEntryOf` reads. It is the text of
 // `@temrax/vcs-github`'s mutation; this script loads no workspace package, so a test holds the two
 // equal and ties each query's selection to its reader.
 export const ENQUEUE_MUTATION =
   'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
-  '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { headCommit { oid } } } }';
+  '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { id } } }';
+const ENTRY_ID = /^[A-Za-z0-9_=-]{1,100}$/;
 
 /** What GitHub says about the pull request to submit. */
 export interface SubmitState {
@@ -516,8 +520,8 @@ export interface SubmitState {
   /** The branch of the head and its repository (`owner/name`); null when that is gone. */
   readonly headBranch: string;
   readonly headRepository: string | null;
-  /** The head of its merge queue entry; null when it is not queued. */
-  readonly queuedHead: string | null;
+  /** Whether it has a merge queue entry. */
+  readonly queued: boolean;
   /** The tip of its base branch now; null when the branch is gone. */
   readonly baseTip: string | null;
   /** The text of the configuration at that tip; null when it has none. */
@@ -550,7 +554,7 @@ export function readSubmitAnswer(answer: string): SubmitState {
   const repository = field(pullRequest, 'headRepository');
   const headRepository = repository === null ? null : field(repository, 'nameWithOwner');
   const entry = field(pullRequest, 'mergeQueueEntry');
-  const queuedHead = entry === null ? null : field(field(entry, 'headCommit'), 'oid');
+  const entryId = entry === null ? null : field(entry, 'id');
   const baseRef = field(pullRequest, 'baseRef');
   const tip = baseRef === null ? null : field(baseRef, 'target');
   const baseTip = tip === null ? null : field(tip, 'oid');
@@ -568,7 +572,11 @@ export function readSubmitAnswer(answer: string): SubmitState {
     typeof base !== 'string' ||
     typeof headBranch !== 'string' ||
     (headRepository !== null && typeof headRepository !== 'string') ||
-    (queuedHead !== null && (typeof queuedHead !== 'string' || !COMMIT.test(queuedHead))) ||
+    // The entry holds exactly the field selected: its group commit, or any other, is not read.
+    (entry !== null &&
+      (typeof entryId !== 'string' ||
+        !ENTRY_ID.test(entryId) ||
+        Object.keys(entry as object).join() !== 'id')) ||
     (baseRef !== null && (typeof baseTip !== 'string' || !COMMIT.test(baseTip))) ||
     (file !== null && (typeof baseConfig !== 'string' || field(blob, 'isTruncated') !== false))
   )
@@ -581,7 +589,7 @@ export function readSubmitAnswer(answer: string): SubmitState {
     base,
     headBranch,
     headRepository,
-    queuedHead,
+    queued: entry !== null,
     baseTip: baseTip as string | null,
     baseConfig: baseConfig as string | null,
   };
@@ -841,9 +849,8 @@ export function submitToQueue(
     );
   if (state.head !== submit.expectedHead)
     throw new CommandRefused('the head of the pull request is not the expected head');
-  if (state.queuedHead !== null) {
-    if (state.queuedHead !== submit.expectedHead)
-      throw new CommandRefused('the merge queue holds another head of the pull request');
+  // The head is the expected head (checked above), so an entry is the entry of that head.
+  if (state.queued) {
     seams.say('already in the merge queue at the expected head; nothing changed');
     return 0;
   }
@@ -868,16 +875,20 @@ export function submitToQueue(
     `head=${submit.expectedHead}`,
   ]);
   if (answer.status !== 0) return answer.status;
-  if (enqueuedHeadOf(answer.stdout) !== submit.expectedHead)
+  // `expectedHeadOid` binds the enqueue to the expected head: an entry in the answer is its entry.
+  if (!enqueuedEntryOf(answer.stdout))
     throw new HookBlocked(
-      'the enqueue answer does not name the expected head; read the queue before any retry',
+      'the enqueue answer names no queue entry; read the queue before any retry',
     );
   seams.say('enqueued at the expected head');
   return 0;
 }
 
-/** The head the enqueue answer's queue entry names, read exactly; null for any other answer. */
-export function enqueuedHeadOf(answer: string): string | null {
+/**
+ * Whether the enqueue answer, read exactly, names a queue entry: exactly the fields selected, and
+ * an entry ID of its form. Any other answer, `null` entry included, names none.
+ */
+export function enqueuedEntryOf(answer: string): boolean {
   const only = (value: unknown, key: string): unknown =>
     typeof value === 'object' &&
     value !== null &&
@@ -889,13 +900,10 @@ export function enqueuedHeadOf(answer: string): string | null {
   try {
     value = parseExactJson(answer);
   } catch {
-    return null;
+    return false;
   }
-  const head = only(
-    only(only(only(only(value, 'data'), 'enqueuePullRequest'), 'mergeQueueEntry'), 'headCommit'),
-    'oid',
-  );
-  return typeof head === 'string' && COMMIT.test(head) ? head : null;
+  const id = only(only(only(only(value, 'data'), 'enqueuePullRequest'), 'mergeQueueEntry'), 'id');
+  return typeof id === 'string' && ENTRY_ID.test(id);
 }
 
 function say(line: string): void {
