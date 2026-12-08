@@ -1,0 +1,407 @@
+import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+import { requireGitleaks } from '../.githooks/lib/gitleaks.ts';
+import { HookBlocked } from '../.githooks/lib/process.ts';
+import { printable } from '../.githooks/lib/report.ts';
+import { loadSearchListFromGit, type SearchList } from '../.githooks/lib/search-list.ts';
+
+import {
+  CommandRefused,
+  hostSeams,
+  readSubmitAnswer,
+  submitToQueue,
+  type GhSeams,
+  type SubmitState,
+} from './checked-gh.ts';
+import {
+  blobAtBase,
+  checkPinnedTool,
+  CONFIG_PATH,
+  inside,
+  jsonAtBase,
+  parsePin,
+  PIN_PATH,
+  realDirectory,
+  resolveCommit,
+  StarterRefusal,
+  type Pin,
+} from './pinned-review.ts';
+
+// The launcher of Temrax's own gate: submits a pull request into the merge queue through the gate
+// of the tool checkout at the pin (record 0016, decisions 4 and 8). Pin record, stage plan and
+// configuration come from the tip of the base branch, never from the pull request or a working
+// tree; this file and the two it builds on must equal their copies at the base. An unknown pin
+// refuses before anything is written and before any gate runs. In this stage the gate observes:
+// its answer is recorded and never decides the enqueue. `docs/design/vcs-github.md` is the note.
+//
+//   node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <dir>
+//        --contract <file> --green <digest> --tool <dir> [--git <file>] [--gh <file>]
+//
+// The launcher builds the gate's argument list itself; nothing the caller supplies is passed
+// through. Exit codes: 3 refused before any write; otherwise the exit of the submit (0 enqueued or
+// nothing to change, 1 a text or account hit the search list, 2 refused or blocked).
+
+export const LAUNCHER_PATH = 'scripts/pinned-gate.ts';
+/** The files of the launcher that must equal their copies at the base. */
+export const LAUNCHER_FILES = [
+  LAUNCHER_PATH,
+  'scripts/pinned-review.ts',
+  'scripts/checked-gh.ts',
+] as const;
+
+const OPTIONS = {
+  '--pull-request': 'value',
+  '--expected-head': 'value',
+  '--repository': 'value',
+  '--contract': 'value',
+  '--green': 'value',
+  '--tool': 'value',
+  '--git': 'value',
+  '--gh': 'value',
+} as const;
+type OptionName = keyof typeof OPTIONS;
+
+const NUMBER = /^[1-9][0-9]{0,9}$/u;
+const COMMIT = /^[0-9a-f]{40}$/u;
+const DIGEST = /^[0-9a-f]{64}$/u;
+
+/** A refusal before anything was written; `check` names the pin check that failed. */
+export class LauncherRefusal extends Error {
+  readonly code: string;
+  readonly check: string | null;
+  constructor(code: string, message: string, check: string | null = null) {
+    super(message);
+    this.code = code;
+    this.check = check;
+  }
+}
+
+export interface LauncherInput {
+  readonly number: string;
+  readonly expectedHead: string;
+  readonly repository: string;
+  readonly contract: string;
+  readonly green: string;
+  readonly tool: string;
+  readonly git: string;
+  readonly gh: string;
+}
+
+export function parseOptions(
+  args: readonly string[],
+  platform: NodeJS.Platform = process.platform,
+): LauncherInput {
+  const values = new Map<OptionName, string>();
+  for (let index = 0; index < args.length; index += 2) {
+    const name = args[index]!;
+    if (!Object.hasOwn(OPTIONS, name))
+      throw new LauncherRefusal('invalid_option', 'unknown option or positional argument');
+    const option = name as OptionName;
+    if (values.has(option))
+      throw new LauncherRefusal('invalid_option', `repeated option ${option}`);
+    const value = args[index + 1];
+    if (value === undefined || value.startsWith('--'))
+      throw new LauncherRefusal('invalid_option', `option ${option} takes a value`);
+    values.set(option, value);
+  }
+  const required = (name: OptionName, form?: RegExp): string => {
+    const value = values.get(name);
+    if (value === undefined)
+      throw new LauncherRefusal('invalid_option', `option ${name} is required`);
+    if (form !== undefined && !form.test(value))
+      throw new LauncherRefusal('invalid_option', `option ${name} has not its form`);
+    return value;
+  };
+  const path = (name: OptionName, fallback?: string): string => {
+    const value = values.get(name) ?? fallback;
+    if (value === undefined)
+      throw new LauncherRefusal('invalid_option', `option ${name} is required`);
+    if (!isAbsolute(value))
+      throw new LauncherRefusal('invalid_option', `option ${name} takes an absolute path`);
+    return resolve(value);
+  };
+  const windows = platform === 'win32';
+  return {
+    number: required('--pull-request', NUMBER),
+    expectedHead: required('--expected-head', COMMIT),
+    repository: path('--repository'),
+    contract: path('--contract'),
+    green: required('--green', DIGEST),
+    tool: path('--tool'),
+    git: path('--git', windows ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git'),
+    gh: path('--gh', windows ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh'),
+  };
+}
+
+/** What the launcher checked before any write: the base, its pin and the tool checkout. */
+export interface Prepared {
+  readonly base: string;
+  readonly pin: Pin;
+  readonly tool: string;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+
+/**
+ * The stage of the gate in the base's configuration: the stage plan's last `gate` record must be
+ * `observing`, and the configuration's own effect level of the gate must say `observing` too.
+ */
+export function checkGateStage(config: unknown): void {
+  const records =
+    isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : undefined;
+  const gate = Array.isArray(records)
+    ? records.filter((record) => isRecord(record) && record.component === 'gate').at(-1)
+    : undefined;
+  if (!isRecord(gate))
+    throw new LauncherRefusal('gate_not_in_use', 'the stage plan at the base has no gate record');
+  if (gate.stage === 'required')
+    throw new LauncherRefusal(
+      'gate_required_unsupported',
+      'this launcher runs the gate only while it is observing',
+    );
+  if (gate.stage !== 'observing')
+    throw new LauncherRefusal(
+      'gate_not_in_use',
+      'the stage plan at the base does not use the gate',
+    );
+  const governance = isRecord(config) ? config.mergeGovernance : undefined;
+  const effect =
+    isRecord(governance) && isRecord(governance.gate) ? governance.gate.effectLevel : undefined;
+  if (effect !== 'observing')
+    throw new LauncherRefusal(
+      'gate_not_observing',
+      'the configuration at the base does not set the gate to observing',
+    );
+}
+
+/**
+ * Every check before any write and before any gate: the base is the platform's tip of the base
+ * branch and a commit of the records repository, the launcher's files are the base's, the pin is
+ * known to this host, and the gate observes.
+ */
+export function prepare(
+  input: LauncherInput,
+  state: SubmitState,
+  self: ReadonlyMap<string, Buffer>,
+  platform: NodeJS.Platform = process.platform,
+): Prepared {
+  const { git, repository } = input;
+  const base = state.baseTip;
+  if (base === null)
+    throw new LauncherRefusal('base_unknown', 'the base branch of the pull request has no tip');
+  let found: string | null;
+  try {
+    found = resolveCommit(git, repository, base);
+  } catch (error) {
+    if (!(error instanceof StarterRefusal)) throw error;
+    throw new LauncherRefusal(error.code, error.message);
+  }
+  if (found !== base)
+    throw new LauncherRefusal(
+      'base_missing',
+      'the tip of the base branch is no commit of the records repository; fetch it first',
+    );
+  for (const path of LAUNCHER_FILES) {
+    let copy: Buffer;
+    try {
+      copy = blobAtBase(git, repository, base, path);
+    } catch {
+      throw new LauncherRefusal('launcher_not_from_base', `${path} is missing at the base`);
+    }
+    if (!self.get(path)?.equals(copy))
+      throw new LauncherRefusal(
+        'launcher_not_from_base',
+        `${path} differs from its copy at the base`,
+      );
+  }
+  let pin: Pin;
+  let tool: string;
+  try {
+    pin = parsePin(jsonAtBase(git, repository, base, PIN_PATH));
+    tool = realDirectory(input.tool, 'tool_missing');
+    checkPinnedTool(git, tool, pin, platform);
+  } catch (error) {
+    if (!(error instanceof StarterRefusal)) throw error;
+    throw new LauncherRefusal('pin_unknown', error.message, error.code);
+  }
+  const records = realDirectory(repository, 'repository_missing');
+  if (inside(records, tool) || inside(tool, records))
+    throw new LauncherRefusal(
+      'tool_inside_repository',
+      'the tool checkout must be a separate folder',
+    );
+  let config: unknown;
+  try {
+    config = jsonAtBase(git, repository, base, CONFIG_PATH);
+  } catch (error) {
+    if (!(error instanceof StarterRefusal)) throw error;
+    throw new LauncherRefusal('config_unreadable', error.message, error.code);
+  }
+  checkGateStage(config);
+  return { base, pin, tool };
+}
+
+/** The argument list of the pinned `temrax gate`, built here from checked values only. */
+export function gateArguments(
+  input: LauncherInput,
+  prepared: Prepared,
+  repositoryName: string,
+): string[] {
+  return [
+    join(prepared.tool, 'packages', 'cli', 'src', 'main.ts'),
+    'gate',
+    '--vcs',
+    'github',
+    '--repository',
+    input.repository,
+    '--repository-name',
+    repositoryName,
+    '--pull-request',
+    input.number,
+    '--contract',
+    input.contract,
+    '--green',
+    input.green,
+    '--git',
+    input.git,
+    '--gh',
+    input.gh,
+  ];
+}
+
+/** What the pinned gate answered: its exit and its output line, or why it did not run. */
+export interface GateRun {
+  readonly exit: number | null;
+  readonly line: unknown;
+}
+
+/** Runs the pinned gate; it never throws, and nothing it answers stops the submit. */
+export function runPinnedGate(argv: readonly string[], tool: string): GateRun {
+  const run = spawnSync(process.execPath, argv, {
+    cwd: tool,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (run.error) return { exit: null, line: { error: 'the gate could not be started' } };
+  const last = (run.stdout ?? '').trim().split('\n').at(-1) ?? '';
+  let line: unknown = null;
+  try {
+    line = last === '' ? null : JSON.parse(last);
+  } catch {
+    line = { unreadable: true };
+  }
+  return { exit: run.status, line };
+}
+
+export interface LauncherSeams extends GhSeams {
+  runGate(argv: readonly string[], tool: string): GateRun;
+  /** Writes the launcher's one output line. */
+  line(value: Record<string, unknown>): void;
+}
+
+/** The launcher's run: checks, then today's submit with the pinned gate before the enqueue. */
+export function launch(
+  input: LauncherInput,
+  searchList: SearchList,
+  seams: LauncherSeams,
+  self: ReadonlyMap<string, Buffer>,
+  platform: NodeJS.Platform = process.platform,
+): number {
+  const target = seams.readTarget();
+  let prepared: Prepared;
+  try {
+    const state = readSubmitAnswer(seams.readSubmitState(input.number, target));
+    prepared = prepare(input, state, self, platform);
+  } catch (error) {
+    if (!(error instanceof LauncherRefusal)) throw error;
+    seams.line({
+      launcher: 'refused',
+      code: error.code,
+      check: error.check,
+      message: error.message,
+    });
+    return 3;
+  }
+  let gate: GateRun | null = null;
+  const argv = gateArguments(input, prepared, target.repository);
+  const record = { pin: prepared.pin, base: prepared.base };
+  let submit: number;
+  try {
+    submit = submitToQueue(
+      { number: input.number, expectedHead: input.expectedHead },
+      target,
+      searchList,
+      seams,
+      {
+        base: prepared.base,
+        run: () => {
+          gate = seams.runGate(argv, prepared.tool);
+        },
+      },
+    );
+  } catch (error) {
+    if (!(error instanceof CommandRefused) && !(error instanceof HookBlocked)) throw error;
+    seams.line({
+      launcher: 'submit_refused',
+      ...record,
+      gate,
+      message: printable(error.message),
+    });
+    return 2;
+  }
+  seams.line({ launcher: 'submitted', ...record, gate, submit });
+  return submit;
+}
+
+/** The launcher's files as this process loads them, for the comparison with the base. */
+function ownFiles(): Map<string, Buffer> {
+  const root = fileURLToPath(new URL('../', import.meta.url));
+  return new Map(LAUNCHER_FILES.map((path) => [path, readFileSync(join(root, path))]));
+}
+
+function main(args: readonly string[]): number {
+  let input: LauncherInput;
+  try {
+    input = parseOptions(args);
+  } catch (error) {
+    if (!(error instanceof LauncherRefusal)) throw error;
+    process.stdout.write(
+      `${JSON.stringify({ launcher: 'refused', code: error.code, check: null, message: error.message })}\n`,
+    );
+    return 3;
+  }
+  requireGitleaks();
+  const searchList = loadSearchListFromGit();
+  return launch(
+    input,
+    searchList,
+    {
+      ...hostSeams(searchList),
+      runGate: runPinnedGate,
+      line: (value) => process.stdout.write(`${JSON.stringify(value)}\n`),
+    },
+    ownFiles(),
+  );
+}
+
+if (import.meta.main) {
+  try {
+    process.exitCode = main(process.argv.slice(2));
+  } catch (error) {
+    const say = (text: string) => process.stderr.write(`pinned-gate: ${text}\n`);
+    if (error instanceof CommandRefused) say(`refused: ${error.message}`);
+    else if (error instanceof HookBlocked)
+      say(`blocked (fail closed): ${printable(error.message)}`);
+    else
+      say(
+        `blocked (fail closed): internal error ${error instanceof Error ? error.name : 'unknown'}`,
+      );
+    process.exitCode = 2;
+  }
+}

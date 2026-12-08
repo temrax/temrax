@@ -10,11 +10,14 @@
 //   node scripts/checked-gh.ts pr review <number> --approve|--comment|--request-changes
 //                                        [--body-file <file>]
 //   node scripts/checked-gh.ts pr ready <number>
-//   node scripts/checked-gh.ts pr merge <number> --match-head-commit <sha> [--delete-branch]
 //   node scripts/checked-gh.ts issue create --title <title> --body-file <file>
 //   node scripts/checked-gh.ts issue comment <number> --body-file <file>
 //   node scripts/checked-gh.ts pr update-branch <number>
 //   node scripts/checked-gh.ts pr submit <number> --expected-head <sha>
+//
+// `pr merge` is refused: a direct merge passes neither the merge queue nor the gate. `pr submit`
+// queues; once the stage plan at the tip of the base branch names the gate, it is refused as well
+// and `scripts/pinned-gate.ts` is the entrance, which runs the pinned gate inside the same submit.
 //
 // There is no generic API write: an endpoint can publish content in forms the text check does not
 // decode (base64 file content) or merge without the account check. Each write agents need is a
@@ -28,9 +31,9 @@
 // name (`GH_REPO` and `GH_HOST` are refused). `gh` runs without a terminal on standard input, so it
 // never prompts; its output is passed on line by line, and a line that hits the search list is
 // withheld.
-// A merge is always a squash merge. Before it, the display name of the merging account on the host
-// of the target repository (its login when the name is empty: a squash merge then writes the login
-// as author name) is checked against the search list in memory; it is never printed or written.
+// Before a submit, the display name of the merging account on the host of the target repository
+// (its login when the name is empty: a squash merge then writes the login as author name) is
+// checked against the search list in memory; it is never printed or written.
 //
 // Exit codes: the exit code of `gh` when it ran; 1 a text hit the search list or gitleaks, nothing
 // was posted; 2 refused or blocked (unknown verb or option, a missing or malformed value, a failing
@@ -63,6 +66,8 @@ const ORIGIN_URL =
   /^(?:https:\/\/|ssh:\/\/git@|git@)([A-Za-z0-9.-]+)[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/;
 
 const NUMBER = /^[1-9][0-9]{0,9}$/;
+// The verb that would merge directly; it is refused before anything else is read.
+const DIRECT_MERGE = 'pr merge';
 const COMMIT = /^[0-9a-f]{40}$/;
 const REVIEW_MODES = ['--approve', '--comment', '--request-changes'] as const;
 
@@ -103,7 +108,6 @@ export interface GhSeams {
   /** The repository of the checkout's `origin`, which every call targets. */
   readTarget(): Target;
   renderMarkdown(text: string, target: Target): string;
-  readPrState(number: string, target: Target): string;
   /** The GraphQL answer on the pull request and its merge queue entry (SUBMIT_QUERY), raw. */
   readSubmitState(number: string, target: Target): string;
   /** The `pull_request` runs of the CI workflow for one head commit (REST), raw. */
@@ -215,19 +219,6 @@ const VERBS: ReadonlyMap<string, VerbSpec> = new Map<string, VerbSpec>([
     },
   ],
   [
-    'pr merge',
-    {
-      positionals: ['number'],
-      options: {
-        '--match-head-commit': { kind: 'commit', ghOption: '--match-head-commit' },
-        '--delete-branch': flag('--delete-branch'),
-      },
-      required: ['--match-head-commit'],
-      command: ([number]) => ['pr', 'merge', number ?? ''],
-      fixed: ['--squash'],
-    },
-  ],
-  [
     'issue create',
     {
       positionals: [],
@@ -275,7 +266,6 @@ export interface PlannedCall {
   readonly files: readonly { readonly option: string; readonly path: string }[];
   readonly ghArgs: readonly string[];
   readonly renderArguments: readonly { name: string; text: string }[];
-  readonly mergeNumber: string | undefined;
   readonly submit: Submit | undefined;
 }
 
@@ -333,6 +323,10 @@ function readOptions(
 /** Reads the arguments of this command into the call it will make; refuses everything else. */
 export function planCall(args: readonly string[]): PlannedCall {
   const { verb, rest } = splitVerb(args);
+  if (verb === DIRECT_MERGE)
+    throw new CommandRefused(
+      'pr merge is refused: a direct merge passes neither the merge queue nor the gate; use pr submit',
+    );
   const spec = VERBS.get(verb);
   if (!spec) {
     throw new CommandRefused(`unknown verb; use one of: ${[...VERBS.keys()].join(', ')}`);
@@ -371,7 +365,6 @@ export function planCall(args: readonly string[]): PlannedCall {
     files,
     ghArgs,
     renderArguments,
-    mergeNumber: verb === 'pr merge' ? positionals[0] : undefined,
     submit:
       verb === 'pr submit'
         ? { number: positionals[0] ?? '', expectedHead: String(given.get('--expected-head')) }
@@ -459,7 +452,7 @@ export function runCheckedGh(
   const argumentText = [plan.verb, ...plan.texts].join('\n');
   const findings = checkText(searchList, argumentText, 'arguments');
   for (const field of fields) findings.push(...checkText(searchList, field.text, field.name));
-  if (findings.length) return reportFindings(findings, searchList, seams, !!plan.mergeNumber);
+  if (findings.length) return reportFindings(findings, searchList, seams, false);
 
   fields.unshift(...plan.renderArguments);
   for (const field of fields) {
@@ -470,16 +463,6 @@ export function runCheckedGh(
   }
 
   if (plan.submit) return submitToQueue(plan.submit, target, searchList, seams);
-  if (plan.mergeNumber) {
-    const state = seams.readPrState(plan.mergeNumber, target);
-    if (state === 'MERGED') {
-      seams.say('pull request already merged');
-      return 0;
-    }
-    if (state !== 'OPEN') throw new CommandRefused('cannot confirm an open pull request');
-    const refused = checkMergingAccount(target, searchList, seams);
-    if (refused !== undefined) return refused;
-  }
   return sendCheckedCopies(plan, target, contents, seams);
 }
 
@@ -499,10 +482,16 @@ function checkMergingAccount(
 const QUEUE_BRANCH = 'main';
 const NODE_ID = /^PR_[A-Za-z0-9_-]{1,80}$/;
 
+/** The configuration file whose stage plan decides whether the gate is the entrance. */
+export const BASE_CONFIG_PATH = 'temrax.config.json';
+
 export const SUBMIT_QUERY =
   'query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) ' +
   '{ pullRequest(number: $number) { id state isDraft headRefOid baseRefName headRefName ' +
-  'headRepository { nameWithOwner } mergeQueueEntry { headCommit { oid } } } } }';
+  'headRepository { nameWithOwner } mergeQueueEntry { headCommit { oid } } ' +
+  'baseRef { target { oid ... on Commit { file(path: "' +
+  BASE_CONFIG_PATH +
+  '") { object { ... on Blob { text isTruncated } } } } } } } } }';
 
 export const ENQUEUE_MUTATION =
   'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
@@ -520,6 +509,10 @@ export interface SubmitState {
   readonly headRepository: string | null;
   /** The head of its merge queue entry; null when it is not queued. */
   readonly queuedHead: string | null;
+  /** The tip of its base branch now; null when the branch is gone. */
+  readonly baseTip: string | null;
+  /** The text of the configuration at that tip; null when it has none. */
+  readonly baseConfig: string | null;
 }
 
 function field(record: unknown, key: string): unknown {
@@ -549,6 +542,13 @@ export function readSubmitAnswer(answer: string): SubmitState {
   const headRepository = repository === null ? null : field(repository, 'nameWithOwner');
   const entry = field(pullRequest, 'mergeQueueEntry');
   const queuedHead = entry === null ? null : field(field(entry, 'headCommit'), 'oid');
+  const baseRef = field(pullRequest, 'baseRef');
+  const tip = baseRef === null ? null : field(baseRef, 'target');
+  const baseTip = tip === null ? null : field(tip, 'oid');
+  const file = tip === null ? null : field(tip, 'file');
+  // A file that exists is a blob with its whole text; none at all is `null`.
+  const blob = file === null ? null : field(file, 'object');
+  const baseConfig = blob === null ? null : field(blob, 'text');
   if (
     typeof id !== 'string' ||
     !NODE_ID.test(id) ||
@@ -559,10 +559,23 @@ export function readSubmitAnswer(answer: string): SubmitState {
     typeof base !== 'string' ||
     typeof headBranch !== 'string' ||
     (headRepository !== null && typeof headRepository !== 'string') ||
-    (queuedHead !== null && (typeof queuedHead !== 'string' || !COMMIT.test(queuedHead)))
+    (queuedHead !== null && (typeof queuedHead !== 'string' || !COMMIT.test(queuedHead))) ||
+    (baseRef !== null && (typeof baseTip !== 'string' || !COMMIT.test(baseTip))) ||
+    (file !== null && (typeof baseConfig !== 'string' || field(blob, 'isTruncated') !== false))
   )
     throw new HookBlocked('pull request state unknown (unexpected GraphQL answer)');
-  return { id, state, isDraft, head, base, headBranch, headRepository, queuedHead };
+  return {
+    id,
+    state,
+    isDraft,
+    head,
+    base,
+    headBranch,
+    headRepository,
+    queuedHead,
+    baseTip: baseTip as string | null,
+    baseConfig: baseConfig as string | null,
+  };
 }
 
 // ---- pr submit: the admission run of the expected head ---------------------------------------
@@ -733,19 +746,64 @@ function awaitAdmission(submit: Submit, state: SubmitState, target: Target, seam
   }
 }
 
+// ---- pr submit: the gate as the entrance ---------------------------------------------------
+
+/** The stages in which the gate is the merge entrance. */
+export const GATE_IN_USE: readonly string[] = ['observing', 'required'];
+
+/**
+ * The stage of the last `gate` record in the stage plan of a configuration text, or null when it
+ * has none (or there is no configuration). A text that is no JSON object, or a stage plan of
+ * another form, blocks: the entrance cannot be decided.
+ */
+export function gateStageOf(configuration: string | null): string | null {
+  if (configuration === null) return null;
+  let document: unknown;
+  try {
+    document = JSON.parse(configuration);
+  } catch {
+    throw new HookBlocked('the base configuration is no JSON');
+  }
+  if (typeof document !== 'object' || document === null || Array.isArray(document))
+    throw new HookBlocked('the base configuration is no JSON object');
+  const delivery = field(document, 'delivery');
+  if (delivery === undefined) return null;
+  const stages = field(delivery, 'stages');
+  if (stages === undefined) return null;
+  if (!Array.isArray(stages)) throw new HookBlocked('the stage plan at the base is no list');
+  const records = stages.filter((record) => field(record, 'component') === 'gate');
+  if (records.length === 0) return null;
+  const stage = field(records.at(-1), 'stage');
+  if (typeof stage !== 'string') throw new HookBlocked('the gate record at the base has no stage');
+  return stage;
+}
+
+/**
+ * The gate launcher's part of a submit: the base it checked the pin and the stage at, and the
+ * pinned gate's run, which comes after today's checks and the admission and before the enqueue.
+ * Its answer is recorded by the launcher; it never decides the enqueue.
+ */
+export interface GatedSubmit {
+  readonly base: string;
+  run(state: SubmitState): void;
+}
+
 /**
  * Marks the pull request ready when it is a draft, waits a bounded time for its admission run, and
  * puts exactly the expected head into the merge queue (`enqueuePullRequest` with `expectedHeadOid`,
  * so GitHub refuses any other head), only when the admission `ci-gate` of the expected head is
  * green. Submitting a head that is already queued, or a merged pull request, changes nothing.
  * Another head than the expected one, on the pull request or in the queue, is refused, and so is a
- * red, running, missing or only older green admission once the wait is over.
+ * red, running, missing or only older green admission once the wait is over. While the stage plan
+ * at the tip of the base branch names the gate, only the gate launcher submits (`gated`), at the
+ * base it checked; its gate runs right before the enqueue.
  */
-function submitToQueue(
+export function submitToQueue(
   submit: Submit,
   target: Target,
   searchList: SearchList,
   seams: GhSeams,
+  gated?: GatedSubmit,
 ): number {
   const state = readSubmitAnswer(seams.readSubmitState(submit.number, target));
   if (state.state === 'MERGED') {
@@ -755,6 +813,14 @@ function submitToQueue(
   if (state.state !== 'OPEN') throw new CommandRefused('cannot confirm an open pull request');
   if (state.base !== QUEUE_BRANCH)
     throw new CommandRefused(`pr submit queues pull requests into ${QUEUE_BRANCH} only`);
+  if (gated === undefined && GATE_IN_USE.includes(gateStageOf(state.baseConfig) ?? ''))
+    throw new CommandRefused(
+      'the stage plan at the base names the gate: submit through scripts/pinned-gate.ts',
+    );
+  if (gated !== undefined && state.baseTip !== gated.base)
+    throw new CommandRefused(
+      'the base moved since the launcher checked it; run the launcher again',
+    );
   if (state.head !== submit.expectedHead)
     throw new CommandRefused('the head of the pull request is not the expected head');
   if (state.queuedHead !== null) {
@@ -771,6 +837,7 @@ function submitToQueue(
     if (status !== 0) return status;
   }
   awaitAdmission(submit, state, target, seams);
+  gated?.run(state);
   return seams.runGh([
     'api',
     'graphql',
@@ -855,22 +922,6 @@ function renderMarkdown(text: string, target: Target): string {
     JSON.stringify({ text, mode: 'gfm', context: target.repository }),
   );
   return renderBody(response);
-}
-
-function readPrState(number: string, target: Target): string {
-  return readGh(
-    [
-      'pr',
-      'view',
-      number,
-      `--repo=${target.host}/${target.repository}`,
-      '--json',
-      'state',
-      '--jq',
-      '.state',
-    ],
-    'pull request state',
-  ).trim();
 }
 
 function readSubmitState(number: string, target: Target): string {
@@ -958,15 +1009,13 @@ function readMergingAccount(host: string): MergingAccount {
   }
 }
 
-function main(args: readonly string[]): number {
-  requireGitleaks();
-  const searchList = loadSearchListFromGit();
-  return runCheckedGh(args, searchList, {
+/** The seams of this host: `gh` on the search path, run in the working folder. */
+export function hostSeams(searchList: SearchList): GhSeams {
+  return {
     runGh: (ghArgs) => runGh(ghArgs, searchList),
     readTarget,
     readMergingAccount,
     renderMarkdown,
-    readPrState,
     readSubmitState,
     readAdmissionRuns,
     readRunJobs,
@@ -974,7 +1023,13 @@ function main(args: readonly string[]): number {
     now: () => Date.now(),
     say,
     workingFolder: process.cwd(),
-  });
+  };
+}
+
+function main(args: readonly string[]): number {
+  requireGitleaks();
+  const searchList = loadSearchListFromGit();
+  return runCheckedGh(args, searchList, hostSeams(searchList));
 }
 
 if (import.meta.main) {

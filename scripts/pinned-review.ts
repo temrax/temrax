@@ -238,7 +238,8 @@ function gitText(git: string, directory: string, args: readonly string[]): strin
   return result.status === 0 ? result.stdout.toString('utf8').trim() : null;
 }
 
-function resolveCommit(git: string, directory: string, revision: string): string | null {
+/** The commit a revision names in `directory`, read with Git's configuration isolated; or null. */
+export function resolveCommit(git: string, directory: string, revision: string): string | null {
   return gitText(git, directory, ['rev-parse', '--verify', '--quiet', `${revision}^{commit}`]);
 }
 
@@ -246,14 +247,16 @@ function isAncestor(git: string, directory: string, older: string, newer: string
   return runGit(git, directory, ['merge-base', '--is-ancestor', older, newer]).status === 0;
 }
 
-function blobAtBase(git: string, repository: string, base: string, path: string): Buffer {
+/** The bytes of `path` at the base commit; a missing file refuses. */
+export function blobAtBase(git: string, repository: string, base: string, path: string): Buffer {
   const result = runGit(git, repository, ['cat-file', 'blob', `${base}:${path}`]);
   if (result.status !== 0)
     throw new StarterRefusal('base_file_missing', `${path} is missing at the base`);
   return result.stdout;
 }
 
-function jsonAtBase(git: string, repository: string, base: string, path: string): unknown {
+/** The JSON document of `path` at the base commit; a missing or invalid file refuses. */
+export function jsonAtBase(git: string, repository: string, base: string, path: string): unknown {
   try {
     return JSON.parse(
       new TextDecoder('utf-8', { fatal: true }).decode(blobAtBase(git, repository, base, path)),
@@ -336,12 +339,14 @@ export function slotStage(config: unknown): SlotStage {
   return 'not_in_use';
 }
 
-function inside(parent: string, child: string): boolean {
+/** Whether `child` is `parent` or lies below it. */
+export function inside(parent: string, child: string): boolean {
   const path = relative(parent, child);
   return path === '' || (!path.startsWith('..') && !isAbsolute(path));
 }
 
-function realDirectory(path: string, code: string): string {
+/** The real path of an existing folder; a missing one refuses with `code`. */
+export function realDirectory(path: string, code: string): string {
   try {
     return realpathSync(path);
   } catch {
@@ -377,6 +382,39 @@ function checkKeeperRuntime(tool: string, platform: NodeJS.Platform): void {
       'keeper_runtime_missing',
       'the tool checkout has no Windows keeper runtime; run node scripts/keeper-runtime.ts install there',
     );
+}
+
+/**
+ * The pin checks every launcher of the pinned tool shares (the review starter and the gate
+ * launcher): the tool checkout is clean and at the pinned commit, the pin tag names that commit here
+ * and at `origin`, and on Windows the keeper runtime is installed. A failure refuses with the
+ * check's code: the pin is unknown to this host.
+ */
+export function checkPinnedTool(
+  git: string,
+  tool: string,
+  pin: Pin,
+  platform: NodeJS.Platform,
+): void {
+  const status = gitText(git, tool, ['status', '--porcelain=v1', '--untracked-files=all']);
+  if (status === null || status !== '')
+    throw new StarterRefusal('tool_dirty', 'the tool checkout has changes or untracked files');
+  if (resolveCommit(git, tool, 'HEAD') !== pin.commit)
+    throw new StarterRefusal(
+      'tool_head_not_pinned',
+      'the tool checkout is not at the pinned commit',
+    );
+  const local = resolveCommit(git, tool, `refs/tags/${pin.tag}`);
+  if (local === null)
+    throw new StarterRefusal('tag_missing_local', 'the pin tag is missing locally');
+  if (local !== pin.commit)
+    throw new StarterRefusal('tag_moved_local', 'the local pin tag names another commit');
+  const remote = remoteTagCommit(git, tool, pin.tag);
+  if (remote === null)
+    throw new StarterRefusal('tag_missing_remote', 'the pin tag is missing at origin');
+  if (remote !== pin.commit)
+    throw new StarterRefusal('tag_moved_remote', 'the pin tag at origin names another commit');
+  checkKeeperRuntime(tool, platform);
 }
 
 // Every check before any model call. Returns the argument list of `temrax route`.
@@ -446,25 +484,7 @@ export function prepare(
   const slots = slotStage(config);
 
   // The tool checkout is clean, at the pinned commit, and the tag peels to it here and at origin.
-  const status = gitText(git, tool, ['status', '--porcelain=v1', '--untracked-files=all']);
-  if (status === null || status !== '')
-    throw new StarterRefusal('tool_dirty', 'the tool checkout has changes or untracked files');
-  if (resolveCommit(git, tool, 'HEAD') !== pin.commit)
-    throw new StarterRefusal(
-      'tool_head_not_pinned',
-      'the tool checkout is not at the pinned commit',
-    );
-  const local = resolveCommit(git, tool, `refs/tags/${pin.tag}`);
-  if (local === null)
-    throw new StarterRefusal('tag_missing_local', 'the pin tag is missing locally');
-  if (local !== pin.commit)
-    throw new StarterRefusal('tag_moved_local', 'the local pin tag names another commit');
-  const remote = remoteTagCommit(git, tool, pin.tag);
-  if (remote === null)
-    throw new StarterRefusal('tag_missing_remote', 'the pin tag is missing at origin');
-  if (remote !== pin.commit)
-    throw new StarterRefusal('tag_moved_remote', 'the pin tag at origin names another commit');
-  checkKeeperRuntime(tool, platform);
+  checkPinnedTool(git, tool, pin, platform);
 
   const argv = [
     join(tool, 'packages', 'cli', 'src', 'main.ts'),

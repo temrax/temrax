@@ -23,9 +23,13 @@ import {
   CommandRefused,
   ENQUEUE_MUTATION,
   planCall,
+  gateStageOf,
   readSubmitAnswer,
   runCheckedGh,
+  submitToQueue,
   targetOfOrigin,
+  type GatedSubmit,
+  type GhSeams,
   type MergingAccount,
 } from '../checked-gh.ts';
 
@@ -33,6 +37,26 @@ const CHECKED_GH = path.resolve(import.meta.dirname, '..', 'checked-gh.ts');
 const EXIT_FINDINGS = 1;
 const COMMIT = 'a'.repeat(40);
 const OTHER_COMMIT = 'b'.repeat(40);
+const BASE_TIP = 'c'.repeat(40);
+const SUBMIT = ['pr', 'submit', '7', '--expected-head', COMMIT];
+
+/** A configuration text at the tip of the base branch whose stage plan holds `stages`. */
+function configText(...stages: Record<string, unknown>[]): string {
+  return JSON.stringify({ schemaVersion: 4, delivery: { stages } });
+}
+const ROUTER_ONLY = configText({ component: 'router', stage: 'required' });
+const gateAt = (stage: string) =>
+  configText({ component: 'router', stage: 'required' }, { component: 'gate', stage });
+
+/** The base branch's tip with the configuration `text` there (`null`: no file). */
+function baseRef(text: string | null = ROUTER_ONLY): Record<string, unknown> {
+  return {
+    target: {
+      oid: BASE_TIP,
+      file: text === null ? null : { object: { text, isTruncated: false } },
+    },
+  };
+}
 
 /** The GraphQL answer on a pull request to submit; open, ready, not queued unless changed. */
 function submitAnswer(pullRequest: Record<string, unknown> = {}): string {
@@ -48,6 +72,7 @@ function submitAnswer(pullRequest: Record<string, unknown> = {}): string {
           headRefName: 'claude/topic',
           headRepository: { nameWithOwner: 'o/r' },
           mergeQueueEntry: null,
+          baseRef: baseRef(),
           ...pullRequest,
         },
       },
@@ -105,6 +130,8 @@ interface Fixture {
   readonly renders: string[];
   writeText(name: string, content: string): string;
   run(args: readonly string[], account?: MergingAccount): number;
+  /** The submit of pull request 7 at the expected head, as the gate launcher calls it. */
+  submit(gated: GatedSubmit, account?: MergingAccount): number;
 }
 
 const CLEAN_ACCOUNT: MergingAccount = { name: 'Ada Example', login: 'ada-example' };
@@ -115,7 +142,6 @@ function fixture(
   t: TestContext,
   options: {
     render?: (text: string) => string;
-    readState?: () => string;
     readSubmit?: () => string;
     postStatus?: number;
     /** The runs answer at each look; the last one repeats. Default: one green admission run. */
@@ -150,50 +176,61 @@ function fixture(
       return file;
     },
     run(args, account = CLEAN_ACCOUNT) {
-      return runCheckedGh(args, searchList, {
-        runGh(ghArgs) {
-          const files = new Map<string, string>();
-          for (const argument of ghArgs) {
-            const [option = '', value = ''] = argument.split(/=(.*)/s);
-            if (FILE_OPTIONS.includes(option)) {
-              files.set(option, readFileSync(path.resolve(folder, value), 'utf8'));
-            }
-          }
-          calls.push({ args: ghArgs, files });
-          return options.postStatus ?? 0;
-        },
-        renderMarkdown(text, target) {
-          assert.deepEqual(target, { host: 'github.com', repository: 'o/r' });
-          renders.push(text);
-          return (
-            options.render?.(text) ??
-            `<p>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</p>`
-          );
-        },
-        readPrState: options.readState ?? (() => 'OPEN'),
-        readSubmitState: options.readSubmit ?? (() => submitAnswer()),
-        readAdmissionRuns(head, target) {
-          assert.equal(head, COMMIT);
-          assert.deepEqual(target, { host: 'github.com', repository: 'o/r' });
-          const answers = options.runs ?? [runsAnswer(workflowRun())];
-          looks.push(`runs at ${clock}`);
-          return answers[Math.min(looks.length - 1, answers.length - 1)] ?? '';
-        },
-        readRunJobs(runId) {
-          looks.push(`jobs of ${runId}`);
-          return options.jobs?.(runId) ?? GREEN_JOBS;
-        },
-        sleep(milliseconds) {
-          clock += milliseconds;
-        },
-        now: () => clock,
-        readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
-        readMergingAccount: () => account,
-        say: (line) => output.push(line),
-        workingFolder: folder,
-      });
+      return runCheckedGh(args, searchList, seams(account));
+    },
+    submit(gated, account = CLEAN_ACCOUNT) {
+      return submitToQueue(
+        { number: '7', expectedHead: COMMIT },
+        { host: 'github.com', repository: 'o/r' },
+        searchList,
+        seams(account),
+        gated,
+      );
     },
   };
+  function seams(account: MergingAccount): GhSeams {
+    return {
+      runGh(ghArgs) {
+        const files = new Map<string, string>();
+        for (const argument of ghArgs) {
+          const [option = '', value = ''] = argument.split(/=(.*)/s);
+          if (FILE_OPTIONS.includes(option)) {
+            files.set(option, readFileSync(path.resolve(folder, value), 'utf8'));
+          }
+        }
+        calls.push({ args: ghArgs, files });
+        return options.postStatus ?? 0;
+      },
+      renderMarkdown(text, target) {
+        assert.deepEqual(target, { host: 'github.com', repository: 'o/r' });
+        renders.push(text);
+        return (
+          options.render?.(text) ??
+          `<p>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;')}</p>`
+        );
+      },
+      readSubmitState: options.readSubmit ?? (() => submitAnswer()),
+      readAdmissionRuns(head, target) {
+        assert.equal(head, COMMIT);
+        assert.deepEqual(target, { host: 'github.com', repository: 'o/r' });
+        const answers = options.runs ?? [runsAnswer(workflowRun())];
+        looks.push(`runs at ${clock}`);
+        return answers[Math.min(looks.length - 1, answers.length - 1)] ?? '';
+      },
+      readRunJobs(runId) {
+        looks.push(`jobs of ${runId}`);
+        return options.jobs?.(runId) ?? GREEN_JOBS;
+      },
+      sleep(milliseconds) {
+        clock += milliseconds;
+      },
+      now: () => clock,
+      readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
+      readMergingAccount: () => account,
+      say: (line) => output.push(line),
+      workingFolder: folder,
+    };
+  }
 }
 
 test('a pull request text with a blocked name is rejected; list and rule are named, the text is not', (t) => {
@@ -262,10 +299,6 @@ test('the command builds the gh call of each verb itself', () => {
     [
       ['pr', 'update-branch', '7'],
       ['pr', 'update-branch', '7'],
-    ],
-    [
-      ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--delete-branch'],
-      ['pr', 'merge', '7', `--match-head-commit=${COMMIT}`, '--delete-branch', '--squash'],
     ],
     [
       ['pr', 'create', '--title', '-starts with a dash', '--body-file', 'b.md'],
@@ -398,20 +431,27 @@ test('rendered output decodes only one HTML layer in text and quoted attributes'
   assert.ok(extracted.includes('a > b & c'));
 });
 
-test('a retry reads the state after an ambiguous merge error', (t) => {
-  const states = ['OPEN', 'MERGED'];
-  const f = fixture(t, { readState: () => states.shift()!, postStatus: 1 });
-  const args = ['pr', 'merge', '7', '--match-head-commit', COMMIT];
-  assert.equal(f.run(args), 1);
-  assert.equal(f.run(args), 0);
-  assert.deepEqual(states, []);
-  assert.equal(f.calls.length, 1);
-  assert.match(f.output.join('\n'), /already merged/);
-  for (const state of ['CLOSED', '', 'unknown']) {
-    const other = fixture(t, { readState: () => state });
-    assert.throws(() => other.run(args), CommandRefused);
-    assert.equal(other.calls.length, 0);
-  }
+test('pr merge is refused in every form before anything is read: no direct merge exists', (t) => {
+  const f = fixture(t, {
+    readSubmit: () => {
+      throw new Error('no read');
+    },
+  });
+  for (const args of [
+    ['pr', 'merge', '7', '--match-head-commit', COMMIT],
+    ['pr', 'merge', '7', '--match-head-commit', COMMIT, '--delete-branch'],
+    ['pr', 'merge', '7'],
+  ])
+    assert.throws(
+      () => f.run(args, { name: `Ada ${PRIVATE_WORD}`, login: 'ada-example' }),
+      (error: Error) =>
+        error instanceof CommandRefused && /pr merge is refused/.test(error.message),
+    );
+  assert.equal(f.calls.length, 0);
+  assert.deepEqual(f.renders, []);
+  assert.deepEqual(f.output, []);
+  // Its twin: the queue's entrance runs.
+  assert.equal(fixture(t).run(SUBMIT), 0);
 });
 
 test('every call targets the repository of origin; GH_REPO and GH_HOST are refused', () => {
@@ -508,11 +548,11 @@ test('a refusal never prints the refused argument', () => {
   );
 });
 
-test('a merge is refused when the display name of the merging account hits a list; the name is never printed', (t) => {
+test('a submit is refused when the display name of the merging account hits a list; the name is never printed', (t) => {
   const f = fixture(t);
   const account = { name: `Ada ${PRIVATE_WORD}`, login: 'ada-example' };
 
-  const status = f.run(['pr', 'merge', '7', '--match-head-commit', COMMIT], account);
+  const status = f.run(SUBMIT, account);
 
   assert.equal(status, EXIT_FINDINGS);
   assert.equal(f.calls.length, 0);
@@ -521,28 +561,12 @@ test('a merge is refused when the display name of the merging account hits a lis
   assert.match(printed, /merge refused/);
   assert.doesNotMatch(printed, new RegExp(PRIVATE_WORD, 'i'));
   assert.doesNotMatch(printed, /Ada/);
-});
-
-test('a merge with a clean display name runs gh as a squash merge; an empty name is replaced by the login', (t) => {
-  const f = fixture(t);
-  const args = ['pr', 'merge', '7', '--match-head-commit', COMMIT];
-
-  assert.equal(f.run(args), 0);
-  assert.deepEqual(f.calls[0]?.args, [
-    'pr',
-    'merge',
-    '--repo=github.com/o/r',
-    '7',
-    `--match-head-commit=${COMMIT}`,
-    '--squash',
-  ]);
-  assert.equal(f.run(args, { name: ' ', login: PRIVATE_WORD }), EXIT_FINDINGS);
-  assert.equal(f.calls.length, 1);
+  // An empty name is replaced by the login, which is checked the same way.
+  assert.equal(fixture(t).run(SUBMIT, { name: ' ', login: PRIVATE_WORD }), EXIT_FINDINGS);
+  assert.equal(fixture(t).run(SUBMIT, { name: ' ', login: 'ada-example' }), 0);
 });
 
 // ---- pr submit ----
-
-const SUBMIT = ['pr', 'submit', '7', '--expected-head', COMMIT];
 const ENQUEUE_CALL = [
   'api',
   'graphql',
@@ -884,4 +908,102 @@ test('command line: blocked text exits 1 without running gh, a clean text reache
   assert.equal(clean.stdout, 'https://github.example/o/r/pull/1\n');
   assert.match(clean.stderr, /\[output line withheld: it hits the search list\]/);
   assert.ok(!clean.stderr.toLowerCase().includes(PRIVATE_WORD));
+});
+
+// ---- pr submit: the gate as the entrance ----
+
+test('submit: while the stage plan at the base names the gate, only the launcher submits', (t) => {
+  for (const stage of ['observing', 'required']) {
+    const f = fixture(t, { readSubmit: () => submitAnswer({ baseRef: baseRef(gateAt(stage)) }) });
+    assert.throws(
+      () => f.run(SUBMIT),
+      (error: Error) => error instanceof CommandRefused && /pinned-gate\.ts/.test(error.message),
+      stage,
+    );
+    assert.equal(f.calls.length, 0, stage);
+  }
+  // Its twins: no gate record, a gate in another stage, no configuration, a base branch gone.
+  for (const ref of [baseRef(), baseRef(gateAt('accepted')), baseRef(null), null]) {
+    const f = fixture(t, { readSubmit: () => submitAnswer({ baseRef: ref }) });
+    assert.equal(f.run(SUBMIT), 0, JSON.stringify(ref));
+    assert.ok(enqueued(f));
+  }
+  // The last gate record decides.
+  const later = configText(
+    { component: 'gate', stage: 'observing' },
+    { component: 'gate', stage: 'off' },
+  );
+  assert.equal(gateStageOf(later), 'off');
+  assert.equal(gateStageOf(null), null);
+});
+
+test('submit: a base configuration that cannot be read exactly blocks before any write', (t) => {
+  const blob = (object: unknown) => ({ target: { oid: BASE_TIP, file: { object } } });
+  for (const ref of [
+    { target: { oid: 'abc', file: null } },
+    { target: { file: null } },
+    { target: { oid: BASE_TIP } },
+    blob(null),
+    blob({ text: null, isTruncated: false }),
+    blob({ text: ROUTER_ONLY, isTruncated: true }),
+    blob({ text: ROUTER_ONLY }),
+    blob({ text: 'not json', isTruncated: false }),
+    blob({ text: '[]', isTruncated: false }),
+    blob({ text: JSON.stringify({ delivery: { stages: {} } }), isTruncated: false }),
+    blob({
+      text: JSON.stringify({ delivery: { stages: [{ component: 'gate' }] } }),
+      isTruncated: false,
+    }),
+  ]) {
+    const f = fixture(t, { readSubmit: () => submitAnswer({ baseRef: ref }) });
+    assert.throws(() => f.run(SUBMIT), HookBlocked, JSON.stringify(ref));
+    assert.equal(f.calls.length, 0);
+  }
+  assert.throws(() => readSubmitAnswer(submitAnswer({ baseRef: undefined })), HookBlocked);
+});
+
+test('submit through the launcher: its gate runs after the checks and the admission, right before the enqueue', (t) => {
+  const f = fixture(t, {
+    readSubmit: () => submitAnswer({ isDraft: true, baseRef: baseRef(gateAt('observing')) }),
+  });
+  const order: string[] = [];
+  const status = f.submit({
+    base: BASE_TIP,
+    run: (state) => {
+      order.push(`gate after ${f.calls.length} call(s), ${f.looks.length} look(s)`);
+      assert.equal(state.head, COMMIT);
+    },
+  });
+  assert.equal(status, 0);
+  // Ready, then the admission, then the gate, then the enqueue.
+  assert.deepEqual(order, ['gate after 1 call(s), 2 look(s)']);
+  assert.equal(f.calls.length, 2);
+  assert.ok(enqueued(f));
+  // A base that moved since the launcher checked it refuses before any write and any gate.
+  const moved = fixture(t, {
+    readSubmit: () => submitAnswer({ baseRef: baseRef(gateAt('observing')) }),
+  });
+  let ran = false;
+  assert.throws(
+    () => moved.submit({ base: OTHER_COMMIT, run: () => void (ran = true) }),
+    (error: Error) => error instanceof CommandRefused && /base moved/.test(error.message),
+  );
+  assert.equal(ran, false);
+  assert.equal(moved.calls.length, 0);
+  // Today's checks stay: another head or a red admission refuse before the gate runs.
+  const other = fixture(t, {
+    readSubmit: () =>
+      submitAnswer({ headRefOid: OTHER_COMMIT, baseRef: baseRef(gateAt('observing')) }),
+  });
+  assert.throws(
+    () => other.submit({ base: BASE_TIP, run: () => void (ran = true) }),
+    CommandRefused,
+  );
+  const red = fixture(t, {
+    readSubmit: () => submitAnswer({ baseRef: baseRef(gateAt('observing')) }),
+    jobs: () => jobsAnswer('completed', 'failure'),
+  });
+  assert.throws(() => red.submit({ base: BASE_TIP, run: () => void (ran = true) }), CommandRefused);
+  assert.equal(ran, false);
+  assert.ok(!enqueued(other) && !enqueued(red));
 });
