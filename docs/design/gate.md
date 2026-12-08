@@ -95,9 +95,9 @@ and the acceptance's digest:
 - `image_changed`: its image for the surface is not the surface's image at the merge commit.
 
 A naming acceptance without a failing check satisfies the surface: the surface then gives no reason,
-and every satisfying acceptance counts. An unsatisfied surface gives the reasons of its naming
-acceptances, or `acceptance_missing` (surface, record `null`) when none names it. An acceptance that
-satisfies no required surface does not count and gives no reason.
+and every satisfying acceptance counts. An unsatisfied surface gives the reasons of every
+acceptance naming it, or `acceptance_missing` (surface, record `null`) when none names it. An
+acceptance counts only for a surface it satisfies; for a surface it does not name it gives nothing.
 
 So the image compared is the one that lands: a base move outside the baseline keeps an acceptance,
 a move inside it changes the landing image and needs a fresh acceptance, and so does any new head.
@@ -122,7 +122,8 @@ input:
   rule itself: one rule, one place;
 - `acceptances`: each `{ digest, record }`;
 - `landing`: `{ headTree, images }`: the tree of the subject's head, and `[{ id, image }]` the image
-  of each surface at the merge commit. A required surface without an image here satisfies nothing.
+  of each surface at the merge commit. A required surface without an image here satisfies nothing:
+  each acceptance naming it gives `image_changed`.
 
 Reviews are judged by their verdict line, QA and role results by their domain state (REQ-GATE-002).
 Binding and family are checked on records only, never on comment text (REQ-GATE-003).
