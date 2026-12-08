@@ -128,6 +128,24 @@ export function bindJobRequest(
   }
 }
 
+/**
+ * The read confinement a job ran under: `non-strict` when any of its attempts ran on an adapter
+ * whose confinement is non-strict (an adapter without one is strict), else `strict`.
+ */
+export function jobReadProfile(
+  result: Pick<Result, 'attempts'>,
+  adapters: readonly Pick<ProviderAdapter, 'id' | 'confinement'>[],
+): ReadProfile {
+  const nonStrict = new Set(
+    adapters
+      .filter((adapter) => adapter.confinement?.kind === 'non-strict')
+      .map((adapter) => adapter.id),
+  );
+  return result.attempts.some((attempt) => nonStrict.has(attempt.channel))
+    ? 'non-strict'
+    : 'strict';
+}
+
 export interface JobRun {
   readonly result: Result;
   readonly text: string | null;
@@ -275,11 +293,6 @@ export async function runBoundJob(
         },
       },
     );
-    const nonStrict = new Set(
-      adapters
-        .filter((adapter) => adapter.confinement?.kind === 'non-strict')
-        .map((adapter) => adapter.id),
-    );
     return {
       result: job.result,
       text: job.text,
@@ -289,9 +302,7 @@ export async function runBoundJob(
         ...entry,
         message: scrub(entry.message),
       })),
-      readProfile: job.result.attempts.some((attempt) => nonStrict.has(attempt.channel))
-        ? 'non-strict'
-        : 'strict',
+      readProfile: jobReadProfile(job.result, adapters),
     };
   } finally {
     rmSync(probeRoot, { recursive: true, force: true });
