@@ -16,15 +16,21 @@ import type { executionSettings } from '../packages/core/src/execution.ts';
 import type { Hold, openSlots } from '../packages/slots/src/index.ts';
 
 // The pinned review starter: runs one cross-family review of Temrax's own pull requests through
-// `temrax route` of the tool checkout at the pin. Pin record, stage plan and configuration come
-// from the base commit, never from the candidate or a working tree; this file itself must equal
-// its copy at the base, so a pull request cannot change the starter that reviews it.
+// the tool checkout at the pin. Pin record, stage plan and configuration come from the base commit,
+// never from the candidate or a working tree; this file itself must equal its copy at the base, so
+// a pull request cannot change the starter that reviews it.
 //
 //   node scripts/pinned-review.ts --author claude|codex --repository <dir> --base <commit>
 //        --candidate <commit> --prompt-file <file> --out <new dir> --tool <dir>
-//        [--git <file>] [--claude <file>] [--codex <file>] [--check]
+//        [--pull-request <n>] [--author-model <model>] [--git <file>] [--gh <file>]
+//        [--claude <file>] [--codex <file>] [--check]
 //
-// The starter builds its own argument list; nothing the caller supplies is passed through.
+// Two paths, decided from the base alone (`docs/design/review-starter.md`): while the base's
+// stage plan has no `review` record in use, `temrax route` runs as it always did. Once it has one,
+// `temrax review run` of the pinned tool reviews the platform's pull request and writes the
+// verdict record into the records repository (`--repository`); a pin without that command, or a
+// base configuration before version 5, refuses, and a failing review path never falls back to
+// route. The starter builds its own argument list; nothing the caller supplies is passed through.
 // While the base's stage plan has slots `observing`, the review waits in arrival order for a load
 // slot of the slot code of the pinned clone; when no slot can be had, the starter records why and
 // runs the review without one, so a slot never blocks a review.
@@ -50,7 +56,10 @@ const OPTIONS = {
   '--prompt-file': 'value',
   '--out': 'value',
   '--tool': 'value',
+  '--pull-request': 'value',
+  '--author-model': 'value',
   '--git': 'value',
+  '--gh': 'value',
   '--claude': 'value',
   '--codex': 'value',
   '--check': 'flag',
@@ -59,6 +68,12 @@ type OptionName = keyof typeof OPTIONS;
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const PIN_TAG = /^pin-[1-9][0-9]{0,5}$/u;
+const PULL_REQUEST = /^[1-9][0-9]{0,9}$/u;
+// A model name as configurations write it, within the form of the governance records.
+const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
+// The URL forms of a GitHub `origin`, as the checked command reads them.
+const ORIGIN_URL =
+  /^(?:https:\/\/|ssh:\/\/git@|git@)([A-Za-z0-9.-]+)[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u;
 
 // Who wrote the change decides the reviewer: the other provider, over its API.
 export const AUTHORS = {
@@ -69,6 +84,13 @@ export type Author = keyof typeof AUTHORS;
 
 // Stages in which the router is Temrax's review route.
 const ROUTER_IN_USE = ['observing', 'required'];
+
+// Stages in which the review command is Temrax's review path.
+const REVIEW_IN_USE = ['observing', 'required'];
+
+// The last pin whose tool has no review path (`temrax review run --vcs github`): pins up to it run
+// route only, so a base that names the review path with such a pin refuses.
+export const LAST_ROUTE_ONLY_PIN = 7;
 
 // The label of a review's hold in the slot-state record.
 export const SLOT_LABEL = 'pinned-review';
@@ -96,7 +118,12 @@ export interface StarterInput {
   readonly promptFile: string;
   readonly out: string;
   readonly tool: string;
+  // The platform's pull request and the model that implemented it: required on the review path.
+  readonly pullRequest: string | null;
+  readonly authorModel: string | null;
   readonly git: string;
+  // The GitHub CLI the review path's adapter reads the pull request with.
+  readonly gh: string;
   readonly claude: string | null;
   // The Codex CLI and its home for the subscription fallback of the OpenAI reviewer, or none.
   readonly codex: { readonly executable: string; readonly home: string } | null;
@@ -111,11 +138,38 @@ export interface Pin {
 // Whether the review takes a slot: only while the base's stage plan has slots `observing`.
 export type SlotStage = 'observing' | 'not_in_use';
 
+// The path a review takes: `temrax route`, or `temrax review run` writing a verdict record.
+export type StarterPath = 'route' | 'review';
+
+// What the path was decided from, all read at the base.
+export interface Decision {
+  readonly path: StarterPath;
+  // The stage of the last `review` record of the stage plan, or `null` without one.
+  readonly reviewStage: string | null;
+  readonly schemaVersion: unknown;
+  readonly pin: string;
+}
+
+// The declared author set the review path hands the review command.
+export interface Authors {
+  readonly candidate: string;
+  readonly entries: readonly {
+    readonly kind: 'author';
+    readonly family: string;
+    readonly model: string;
+  }[];
+}
+
 export interface Prepared {
   readonly pin: Pin;
   readonly role: string;
   readonly slots: SlotStage;
+  readonly decision: Decision;
+  // The argument list of the review: `temrax route`, or `temrax review run` on the review path.
   readonly argv: readonly string[];
+  // The review path's check without a model call (`temrax review status`), or `null` on route.
+  readonly checkArgv: readonly string[] | null;
+  readonly authors: Authors | null;
 }
 
 export function parseOptions(
@@ -190,6 +244,18 @@ export function parseOptions(
   } else if (!isAbsolute(git)) {
     throw new StarterRefusal('invalid_option', 'option --git takes an absolute path');
   }
+  let gh = text('--gh');
+  if (gh === null) {
+    gh = platform === 'win32' ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh';
+  } else if (!isAbsolute(gh)) {
+    throw new StarterRefusal('invalid_option', 'option --gh takes an absolute path');
+  }
+  const pullRequest = text('--pull-request');
+  if (pullRequest !== null && !PULL_REQUEST.test(pullRequest))
+    throw new StarterRefusal('invalid_option', 'option --pull-request takes a pull request number');
+  const authorModel = text('--author-model');
+  if (authorModel !== null && !MODEL_NAME.test(authorModel))
+    throw new StarterRefusal('invalid_option', 'option --author-model takes a model name');
   return {
     author,
     repository: path('--repository'),
@@ -198,7 +264,10 @@ export function parseOptions(
     promptFile: path('--prompt-file'),
     out: path('--out'),
     tool: path('--tool'),
+    pullRequest,
+    authorModel,
     git,
+    gh,
     claude: claude === null ? null : path('--claude'),
     codex: codex === null ? null : { executable: path('--codex'), home: codexHomeOf(home) },
     check: values.get('--check') === true,
@@ -369,6 +438,64 @@ export function slotStage(config: unknown): SlotStage {
       'this starter takes slots only while they are observing',
     );
   return 'not_in_use';
+}
+
+/**
+ * The path of the review, from the base alone: route while the last `review` record of the stage
+ * plan is missing or not `observing` or `required`. With one in use it is the review path, which
+ * needs configuration version 5 (`review_unconfigured`) and a pin after `pin-7`
+ * (`pin_without_review`): a base that names the review path never falls back to route.
+ */
+export function choosePath(config: unknown, pin: Pin): Decision {
+  const records = isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : null;
+  const review = Array.isArray(records)
+    ? records.filter((record) => isRecord(record) && record.component === 'review').at(-1)
+    : undefined;
+  const reviewStage = isRecord(review) && typeof review.stage === 'string' ? review.stage : null;
+  const schemaVersion = isRecord(config) ? config.schemaVersion : undefined;
+  const inputs = { reviewStage, schemaVersion, pin: pin.tag };
+  if (reviewStage === null || !REVIEW_IN_USE.includes(reviewStage))
+    return { path: 'route', ...inputs };
+  if (schemaVersion !== 5)
+    throw new StarterRefusal(
+      'review_unconfigured',
+      'the stage plan at the base names the review path; its configuration is not version 5',
+    );
+  if (Number(pin.tag.slice('pin-'.length)) <= LAST_ROUTE_ONLY_PIN)
+    throw new StarterRefusal('pin_without_review', `the tool of ${pin.tag} has no review path`);
+  return { path: 'review', ...inputs };
+}
+
+/** The one family of the author's provider among the base's models; none or several refuse. */
+export function authorFamily(config: unknown, author: Author): string {
+  const { provider } = AUTHORS[author];
+  const models = isRecord(config) && Array.isArray(config.models) ? config.models : [];
+  const families = new Set(
+    models
+      .filter((model) => isRecord(model) && model.provider === provider)
+      .map((model) => (model as Record<string, unknown>).family),
+  );
+  const [family] = families;
+  if (families.size !== 1 || typeof family !== 'string')
+    throw new StarterRefusal(
+      'author_family_unknown',
+      `the base configuration names no single model family of the ${provider} provider`,
+    );
+  return family;
+}
+
+/** `owner/name` of a GitHub `origin` URL on github.com; any other host or form refuses. */
+export function repositoryNameOf(url: string): string {
+  const parts = ORIGIN_URL.exec(url.trim());
+  if (parts === null || parts[1]!.toLowerCase() !== 'github.com')
+    throw new StarterRefusal('origin_not_github', 'origin is no repository on github.com');
+  return `${parts[2]}/${parts[3]}`;
+}
+
+function originName(git: string, repository: string): string {
+  const url = gitText(git, repository, ['remote', 'get-url', 'origin']);
+  if (url === null) throw new StarterRefusal('origin_not_github', 'the repository has no origin');
+  return repositoryNameOf(url);
 }
 
 /** Whether `child` is `parent` or lies below it. */
@@ -554,12 +681,94 @@ export function prepare(
   const config = jsonAtBase(git, repository, base, CONFIG_PATH);
   const role = reviewRole(config, input.author);
   const slots = slotStage(config);
+  const decision = choosePath(config, pin);
+
+  // The review path's own inputs: the platform's pull request, the GitHub CLI that reads it, the
+  // repository's name at `origin`, and the author set bound to the candidate.
+  let review: {
+    readonly pullRequest: string;
+    readonly name: string;
+    readonly authors: Authors;
+  } | null = null;
+  if (decision.path === 'review') {
+    if (input.pullRequest === null || input.authorModel === null)
+      throw new StarterRefusal(
+        'review_input_missing',
+        'the review path needs --pull-request and --author-model',
+      );
+    if (!existsSync(input.gh))
+      throw new StarterRefusal('gh_missing', 'the GitHub CLI is not at the given place');
+    review = {
+      pullRequest: input.pullRequest,
+      name: originName(git, repository),
+      authors: {
+        candidate,
+        entries: [
+          { kind: 'author', family: authorFamily(config, input.author), model: input.authorModel },
+        ],
+      },
+    };
+  }
 
   // The tool checkout is clean, at the pinned commit, and the tag peels to it here and at origin.
   checkPinnedTool(git, tool, pin, platform);
 
+  const cli = join(tool, 'packages', 'cli', 'src', 'main.ts');
+  const caller = ['--route', 'api-first', '--caller-provider', AUTHORS[input.author].provider];
+  const clients = [
+    ...(input.claude === null ? [] : ['--claude', input.claude]),
+    // Registered as the OpenAI provider's subscription adapter: the job starts on the API and
+    // reaches it only through the router's billing rule (exhausted credit, a spending limit or an
+    // unavailable API), after its read-profile probe passed.
+    ...(input.codex === null
+      ? []
+      : [
+          '--codex',
+          input.codex.executable,
+          '--codex-home',
+          input.codex.home,
+          '--launcher',
+          'native',
+        ]),
+  ];
+  if (review !== null) {
+    const target = [
+      '--vcs',
+      'github',
+      '--gh',
+      input.gh,
+      '--repository',
+      repository,
+      '--repository-name',
+      review.name,
+      '--pull-request',
+      review.pullRequest,
+      '--role',
+      role,
+      '--git',
+      git,
+    ];
+    const argv = [
+      cli,
+      'review',
+      'run',
+      ...target,
+      '--authors',
+      join(input.out, 'authors.json'),
+      '--prompt-file',
+      input.promptFile,
+      '--result',
+      join(input.out, 'result.json'),
+      '--answer',
+      join(input.out, 'answer.md'),
+      ...caller,
+      ...clients,
+    ];
+    const checkArgv = [cli, 'review', 'status', ...target];
+    return { pin, role, slots, decision, argv, checkArgv, authors: review.authors };
+  }
   const argv = [
-    join(tool, 'packages', 'cli', 'src', 'main.ts'),
+    cli,
     'route',
     '--repository',
     repository,
@@ -577,28 +786,12 @@ export function prepare(
     join(input.out, 'answer.md'),
     '--probe-record',
     join(input.out, 'probe-record.json'),
-    '--route',
-    'api-first',
-    '--caller-provider',
-    AUTHORS[input.author].provider,
+    ...caller,
     '--git',
     git,
-    ...(input.claude === null ? [] : ['--claude', input.claude]),
-    // Registered as the OpenAI provider's subscription adapter: the job starts on the API and
-    // reaches it only through the router's billing rule (exhausted credit, a spending limit or an
-    // unavailable API), after its read-profile probe passed.
-    ...(input.codex === null
-      ? []
-      : [
-          '--codex',
-          input.codex.executable,
-          '--codex-home',
-          input.codex.home,
-          '--launcher',
-          'native',
-        ]),
+    ...clients,
   ];
-  return { pin, role, slots, argv };
+  return { pin, role, slots, decision, argv, checkArgv: null, authors: null };
 }
 
 // The slot code of the pinned clone: the slots package, the configuration loader the router uses,
@@ -797,15 +990,25 @@ export async function main(args: readonly string[]): Promise<number> {
     return 3;
   }
   mkdirSync(input.out);
+  const { decision } = prepared;
+  const authorsFile = join(input.out, 'authors.json');
   const record = {
     starter: STARTER_PATH,
     mode: input.check ? 'check' : 'review',
+    path: decision.path,
+    decision,
     pin: prepared.pin,
     base: input.base,
     candidate: input.candidate,
     author: input.author,
     role: prepared.role,
+    pullRequest: input.pullRequest,
+    authorModel: input.authorModel,
+    authors: prepared.authors === null ? null : authorsFile,
     argv: [process.execPath, ...prepared.argv],
+    ...(prepared.checkArgv === null
+      ? {}
+      : { checkArgv: [process.execPath, ...prepared.checkArgv] }),
     startedAt: new Date().toISOString(),
   };
   const write = (fields: Record<string, unknown>) =>
@@ -813,30 +1016,51 @@ export async function main(args: readonly string[]): Promise<number> {
       join(input.out, 'starter.json'),
       `${JSON.stringify({ ...record, ...fields }, null, 2)}\n`,
     );
+  // The review path that fails says so with a code; it never falls back to route.
+  const failure = (exit: number) =>
+    decision.path === 'review' && exit !== 0 && (input.check || exit !== 1)
+      ? 'review_path_failed'
+      : null;
+  const child = (argv: readonly string[]) =>
+    spawnSync(process.execPath, argv, { cwd: input.tool, stdio: 'inherit', windowsHide: true })
+      .status ?? 4;
   const taken: SlotTaken =
     prepared.slots === 'observing'
       ? await takeSlot(input, homedir(), { queued: () => line({ starter: 'waiting_for_slot' }) })
       : { record: { stage: 'not_in_use' }, hold: null };
   if (input.check) {
-    // A check takes and frees the slot as a review would, without a model call.
-    const slot = await releaseSlot(taken);
-    write({ slot, exit: 0 });
-    line({ starter: 'checked', pin: prepared.pin, role: prepared.role, slot });
-    return 0;
+    // A check takes and frees the slot as a review would, without a model call. On the review path
+    // it reads the platform's pull request, the base configuration and the record store through
+    // the pinned `temrax review status`, which runs no job.
+    let exit = 0;
+    try {
+      if (prepared.checkArgv !== null) exit = child(prepared.checkArgv);
+    } finally {
+      const slot = await releaseSlot(taken);
+      write({ slot, exit, failure: failure(exit) });
+      if (failure(exit) !== null) line({ starter: 'review_path_failed', exit });
+      line({
+        starter: 'checked',
+        path: decision.path,
+        pin: prepared.pin,
+        role: prepared.role,
+        slot,
+        exit,
+      });
+    }
+    return exit;
   }
+  if (prepared.authors !== null)
+    writeFileSync(authorsFile, `${JSON.stringify(prepared.authors, null, 2)}\n`, { flag: 'wx' });
   const runStartedAt = new Date().toISOString();
   write({ slot: taken.record, runStartedAt });
   let exit = 4;
   try {
-    const run = spawnSync(process.execPath, prepared.argv, {
-      cwd: input.tool,
-      stdio: 'inherit',
-      windowsHide: true,
-    });
-    exit = run.status ?? 4;
+    exit = child(prepared.argv);
   } finally {
     const slot = await releaseSlot(taken);
-    write({ slot, runStartedAt, endedAt: new Date().toISOString(), exit });
+    write({ slot, runStartedAt, endedAt: new Date().toISOString(), exit, failure: failure(exit) });
+    if (failure(exit) !== null) line({ starter: 'review_path_failed', exit });
   }
   return exit;
 }

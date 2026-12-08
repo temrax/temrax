@@ -5,27 +5,16 @@
 // configuration in Git, every record from its store's reader. Merging happens only in
 // `runMergeStep`; no option of either command skips a check (REQ-GATE-007).
 // `docs/design/gate-command.md` and `docs/design/vcs-github.md` are the notes.
-import { mkdirSync, mkdtempSync, realpathSync } from 'node:fs';
+import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
-import { ghCommand } from '@temrax/ci-github-actions';
-import { AdapterRefusal } from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import { judgeGate, snapshotRefs, surfaceImages, writeAcceptance } from '@temrax/gate';
 import type { GateAnswer, GateInput, PairView } from '@temrax/gate';
 import { releasedPaths } from '@temrax/review';
 import { routerLimits } from '@temrax/router';
 import type { ContractHead } from '@temrax/schema/verify';
+import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '@temrax/vcs-github';
 import {
-  addCheckout,
-  githubVcs,
-  LocalGitFailure,
-  mergeCommit,
-  PlatformUnavailable,
-  removeCheckout,
-} from '@temrax/vcs-github';
-import { localReportStore, openLocalVcs } from '@temrax/vcs-local';
-import {
-  commonDirectory,
   gitGovernanceStore,
   isAncestor,
   isWorkingTreeClean,
@@ -41,12 +30,14 @@ import {
 import { runMergeStep, type MergeRun } from './gate-merge.ts';
 import type { Host, Terminal } from './host.ts';
 import { readJobView } from './job-run.ts';
-import { choice, parseOptions, requiredValue } from './options.ts';
+import { parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
+import { commonFolder, readPull as readAdapterPull, VCS_OPTIONS, vcsChoice } from './pull-vcs.ts';
+import type { VcsChoice } from './pull-vcs.ts';
 import { pullRequestNumber, repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 import { stackAdapterProgram } from './stacks.ts';
@@ -67,13 +58,10 @@ const PULL_OPTIONS = {
   '--pull-request': 'value',
   '--contract': 'value',
   '--git': 'value',
-  '--vcs': 'value',
-  '--gh': 'value',
+  ...VCS_OPTIONS,
 } as const;
 
-/** The VCS adapters the commands compose: `local` unless `--vcs` names `github`. */
-export const VCS_ADAPTERS = ['local', 'github'] as const;
-type VcsAdapter = (typeof VCS_ADAPTERS)[number];
+export { VCS_ADAPTERS } from './pull-vcs.ts';
 
 /** The options of `temrax gate`. None of them answers for a check. */
 export const GATE_OPTIONS = { ...PULL_OPTIONS, '--green': 'value', '--checkout': 'value' } as const;
@@ -101,20 +89,15 @@ interface Delivery {
   readonly contract: ContractHead;
   /** The record digest of the contract head: the delivery's contract. */
   readonly digest: string;
-  readonly vcs: VcsAdapter;
-  /** The `gh` executable of the GitHub adapter; `null` with the local one. */
-  readonly gh: string | null;
+  /** The adapter and, with GitHub's, its `gh` executable. */
+  readonly adapter: VcsChoice;
 }
 
 function deliveryOf(host: Host, options: ParsedOptions): Delivery {
   const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
   const name = repositoryName(requiredValue(options, '--repository-name'));
   const number = pullRequestNumber(requiredValue(options, '--pull-request'));
-  const vcs = choice(options, '--vcs', VCS_ADAPTERS, 'local');
-  const ghValue = options.value('--gh');
-  if (vcs === 'local' && ghValue !== undefined)
-    throw new CliRefusal('invalid_option', 'option --gh is taken with --vcs github only');
-  const gh = vcs === 'github' ? hostPath(host, requiredValue(options, '--gh'), '--gh') : null;
+  const adapter = vcsChoice(host, options);
   const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
   return {
     repository: { repository, git: gitExecutable(host, options) },
@@ -122,44 +105,19 @@ function deliveryOf(host: Host, options: ParsedOptions): Delivery {
     number,
     contract,
     digest: recordDigest(contract),
-    vcs,
-    gh,
+    adapter,
   };
 }
 
-/**
- * The adapter of the delivery. GitHub's keeps its reports in the records repository's common Git
- * directory and computes merge trees there; it reaches GitHub through `gh` alone.
- */
-async function openVcs(host: Host, delivery: Delivery): Promise<Vcs> {
-  if (delivery.vcs === 'local') return openLocalVcs(delivery.repository.repository);
-  let common: string;
-  try {
-    common = await commonFolder(delivery.repository);
-  } catch {
-    throw new CliRefusal('vcs_refused', 'the records repository cannot be read');
-  }
-  const gh = delivery.gh!;
-  return githubVcs({
-    repository: delivery.name,
-    runner: host.github?.(gh) ?? ghCommand({ program: gh }),
-    local: delivery.repository,
-    reports: localReportStore(common),
-  });
-}
-
 // The pull request as the adapter holds it now.
-async function readPull(host: Host, delivery: Delivery): Promise<{ vcs: Vcs; pull: PullRequest }> {
-  try {
-    const vcs = await openVcs(host, delivery);
-    return { vcs, pull: await vcs.read(delivery.number) };
-  } catch (error) {
-    if (error instanceof AdapterRefusal)
-      throw new CliRefusal('vcs_refused', `the pull request could not be read: ${error.reason}`);
-    if (error instanceof PlatformUnavailable)
-      throw new CliRefusal('vcs_unavailable', 'the platform could not be read');
-    throw error;
-  }
+function readPull(host: Host, delivery: Delivery): Promise<{ vcs: Vcs; pull: PullRequest }> {
+  return readAdapterPull(
+    host,
+    delivery.adapter,
+    delivery.repository,
+    delivery.name,
+    delivery.number,
+  );
 }
 
 /** A stop of the base checks as a refusal of the command line. */
@@ -172,11 +130,6 @@ function stopped(error: unknown): never {
 }
 
 const unusable = (message: string) => new CliRefusal('checkout_unusable', message);
-
-/** The real path of a repository's common Git directory, where its refs live. */
-async function commonFolder(target: GitRepository): Promise<string> {
-  return realpathSync.native(await commonDirectory(target));
-}
 
 /**
  * The checkout the recheck reads: a worktree of the repository, so it shares its refs and the
@@ -422,13 +375,13 @@ async function decide(argv: readonly string[], host: Host): Promise<ExitCode> {
   const green = requiredValue(options, '--green');
   if (!DIGEST.test(green))
     throw new CliRefusal('invalid_option', 'option --green takes a green record digest');
-  if (delivery.vcs === 'github' && options.value('--checkout') !== undefined)
+  if (delivery.adapter.vcs === 'github' && options.value('--checkout') !== undefined)
     throw new CliRefusal(
       'invalid_option',
       'option --checkout is not taken with --vcs github: the gate checks out the merge commit',
     );
   const checkout =
-    delivery.vcs === 'local'
+    delivery.adapter.vcs === 'local'
       ? {
           repository: hostPath(host, requiredValue(options, '--checkout'), '--checkout'),
           git: delivery.repository.git,

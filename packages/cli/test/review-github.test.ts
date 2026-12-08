@@ -1,0 +1,357 @@
+// `temrax review --vcs github` without a helper or a client executable: GitHub answers with recorded
+// answers through the host's seam, Git's object read runs as a plain child process, and the
+// Responses API answers through a stub transport. Records and reports stay in the local records
+// repository, a working repository as Temrax's own main folder is. The reviewed pair is the merge
+// base of the platform's base tip and the head, then the head; the gate's validity rule judges the
+// record against the tip. Repositories, records, accounts and keys are invented.
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import test from 'node:test';
+import type { TestContext } from 'node:test';
+import { loadConfig } from '@temrax/core/config';
+import { releasedPaths, verdictValidity } from '@temrax/review';
+import type { ReviewView } from '@temrax/router';
+import { parseGovernanceRecord } from '@temrax/schema/governance';
+import type { Verdict } from '@temrax/schema/governance';
+import type { Execution } from '@temrax/supervisor/execution';
+import { changedPaths } from '@temrax/verify';
+import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
+import { readJobView } from '../src/job-run.ts';
+import { EXIT } from '../src/outcome.ts';
+import { placesOf } from '../src/places.ts';
+import { json, message, reasoning, response } from '../../router/test/support/openai.ts';
+import { ok, platform, pullAnswer } from '../../vcs-github/test/support/world.ts';
+import { gitPath, KEY_NAME, makeWorld, MODEL } from './support/world.ts';
+import type { World } from './support/world.ts';
+
+const PULL = 7;
+const NAME = 'example-org/example-repo';
+const API_MODEL = 'gpt-6.1-sol';
+const OPENAI_KEY = 'TEMRAX_EXAMPLE_OPENAI_KEY';
+const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
+const ANSWER = 'VERDICT: APPROVE';
+
+// A version-5 configuration that sets up only review: an OpenAI reviewer over the Responses API
+// for a Claude author, whose family needs a profile of its own.
+const CONFIG = {
+  schemaVersion: 5,
+  router: {
+    route: 'api-first',
+    assignments: [{ role: 'code-review', profiles: ['sol'] }],
+    maxBudgetUsd: 2,
+    timeoutMs: 120000,
+  },
+  models: [
+    { id: 'claude-author', provider: 'anthropic', family: 'claude', model: MODEL, effort: 'high' },
+    { id: 'sol', provider: 'openai', family: 'gpt', model: API_MODEL, effort: 'high' },
+  ],
+  credentials: {
+    names: [
+      { provider: 'anthropic', name: KEY_NAME },
+      { provider: 'openai', name: OPENAI_KEY },
+    ],
+  },
+  review: { familyPolicy: [{ role: 'code-review', policy: 'other-family' }], rounds: 2 },
+  mergeGovernance: { verdict: { effectLevel: 'required' } },
+};
+
+// Git's object read as a plain child process: no supervisor, no helper.
+const plainExecution: Execution = (command) =>
+  new Promise((resolve) => {
+    const child = spawn(command.executable, [...command.args], {
+      cwd: command.cwd,
+      env: { ...command.env },
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf8')));
+    child.stderr.on('data', (chunk: Buffer) => (stderr += chunk.toString('utf8')));
+    const done = (started: boolean, code: number | null) =>
+      resolve({
+        started,
+        code,
+        stdout,
+        stderr,
+        aborted: false,
+        expired: false,
+        confirmedEnd: true,
+      });
+    child.on('error', () => done(false, null));
+    child.on('close', (code) => done(true, code));
+    child.stdin.end(command.input);
+  });
+
+function git(directory: string, args: readonly string[]): string {
+  return execFileSync(gitPath(), ['-C', directory, ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+    },
+  }).trim();
+}
+
+interface Platform {
+  readonly world: World;
+  readonly host: Host;
+  /** The tip of the base branch the platform answers with. */
+  tip: string;
+  /** How many requests reached the Responses API. */
+  readonly api: { requests: number };
+  /** A commit on `parent` changing `files`, in the records repository. */
+  commitOn(parent: string, files: Readonly<Record<string, string>>): string;
+  args(subcommand: 'run' | 'status', extra?: readonly string[]): string[];
+  last(): Record<string, any>;
+  verdicts(): Verdict[];
+  /** The gate's validity rule for a record, with the inputs the gate composes for it now. */
+  validity(record: Verdict): Promise<ReturnType<typeof verdictValidity>>;
+}
+
+function onPlatform(t: TestContext): Platform {
+  const world = makeWorld(t, { config: CONFIG });
+  const api = { requests: 0 };
+  const state: { tip: string } = { tip: world.base };
+  const github = platform({
+    read: () =>
+      ok(pullAnswer({ headRefOid: world.candidate, baseRef: { target: { oid: state.tip } } })),
+  });
+  const host: Host = {
+    ...world.host,
+    environment: { ...world.host.environment, [OPENAI_KEY]: 'invented-openai-value-never-real' },
+    execution: () => plainExecution,
+    github: () => github.runner,
+    transport: async (url, init) => {
+      const body =
+        typeof init.body === 'string' ? (JSON.parse(init.body) as Record<string, unknown>) : {};
+      if (url.endsWith('/responses/input_tokens'))
+        return json({ object: 'response.input_tokens', input_tokens: 1000 });
+      if (url.endsWith('/responses')) {
+        api.requests += 1;
+        return json(
+          response(API_MODEL, [reasoning, message(ANSWER)], {
+            tools: body.tools as readonly unknown[],
+            effort: 'high',
+          }),
+        );
+      }
+      return json({ error: { code: 'not_found' } }, 404);
+    },
+  };
+  const records = { repository: world.repository, git: gitPath() };
+  let count = 0;
+  // The view of a pair under the release rules of the configuration at the tip, as the gate reads.
+  const viewOf = async (base: string, head: string): Promise<ReviewView> => {
+    const config = await loadConfig({
+      source: {
+        kind: 'base',
+        repository: world.repository,
+        commit: state.tip,
+        gitExecutable: gitPath(),
+      },
+    });
+    const read = await readJobView(
+      host,
+      placesOf(world.home),
+      { repository: world.repository, base, candidate: head, git: gitPath() },
+      config,
+      Date.now() + 60000,
+    );
+    if ('cause' in read) throw new Error(read.cause);
+    return read.view;
+  };
+  return {
+    world,
+    host,
+    get tip() {
+      return state.tip;
+    },
+    set tip(value: string) {
+      state.tip = value;
+    },
+    api,
+    commitOn(parent, files) {
+      count += 1;
+      const branch = `moved-${count}`;
+      git(world.repository, ['branch', '--quiet', branch, parent]);
+      git(world.repository, ['checkout', '--quiet', branch]);
+      for (const [path, text] of Object.entries(files)) {
+        mkdirSync(dirname(join(world.repository, path)), { recursive: true });
+        writeFileSync(join(world.repository, path), text);
+      }
+      git(world.repository, ['add', '--all']);
+      git(world.repository, [
+        '-c',
+        'user.name=Example Author',
+        '-c',
+        'user.email=author@example.invalid',
+        'commit',
+        '--quiet',
+        '--message',
+        'another delivery',
+      ]);
+      const commit = git(world.repository, ['rev-parse', 'HEAD']);
+      git(world.repository, ['checkout', '--quiet', 'main']);
+      return commit;
+    },
+    args(subcommand, extra = []) {
+      const common = [
+        'review',
+        subcommand,
+        '--vcs',
+        'github',
+        '--gh',
+        join(world.root, 'gh-stand-in'),
+        '--repository',
+        world.repository,
+        '--repository-name',
+        NAME,
+        '--pull-request',
+        String(PULL),
+        '--role',
+        'code-review',
+        '--git',
+        gitPath(),
+      ];
+      if (subcommand === 'status') return [...common, ...extra];
+      const round = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
+      return [
+        ...common,
+        '--authors',
+        world.file(
+          `authors-${round}.json`,
+          JSON.stringify({
+            candidate: world.candidate,
+            entries: [{ kind: 'author', family: 'claude', model: MODEL }],
+          }),
+        ),
+        '--prompt-file',
+        world.file(`prompt-${round}.txt`, PROMPT),
+        '--result',
+        join(world.root, `result-${round}.json`),
+        ...extra,
+      ];
+    },
+    last: () => JSON.parse(world.lines.at(-1)!) as Record<string, any>,
+    verdicts() {
+      const ref = 'refs/temrax/verdicts';
+      if (git(world.repository, ['for-each-ref', ref]) === '') return [];
+      return git(world.repository, ['ls-tree', '--name-only', ref])
+        .split('\n')
+        .map((name) =>
+          parseGovernanceRecord(git(world.repository, ['show', `${ref}:${name}`]), 'verdict'),
+        );
+    },
+    async validity(record) {
+      const { binding } = record;
+      const view = await viewOf(binding.base, binding.head);
+      return verdictValidity(record, {
+        head: world.candidate,
+        base: state.tip,
+        view: { sha256: view.sha256, paths: releasedPaths(view) },
+        baseChanges: await changedPaths(records, binding.base, state.tip),
+        headChanges: await changedPaths(records, binding.head, world.candidate),
+      });
+    },
+  };
+}
+
+test('review on GitHub: the record binds the merge base and the head; main moving outside the view keeps it effective', async (t) => {
+  const p = onPlatform(t);
+  // Another delivery lands on main after the pull request branched: the tip is no ancestor of the
+  // head, and it changes no path of the review.
+  p.tip = p.commitOn(p.world.base, { 'docs/other.md': 'another delivery\n' });
+
+  assert.equal(await run(p.args('status'), p.host), EXIT.passed);
+  const status = p.last();
+  assert.equal(status.base, p.tip);
+  assert.equal(status.head, p.world.candidate);
+  assert.equal(status.reviewBase, p.world.base);
+
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  const line = p.last();
+  assert.equal(line.status, 'written', JSON.stringify(line));
+  assert.equal(line.outcome, 'approve');
+  assert.deepEqual(line.report, { status: 'reported' });
+  assert.equal(p.api.requests, 1);
+  const [verdict, ...more] = p.verdicts();
+  assert.deepEqual(more, []);
+  assert.equal(verdict!.binding.base, p.world.base);
+  assert.equal(verdict!.binding.head, p.world.candidate);
+  assert.equal(verdict!.binding.repository, NAME);
+  assert.equal(verdict!.binding.pullRequest, PULL);
+  // The review saw what the pull request introduces, not main's other change.
+  assert.ok(verdict!.binding.view.paths.includes('example.ts'));
+  assert.ok(!verdict!.binding.view.paths.includes('docs/other.md'));
+  // The report is kept in the records repository; GitHub was only read.
+  const digest = (line.record as { digest: string }).digest;
+  assert.match(
+    git(p.world.repository, ['show', `refs/temrax/reports/${PULL}:${digest}.md`]),
+    /^## Temrax review: approved/u,
+  );
+
+  // The gate's validity rule: effective against the tip that moved outside the view.
+  assert.deepEqual(await p.validity(verdict!), { status: 'effective' });
+  // The same pair again is current: no job, no second record.
+  assert.equal(await run(p.args('run'), p.host), EXIT.passed);
+  assert.equal(p.last().status, 'current');
+  assert.equal(p.api.requests, 1);
+
+  // Twin: main then changes a path of the view; the record turns stale for the gate, and no round
+  // of the same pair runs, since none could count.
+  const inside = p.commitOn(p.tip, { 'example.ts': 'export const example = 3;\n' });
+  p.tip = inside;
+  const stale = await p.validity(verdict!);
+  assert.equal(stale.status, 'stale');
+  assert.deepEqual(stale.status === 'stale' ? stale.reasons.map((reason) => reason.code) : [], [
+    'base_moved_in_view',
+  ]);
+  assert.equal(await run(p.args('run'), p.host), EXIT.refused);
+  assert.equal(p.last().refusal, 'base_moved_in_view');
+  assert.equal(p.api.requests, 1);
+  assert.equal(p.verdicts().length, 1);
+});
+
+test('review on GitHub: main having changed a path of the view refuses before any job; a head that contains the tip reviews from the tip', async (t) => {
+  const p = onPlatform(t);
+  p.tip = p.commitOn(p.world.base, { 'example.ts': 'export const example = 9;\n' });
+  for (const subcommand of ['status', 'run'] as const) {
+    assert.equal(await run(p.args(subcommand), p.host), EXIT.refused, subcommand);
+    assert.equal(p.last().refusal, 'base_moved_in_view', subcommand);
+  }
+  assert.equal(p.api.requests, 0);
+  assert.deepEqual(p.verdicts(), []);
+
+  // Twin: the tip is the base itself, so the pair is the request's own base and head.
+  const q = onPlatform(t);
+  assert.equal(await run(q.args('run'), q.host), EXIT.passed);
+  assert.equal(q.last().status, 'written');
+  assert.equal(q.verdicts()[0]!.binding.base, q.world.base);
+  assert.deepEqual(await q.validity(q.verdicts()[0]!), { status: 'effective' });
+});
+
+test('review on GitHub: --gh goes with --vcs github only, and GitHub needs it', async (t) => {
+  const p = onPlatform(t);
+  const without = p.args('status').filter((_, index, all) => all[index - 1] !== '--gh');
+  assert.equal(
+    await run(
+      without.filter((word) => word !== '--gh'),
+      p.host,
+    ),
+    EXIT.refused,
+  );
+  assert.equal(p.last().refusal, 'missing_option');
+  const local = p.args('status');
+  local.splice(local.indexOf('--vcs'), 2, '--vcs', 'local');
+  assert.equal(await run(local, p.host), EXIT.refused);
+  assert.equal(p.last().refusal, 'invalid_option');
+  const other = p.args('status');
+  other.splice(other.indexOf('--vcs'), 2, '--vcs', 'gitlab');
+  assert.equal(await run(other, p.host), EXIT.refused);
+  assert.equal(p.last().refusal, 'invalid_option');
+});

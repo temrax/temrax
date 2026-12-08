@@ -57,6 +57,7 @@ export {
   commonDirectory,
   isAncestor,
   isWorkingTreeClean,
+  mergeBase,
   refTips,
   resolveCommit,
   trackedEntries,

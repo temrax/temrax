@@ -4,24 +4,38 @@
 import '../../packages/supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { parseOptions as parseCliOptions } from '../../packages/cli/src/options.ts';
 import { createPrivateFolder, placesOf } from '../../packages/cli/src/places.ts';
+import { REVIEW_RUN_OPTIONS, REVIEW_STATUS_OPTIONS } from '../../packages/cli/src/review.ts';
 import { executionDefaults } from '../../packages/core/src/execution.ts';
 import { openSlots } from '../../packages/slots/src/index.ts';
 import { openSlotsWith } from '../../packages/slots/src/slots.ts';
 import {
+  authorFamily,
+  choosePath,
   codexHomeOf,
   CONFIG_PATH,
   KEEPER_RUNTIME_PATH,
+  LAST_ROUTE_ONLY_PIN,
   parseOptions,
   PIN_PATH,
   prepare,
+  repositoryNameOf,
   SLOT_LABEL,
   slotStage,
   STARTER_PATH,
@@ -189,8 +203,16 @@ interface Fixture {
 function fixture(
   t: TestContext,
   baseConfig = config(),
-  options: { tool?: Record<string, string>; candidateConfig?: string } = {},
+  options: {
+    tool?: Record<string, string>;
+    candidateConfig?: string;
+    // The pin tag of the base's pin record; `pin-1` unless the case names another.
+    pin?: string;
+    // The URL `origin` of the candidate's repository names; the local remote unless given.
+    origin?: string;
+  } = {},
 ): Fixture {
+  const tag = options.pin ?? 'pin-1';
   const root = mkdtempSync(join(tmpdir(), 'pinned-review-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
@@ -206,21 +228,19 @@ function fixture(
   git(source, 'commit', '-q', '-m', 'pinned');
   const pinned = git(source, 'rev-parse', 'HEAD');
   write(source, STARTER_PATH, STARTER);
-  write(
-    source,
-    PIN_PATH,
-    `${JSON.stringify({ schemaVersion: 1, tag: 'pin-1', commit: pinned })}\n`,
-  );
+  write(source, PIN_PATH, `${JSON.stringify({ schemaVersion: 1, tag, commit: pinned })}\n`);
   write(source, CONFIG_PATH, baseConfig);
   git(source, 'add', '.');
   git(source, 'commit', '-q', '-m', 'base');
   const base = git(source, 'rev-parse', 'HEAD');
-  git(source, 'tag', '-a', 'pin-1', '-m', 'first pin', pinned);
+  git(source, 'tag', '-a', tag, '-m', 'the pin', pinned);
   git(source, 'remote', 'add', 'origin', remote);
-  git(source, 'push', '-q', 'origin', 'main', 'refs/tags/pin-1');
+  git(source, 'push', '-q', 'origin', 'main', `refs/tags/${tag}`);
 
   const candidate = join(root, 'candidate');
   git(root, 'clone', '-q', remote, candidate);
+  // Only the starter's own read of the name sees this URL; nothing fetches from it.
+  if (options.origin !== undefined) git(candidate, 'remote', 'set-url', 'origin', options.origin);
   git(candidate, 'checkout', '-q', '-b', 'work');
   write(
     candidate,
@@ -236,6 +256,8 @@ function fixture(
   git(tool, '-c', 'advice.detachedHead=false', 'checkout', '-q', '--detach', pinned);
   write(tool, KEEPER_RUNTIME_PATH, 'invented runtime\n');
   write(root, 'prompt.md', 'Review the change.\n');
+  // The GitHub CLI's place: it must exist, and only the invented tool would ever start it.
+  write(root, 'gh-stand-in', 'not a program\n');
 
   return {
     root,
@@ -254,7 +276,10 @@ function fixture(
       promptFile: join(root, 'prompt.md'),
       out: join(root, 'out'),
       tool,
+      pullRequest: null,
+      authorModel: null,
       git: GIT,
+      gh: join(root, 'gh-stand-in'),
       claude: null,
       codex: null,
       check: true,
@@ -290,11 +315,16 @@ interface Started {
 
 // The real starter in a process of its own, with `home` as the user's home folder (its slot state
 // lies below it) and the invented route staying until `gate` exists.
-function starter(args: readonly string[], home: string, gate = ''): Promise<Started> {
+function starter(
+  args: readonly string[],
+  home: string,
+  gate = '',
+  extra: NodeJS.ProcessEnv = {},
+): Promise<Started> {
   const env: NodeJS.ProcessEnv = {};
   for (const [name, value] of Object.entries(process.env))
     if (!/^GIT_/iu.test(name)) env[name] = value;
-  Object.assign(env, { HOME: home, USERPROFILE: home, FIXTURE_ROUTE_GATE: gate });
+  Object.assign(env, { HOME: home, USERPROFILE: home, FIXTURE_ROUTE_GATE: gate, ...extra });
   return new Promise((resolve, reject) => {
     const child = spawn(process.execPath, [STARTER_FILE, ...args], {
       env,
@@ -791,4 +821,396 @@ test('slots: a pinned clone without slot code, or slots not in use, leave the re
   assert.deepEqual(json(join(plain.root, 'out', 'starter.json')).slot, { stage: 'not_in_use' });
   assert.ok(!existsSync(join(plainHome, '.temrax')));
   assert.equal(SLOT_LABEL, 'pinned-review');
+});
+
+// The review path (M5.T): the decision from the base alone, the review command's argument list, the
+// author set, and a failing review path that never falls back to route. The tool is invented: it
+// notes every call with its arguments (and the author set it was handed) in `FIXTURE_CALLS`, and
+// answers with the exit `FIXTURE_EXITS` names for the call.
+const RECORDING = [
+  "import { appendFileSync, existsSync, readFileSync } from 'node:fs';",
+  'const args = process.argv.slice(2);',
+  "const call = args[0] === 'review' ? `review ${args[1]}` : args[0];",
+  "const authors = args.includes('--authors') ? args[args.indexOf('--authors') + 1] : null;",
+  'const handed = authors !== null && existsSync(authors) ? JSON.parse(readFileSync(authors, "utf8")) : null;',
+  'appendFileSync(process.env.FIXTURE_CALLS, JSON.stringify({ call, args, authors: handed }) + "\\n");',
+  'const exits = JSON.parse(process.env.FIXTURE_EXITS || "{}");',
+  'process.exitCode = exits[call] ?? 0;',
+  '',
+].join('\n');
+const REVIEW_TOOL: Record<string, string> = {
+  'package.json': '{ "type": "module" }\n',
+  'packages/cli/src/main.ts': RECORDING,
+};
+const GITHUB_ORIGIN = 'https://github.com/example-org/example-repo.git';
+
+// The invented configuration in version 5 with the review path at `review` in the stage plan, or
+// without a `review` record when `review` is null.
+function configV5(
+  fields: { review?: string | null; schemaVersion?: number; models?: unknown[] } = {},
+): string {
+  const document = JSON.parse(config());
+  document.schemaVersion = fields.schemaVersion ?? 5;
+  if (fields.models !== undefined) document.models = fields.models;
+  if (fields.review !== null)
+    document.delivery.stages.push({
+      component: 'review',
+      stage: fields.review ?? 'observing',
+      date: '2026-01-01',
+      evidence: 'invented',
+      decision: 'invented',
+    });
+  return `${JSON.stringify(document, null, 2)}\n`;
+}
+
+// A fixture of the review path: a review-capable pin, a GitHub origin and the recording tool.
+function reviewFixture(
+  t: TestContext,
+  baseConfig = configV5(),
+  options: { pin?: string; origin?: string; candidateConfig?: string } = {},
+) {
+  return fixture(t, baseConfig, {
+    tool: REVIEW_TOOL,
+    pin: options.pin ?? 'pin-8',
+    origin: options.origin ?? GITHUB_ORIGIN,
+    ...(options.candidateConfig === undefined ? {} : { candidateConfig: options.candidateConfig }),
+  });
+}
+
+const reviewInput = { pullRequest: '42', authorModel: 'example-model-c' };
+const reviewArgs = ['--pull-request', '42', '--author-model', 'example-model-c'];
+
+interface Call {
+  readonly call: string;
+  readonly args: readonly string[];
+  readonly authors: unknown;
+}
+
+const calls = (file: string): Call[] =>
+  existsSync(file)
+    ? readFileSync(file, 'utf8')
+        .split('\n')
+        .filter(Boolean)
+        .map((text) => JSON.parse(text) as Call)
+    : [];
+
+const starterLines = (stdout: string) =>
+  stdout
+    .split('\n')
+    .filter((text) => text.startsWith('{"starter"'))
+    .map((text) => JSON.parse(text) as Record<string, unknown>);
+
+test('decision: only a review record in use moves the path, and only with version 5 and a pin after pin-7', () => {
+  const pin = (tag: string) => ({ tag, commit: 'a'.repeat(40) });
+  const decide = (text: string, tag: string) => {
+    try {
+      return choosePath(JSON.parse(text), pin(tag)).path;
+    } catch (error) {
+      if (error instanceof StarterRefusal) return error.code;
+      throw error;
+    }
+  };
+  // No review record, or one not in use: route, whatever the version and the pin.
+  assert.equal(decide(config(), 'pin-8'), 'route');
+  assert.equal(decide(configV5({ review: null }), 'pin-8'), 'route');
+  for (const stage of ['built', 'accepted', 'suspended'])
+    assert.equal(decide(configV5({ review: stage }), 'pin-9'), 'route', stage);
+  // In use: version 5 and a pin after pin-7, else refused; never route.
+  for (const stage of ['observing', 'required']) {
+    assert.equal(decide(configV5({ review: stage }), 'pin-8'), 'review', stage);
+    assert.equal(decide(configV5({ review: stage }), 'pin-12'), 'review', stage);
+    assert.equal(decide(configV5({ review: stage }), 'pin-7'), 'pin_without_review', stage);
+    assert.equal(decide(configV5({ review: stage }), 'pin-1'), 'pin_without_review', stage);
+    assert.equal(
+      decide(configV5({ review: stage, schemaVersion: 4 }), 'pin-8'),
+      'review_unconfigured',
+      stage,
+    );
+  }
+  // The last review record decides.
+  const lowered = JSON.parse(configV5({ review: 'observing' }));
+  lowered.delivery.stages.push({ ...lowered.delivery.stages.at(-1), stage: 'suspended' });
+  assert.equal(choosePath(lowered, pin('pin-8')).path, 'route');
+  assert.equal(LAST_ROUTE_ONLY_PIN, 7);
+});
+
+test('review path: the starter builds the review command line, the status check and the author set', (t) => {
+  const f = reviewFixture(t);
+  const prepared = prepare(f.input(reviewInput), STARTER);
+  assert.deepEqual(prepared.decision, {
+    path: 'review',
+    reviewStage: 'observing',
+    schemaVersion: 5,
+    pin: 'pin-8',
+  });
+  const cli = join(f.tool, 'packages', 'cli', 'src', 'main.ts');
+  const target = [
+    '--vcs',
+    'github',
+    '--gh',
+    join(f.root, 'gh-stand-in'),
+    '--repository',
+    realpathSync(f.candidate),
+    '--repository-name',
+    'example-org/example-repo',
+    '--pull-request',
+    '42',
+    '--role',
+    'review-of-claude',
+    '--git',
+    GIT,
+  ];
+  assert.deepEqual(prepared.argv, [
+    cli,
+    'review',
+    'run',
+    ...target,
+    '--authors',
+    join(f.root, 'out', 'authors.json'),
+    '--prompt-file',
+    join(f.root, 'prompt.md'),
+    '--result',
+    join(f.root, 'out', 'result.json'),
+    '--answer',
+    join(f.root, 'out', 'answer.md'),
+    '--route',
+    'api-first',
+    '--caller-provider',
+    'anthropic',
+  ]);
+  assert.deepEqual(prepared.checkArgv, [cli, 'review', 'status', ...target]);
+  // The author set is bound to the candidate; its family is the one of the author's provider.
+  assert.deepEqual(prepared.authors, {
+    candidate: f.head,
+    entries: [{ kind: 'author', family: 'g', model: 'example-model-c' }],
+  });
+  // A Codex author: the Anthropic reviewer through the Claude CLI, its family the OpenAI one.
+  const claudeCli = join(f.root, 'claude.exe');
+  const codex = prepare(f.input({ ...reviewInput, author: 'codex', claude: claudeCli }), STARTER);
+  assert.equal(codex.argv[codex.argv.indexOf('--role') + 1], 'review-of-codex');
+  assert.equal(codex.argv[codex.argv.indexOf('--caller-provider') + 1], 'openai');
+  assert.deepEqual(codex.argv.slice(-2), ['--claude', claudeCli]);
+  assert.equal(codex.authors?.entries[0]?.family, 'f');
+  // The route path's own options never reach the review command.
+  for (const never of ['--base', '--candidate', '--probe-record', '--config-dir'])
+    assert.ok(!prepared.argv.includes(never), never);
+});
+
+test('review path: the argument lists are what the CLI of the merged main reads', (t) => {
+  const f = reviewFixture(t);
+  const prepared = prepare(f.input(reviewInput), STARTER);
+  const run = parseCliOptions(prepared.argv.slice(3), REVIEW_RUN_OPTIONS);
+  assert.equal(run.value('--vcs'), 'github');
+  assert.equal(run.value('--authors'), join(f.root, 'out', 'authors.json'));
+  assert.equal(run.value('--pull-request'), '42');
+  const status = parseCliOptions(prepared.checkArgv!.slice(3), REVIEW_STATUS_OPTIONS);
+  assert.equal(status.value('--repository-name'), 'example-org/example-repo');
+  // Twin: the route path's list is no review command line.
+  const route = prepare(fixture(t).input(), STARTER).argv;
+  assert.throws(() => parseCliOptions(route.slice(2), REVIEW_RUN_OPTIONS));
+});
+
+test('review path: its inputs are required there and refused in another form', (t) => {
+  const f = reviewFixture(t);
+  assert.equal(
+    refusal(() => prepare(f.input({ pullRequest: '42' }), STARTER)),
+    'review_input_missing',
+  );
+  assert.equal(
+    refusal(() => prepare(f.input({ authorModel: 'example-model-c' }), STARTER)),
+    'review_input_missing',
+  );
+  assert.equal(
+    refusal(() => prepare(f.input({ ...reviewInput, gh: join(f.root, 'no-gh') }), STARTER)),
+    'gh_missing',
+  );
+  assert.equal(
+    refusal(() => prepare(f.input(reviewInput), STARTER)),
+    'accepted',
+  );
+  // The route path needs neither: the twin without them is accepted.
+  const route = fixture(t);
+  assert.equal(
+    refusal(() => prepare(route.input(), STARTER)),
+    'accepted',
+  );
+  // Another host than github.com, or no repository URL, refuses; the SSH form is read too.
+  for (const [origin, answer] of [
+    ['https://example.invalid/example-org/example-repo.git', 'origin_not_github'],
+    ['file:///srv/example-repo.git', 'origin_not_github'],
+    ['git@github.com:example-org/example-repo.git', 'accepted'],
+  ] as const) {
+    const other = reviewFixture(t, configV5(), { origin });
+    assert.equal(
+      refusal(() => prepare(other.input(reviewInput), STARTER)),
+      answer,
+      origin,
+    );
+  }
+  assert.equal(
+    repositoryNameOf('https://github.com/example-org/example-repo/'),
+    'example-org/example-repo',
+  );
+  // No model family of the author's provider, or two, refuses; one passes.
+  const document = JSON.parse(configV5());
+  const second = { ...document.models[1], id: 'third', family: 'h' };
+  const two = reviewFixture(t, configV5({ models: [...document.models, second] }));
+  assert.equal(
+    refusal(() => prepare(two.input(reviewInput), STARTER)),
+    'author_family_unknown',
+  );
+  assert.equal(authorFamily(document, 'claude'), 'g');
+  assert.equal(
+    refusal(() => authorFamily({ ...document, models: [document.models[0]] }, 'claude')),
+    'author_family_unknown',
+  );
+  assert.throws(() => parseOptions([...f.args(join(f.root, 'x')), '--pull-request', '0']));
+  assert.throws(() => parseOptions([...f.args(join(f.root, 'x')), '--author-model', 'a b']));
+});
+
+test('review path: a base naming it with a route-only pin or before version 5 refuses before any tool check', (t) => {
+  const old = reviewFixture(t, configV5(), { pin: 'pin-7' });
+  assert.equal(
+    refusal(() => prepare(old.input(reviewInput), STARTER)),
+    'pin_without_review',
+  );
+  const v4 = reviewFixture(t, configV5({ schemaVersion: 4 }));
+  assert.equal(
+    refusal(() => prepare(v4.input(reviewInput), STARTER)),
+    'review_unconfigured',
+  );
+  // Twin: the same pin without a review record in the stage plan runs route.
+  const route = reviewFixture(t, configV5({ review: null }), { pin: 'pin-7' });
+  const prepared = prepare(route.input(), STARTER);
+  assert.equal(prepared.decision.path, 'route');
+  assert.equal(prepared.argv[1], 'route');
+  assert.equal(prepared.checkArgv, null);
+  assert.equal(prepared.authors, null);
+});
+
+test('review path: the candidate never decides it, in either direction', (t) => {
+  // The candidate names the review path; the base does not: route.
+  const toReview = reviewFixture(t, configV5({ review: null }), {
+    candidateConfig: configV5({ review: 'required' }),
+  });
+  assert.equal(prepare(toReview.input(reviewInput), STARTER).decision.path, 'route');
+  // The base names it; the candidate drops it: review.
+  const toRoute = reviewFixture(t, configV5(), { candidateConfig: configV5({ review: null }) });
+  assert.equal(prepare(toRoute.input(reviewInput), STARTER).decision.path, 'review');
+});
+
+test('review path: the review writes through the pinned review command, hands it the author set, and never starts route', async (t) => {
+  const f = reviewFixture(t);
+  const home = join(f.root, 'home');
+  const record = join(f.root, 'calls.jsonl');
+  const run = await starter(f.args(join(f.root, 'out'), ...reviewArgs), home, '', {
+    FIXTURE_CALLS: record,
+    FIXTURE_EXITS: '{}',
+  });
+  assert.equal(run.status, 0, run.stderr);
+  const [only, ...rest] = calls(record);
+  assert.equal(only?.call, 'review run');
+  assert.deepEqual(rest, []);
+  assert.deepEqual(only?.authors, {
+    candidate: f.head,
+    entries: [{ kind: 'author', family: 'g', model: 'example-model-c' }],
+  });
+  const written = json(join(f.root, 'out', 'starter.json'));
+  assert.equal(written.path, 'review');
+  assert.equal(written.decision.reviewStage, 'observing');
+  assert.equal(written.authors, join(f.root, 'out', 'authors.json'));
+  assert.equal(written.exit, 0);
+  assert.equal(written.failure, null);
+  assert.deepEqual(starterLines(run.stdout), []);
+
+  // A verdict that asks for changes is the review's answer, not a failure of the path.
+  const changes = reviewFixture(t);
+  const asked = await starter(changes.args(join(changes.root, 'out'), ...reviewArgs), home, '', {
+    FIXTURE_CALLS: join(changes.root, 'calls.jsonl'),
+    FIXTURE_EXITS: '{"review run":1}',
+  });
+  assert.equal(asked.status, 1, asked.stderr);
+  assert.equal(json(join(changes.root, 'out', 'starter.json')).failure, null);
+});
+
+test('review path: a failing review command is refused with a code and no fallback to route', async (t) => {
+  for (const exit of [2, 3, 4]) {
+    const f = reviewFixture(t);
+    const record = join(f.root, 'calls.jsonl');
+    const run = await starter(
+      f.args(join(f.root, 'out'), ...reviewArgs),
+      join(f.root, 'home'),
+      '',
+      {
+        FIXTURE_CALLS: record,
+        FIXTURE_EXITS: JSON.stringify({ 'review run': exit }),
+      },
+    );
+    assert.equal(run.status, exit, run.stderr);
+    assert.deepEqual(
+      calls(record).map((entry) => entry.call),
+      ['review run'],
+      `exit ${exit}`,
+    );
+    assert.deepEqual(starterLines(run.stdout), [{ starter: 'review_path_failed', exit }]);
+    const written = json(join(f.root, 'out', 'starter.json'));
+    assert.equal(written.failure, 'review_path_failed');
+    assert.equal(written.exit, exit);
+  }
+  // Twin: the same failing tool on the route path is the route's own exit, with no such line.
+  const route = fixture(t, config(), { tool: REVIEW_TOOL });
+  const record = join(route.root, 'calls.jsonl');
+  const run = await starter(route.args(join(route.root, 'out')), join(route.root, 'home'), '', {
+    FIXTURE_CALLS: record,
+    FIXTURE_EXITS: '{"route":2}',
+  });
+  assert.equal(run.status, 2, run.stderr);
+  assert.deepEqual(
+    calls(record).map((entry) => entry.call),
+    ['route'],
+  );
+  assert.deepEqual(starterLines(run.stdout), []);
+  assert.equal(json(join(route.root, 'out', 'starter.json')).path, 'route');
+});
+
+test('review path: --check reads through the pinned review status and runs no review', async (t) => {
+  const f = reviewFixture(t);
+  const record = join(f.root, 'calls.jsonl');
+  const check = await starter(
+    f.args(join(f.root, 'out'), ...reviewArgs, '--check'),
+    join(f.root, 'home'),
+    '',
+    { FIXTURE_CALLS: record, FIXTURE_EXITS: '{}' },
+  );
+  assert.equal(check.status, 0, check.stderr);
+  const [only, ...rest] = calls(record);
+  assert.equal(only?.call, 'review status');
+  assert.deepEqual(rest, []);
+  assert.ok(!existsSync(join(f.root, 'out', 'authors.json')));
+  const [checked] = starterLines(check.stdout);
+  assert.equal(checked?.starter, 'checked');
+  assert.equal(checked?.path, 'review');
+
+  // A status that refuses is a failing review path; the check says so with the status's exit.
+  const failing = reviewFixture(t);
+  const failed = await starter(
+    failing.args(join(failing.root, 'out'), ...reviewArgs, '--check'),
+    join(failing.root, 'home'),
+    '',
+    { FIXTURE_CALLS: join(failing.root, 'calls.jsonl'), FIXTURE_EXITS: '{"review status":3}' },
+  );
+  assert.equal(failed.status, 3, failed.stderr);
+  assert.deepEqual(starterLines(failed.stdout)[0], { starter: 'review_path_failed', exit: 3 });
+
+  // Twin: --check on the route path starts nothing.
+  const route = fixture(t, config(), { tool: REVIEW_TOOL });
+  const routeRecord = join(route.root, 'calls.jsonl');
+  const routeCheck = await starter(
+    route.args(join(route.root, 'out'), '--check'),
+    join(route.root, 'home'),
+    '',
+    { FIXTURE_CALLS: routeRecord, FIXTURE_EXITS: '{}' },
+  );
+  assert.equal(routeCheck.status, 0, routeCheck.stderr);
+  assert.deepEqual(calls(routeRecord), []);
 });
