@@ -142,6 +142,9 @@ importers:
       '@temrax/schema':
         specifier: workspace:0.4.0
         version: link:../schema
+      '@temrax/verify':
+        specifier: workspace:0.4.0
+        version: link:../verify
 
   packages/keeper-win32-x64: {}
 

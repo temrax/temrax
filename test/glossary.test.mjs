@@ -65,6 +65,8 @@ const terms = [
   'visual acceptance',
   'risk acceptance',
   'approver',
+  'surface image',
+  'decision record',
   'server gate',
   'required check',
   'merge queue',

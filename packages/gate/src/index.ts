@@ -1,19 +1,43 @@
 export { deriveRequired } from './required.ts';
 export type { RequiredInput } from './required.ts';
 export { judgeDelivery } from './judgement.ts';
+export { judgeAcceptances, writeAcceptance } from './acceptance.ts';
+export type {
+  AcceptanceInput,
+  AcceptanceOutcome,
+  AcceptanceRefusalCode,
+  AcceptanceWrite,
+} from './acceptance.ts';
+export { imageOf, surfaceImages } from './image.ts';
+export { decisionRecord, diffDigest } from './decision.ts';
+export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decision.ts';
+export { renderGateReport } from './report.ts';
+export { judgeGate } from './compose.ts';
+export type {
+  GateAnswer,
+  GateInput,
+  GateRefusalCode,
+  GateSubject,
+  PairView,
+  RecheckSources,
+} from './compose.ts';
 export { reasonCodes } from './types.ts';
 export type {
   ContractInput,
   GateDisclosure,
   GateReason,
+  GateValidity,
   Judgement,
   JudgementInput,
+  Landing,
   ReadProfileStanding,
   ReasonCode,
   Received,
+  ReceivedAcceptance,
   RecheckAnswer,
   RequiredAssignment,
   RequiredSet,
   Subject,
+  SurfaceImage,
   VerifyInput,
 } from './types.ts';

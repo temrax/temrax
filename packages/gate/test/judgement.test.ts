@@ -58,7 +58,11 @@ test('the all-valid delivery opens the gate and counts both verdicts', () => {
     { role: 'review', paths: true, tags: [] },
     { role: 'second-review', paths: false, tags: ['security'] },
   ]);
-  assert.deepEqual(judgement.counted, { verdicts: [first, second].sort(), results: [] });
+  assert.deepEqual(judgement.counted, {
+    verdicts: [first, second].sort(),
+    results: [],
+    acceptances: [],
+  });
   assert.equal(judgement.verify, greenVerify.digest);
   assert.deepEqual(judgement.disclosures, []);
 });
@@ -425,8 +429,20 @@ test('the required set comes only from contract, configuration and diff', () => 
 });
 
 test('no force switch exists', () => {
-  // The package exports only the two functions and the code list; no export skips a check.
-  assert.deepEqual(Object.keys(gate).sort(), ['deriveRequired', 'judgeDelivery', 'reasonCodes']);
+  // The package exports these functions and the code list; none of them skips a check.
+  assert.deepEqual(Object.keys(gate).sort(), [
+    'decisionRecord',
+    'deriveRequired',
+    'diffDigest',
+    'imageOf',
+    'judgeAcceptances',
+    'judgeDelivery',
+    'judgeGate',
+    'reasonCodes',
+    'renderGateReport',
+    'surfaceImages',
+    'writeAcceptance',
+  ]);
   // Unknown input keys are never read.
   const blocked = deliveryOf({ verify: null });
   const forced = {
@@ -469,6 +485,6 @@ test('reasons are unique and sorted, with codes of the gate only', () => {
   assert.deepEqual(codes, [...codes].sort());
   for (const code of codes) assert.match(code, /^[a-z][a-z0-9_]{0,63}$/u);
   assert.ok(codes.every((code) => (reasonCodes as readonly string[]).includes(code)));
-  assert.equal(reasonCodes.length, 22);
+  assert.equal(reasonCodes.length, 26);
   assert.deepEqual([...reasonCodes], [...reasonCodes].sort());
 });

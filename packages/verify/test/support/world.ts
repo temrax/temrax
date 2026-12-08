@@ -74,9 +74,14 @@ export function toyRepository(
   return { repository, git: gitExecutable, run, feed, write, commit };
 }
 
+/**
+ * The toy files. `configuration` adds top-level sections to the toy configuration, its
+ * `schemaVersion` included (a version-5 configuration for the gate's tests).
+ */
 export function toyFiles(
   unknown: 'broad' | 'block' = 'broad',
   verify: Readonly<Record<string, unknown>> = {},
+  configuration: Readonly<Record<string, unknown>> = {},
 ): Record<string, string> {
   return {
     'temrax.config.json': JSON.stringify({
@@ -85,6 +90,7 @@ export function toyFiles(
         verify: { unknown, ...verify },
         git: { approvalRef: 'refs/temrax/approvals' },
       },
+      ...configuration,
     }),
     '.gitignore': 'toy-build-output/\n',
     'docs/toy.md': '# Toy\n\nThe toy library.\nIt adds two numbers.\n',

@@ -110,6 +110,8 @@ export interface WorldOptions {
   readonly groups?: readonly AdapterGroup[];
   /** More `evidence.verify` settings of the toy configuration (growth threshold, effect level). */
   readonly verify?: Readonly<Record<string, unknown>>;
+  /** More top-level sections of the toy configuration, `schemaVersion` included. */
+  readonly configuration?: Readonly<Record<string, unknown>>;
 }
 
 /** Base, a candidate commit on top of it, the base plan, its scaffold and the stored approval. */
@@ -117,7 +119,10 @@ export async function toyWorld(
   context: TestContext,
   options: WorldOptions = {},
 ): Promise<ToyWorld> {
-  const toy = toyRepository(context, toyFiles(options.unknownPolicy ?? 'broad', options.verify));
+  const toy = toyRepository(
+    context,
+    toyFiles(options.unknownPolicy ?? 'broad', options.verify, options.configuration),
+  );
   const ancestor = toy.run('rev-parse', 'HEAD');
   const base = toy.commit({ 'toy/src/beta.ts': 'export const beta = 3;\n' }, 'Toy base');
   const head = toy.commit(

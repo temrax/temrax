@@ -11,7 +11,14 @@ enforced), the non-promises, the qualified environments and the gaps.
 
 ## Unreleased
 
-Nothing yet.
+### Guarantees
+
+<!-- prettier-ignore -->
+| Guarantee | Kind | Evidence |
+| --- | --- | --- |
+| The gate discloses each weaker guarantee in its result, its decision record and its report: "same-family review" when a counted first code review was eligible only through the explicitly configured single-family mode, "non-strict read review" when a counted review ran under the explicitly allowed non-strict read profile, and "observing: no merge guarantee" for every decision of an observing gate | Mechanics | [gate](docs/design/gate.md) |
+| An acceptance counts only from a listed approver and only for the accepted head, its tree, the contract and the image that lands | Mechanics | [gate](docs/design/gate.md) |
+| The person at the interactive `temrax gate accept` is the approver the acceptance names (single-user mode) | Text rule | [gate](docs/design/gate.md) |
 
 ## 0.4.0
 

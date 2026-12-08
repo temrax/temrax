@@ -1,14 +1,16 @@
-// The judgement (REQ-GATE-002, -003, -006, -007): every received record against the required set,
-// reviews by their verdict line, QA and role results by their domain state, binding and family on
-// records only. Closed by default: the gate is open only when no check gave a reason, and no input
-// or setting skips a check. `docs/design/gate.md` is the note.
+// The judgement (REQ-GATE-002 to -007): every received record against the required set, reviews by
+// their verdict line, QA and role results by their domain state, binding and family on records
+// only, and every required surface against the acceptances. Closed by default: the gate is open
+// only when no check gave a reason, and no input or setting skips a check. `docs/design/gate.md`
+// is the note.
 import { reviewSettings } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
 import { eligibleUse } from '@temrax/review';
 import type { ReviewedModel } from '@temrax/review';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
-import { covers, coveredPaths } from './paths.ts';
-import { deriveRequired } from './required.ts';
+import { prefixCovers } from '@temrax/verify';
+import { judgeAcceptances } from './acceptance.ts';
+import { coveredPaths, deriveRequired } from './required.ts';
 import type {
   GateDisclosure,
   GateReason,
@@ -66,7 +68,7 @@ function uniqueByDigest<R>(received: readonly Received<R>[]): Received<R>[] {
 function omits(item: string, paths: readonly string[]): boolean {
   const separator = item.indexOf(':');
   const omitted = item.slice(separator + 1);
-  return paths.some((path) => covers(omitted, path));
+  return paths.some((path) => prefixCovers(omitted, path));
 }
 
 // The changed paths a role needs reviewed: the covered paths of its path class, every changed path
@@ -147,7 +149,8 @@ function judgeRole(
     binding.pullRequest !== input.subject.pullRequest
   )
     reasons.push(reason('binding_mismatch', at));
-  if (validity.status !== 'effective') reasons.push(reason('record_stale', at));
+  if (validity.status === 'unknown') reasons.push(reason('validity_unknown', at));
+  else if (validity.status !== 'effective') reasons.push(reason('record_stale', at));
   if (!standing.counts) reasons.push(reason('non_strict_review', at));
   else if (standing.disclosure !== null) disclosures.push(standing.disclosure);
   const needed = neededPaths(assignment, config, input.changed);
@@ -186,7 +189,7 @@ function judgeRole(
   };
 }
 
-// The reasons of the delivery as a whole: configuration, contract, verify and acceptances.
+// The reasons of the delivery as a whole: configuration, contract and verify.
 function deliveryReasons(input: JudgementInput, config: EffectiveConfig): GateReason[] {
   const reasons: GateReason[] = [];
   if (config.schemaVersion !== 5) reasons.push(reason('gate_unconfigured'));
@@ -217,8 +220,8 @@ export function judgeDelivery(input: JudgementInput, config: EffectiveConfig): J
       : null;
   const required = deriveRequired({ contract: usable, config, changed: input.changed });
   const reasons = deliveryReasons(input, config);
-  for (const surface of required.acceptances)
-    reasons.push(reason('acceptance_missing', { surface }));
+  const accepted = judgeAcceptances(required.acceptances, input, config);
+  reasons.push(...accepted.reasons);
 
   // Roles with an `other-model` policy last: their first reviews are the counted verdicts of the
   // required `other-family` roles.
@@ -248,7 +251,11 @@ export function judgeDelivery(input: JudgementInput, config: EffectiveConfig): J
   return {
     open: sorted.length === 0,
     required,
-    counted: { verdicts: sortedUnique(counted.verdicts), results: sortedUnique(counted.results) },
+    counted: {
+      verdicts: sortedUnique(counted.verdicts),
+      results: sortedUnique(counted.results),
+      acceptances: accepted.counted,
+    },
     verify: input.verify?.digest ?? null,
     disclosures: sortedUnique(disclosures),
     reasons: sorted,

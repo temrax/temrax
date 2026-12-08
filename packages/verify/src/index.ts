@@ -56,12 +56,16 @@ export {
   changedPaths,
   commonDirectory,
   isWorkingTreeClean,
+  refTips,
   resolveCommit,
+  trackedEntries,
   treeOf,
   treePaths,
   untrustedConfigurationKeys,
   type GitRepository,
+  type TrackedEntry,
 } from './git.ts';
+export { prefixCovers, scopeCovers } from './scope.ts';
 export {
   isGraphPath,
   maximumGraphLength,

@@ -10,20 +10,26 @@ import {
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
 import type { Validity } from '@temrax/review';
-import type { DeclaredAuthor, RoleResult, Verdict } from '@temrax/schema/governance';
+import type { Acceptance, DeclaredAuthor, RoleResult, Verdict } from '@temrax/schema/governance';
 import { parseVerifyRecord } from '@temrax/schema/verify';
 import type { ContractHead, ContractHeadV1, ContractHeadV2, Surface } from '@temrax/schema/verify';
 import type {
   ContractInput,
+  GateValidity,
   JudgementInput,
+  Landing,
   ReadProfileStanding,
   Received,
+  ReceivedAcceptance,
   Subject,
   VerifyInput,
 } from '../../src/index.ts';
 
 export const digestOf = (text: string) => createHash('sha256').update(text).digest('hex');
 const objectId = (seed: string) => digestOf(seed).slice(0, 40);
+
+/** The tree of the subject's head. */
+export const headTree = objectId('head tree');
 
 export const subject: Subject = {
   repository: 'temrax/demo',
@@ -67,6 +73,10 @@ export interface ConfigOptions {
   readonly policies?: Readonly<Record<string, string>>;
   readonly required?: readonly { role: string; paths: 'repository' | readonly string[] }[];
   readonly second?: { role: string; tags: readonly string[] };
+  readonly approvers?: readonly string[];
+  readonly gateEffect?: 'observing' | 'required';
+  /** Further sections of a version-5 project layer, such as `evidence`. */
+  readonly extra?: Readonly<Record<string, unknown>>;
 }
 
 /** The standard roles: a first review, a second review on risk tags, and a QA path class. */
@@ -80,8 +90,8 @@ export const standard = {
   second: { role: 'second-review', tags: ['security'] },
 } satisfies ConfigOptions;
 
-/** A configuration of the base through the real resolver, without a per-run override. */
-export function configOf(options: ConfigOptions = {}): EffectiveConfig {
+/** The text of a project configuration layer. */
+export function projectText(options: ConfigOptions = {}): string {
   const merged = { ...standard, ...options };
   const version = merged.version ?? 5;
   const project = {
@@ -107,10 +117,20 @@ export function configOf(options: ConfigOptions = {}): EffectiveConfig {
               ? {}
               : { acceptNonStrict: merged.acceptNonStrict }),
           },
+          mergeGovernance: {
+            approvers: merged.approvers ?? ['Owner-One'],
+            gate: { effectLevel: merged.gateEffect ?? 'observing' },
+          },
+          ...merged.extra,
         }
       : {}),
   };
-  return resolveConfig({ project: JSON.stringify(project) });
+  return JSON.stringify(project, null, 2) + '\n';
+}
+
+/** A configuration of the base through the real resolver, without a per-run override. */
+export function configOf(options: ConfigOptions = {}): EffectiveConfig {
+  return resolveConfig({ project: projectText(options) });
 }
 
 export interface ContractOptions {
@@ -192,7 +212,16 @@ export interface ReviewOptions {
   readonly readProfile?: 'strict' | 'non-strict';
   /** Varies the record's content, and so its digest, without changing what the gate reads. */
   readonly job?: string;
+  /** The reviewed pair, the subject's unless given. */
+  readonly base?: string;
+  readonly head?: string;
 }
+
+/** The router's view every review record of these tests is bound to. */
+export const reviewView = {
+  sha256: digestOf('view'),
+  paths: ['src/a.ts', 'src/b.ts', 'tests/e2e.ts'],
+} as const;
 
 function reviewParts(options: ReviewOptions) {
   const used = profiles[options.used ?? 'sol'];
@@ -201,9 +230,9 @@ function reviewParts(options: ReviewOptions) {
     binding: {
       repository: options.repository ?? subject.repository,
       pullRequest: options.pullRequest ?? subject.pullRequest,
-      base: subject.base,
-      head: subject.head,
-      view: { sha256: digestOf('view'), paths: ['src/a.ts', 'src/b.ts', 'tests/e2e.ts'] },
+      base: options.base ?? subject.base,
+      head: options.head ?? subject.head,
+      view: reviewView,
       diff: digestOf('diff'),
       request: digestOf('request'),
       attachments: [],
@@ -264,7 +293,7 @@ export const unaccepted: ReadProfileStanding = { counts: false, reason: 'non_str
 /** A received record with its digest and the composition's answers. */
 export function received<R extends Verdict | RoleResult>(
   record: R,
-  answers: { validity?: Validity; standing?: ReadProfileStanding } = {},
+  answers: { validity?: GateValidity; standing?: ReadProfileStanding } = {},
 ): Received<R> {
   return {
     digest: governanceRecordDigest(record),
@@ -287,6 +316,57 @@ export function deliveryOf(fields: Partial<JudgementInput> = {}): JudgementInput
     verify: greenVerify,
     verdicts: [firstReview, secondReview],
     results: [],
+    acceptances: [],
+    landing: landingOf(),
     ...fields,
   };
+}
+
+/** The images of the standard surfaces at the merge commit. */
+export const images = { charts: digestOf('charts image'), screens: digestOf('screens image') };
+
+/** What lands: the head's tree and the surfaces' images, the standard ones unless replaced. */
+export function landingOf(replaced: Partial<Record<keyof typeof images, string>> = {}): Landing {
+  return {
+    headTree,
+    images: [
+      { id: 'charts', image: replaced.charts ?? images.charts },
+      { id: 'screens', image: replaced.screens ?? images.screens },
+    ],
+  };
+}
+
+export interface AcceptanceOptions {
+  readonly account?: string;
+  readonly repository?: string;
+  readonly head?: string;
+  readonly tree?: string;
+  readonly contract?: string;
+  readonly surfaces?: readonly { id: string; image: string }[];
+  readonly acceptedAt?: string;
+}
+
+/** An acceptance of the delivery's state, read back through `parseGovernanceRecord`. */
+export function acceptance(options: AcceptanceOptions = {}): Acceptance {
+  const record: Acceptance = {
+    schemaVersion: 1,
+    kind: 'acceptance',
+    approver: { account: options.account ?? 'Owner-One' },
+    repository: options.repository ?? subject.repository,
+    accepted: {
+      head: options.head ?? subject.head,
+      tree: options.tree ?? headTree,
+      surfaces: [...(options.surfaces ?? [{ id: 'screens', image: images.screens }])],
+    },
+    contract: options.contract ?? contractDigest,
+    acceptedAt: options.acceptedAt ?? '2026-12-08T10:00:00Z',
+    provenance: 'interactive-text-rule',
+  };
+  return parseGovernanceRecord(canonicalGovernanceText(record), 'acceptance');
+}
+
+/** A received acceptance with its digest. */
+export function accepted(options: AcceptanceOptions = {}): ReceivedAcceptance {
+  const record = acceptance(options);
+  return { digest: governanceRecordDigest(record), record };
 }

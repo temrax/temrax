@@ -124,8 +124,9 @@ family mode: QA and role checks have no family rule.
 - `repository`;
 - `accepted`: `{ head, tree, surfaces }`: object IDs of one length, and 0 to 256 `{ id, image }`
   (identifier, digest) sorted by `id`. `image` is the digest of the accepted image state of the
-  surface: SHA-256 of the canonical text of the list of `[path, mode, object]` of every blob under the
-  surface's `baseline` prefixes at `tree`, sorted by path; the gate computes it;
+  surface: SHA-256 of the canonical text of the list of `[path, mode, object]` of every entry that is
+  not a folder (files, links and gitlinks) under the surface's `baseline` prefixes at `tree`, sorted
+  by path; the gate computes it ([gate](gate.md), "Surfaces and their image");
 - `contract`: the digest of the contract head the acceptance is for;
 - `acceptedAt`: timestamp;
 - `provenance`: `interactive-text-rule`, the only value of version 1. An acceptance is made only by
