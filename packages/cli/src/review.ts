@@ -14,6 +14,7 @@ import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
 import type { StoredGovernanceRecord } from '@temrax/core/governance-store';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
+import type { ReviewView } from '@temrax/router';
 import {
   assignReview,
   domainAnswer,
@@ -37,8 +38,7 @@ import { findingLines, refusedResult, ROUTES, routerLimits, writeResultFile } fr
 import type { ModelProfile, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { RoleResult, Verdict } from '@temrax/schema/governance';
-import { openLocalVcs } from '@temrax/vcs-local';
-import { changedPaths, gitGovernanceStore } from '@temrax/verify';
+import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { bindJobRequest, readJobView, runBoundJob } from './job-run.ts';
@@ -49,6 +49,8 @@ import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { Places } from './places.ts';
+import { readPull as readAdapterPull, VCS_OPTIONS, vcsChoice } from './pull-vcs.ts';
+import type { VcsChoice } from './pull-vcs.ts';
 import {
   identifier,
   parseAuthors,
@@ -66,6 +68,7 @@ const PULL_OPTIONS = {
   '--repository-name': 'value',
   '--role': 'value',
   '--operation': 'value',
+  ...VCS_OPTIONS,
 } as const;
 
 export const REVIEW_STATUS_OPTIONS = PULL_OPTIONS;
@@ -92,7 +95,10 @@ const PROVIDER = /^[a-z][a-z0-9-]{0,63}$/u;
 type Kind = 'verdict' | 'role-result';
 type Recorded = Verdict | RoleResult;
 
-/** The pull request a review is about, and where its records and objects are. */
+/**
+ * The pull request a review is about, and where its records and objects are: with the local
+ * adapter its bare repository, with GitHub's a local repository of the platform's.
+ */
 interface PullTarget {
   readonly repository: string;
   readonly git: string;
@@ -100,6 +106,7 @@ interface PullTarget {
   readonly number: number;
   readonly role: string;
   readonly operation: 'review' | 'role';
+  readonly adapter: VcsChoice;
 }
 
 function pullTarget(host: Host, options: ParsedOptions): PullTarget {
@@ -116,22 +123,76 @@ function pullTarget(host: Host, options: ParsedOptions): PullTarget {
     number: pullRequestNumber(requiredValue(options, '--pull-request')),
     role: identifier(requiredValue(options, '--role'), '--role'),
     operation,
+    adapter: vcsChoice(host, options),
   };
 }
 
 const kindOf = (target: PullTarget): Kind =>
   target.operation === 'review' ? 'verdict' : 'role-result';
 
-// The pull request as the adapter holds it now; the local adapter is the only one of this phase.
-async function readPull(target: PullTarget): Promise<{ vcs: Vcs; pull: PullRequest }> {
+// The pull request as the adapter holds it now.
+function readPull(host: Host, target: PullTarget): Promise<{ vcs: Vcs; pull: PullRequest }> {
+  return readAdapterPull(
+    host,
+    target.adapter,
+    { repository: target.repository, git: target.git },
+    target.name,
+    target.number,
+  );
+}
+
+/** The two commits a review reads and binds. */
+interface Pair {
+  readonly base: string;
+  readonly head: string;
+}
+
+/**
+ * The pair a round reviews. With the local adapter it is the request's base and head. With
+ * GitHub's it is the merge base of the platform's base tip and the head, and the head: exactly
+ * what the pull request introduces, since the platform's queue does not need branches that contain
+ * the tip. Validity is still judged against the base tip, as the gate judges it.
+ */
+async function reviewPair(target: PullTarget, pull: PullRequest): Promise<Pair> {
+  if (target.adapter.vcs === 'local') return { base: pull.base, head: pull.head };
+  let base: string | null;
   try {
-    const vcs = await openLocalVcs(target.repository);
-    return { vcs, pull: await vcs.read(target.number) };
-  } catch (error) {
-    if (error instanceof AdapterRefusal)
-      throw new CliRefusal('vcs_refused', `the pull request could not be read: ${error.reason}`);
-    throw error;
+    base = await mergeBase(git(target), pull.base, pull.head);
+  } catch {
+    throw new CliRefusal(
+      'git_failed',
+      'the base tip or the head is no commit of the records repository; fetch them first',
+    );
   }
+  if (base === null)
+    throw new CliRefusal('no_merge_base', 'the base tip and the head have no common ancestor');
+  return { base, head: pull.head };
+}
+
+/**
+ * A pair whose base lies behind the base tip, where the base branch changed a path of the pair's
+ * view since: every record of that pair is stale at the gate (`base_moved_in_view`), so no round
+ * runs. The base branch is merged into the pull request first.
+ */
+async function refuseMovedBase(
+  target: PullTarget,
+  pull: PullRequest,
+  pair: Pair,
+  view: ReviewView,
+): Promise<void> {
+  if (pair.base === pull.base) return;
+  let changed: string[];
+  try {
+    changed = await changedPaths(git(target), pair.base, pull.base);
+  } catch {
+    throw new CliRefusal('git_failed', 'the changes of the base branch could not be read');
+  }
+  const viewed = new Set(releasedPaths(view));
+  if (changed.some((path) => viewed.has(path)))
+    throw new CliRefusal(
+      'base_moved_in_view',
+      'the base branch changed a path of this review since the merge base; merge it first',
+    );
 }
 
 // The configuration of the base commit only, as the assignment reads it; a per-run layer may set
@@ -184,7 +245,10 @@ async function roleRecords(target: PullTarget): Promise<StoredGovernanceRecord<K
   return records.filter((stored) => stored.record.binding.assignment.role === target.role);
 }
 
-/** The validity of a stored record for the pull request now (REQ-REVIEW-006). */
+/**
+ * The validity of a stored record for the pull request now (REQ-REVIEW-006), judged as the gate
+ * judges it: against the request's base and head. `current` is the view of `pair`.
+ */
 async function validityOf(
   host: Host,
   places: Places,
@@ -192,14 +256,14 @@ async function validityOf(
   config: EffectiveConfig,
   record: Recorded,
   pull: PullRequest,
-  current: JobView,
+  current: { readonly pair: Pair; readonly read: JobView },
   deadline: number,
 ) {
   const { binding } = record;
   // The view of the record's own pair, built again under today's release rules.
   const own =
-    binding.base === pull.base && binding.head === pull.head
-      ? current
+    binding.base === current.pair.base && binding.head === current.pair.head
+      ? current.read
       : await readJobView(
           host,
           places,
@@ -233,6 +297,8 @@ async function validityOf(
 interface Planned {
   readonly vcs: Vcs;
   readonly pull: PullRequest;
+  /** The pair the round reviews; see `reviewPair`. */
+  readonly pair: Pair;
   readonly config: EffectiveConfig;
   readonly records: readonly StoredGovernanceRecord<Kind>[];
   readonly newest: StoredGovernanceRecord<Kind> | null;
@@ -243,14 +309,14 @@ interface Planned {
 }
 
 // Everything both subcommands read before any job: the pull request, the base configuration, the
-// role's records, the view of the pair now and the round plan.
+// role's records, the pair and its view now, and the round plan.
 async function planReview(
   host: Host,
   places: Places,
   target: PullTarget,
   override: string | undefined,
 ): Promise<Planned> {
-  const { vcs, pull } = await readPull(target);
+  const { vcs, pull } = await readPull(host, target);
   const config = await baseConfig(target, pull.base, override);
   const records = await roleRecords(target);
   const newest = records.reduce<StoredGovernanceRecord<Kind> | null>(
@@ -261,20 +327,31 @@ async function planReview(
         : latest,
     null,
   );
+  const pair = await reviewPair(target, pull);
   const deadline = Date.now() + routerLimits(config.router).limits.jobTimeoutMs;
   const read = await readJobView(
     host,
     places,
-    { repository: target.repository, base: pull.base, candidate: pull.head, git: target.git },
+    { repository: target.repository, base: pair.base, candidate: pair.head, git: target.git },
     config,
     deadline,
   );
-  const planned = { vcs, pull, config, records, newest, read };
+  const planned = { vcs, pull, pair, config, records, newest, read };
   if ('cause' in read) return { ...planned, plan: null, cause: read.cause };
+  await refuseMovedBase(target, pull, pair, read.view);
   const settings = reviewSettings(config);
   let validity = null;
   if (newest !== null) {
-    validity = await validityOf(host, places, target, config, newest.record, pull, read, deadline);
+    validity = await validityOf(
+      host,
+      places,
+      target,
+      config,
+      newest.record,
+      pull,
+      { pair, read },
+      deadline,
+    );
     if ('cause' in validity) return { ...planned, plan: null, cause: validity.cause };
   }
   const plan = planRound({
@@ -388,6 +465,9 @@ async function status(argv: readonly string[], host: Host): Promise<ExitCode> {
       pullRequest: target.number,
       base: planned.pull.base,
       head: planned.pull.head,
+      // The base of the pair the round reviews: the base itself, or with GitHub's adapter the
+      // merge base of the base tip and the head.
+      reviewBase: planned.pair.base,
       records: planned.records.map((stored) => ({
         round: stored.record.binding.assignment.round,
         digest: stored.digest,
@@ -527,7 +607,7 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   createPrivateFolder(places.state, host.platform, host.environment);
   mkdirSync(places.checkouts, { recursive: true });
   const planned = await planReview(host, places, target, request.override);
-  const { vcs, pull, config, plan, read } = planned;
+  const { vcs, pull, pair, config, plan, read } = planned;
   const review = reviewSettings(config);
   const effect = mergeGovernanceSettings(config).verdict.effectLevel;
   const base = {
@@ -581,8 +661,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
   const assigned = assignReview(
     {
       role: target.role,
-      base: pull.base,
-      candidate: pull.head,
+      base: pair.base,
+      candidate: pair.head,
       diff: read.diffSha256,
       view: read.view,
       scope: plan.scope,
@@ -606,8 +686,8 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     operation: target.operation,
     commits: {
       repository: target.repository,
-      base: pull.base,
-      candidate: pull.head,
+      base: pair.base,
+      candidate: pair.head,
       git: target.git,
     },
     profiles,

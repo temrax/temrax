@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
-import { decide, judgeCommandLine } from '../gh-guard.ts';
+import { decide, entranceOf, judgeCommandLine, segmentsOf } from '../gh-guard.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const GUARD = path.join(ROOT, 'scripts', 'gh-guard.ts');
@@ -140,10 +140,204 @@ const ALLOWED: readonly string[] = [
   'git log --oneline -3',
 ];
 
+// The entrances that would merge or count without the pinned tooling, each with the entrance the
+// guard names, and a twin that passes.
+const PIN = 'D:\\work\\example-pin\\pin-8\\packages\\cli\\src\\main.ts';
+// Typographic quotation marks, built from their code points.
+const [LQ, RQ, LS, RS] = [0x201c, 0x201d, 0x2018, 0x2019].map((code) => String.fromCharCode(code));
+const ENTRANCES: ReadonlyArray<readonly [string, string, 'gate' | 'review run', string]> = [
+  [
+    'the installed CLI',
+    'temrax gate --vcs github --repository /r --pull-request 7',
+    'gate',
+    'temrax verify run --repository /r',
+  ],
+  ['gate accept', 'temrax gate accept --surface screens', 'gate', 'temrax route --role r'],
+  [
+    'the local adapter too',
+    'temrax gate --repository /r.git --checkout /c',
+    'gate',
+    'temrax doctor',
+  ],
+  [
+    'a checkout entry file',
+    `node ${PIN} gate --vcs github --pull-request 7`,
+    'gate',
+    `node ${PIN} route --role r`,
+  ],
+  [
+    'a forward-slash entry file',
+    'node packages/cli/src/main.ts gate accept --surface s',
+    'gate',
+    'node packages/cli/src/main.ts verify run',
+  ],
+  [
+    'a runner with options',
+    'node --import x ./packages/cli/src/main.ts gate',
+    'gate',
+    'node x.ts gate',
+  ],
+  [
+    'a package runner',
+    'pnpm exec temrax gate --pull-request 7',
+    'gate',
+    'pnpm exec prettier gate.md',
+  ],
+  ['a package specifier', 'npx temrax@0.4.0 gate', 'gate', 'npx temrax@0.4.0 route'],
+  // Review round 2: a scoped package specifier with a version.
+  [
+    'round 2: a scoped specifier',
+    'npx @scope/temrax@0.4.0 gate',
+    'gate',
+    'npx @scope/temrax@0.4.0 route',
+  ],
+  [
+    'round 2: a scoped specifier, accept',
+    'pnpm dlx @scope/temrax@latest gate accept',
+    'gate',
+    'pnpm dlx @scope/temrax@latest doctor',
+  ],
+  [
+    'round 2: a scoped specifier, review',
+    'npx @scope/temrax@0.4.0 review run --role r',
+    'review run',
+    'npx @scope/temrax@0.4.0 review status --role r',
+  ],
+  [
+    'round 2: a scoped specifier without version',
+    'npx @scope/temrax gate',
+    'gate',
+    'npx @scope/temrax route',
+  ],
+  ['an assignment first', 'TEMRAX_X=1 temrax gate', 'gate', 'TEMRAX_X=1 temrax verify run'],
+  ['after a chain', 'cd /r && temrax gate --pull-request 7', 'gate', 'cd /r && temrax route'],
+  [
+    'the PowerShell call operator',
+    "& 'C:\\Program Files\\nodejs\\temrax.cmd' gate --pull-request 7",
+    'gate',
+    "& 'C:\\Program Files\\nodejs\\temrax.cmd' review status",
+  ],
+  ['a substitution', 'echo $(temrax gate)', 'gate', 'echo temrax gate'],
+  ['a shell', 'bash -c "temrax gate --pull-request 7"', 'gate', 'bash -c "temrax route"'],
+  [
+    'a PowerShell command',
+    'pwsh -Command "& \'C:\\x\\temrax.cmd\' gate"',
+    'gate',
+    'pwsh -Command "& \'C:\\x\\temrax.cmd\' verify run"',
+  ],
+  [
+    'a direct review',
+    'temrax review run --vcs github --pull-request 7 --role r',
+    'review run',
+    'temrax review status --vcs github --pull-request 7 --role r',
+  ],
+  [
+    'a direct review from a checkout',
+    `node ${PIN} review run --role r`,
+    'review run',
+    `node ${PIN} review status --role r`,
+  ],
+  [
+    'a commit message naming the command',
+    'git commit -m "temrax gate"; temrax gate',
+    'gate',
+    'git commit -m "M5.6 temrax gate and temrax review run"',
+  ],
+  // Review round 1: an installed program without an extension, the commands of a shell without
+  // quotes, and PowerShell's typographic quotes, which group a word as the straight ones do.
+  [
+    'round 1: a path without extension',
+    '/usr/local/bin/temrax gate',
+    'gate',
+    '/usr/local/bin/temrax route',
+  ],
+  [
+    'round 1: the installed package entry',
+    'node /usr/lib/node_modules/temrax/dist/src/main.js gate',
+    'gate',
+    'node /usr/lib/node_modules/temrax/dist/src/main.js doctor',
+  ],
+  ['round 1: cmd /c', 'cmd /c temrax gate accept', 'gate', 'cmd /c temrax verify run'],
+  [
+    'round 1: pwsh -Command without quotes',
+    'pwsh -Command temrax review run --role r',
+    'review run',
+    'pwsh -Command temrax review status --role r',
+  ],
+  [
+    'round 1: typographic quotes around the program',
+    `& ${LQ}C:\\Program Files\\nodejs\\temrax.cmd${RQ} gate`,
+    'gate',
+    `pnpm exec echo ${LQ}temrax gate${RQ}`,
+  ],
+  [
+    'round 1: a straight quote closed by a typographic one',
+    `& "C:\\Program Files\\nodejs\\temrax.cmd${RQ} review run`,
+    'review run',
+    `pnpm exec echo ${LS}temrax review run${RS}`,
+  ],
+];
+
+// The pinned launchers and the starter pass, as does a folder called temrax that no `gate` follows.
+const ENTRANCE_ALLOWED: readonly string[] = [
+  'node D:\\work\\temrax\\scripts\\pinned-gate.ts --pull-request 7 --expected-head ' +
+    'a'.repeat(40) +
+    ' --repository D:\\work\\temrax --contract c.json --green ' +
+    'b'.repeat(64) +
+    ' --tool D:\\work\\example-pin\\pin-8',
+  'node scripts/pinned-review.ts --author claude --repository D:\\work\\temrax --base x',
+  'node D:\\work\\temrax\\scripts\\checked-gh.ts pr submit 7 --expected-head x',
+  'git -C D:\\work\\temrax gate',
+  'node scripts/x.ts --repository /srv/temrax --pull-request 7',
+  // A scope is no program, and another package of a scope called temrax is none either.
+  'npx @temrax gate',
+  'npx @temrax/other-tool gate',
+  // A mark of the other family inside a quote closes nothing: the separator stays quoted text.
+  `pnpm exec echo "it's; temrax gate"`,
+  `pnpm exec echo ${LQ}it${RS}s; temrax gate${RQ}`,
+];
+
 test('refused: every form in the table is denied', () => {
   for (const [name, line] of REFUSED) {
     assert.ok(judgeCommandLine(line), `${name}: ${JSON.stringify(line)}`);
   }
+});
+
+test('entrances: gate, gate accept and review run are denied in every form; each twin passes', () => {
+  for (const [name, line, entrance, twin] of ENTRANCES) {
+    assert.equal(entranceOf(line), entrance, `${name}: ${JSON.stringify(line)}`);
+    const reason = judgeCommandLine(line) ?? '';
+    assert.match(
+      reason,
+      entrance === 'gate' ? /node scripts\/pinned-gate\.ts/u : /node scripts\/pinned-review\.ts/u,
+      name,
+    );
+    assert.equal(judgeCommandLine(twin), undefined, `${name} twin: ${JSON.stringify(twin)}`);
+  }
+  for (const line of ENTRANCE_ALLOWED)
+    assert.equal(judgeCommandLine(line), undefined, JSON.stringify(line));
+  // A launcher line that names gh, also as the value of --gh, stays refused as any gh mention.
+  assert.ok(
+    judgeCommandLine(
+      'node scripts/pinned-gate.ts --pull-request 7 --gh C:/tools/gh.exe --tool C:/pin',
+    ),
+  );
+  // Quoted text is one word: a separator inside quotes ends no segment.
+  assert.deepEqual(segmentsOf('git commit -m "a; temrax gate" && pnpm test'), [
+    ['git', 'commit', '-m', 'a; temrax gate'],
+    ['pnpm', 'test'],
+  ]);
+});
+
+test('entrances: the guard denies them in both clients', () => {
+  const line = 'temrax gate --vcs github --pull-request 7';
+  for (const payload of [codexPayload(line), claudePayload(line, 'PowerShell')]) {
+    const result = runGuard(payload);
+    assert.equal(result.status, 0);
+    assert.ok(result.denied);
+    assert.match(result.reason, /pinned-gate\.ts/u);
+  }
+  assert.ok(!runGuard(claudePayload('node scripts/pinned-gate.ts --pull-request 7')).denied);
 });
 
 test('allowed: single read calls and lines without gh pass', () => {

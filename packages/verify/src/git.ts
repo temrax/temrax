@@ -191,6 +191,23 @@ export async function isAncestor(target: GitRepository, older: string, newer: st
   throw new VerifyRefusal('git_failed');
 }
 
+/**
+ * The merge base Git names for two commits (one best common ancestor), or `null` when they have
+ * none. Any other answer refuses.
+ */
+export async function mergeBase(
+  target: GitRepository,
+  one: string,
+  two: string,
+): Promise<string | null> {
+  const answer = await runGit(target, ['merge-base', one, two]);
+  const text = decodeText(answer.stdout);
+  if (answer.code === 1 && text === '') return null;
+  const commit = text.replace(/\n$/u, '');
+  if (answer.code !== 0 || !objectIdPattern.test(commit)) throw new VerifyRefusal('git_failed');
+  return commit;
+}
+
 export interface TreeEntry {
   readonly mode: string;
   readonly object: string;

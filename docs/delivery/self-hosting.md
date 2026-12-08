@@ -112,9 +112,20 @@ From a checkout on `main` (never from a pull request worktree):
 node scripts/pinned-review.ts --author claude|codex --repository <checkout of the pull request>
      --base <full commit of main> --candidate <full commit> --prompt-file <contract>
      --out <new folder outside both checkouts> --tool <pinned clone>
-     [--git <git executable>] [--claude <Claude CLI, for a Codex author>]
+     [--pull-request <number>] [--author-model <model>] [--git <git executable>]
+     [--gh <GitHub CLI>] [--claude <Claude CLI, for a Codex author>]
      [--codex <Codex CLI, for a Claude author on Windows>] [--check]
 ```
+
+**Two paths.** While the stage plan at the base has no `review` record at `observing` or
+`required`, the starter runs `temrax route` as described below. Once it has one, the starter runs
+`temrax review run --vcs github` of the pinned clone instead, which reviews the platform's pull
+request `--pull-request` and writes the verdict record into `--repository` (the main folder, the
+records repository of the own gate); the author set it hands over names the author's model family
+and `--author-model`, bound to `--candidate`. That path needs configuration version 5
+(`review_unconfigured`) and a pin after `pin-7` (`pin_without_review`), and never falls back to
+route: a failing review command adds `review_path_failed`. The
+[design note](../design/review-starter.md) has the decision table and the author set.
 
 The starter refuses before any model call unless:
 
