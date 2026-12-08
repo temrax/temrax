@@ -121,7 +121,7 @@ class GitHubAdapter implements Vcs {
     if (document !== null && isMissingPull(document)) throw new AdapterRefusal('missing_pr');
     if (exit !== 0) throw new PlatformUnavailable('the GitHub read failed');
     if (document === null) throw new AdapterRefusal('invalid_record');
-    return readPullAnswer(document);
+    return readPullAnswer(document, id);
   }
 
   async openDraft(): Promise<PullRequest> {

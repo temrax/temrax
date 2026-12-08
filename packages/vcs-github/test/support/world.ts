@@ -104,6 +104,7 @@ export function pullAnswer(
         mergeQueue: { id: 'MQ_kwDOExample0001' },
         pullRequest: {
           id: NODE,
+          number: 7,
           state: 'OPEN',
           isDraft: false,
           headRefOid: 'f'.repeat(40),

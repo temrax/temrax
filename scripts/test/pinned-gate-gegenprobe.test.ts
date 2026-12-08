@@ -195,6 +195,16 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
         writes.push(args);
         return 0;
       },
+      runGhForAnswer: (args) => {
+        writes.push(args);
+        const head = args.find((argument) => argument.startsWith('head='))?.slice(5) ?? '';
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } } } },
+          }),
+        };
+      },
       readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
       renderMarkdown: () => {
         throw new Error('nothing is rendered');
@@ -266,13 +276,17 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
       lines.push({ thrown: error instanceof Error ? error.name : 'unknown' });
     }
     const refused = lines[0]?.launcher === 'refused';
+    const enqueues = writes.filter((args) => args.includes(`query=${ENQUEUE_MUTATION}`));
     const actual: LaunchExpectation = {
       exit,
       code: refused ? String(lines[0]?.code) : null,
       gateRuns,
       readyWritten: writes.some((args) => args[0] === 'pr' && args[1] === 'ready'),
-      enqueued: writes.some((args) => args.includes(`query=${ENQUEUE_MUTATION}`)),
+      // Enqueued means: the expected head, and no other head ever.
+      enqueued: enqueues.some((args) => args.includes(`head=${EXPECTED_HEAD}`)),
     };
+    if (enqueues.some((args) => !args.includes(`head=${EXPECTED_HEAD}`)))
+      differences.push(`${JSON.stringify(scenario)}\n  enqueued another head`);
     const expected = expectedLaunch(scenario);
     compared += 1;
     try {

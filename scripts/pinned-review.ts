@@ -8,7 +8,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import type { createPrivateFolder, placesOf } from '../packages/cli/src/places.ts';
 import type { loadConfig } from '../packages/core/src/config.ts';
@@ -247,6 +247,38 @@ function isAncestor(git: string, directory: string, older: string, newer: string
   return runGit(git, directory, ['merge-base', '--is-ancestor', older, newer]).status === 0;
 }
 
+/**
+ * JSON read exactly: a key twice in one object, a reserved key, or a number whose text is not the
+ * number JavaScript reads (rounded, an exponent, a trailing zero) throws, where `JSON.parse` would
+ * keep the last value or round. Shared with `checked-gh.ts`.
+ */
+export function parseExactJson(text: string): unknown {
+  const value: unknown = JSON.parse(
+    text,
+    (_key, parsed: unknown, context?: { readonly source?: string }) => {
+      if (typeof parsed === 'number' && String(parsed) !== context?.source)
+        throw new SyntaxError('a number is not read exactly');
+      return parsed;
+    },
+  );
+  // Syntax was checked by the parse; every key token is compared within its own object.
+  const tokens = text.match(/"(?:[^"\\]|\\[\s\S])*"|[{}[\]:,]/gu) ?? [];
+  const scopes: (Set<string> | null)[] = [];
+  tokens.forEach((token, index) => {
+    if (token === '{') scopes.push(new Set());
+    else if (token === '[') scopes.push(null);
+    else if (token === '}' || token === ']') scopes.pop();
+    else if (token.startsWith('"') && tokens[index + 1] === ':') {
+      const key = JSON.parse(token) as string;
+      const keys = scopes.at(-1);
+      if (!keys || keys.has(key) || ['__proto__', 'constructor', 'prototype'].includes(key))
+        throw new SyntaxError('a key is given twice or reserved');
+      keys.add(key);
+    }
+  });
+  return value;
+}
+
 /** The bytes of `path` at the base commit; a missing file refuses. */
 export function blobAtBase(git: string, repository: string, base: string, path: string): Buffer {
   const result = runGit(git, repository, ['cat-file', 'blob', `${base}:${path}`]);
@@ -258,12 +290,12 @@ export function blobAtBase(git: string, repository: string, base: string, path: 
 /** The JSON document of `path` at the base commit; a missing or invalid file refuses. */
 export function jsonAtBase(git: string, repository: string, base: string, path: string): unknown {
   try {
-    return JSON.parse(
+    return parseExactJson(
       new TextDecoder('utf-8', { fatal: true }).decode(blobAtBase(git, repository, base, path)),
     );
   } catch (error) {
     if (error instanceof StarterRefusal) throw error;
-    throw new StarterRefusal('base_file_invalid', `${path} at the base is not valid JSON`);
+    throw new StarterRefusal('base_file_invalid', `${path} at the base is not JSON read exactly`);
   }
 }
 
@@ -342,7 +374,8 @@ export function slotStage(config: unknown): SlotStage {
 /** Whether `child` is `parent` or lies below it. */
 export function inside(parent: string, child: string): boolean {
   const path = relative(parent, child);
-  return path === '' || (!path.startsWith('..') && !isAbsolute(path));
+  // Only the parent folder itself leads out: a name that merely starts with two dots is inside.
+  return path === '' || (path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path));
 }
 
 /** The real path of an existing folder; a missing one refuses with `code`. */
@@ -358,10 +391,21 @@ export function realDirectory(path: string, code: string): string {
 function remoteTagCommit(git: string, tool: string, tag: string): string | null {
   const listed = gitText(git, tool, ['ls-remote', '--tags', 'origin']);
   if (listed === null) throw new StarterRefusal('tag_unverified', 'origin could not be asked');
+  return tagCommitOf(listed, tag);
+}
+
+/**
+ * The tag's commit in a tag advertisement of `git ls-remote --tags`: the peeled line of an
+ * annotated tag, else the tag's own line. Every line is read exactly, and a ref named twice makes
+ * the advertisement ambiguous: both refuse.
+ */
+export function tagCommitOf(listed: string, tag: string): string | null {
   const refs = new Map<string, string>();
   for (const line of listed.split('\n').filter(Boolean)) {
-    const [id, ref] = line.split('\t');
-    if (id !== undefined && ref !== undefined) refs.set(ref, id);
+    const match = /^([0-9a-f]{40}|[0-9a-f]{64})\t(refs\/tags\/\S+)$/u.exec(line);
+    if (match === null || refs.has(match[2]!))
+      throw new StarterRefusal('tag_unverified', 'origin answered a tag list that is not exact');
+    refs.set(match[2]!, match[1]!);
   }
   return refs.get(`refs/tags/${tag}^{}`) ?? refs.get(`refs/tags/${tag}`) ?? null;
 }
@@ -396,9 +440,26 @@ export function checkPinnedTool(
   pin: Pin,
   platform: NodeJS.Platform,
 ): void {
-  const status = gitText(git, tool, ['status', '--porcelain=v1', '--untracked-files=all']);
+  // No file-system monitor answers for the files, and no index entry hides a change from status
+  // (assume-unchanged, a lower-case tag, or skip-worktree, `S`).
+  const status = gitText(git, tool, [
+    '-c',
+    'core.fsmonitor=false',
+    'status',
+    '--porcelain=v1',
+    '--untracked-files=all',
+  ]);
   if (status === null || status !== '')
     throw new StarterRefusal('tool_dirty', 'the tool checkout has changes or untracked files');
+  const entries = gitText(git, tool, ['ls-files', '-v', '-z']);
+  if (
+    entries === null ||
+    entries
+      .split('\0')
+      .filter(Boolean)
+      .some((entry) => entry[0] === 'S' || entry[0] !== entry[0]!.toUpperCase())
+  )
+    throw new StarterRefusal('tool_dirty', 'the tool checkout hides changes from status');
   if (resolveCommit(git, tool, 'HEAD') !== pin.commit)
     throw new StarterRefusal(
       'tool_head_not_pinned',

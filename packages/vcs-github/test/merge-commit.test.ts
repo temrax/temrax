@@ -1,6 +1,8 @@
 // The merge commit the gate judges a platform pull request at: computed locally, never pushed, the
 // same for the same base and head.
 import assert from 'node:assert/strict';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { test } from 'node:test';
 import { LocalGitFailure, mergeCommit } from '../src/git.ts';
 import { records } from './support/world.ts';
@@ -33,4 +35,31 @@ test('a conflict writes no commit; bad inputs and a missing commit fail', async 
     mergeCommit({ repository: world.local.repository, git: 'git' }, world.base, world.head),
     LocalGitFailure,
   );
+});
+
+test('local attributes or an own merge driver of the records repository are refused, not merged with', async (t) => {
+  // A union rule would turn the conflict of base and clash into a clean merge.
+  const attributes = records(t);
+  mkdirSync(join(attributes.local.repository, 'info'), { recursive: true });
+  writeFileSync(join(attributes.local.repository, 'info', 'attributes'), 'b.txt merge=union\n');
+  await assert.rejects(
+    mergeCommit(attributes.local, attributes.base, attributes.clash),
+    LocalGitFailure,
+  );
+  // Its twin: a file of comments and blank lines only changes nothing.
+  writeFileSync(join(attributes.local.repository, 'info', 'attributes'), '# none\n\n');
+  assert.deepEqual(await mergeCommit(attributes.local, attributes.base, attributes.clash), {
+    conflict: true,
+  });
+  const driver = records(t);
+  driver.git(['config', 'merge.ours.driver', 'true']);
+  await assert.rejects(mergeCommit(driver.local, driver.base, driver.head), LocalGitFailure);
+  // Settings of two parts cannot change the merge: fixed ones win.
+  const settings = records(t);
+  settings.git(['config', 'merge.renormalize', 'true']);
+  settings.git(['config', 'core.attributesFile', join(settings.root, 'attributes')]);
+  writeFileSync(join(settings.root, 'attributes'), 'b.txt merge=union\n');
+  assert.deepEqual(await mergeCommit(settings.local, settings.base, settings.clash), {
+    conflict: true,
+  });
 });

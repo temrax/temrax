@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +23,14 @@ import {
   type LauncherInput,
   type LauncherSeams,
 } from '../pinned-gate.ts';
-import { CONFIG_PATH, KEEPER_RUNTIME_PATH, PIN_PATH } from '../pinned-review.ts';
+import {
+  CONFIG_PATH,
+  inside,
+  KEEPER_RUNTIME_PATH,
+  PIN_PATH,
+  StarterRefusal,
+  tagCommitOf,
+} from '../pinned-review.ts';
 
 const GIT =
   process.platform === 'win32'
@@ -243,6 +250,16 @@ function desk(
         record.writes.push(args);
         return 0;
       },
+      runGhForAnswer: (args) => {
+        record.writes.push(args);
+        const head = args.find((argument) => argument.startsWith('head='))?.slice(5) ?? '';
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } } } },
+          }),
+        };
+      },
       readTarget: () => ({ host: 'github.com', repository: 'o/r' }),
       renderMarkdown: () => {
         throw new Error('nothing is rendered');
@@ -452,5 +469,76 @@ test('the command line is an allow-list of checked values; nothing is passed thr
       () => parseOptions(args),
       (error: Error) => error instanceof LauncherRefusal && error.code === 'invalid_option',
       args.join(' '),
+    );
+});
+
+test('the pin and the configuration at the base are read exactly: a doubled key refuses', (t) => {
+  const pin = world(t);
+  const doubledPin = pin.rebase({
+    [PIN_PATH]: `{"schemaVersion":1,"tag":"pin-9","tag":"pin-1","commit":"${pin.pinned}"}\n`,
+  });
+  let record = desk(t, [doubledPin]);
+  assert.equal(launch(pin.input(), searchList(t), record.seams, OWN), 3);
+  assert.deepEqual(
+    [record.lines[0]?.code, record.lines[0]?.check],
+    ['pin_unknown', 'base_file_invalid'],
+  );
+  const stages = (stage: string) =>
+    `"delivery":{"stages":[{"component":"gate","stage":"${stage}"}]}`;
+  const configuration = world(t);
+  const doubledConfig = configuration.rebase({
+    [CONFIG_PATH]: `{"schemaVersion":5,${stages('required')},${stages('observing')},"mergeGovernance":{"gate":{"effectLevel":"observing"}}}\n`,
+  });
+  record = desk(t, [doubledConfig]);
+  assert.equal(launch(configuration.input(), searchList(t), record.seams, OWN), 3);
+  assert.deepEqual(
+    [record.lines[0]?.code, record.lines[0]?.check],
+    ['config_unreadable', 'base_file_invalid'],
+  );
+  assert.equal(record.gates.length + record.writes.length, 0);
+});
+
+test('a change the tool checkout hides from status makes the pin unknown', (t) => {
+  for (const flag of ['--assume-unchanged', '--skip-worktree']) {
+    const w = world(t);
+    git(w.tool, 'update-index', flag, 'notes.txt');
+    write(w.tool, 'notes.txt', 'changed behind the index\n');
+    assert.equal(git(w.tool, 'status', '--porcelain=v1'), '', flag);
+    const record = desk(t, [w.base]);
+    assert.equal(launch(w.input(), searchList(t), record.seams, OWN), 3, flag);
+    assert.deepEqual(
+      [record.lines[0]?.code, record.lines[0]?.check],
+      ['pin_unknown', 'tool_dirty'],
+    );
+    assert.equal(record.gates.length + record.writes.length, 0);
+  }
+});
+
+test('folder containment and the tag advertisement are read exactly', () => {
+  const records = resolve('records');
+  assert.equal(inside(records, join(records, '..tool')), true);
+  assert.equal(inside(records, join(records, 'sub', 'tool')), true);
+  assert.equal(inside(records, records), true);
+  assert.equal(inside(records, resolve('tool')), false);
+  assert.equal(inside(records, resolve('..', 'tool')), false);
+  const pinned = 'a'.repeat(40);
+  const tagObject = 'b'.repeat(40);
+  const other = 'c'.repeat(40);
+  assert.equal(
+    tagCommitOf(`${tagObject}\trefs/tags/pin-1\n${pinned}\trefs/tags/pin-1^{}\n`, 'pin-1'),
+    pinned,
+  );
+  assert.equal(tagCommitOf(`${pinned}\trefs/tags/pin-1\n`, 'pin-2'), null);
+  for (const listed of [
+    `${other}\trefs/tags/pin-1^{}\n${pinned}\trefs/tags/pin-1^{}\n`,
+    `${pinned}\trefs/tags/pin-1\n${other}\trefs/tags/pin-1\n`,
+    `${pinned} refs/tags/pin-1\n`,
+    `${pinned}\trefs/heads/main\n`,
+    `${pinned.slice(1)}\trefs/tags/pin-1\n`,
+  ])
+    assert.throws(
+      () => tagCommitOf(listed, 'pin-1'),
+      (error: Error) => error instanceof StarterRefusal && error.code === 'tag_unverified',
+      listed,
     );
 });

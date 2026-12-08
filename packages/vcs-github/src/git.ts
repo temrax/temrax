@@ -2,10 +2,12 @@
 // target, computed in the local records repository and never pushed. The same base and head always
 // give the same commit: the message, the identity and the dates are fixed. Git runs from a full
 // path, without user or system configuration, hooks, a file-system monitor, replace objects, a
-// commit-graph file, signing, lazy fetch or any transport.
+// commit-graph file, signing, lazy fetch or any transport. The merge reads no attributes outside
+// the two commits and fixed merge settings: a repository with local attributes or its own merge
+// drivers is refused, so its merge results depend on base and head alone.
 import { execFile } from 'node:child_process';
-import { rmSync } from 'node:fs';
-import { isAbsolute, join } from 'node:path';
+import { readFileSync, rmSync } from 'node:fs';
+import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /** A local Git repository (a worktree or a Git directory) and the Git executable that reads it. */
@@ -29,6 +31,18 @@ export class LocalGitFailure extends Error {
 const objectId = /^[0-9a-f]{40}$/u;
 // A hooks folder that can never exist: its parent is this module's own file.
 const noHooks = join(fileURLToPath(import.meta.url), 'no-hooks');
+// An attributes file that can never exist, for the same reason.
+const noAttributes = join(fileURLToPath(import.meta.url), 'no-attributes');
+// The merge settings every merge uses, whatever the repository's configuration says.
+const mergeSettings = [
+  'merge.renormalize=false',
+  'merge.renames=true',
+  'merge.directoryRenames=conflict',
+  'merge.renameLimit=7000',
+  'diff.renames=true',
+  'core.ignoreCase=false',
+  `core.attributesFile=${noAttributes}`,
+];
 
 // A fixed, visibly invented identity and a fixed date: the merge commit names no person and no time.
 const identity = {
@@ -53,6 +67,7 @@ function environment(): NodeJS.ProcessEnv {
     GIT_ALLOW_PROTOCOL: '',
     GIT_TERMINAL_PROMPT: '0',
     GIT_OPTIONAL_LOCKS: '0',
+    GIT_ATTR_NOSYSTEM: '1',
     LC_ALL: 'C',
     ...identity,
   };
@@ -82,6 +97,7 @@ function runGit(local: LocalRepository, args: readonly string[], input = ''): Pr
         'commit.gpgSign=false',
         '-c',
         'i18n.commitEncoding=UTF-8',
+        ...mergeSettings.flatMap((setting) => ['-c', setting]),
         '-C',
         local.repository,
         ...args,
@@ -121,6 +137,27 @@ async function requireCommits(local: LocalRepository, ...ids: readonly string[])
 }
 
 /**
+ * The repository must hold nothing that changes a merge beyond the two commits: no attributes of
+ * its own (`info/attributes` with a rule) and no merge driver of its own (`merge.<name>.*`).
+ */
+async function requirePlainMerge(local: LocalRepository): Promise<void> {
+  const drivers = await runGit(local, ['config', '--name-only', '--get-regexp', '^merge\\..+\\.']);
+  if (drivers.code !== 1)
+    throw new LocalGitFailure('the repository defines merge drivers of its own');
+  const where = await runGit(local, ['rev-parse', '--git-path', 'info/attributes']);
+  if (where.code !== 0) throw new LocalGitFailure('Git could not name the attributes file');
+  let rules = '';
+  try {
+    rules = readFileSync(resolve(local.repository, where.stdout.trim()), 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT')
+      throw new LocalGitFailure('the attributes file cannot be read');
+  }
+  if (rules.split(/\r?\n/u).some((line) => line.trim() !== '' && !line.trim().startsWith('#')))
+    throw new LocalGitFailure('the repository has attributes of its own');
+}
+
+/**
  * The merge tree of `base` and `head` (`git merge-tree --write-tree`). Exit 1 with a tree first is
  * a conflict; anything else that is not exit 0 with a tree fails.
  */
@@ -130,6 +167,7 @@ export async function mergeTree(
   head: string,
 ): Promise<MergeTree> {
   await requireCommits(local, base, head);
+  await requirePlainMerge(local);
   const answer = await runGit(local, [
     'merge-tree',
     '--write-tree',

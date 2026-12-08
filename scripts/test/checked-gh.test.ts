@@ -148,6 +148,8 @@ function fixture(
     runs?: readonly string[];
     /** The jobs answer of a run by its id. Default: a green `ci-gate`. */
     jobs?: (runId: number) => string;
+    /** The enqueue answer. Default: an entry at the head the call names. */
+    enqueueAnswer?: (head: string) => string;
   } = {},
 ): Fixture {
   const folder = mkdtempSync(path.join(tmpdir(), 'temrax-checked-gh-test-'));
@@ -200,6 +202,18 @@ function fixture(
         }
         calls.push({ args: ghArgs, files });
         return options.postStatus ?? 0;
+      },
+      runGhForAnswer(ghArgs) {
+        calls.push({ args: ghArgs, files: new Map() });
+        const head = ghArgs.find((argument) => argument.startsWith('head='))?.slice(5) ?? '';
+        return {
+          status: options.postStatus ?? 0,
+          stdout:
+            options.enqueueAnswer?.(head) ??
+            JSON.stringify({
+              data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } } } },
+            }),
+        };
       },
       renderMarkdown(text, target) {
         assert.deepEqual(target, { host: 'github.com', repository: 'o/r' });
@@ -1006,4 +1020,61 @@ test('submit through the launcher: its gate runs after the checks and the admiss
   assert.throws(() => red.submit({ base: BASE_TIP, run: () => void (ran = true) }), CommandRefused);
   assert.equal(ran, false);
   assert.ok(!enqueued(other) && !enqueued(red));
+});
+
+test('submit: every answer is read exactly; a doubled key, a malformed job or a foreign enqueue answer blocks', (t) => {
+  // A doubled member that would hide the gate record of the base's stage plan.
+  const doubled =
+    '{"schemaVersion":4,"delivery":{"stages":[{"component":"gate","stage":"observing"}]},' +
+    '"delivery":{"stages":[]}}';
+  const hidden = fixture(t, { readSubmit: () => submitAnswer({ baseRef: baseRef(doubled) }) });
+  assert.throws(() => hidden.run(SUBMIT), HookBlocked);
+  assert.equal(hidden.calls.length, 0);
+  // A doubled key, or a number not read exactly, in the GraphQL and REST answers themselves.
+  assert.throws(
+    () =>
+      readSubmitAnswer(submitAnswer().replace('"state":"OPEN"', '"state":"MERGED","state":"OPEN"')),
+    HookBlocked,
+  );
+  const rounded = fixture(t, {
+    runs: [runsAnswer(workflowRun()).replace('"run_number":100', '"run_number":100.0')],
+  });
+  assert.throws(() => rounded.run(SUBMIT), HookBlocked);
+  assert.ok(!enqueued(rounded));
+  // A malformed job beside a green `ci-gate` is no admission; its well-formed twin is.
+  const gate = { name: 'ci-gate', status: 'completed', conclusion: 'success' };
+  const malformed = fixture(t, {
+    jobs: () => JSON.stringify({ total_count: 2, jobs: [{}, gate] }),
+  });
+  assert.throws(() => malformed.run(SUBMIT), HookBlocked);
+  assert.ok(!enqueued(malformed));
+  const wellFormed = fixture(t, {
+    jobs: () =>
+      JSON.stringify({
+        total_count: 2,
+        jobs: [{ name: 'plan', status: 'completed', conclusion: null }, gate],
+      }),
+  });
+  assert.equal(wellFormed.run(SUBMIT), 0);
+  // The enqueue's answer must name the expected head; anything else is no submission.
+  for (const answer of [
+    JSON.stringify({
+      data: { enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: OTHER_COMMIT } } } },
+    }),
+    JSON.stringify({ data: null }),
+    JSON.stringify({
+      data: {
+        enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: COMMIT } }, extra: true },
+      },
+    }),
+    '',
+  ]) {
+    const f = fixture(t, { enqueueAnswer: () => answer });
+    assert.throws(() => f.run(SUBMIT), HookBlocked, answer);
+    assert.ok(enqueued(f));
+    assert.ok(!f.output.some((line) => /enqueued at the expected head/.test(line)));
+  }
+  const confirmed = fixture(t);
+  assert.equal(confirmed.run(SUBMIT), 0);
+  assert.ok(confirmed.output.some((line) => /enqueued at the expected head/.test(line)));
 });

@@ -83,6 +83,16 @@ test('read refuses a missing, closed or malformed pull request; a call that fail
     [{ headRefOid: undefined }],
     [{}, { mergeQueue: 'yes' }],
     [{}, { pullRequest: [] }],
+    // Another pull request than the one asked for, and fields nobody asked for.
+    [{ number: 8 }],
+    [{ number: '7' }],
+    [{ number: 7.5 }],
+    [{ number: undefined }],
+    [{ title: 'extra' }],
+    [{}, { owner: 'extra' }],
+    [{ baseRef: { target: { oid: TIP, abbreviatedOid: 'eeeeeee' } } }],
+    [{ mergeQueueEntry: { headCommit: { oid: HEAD }, position: 1 } }],
+    [{ state: 'MERGED', mergeCommit: { parents: { nodes: [{ oid: LANDED }] }, oid: LANDED } }],
   ];
   for (const [pull, repository] of malformed)
     await assert.rejects(
@@ -98,6 +108,8 @@ test('read refuses a missing, closed or malformed pull request; a call that fail
     JSON.stringify({ data: { repository: null }, errors: [{ type: 'FORBIDDEN' }] }),
     // A duplicate key is no exact answer.
     pullAnswer({}).replace('"state":"OPEN"', '"state":"OPEN","state":"MERGED"'),
+    // A field beside the data is no exact answer either.
+    JSON.stringify({ ...JSON.parse(pullAnswer({})), extensions: { cost: 1 } }),
   ])
     await assert.rejects(read(ok(stdout)), { reason: 'invalid_record' }, stdout);
   // Not found together with another error is no missing pull request.

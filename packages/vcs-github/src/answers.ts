@@ -1,6 +1,7 @@
 // The GraphQL texts of the GitHub adapter and the exact readers of their answers. An answer is read
-// field by field: a missing, extra-typed or malformed field refuses, and nothing of an answer is
-// used before it passed its reader. `docs/design/vcs-github.md` is the note.
+// field by field: every object must hold exactly the fields asked for, a missing, foreign,
+// duplicated or malformed field refuses, and nothing of an answer is used before it passed its
+// reader. `docs/design/vcs-github.md` is the note.
 import { AdapterRefusal } from '@temrax/core/vcs';
 import { decodeJsonText } from '@temrax/schema/json-text';
 
@@ -8,7 +9,7 @@ import { decodeJsonText } from '@temrax/schema/json-text';
 export const READ_QUERY =
   'query($owner: String!, $name: String!, $number: Int!, $target: String!) { ' +
   'repository(owner: $owner, name: $name) { mergeQueue(branch: $target) { id } ' +
-  'pullRequest(number: $number) { id state isDraft headRefOid baseRefName ' +
+  'pullRequest(number: $number) { id number state isDraft headRefOid baseRefName ' +
   'baseRef { target { oid } } mergeCommit { parents(first: 2) { nodes { oid } } } ' +
   'mergeQueueEntry { headCommit { oid } } } } }';
 
@@ -52,20 +53,29 @@ function isObject(value: unknown): value is Json {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-/** The JSON document of an answer, or `null` when the bytes are no JSON object at all. */
+/**
+ * The JSON document of an answer, or `null` when the bytes are no JSON object at all, hold a
+ * duplicated key or a value in the form of a secret. Numbers are plain JSON numbers.
+ */
 export function decodeAnswer(bytes: Uint8Array): Json | null {
   let text: string;
   try {
     text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
-  } catch {
-    return null;
-  }
-  try {
-    const document = decodeJsonText(text, ANSWER_LIMIT, () => invalid());
+    // The shared reader refuses duplicated keys and secret forms; its values are not used.
+    decodeJsonText(text, ANSWER_LIMIT, () => invalid());
+    const document: unknown = JSON.parse(text);
     return isObject(document) ? document : null;
   } catch {
     return null;
   }
+}
+
+/** The object's fields must be exactly `fields`: none missing, none foreign. */
+function exactly(object: Json, ...fields: readonly string[]): Json {
+  const own = Object.keys(object).sort();
+  if (own.length !== fields.length || [...fields].sort().some((key, at) => own[at] !== key))
+    throw invalid();
+  return object;
 }
 
 function member(object: Json, key: string): unknown {
@@ -98,9 +108,12 @@ function text(object: Json, key: string, pattern: RegExp): string {
  */
 export function isMissingPull(document: Json): boolean {
   const data = document.data;
-  if (!isObject(data) || !isObject(data.repository)) return false;
-  if (!Object.hasOwn(data.repository, 'pullRequest') || data.repository.pullRequest !== null)
+  if (Object.keys(document).some((key) => key !== 'data' && key !== 'errors')) return false;
+  if (!isObject(data) || Object.keys(data).join() !== 'repository') return false;
+  const repository = data.repository;
+  if (!isObject(repository) || Object.keys(repository).sort().join() !== 'mergeQueue,pullRequest')
     return false;
+  if (repository.pullRequest !== null) return false;
   const errors = document.errors;
   if (errors === undefined) return true;
   return (
@@ -108,13 +121,29 @@ export function isMissingPull(document: Json): boolean {
   );
 }
 
-/** Reads the answer of `READ_QUERY` exactly; any deviation is `invalid_record`. */
-export function readPullAnswer(document: Json): PlatformPull {
-  if (Object.hasOwn(document, 'errors')) throw invalid();
-  const repository = nested(nested(document, 'data'), 'repository');
+/** Reads the answer of `READ_QUERY` for pull request `id` exactly; any deviation is `invalid_record`. */
+export function readPullAnswer(document: Json, id: number): PlatformPull {
+  const repository = exactly(
+    nested(exactly(nested(exactly(document, 'data'), 'data'), 'repository'), 'repository'),
+    'mergeQueue',
+    'pullRequest',
+  );
   const queue = optional(repository, 'mergeQueue');
-  if (queue !== null && typeof member(queue, 'id') !== 'string') throw invalid();
-  const pull = nested(repository, 'pullRequest');
+  if (queue !== null && typeof member(exactly(queue, 'id'), 'id') !== 'string') throw invalid();
+  const pull = exactly(
+    nested(repository, 'pullRequest'),
+    'id',
+    'number',
+    'state',
+    'isDraft',
+    'headRefOid',
+    'baseRefName',
+    'baseRef',
+    'mergeCommit',
+    'mergeQueueEntry',
+  );
+  // The answer is about the pull request asked for, and no other.
+  if (member(pull, 'number') !== id) throw invalid();
   const state = member(pull, 'state');
   if (state !== 'OPEN' && state !== 'CLOSED' && state !== 'MERGED') throw invalid();
   const draft = member(pull, 'isDraft');
@@ -123,11 +152,14 @@ export function readPullAnswer(document: Json): PlatformPull {
   const mergeCommit = optional(pull, 'mergeCommit');
   let landedOn: string | null = null;
   if (mergeCommit !== null) {
-    const parents = member(nested(mergeCommit, 'parents'), 'nodes');
+    const parents = member(
+      exactly(nested(exactly(mergeCommit, 'parents'), 'parents'), 'nodes'),
+      'nodes',
+    );
     if (!Array.isArray(parents) || parents.length === 0 || parents.length > 2) throw invalid();
     const oids = parents.map((parent) => {
       if (!isObject(parent)) throw invalid();
-      return text(parent, 'oid', objectId);
+      return text(exactly(parent, 'oid'), 'oid', objectId);
     });
     landedOn = oids[0]!;
   }
@@ -138,9 +170,15 @@ export function readPullAnswer(document: Json): PlatformPull {
     draft,
     head: text(pull, 'headRefOid', objectId),
     branch: text(pull, 'baseRefName', branchName),
-    branchTip: baseRef === null ? null : text(nested(baseRef, 'target'), 'oid', objectId),
+    branchTip:
+      baseRef === null
+        ? null
+        : text(exactly(nested(exactly(baseRef, 'target'), 'target'), 'oid'), 'oid', objectId),
     landedOn,
-    queuedHead: entry === null ? null : text(nested(entry, 'headCommit'), 'oid', objectId),
+    queuedHead:
+      entry === null
+        ? null
+        : text(exactly(nested(exactly(entry, 'headCommit'), 'headCommit'), 'oid'), 'oid', objectId),
     queue: queue !== null,
   };
 }
@@ -148,9 +186,11 @@ export function readPullAnswer(document: Json): PlatformPull {
 /** The head the enqueue answer names, or `null` when the answer is anything else. */
 export function enqueuedHead(document: Json | null): string | null {
   try {
-    if (document === null || Object.hasOwn(document, 'errors')) return null;
-    const result = nested(nested(document, 'data'), 'enqueuePullRequest');
-    return text(nested(nested(result, 'mergeQueueEntry'), 'headCommit'), 'oid', objectId);
+    if (document === null) return null;
+    const data = exactly(nested(exactly(document, 'data'), 'data'), 'enqueuePullRequest');
+    const result = exactly(nested(data, 'enqueuePullRequest'), 'mergeQueueEntry');
+    const entry = exactly(nested(result, 'mergeQueueEntry'), 'headCommit');
+    return text(exactly(nested(entry, 'headCommit'), 'oid'), 'oid', objectId);
   } catch {
     return null;
   }

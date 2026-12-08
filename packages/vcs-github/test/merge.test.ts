@@ -193,6 +193,21 @@ test('an enqueue answer that names no entry at the head is read again', async (t
   await assert.rejects(adapter(other.runner, world.local).merge(request), {
     reason: 'wrong_state',
   });
+  // An enqueue answer at the head with a field nobody asked for is no exact answer: read again.
+  const foreign = platform({
+    read: () => ok(open),
+    enqueue: (head) =>
+      ok(
+        JSON.stringify({
+          data: {
+            enqueuePullRequest: { mergeQueueEntry: { headCommit: { oid: head } }, extra: 1 },
+          },
+        }),
+      ),
+  });
+  await assert.rejects(adapter(foreign.runner, world.local).merge(request), {
+    reason: 'wrong_state',
+  });
 });
 
 test('malformed requests refuse before any call; a platform that cannot answer throws', async (t) => {

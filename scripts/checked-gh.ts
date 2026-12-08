@@ -53,6 +53,7 @@ import {
   type SearchList,
 } from '../.githooks/lib/search-list.ts';
 
+import { parseExactJson } from './pinned-review.ts';
 import { renderedText, renderBody } from './rendered-markdown.ts';
 
 const TAG = 'checked-gh';
@@ -105,6 +106,11 @@ export interface MergingAccount {
 export interface GhSeams {
   /** Runs `gh` with these arguments in the working folder and returns its exit code. */
   runGh(args: readonly string[]): number;
+  /**
+   * Runs `gh` with these arguments and answers its exit code and standard output, which is read,
+   * not passed on: the enqueue, whose answer must name the expected head.
+   */
+  runGhForAnswer(args: readonly string[]): { readonly status: number; readonly stdout: string };
   /** The repository of the checkout's `origin`, which every call targets. */
   readTarget(): Target;
   renderMarkdown(text: string, target: Target): string;
@@ -525,7 +531,7 @@ function field(record: unknown, key: string): unknown {
 export function readSubmitAnswer(answer: string): SubmitState {
   let value: unknown;
   try {
-    value = JSON.parse(answer);
+    value = parseExactJson(answer);
   } catch {
     throw new HookBlocked('pull request state unknown (unexpected GraphQL answer)');
   }
@@ -607,7 +613,7 @@ function unexpected(what: string): HookBlocked {
 
 function parsed(answer: string, what: string): unknown {
   try {
-    return JSON.parse(answer);
+    return parseExactJson(answer);
   } catch {
     throw unexpected(what);
   }
@@ -696,9 +702,18 @@ export function admissionOf(
   const newest = [...runs].sort((a, b) => b.runNumber - a.runNumber)[0];
   if (newest === undefined)
     return { kind: 'pending', reason: 'no CI run for the expected head yet', url: undefined };
-  const gates = completeList(readJobs(newest.id), 'jobs', 'workflow job').filter(
-    (job) => field(job, 'name') === GATE_JOB,
-  );
+  const jobs = completeList(readJobs(newest.id), 'jobs', 'workflow job');
+  // Every job is read before the gate job is chosen: a malformed one blocks, never set aside.
+  for (const job of jobs) {
+    const conclusion = field(job, 'conclusion');
+    if (
+      typeof field(job, 'name') !== 'string' ||
+      typeof field(job, 'status') !== 'string' ||
+      (conclusion !== null && typeof conclusion !== 'string')
+    )
+      throw unexpected('workflow job');
+  }
+  const gates = jobs.filter((job) => field(job, 'name') === GATE_JOB);
   if (gates.length > 1) throw unexpected('workflow job');
   const gate = gates[0];
   if (gate === undefined)
@@ -760,9 +775,9 @@ export function gateStageOf(configuration: string | null): string | null {
   if (configuration === null) return null;
   let document: unknown;
   try {
-    document = JSON.parse(configuration);
+    document = parseExactJson(configuration);
   } catch {
-    throw new HookBlocked('the base configuration is no JSON');
+    throw new HookBlocked('the base configuration is no JSON read exactly');
   }
   if (typeof document !== 'object' || document === null || Array.isArray(document))
     throw new HookBlocked('the base configuration is no JSON object');
@@ -838,7 +853,7 @@ export function submitToQueue(
   }
   awaitAdmission(submit, state, target, seams);
   gated?.run(state);
-  return seams.runGh([
+  const answer = seams.runGhForAnswer([
     'api',
     'graphql',
     `--hostname=${target.host}`,
@@ -849,6 +864,35 @@ export function submitToQueue(
     '-f',
     `head=${submit.expectedHead}`,
   ]);
+  if (answer.status !== 0) return answer.status;
+  if (enqueuedHeadOf(answer.stdout) !== submit.expectedHead)
+    throw new HookBlocked(
+      'the enqueue answer does not name the expected head; read the queue before any retry',
+    );
+  seams.say('enqueued at the expected head');
+  return 0;
+}
+
+/** The head the enqueue answer's queue entry names, read exactly; null for any other answer. */
+export function enqueuedHeadOf(answer: string): string | null {
+  const only = (value: unknown, key: string): unknown =>
+    typeof value === 'object' &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.keys(value).join() === key
+      ? (value as Record<string, unknown>)[key]
+      : undefined;
+  let value: unknown;
+  try {
+    value = parseExactJson(answer);
+  } catch {
+    return null;
+  }
+  const head = only(
+    only(only(only(only(value, 'data'), 'enqueuePullRequest'), 'mergeQueueEntry'), 'headCommit'),
+    'oid',
+  );
+  return typeof head === 'string' && COMMIT.test(head) ? head : null;
 }
 
 function say(line: string): void {
@@ -890,6 +934,22 @@ function runGh(args: readonly string[], searchList: SearchList): number {
   relayOutput(result.stdout, process.stdout, searchList);
   relayOutput(result.stderr, process.stderr, searchList);
   return result.status ?? EXIT_REFUSED;
+}
+
+function runGhForAnswer(args: readonly string[]): { status: number; stdout: string } {
+  const result = spawnSync('gh', args, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    encoding: 'utf8',
+    env: GH_ENVIRONMENT,
+    maxBuffer: GH_OUTPUT_BYTES,
+    windowsHide: true,
+  });
+  if (result.error) {
+    throw new HookBlocked(
+      `gh could not run (${(result.error as NodeJS.ErrnoException).code ?? 'error'})`,
+    );
+  }
+  return { status: result.status ?? EXIT_REFUSED, stdout: result.stdout };
 }
 
 function readGh(args: readonly string[], what: string, input?: string): string {
@@ -1013,6 +1073,7 @@ function readMergingAccount(host: string): MergingAccount {
 export function hostSeams(searchList: SearchList): GhSeams {
   return {
     runGh: (ghArgs) => runGh(ghArgs, searchList),
+    runGhForAnswer,
     readTarget,
     readMergingAccount,
     renderMarkdown,
