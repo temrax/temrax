@@ -1,7 +1,8 @@
-// The review's outcome as a lasting fact (REQ-REVIEW-005): the verdict record, bound to everything
-// the review saw, written into the verdict store and read back exactly. The checks run in a fixed
-// order and the first that fails decides; each failure is a refusal with a structured reason
-// (REQ-CORE-012), and nothing is written on any. `docs/design/verdict-record.md` is the note.
+// The review's outcome as a lasting fact (REQ-REVIEW-005, -013): the verdict record of a review job
+// and the role result of a QA or role job, each bound to everything the job saw, written into its
+// store and read back exactly. The checks run in a fixed order and the first that fails decides;
+// each failure is a refusal with a structured reason (REQ-CORE-012), and nothing is written on any.
+// `docs/design/verdict-record.md` and `docs/design/review-command.md` are the notes.
 import { createHash } from 'node:crypto';
 import type { EffectiveConfig, EffectiveConfigV5 } from '@temrax/core/config';
 import {
@@ -17,6 +18,8 @@ import {
   governanceRecordDigest,
   GovernanceRecordRefusal,
   parseGovernanceRecord,
+  type GovernanceRecords,
+  type RoleResult,
   type Verdict,
 } from '@temrax/schema/governance';
 import type { Result } from '@temrax/schema';
@@ -24,14 +27,28 @@ import type { Assigned } from './types.ts';
 import { checkUsedProfile } from './used-profile.ts';
 import type {
   ReviewedPullRequest,
+  RoleResultInput,
+  RoleResultRead,
+  RoleResultWrite,
   VerdictInput,
   VerdictRead,
+  VerdictReadRefusalCode,
   VerdictRefused,
   VerdictRefusalCode,
   VerdictWrite,
 } from './verdict-types.ts';
 
-type FinishedReview = Extract<Result, { status: 'finished'; operation: 'review' }>;
+/** The two records a review job writes: a verdict, or the result of a QA or role job. */
+type ReviewKind = 'verdict' | 'role-result';
+type ReviewRecord = GovernanceRecords[ReviewKind];
+type FinishedJob = Extract<Result, { status: 'finished' }>;
+type FinishedReview = Extract<FinishedJob, { operation: 'review' }>;
+type FinishedReport = Extract<FinishedJob, { operation: 'qa' | 'role' }>;
+/** The parts a verdict and a role result share. */
+type ReviewParts = Pick<
+  Verdict,
+  'schemaVersion' | 'binding' | 'profile' | 'job' | 'readProfile' | 'team'
+>;
 
 function refused<C extends string>(
   code: C,
@@ -56,8 +73,8 @@ const storeDetail = (error: GovernanceStoreRefusal) => ({
   refusal: error.refusal,
 });
 
-/** One verdict per repository, pull request, role and round. */
-const sameRound = (left: Verdict, right: Verdict) =>
+/** One record of a kind per repository, pull request, role and round. */
+const sameRound = (left: ReviewRecord, right: ReviewRecord) =>
   left.binding.repository === right.binding.repository &&
   left.binding.pullRequest === right.binding.pullRequest &&
   left.binding.assignment.role === right.binding.assignment.role &&
@@ -79,7 +96,7 @@ const sameList = (left: readonly unknown[], right: readonly unknown[]) =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
 // The field on which the request binding, the assignment and the result's binding disagree.
-function mismatch(assigned: Assigned, request: ViewBinding, result: FinishedReview): string | null {
+function mismatch(assigned: Assigned, request: ViewBinding, result: FinishedJob): string | null {
   const bound = result.binding;
   const omissions = (list: ViewBinding['omissions']) =>
     list.map(
@@ -103,15 +120,14 @@ function mismatch(assigned: Assigned, request: ViewBinding, result: FinishedRevi
   return checks.find(([, holds]) => !holds)?.[0] ?? null;
 }
 
-function verdictOf(
+function reviewParts(
   input: VerdictInput,
-  result: FinishedReview,
+  result: FinishedJob,
   used: Verdict['profile']['used'],
-): Verdict {
+): ReviewParts {
   const { assigned, request, chain } = input;
   return {
     schemaVersion: 1,
-    kind: 'verdict',
     binding: {
       repository: input.repository,
       pullRequest: input.pullRequest,
@@ -143,7 +159,18 @@ function verdictOf(
     },
     readProfile: input.readProfile,
     team: null,
-    familyMode: assigned.familyMode,
+  };
+}
+
+function verdictOf(
+  input: VerdictInput,
+  result: FinishedReview,
+  used: Verdict['profile']['used'],
+): Verdict {
+  return {
+    ...reviewParts(input, result, used),
+    kind: 'verdict',
+    familyMode: input.assigned.familyMode,
     verdictLine: result.verdictLine,
     findings: {
       blocker: result.findings.blocker,
@@ -153,10 +180,23 @@ function verdictOf(
   };
 }
 
+function roleResultOf(
+  input: RoleResultInput,
+  result: FinishedReport,
+  used: Verdict['profile']['used'],
+): RoleResult {
+  return {
+    ...reviewParts(input, result, used),
+    kind: 'role-result',
+    operation: input.operation,
+    state: result.reportState,
+  };
+}
+
 // Claim 8 at the writing side: nothing is stored that the record reader would refuse.
-function readerRefusal(record: Verdict): string | null {
+function readerRefusal(record: ReviewRecord): string | null {
   try {
-    parseGovernanceRecord(canonicalGovernanceText(record), 'verdict');
+    parseGovernanceRecord(canonicalGovernanceText(record), record.kind);
     return null;
   } catch (error) {
     if (error instanceof GovernanceRecordRefusal) return error.code;
@@ -166,21 +206,22 @@ function readerRefusal(record: Verdict): string | null {
   }
 }
 
-/**
- * Writes the verdict of a finished review job into the verdict store, or refuses with a structured
- * reason and writes nothing. The same verdict again is idempotent; another verdict in a round that is
- * taken is refused.
- */
-export async function writeVerdict(
-  store: GovernanceStore<'verdict'>,
+type Written<R> = { status: 'written'; digest: string; record: R; repeated: boolean };
+
+// The checks and the write both kinds share; `build` makes the record of a finished job of
+// `operation`.
+async function writeRecord<K extends ReviewKind>(
+  store: GovernanceStore<K>,
   input: VerdictInput,
   config: EffectiveConfig,
-): Promise<VerdictWrite> {
+  operation: FinishedJob['operation'],
+  build: (result: FinishedJob, used: Verdict['profile']['used']) => GovernanceRecords[K],
+): Promise<Written<GovernanceRecords[K]> | VerdictRefused> {
   if (config.schemaVersion !== 5) return refused('review_unconfigured');
   const kinds = collisions(config);
   if (kinds.length > 0) return refused('ref_collision', { kinds });
   const result = input.job.result;
-  if (result.status !== 'finished' || result.operation !== 'review')
+  if (result.status !== 'finished' || result.operation !== operation)
     return refused('job_not_finished', {
       status: result.status,
       operation: result.operation,
@@ -191,13 +232,13 @@ export async function writeVerdict(
   const used = checkUsedProfile(input.assigned, input.chain);
   if (used.status === 'blocked')
     return refused(used.reason.code as VerdictRefusalCode, used.reason.detail);
-  const record = verdictOf(input, result, used.used);
+  const record = build(result, used.used);
   const refusal = readerRefusal(record);
   if (refusal !== null) return refused('invalid_record', { refusal });
   const digest = governanceRecordDigest(record);
   try {
     const added = await store.add(record, (stored) => {
-      // Any other verdict in the round refuses, also beside this one (the store's digest order
+      // Any other record in the round refuses, also beside this one (the store's digest order
       // decides nothing).
       const taken = stored.find(
         (entry) => entry.digest !== digest && sameRound(entry.record, record),
@@ -213,15 +254,79 @@ export async function writeVerdict(
   }
 }
 
+/**
+ * Writes the verdict of a finished review job into the verdict store, or refuses with a structured
+ * reason and writes nothing. The same verdict again is idempotent; another verdict in a round that is
+ * taken is refused.
+ */
+export async function writeVerdict(
+  store: GovernanceStore<'verdict'>,
+  input: VerdictInput,
+  config: EffectiveConfig,
+): Promise<VerdictWrite> {
+  return writeRecord(store, input, config, 'review', (result, used) =>
+    verdictOf(input, result as FinishedReview, used),
+  );
+}
+
+/**
+ * Writes the result of a finished QA or role job into the store of role results, with the same
+ * checks, codes and round rule as a verdict; its state is the report state the router read.
+ */
+export async function writeRoleResult(
+  store: GovernanceStore<'role-result'>,
+  input: RoleResultInput,
+  config: EffectiveConfig,
+): Promise<RoleResultWrite> {
+  return writeRecord(store, input, config, input.operation, (result, used) =>
+    roleResultOf(input, result as FinishedReport, used),
+  );
+}
+
 const byRoleAndRound = (
-  a: StoredGovernanceRecord<'verdict'>,
-  b: StoredGovernanceRecord<'verdict'>,
+  a: StoredGovernanceRecord<ReviewKind>,
+  b: StoredGovernanceRecord<ReviewKind>,
 ) => {
   const left = a.record.binding.assignment;
   const right = b.record.binding.assignment;
   if (left.role !== right.role) return left.role < right.role ? -1 : 1;
   return left.round - right.round;
 };
+
+// The records of one pull request, read exactly, sorted by role and round.
+async function readRecords<K extends ReviewKind>(
+  store: GovernanceStore<K>,
+  subject: ReviewedPullRequest,
+): Promise<
+  { status: 'read'; records: StoredGovernanceRecord<K>[] } | VerdictRefused<VerdictReadRefusalCode>
+> {
+  let stored: readonly StoredGovernanceRecord<K>[];
+  try {
+    stored = await store.list();
+  } catch (error) {
+    if (error instanceof GovernanceStoreRefusal)
+      return refused('store_refused', storeDetail(error));
+    throw error;
+  }
+  const records = stored
+    .filter(
+      ({ record }) =>
+        record.binding.repository === subject.repository &&
+        record.binding.pullRequest === subject.pullRequest,
+    )
+    .sort(byRoleAndRound);
+  // The writer stores one record per role and round; two were not both written by it.
+  const conflict = records.findIndex(
+    (entry, index) => index > 0 && sameRound(records[index - 1]!.record, entry.record),
+  );
+  if (conflict > 0)
+    return refused('round_conflict', {
+      role: records[conflict]!.record.binding.assignment.role,
+      round: records[conflict]!.record.binding.assignment.round,
+      digests: [records[conflict - 1]!.digest, records[conflict]!.digest],
+    });
+  return { status: 'read', records };
+}
 
 /**
  * The verdicts of one pull request, read exactly, sorted by role and round. A store that holds a
@@ -231,30 +336,15 @@ export async function readVerdicts(
   store: GovernanceStore<'verdict'>,
   subject: ReviewedPullRequest,
 ): Promise<VerdictRead> {
-  let stored: readonly StoredGovernanceRecord<'verdict'>[];
-  try {
-    stored = await store.list();
-  } catch (error) {
-    if (error instanceof GovernanceStoreRefusal)
-      return refused('store_refused', storeDetail(error));
-    throw error;
-  }
-  const verdicts = stored
-    .filter(
-      ({ record }) =>
-        record.binding.repository === subject.repository &&
-        record.binding.pullRequest === subject.pullRequest,
-    )
-    .sort(byRoleAndRound);
-  // The writer stores one verdict per role and round; two were not both written by it.
-  const conflict = verdicts.findIndex(
-    (entry, index) => index > 0 && sameRound(verdicts[index - 1]!.record, entry.record),
-  );
-  if (conflict > 0)
-    return refused('round_conflict', {
-      role: verdicts[conflict]!.record.binding.assignment.role,
-      round: verdicts[conflict]!.record.binding.assignment.round,
-      digests: [verdicts[conflict - 1]!.digest, verdicts[conflict]!.digest],
-    });
-  return { status: 'read', verdicts };
+  const read = await readRecords(store, subject);
+  return read.status === 'read' ? { status: 'read', verdicts: read.records } : read;
+}
+
+/** The role results of one pull request, read as the verdicts are. */
+export async function readRoleResults(
+  store: GovernanceStore<'role-result'>,
+  subject: ReviewedPullRequest,
+): Promise<RoleResultRead> {
+  const read = await readRecords(store, subject);
+  return read.status === 'read' ? { status: 'read', results: read.records } : read;
 }

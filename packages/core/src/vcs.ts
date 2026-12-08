@@ -16,6 +16,14 @@ export type MergeRequest = RevisionPair & Readonly<{ tree: string }>;
 export type MergeOutcome = 'merged' | 'enqueued';
 export type MergeResult = Readonly<{ outcome: MergeOutcome; pull: PullRequest }>;
 
+/**
+ * A review report for a request (REQ-REVIEW-007): the head it was written for, the digest of the
+ * record it reports, and its text. A reader sees the text; records alone decide, never a report.
+ */
+export type ReviewReport = Readonly<{ head: string; record: string; body: string }>;
+/** `repeated`: the record was reported before; the first text stays. */
+export type ReportReceipt = Readonly<{ repeated: boolean }>;
+
 export interface Vcs {
   openDraft(pair: RevisionPair): Promise<PullRequest>;
   read(id: number): Promise<PullRequest>;
@@ -25,6 +33,11 @@ export interface Vcs {
    * the target; a refusal changes neither the target branch nor the request.
    */
   merge(request: MergeRequest): Promise<MergeResult>;
+  /**
+   * Publishes a review report on the request. Refuses an unknown request, a report for another head
+   * than the request's head now and a malformed report; a record reported before changes nothing.
+   */
+  report(id: number, report: ReviewReport): Promise<ReportReceipt>;
 }
 
 export type RefusalReason =

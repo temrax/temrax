@@ -3,21 +3,22 @@ import type { Host } from './host.ts';
 import { observe } from './observe.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
 import type { ExitCode } from './outcome.ts';
+import { reviewCommand } from './review.ts';
 import { route } from './route.ts';
 import { slot } from './slot.ts';
 import { verify } from './verify.ts';
 
-// The commands of the primary contract. `route`, `doctor`, `observe`, `slot` and `verify` exist
-// in this phase; the others belong to later phases and answer with a structured refusal instead of a
-// placeholder result.
+// The commands of the primary contract. `route`, `doctor`, `observe`, `slot`, `verify` and
+// `review` exist in this phase; the others belong to later phases and answer with a structured
+// refusal instead of a placeholder result.
 const COMMANDS = {
   route,
   doctor,
   observe,
   slot,
   verify,
+  review: reviewCommand,
   gate: null,
-  review: null,
   render: null,
 } as const;
 
@@ -35,9 +36,10 @@ export const USAGE = [
   '  observe  journal the telemetry of a repository on this host and write its report',
   '  slot     run a command in a load slot or the exclusive window; status, cancel, reap, release',
   '  verify   plan, approve, run; recheck; the aggregate run; the CI shard job',
+  '  review   status and run: the round of a role on a pull request, its record and report',
   '',
   'Commands of later phases (refused with command_not_in_phase):',
-  '  gate, review, render',
+  '  gate, render',
   '',
   'See the CLI documentation of the temrax package for every option and exit code.',
 ].join('\n');

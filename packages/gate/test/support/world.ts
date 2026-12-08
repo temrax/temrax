@@ -15,6 +15,7 @@ import { parseVerifyRecord } from '@temrax/schema/verify';
 import type { ContractHead, ContractHeadV1, ContractHeadV2, Surface } from '@temrax/schema/verify';
 import type {
   ContractInput,
+  GateValidity,
   JudgementInput,
   Landing,
   ReadProfileStanding,
@@ -292,7 +293,7 @@ export const unaccepted: ReadProfileStanding = { counts: false, reason: 'non_str
 /** A received record with its digest and the composition's answers. */
 export function received<R extends Verdict | RoleResult>(
   record: R,
-  answers: { validity?: Validity; standing?: ReadProfileStanding } = {},
+  answers: { validity?: GateValidity; standing?: ReadProfileStanding } = {},
 ): Received<R> {
   return {
     digest: governanceRecordDigest(record),

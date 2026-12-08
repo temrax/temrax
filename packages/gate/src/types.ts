@@ -1,4 +1,4 @@
-import type { Validity } from '@temrax/review';
+import type { ReadProfileStanding, Validity } from '@temrax/review';
 import type { Acceptance, BlockReason, RoleResult, Verdict } from '@temrax/schema/governance';
 import type { ContractHead } from '@temrax/schema/verify';
 
@@ -88,13 +88,8 @@ export interface VerifyInput {
   readonly recheck: RecheckAnswer;
 }
 
-/**
- * The answer of `readProfileStanding` of `@temrax/review` on the record's read profile. A local copy
- * of that type until the review package exports it; then it is imported from there.
- */
-export type ReadProfileStanding =
-  | { readonly counts: true; readonly disclosure: 'non-strict-read-review' | null }
-  | { readonly counts: false; readonly reason: 'non_strict_unaccepted' };
+/** The answer of `readProfileStanding` of `@temrax/review` on the record's read profile. */
+export type { ReadProfileStanding };
 
 /**
  * The answer of `verdictValidity` of `@temrax/review` on a record's binding, or `unknown` when the

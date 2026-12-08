@@ -1,10 +1,21 @@
-export { assignReview } from './assignment.ts';
+export { assignReview, releasedPaths } from './assignment.ts';
 export { checkUsedProfile } from './used-profile.ts';
 export { eligibleUse } from './use.ts';
 export type { IneligibleCause, RecordedUse, UseEligibility } from './use.ts';
 export { MAX_AUTHORS } from './input.ts';
-export { readVerdicts, writeVerdict } from './verdict.ts';
+export { readRoleResults, readVerdicts, writeRoleResult, writeVerdict } from './verdict.ts';
 export { verdictValidity } from './validity.ts';
+export { domainAnswer, readProfileStanding, recordReasons, verdictOutcome } from './outcome.ts';
+export type {
+  DomainAnswer,
+  DomainBlockCode,
+  ReadProfileStanding,
+  VerdictOutcome,
+} from './outcome.ts';
+export { planRound, scopeBlock, scopedPrompt } from './round.ts';
+export type { NewestRecord, RoundInput, RoundPlan } from './round.ts';
+export { LOCALES, recordDisclosures, renderReport } from './report.ts';
+export type { Locale, ReportDisclosure, ReportInput } from './report.ts';
 export type {
   Assigned,
   Assignment,
@@ -25,6 +36,11 @@ export type {
 export type {
   CurrentReview,
   ReviewedPullRequest,
+  RoleResultInput,
+  RoleResultRead,
+  RoleResultsRead,
+  RoleResultWrite,
+  RoleResultWritten,
   StaleCause,
   StaleReason,
   Validity,

@@ -57,3 +57,29 @@ round, and refuses the whole read when the store holds a record it did not write
 unchanged and no base change touches a file of the view; otherwise it is `stale`, with the paths the
 same role reviews again. The store is the port of `@temrax/core/governance-store`; the entry layer
 passes in `gitGovernanceStore` from `@temrax/verify`.
+
+## Role results
+
+`writeRoleResult(store, input, config)` writes the result of a finished QA or role job into the
+store of role results (`refs/temrax/results`) with the verdict's checks, codes and round rule; its
+`state` is the report state the router read, so a finished job whose state blocks is written and
+blocks. `readRoleResults(store, { repository, pullRequest })` reads them as the verdicts are read.
+`verdictValidity` reads the binding of either record.
+
+## The answer, the rounds and the report
+
+The [design note](../../docs/design/review-command.md) describes these pure functions:
+
+- `verdictOutcome(verdict, fixLevels)`: `approve` only for an approval without a finding of a
+  severity in `review.fixLevels`.
+- `readProfileStanding(readProfile, settings)`: a `strict` record counts; a `non-strict` one only
+  with `review.acceptNonStrict`, and then discloses `non-strict-read-review`. The command and the
+  gate use this one rule.
+- `recordReasons(record, settings)` and `domainAnswer(reasons, effectLevel)`: why a record blocks,
+  and whether that blocks under the verdict's effect level (`observing` never blocks and says
+  `wouldBlock`).
+- `planRound(input)`: the next round of a role on a pull request, its required items and delta, or
+  `current` while the newest record is effective, or `rounds_exhausted`. `scopeBlock` and
+  `scopedPrompt` name the round in the request.
+- `renderReport(input)` and `recordDisclosures`: the report text in English or German display
+  labels; the records keep the English identifiers.

@@ -2,7 +2,7 @@
 // base change touches a file of the view. Otherwise the same role reviews the delta. Pure: the
 // caller reads the current state from Git and the router. `docs/design/verdict-record.md` is the
 // note.
-import type { Verdict } from '@temrax/schema/governance';
+import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import type { CurrentReview, StaleCause, Validity } from './verdict-types.ts';
 
 /** Sorted by JavaScript string order (UTF-16 code units), without duplicates. */
@@ -20,8 +20,14 @@ function viewDelta(recorded: readonly string[], current: readonly string[]): str
   return sortedUnique(changed.length > 0 ? changed : current);
 }
 
-/** Whether a verdict is still effective for the pull request now, or stale with its delta. */
-export function verdictValidity(verdict: Verdict, current: CurrentReview): Validity {
+/**
+ * Whether a verdict or a role result is still effective for the pull request now, or stale with its
+ * delta; only the record's binding is read.
+ */
+export function verdictValidity(
+  verdict: Pick<Verdict | RoleResult, 'binding'>,
+  current: CurrentReview,
+): Validity {
   const { binding } = verdict;
   const reasons: StaleCause[] = [];
   if (current.head !== binding.head)

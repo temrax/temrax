@@ -264,6 +264,18 @@ Read each identifier in the field that owns it. For example, a pull request can 
 | `passed`          | bestanden              | The independent oracle's check succeeded. The CI adapter also uses this identifier for a successful check. |
 | `failed`          | fehlgeschlagen         | The independent oracle's check failed. The CI adapter also uses this identifier for a failed check.        |
 
+### Finding severities, read profiles and disclosures
+
+| Identifier               | German display                  | Meaning                                                                                   |
+| ------------------------ | ------------------------------- | ----------------------------------------------------------------------------------------- |
+| `blocker`                | Blocker                         | A finding that stops the change; fixed before the next round.                             |
+| `major`                  | schwerwiegend                   | A serious finding; fixed before the next round by default.                                |
+| `minor`                  | geringfügig                     | A small finding; listed, and fixed only where `review.fixLevels` names it.                |
+| `strict`                 | strikt                          | The reviewer could read only the bound view.                                              |
+| `non-strict`             | nicht strikt                    | The reviewer ran under its client's own read-only mode.                                   |
+| `non-strict-read-review` | Review mit nicht striktem Lesen | A non-strict review the repository allowed explicitly; the weaker guarantee is disclosed. |
+| `same-family-review`     | Review derselben Familie        | A first review by a model of the authors' family under the explicit single-family mode.   |
+
 ### Adapter states
 
 | Identifier | German display | Meaning                                                              |

@@ -1,0 +1,150 @@
+# Design note: findings, rounds, results, the report and `temrax review`
+
+Scope: the review as a product on one seat. REQ-REVIEW-007 (the single-seat part), -008 (in part),
+-009 (the part version 1 accepts in this milestone), -010, -013; REQ-CORE-005 for `review`;
+REQ-PROD-002 for `review`; REQ-CORE-012. It builds on the [review assignment](review-assignment.md)
+(who reviews), the [verdict record](verdict-record.md) (the verdict, its store and its validity) and
+the [governance records](governance-records.md) (the record schemas). Not here: the gate's required
+set and judgement, merging, the platform adapter, and the rendered review brief.
+
+## Placement
+
+- `@temrax/review` (register row 7) holds pure functions and writes only through the store port of
+  `@temrax/core/governance-store`: the outcome of a verdict, the round plan, `readProfileStanding`,
+  `writeRoleResult` and `readRoleResults`, and the report text.
+- `@temrax/router` exports `findingLines(text)`; `countFindings` is derived from it and counts
+  exactly as before.
+- `@temrax/core/vcs` gains `Vcs.report`; `@temrax/vcs-local` implements it.
+- The CLI composes them: `temrax review status` and `temrax review run`. The router job runner of
+  `temrax route` is shared, and `route` behaves as before.
+
+## Findings and the verdict line
+
+The severities `blocker`, `major` and `minor` and the verdict line (`VERDICT: APPROVE` or
+`VERDICT: REQUEST_CHANGES`) are the router's fixed English identifiers. The verdict record keeps the
+result's counts per severity; no finding text enters a record. An answer without a canonical verdict
+line (missing, only in prose, or contradictory) is a blocked router result: nothing is written, the
+command exits 2, and it never reads as an approval.
+
+The outcome of a verdict is `approve` exactly when its line is `VERDICT: APPROVE` and it counts no
+finding of a severity in `review.fixLevels`; otherwise it is `changes`. A finding of a severity outside
+`fixLevels` is listed in the report and needs no fix.
+
+The report lists the answer's finding lines by severity. Its labels come from a fixed table in
+English and German (the [glossary](../glossary.md) displays), chosen by `--locale` (`en` by default).
+REQ-REVIEW-008 is delivered in part: no configuration version so far has an owner-language field or
+finding patterns, and the verdict reading stays fixed on purpose, so that no repository pattern
+decides what reads as an approval. Configurable patterns and an owner-language setting wait for the
+configuration version after version 5.
+
+## Rounds and the delta review
+
+The command numbers the rounds of each role on a pull request, per record kind, from its store:
+
+- No record of the role: round 1, whose scope is the changed items of the view.
+- The newest record of the role is effective for the pull request now (`verdictValidity`): no job
+  runs. The command answers `current` with that record's outcome, so a rerun on the same pair never
+  opens a round.
+- The newest record is stale: round n + 1, by the same role, on the new pair. A round above
+  `review.rounds` is `rounds_exhausted`, a domain block without a job.
+
+The scope of round n + 1 is the view items of the stale record's delta paths, or every changed item
+when none of them is in the new view. A round below the last also takes every changed item; the last
+round (`n + 1 = review.rounds`) takes the delta alone when `review.shortCheck` is set, and the delta
+and every changed item when it is not. The scope is bound as the request's required items, and a fixed
+English block that names the round, the round limit and the scope items is appended to the caller's
+prompt, so the bound request names what to review.
+
+The plan of a round to review names its round, its scope (sorted view items), its delta and whether
+it is a short check. The delta is the stale record's delta paths as paths, sorted and without
+duplicates, whether or not they are in the new view; it is empty in round 1. A round is a short check
+only when its scope is the delta's own view items: the last round under `review.shortCheck` that
+falls back to every changed item, because none of the delta paths is in the new view, is no short
+check, so the reviewer is never told to review only the fixes while the scope holds every change.
+
+A job that does not finish writes nothing, so its round stays free for a rerun. Two runs that take
+the same round meet the writer's `round_taken`.
+
+A role with the policy `other-model` (such as `review.second.role`) takes its first review from the
+newest verdict of the role `--first-role` names; without the option, from the one `other-family`
+role with a verdict on the pull request. Several such roles are `first_review_ambiguous`; none leaves
+the first review absent, which the assignment refuses. Whether a risk tag requires the second review
+is part of the gate's required set.
+
+## Observing
+
+The effect level is `mergeGovernance.verdict.effectLevel` of the base configuration. Observing writes
+the record and the report exactly as required does; a domain block then exits 0 with `wouldBlock:
+true` and its reasons. The technical exit codes stay. There is no switch on the command line.
+
+## QA and role results
+
+`writeRoleResult(store, input, config)` and `readRoleResults(store, pullRequest)` mirror the verdict
+writer and reader on the store of `role-result` records (`refs/temrax/results`): the same checks in
+the same order, the same refusal codes and the same round rule, with `operation` and `state` (the
+router's `reportState`) in place of the family mode, the verdict line and the counts. They share the
+verdict writer's binding code, and `verdictValidity` accepts the binding of either record. The
+command runs the operations `review` and `role`; `qa` is refused `qa_not_available`, as in `route`.
+
+The read profile of a job is `non-strict` when any of its attempts ran on an adapter with non-strict
+confinement, and `strict` otherwise. `readProfileStanding(readProfile, settings)` is the one rule for
+the command and the gate:
+
+- `strict`: the record counts.
+- `non-strict` with `review.acceptNonStrict`: the record counts and discloses
+  `non-strict-read-review`.
+- `non-strict` without it: the record does not count (`non_strict_unaccepted`), a domain block.
+
+The record is written in every case and names its read profile.
+
+## The report
+
+`Vcs.report(id, { head, record, body })` answers `{ repeated }`. `vcs-local` keeps one blob
+`<record digest>.md` per report in a tree at `refs/temrax/reports/<id>`, beside its `pulls` and
+`revisions`, moved by compare-and-set. It refuses an unknown request (`missing_pr`), a report for
+another head than the request's head now (`head_mismatch`) and a malformed report (`invalid_input`);
+a record reported before answers `repeated` and keeps the first body.
+
+The body names the outcome or state, the role, the round, the pair, the used profile, the read profile,
+the disclosures, the effect level, the counts per severity and the finding lines. The gate never reads
+a report: records alone decide. A report that fails after its record was written exits 2
+(`report_failed`); a rerun takes the `current` path and reports from the record alone.
+
+## The command
+
+`temrax review status` reads and runs no job: the role's records on the pull request, the validity of
+the newest, and the next round with its scope. `temrax review run` takes `--repository` (the bare
+repository of `vcs-local`), `--pull-request`, `--repository-name` (`owner/name`), `--role`,
+`--authors` (the declaration file), `--prompt-file` and `--result`, and optionally `--answer`,
+`--operation`, `--first-role`, `--locale`, `--route`, `--read-confinement` and the client options of
+`route`.
+
+Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
+commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,
+models, review and merge governance sections, so a base whose version-5 file holds only those is
+enough (REQ-PROD-002).
+
+The exit codes are those of `route`: 0 the answer passes, or observing; 1 a domain block; 2 a blocked
+job, a refused write or a failed report; 3 a refusal before any job (an option, the configuration or
+`review_unconfigured`, the authors file, the adapter's read, a blocked assignment); 4 an unexpected
+failure. The command writes one JSON line.
+
+## Trust boundaries
+
+External, read exactly: the arguments; the authors file (the strict JSON reader) and the prompt file
+(exact UTF-8); the base configuration (the loader); Git objects and refs (the store and `vcs-local`);
+the reviewer's answer (the router's readers). Internal, trusted and out of scope: values passed
+between Temrax modules.
+
+## Evidence
+
+A refusal and its twin for each case: the finding count per severity in record, output and report; a
+verdict line missing or malformed (blocked, never an approval); observing records without blocking; a
+`non-strict` result with and without the repository's allowance; every written record read back by
+its version-1 reader; a stale verdict leading to a delta review by the same role; and `temrax review`
+with a configuration that sets up only review. A counter-test with an oracle written by a separate
+author from this note only decides rounds, validity, effect level, read profile and allowance, and
+the counts per severity.
+
+**Follow-up.** No configuration check refuses an observation namespace equal to a ref name of
+`vcs-local` (`pulls`, `revisions`, `reports`); a reserved list is a later change.
