@@ -404,6 +404,12 @@ shows the refusal and its twin, the rule change itself is the repository's ordin
   unexpected-failure exit and the gate stays closed (recovery case 1); the order of the checks before
   the ancestry check in `temrax gate`; no configuration check refuses an observation namespace equal
   to a `vcs-local` ref name. Each is listed in the pull request that found it and none opens the gate.
+- **Five minors of `vcs-github` and the launcher**, listed in [pull request 149](https://github.com/temrax/temrax/pull/149)
+  and not fixed: `scripts/pinned-gate.ts` passes `--gh` to the gate but makes its own platform calls
+  with `gh` from the search path; a failed or malformed first read of the launcher exits 2 without
+  the launcher's refusal line; `isMissingPull` does not check the value of `mergeQueue`; the tag
+  advertisement reader skips blank lines; the duplicate-key case in `read.test.ts` also fails for
+  another reason. None opens the gate.
 
 ## Partial acceptances
 
