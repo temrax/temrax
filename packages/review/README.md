@@ -1,9 +1,11 @@
-# Review assignment
+# Review
 
 `@temrax/review` decides who may review what before any review job runs, above the router. It turns
 the family rule into mechanics: by default the first code review comes from a model family other
-than every author's. It reads no files, starts no process and writes nothing. The design note is
-[`docs/design/review-assignment.md`](../../docs/design/review-assignment.md).
+than every author's. It then records the review's outcome as an immutable verdict and decides
+whether a verdict still counts. It reads no files and starts no process: the verdict store is passed
+in. The design notes are [`docs/design/review-assignment.md`](../../docs/design/review-assignment.md)
+and [`docs/design/verdict-record.md`](../../docs/design/verdict-record.md).
 
 ## Assignment
 
@@ -39,3 +41,19 @@ is marked `same-family-review` and ranks after every entry of another family.
 `checkUsedProfile(assigned, { requested, switches })` checks the router's switch chain and answers
 the profile the job ended on, with its mark, when the requested profile and that profile are both
 eligible. A fallback to an ineligible profile is `blocked` (`fallback_ineligible`).
+
+## The verdict
+
+`writeVerdict(store, input, config)` writes the verdict of a finished review job into the verdict
+store (`refs/temrax/verdicts`), bound to the base, head, view, diff, request, attachments,
+omissions, author set, role, round, model profile with every fallback, and job result. It refuses
+with a structured reason and writes nothing when the configuration is older than version 5, a
+governance ref collides with a configured ref, the job did not finish, its parts disagree, the used
+profile is not eligible, or another verdict holds the round; the same verdict again changes nothing.
+`readVerdicts(store, { repository, pullRequest })` lists a pull request's verdicts by role and
+round, and refuses the whole read when the store holds a record it did not write.
+
+`verdictValidity(verdict, current)` keeps a verdict effective only while the head and the view are
+unchanged and no base change touches a file of the view; otherwise it is `stale`, with the paths the
+same role reviews again. The store is the port of `@temrax/core/governance-store`; the entry layer
+passes in `gitGovernanceStore` from `@temrax/verify`.

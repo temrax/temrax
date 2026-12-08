@@ -110,7 +110,8 @@ test('admit sees the stored records before each attempt; its throw ends the writ
   const { toy, store } = world(t);
   const seen: string[][] = [];
   await store.add(verdict, (stored) => seen.push(stored.map((entry) => entry.digest)));
-  assert.deepEqual(seen, [[]]);
+  // A copy: the assertion would narrow the list's own type to its value.
+  assert.deepEqual([...seen], [[]]);
   const tip = tipOf(toy);
 
   const stop = new Error('not admitted');

@@ -196,7 +196,7 @@ test('a request binding, assignment and result that disagree are refused with th
   const other = 'f'.repeat(64);
   const resultWith = (binding: Record<string, unknown>) => {
     const job = finishedJob(request);
-    const result = job.result as { binding: Record<string, unknown> };
+    const result = job.result as unknown as { binding: Record<string, unknown> };
     return { ...job, result: { ...result, binding: { ...result.binding, ...binding } } } as never;
   };
   const cases: readonly (readonly [string, VerdictInput])[] = [
