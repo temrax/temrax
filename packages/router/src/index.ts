@@ -132,5 +132,11 @@ export {
   writeResultFile,
 } from './result.ts';
 export type { Binding, DispatchedInput, ResultHead } from './result.ts';
-export { countFindings, parseReportState, parseVerdict } from './verdict.ts';
-export type { FindingCounts, Verdict, VerdictReading } from './verdict.ts';
+export { countFindings, findingLines, parseReportState, parseVerdict } from './verdict.ts';
+export type {
+  FindingCounts,
+  FindingLine,
+  Severity,
+  Verdict,
+  VerdictReading,
+} from './verdict.ts';

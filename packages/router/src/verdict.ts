@@ -164,13 +164,28 @@ const FINDING = new RegExp(
   'iu',
 );
 
-export function countFindings(text: string | null): FindingCounts {
-  const counts = { blocker: 0, major: 0, minor: 0 };
+export type Severity = keyof FindingCounts;
+
+/** One finding of an answer: its severity and its line as the answer wrote it. */
+export interface FindingLine {
+  readonly severity: Severity;
+  readonly line: string;
+}
+
+// Every finding of an answer in answer order, read by the rule above; a report lists them.
+export function findingLines(text: string | null): FindingLine[] {
+  const found: FindingLine[] = [];
   for (const line of proseLines(text ?? '')) {
     const severity = (FIELD_FINDING.exec(line) ?? FINDING.exec(line))?.[1]?.toLowerCase() as
-      keyof FindingCounts | undefined;
-    if (severity) counts[severity] += 1;
+      Severity | undefined;
+    if (severity) found.push({ severity, line });
   }
+  return found;
+}
+
+export function countFindings(text: string | null): FindingCounts {
+  const counts = { blocker: 0, major: 0, minor: 0 };
+  for (const { severity } of findingLines(text)) counts[severity] += 1;
   return counts;
 }
 
