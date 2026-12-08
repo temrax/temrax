@@ -23,6 +23,13 @@ The inputs are read at `--base`, exactly, as before: the pin tag of `temrax.pin.
 | `observing` or `required`              | version 5     | `pin-1` … `pin-7` | refused `pin_without_review`                  |
 | `observing` or `required`              | version 5     | `pin-8` or later  | review                                        |
 
+The rows are read in this order. A `review` record is an object of the list whose `component` is
+`review`. "None" also covers a configuration or `delivery` that is no object, a stage plan that is
+no list, a last `review` record whose `stage` is no text, and any text other than `observing` and
+`required`: only those two exact texts name the review path. Records of other components and
+earlier `review` records do not count. "Version 5" is the number 5 exactly (a text `"5"` is not).
+The pin tag has the pin form (`pin-` and a number from 1, checked before); its number decides.
+
 Both paths keep the router-stage check, the cross-family allow-list, the slots stage and every check
 of the tool checkout. The candidate and working trees are never read for the decision. The first pin
 of the review path must contain this change, since its tool runs `temrax review run --vcs github`.
@@ -44,8 +51,11 @@ The starter builds the argument list itself:
   review path it must exist (`gh_missing`).
 - The records repository is `--repository`; the procedure names the main folder, as for
   `temrax gate --vcs github` (a worktree of it writes the same refs). `owner/name` comes from the
-  `origin` URL of `--repository` in the forms the checked command reads, on github.com only, else
-  `origin_not_github`.
+  `origin` URL of `--repository` in the form the checked command reads, after trimming white space:
+  `https://`, `ssh://git@` or `git@`; a host of letters, digits, dots and hyphens; `/` or `:`; the
+  owner; `/`; the name; then optionally `.git` and optionally `/`, nothing else. Owner and name are
+  letters, digits, `_`, `.` and `-`; a trailing `.git` is not part of the name. The host must be
+  `github.com` (compared without case). Anything else, or no `origin`, refuses `origin_not_github`.
 - The review command reads its configuration at the platform's base tip, the starter at `--base`;
   they differ only across a change of the stage plan, where the command's own refusals hold. Nothing
   falls back to route.
@@ -70,17 +80,20 @@ The starter writes `<out>/authors.json` before the review command starts:
 }
 ```
 
-The family is the one family of the author's provider among the base's model profiles; none or
-several refuse `author_family_unknown`. The candidate binds the set: a platform head other than
+The family is the one family of the author's provider (`anthropic` for a Claude author, `openai`
+for a Codex author) among the base's model profiles: the `family` values of the entries of `models`
+that are objects with that `provider`. No such entry, two different values, or a value that is no
+text refuses `author_family_unknown`; entries of other providers do not count. The candidate binds the set: a platform head other than
 `--candidate` is refused by the assignment (`authors_unbound`) before any job. That the declaration
 is true (the model, and no other author) stays a text rule in single-user mode.
 
 ## No silent fallback
 
 On the review path the starter never starts route. Its own refusals exit 3 before any slot or model
-call. The review command's exit is the starter's exit; a command that cannot start, or exits 2, 3 or
-4 (with `--check`: any exit but 0), adds the line `{"starter":"review_path_failed","exit":<n>}`.
-Exit 1 is the review's answer, not a failure of the path. `starter.json` records `path`, the
+call. The review command's exit is the starter's exit (4 when it cannot start); any exit but 0 and 1
+(with `--check`: any exit but 0) adds the line `{"starter":"review_path_failed","exit":<n>}` and
+`failure: "review_path_failed"`. Exit 1 is the review's answer, not a failure of the path. On the
+route path no exit is such a failure. `starter.json` records `path`, the
 deciding inputs (`decision`), the pull request, the author model, the authors file, both argument
 lists, the exit and `failure`.
 

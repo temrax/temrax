@@ -484,6 +484,18 @@ export function authorFamily(config: unknown, author: Author): string {
   return family;
 }
 
+/**
+ * Whether the review command's exit is a failure of the review path: on the review path every exit
+ * but 0 and 1 (the review's answers), with `--check` every exit but 0; never on route.
+ */
+export function reviewPathFailure(
+  path: StarterPath,
+  check: boolean,
+  exit: number,
+): 'review_path_failed' | null {
+  return path === 'review' && exit !== 0 && (check || exit !== 1) ? 'review_path_failed' : null;
+}
+
 /** `owner/name` of a GitHub `origin` URL on github.com; any other host or form refuses. */
 export function repositoryNameOf(url: string): string {
   const parts = ORIGIN_URL.exec(url.trim());
@@ -1017,10 +1029,7 @@ export async function main(args: readonly string[]): Promise<number> {
       `${JSON.stringify({ ...record, ...fields }, null, 2)}\n`,
     );
   // The review path that fails says so with a code; it never falls back to route.
-  const failure = (exit: number) =>
-    decision.path === 'review' && exit !== 0 && (input.check || exit !== 1)
-      ? 'review_path_failed'
-      : null;
+  const failure = (exit: number) => reviewPathFailure(decision.path, input.check, exit);
   const child = (argv: readonly string[]) =>
     spawnSync(process.execPath, argv, { cwd: input.tool, stdio: 'inherit', windowsHide: true })
       .status ?? 4;
