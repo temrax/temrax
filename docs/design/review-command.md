@@ -55,6 +55,13 @@ and every changed item when it is not. The scope is bound as the request's requi
 English block that names the round, the round limit and the scope items is appended to the caller's
 prompt, so the bound request names what to review.
 
+The plan of a round to review names its round, its scope (sorted view items), its delta and whether
+it is a short check. The delta is the stale record's delta paths as paths, sorted and without
+duplicates, whether or not they are in the new view; it is empty in round 1. A round is a short check
+only when its scope is the delta's own view items: the last round under `review.shortCheck` that
+falls back to every changed item, because none of the delta paths is in the new view, is no short
+check, so the reviewer is never told to review only the fixes while the scope holds every change.
+
 A job that does not finish writes nothing, so its round stays free for a rerun. Two runs that take
 the same round meet the writer's `round_taken`.
 
