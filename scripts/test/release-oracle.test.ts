@@ -467,7 +467,7 @@ test('setVersion: sets the version, drops private, rewrites workspace specs ever
     description: 'invented cli',
     dependencies: { '@temrax/router': 'workspace:1.2.3', 'left-invented': '1.0.0' },
     optionalDependencies: { '@temrax/keeper': 'workspace:1.2.3' },
-    devDependencies: { '@temrax/core': 'workspace:*' },
+    devDependencies: { '@temrax/core': 'workspace:1.2.3' },
   });
   assert.deepEqual(readManifest(root, 'router'), {
     name: '@temrax/router',

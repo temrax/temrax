@@ -90,6 +90,7 @@ export interface Manifest {
   readonly dependencies?: Dependencies;
   readonly peerDependencies?: Dependencies;
   readonly optionalDependencies?: Dependencies;
+  readonly devDependencies?: Dependencies;
   readonly bundleDependencies?: unknown;
   readonly bundledDependencies?: unknown;
   readonly exports?: Record<string, unknown>;
@@ -715,9 +716,22 @@ export function registryState(answer: CommandAnswer): RegistryState {
   if (answer.status === 0 && text === '') return { published: false };
   if (answer.status === 0 && typeof value === 'string' && INTEGRITY.test(value))
     return { published: true, integrity: value };
-  // Only an exit status counts: npm killed or never started (no status) answered nothing. A
-  // failure means "not found" only when every error npm names, on either stream, is E404, and
-  // standard output holds nothing but that error.
+  if (isNotFound(answer, text, value)) return { published: false };
+  throw unreadable(answer, text);
+}
+
+function unreadable(answer: CommandAnswer, text: string): Error {
+  return new Error(
+    `npm view gave no readable answer (exit ${answer.status}): ${(text || answer.stderr.trim()).slice(0, 400)}`,
+  );
+}
+
+/**
+ * Whether npm answered with its E404 and nothing else. Only an exit status counts: npm killed or
+ * never started (no status) answered nothing. A failure means "not found" only when every error
+ * npm names, on either stream, is E404, and standard output holds nothing but that error.
+ */
+function isNotFound(answer: CommandAnswer, text: string, value: unknown): boolean {
   const failed = typeof answer.status === 'number' && answer.status !== 0;
   const stdoutCode = (value as { error?: { code?: unknown } } | undefined)?.error?.code;
   const stdoutHolds = text === '' ? 'nothing' : stdoutCode === undefined ? 'other' : 'error';
@@ -725,11 +739,41 @@ export function registryState(answer: CommandAnswer): RegistryState {
     ...(stdoutHolds === 'error' ? [String(stdoutCode)] : []),
     ...stderrCodes(answer.stderr),
   ]);
-  if (failed && stdoutHolds !== 'other' && codes.size === 1 && codes.has('E404'))
-    return { published: false };
-  throw new Error(
-    `npm view gave no readable answer (exit ${answer.status}): ${(text || answer.stderr.trim()).slice(0, 400)}`,
-  );
+  return failed && stdoutHolds !== 'other' && codes.size === 1 && codes.has('E404');
+}
+
+/** Whether the registry holds a package name at all, whatever versions it has. */
+export type NameState = 'known' | 'unknown';
+
+/**
+ * Reads npm's answer to `npm view <name> name --json`. The name itself as a JSON string means the
+ * registry holds it; npm's E404 and nothing else means it does not. Any other answer is refused:
+ * a registry that could not be read never counts as one that does not know the name, or the new
+ * names would be published by hand twice.
+ */
+export function nameState(answer: CommandAnswer, name: string): NameState {
+  const text = answer.stdout.trim();
+  const value = jsonOrUndefined(text);
+  if (answer.status === 0 && value === name) return 'known';
+  if (isNotFound(answer, text, value)) return 'unknown';
+  throw unreadable(answer, text);
+}
+
+/**
+ * The packages whose name the registry does not know, in release order: the ones that cannot be
+ * published through a trusted publisher yet, because npm only configures one for an existing
+ * name.
+ */
+export function newNamePackages(
+  manifest: ReleaseManifest,
+  states: ReadonlyMap<string, NameState>,
+): PackedPackage[] {
+  const missing = manifest.packages.filter((entry) => !states.has(entry.name));
+  if (missing.length > 0)
+    throw new Error(
+      `The registry was not asked for: ${missing.map((entry) => entry.name).join(', ')}`,
+    );
+  return manifest.packages.filter((entry) => states.get(entry.name) === 'unknown');
 }
 
 /**
@@ -757,7 +801,10 @@ export function pendingPackages(
 }
 
 function npmView(entry: PackedPackage, cwd: string): CommandAnswer {
-  const args = ['view', `${entry.name}@${entry.version}`, 'dist.integrity', '--json'];
+  return npmViewOf(['view', `${entry.name}@${entry.version}`, 'dist.integrity', '--json'], cwd);
+}
+
+function npmViewOf(args: string[], cwd: string): CommandAnswer {
   const result = spawnSync(
     windows ? 'cmd.exe' : 'npm',
     windows ? ['/d', '/c', 'npm.cmd', ...args] : args,
@@ -774,7 +821,17 @@ function registryStates(manifest: ReleaseManifest, cwd: string): Map<string, Reg
   );
 }
 
-export function publish(from: string, dryRun: boolean): void {
+/** Asks the registry whether it holds each name of the release at all. */
+function nameStates(manifest: ReleaseManifest, cwd: string): Map<string, NameState> {
+  return new Map(
+    manifest.packages.map((entry) => [
+      entry.name,
+      nameState(npmViewOf(['view', entry.name, 'name', '--json'], cwd), entry.name),
+    ]),
+  );
+}
+
+export function publish(from: string, dryRun: boolean, newNamesOnly = false): void {
   const manifest = readRelease(from);
   if (!dryRun) {
     const unready = manifest.packages.filter((entry) => entry.private);
@@ -786,12 +843,22 @@ export function publish(from: string, dryRun: boolean): void {
   const npm = run('npm', ['--version'], from, true).trim();
   if (!npmQualifies(npm))
     throw new Error(`npm ${npm} is older than ${MINIMUM_NPM}, the trusted publishing minimum`);
-  process.stdout.write(`npm ${npm}${dryRun ? ', dry run: nothing is published' : ''}\n`);
-  const pending = new Set(pendingPackages(manifest, registryStates(manifest, from)));
+  process.stdout.write(
+    `npm ${npm}${dryRun ? ', dry run: nothing is published' : ''}` +
+      `${newNamesOnly ? ', only names the registry does not know' : ''}\n`,
+  );
+  // New names only: a name that npm holds is left to trusted publishing, whatever versions it has.
+  const pending = new Set(
+    newNamesOnly
+      ? newNamePackages(manifest, nameStates(manifest, from))
+      : pendingPackages(manifest, registryStates(manifest, from)),
+  );
   for (const entry of manifest.packages) {
     if (!pending.has(entry)) {
       process.stdout.write(
-        `${entry.name}@${entry.version}: on npm with the checked digest; not published again\n`,
+        newNamesOnly
+          ? `${entry.name}: the registry holds this name; not published here\n`
+          : `${entry.name}@${entry.version}: on npm with the checked digest; not published again\n`,
       );
       continue;
     }
@@ -854,8 +921,8 @@ export function suite(from: string): void {
 }
 
 /**
- * Sets every release package to `version`, pins the workspace's ordinary and optional dependencies
- * on them to it and drops `private`.
+ * Sets every release package to `version`, pins the workspace's ordinary, optional and development
+ * dependencies on them to it and drops `private`.
  */
 export function setVersion(workspaceRoot: string, version: string): string[] {
   if (!EXACT_VERSION.test(version) || version === '0.0.0')
@@ -871,7 +938,7 @@ export function setVersion(workspaceRoot: string, version: string): string[] {
       next['version'] = version;
       delete next['private'];
     }
-    for (const field of ['dependencies', 'optionalDependencies'] as const) {
+    for (const field of ['dependencies', 'optionalDependencies', 'devDependencies'] as const) {
       const specs = manifest[field];
       if (specs !== undefined)
         next[field] = Object.fromEntries(
@@ -895,11 +962,12 @@ interface Invocation {
   readonly directory: string;
   readonly argument: string;
   readonly dryRun: boolean;
+  readonly newNamesOnly: boolean;
 }
 
 const USAGE: Readonly<Record<string, string>> = {
   pack: '--out <dir>',
-  publish: '--from <dir> [--dry-run]',
+  publish: '--from <dir> [--dry-run] [--new-names-only]',
   suite: '--from <dir>',
   digests: '--from <dir>',
   'check-tag': '<tag>',
@@ -928,6 +996,7 @@ export function parseArguments(args: readonly string[]): Invocation {
   let directory = '';
   let argument = '';
   let dryRun = false;
+  let newNamesOnly = false;
   for (let index = 0; index < rest.length; index++) {
     const arg = rest[index] as string;
     if (directoryFlag !== undefined && arg === directoryFlag && directory === '') {
@@ -935,6 +1004,7 @@ export function parseArguments(args: readonly string[]): Invocation {
       if (value === undefined || value.startsWith('-') || value === '') return refuse();
       directory = value;
     } else if (verb === 'publish' && arg === '--dry-run' && !dryRun) dryRun = true;
+    else if (verb === 'publish' && arg === '--new-names-only' && !newNamesOnly) newNamesOnly = true;
     else if (usage.startsWith('<') && !arg.startsWith('-') && argument === '') argument = arg;
     else return refuse();
   }
@@ -943,17 +1013,17 @@ export function parseArguments(args: readonly string[]): Invocation {
     (usage.startsWith('<') && argument === '')
   )
     return refuse();
-  return { verb, directory, argument, dryRun };
+  return { verb, directory, argument, dryRun, newNamesOnly };
 }
 
 async function main(args: readonly string[]): Promise<void> {
-  const { verb, directory, argument, dryRun } = parseArguments(args);
+  const { verb, directory, argument, dryRun, newNamesOnly } = parseArguments(args);
   switch (verb) {
     case 'pack':
       await pack(resolve(directory));
       return;
     case 'publish':
-      publish(resolve(directory), dryRun);
+      publish(resolve(directory), dryRun, newNamesOnly);
       return;
     case 'suite':
       suite(resolve(directory));

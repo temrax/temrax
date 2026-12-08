@@ -38,17 +38,18 @@ package the record names the runtime version and the archive digest instead.
 `node scripts/release.ts <verb>`; each verb builds its own command lines and refuses any other
 argument.
 
-| Verb                             | Effect                                                                                                                                                                                                          |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pack --out <dir>`               | checks the manifests, builds and packs the release set (fetching and checking the platform package's runtime), checks every tarball against the file list derived from the sources, writes `<dir>/release.json` |
-| `digests --from <dir>`           | checks every tarball against `release.json` and prints one line per tarball: its sha512 digest, file name, package and version                                                                                  |
-| `publish --from <dir> --dry-run` | checks every tarball against `release.json` and the registry, runs `npm publish --dry-run` and compares npm's file list with the checked one                                                                    |
-| `suite --from <dir>`             | runs the tests of every shipped package with their sources replaced by the files of the packed tarballs                                                                                                         |
-| `check-tag <tag>`                | refuses a tag that is not `v<x.y.z>`, a version the release set does not carry, `0.0.0`, a private package, or a version without a `CHANGELOG.md` section                                                       |
-| `check-candidate <tag>`          | refuses a tag that is not `v<x.y.z>-rc.<n>` (`n` from 1), and one whose final tag `v<x.y.z>` `check-tag` would refuse at the same commit                                                                        |
-| `check-workflows`                | checks `release.yml`, `release-candidate.yml` and `ci.yml` against the release rules below                                                                                                                      |
-| `version <x.y.z>`                | sets the release set to that version, pins internal ordinary and optional dependencies to it and removes `private`                                                                                              |
-| `publish --from <dir>`           | publishes the checked tarballs in dependency order; refuses private packages and npm older than 11.5.1; see "Registry check"                                                                                    |
+| Verb                                    | Effect                                                                                                                                                                                                          |
+| --------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pack --out <dir>`                      | checks the manifests, builds and packs the release set (fetching and checking the platform package's runtime), checks every tarball against the file list derived from the sources, writes `<dir>/release.json` |
+| `digests --from <dir>`                  | checks every tarball against `release.json` and prints one line per tarball: its sha512 digest, file name, package and version                                                                                  |
+| `publish --from <dir> --dry-run`        | checks every tarball against `release.json` and the registry, runs `npm publish --dry-run` and compares npm's file list with the checked one                                                                    |
+| `suite --from <dir>`                    | runs the tests of every shipped package with their sources replaced by the files of the packed tarballs                                                                                                         |
+| `check-tag <tag>`                       | refuses a tag that is not `v<x.y.z>`, a version the release set does not carry, `0.0.0`, a private package, or a version without a `CHANGELOG.md` section                                                       |
+| `check-candidate <tag>`                 | refuses a tag that is not `v<x.y.z>-rc.<n>` (`n` from 1), and one whose final tag `v<x.y.z>` `check-tag` would refuse at the same commit                                                                        |
+| `check-workflows`                       | checks `release.yml`, `release-candidate.yml` and `ci.yml` against the release rules below                                                                                                                      |
+| `version <x.y.z>`                       | sets the release set to that version, pins internal ordinary, optional and development dependencies to it and removes `private`                                                                                 |
+| `publish --from <dir>`                  | publishes the checked tarballs in dependency order; refuses private packages and npm older than 11.5.1; see "Registry check"                                                                                    |
+| `publish --from <dir> --new-names-only` | publishes only the names the registry does not know at all; see "A release with new names"                                                                                                                      |
 
 `node scripts/release-install.ts --from <dir>` is the Windows install proof: see below.
 
@@ -162,7 +163,49 @@ published through trusted publishing without a token. The order is:
    next patch version through the release steps. Do not unpublish a version others may have
    installed; deprecate it instead.
 
+## A release with new names
+
 A later release that adds a package name npm does not hold yet is half-finished by construction:
 trusted publishing publishes the names before it in dependency order and fails at the new one.
-Publish the rest by hand from the same artifact as in step 5, then add the new name's trusted
-publisher as in step 4.
+`publish --from <dir> --new-names-only` avoids this. It asks the registry for each name of
+`release.json` (`npm view <name> name`) and publishes only those for which npm answers E404; a name
+the registry holds, with whatever versions, is left to the `publish` job, and an answer the tool
+cannot read stops it, as in the registry check. With `--dry-run` it prints exactly the names it
+would publish. The job `publish` needs no change: it skips every name the registry holds with the
+checked digest, so the hand-published names are skipped and the others are published through
+trusted publishing.
+
+Two npm rules set the order. A trusted-publisher configuration that is newly created expires, and
+can then neither be used nor edited, unless a publish validates it within 2 days. And a
+configuration created after 2026-09-03 allows `npm publish` only if it was created with
+`--allow-publish`. The order for a release that contains new names:
+
+1. **Trusted publishers for every existing name that has none yet**, created at most 2 days before
+   the final tag, with npm 11.15.0 or later (a new name cannot have one before step 3):
+
+   ```text
+   npm trust github <name> --file release.yml --repo temrax/temrax --env npm-release --allow-publish
+   ```
+
+2. **Final tag**, as in the release steps.
+3. **Hand-publish the new names** from the artifact `release` of the run, once the run is green up
+   to `publish` and its digests are checked. First the dry run, which names exactly the names it
+   would publish, then the publication, signed in to npm with two-factor authentication. Nothing
+   else is published by hand:
+
+   ```text
+   node scripts/release.ts publish --from <artifact> --new-names-only --dry-run
+   node scripts/release.ts publish --from <artifact> --new-names-only
+   ```
+
+4. **Approve `publish`.** It publishes the other names through trusted publishing and skips the new
+   ones.
+5. **Trusted publishers for the new names**, created at most 2 days before the following release,
+   with the command of step 1.
+6. **After the first publish through trusted publishing**, set "Require two-factor authentication
+   and disallow tokens" for each of these names.
+
+A hand-published new name depends on packages that the `publish` job publishes afterwards; its
+dependencies resolve once that job is done. When a name is published for the first time, npm also
+creates a placeholder version `0.0.0-stage` ("Temporary package placeholder for staged
+publishing"). It is harmless: the registry check asks for the exact version of the release.

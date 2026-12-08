@@ -43,6 +43,8 @@ import {
   dryRunReport,
   entryLines,
   expectedFiles,
+  nameState,
+  newNamePackages,
   npmQualifies,
   parseArguments,
   pendingPackages,
@@ -57,6 +59,7 @@ import {
   setVersion,
   sha512,
   type Manifest,
+  type NameState,
   type PackedPackage,
   type PlatformPins,
   type ReleaseManifest,
@@ -1226,6 +1229,110 @@ test('a publication publishes what npm does not hold, skips what it holds with t
   );
 });
 
+test("npm's answer about a name is read as known, unknown or refused", () => {
+  const answer = (status: number | null, stdout: string, stderr = '') => ({
+    status,
+    stdout,
+    stderr,
+  });
+  const name = '@temrax/review';
+  assert.equal(nameState(answer(0, JSON.stringify(name) + '\n'), name), 'known');
+  assert.equal(
+    nameState(answer(1, '', 'npm error code E404\nnpm error 404 Not Found - GET\n'), name),
+    'unknown',
+  );
+  assert.equal(nameState(answer(1, '', 'npm ERR! code E404\n'), name), 'unknown');
+  assert.equal(
+    nameState(answer(1, JSON.stringify({ error: { code: 'E404', summary: 'Not Found' } })), name),
+    'unknown',
+  );
+  for (const unread of [
+    answer(0, ''), // no name came back: nothing says the registry does not know it
+    answer(0, JSON.stringify('@temrax/other')), // another name
+    answer(0, JSON.stringify({ name })),
+    answer(1, '', 'npm error code E403\n'),
+    answer(1, '', 'npm error code E404\nnpm error code ETIMEDOUT\n'),
+    answer(1, '', 'npm error code E401\n'),
+    answer(1, '', ''),
+    answer(1, 'not json', 'npm error code E404\n'),
+    answer(null, '', 'npm error code E404\n'),
+    answer(0, '', 'npm error code E404\n'),
+  ])
+    assert.throws(() => nameState(unread, name), /no readable answer/, JSON.stringify(unread));
+});
+
+test('a mixed release hand-publishes the new names only and leaves the rest to trusted publishing', () => {
+  const one = 'sha512-' + 'a'.repeat(86) + '==';
+  const two = 'sha512-' + 'b'.repeat(86) + '==';
+  const three = 'sha512-' + 'c'.repeat(86) + '==';
+  const manifest: ReleaseManifest = {
+    format: 1,
+    packages: [
+      packedEntry('@temrax/schema', one),
+      packedEntry('@temrax/review', two),
+      packedEntry('temrax', three),
+    ],
+  };
+  const [schema, review, cli] = manifest.packages as [PackedPackage, PackedPackage, PackedPackage];
+  const names = (entries: [string, NameState][]) => new Map(entries);
+  // Only the name npm does not know is chosen, whatever its place in the release order.
+  assert.deepEqual(
+    newNamePackages(
+      manifest,
+      names([
+        ['@temrax/schema', 'known'],
+        ['@temrax/review', 'unknown'],
+        ['temrax', 'known'],
+      ]),
+    ),
+    [review],
+  );
+  assert.deepEqual(
+    newNamePackages(
+      manifest,
+      names([
+        ['@temrax/schema', 'unknown'],
+        ['@temrax/review', 'unknown'],
+        ['temrax', 'known'],
+      ]),
+    ),
+    [schema, review],
+  );
+  // A release of existing names only has nothing to publish by hand.
+  assert.deepEqual(
+    newNamePackages(
+      manifest,
+      names([
+        ['@temrax/schema', 'known'],
+        ['@temrax/review', 'known'],
+        ['temrax', 'known'],
+      ]),
+    ),
+    [],
+  );
+  assert.throws(
+    () => newNamePackages(manifest, names([['@temrax/schema', 'known']])),
+    /not asked for: @temrax\/review, temrax/,
+  );
+  // The approved `publish` job then skips the hand-published name, which npm holds with the
+  // checked digest, and publishes the others.
+  const afterHandPublish = new Map<
+    string,
+    { published: false } | { published: true; integrity: string }
+  >([
+    ['@temrax/schema', { published: false }],
+    ['@temrax/review', { published: true, integrity: two }],
+    ['temrax', { published: false }],
+  ]);
+  assert.deepEqual(pendingPackages(manifest, afterHandPublish), [schema, cli]);
+  // A hand-published name whose digest is not the checked one stops the job.
+  afterHandPublish.set('@temrax/review', { published: true, integrity: one });
+  assert.throws(
+    () => pendingPackages(manifest, afterHandPublish),
+    /@temrax\/review@0\.1\.0 is on npm with/,
+  );
+});
+
 test('the digest record lists each tarball once, in release order', () => {
   const manifest: ReleaseManifest = {
     format: 1,
@@ -1364,18 +1471,71 @@ test('version sets the optional platform package to the release version, as the 
   assert.deepEqual(setVersion(workspace, '0.4.0'), []);
 });
 
+test('version moves the development dependency pins on release packages and leaves the others', (t) => {
+  const workspace = scratch(t);
+  const write = (folder: string, manifest: object) => {
+    mkdirSync(join(workspace, 'packages', folder), { recursive: true });
+    writeFileSync(
+      join(workspace, 'packages', folder, 'package.json'),
+      JSON.stringify(manifest, null, 2) + '\n',
+    );
+  };
+  write('cli', {
+    name: 'temrax',
+    version: '0.0.0',
+    private: true,
+    dependencies: { '@temrax/router': 'workspace:0.0.0' },
+    devDependencies: { '@temrax/bench': 'workspace:0.0.0' },
+  });
+  write('router', { name: '@temrax/router', version: '0.0.0', private: true });
+  write('bench', {
+    name: '@temrax/bench',
+    version: '0.0.0',
+    private: true,
+    devDependencies: {
+      '@temrax/router': 'workspace:0.0.0',
+      '@temrax/other': 'workspace:*',
+      'toy-dev': '^1.2.3',
+    },
+  });
+  assert.deepEqual(setVersion(workspace, '0.5.0').sort(), [
+    'packages/bench/package.json',
+    'packages/cli/package.json',
+    'packages/router/package.json',
+  ]);
+  const read = (folder: string) =>
+    JSON.parse(readFileSync(join(workspace, 'packages', folder, 'package.json'), 'utf8'));
+  // The private package outside the release set keeps its own version, so its pin stays.
+  assert.deepEqual(read('cli').devDependencies, { '@temrax/bench': 'workspace:0.0.0' });
+  assert.deepEqual(read('bench').devDependencies, {
+    '@temrax/router': 'workspace:0.5.0',
+    '@temrax/other': 'workspace:*',
+    'toy-dev': '^1.2.3',
+  });
+  assert.deepEqual(setVersion(workspace, '0.5.0'), []);
+});
+
 test('the release command accepts only its own forms', () => {
   assert.deepEqual(parseArguments(['pack', '--out', 'out']), {
     verb: 'pack',
     directory: 'out',
     argument: '',
     dryRun: false,
+    newNamesOnly: false,
   });
   assert.deepEqual(parseArguments(['publish', '--from', 'out', '--dry-run']), {
     verb: 'publish',
     directory: 'out',
     argument: '',
     dryRun: true,
+    newNamesOnly: false,
+  });
+  assert.deepEqual(parseArguments(['publish', '--from', 'out', '--new-names-only', '--dry-run']), {
+    verb: 'publish',
+    directory: 'out',
+    argument: '',
+    dryRun: true,
+    newNamesOnly: true,
   });
   assert.equal(parseArguments(['check-tag', 'v0.1.0']).argument, 'v0.1.0');
   assert.equal(parseArguments(['check-candidate', 'v0.1.0-rc.1']).argument, 'v0.1.0-rc.1');
@@ -1390,6 +1550,9 @@ test('the release command accepts only its own forms', () => {
     ['pack', '--out', 'a', '--out', 'b'],
     ['pack', '--out', 'a', '--dry-run'],
     ['publish', '--from', 'a', '--dry-run', '--dry-run'],
+    ['publish', '--from', 'a', '--new-names-only', '--new-names-only'],
+    ['pack', '--out', 'a', '--new-names-only'],
+    ['digests', '--from', 'a', '--new-names-only'],
     ['publish', '--from', 'a', '--registry', 'https://registry.invalid'],
     ['suite', '--from', 'a', 'extra'],
     ['check-tag'],
