@@ -8,6 +8,7 @@ import test from 'node:test';
 import { surfaceImages } from '@temrax/gate';
 import { parseGovernanceRecord } from '@temrax/schema/governance';
 import { ACCEPT_QUESTION } from '../src/gate.ts';
+import { processHost } from '../src/host.ts';
 import type { Host, Terminal } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
 import { APPROVER, gateWorld, git } from './support/gate-world.ts';
@@ -164,4 +165,11 @@ test('the gate counts the acceptance for its head and misses it once the head mo
   assert.ok(
     reasons.some((reason) => reason.code === 'acceptance_stale' && reason.surface === 'screens'),
   );
+});
+
+test('the process host offers a terminal only when standard input and standard error are terminals', () => {
+  const host = processHost();
+  const interactive = process.stdin.isTTY === true && process.stderr.isTTY === true;
+  // Under the test runner standard input is a pipe: no terminal, so nothing can answer.
+  assert.equal(host.terminal?.() === null, !interactive);
 });

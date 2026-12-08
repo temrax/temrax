@@ -167,8 +167,9 @@ function pairViews(
   configuration: BaseConfiguration,
 ): GateInput['viewOf'] {
   const { config } = configuration;
-  const deadline = Date.now() + routerLimits(config.router).limits.jobTimeoutMs;
+  const limit = routerLimits(config.router).limits.jobTimeoutMs;
   return async ({ base, head }): Promise<PairView> => {
+    const deadline = Date.now() + limit;
     const read = await readJobView(
       host,
       places,

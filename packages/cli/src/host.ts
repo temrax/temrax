@@ -102,6 +102,8 @@ function processTerminal(): Terminal | null {
         lines.once('close', () => {
           if (!answered) resolve(null);
         });
+        // An interrupt cancels the question: it answers as the end of input does.
+        lines.once('SIGINT', () => lines.close());
         lines.question(question, (answer) => {
           answered = true;
           lines.close();
