@@ -15,7 +15,7 @@ import type { ContractHead, ContractHeadV1, ContractHeadV2, Surface } from '@tem
 import type {
   ContractInput,
   JudgementInput,
-  ReadStanding,
+  ReadProfileStanding,
   Received,
   Subject,
   ValidityAnswer,
@@ -253,12 +253,13 @@ export function roleResult(options: ResultOptions = {}): RoleResult {
 
 export const effective: ValidityAnswer = { status: 'effective' };
 export const stale: ValidityAnswer = { status: 'stale' };
-export const strict: ReadStanding = { counts: true, disclosure: null };
+export const strict: ReadProfileStanding = { counts: true, disclosure: null };
+export const unaccepted: ReadProfileStanding = { counts: false, reason: 'non_strict_unaccepted' };
 
 /** A received record with its digest and the composition's answers. */
 export function received<R extends Verdict | RoleResult>(
   record: R,
-  answers: { validity?: ValidityAnswer; standing?: ReadStanding } = {},
+  answers: { validity?: ValidityAnswer; standing?: ReadProfileStanding } = {},
 ): Received<R> {
   return {
     digest: governanceRecordDigest(record),

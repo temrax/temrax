@@ -28,8 +28,8 @@ type Verdicts = readonly Received<Verdict>[];
 type Results = readonly Received<RoleResult>[];
 
 const misspelt = [{ kind: 'author' as const, family: 'claud', model: 'claude-opus-5-5' }];
-const nonStrictOut = { standing: { counts: false, disclosure: null } };
-const nonStrictIn = { standing: { counts: true, disclosure: 'non-strict-read-review' as const } };
+const nonStrictOut = { standing: { counts: false, reason: 'non_strict_unaccepted' } as const };
+const nonStrictIn = { standing: { counts: true, disclosure: 'non-strict-read-review' } as const };
 
 // The first review's role `review`: absent, approving, and each way of failing.
 const firstReviews: Readonly<Record<string, Verdicts>> = {

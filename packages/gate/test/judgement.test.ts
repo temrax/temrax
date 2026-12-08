@@ -73,7 +73,7 @@ interface Row {
 const changesRequested = received(verdict({ line: 'VERDICT: REQUEST_CHANGES' }));
 const sameFamily = received(verdict({ used: 'fable' }));
 const nonStrict = received(verdict({ readProfile: 'non-strict' }), {
-  standing: { counts: false, disclosure: null },
+  standing: { counts: false, reason: 'non_strict_unaccepted' },
 });
 const nonStrictAllowed = received(verdict({ readProfile: 'non-strict' }), {
   standing: { counts: true, disclosure: 'non-strict-read-review' },

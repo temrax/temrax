@@ -86,18 +86,20 @@ export interface VerifyInput {
 /** The answer of `verdictValidity` of `@temrax/review` on the record's binding. */
 export type ValidityAnswer = { readonly status: 'effective' } | { readonly status: 'stale' };
 
-/** The answer of `readProfileStanding` of `@temrax/review` on the record's read profile. */
-export interface ReadStanding {
-  readonly counts: boolean;
-  readonly disclosure: 'non-strict-read-review' | null;
-}
+/**
+ * The answer of `readProfileStanding` of `@temrax/review` on the record's read profile. A local copy
+ * of that type until the review package exports it; then it is imported from there.
+ */
+export type ReadProfileStanding =
+  | { readonly counts: true; readonly disclosure: 'non-strict-read-review' | null }
+  | { readonly counts: false; readonly reason: 'non_strict_unaccepted' };
 
 /** A record the gate received, by digest, with the answers the composition computed for it. */
 export interface Received<R> {
   readonly digest: string;
   readonly record: R;
   readonly validity: ValidityAnswer;
-  readonly standing: ReadStanding;
+  readonly standing: ReadProfileStanding;
 }
 
 export interface JudgementInput {

@@ -22,10 +22,9 @@ export interface OracleReceived<RecordType> {
   readonly digest: string;
   readonly record: RecordType;
   readonly validity: { readonly status: 'effective' } | { readonly status: 'stale' };
-  readonly standing: {
-    readonly counts: boolean;
-    readonly disclosure: 'non-strict-read-review' | null;
-  };
+  readonly standing:
+    | { readonly counts: true; readonly disclosure: 'non-strict-read-review' | null }
+    | { readonly counts: false; readonly reason: 'non_strict_unaccepted' };
 }
 
 /** The green record's digest, mode, bound contract digest and the recheck on the merge commit. */
@@ -355,8 +354,10 @@ function checkDecidingRecord(
       ? ['content_omitted']
       : []),
   ];
+  const standing = received.standing;
+  // Only a counting standing carries a disclosure.
   const standingDisclosures =
-    received.standing.disclosure === null ? [] : [received.standing.disclosure];
+    standing.counts === true && standing.disclosure !== null ? [standing.disclosure] : [];
   if (record.kind === 'result') {
     return {
       codes: [...codes, ...resultStateCodes(record.received.record.state)],

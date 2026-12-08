@@ -52,8 +52,10 @@ disclosures, reasons }`. `open` holds exactly when `reasons` is empty. The input
   and bound contract digest, and the answer of `recheck` on the merge commit (`holds` or `stale`);
 - `verdicts` and `results`: each `{ digest, record, validity, standing }`. `validity` is the answer
   of `verdictValidity` on the record's binding (`effective` or `stale`); `standing` is the answer of
-  `readProfileStanding` of `@temrax/review` on the record's read profile (whether it counts, and its
-  disclosure). The gate never computes either rule itself: one rule, one place.
+  `readProfileStanding(readProfile, reviewSettings(config))` of `@temrax/review` on the record's read
+  profile: `{ counts: true, disclosure }`, with `disclosure` `non-strict-read-review` or `null`, or
+  `{ counts: false, reason: 'non_strict_unaccepted' }`. The gate never computes either rule itself:
+  one rule, one place.
 
 Reviews are judged by their verdict line, QA and role results by their domain state (REQ-GATE-002).
 Binding and family are checked on records only, never on comment text (REQ-GATE-003).
@@ -68,7 +70,8 @@ Per required assignment, with the roles whose policy is `other-model` last:
    still effective. Each failing check below gives its reason, with the role and the record:
    - `binding_mismatch`: the record is bound to another repository or pull request;
    - `record_stale`: `validity` is not `effective`;
-   - `non_strict_review`: `standing` says the record does not count;
+   - `non_strict_review`: `standing.counts` is `false`; a counting standing adds its disclosure
+     when it is not `null`;
    - `content_omitted`: an omission of the record's view names a changed path the role needs (an
      item `base:` or `candidate:` with the path, or with a folder above it). A path class needs its
      covered paths, a risk tag every changed path (REQ-GATE-006, claim 5);

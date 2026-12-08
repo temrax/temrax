@@ -8,7 +8,7 @@ export type {
   GateReason,
   Judgement,
   JudgementInput,
-  ReadStanding,
+  ReadProfileStanding,
   ReasonCode,
   Received,
   RecheckAnswer,
