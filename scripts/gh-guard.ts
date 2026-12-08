@@ -20,6 +20,17 @@
 // `gh` is denied with a message that names the checked command. A refused harmless call is a cheap
 // false positive.
 //
+// It also keeps agents off the entrances that would merge or count without the pinned tooling
+// (`docs/design/review-starter.md`): `temrax gate` (it enqueues through the platform with
+// `--vcs github`), `temrax gate accept` (the approver's own act at a terminal) and `temrax review
+// run` (it writes a verdict record the gate counts). A command segment (split at unquoted `;`,
+// `&`, `|`, redirections, brackets and line breaks) whose first word is the Temrax CLI or a
+// runner (`node`, `pnpm`, `npx`, a shell, ...) and in which a word naming the Temrax CLI is
+// directly followed by `gate`, or by `review run`, is denied. Quoted text is one word, so a commit
+// message that names the command passes. The merge goes through `scripts/pinned-gate.ts`, the
+// review through `scripts/pinned-review.ts`; both run the pinned tool and pass. `temrax review
+// status`, `route` and `verify` pass too.
+//
 // Output: nothing when the call may run; otherwise a PreToolUse decision `deny` with the reason as
 // JSON on standard output, which both clients show to the agent while refusing the tool call. The
 // exit code is 0 in both cases, because Codex runs the call anyway when a hook exits non-zero. An
@@ -28,6 +39,32 @@ import { readFileSync } from 'node:fs';
 
 const TAG = 'temrax gh guard';
 const CHECKED_COMMAND = 'node scripts/checked-gh.ts';
+
+// Characters that end a command segment outside quotes.
+const SEGMENT_ENDS = new Set([';', '&', '|', '<', '>', '(', ')', '{', '}', '`', '\n', '\r']);
+// Programs that run another program named by a later word: the CLI then appears inside the segment.
+const RUNNERS = new Set([
+  'node',
+  'tsx',
+  'bun',
+  'deno',
+  'npx',
+  'pnpm',
+  'npm',
+  'yarn',
+  'env',
+  'command',
+  'exec',
+  'time',
+  'nohup',
+  'call',
+  'start',
+]);
+// Shells whose later words are command lines of their own.
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'pwsh', 'powershell', 'cmd']);
+// The forms of the Temrax CLI program: the installed names, and the entry file of a checkout.
+const CLI_NAMES = new Set(['temrax', 'temrax.cmd', 'temrax.exe', 'temrax.ps1']);
+const CLI_ENTRIES = ['/cli/src/main.ts', '/cli/dist/src/main.js', '/node_modules/.bin/temrax'];
 
 // White space and every character that quotes, groups, separates or redirects in a common shell.
 // PowerShell also quotes with typographic quotation marks.
@@ -103,12 +140,113 @@ export function isAllowedReadCall(words: readonly string[]): boolean {
   return reads !== undefined && subcommand !== undefined && reads.has(subcommand);
 }
 
+const isTypographicQuote = (char: string) => {
+  const code = char.codePointAt(0)!;
+  return code >= 0x2018 && code <= 0x201f;
+};
+
+/**
+ * The command segments of a line as words: quotes removed (quoted text stays one word), split at
+ * white space and, outside quotes, at the characters that end a segment.
+ */
+export function segmentsOf(line: string): string[][] {
+  const segments: string[][] = [];
+  let words: string[] = [];
+  let word = '';
+  let started = false;
+  let quote: string | null = null;
+  const endWord = () => {
+    if (started) words.push(word);
+    word = '';
+    started = false;
+  };
+  const endSegment = () => {
+    endWord();
+    if (words.length > 0) segments.push(words);
+    words = [];
+  };
+  for (const char of line) {
+    if (quote !== null) {
+      if (char === quote) quote = null;
+      else word += char;
+    } else if (char === '"' || char === "'") {
+      quote = char;
+      started = true;
+    } else if (isTypographicQuote(char)) {
+      started = true;
+    } else if (SEGMENT_ENDS.has(char)) {
+      endSegment();
+    } else if (/\s/u.test(char)) {
+      endWord();
+    } else {
+      word += char;
+      started = true;
+    }
+  }
+  endSegment();
+  return segments;
+}
+
+/** The lower-case program name of a word: its last path part without `.exe` or `.cmd`. */
+function programName(word: string): string {
+  const base = word.split(/[\\/]/u).at(-1)?.toLowerCase() ?? '';
+  return base.replace(/\.(?:exe|cmd)$/u, '');
+}
+
+/** Whether a word names the Temrax CLI: an installed name or a checkout's entry file. */
+function isCliWord(word: string): boolean {
+  const path = word.replaceAll('\\', '/').toLowerCase();
+  if (CLI_ENTRIES.some((entry) => path.endsWith(entry) || path === entry.slice(1))) return true;
+  // A bare name or a package specifier; a folder that happens to be called `temrax` is no program.
+  const name = path.includes('/') ? path.split('/').at(-1)! : path.replace(/@[^@]*$/u, '');
+  return CLI_NAMES.has(name) && (!path.includes('/') || name !== 'temrax');
+}
+
+export type Entrance = 'gate' | 'review run';
+
+/** The entrance a command line runs directly, if any. */
+export function entranceOf(line: string, depth = 0): Entrance | undefined {
+  for (const words of segmentsOf(line)) {
+    const start = words.findIndex((word) => !/^[A-Za-z_][A-Za-z0-9_]*=/u.test(word));
+    if (start < 0) continue;
+    const first = words[start]!;
+    const program = programName(first);
+    if (SHELLS.has(program) && depth < 4) {
+      for (const inner of words.slice(start + 1)) {
+        const found = entranceOf(inner, depth + 1);
+        if (found !== undefined) return found;
+      }
+      continue;
+    }
+    if (!isCliWord(first) && !RUNNERS.has(program)) continue;
+    for (let index = start; index < words.length; index += 1) {
+      if (!isCliWord(words[index]!)) continue;
+      const command = words[index + 1];
+      if (command === 'gate') return 'gate';
+      if (command === 'review' && words[index + 2] === 'run') return 'review run';
+    }
+  }
+  return undefined;
+}
+
 /** The deny reason for a command line, or undefined when it may run. */
 export function judgeCommandLine(line: string): string | undefined {
-  if (!looseWordsOf(line).some(isGhProgram)) return undefined;
-  const words = simpleWordsOf(line);
-  if (words !== undefined && isAllowedReadCall(words)) return undefined;
-  return blockMessage();
+  if (looseWordsOf(line).some(isGhProgram)) {
+    const words = simpleWordsOf(line);
+    if (words === undefined || !isAllowedReadCall(words)) return blockMessage();
+  }
+  const entrance = entranceOf(line);
+  return entrance === undefined ? undefined : entranceMessage(entrance);
+}
+
+function entranceMessage(entrance: Entrance): string {
+  return entrance === 'gate'
+    ? `${TAG}: agents do not run temrax gate or temrax gate accept directly. A merge goes through ` +
+        `"node scripts/pinned-gate.ts" from the main worktree once the stage plan names the gate ` +
+        `(before that "${CHECKED_COMMAND} pr submit"); an acceptance is the approver's own act at a ` +
+        `terminal`
+    : `${TAG}: agents do not run temrax review run directly: its record counts at the gate, so a ` +
+        `review runs from the pinned tool through "node scripts/pinned-review.ts"`;
 }
 
 function blockMessage(): string {
