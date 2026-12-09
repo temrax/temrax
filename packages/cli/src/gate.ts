@@ -28,6 +28,7 @@ import {
   type GitRepository,
 } from '@temrax/verify';
 import { runMergeStep, type MergeRun } from './gate-merge.ts';
+import { gateRecords } from './gate-records.ts';
 import type { Host, Terminal } from './host.ts';
 import { readJobView } from './job-run.ts';
 import { parseOptions, requiredValue } from './options.ts';
@@ -538,5 +539,6 @@ async function accept(argv: readonly string[], host: Host): Promise<ExitCode> {
 export async function gateCommand(argv: readonly string[], host: Host): Promise<ExitCode> {
   const [first, ...rest] = argv;
   if (first === 'accept') return accept(rest, host);
+  if (first === 'records') return gateRecords(rest, host);
   return decide(argv, host);
 }
