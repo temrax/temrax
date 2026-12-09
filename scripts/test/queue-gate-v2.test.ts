@@ -21,6 +21,7 @@ import {
   placesOf,
   roleOf,
   TOKEN_VARIABLES,
+  takeToken,
   withoutToken,
   type DecideInput,
   type GateResult,
@@ -789,6 +790,25 @@ test('git: every Git process of the wrapper runs without the job token, with the
     },
   );
   assert.deepEqual(TOKEN_VARIABLES, ['GITHUB_TOKEN', 'GH_TOKEN']);
+});
+
+test('token: the live run takes the job token out of its environment before it starts anything', () => {
+  const environment: Record<string, string | undefined> = {
+    PATH: '/usr/bin',
+    GITHUB_TOKEN: TOKEN,
+    GH_TOKEN: TOKEN,
+  };
+  assert.equal(takeToken(environment), TOKEN);
+  assert.deepEqual(environment, { PATH: '/usr/bin' });
+  // The twin: an environment without a token answers none and keeps the rest.
+  const plain: Record<string, string | undefined> = { PATH: '/usr/bin' };
+  assert.equal(takeToken(plain), undefined);
+  assert.deepEqual(plain, { PATH: '/usr/bin' });
+  // The entry hands the sources a token taken from the process environment, so that no child the
+  // run starts (Git, the module reader's parser, the install) inherits it.
+  const text = own(SELF)!.toString('utf8');
+  assert.ok(text.includes('await execute(liveSources(takeToken(process.env)))'));
+  assert.equal(text.match(/process\.env\.GITHUB_TOKEN/gu), null);
 });
 
 test('run: a tool that cannot be installed leaves the required workflow green while observing, the shadow red', async () => {

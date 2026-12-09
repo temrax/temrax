@@ -555,9 +555,20 @@ function pinSummary(tool: Tool | null): string {
 
 // ---- The live sources: the run's environment, Git, programs and the GitHub API -----------------
 
-function liveSources(): WrapperSources {
+/**
+ * Takes the job token out of an environment: it answers `GITHUB_TOKEN` and removes every token
+ * variable, so that no process started from that environment inherits it.
+ */
+export function takeToken(env: Record<string, string | undefined>): string | undefined {
+  const token = env.GITHUB_TOKEN;
+  for (const name of TOKEN_VARIABLES) Reflect.deleteProperty(env, name);
+  return token;
+}
+
+/** The live sources over the run's environment, from which the job token was taken already. */
+function liveSources(token: string | undefined): WrapperSources {
   return {
-    env: (name) => process.env[name],
+    env: (name) => (name === 'GITHUB_TOKEN' ? token : process.env[name]),
     eventText: () => {
       const file = process.env.GITHUB_EVENT_PATH;
       if (file === undefined || file === '') throw new Error('GITHUB_EVENT_PATH is not set');
@@ -619,7 +630,6 @@ function liveSources(): WrapperSources {
     node: process.execPath,
     api: async (path) => {
       const apiUrl = process.env.GITHUB_API_URL || 'https://api.github.com';
-      const token = process.env.GITHUB_TOKEN;
       const repository = process.env.GITHUB_REPOSITORY;
       if (!token || !repository) throw new Error('GITHUB_TOKEN or GITHUB_REPOSITORY is not set');
       const response = await fetch(`${apiUrl}/repos/${repository}${path}`, {
@@ -636,7 +646,9 @@ function liveSources(): WrapperSources {
 }
 
 async function main(): Promise<void> {
-  const run = await execute(liveSources());
+  // Before anything starts: the job token leaves the environment that every child inherits (Git,
+  // the module reader's parser, the install); only the REST reads and the pinned gate get it.
+  const run = await execute(liveSources(takeToken(process.env)));
   const text = `${run.lines.join('\n')}\n`;
   process.stdout.write(text);
   process.stdout.write(`${JSON.stringify({ wrapper: VERSION, outcome: run.outcome })}\n`);
