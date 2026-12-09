@@ -58,7 +58,7 @@ import {
   repositoryName,
   utf8File,
 } from './review-input.ts';
-import { checkOutputFiles, jobProbeRecordText } from './route.ts';
+import { checkOutputFiles, writeJobProbeRecord } from './route.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 const PULL_OPTIONS = {
@@ -603,19 +603,17 @@ function writeEvidence(request: RunRequest, result: Result, text: string | null)
   return true;
 }
 
-// The probe record of a job that ran, as `route` writes it; only with `--probe-record`. A round
-// without a job (a current record, a blocked plan or assignment) writes none.
+// The probe record of a job that ran, written as `route` writes it; only with `--probe-record`. It
+// comes after the result and answer files and before the record store, so a failed write leaves the
+// store unchanged. A round without a job (a current record, a blocked plan or assignment, a plan
+// that could not be made) never reaches it and writes none.
 function writeProbeRecord(
   request: RunRequest,
   job: JobRun,
   readConfinement: ReadConfinement,
 ): string | null {
   if (request.probeRecordFile === null) return null;
-  writeFileSync(
-    request.probeRecordFile,
-    jobProbeRecordText(job.probes, readConfinement, job.probeExceptions),
-    { flag: 'wx' },
-  );
+  writeJobProbeRecord(request.probeRecordFile, job, readConfinement);
   return request.probeRecordFile;
 }
 
