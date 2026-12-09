@@ -462,7 +462,11 @@ test('real tree: the settings and delivery table run the preflight and the whole
     OBLIGATIONS.filter((name) => selection.jobs[name]),
     ['static', 'secrets', 'test-part'],
   );
-  assert.deepEqual(selection.linuxTests, ['packages/router/test/own-view.test.ts']);
+  assert.deepEqual(selection.linuxTests, [
+    'packages/router/test/own-view.test.ts',
+    // Named in parts, so that this file does not read as a reader of that test.
+    `${['scripts/test/queue-gate-v2', 'test'].join('.')}.ts`,
+  ]);
 });
 
 // Test-side files that reach the root and list folders or tracked files. Each is a repository

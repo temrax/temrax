@@ -38,8 +38,10 @@ import {
   type Tool,
   type ToolSources,
 } from '../queue-gate/v2/tool.ts';
+import { queueSubject, workflowEntries } from '../queue-gate/v2/subject.ts';
 import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v2/would-run.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v2/workflow.ts';
+import { queueProblem } from '../ci/queue-rules.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const REPOSITORY = 'o/r';
@@ -523,6 +525,82 @@ test("own files: the enforcing list is the design note's, with the wrapper and t
   const note = own('docs/design/queue-gate.md')!.toString('utf8');
   for (const prefix of ENFORCING)
     assert.ok(note.includes(`\`${prefix.replace(/\/$/u, '')}`), prefix);
+});
+
+// ---- The ruleset entry, as the settings record holds it ----------------------------------------
+
+/** The rules of `main` as the record states them: the repository's ruleset, then the organization's. */
+function recordedRules(change: (entry: Record<string, unknown>) => void = () => {}) {
+  const settings = parseExactJson(own('.github/repository-settings.json')!.toString('utf8')) as {
+    rulesets: { name: string; rules: Record<string, unknown>[] }[];
+    organization_rulesets: { name: string; rules: Record<string, unknown>[] }[];
+  };
+  const main = settings.rulesets.find((ruleset) => ruleset.name === 'main')!;
+  const gate = settings.organization_rulesets.find(
+    (ruleset) => ruleset.name === 'temrax-queue-gate',
+  )!;
+  const workflows = structuredClone(gate.rules.find((rule) => rule.type === 'workflows')!) as {
+    parameters: { workflows: Record<string, unknown>[] };
+  };
+  change(workflows.parameters.workflows[0]!);
+  return {
+    entry: workflows.parameters.workflows[0]!,
+    rules: [
+      ...main.rules.map((rule) => ({ ...rule, ruleset_source_type: 'Repository' })),
+      { ...workflows, ruleset_source_type: 'Organization' },
+    ],
+  };
+}
+
+test('read-back: the recorded entry is S1 for admission and audit, and binds the queue run of the required file', () => {
+  const { entry, rules } = recordedRules();
+  // The branch pin: the entry names the required path on main and no commit.
+  assert.deepEqual(Object.keys(entry).sort(), ['path', 'ref', 'repository_id']);
+  assert.equal(entry.path, REQUIRED_PATH);
+  assert.equal(entry.ref, 'refs/heads/main');
+  const repositoryId = entry.repository_id as number;
+  for (const stage of ['observing', 'required'] as const)
+    for (const use of ['admission', 'audit'] as const)
+      assert.equal(queueProblem(rules, { repositoryId, stage, use }), undefined, `${stage} ${use}`);
+  assert.deepEqual(workflowEntries(rules), {
+    kind: 'read',
+    entries: [{ repositoryId, path: REQUIRED_PATH, ref: 'refs/heads/main', sha: null }],
+  });
+  const run = {
+    eventName: 'merge_group',
+    repository: 'temrax/temrax',
+    repositoryId: String(repositoryId),
+    workflowRef: `temrax/temrax/${REQUIRED_PATH}@refs/heads/main`,
+    workflowSha: B,
+    sha: Q,
+  };
+  const git = { parents: () => [B], isAncestor: () => true, mainTip: B };
+  const group = { baseRef: 'refs/heads/main', baseSha: B, headSha: Q };
+  assert.deepEqual(queueSubject(run, group, workflowEntries(rules), git), []);
+  // The shadow, a repository workflow from the group commit at the group branch, matches neither the
+  // entry's path and ref nor its commit; it is never bound, and its role does not count it.
+  const shadow = {
+    ...run,
+    workflowRef: `temrax/temrax/${SHADOW_PATH}@refs/heads/gh-readonly-queue/main/pr-7-${B}`,
+    workflowSha: Q,
+  };
+  assert.deepEqual(queueSubject(shadow, group, workflowEntries(rules), git), [
+    'source_ref',
+    'source_sha',
+  ]);
+  assert.equal(roleOf(shadow.workflowRef, shadow.repository), 'shadow');
+});
+
+test('read-back: the same entry with a commit of another form is unreadable to both readers; its twin above reads', () => {
+  for (const sha of ['', 'short', 1]) {
+    const { rules } = recordedRules((entry) => void (entry.sha = sha));
+    assert.deepEqual(workflowEntries(rules), { kind: 'unreadable' }, String(sha));
+    assert.notEqual(
+      queueProblem(rules, { repositoryId: 1477678189, stage: 'observing', use: 'audit' }),
+      undefined,
+      String(sha),
+    );
+  }
 });
 
 // ---- The run as a whole ------------------------------------------------------------------------
