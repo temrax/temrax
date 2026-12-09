@@ -1,21 +1,13 @@
 // `temrax gate queue-run`: the gate in the merge queue run (`docs/design/queue-gate.md`, "The queue
-// run of temrax gate"). The required workflow's wrapper starts it from the pinned tool, with a
-// repository that holds the base B and the group commit Q. It reads Q's queue entry through GitHub's
-// adapter, fetches the pull request head H and the published records from the remote into a
-// repository of its own, judges with `judgeQueueRun` and writes one output line, the line's file, a
-// report for the job summary and, when there is one, the decision record. It never reads a local
+// run of temrax gate"). The required workflow's wrapper starts it from the pinned tool. It fetches
+// the group commit Q with its history, the pull request head H and the published records from the
+// remote into a repository of its own, reads Q's queue entry through GitHub's adapter, judges with
+// `judgeQueueRun`, and publishes its output folder whole: the output line, a report for the job
+// summary and, when there is one, the decision record. It reads no other repository and no local
 // decision, writes nothing to the remote and executes nothing of Q. No option answers for a check.
 import { execFile } from 'node:child_process';
-import {
-  existsSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  rmSync,
-  writeFileSync,
-} from 'node:fs';
-import { join } from 'node:path';
+import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { ghCommand } from '@temrax/ci-github-actions';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import {
@@ -62,7 +54,6 @@ import { gitExecutable, hostPath } from './settings.ts';
 
 /** The options of `temrax gate queue-run`. None of them answers for a check. */
 export const GATE_QUEUE_RUN_OPTIONS = {
-  '--repository': 'value',
   '--remote': 'value',
   '--repository-name': 'value',
   '--base': 'value',
@@ -89,7 +80,6 @@ const EXITS: Readonly<Record<QueueRunAnswer['outcome'], ExitCode>> = {
 };
 
 interface Run {
-  readonly objects: string;
   readonly remote: string;
   readonly name: string;
   readonly base: string;
@@ -133,32 +123,16 @@ function enforcingValues(options: ParsedOptions): readonly string[] {
   return prefixes;
 }
 
-const isFolder = (path: string) => {
-  try {
-    return lstatSync(path).isDirectory();
-  } catch {
-    return false;
-  }
-};
-
-/**
- * The object folder of the repository that holds B and Q, found without running Git in it: the
- * `.git` folder of a checkout, or the repository itself when it is bare.
- */
-function objectsOf(repository: string): string {
-  const dotGit = join(repository, '.git');
-  const root = isFolder(dotGit) ? dotGit : existsSync(join(repository, 'HEAD')) ? repository : null;
-  const objects = root === null ? null : join(root, 'objects');
-  if (objects === null || !isFolder(objects))
-    throw new CliRefusal('repository_unusable', 'option --repository names no Git repository');
-  return objects;
-}
-
-/** The output folder: absent, or present and empty. */
+/** The output folder: nothing may exist at its path yet; the command publishes it whole. */
 function outFolder(host: Host, options: ParsedOptions): string {
   const out = hostPath(host, requiredValue(options, '--out'), '--out');
-  if (existsSync(out) && (!isFolder(out) || readdirSync(out).length > 0))
-    throw new CliRefusal('invalid_option', 'option --out names a folder that is not empty');
+  let present = true;
+  try {
+    lstatSync(out);
+  } catch {
+    present = false;
+  }
+  if (present) throw new CliRefusal('invalid_option', 'option --out names a path that exists');
   return out;
 }
 
@@ -172,7 +146,6 @@ function runOf(host: Host, options: ParsedOptions): Run {
     throw error;
   }
   return {
-    objects: objectsOf(hostPath(host, requiredValue(options, '--repository'), '--repository')),
     remote,
     name: repositoryName(requiredValue(options, '--repository-name')),
     base: commitValue(options, '--base'),
@@ -198,12 +171,8 @@ function runGit(git: GitRepository, args: readonly string[], home: string): Prom
   });
 }
 
-/** The run's own repository: bare, empty, reading B's and Q's objects from the given repository. */
-async function ownRepository(run: Run, places: Places, host: Host): Promise<string> {
-  createPrivateFolder(places.state, host.platform, host.environment);
-  const parent = join(places.state, 'gate', 'queue-runs');
-  mkdirSync(parent, { recursive: true });
-  const folder = mkdtempSync(join(parent, 'run-'));
+/** The run's own repository in `folder`: bare and empty, without templates. */
+async function ownRepository(run: Run, folder: string): Promise<GitRepository> {
   const home = join(folder, 'home');
   const repository = join(folder, 'repository');
   mkdirSync(home);
@@ -214,15 +183,26 @@ async function ownRepository(run: Run, places: Places, host: Host): Promise<stri
       home,
     );
   } catch {
-    rmSync(folder, { recursive: true, force: true });
     throw new CliRefusal('git_failed', 'the run could not create its own repository');
   }
-  mkdirSync(join(repository, 'objects', 'info'), { recursive: true });
-  writeFileSync(
-    join(repository, 'objects', 'info', 'alternates'),
-    `${run.objects.replaceAll('\\', '/')}\n`,
-  );
-  return folder;
+  return { repository, git: run.git };
+}
+
+/**
+ * Writes `files` into a new folder beside `out` and renames it to `out`: the output appears
+ * whole or not at all, so a failure leaves no file that claims an outcome.
+ */
+function publishOutput(out: string, files: Readonly<Record<string, string>>): void {
+  const parent = dirname(out);
+  mkdirSync(parent, { recursive: true });
+  const stage = mkdtempSync(join(parent, '.queue-run-'));
+  try {
+    for (const [name, text] of Object.entries(files)) writeFileSync(join(stage, name), text);
+    renameSync(stage, out);
+  } catch (error) {
+    rmSync(stage, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 /** One read of Q's queue entry, as the gate takes it. */
@@ -368,9 +348,13 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
   const options = parseOptions(argv, GATE_QUEUE_RUN_OPTIONS);
   const run = runOf(host, options);
   const places = placesOf(host.home);
-  const folder = await ownRepository(run, places, host);
+  createPrivateFolder(places.state, host.platform, host.environment);
+  const parent = join(places.state, 'gate', 'queue-runs');
+  mkdirSync(parent, { recursive: true });
+  const folder = mkdtempSync(join(parent, 'run-'));
   try {
-    const git: GitRepository = { repository: join(folder, 'repository'), git: run.git };
+    const git = await ownRepository(run, folder);
+    const home = join(folder, 'home');
     const queue = githubQueue({
       repository: run.name,
       runner: host.github?.(run.gh) ?? ghCommand({ program: run.gh }),
@@ -382,14 +366,13 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
       group: run.group,
       enforcing: run.enforcing,
       entry: (expected) => readEntry(queue, run, expected),
-      fetchHead: (head) => seam(() => fetchCommit(git, run.remote, head)),
+      fetchCommit: (commit) => seam(() => fetchCommit(git, run.remote, commit)),
       mergeTree: (base, head) => seam(() => mergeTree(git, base, head)),
       fetchRecords: (refs) =>
         seam(async () => {
           // Each judgement fetches into refs the repository does not hold yet.
-          const held = await refTips(git, refs);
-          for (const line of held)
-            await runGit(git, ['update-ref', '-d', line.split('\0')[0]!], join(folder, 'home'));
+          for (const line of await refTips(git, refs))
+            await runGit(git, ['update-ref', '-d', line.split('\0')[0]!], home);
           return fetchPublishedRecords(git, run.remote, refs);
         }),
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
@@ -397,14 +380,13 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
     });
     const exit = EXITS[answer.outcome];
     const line = JSON.stringify(outputLine(answer, run, exit));
-    mkdirSync(run.out, { recursive: true });
-    writeFileSync(join(run.out, 'queue-run.json'), `${line}\n`);
-    writeFileSync(join(run.out, 'report.md'), renderQueueRunReport(answer, run));
-    if (answer.decision !== null)
-      writeFileSync(
-        join(run.out, 'decision.json'),
-        canonicalGovernanceText(answer.decision.record),
-      );
+    publishOutput(run.out, {
+      'queue-run.json': `${line}\n`,
+      'report.md': renderQueueRunReport(answer, run),
+      ...(answer.decision === null
+        ? {}
+        : { 'decision.json': canonicalGovernanceText(answer.decision.record) }),
+    });
     host.write(line);
     return exit;
   } finally {

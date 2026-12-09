@@ -48,7 +48,7 @@ export class QueueRunSeamRefusal extends Error {
 }
 
 export interface QueueRunInput {
-  /** The run's own repository: it holds B and Q; H and the records arrive through the seams. */
+  /** The run's own repository: Q with its history, H and the records arrive through the seams. */
   readonly git: GitRepository;
   /** The repository's name at its VCS, such as `owner/name`. */
   readonly repository: string;
@@ -60,8 +60,8 @@ export interface QueueRunInput {
   readonly enforcing: readonly string[];
   /** The queue entry of Q: without `expected` the first read, with it the read before the result. */
   entry(expected?: { readonly entry: string; readonly head: string }): Promise<EntryRead>;
-  /** Makes the commit `head` and its history present in `git`; refuses with a seam refusal. */
-  fetchHead(head: string): Promise<void>;
+  /** Makes `commit` and its history present in `git`; refuses with a seam refusal. */
+  fetchCommit(commit: string): Promise<void>;
   /** The merge tree of `base` and `head` in `git`; refuses with a seam refusal. */
   mergeTree(
     base: string,
@@ -291,6 +291,12 @@ async function bind(
   stop: StopFn,
 ): Promise<void> {
   const { base, group } = input;
+  // Q and its history, B among it, come from the remote: the run reads no other repository.
+  try {
+    await input.fetchCommit(group);
+  } catch (error) {
+    stop('subject_unreadable', { code: codeOf(error) });
+  }
   try {
     if ((await reads.commit(group)) !== group || (await reads.commit(base)) !== base)
       stop('subject_unreadable');
@@ -310,7 +316,7 @@ async function bind(
   state.head = head;
 
   try {
-    await input.fetchHead(head);
+    await input.fetchCommit(head);
   } catch (error) {
     stop('head_unfetched', { code: codeOf(error) });
   }

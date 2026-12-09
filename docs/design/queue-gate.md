@@ -738,16 +738,14 @@ Row M7.3b builds the command that the wrapper's version 2 starts from the pinned
 Once that version uses it, it is frozen.
 
 ```text
-temrax gate queue-run --repository <checkout> --remote <url> --repository-name <owner/name>
-  --base <B> --group <Q> --run <id> --attempt <n> --enforcing <prefix>... --out <folder>
-  --gh <file> [--git <file>]
+temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> --group <Q>
+  --run <id> --attempt <n> --enforcing <prefix>... --out <folder> --gh <file> [--git <file>]
 ```
 
-- `--repository` is the wrapper's checkout, which holds B and Q. The command reads only its
-  objects, as the alternates of a bare repository of its own, which it removes at the end. It runs
-  no Git command in the checkout.
-- `--remote` is the repository's https URL without credentials (a full path in tests). H and the
-  published records are fetched from it over the records' transport.
+- `--remote` is the repository's https URL without credentials (a full path in tests). Q with its
+  history, B among it, H and the published records are fetched from it over the records' transport
+  into a bare repository of the command's own, which it removes at the end. The command reads no
+  other repository, the wrapper's checkout included.
 - The pull request and H come from the queue entry, never from an option. There is no `--green`
   and no `--contract`: in stage 1a verify is absent (`verify_missing`), and in stage 1b G collects
   V's artifact by run and attempt.
@@ -755,7 +753,9 @@ temrax gate queue-run --repository <checkout> --remote <url> --repository-name <
   the wrapper at the workflow's commit. A prefix that ends in `/` covers its folder and every path
   below it; any other prefix covers exactly one path. Both are compared folded, as the guard
   compares its rule paths.
-- The output:
+- The output folder `<out>` must not exist. The command writes its files into a new folder beside
+  it and renames that folder to `<out>`, so the output appears whole or not at all; the line on
+  standard output follows it:
   - one JSON line on standard output, and the same line in `<out>/queue-run.json`;
   - the report for the job summary in `<out>/report.md`;
   - when the run reports a decision, the decision record's canonical text in `<out>/decision.json`.
@@ -764,7 +764,8 @@ temrax gate queue-run --repository <checkout> --remote <url> --repository-name <
 
 **The steps.** Each step's reason ends the run, except the mixed change.
 
-1. Q and B are commits, and Q's only parent is B (`subject_unreadable`, `subject_parents`).
+1. Q is fetched with its history, and Q and B are commits with Q's only parent B
+   (`subject_unreadable`, `subject_parents`).
 2. Subject check 5, the first read of the entry (`groupEntry`): a stale, refused or unreadable
    entry reports nothing (`entry_stale`, `entry_refused`, `entry_unreadable`).
 3. H is fetched (`head_unfetched`). Subject check 6: a conflict, or a merge tree of B and H other

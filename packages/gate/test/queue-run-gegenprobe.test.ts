@@ -120,8 +120,10 @@ function runOf(scenario: QueueScenario): Promise<QueueRunAnswer> {
     group: Q,
     enforcing: ENFORCING,
     entry: async (expected) => entryRead(expected === undefined ? scenario.first : scenario.last),
-    fetchHead: async () => {
-      if (scenario.headFetch === 'refused') seam('fetch_failed');
+    fetchCommit: async (commit) => {
+      // A group commit that does not arrive: the fetch refuses, or (for the base) Git lacks it.
+      if (commit === Q && scenario.commits === 'group_missing') seam('fetch_failed');
+      if (commit === H && scenario.headFetch === 'refused') seam('fetch_failed');
     },
     mergeTree: async () => {
       if (scenario.merge === 'refused') seam('git_failed');

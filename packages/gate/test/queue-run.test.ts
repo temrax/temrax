@@ -107,7 +107,7 @@ async function queueWorld(t: TestContext, options: WorldOptions = {}) {
     });
     assert.equal(chosen.status, 'written');
   }
-  const calls = { entry: 0, fetchHead: 0, fetchRecords: 0, listRecords: 0 };
+  const calls = { entry: 0, fetched: [] as string[], fetchRecords: 0, listRecords: 0 };
   const input = (seams: Partial<QueueRunInput> = {}): QueueRunInput => ({
     git: repository.git,
     repository: NAME,
@@ -118,8 +118,9 @@ async function queueWorld(t: TestContext, options: WorldOptions = {}) {
       calls.entry += 1;
       return current(head);
     },
-    fetchHead: async () => {
-      calls.fetchHead += 1;
+    // Q and H are in the repository already: the fetch is only counted.
+    fetchCommit: async (commit) => {
+      calls.fetched.push(commit);
     },
     mergeTree: async (left, right) => mergeTreeOf(repository, left, right),
     fetchRecords: async (refs) => {
@@ -209,7 +210,12 @@ test('a current group is judged from the published records: B, H and Q bound, on
     answer.records!.tips.map((tip) => tip.ref),
     ['refs/temrax/choices', CONTRACTS, 'refs/temrax/results', 'refs/temrax/verdicts'],
   );
-  assert.deepEqual(world.calls, { entry: 0, fetchHead: 1, fetchRecords: 1, listRecords: 1 });
+  assert.deepEqual(world.calls, {
+    entry: 0,
+    fetched: [world.group, world.head],
+    fetchRecords: 1,
+    listRecords: 1,
+  });
 });
 
 test('identical inputs give the local and the run decision the same record and digest', async (t) => {
@@ -303,13 +309,13 @@ test('claim 12, queue part: a moved head or base, a replaced entry and a reforme
   await bothReviews(world);
   // The first read: the pull request left the queue or the queue reformed without it; main moved.
   for (const reason of ['entry_missing', 'base_moved', 'entry_not_current']) {
-    world.calls.fetchHead = 0;
+    world.calls.fetched.length = 0;
     const answer = await world.run({ entry: async () => ({ outcome: 'stale', reason }) });
     assert.equal(answer.outcome, 'void');
     assert.equal(answer.decision, null);
     assert.deepEqual(answer.reasons, [{ code: 'entry_stale', detail: { read: 'first', reason } }]);
     // Nothing was fetched or judged.
-    assert.equal(world.calls.fetchHead, 0);
+    assert.deepEqual(world.calls.fetched, [world.group]);
     assert.equal(answer.records, null);
   }
   // The read before the result: a pushed head, a replaced entry. The decision is withheld.
@@ -404,11 +410,26 @@ test("Q's tree must be the merge of H onto B; a difference or a conflict names b
   ]);
 });
 
+test('Q must arrive from the remote: a refused fetch reports nothing and reads no entry', async (t) => {
+  const world = await queueWorld(t);
+  const answer = await world.run({
+    fetchCommit: async (commit) => {
+      if (commit === world.group) throw new QueueRunSeamRefusal('fetch_failed');
+    },
+  });
+  assert.equal(answer.outcome, 'void');
+  assert.deepEqual(answer.reasons, [
+    { code: 'subject_unreadable', detail: { code: 'fetch_failed' } },
+  ]);
+  assert.equal(answer.tree.group, null);
+  assert.equal(world.calls.entry, 0);
+});
+
 test('H must arrive: a refused fetch or a head that is still missing reports nothing', async (t) => {
   const world = await queueWorld(t);
   const refused = await world.run({
-    fetchHead: async () => {
-      throw new QueueRunSeamRefusal('fetch_failed');
+    fetchCommit: async (commit) => {
+      if (commit === world.head) throw new QueueRunSeamRefusal('fetch_failed');
     },
   });
   assert.deepEqual(refused.reasons, [{ code: 'head_unfetched', detail: { code: 'fetch_failed' } }]);
@@ -417,7 +438,7 @@ test('H must arrive: a refused fetch or a head that is still missing reports not
   // An error of another kind is no seam refusal: it is the run's failure.
   await assert.rejects(
     world.run({
-      fetchHead: async () => {
+      fetchCommit: async () => {
         throw new Error('a defect');
       },
     }),

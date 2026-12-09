@@ -1,11 +1,11 @@
 // `temrax gate queue-run` end to end, without records that need a view: a remote repository given by
 // its full path holds main at B, the pull request head H, the group commit Q and the published
-// records; the wrapper's checkout holds B and Q but not H; GitHub answers the queue read with
+// records, and the command fetches Q, H and the records from it; GitHub answers the queue read with
 // recorded answers through the host's seam. The command fetches H and the records into a repository
 // of its own, judges, writes its output line, its files, and removes its repository again. No helper
 // starts and nothing reaches the network. Repositories, records and entries are invented.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { governanceRecordDigest, parseGovernanceRecord } from '@temrax/schema/governance';
@@ -26,7 +26,6 @@ test('no option of gate queue-run answers for a check: there is no force switch'
     '--group',
     '--out',
     '--remote',
-    '--repository',
     '--repository-name',
     '--run',
   ]);
@@ -74,11 +73,11 @@ test('a current group is judged from the fetched records: one line, its file, th
   );
   assert.equal(governanceRecordDigest(decision), line.decision.digest);
   assert.equal(decision.subject.tree, q.tree);
-  // H came from the remote into the run's own repository; the checkout was only read, and the
-  // run's repository is gone.
-  assert.throws(() => git(q.checkout, ['cat-file', '-e', `${q.head}^{commit}`]));
-  assert.equal(git(q.checkout, ['for-each-ref', 'refs/temrax/']), '');
+  // Nothing was written to the remote, and the run's own repository is gone.
+  assert.equal(git(q.remote, ['for-each-ref', 'refs/temrax/decisions']), '');
   assert.deepEqual(q.runsLeft(), []);
+  // The output folder is published whole: a second run to the same path is refused.
+  assert.equal(await run(q.args(), host), EXIT.refused);
 });
 
 test('a stale or unreadable entry reports nothing: exit 2, no decision file; the twin above is judged', async (t) => {
@@ -135,6 +134,8 @@ test('every malformed option is refused before anything is read or created', asy
   const filled = join(q.world.root, 'filled');
   mkdirSync(filled);
   writeFileSync(join(filled, 'left.txt'), 'left over\n');
+  const empty = join(q.world.root, 'empty');
+  mkdirSync(empty);
   const cases: [Readonly<Record<string, string>>, readonly string[]][] = [
     [{ '--base': q.base.slice(0, 12) }, []],
     [{ '--group': q.group.toUpperCase() }, []],
@@ -144,6 +145,9 @@ test('every malformed option is refused before anything is read or created', asy
     // A URL with a user and password, built at run time so that no file holds one.
     [{ '--remote': ['https://user:secret', 'example.invalid/repository'].join('@') }, []],
     [{ '--out': filled }, []],
+    // The output folder must not exist yet, not even empty.
+    [{ '--out': empty }, []],
+    // The command reads no other repository: the option is gone.
     [{ '--repository': join(q.world.root, 'no-repository') }, []],
     [{ '--repository-name': 'no name' }, []],
     [{}, ['--enforcing', '../scripts/']],
@@ -163,4 +167,28 @@ test('every malformed option is refused before anything is read or created', asy
   assert.equal(github.calls.length, 0);
   assert.deepEqual(q.runsLeft(), []);
   assert.ok(!existsSync(q.out));
+});
+
+test('a failure after the run created its folder removes it; a failed publication leaves no output', async (t) => {
+  const q = await queueWorld(t);
+  const { host } = q.hostWith(() => q.current());
+  // Git that cannot start: the run's own repository is never made, and its folder goes.
+  const noGit = join(q.world.root, 'no-git', process.platform === 'win32' ? 'git.exe' : 'git');
+  assert.equal(await run(q.args({ '--git': noGit }), host), EXIT.refused);
+  assert.deepEqual(q.runsLeft(), []);
+  assert.ok(!existsSync(q.out));
+  // An output path below a file: the publication fails after the judgement, and nothing at the
+  // path or beside it claims an outcome.
+  const blocker = join(q.world.root, 'a-file');
+  writeFileSync(blocker, 'not a folder\n');
+  const out = join(blocker, 'out');
+  const lines = q.world.lines.length;
+  assert.equal(await run(q.args({ '--out': out }), host), EXIT.failed);
+  assert.ok(!existsSync(out));
+  assert.deepEqual(
+    readdirSync(q.world.root).filter((name) => name.startsWith('.queue-run-')),
+    [],
+  );
+  assert.ok(q.world.lines.slice(lines).every((line) => !line.includes('"subcommand":"queue-run"')));
+  assert.deepEqual(q.runsLeft(), []);
 });

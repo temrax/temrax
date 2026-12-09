@@ -1,6 +1,6 @@
 // A pull request in the merge queue for `temrax gate queue-run`: a remote repository given by its
-// full path holds main at B, the pull request head H, the group commit Q and the published records;
-// the wrapper's checkout holds B and Q but not H; GitHub answers the queue read with recorded
+// full path holds main at B, the pull request head H, the group commit Q and the published records,
+// and the command fetches all it reads from there; GitHub answers the queue read with recorded
 // answers through the host's seam. Repositories, records and entries are invented; everything lies
 // below the test's folder.
 import assert from 'node:assert/strict';
@@ -47,12 +47,11 @@ function writeFiles(root: string, files: Readonly<Record<string, string>>): void
   }
 }
 
-/** The remote with B, H, Q and the published records, the wrapper's checkout, and the host. */
+/** The remote with B, H, Q and the published records, and the host. */
 export async function queueWorld(t: TestContext) {
   const world = makeWorld(t);
   const work = join(world.root, 'work');
   const remote = join(world.root, 'remote.git');
-  const checkout = join(world.root, 'checkout');
   mkdirSync(work);
   git(work, ['init', '--quiet', '--initial-branch', 'main']);
   writeFiles(work, {
@@ -91,17 +90,6 @@ export async function queueWorld(t: TestContext) {
     contract,
   });
   assert.equal(chosen.status, 'written');
-  // The wrapper's checkout: main and the group commit, as Git objects; H is not among them.
-  git(world.root, ['init', '--quiet', checkout]);
-  git(checkout, [
-    'fetch',
-    '--quiet',
-    '--no-tags',
-    remote,
-    'refs/heads/main:refs/remotes/origin/main',
-    group,
-  ]);
-  assert.throws(() => git(checkout, ['cat-file', '-e', `${head}^{commit}`]));
 
   const current = () =>
     ok(
@@ -114,7 +102,6 @@ export async function queueWorld(t: TestContext) {
   return {
     world,
     remote,
-    checkout,
     base,
     head,
     group,
@@ -129,7 +116,6 @@ export async function queueWorld(t: TestContext) {
     },
     args(fields: Readonly<Record<string, string>> = {}, extra: readonly string[] = []): string[] {
       const values: Record<string, string> = {
-        '--repository': checkout,
         '--remote': remote,
         '--repository-name': NAME,
         '--base': base,
