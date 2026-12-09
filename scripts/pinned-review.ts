@@ -28,9 +28,11 @@ import type { Hold, openSlots } from '../packages/slots/src/index.ts';
 // Two paths, decided from the base alone (`docs/design/review-starter.md`): while the base's
 // stage plan has no `review` record in use, `temrax route` runs as it always did. Once it has one,
 // `temrax review run` of the pinned tool reviews the platform's pull request and writes the
-// verdict record into the records repository (`--repository`); a pin without that command, or a
-// base configuration before version 5, refuses, and a failing review path never falls back to
-// route. The starter builds its own argument list; nothing the caller supplies is passed through.
+// verdict record into the records repository (`--repository`) under the role `review`, the same for
+// every author; a pin without that command, a base configuration before version 5, or one whose
+// `review` role does not leave only a reviewer of the other provider refuses, and a failing review
+// path never falls back to route or to the author's role. The starter builds its own argument list;
+// nothing the caller supplies is passed through.
 // While the base's stage plan has slots `observing`, the review waits in arrival order for a load
 // slot of the slot code of the pinned clone; when no slot can be had, the starter records why and
 // runs the review without one, so a slot never blocks a review.
@@ -75,12 +77,17 @@ const MODEL_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,99}$/u;
 const ORIGIN_URL =
   /^(?:https:\/\/|ssh:\/\/git@|git@)([A-Za-z0-9.-]+)[/:]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/u;
 
-// Who wrote the change decides the reviewer: the other provider, over its API.
+// Who wrote the change decides the reviewer: the other provider, over its API. On the route path
+// the role follows the author too; the review path names one role for every author.
 export const AUTHORS = {
   claude: { provider: 'anthropic', role: 'review-of-claude', reviewer: 'openai' },
   codex: { provider: 'openai', role: 'review-of-codex', reviewer: 'anthropic' },
 } as const;
 export type Author = keyof typeof AUTHORS;
+
+// The role of the review path, for every author: its family policy leaves the review command only
+// profiles of another family than the author's (`docs/design/review-starter.md`, "The role").
+export const NEUTRAL_ROLE = 'review';
 
 // Stages in which the router is Temrax's review route.
 const ROUTER_IN_USE = ['observing', 'required'];
@@ -162,6 +169,7 @@ export interface Authors {
 
 export interface Prepared {
   readonly pin: Pin;
+  // The author's role on the route path, `review` on the review path.
   readonly role: string;
   readonly slots: SlotStage;
   readonly decision: Decision;
@@ -385,10 +393,8 @@ export function parsePin(value: unknown): Pin {
   return { tag: value.tag, commit: value.commit };
 }
 
-// The role of the author and the stage of the router, from the base configuration. The full
-// configuration check is the router's own loader; this only enforces the cross-family allow-list.
-export function reviewRole(config: unknown, author: Author): string {
-  const { role, reviewer } = AUTHORS[author];
+// The stage of the router, from the base configuration: both paths need it in use.
+export function checkRouterInUse(config: unknown): void {
   const records = isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : null;
   const router = Array.isArray(records)
     ? records.filter((record) => isRecord(record) && record.component === 'router').at(-1)
@@ -398,27 +404,89 @@ export function reviewRole(config: unknown, author: Author): string {
       'router_not_in_use',
       'the stage plan at the base does not use the router',
     );
+}
+
+// The profiles of `role`'s router assignment at the base, each with its model profile (`null`
+// when its id names no model object); a role without a non-empty profile list refuses.
+function roleProfiles(config: unknown, role: string): (Record<string, unknown> | null)[] {
   const assignments =
     isRecord(config) && isRecord(config.router) ? config.router.assignments : null;
   const assignment = Array.isArray(assignments)
     ? assignments.find((entry) => isRecord(entry) && entry.role === role)
     : undefined;
-  const models = isRecord(config) && Array.isArray(config.models) ? config.models : [];
   if (
     !isRecord(assignment) ||
     !Array.isArray(assignment.profiles) ||
     assignment.profiles.length === 0
   )
     throw new StarterRefusal('reviewer_not_allowed', `the base configuration has no role ${role}`);
-  for (const profile of assignment.profiles) {
+  const models = isRecord(config) && Array.isArray(config.models) ? config.models : [];
+  return assignment.profiles.map((profile) => {
     const model = models.find((entry) => isRecord(entry) && entry.id === profile);
-    if (!isRecord(model) || model.provider !== reviewer)
-      throw new StarterRefusal(
-        'reviewer_not_allowed',
-        `every profile of ${role} must be a ${reviewer} model`,
-      );
-  }
+    return isRecord(model) ? model : null;
+  });
+}
+
+// The route path's role, the author's own, from the base configuration. The full configuration
+// check is the router's own loader; this only enforces the cross-family allow-list: every profile
+// of the role is a model of the other provider.
+export function reviewRole(config: unknown, author: Author): string {
+  const { role, reviewer } = AUTHORS[author];
+  if (roleProfiles(config, role).some((model) => model === null || model.provider !== reviewer))
+    throw new StarterRefusal(
+      'reviewer_not_allowed',
+      `every profile of ${role} must be a ${reviewer} model`,
+    );
   return role;
+}
+
+/**
+ * The review path's role, `review` for every author (`docs/design/review-starter.md`, "The role").
+ * Its family policy at the base must be `other-family` under the cross-family mode, so the review
+ * command never assigns a profile of the author's family (`review_role_unconfigured`). The
+ * allow-list judges the role that is passed: every profile of it names a model, every one whose
+ * family is not the author's `family` is a model of the other provider, and one is left
+ * (`reviewer_not_allowed`). The author's own route role is not read.
+ */
+export function neutralRole(config: unknown, author: Author, family: string): string {
+  const review = isRecord(config) && isRecord(config.review) ? config.review : null;
+  const policies = review !== null && Array.isArray(review.familyPolicy) ? review.familyPolicy : [];
+  const policy = policies.find((entry) => isRecord(entry) && entry.role === NEUTRAL_ROLE);
+  if (
+    !isRecord(policy) ||
+    policy.policy !== 'other-family' ||
+    (Object.hasOwn(review!, 'familyMode') && review!.familyMode !== 'cross-family')
+  )
+    throw new StarterRefusal(
+      'review_role_unconfigured',
+      `the base configuration gives ${NEUTRAL_ROLE} no other-family policy in the cross-family mode`,
+    );
+  const { reviewer } = AUTHORS[author];
+  const models = roleProfiles(config, NEUTRAL_ROLE);
+  if (models.some((model) => model === null))
+    throw new StarterRefusal(
+      'reviewer_not_allowed',
+      `every profile of ${NEUTRAL_ROLE} must name a model`,
+    );
+  // The profiles the policy leaves for this author: those of another family than the author's.
+  const left = models.filter((model) => model!.family !== family);
+  if (left.length === 0 || left.some((model) => model!.provider !== reviewer))
+    throw new StarterRefusal(
+      'reviewer_not_allowed',
+      `every profile of ${NEUTRAL_ROLE} left for a ${author} author must be a ${reviewer} model, and one must be left`,
+    );
+  return NEUTRAL_ROLE;
+}
+
+/**
+ * The role of the review on the decided path: the author's role on route, `review` on the review
+ * path after the author's family (`author_family_unknown`). A refusal never falls back to the
+ * other path's role.
+ */
+export function chooseRole(config: unknown, author: Author, path: StarterPath): string {
+  return path === 'route'
+    ? reviewRole(config, author)
+    : neutralRole(config, author, authorFamily(config, author));
 }
 
 // The stage of slots in the base's stage plan, from its last record. While slots are `observing`
@@ -691,12 +759,13 @@ export function prepare(
 
   const pin = parsePin(jsonAtBase(git, repository, base, PIN_PATH));
   const config = jsonAtBase(git, repository, base, CONFIG_PATH);
-  const role = reviewRole(config, input.author);
+  checkRouterInUse(config);
   const slots = slotStage(config);
   const decision = choosePath(config, pin);
 
   // The review path's own inputs: the platform's pull request, the GitHub CLI that reads it, the
-  // repository's name at `origin`, and the author set bound to the candidate.
+  // repository's name at `origin`, and the author set bound to the candidate. The role follows the
+  // path: the author's on route, `review` on the review path.
   let review: {
     readonly pullRequest: string;
     readonly name: string;
@@ -710,17 +779,18 @@ export function prepare(
       );
     if (!existsSync(input.gh))
       throw new StarterRefusal('gh_missing', 'the GitHub CLI is not at the given place');
+    const name = originName(git, repository);
+    const family = authorFamily(config, input.author);
     review = {
       pullRequest: input.pullRequest,
-      name: originName(git, repository),
+      name,
       authors: {
         candidate,
-        entries: [
-          { kind: 'author', family: authorFamily(config, input.author), model: input.authorModel },
-        ],
+        entries: [{ kind: 'author', family, model: input.authorModel }],
       },
     };
   }
+  const role = chooseRole(config, input.author, decision.path);
 
   // The tool checkout is clean, at the pinned commit, and the tag peels to it here and at origin.
   checkPinnedTool(git, tool, pin, platform);

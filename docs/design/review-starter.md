@@ -4,7 +4,9 @@ Scope: Temrax's own reviews move from `temrax route` to `temrax review run`, so 
 finds a verdict record (REQ-REVIEW-005 for the own repository, REQ-GATE-007 for the guard), and the
 command guard covers the new merge entrances. It is tooling that enforces the start text's rules.
 Not here: the switch of the pin and the configuration (a rule change of its own) and the first own
-pull request with the gate in use.
+pull request with the gate in use. Since `pin-8` the review path passes one role for every author,
+`review` ([the role](#the-role)), so that the configuration's required set holds whoever wrote the
+change.
 
 `scripts/pinned-review.ts` ([self-hosting](../delivery/self-hosting.md#running-a-pinned-review))
 keeps its own rule: it must equal its copy at the base, so a review whose base predates this change
@@ -30,9 +32,10 @@ no list, a last `review` record whose `stage` is no text, and any text other tha
 earlier `review` records do not count. "Version 5" is the number 5 exactly (a text `"5"` is not).
 The pin tag has the pin form (`pin-` and a number from 1, checked before); its number decides.
 
-Both paths keep the router-stage check, the cross-family allow-list, the slots stage and every check
-of the tool checkout. The candidate and working trees are never read for the decision. The first pin
-of the review path must contain this change, since its tool runs `temrax review run --vcs github`.
+Both paths keep the router-stage check, the slots stage and every check of the tool checkout. The
+cross-family allow-list judges the role each path passes ([the role](#the-role)). The candidate and
+working trees are never read for the decision. The first pin of the review path must contain this
+change, since its tool runs `temrax review run --vcs github`.
 
 ## The review path
 
@@ -40,7 +43,7 @@ The starter builds the argument list itself:
 
 ```text
 <tool>/packages/cli/src/main.ts review run --vcs github --gh <gh> --repository <--repository>
-  --repository-name <owner/name> --pull-request <n> --role <role> --git <git>
+  --repository-name <owner/name> --pull-request <n> --role review --git <git>
   --authors <out>/authors.json --prompt-file <prompt> --result <out>/result.json
   --answer <out>/answer.md --route api-first --caller-provider <provider>
   [--claude <file> | --codex <file> --codex-home <home> --launcher native]
@@ -90,6 +93,52 @@ text refuses `author_family_unknown`; entries of other providers do not count. T
 `--candidate` is refused by the assignment (`authors_unbound`) before any job. That the declaration
 is true (the model, and no other author) stays a text rule in single-user mode.
 
+## The role
+
+The role is chosen from the base configuration, the author and the path the table decided. Before
+it come the router-stage check, the slots stage and the table. On the review path the pull request,
+the GitHub CLI and `origin` come before it too. The other provider is `openai` for a Claude author
+and `anthropic` for a Codex author.
+
+**The profiles of a role** are read the same way on both paths. `router.assignments` must be a
+list. Its first entry that is an object with that `role` must have a `profiles` list with at least
+one entry. Each profile must name a model: the first entry of `models` (a list) that is an object
+with that `id`. No such assignment, an empty or missing list, or a profile that names no model
+refuses `reviewer_not_allowed`.
+
+**Route path.** The role is the author's: `review-of-claude` for a Claude author, `review-of-codex`
+for a Codex author. Every model of its profiles must have the other provider as its `provider`;
+otherwise `reviewer_not_allowed`.
+
+**Review path.** The role is `review`, the same for every author. The author's route role is not
+read. The checks run in this order:
+
+1. The author's family, as in [the authors file](#the-authors-file) (`author_family_unknown`).
+2. The policy:
+   - `review` of the configuration is an object, and its `familyPolicy` is a list;
+   - the first entry of that list that is an object with `role` `review` has the text
+     `other-family` exactly as its `policy`;
+   - `review` has no key `familyMode`, or it has the text `cross-family` there.
+
+   Anything else refuses `review_role_unconfigured`. Under this policy and mode, the review command
+   never assigns a profile of the author's family.
+
+3. The allow-list judges the role that is passed. The profiles of `review` are read as above
+   (`reviewer_not_allowed`). The profiles left for the author are those whose model's `family` is
+   not the author's family; the comparison is exact, and a value that is no text never equals it.
+   At least one profile must be left, and every one left must have the other provider as its
+   `provider`; otherwise `reviewer_not_allowed`. A profile of the author's family is not judged,
+   since the policy skips it.
+
+The role is passed as `--role` to `route` on the route path, and to both `review run` and
+`review status` on the review path. No refusal falls back to the other path's role or to route.
+
+This repository's configuration names `review` with both reviewer profiles: a Claude author is left
+the OpenAI profile, a Codex author the Anthropic one. The configuration's required set names
+`review`, so it holds for every author. Verdict records written under `review-of-claude` or
+`review-of-codex` stay valid under their own role. They do not satisfy a required `review`, and
+`review run --role review` plans round 1 for a pull request that has only such records.
+
 ## No silent fallback
 
 On the review path the starter never starts route. Its own refusals exit 3 before any slot or model
@@ -129,7 +178,8 @@ The guard prevents accidental use; it is no boundary against a deliberate bypass
 ## Trust boundaries
 
 External, read exactly: the starter's and the CLI's arguments; the pin record and the base
-configuration (Git objects at the base); the `origin` URL; Git refs, objects and the tool checkout;
+configuration (Git objects at the base: the stage plan, `models`, `router.assignments`,
+`review.familyPolicy` and `review.familyMode`); the `origin` URL; Git refs, objects and the tool checkout;
 the platform's answers (the adapter's readers); the review command's exit. Internal, trusted and out
 of scope: values passed between Temrax modules.
 
@@ -144,5 +194,11 @@ of scope: values passed between Temrax modules.
   validity rule keeps it effective while main moves outside the view and turns it stale when main
   moves inside, after which no round runs; `base_moved_in_view` before any job and its twin.
 - The guard: a refusal and its twin per form.
+- The role ([the role](#the-role)): a Claude author and a Codex author each get `--role review` in
+  both review-path argument lists, and the review command's assignment over this repository's
+  configuration leaves each one a reviewer of the other family. The route path under a base before
+  version 5 keeps the author's role. A base whose `review` has no `other-family` policy, the
+  single-family mode, or no allowed profile left refuses before any slot or call, and nothing is
+  started.
 - A counter-test with an oracle written by a separate author from this note only decides the
-  starter's table.
+  starter's table and its role choice.

@@ -28,10 +28,12 @@ import { openSlotsWith } from '../../packages/slots/src/slots.ts';
 import {
   authorFamily,
   choosePath,
+  chooseRole,
   codexHomeOf,
   CONFIG_PATH,
   KEEPER_RUNTIME_PATH,
   LAST_ROUTE_ONLY_PIN,
+  NEUTRAL_ROLE,
   parseOptions,
   PIN_PATH,
   prepare,
@@ -845,13 +847,37 @@ const REVIEW_TOOL: Record<string, string> = {
 const GITHUB_ORIGIN = 'https://github.com/example-org/example-repo.git';
 
 // The invented configuration in version 5 with the review path at `review` in the stage plan, or
-// without a `review` record when `review` is null.
+// without a `review` record when `review` is null. It names the neutral role `review` with both
+// profiles under `other-family`; `policy`, `familyMode` and `profiles` vary that role (null drops
+// its family policy or its router assignment).
 function configV5(
-  fields: { review?: string | null; schemaVersion?: number; models?: unknown[] } = {},
+  fields: {
+    review?: string | null;
+    schemaVersion?: number;
+    models?: unknown[];
+    policy?: string | null;
+    familyMode?: string;
+    profiles?: string[] | null;
+  } = {},
 ): string {
   const document = JSON.parse(config());
   document.schemaVersion = fields.schemaVersion ?? 5;
   if (fields.models !== undefined) document.models = fields.models;
+  if (fields.profiles !== null)
+    document.router.assignments.push({
+      role: 'review',
+      profiles: fields.profiles ?? ['first', 'second'],
+    });
+  document.review = {
+    familyPolicy: [
+      { role: 'review-of-claude', policy: 'other-family' },
+      { role: 'review-of-codex', policy: 'other-family' },
+      ...(fields.policy === null
+        ? []
+        : [{ role: 'review', policy: fields.policy ?? 'other-family' }]),
+    ],
+    ...(fields.familyMode === undefined ? {} : { familyMode: fields.familyMode }),
+  };
   if (fields.review !== null)
     document.delivery.stages.push({
       component: 'review',
@@ -956,7 +982,7 @@ test('review path: the starter builds the review command line, the status check 
     '--pull-request',
     '42',
     '--role',
-    'review-of-claude',
+    'review',
     '--git',
     GIT,
   ];
@@ -984,10 +1010,13 @@ test('review path: the starter builds the review command line, the status check 
     candidate: f.head,
     entries: [{ kind: 'author', family: 'g', model: 'example-model-c' }],
   });
-  // A Codex author: the Anthropic reviewer through the Claude CLI, its family the OpenAI one.
+  // A Codex author: the same role, the Anthropic reviewer through the Claude CLI, its family the
+  // OpenAI one.
   const claudeCli = join(f.root, 'claude.exe');
   const codex = prepare(f.input({ ...reviewInput, author: 'codex', claude: claudeCli }), STARTER);
-  assert.equal(codex.argv[codex.argv.indexOf('--role') + 1], 'review-of-codex');
+  assert.equal(codex.role, 'review');
+  assert.equal(codex.argv[codex.argv.indexOf('--role') + 1], 'review');
+  assert.equal(codex.checkArgv![codex.checkArgv!.indexOf('--role') + 1], 'review');
   assert.equal(codex.argv[codex.argv.indexOf('--caller-provider') + 1], 'openai');
   assert.deepEqual(codex.argv.slice(-2), ['--claude', claudeCli]);
   assert.equal(codex.authors?.entries[0]?.family, 'f');
@@ -1213,4 +1242,133 @@ test('review path: --check reads through the pinned review status and runs no re
   );
   assert.equal(routeCheck.status, 0, routeCheck.stderr);
   assert.deepEqual(calls(routeRecord), []);
+});
+
+// The role (M7.R): the review path passes `review` for every author, the route path keeps the
+// author's role, and a base whose `review` role does not leave only a reviewer of the other
+// provider refuses before anything starts, never falling back to the author's role.
+test('role: a Claude and a Codex author both get review on the review path, the route path keeps theirs', (t) => {
+  const f = reviewFixture(t);
+  const claudeCli = join(f.root, 'claude.exe');
+  const byAuthor = {
+    claude: prepare(f.input(reviewInput), STARTER),
+    codex: prepare(f.input({ ...reviewInput, author: 'codex', claude: claudeCli }), STARTER),
+  };
+  for (const [author, prepared] of Object.entries(byAuthor)) {
+    assert.equal(prepared.role, NEUTRAL_ROLE, author);
+    for (const argv of [prepared.argv, prepared.checkArgv!])
+      assert.equal(argv[argv.indexOf('--role') + 1], 'review', author);
+  }
+  assert.equal(NEUTRAL_ROLE, 'review');
+  // The caller and the client still follow the author: an OpenAI reviewer for the Claude author,
+  // the Anthropic reviewer through the Claude CLI for the Codex author.
+  const caller = (argv: readonly string[]) => argv[argv.indexOf('--caller-provider') + 1];
+  assert.equal(caller(byAuthor.claude.argv), 'anthropic');
+  assert.equal(caller(byAuthor.codex.argv), 'openai');
+  assert.ok(!byAuthor.claude.argv.includes('--claude'));
+
+  // Twin: a base of a route-only pin, before version 5 and with no review record, runs route with
+  // each author's own role, though the same file names the role review.
+  const route = reviewFixture(t, configV5({ review: null, schemaVersion: 4 }), { pin: 'pin-7' });
+  const routeRoles = {
+    claude: prepare(route.input(), STARTER),
+    codex: prepare(route.input({ author: 'codex', claude: claudeCli }), STARTER),
+  };
+  assert.equal(routeRoles.claude.decision.path, 'route');
+  assert.equal(routeRoles.claude.role, 'review-of-claude');
+  assert.equal(routeRoles.codex.role, 'review-of-codex');
+  for (const [author, prepared] of Object.entries(routeRoles)) {
+    assert.equal(prepared.argv[1], 'route', author);
+    assert.equal(prepared.argv[prepared.argv.indexOf('--role') + 1], `review-of-${author}`, author);
+  }
+});
+
+test('role: the review path judges the role it passes, and the old roles do not count there', () => {
+  const decide = (text: string, author: 'claude' | 'codex', path: 'route' | 'review') => {
+    try {
+      return chooseRole(JSON.parse(text), author, path);
+    } catch (error) {
+      if (error instanceof StarterRefusal) return error.code;
+      throw error;
+    }
+  };
+  // The fixture: `first` is the OpenAI profile of family f, `second` the Anthropic one of family g.
+  assert.equal(decide(configV5(), 'claude', 'review'), 'review');
+  assert.equal(decide(configV5(), 'codex', 'review'), 'review');
+  // Only the Anthropic profile: nothing is left for a Claude author; a Codex author keeps it.
+  assert.equal(
+    decide(configV5({ profiles: ['second'] }), 'claude', 'review'),
+    'reviewer_not_allowed',
+  );
+  assert.equal(decide(configV5({ profiles: ['second'] }), 'codex', 'review'), 'review');
+  // A profile left for the author that is no model of the other provider, or names no model.
+  const document = JSON.parse(configV5());
+  const third = { ...document.models[0], id: 'third', provider: 'example-provider', family: 'h' };
+  const withThird = { models: [...document.models, third] };
+  assert.equal(
+    decide(configV5({ ...withThird, profiles: ['first', 'second', 'third'] }), 'claude', 'review'),
+    'reviewer_not_allowed',
+  );
+  assert.equal(
+    decide(configV5({ ...withThird, profiles: ['first', 'second'] }), 'claude', 'review'),
+    'review',
+  );
+  assert.equal(
+    decide(configV5({ profiles: ['first', 'ghost'] }), 'claude', 'review'),
+    'reviewer_not_allowed',
+  );
+  assert.equal(decide(configV5({ profiles: null }), 'claude', 'review'), 'reviewer_not_allowed');
+  // The author's own role decides nothing on the review path: a route role that would refuse
+  // leaves the review path's answer as it is, and the route path's answer follows it.
+  const badRoute = JSON.parse(configV5());
+  badRoute.router.assignments[0].profiles = ['second'];
+  const badRouteText = JSON.stringify(badRoute);
+  assert.equal(decide(badRouteText, 'claude', 'review'), 'review');
+  assert.equal(decide(badRouteText, 'claude', 'route'), 'reviewer_not_allowed');
+  assert.equal(decide(configV5(), 'claude', 'route'), 'review-of-claude');
+  // The author's family comes first.
+  assert.equal(
+    decide(configV5({ models: [document.models[0]] }), 'claude', 'review'),
+    'author_family_unknown',
+  );
+});
+
+test('role: a base whose review role has no other-family policy in the cross-family mode refuses, and nothing starts', async (t) => {
+  for (const [fields, answer] of [
+    [{ policy: null }, 'review_role_unconfigured'],
+    [{ policy: 'any' }, 'review_role_unconfigured'],
+    [{ policy: 'other-model' }, 'review_role_unconfigured'],
+    [{ familyMode: 'single-family' }, 'review_role_unconfigured'],
+    [{ profiles: null }, 'reviewer_not_allowed'],
+    // Twins: the policy and the cross-family mode named.
+    [{ familyMode: 'cross-family' }, 'accepted'],
+    [{}, 'accepted'],
+  ] as const) {
+    const f = reviewFixture(t, configV5(fields));
+    assert.equal(
+      refusal(() => prepare(f.input(reviewInput), STARTER)),
+      answer,
+      JSON.stringify(fields),
+    );
+  }
+  // Through the starter: refused with exit 3 before any slot, call or output folder; the author's
+  // role, valid at this base, is never taken instead, and route never starts. The same for --check.
+  for (const extra of [[], ['--check']]) {
+    const f = reviewFixture(t, configV5({ policy: null }));
+    const record = join(f.root, 'calls.jsonl');
+    const run = await starter(
+      f.args(join(f.root, 'out'), ...reviewArgs, ...extra),
+      join(f.root, 'home'),
+      '',
+      {
+        FIXTURE_CALLS: record,
+        FIXTURE_EXITS: '{}',
+      },
+    );
+    assert.equal(run.status, 3, run.stderr);
+    assert.deepEqual(calls(record), [], extra.join(' '));
+    assert.equal(starterLines(run.stdout)[0]?.code, 'review_role_unconfigured');
+    assert.ok(!existsSync(join(f.root, 'out')));
+    assert.ok(!existsSync(join(f.root, 'home', '.temrax')));
+  }
 });
