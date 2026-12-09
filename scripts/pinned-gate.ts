@@ -1,10 +1,11 @@
 import { spawnSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { requireGitleaks } from '../.githooks/lib/gitleaks.ts';
 import { HookBlocked } from '../.githooks/lib/process.ts';
+import { RECORD_REFS } from '../.githooks/lib/record-refs.ts';
 import { printable } from '../.githooks/lib/report.ts';
 import { loadSearchListFromGit, type SearchList } from '../.githooks/lib/search-list.ts';
 
@@ -22,6 +23,7 @@ import {
   CONFIG_PATH,
   inside,
   jsonAtBase,
+  parseExactJson,
   parsePin,
   PIN_PATH,
   realDirectory,
@@ -36,6 +38,10 @@ import {
 // tree; this file and the two it builds on must equal their copies at the base. An unknown pin
 // refuses before anything is written and before any gate runs. In this stage the gate observes:
 // its answer is recorded and never decides the enqueue. `docs/design/vcs-github.md` is the note.
+// Before the enqueue it also publishes the records a gate run in the merge queue judges from
+// (`docs/design/published-records.md`): the pinned `temrax gate records` writes the contract choice
+// and checks the stores, and the launcher pushes exactly the tips it answered, through the
+// repository's pre-push hook. A pin without that command publishes nothing.
 //
 //   node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <dir>
 //        --contract <file> --green <digest> --tool <dir> [--git <file>] [--gh <file>]
@@ -299,8 +305,311 @@ export function runPinnedGate(argv: readonly string[], tool: string): GateRun {
   return { exit: run.status, line };
 }
 
+/** The file of the pinned tool that holds `temrax gate records`; a pin without it publishes nothing. */
+export const RECORDS_COMMAND_PATH = 'packages/cli/src/gate-records.ts';
+/** The published record refs, sorted, as the pre-push hook lists them. */
+export const PUBLISHED_REFS: readonly string[] = [...RECORD_REFS.keys()].sort();
+const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
+const REASON_CODE = /^[a-z][a-z0-9_]{0,63}$/u;
+
+/** One published ref and the commit its store's tip names, `null` for an empty store. */
+export interface RecordTip {
+  readonly ref: string;
+  readonly commit: string | null;
+}
+
+/** What the launcher did with the records before the enqueue. */
+export type Publication =
+  | { readonly status: 'pin_unsupported' }
+  | {
+      readonly status: 'published';
+      readonly tips: readonly RecordTip[];
+      /** The refs this push moved; the others were current at the remote already. */
+      readonly pushed: readonly string[];
+    }
+  | { readonly status: 'refused'; readonly code: string; readonly reason?: string };
+
+class PublishRefusal extends Error {
+  readonly code: string;
+  readonly reason: string | undefined;
+  constructor(code: string, reason?: string) {
+    super(code);
+    this.code = code;
+    this.reason = reason;
+  }
+}
+
+/** The argument list of the pinned `temrax gate records`, built here from checked values only. */
+export function recordsArguments(
+  input: LauncherInput,
+  prepared: Prepared,
+  repositoryName: string,
+): string[] {
+  return [
+    join(prepared.tool, 'packages', 'cli', 'src', 'main.ts'),
+    'gate',
+    'records',
+    '--repository',
+    input.repository,
+    '--repository-name',
+    repositoryName,
+    '--pull-request',
+    input.number,
+    '--base',
+    prepared.base,
+    '--head',
+    input.expectedHead,
+    '--contract',
+    input.contract,
+    '--git',
+    input.git,
+  ];
+}
+
+/** What the pinned records command answered: its exit and its whole standard output. */
+export interface RecordsRun {
+  readonly exit: number | null;
+  readonly text: string;
+}
+
+/** Runs the pinned records command; it never throws. */
+export function runPinnedRecords(argv: readonly string[], tool: string): RecordsRun {
+  const run = spawnSync(process.execPath, argv, {
+    cwd: tool,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (run.error) return { exit: null, text: '' };
+  return { exit: run.status, text: run.stdout ?? '' };
+}
+
+/** The last line of an output: the text after the last line end, one final line end not counted. */
+function lastLine(text: string): string {
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text;
+  return body.slice(body.lastIndexOf('\n') + 1);
+}
+
+/**
+ * The tips the records command answered, read exactly from the last line of its output: the
+ * command, the subcommand, exit 0 and `checked`, and exactly the published refs in order, each with
+ * an object ID or `null`. A refusal of the command is `records_refused` with its code: exit 1 with
+ * `outcome: refused` and a reason code, or exit 3 with the command line's refusal code. Anything
+ * else, a refusal without a readable code included, is `answer_unreadable`.
+ */
+export function readRecordsAnswer(run: RecordsRun): readonly RecordTip[] {
+  let answer: unknown;
+  try {
+    answer = parseExactJson(lastLine(run.text));
+  } catch {
+    throw new PublishRefusal('answer_unreadable');
+  }
+  if (!isRecord(answer) || answer.command !== 'gate') throw new PublishRefusal('answer_unreadable');
+  // A refusal of the command line, the base or the head, before any write.
+  if (answer.exit === 3 && run.exit === 3 && answer.subcommand === undefined) {
+    const code = answer.refusal;
+    if (typeof code !== 'string' || !REASON_CODE.test(code))
+      throw new PublishRefusal('answer_unreadable');
+    throw new PublishRefusal('records_refused', code);
+  }
+  if (answer.subcommand !== 'records') throw new PublishRefusal('answer_unreadable');
+  if (answer.outcome === 'refused' && answer.exit === 1 && run.exit === 1) {
+    const code = isRecord(answer.reason) ? answer.reason.code : undefined;
+    if (typeof code !== 'string' || !REASON_CODE.test(code))
+      throw new PublishRefusal('answer_unreadable');
+    throw new PublishRefusal('records_refused', code);
+  }
+  const tips = answer.tips;
+  if (
+    answer.outcome !== 'checked' ||
+    answer.exit !== 0 ||
+    run.exit !== 0 ||
+    !Array.isArray(tips) ||
+    tips.length !== PUBLISHED_REFS.length
+  )
+    throw new PublishRefusal('answer_unreadable');
+  return tips.map((tip: unknown, index) => {
+    if (
+      !isRecord(tip) ||
+      Object.keys(tip).sort().join(',') !== 'commit,ref' ||
+      tip.ref !== PUBLISHED_REFS[index] ||
+      !(tip.commit === null || (typeof tip.commit === 'string' && OBJECT_ID.test(tip.commit)))
+    )
+      throw new PublishRefusal('answer_unreadable');
+    return { ref: tip.ref as string, commit: tip.commit as string | null };
+  });
+}
+
+// The push and the remote listings run with the user's own Git configuration, which holds the
+// credentials of `origin`; the repository's hooks path is checked first.
+function pushEnvironment(): NodeJS.ProcessEnv {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env))
+    if (!/^GIT_/iu.test(name)) environment[name] = value;
+  environment.GIT_TERMINAL_PROMPT = '0';
+  return environment;
+}
+
+function gitRun(input: LauncherInput, args: readonly string[]) {
+  const run = spawnSync(input.git, ['-C', input.repository, ...args], {
+    env: pushEnvironment(),
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (run.error) throw new PublishRefusal('git_failed');
+  return { status: run.status, stdout: run.stdout ?? '' };
+}
+
+/**
+ * The pre-push hook of the records repository is the repository's own `.githooks`, with a
+ * `pre-push` entry Git runs: a file this process may execute (on Windows Git runs it as it is).
+ */
+function checkHooks(input: LauncherInput): void {
+  const hooks = gitRun(input, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
+  if (hooks.status !== 0) throw new PublishRefusal('hooks_inactive');
+  let used: string;
+  let own: string;
+  try {
+    // Only the line end goes: a path may end in a space, and that path is the one Git uses.
+    used = realpathSync(hooks.stdout.replace(/\r?\n$/u, ''));
+    own = realpathSync(join(input.repository, '.githooks'));
+    const entry = join(own, 'pre-push');
+    if (!statSync(entry).isFile()) throw new Error('no file');
+    accessSync(entry, constants.X_OK);
+  } catch {
+    throw new PublishRefusal('hooks_inactive');
+  }
+  if (relative(own, used) !== '') throw new PublishRefusal('hooks_inactive');
+}
+
+/** The tips of the published refs at `origin`, by exact name. */
+function remoteTips(input: LauncherInput): ReadonlyMap<string, string> {
+  const listed = gitRun(input, ['ls-remote', 'origin', ...PUBLISHED_REFS]);
+  if (listed.status !== 0) throw new PublishRefusal('remote_unreadable');
+  const tips = new Map<string, string>();
+  for (const line of listed.stdout.split('\n').filter((text) => text.length > 0)) {
+    const [object, ref, extra] = line.split('\t');
+    if (object === undefined || ref === undefined || extra !== undefined || !OBJECT_ID.test(object))
+      throw new PublishRefusal('remote_unreadable');
+    if (!PUBLISHED_REFS.includes(ref)) continue;
+    if (tips.has(ref)) throw new PublishRefusal('remote_unreadable');
+    tips.set(ref, object);
+  }
+  return tips;
+}
+
+/** The local tips of the published refs, as `for-each-ref` names them. */
+function localTips(input: LauncherInput): ReadonlyMap<string, string> {
+  const listed = gitRun(input, [
+    'for-each-ref',
+    '--format=%(refname) %(objectname)',
+    ...PUBLISHED_REFS,
+  ]);
+  if (listed.status !== 0) throw new PublishRefusal('git_failed');
+  const tips = new Map<string, string>();
+  for (const line of listed.stdout.split('\n').filter((text) => text.length > 0)) {
+    const [ref, object] = line.split(' ');
+    if (ref !== undefined && object !== undefined && PUBLISHED_REFS.includes(ref))
+      tips.set(ref, object);
+  }
+  return tips;
+}
+
+/**
+ * Pushes exactly the answered tips that `origin` does not hold yet, by commit, all or none, through
+ * the pre-push hook; a remote tip must be one the local store grew from. Reads the remote back.
+ */
+function pushTips(input: LauncherInput, tips: readonly RecordTip[]): string[] {
+  // Every answered tip is itself a commit: a tag would be peeled to another object by the push.
+  for (const { commit } of tips) {
+    if (commit === null) continue;
+    const type = gitRun(input, ['cat-file', '-t', commit]);
+    if (type.status !== 0 || type.stdout.replace(/\r?\n$/u, '') !== 'commit')
+      throw new PublishRefusal('tip_not_commit');
+  }
+  const remote = remoteTips(input);
+  const moves: { readonly ref: string; readonly commit: string }[] = [];
+  for (const { ref, commit } of tips) {
+    const there = remote.get(ref);
+    if (commit === null) {
+      // The local store is empty: the remote must be empty too.
+      if (there !== undefined) throw new PublishRefusal('remote_diverged');
+      continue;
+    }
+    if (there === commit) continue;
+    if (
+      there !== undefined &&
+      gitRun(input, ['merge-base', '--is-ancestor', there, commit]).status !== 0
+    )
+      throw new PublishRefusal('remote_diverged');
+    moves.push({ ref, commit });
+  }
+  if (moves.length > 0) {
+    // The source names the commit as an object, peeled: `^{commit}` can never be a ref name, so
+    // no local branch or tag named like the object can stand in for it.
+    const pushed = gitRun(input, [
+      'push',
+      '--atomic',
+      '--no-follow-tags',
+      '--quiet',
+      'origin',
+      ...moves.map(({ ref, commit }) => `${commit}^{commit}:${ref}`),
+    ]);
+    if (pushed.status !== 0) throw new PublishRefusal('push_refused');
+    const after = remoteTips(input);
+    for (const { ref, commit } of moves)
+      if (after.get(ref) !== commit) throw new PublishRefusal('readback_mismatch');
+  }
+  return moves.map(({ ref }) => ref);
+}
+
+/**
+ * Publishes the records before the enqueue: the pinned records command writes the choice and
+ * checks the stores, the answered tips are pushed, and the local tips are read again; a store that
+ * moved in between (a review written meanwhile) is published once more. Never throws: in this
+ * stage what it answers is recorded and does not stop the enqueue.
+ */
+export function publishRecords(
+  input: LauncherInput,
+  prepared: Prepared,
+  repositoryName: string,
+  run: (argv: readonly string[], tool: string) => RecordsRun,
+): Publication {
+  try {
+    // The pinned commit, which the tool checkout was checked to hold, names the command or not.
+    const has = gitRun({ ...input, repository: prepared.tool }, [
+      'cat-file',
+      '-e',
+      `${prepared.pin.commit}:${RECORDS_COMMAND_PATH}`,
+    ]);
+    if (has.status !== 0) return { status: 'pin_unsupported' };
+    checkHooks(input);
+    const argv = recordsArguments(input, prepared, repositoryName);
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const tips = readRecordsAnswer(run(argv, prepared.tool));
+      const pushed = pushTips(input, tips);
+      const now = localTips(input);
+      if (tips.every((tip) => (now.get(tip.ref) ?? null) === tip.commit))
+        return { status: 'published', tips, pushed };
+    }
+    throw new PublishRefusal('records_moved');
+  } catch (error) {
+    if (!(error instanceof PublishRefusal)) throw error;
+    return {
+      status: 'refused',
+      code: error.code,
+      ...(error.reason === undefined ? {} : { reason: error.reason }),
+    };
+  }
+}
+
 export interface LauncherSeams extends GhSeams {
   runGate(argv: readonly string[], tool: string): GateRun;
+  /** Runs the pinned records command; the pinned tool's by default. */
+  runRecords?(argv: readonly string[], tool: string): RecordsRun;
   /** Writes the launcher's one output line. */
   line(value: Record<string, unknown>): void;
 }
@@ -329,6 +638,7 @@ export function launch(
     return 3;
   }
   let gate: GateRun | null = null;
+  let records: Publication | null = null;
   const argv = gateArguments(input, prepared, target.repository);
   const record = { pin: prepared.pin, base: prepared.base };
   let submit: number;
@@ -342,6 +652,12 @@ export function launch(
         base: prepared.base,
         run: () => {
           gate = seams.runGate(argv, prepared.tool);
+          records = publishRecords(
+            input,
+            prepared,
+            target.repository,
+            seams.runRecords ?? runPinnedRecords,
+          );
         },
       },
     );
@@ -351,11 +667,12 @@ export function launch(
       launcher: 'submit_refused',
       ...record,
       gate,
+      records,
       message: printable(error.message),
     });
     return 2;
   }
-  seams.line({ launcher: 'submitted', ...record, gate, submit });
+  seams.line({ launcher: 'submitted', ...record, gate, records, submit });
   return submit;
 }
 
