@@ -151,8 +151,9 @@ shadow; after the raise it is a failure of `main-audit`.
 - The green record of the run names head Q, tree T and base B. The recheck accepts a candidate that
   is the green head itself, and a squash commit has no second parent.
 - The decision's subject is (B, H, Q, T). The gate decision record of version 1 holds base, head and
-  tree; the run binds it to Q, the run ID and the attempt in its own output. A field for Q in the
-  record is a new record version; row M7.3b decides whether it needs one.
+  tree; the run binds it to Q, the run ID and the attempt in its own output. It needs no version
+  with Q (row M7.3b): without Q and without a time, identical inputs give the local and the run
+  decision the same record and digest, which is the comparison the shadow makes.
 
 **The confirmation (stage 1b)** is made before the enqueue, for the launcher's predicted base B',
 head H and tree T', and never for a commit ID: the predicted merge commit is never Q.
@@ -247,11 +248,19 @@ that the shadow's run did not meet. That covers a launcher path that depends on 
 request's content, a change of the runner image or of GitHub's own validation, and a run that fails
 only now and then. Their way back is the owner's repoint below.
 
-**Rule pull requests.** A pull request is a rule pull request when every path of the diff from B to
-Q is a rule path of the base's guard list or an [enforcing path](#the-enforcing-paths-behind-ci-gate):
-a pure rule or tool change in the sense of REQ-VERIFY-017. A title, label or branch name never
-makes one. Outside a rule pull request, G refuses a group commit that changes the required file,
-the shadow and its files, the pin record or the stage plan. Renaming or retiring the required file starts with
+**Rule pull requests.** A pull request is a rule pull request when the diff from B to Q changes a
+rule path of the base's guard list or an [enforcing path](#the-enforcing-paths-behind-ci-gate), and
+no product code: "a dedicated rule pull request containing no product code" (REQ-PROC-010), a pure
+rule or tool change in the sense of REQ-VERIFY-017. Product code is a path that a required review
+of the base's configuration covers outside those lists; documents and tests that no required
+review covers are neutral, as the rule pull requests of `pin-8` and of the neutral review role
+carried them. A title, label or branch name never makes one. Outside a rule pull request, G refuses
+a group commit that changes the required file, the shadow and its files, the pin record or the
+stage plan. Each of them is a rule or an enforcing path, so this refusal is the mixed-change
+refusal of a change that also holds product code ([The queue run of `temrax
+gate`](#the-queue-run-of-temrax-gate)). Row M7.3b replaced the reading "every path of the diff is a
+rule or an enforcing path", which made every rule pull request with a document or a test a mixed
+one. Renaming or retiring the required file starts with
 the owner's ruleset step, taken with an empty queue; a file the rule no longer names is an ordinary
 repository workflow again.
 
@@ -322,7 +331,7 @@ from the candidate's word:
   `pin-11`). Without a good preceding pin, merges stay blocked
   ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 6).
 
-Row M7.3b builds the class and proves the multi-file repair pair (with and without a good pin).
+Row M7.3c builds the class and proves the multi-file repair pair (with and without a good pin).
 
 ## The pull request stage
 
@@ -648,7 +657,9 @@ texts, but not the scripts that enforce ([guard](../../packages/verify/src/guard
 - `.github/workflows/**` and `.githooks/**`, which the guard knows;
 - `scripts/ci/**`, which plans, selects and holds `ci-gate` to its plan, and proves the queue rules;
 - the launchers `scripts/pinned-review.ts` and `scripts/pinned-gate.ts`;
-- the checked command `scripts/checked-gh.ts`.
+- the checked command `scripts/checked-gh.ts`;
+- the wrapper `scripts/queue-gate/**`, and the other scripts a required review covers,
+  `scripts/contract-head.ts` and `scripts/gh-guard.ts` (row M7.3b, for the wrapper's version 2).
 
 The list lives with the wrapper at the workflow's commit, so a candidate cannot shorten it. The
 product's guard list stays as it is, since it serves every user. G's rule pull request recognition
@@ -659,6 +670,97 @@ package file is refused, naming both paths. Its twins pass: the same change of `
 alone, as a tool change, and the package change alone. Widening mandatory review to more paths is
 the owner's decision and is not proposed here. The command guard of the merge entrances stays
 defence in depth; the protection of the merge path is the protected check.
+
+## The queue run of `temrax gate`
+
+Row M7.3b builds the command that the wrapper's version 2 starts from the pinned tool (row M7.4).
+Once that version uses it, it is frozen.
+
+```text
+temrax gate queue-run --repository <checkout> --remote <url> --repository-name <owner/name>
+  --base <B> --group <Q> --run <id> --attempt <n> --enforcing <prefix>... --out <folder>
+  --gh <file> [--git <file>]
+```
+
+- `--repository` is the wrapper's checkout, which holds B and Q. The command reads only its
+  objects, as the alternates of a bare repository of its own, which it removes at the end. It runs
+  no Git command in the checkout.
+- `--remote` is the repository's https URL without credentials (a full path in tests). H and the
+  published records are fetched from it over the records' transport.
+- The pull request and H come from the queue entry, never from an option. There is no `--green`
+  and no `--contract`: in stage 1a verify is absent (`verify_missing`), and in stage 1b G collects
+  V's artifact by run and attempt.
+- `--enforcing` names the [enforcing paths](#the-enforcing-paths-behind-ci-gate), which live with
+  the wrapper at the workflow's commit. A prefix that ends in `/` covers its folder and every path
+  below it; any other prefix covers exactly one path. Both are compared folded, as the guard
+  compares its rule paths.
+- The output:
+  - one JSON line on standard output, and the same line in `<out>/queue-run.json`;
+  - the report for the job summary in `<out>/report.md`;
+  - when the run reports a decision, the decision record's canonical text in `<out>/decision.json`.
+
+  The wrapper appends the report to the summary and keeps the folder as the run's artifact.
+
+**The steps.** Each step's reason ends the run, except the mixed change.
+
+1. Q and B are commits, and Q's only parent is B (`subject_unreadable`, `subject_parents`).
+2. Subject check 5, the first read of the entry (`groupEntry`): a stale, refused or unreadable
+   entry reports nothing (`entry_stale`, `entry_refused`, `entry_unreadable`).
+3. H is fetched (`head_unfetched`). Subject check 6: a conflict, or a merge tree of B and H other
+   than T, ends the run with `tree_differs`, naming both trees.
+4. The base configuration is read (`configuration_refused`).
+5. The change's content: the rule side (the guard's rule paths and the enforcing paths), product
+   code, and the kind. A change with both is `mixed_rule_change`, which blocks, and the run judges
+   on.
+6. The judgement, at most three times:
+   - The published refs are fetched into refs the repository does not hold yet, and checked
+     (`records_unfetched`, `records_refused`).
+   - The contract choice for (repository, pull request, H) gives the contract (`contract_unchosen`).
+   - The local gate's composition judges B, H and Q with that contract and no green record
+     (`gate_refused`).
+   - The remote's tips are listed again. If one moved, the run judges again; after three
+     judgements without still tips it ends with `not_current`.
+7. The second read of the entry, bound to the first read's entry and head. Anything but a current
+   entry withholds the decision. A group that landed in the meantime keeps it (`entry_landed`);
+   this happens only while the required workflow is a repository workflow (stage 1a).
+
+**The outcome.**
+
+- Every reason but `mixed_rule_change` voids the run: `void`, exit 2, and no binding decision.
+- Otherwise the run is `blocked`, exit 1, when it found a mixed change or the decision is `block`
+  or `would-block`.
+- It is `passed`, exit 0, when the decision is `merge` or `would-merge`.
+- A refused command line exits 3, a failure of the command 4.
+
+In `observing` the wrapper passes whatever the command answers; under `required` it passes only
+exit 0. A void run of a stale group is red there. That costs nothing: the platform drops that group
+anyway (facts 6 and 7).
+
+**The contract.** The run reads the contract that the operator chose for H from the published
+choices. The gate reads its head from the approval store, else from the contract store, and judges
+it with the same check as before ([gate](gate.md), "The composition"). The local gate does the
+same, so a head stored only in the contract store is no longer `contract_unknown` there either. The
+run never reads a local decision: the decision store is neither published nor fetched.
+
+**Comparing.** The decision record holds no Q and no time. So identical inputs give the local
+decision and the run's decision the same record and digest: B, H, T, the configuration, the
+contract and the records. The shadow (row M7.4) compares the digests. It also compares, reason by
+reason, against the outcome written before the enqueue: the decision, and each reason's code and
+role, never computed by gate code.
+
+**Trust boundaries.**
+
+- External, read exactly:
+  - the options;
+  - the queue answer, through the adapter's reader;
+  - the remote's listing and the fetched objects, over the one transport, with object checks;
+  - the published stores, through their exact readers, with their history;
+  - the configuration at B.
+
+  Q is read as Git data only: it is never checked out and never run.
+
+- Internal, trusted and out of scope: values between Temrax modules, such as the adapter's answer,
+  the judgement and the views.
 
 ## Claim case map
 
@@ -677,7 +779,7 @@ with the expected outcome written before the enqueue; in stage 1a every decision
 | 12, queue part                     | a moved head or a replaced entry, and a reformed queue with two waiting pull requests whose leader fails: the stale group's run reports nothing                                     | the new group is judged on its own subject                                                       | 1a, M7.3b       |
 | 12, verdicts and base moves        | a base move inside a verdict's view (`record_stale`)                                                                                                                                | a base move outside the view keeps the verdict effective                                         | 1a, M7.3b       |
 | 12, only the required run reports  | a same-name job or status of the candidate does not satisfy the rule (fact 4)                                                                                                       | the required run's check satisfies it                                                            | 1a, M7.1        |
-| 12, the narrow `doctor` check      | a required workflow not bound to its source, a missing queue, a bypass or a direct path to `main` is an error                                                                       | the configured rule set passes                                                                   | 1a, M7.3b       |
+| 12, the narrow `doctor` check      | a required workflow not bound to its source, a missing queue, a bypass or a direct path to `main` is an error                                                                       | the configured rule set passes                                                                   | 1a, M7.3d       |
 | Recovery (record 0016, decision 8) | in the run the gate throws, blocks everything, or meets an unknown pin: the delivery stays blocked                                                                                  | the rule pull request returning to the preceding pin passes; without a good pin it stays blocked | 1b, M7.9, M7.10 |
 
 **Deferred, not in cut 1:** claim 12 without a queue (REQ-GATE-017); the real GitHub team case with
@@ -714,14 +816,14 @@ product and one repair delivery, with re-runs, runner minutes and time to merge.
 | REQ-GATE-011          | in part: only the required run reports, bound to base, head and group commit; candidate code in V runs without publication rights, with the residual trust in V | M7.1, M7.3, M7.6  |
 | REQ-GATE-012          | in part: the merge through the platform queue; team cases later                                                                                                 | M7.3              |
 | REQ-GATE-013          | in part: published records checked in the run; accounts later                                                                                                   | M7.2, M7.3        |
-| REQ-GATE-015          | for this repository only with two full-check pins and the live repair pair                                                                                      | M7.3b, M7.10      |
+| REQ-GATE-015          | for this repository only with two full-check pins and the live repair pair                                                                                      | M7.3c, M7.10      |
 | REQ-VERIFY-019        | in part: groups of one pull request, one contract per pull request, two contracts refused                                                                       | M7.5              |
 | REQ-VERIFY-020        | in part: the queue path, as written                                                                                                                             | M7.5              |
 | REQ-VERIFY-024        | in part: the record and its binding; the origin outside the implementer's session stays a text rule                                                             | M7.5              |
 | REQ-VCS-002           | in part: real GitHub queue runs in own use; the case with a second account later                                                                                | M7.1 to M7.10     |
 | REQ-VCS-005           | in part: the GitHub row for queue, required workflow with its source and check with its commit; the narrow `doctor`                                             | M7.3              |
 | REQ-TEAM-002          | in part: an effective gate in the run, selected by protected configuration; the team switch later                                                               | M7.1, M7.11       |
-| REQ-TEAM-003          | in part: an ineffective required workflow, a direct path, a missing queue                                                                                       | M7.3b             |
+| REQ-TEAM-003          | in part: an ineffective required workflow, a direct path, a missing queue                                                                                       | M7.3d             |
 | REQ-TEAM-005          | in part: gate and verify inputs in refs and CI results; the table of host state                                                                                 | M7.0, M7.2, M7.6  |
 | REQ-TEAM-006          | in part: plan and gate raised; the verdict effect level deferred                                                                                                | M7.11             |
 | REQ-PROD-010, claim 1 | the merge guarantee as mechanics in own use, with the residuals                                                                                                 | M7.10, M7.11      |

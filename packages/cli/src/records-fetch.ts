@@ -16,6 +16,7 @@ import { fileURLToPath } from 'node:url';
 import type { PublishedTip } from '@temrax/gate';
 import {
   refTips,
+  resolveCommit,
   untrustedConfigurationKeys,
   VerifyRefusal,
   type GitRepository,
@@ -45,8 +46,8 @@ const HTTPS = /^https:\/\/[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?(?:\/[A
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const REF = /^refs\/[A-Za-z0-9._/-]+$/u;
 
-/** The one transport the remote may use; anything else refuses. */
-function transportOf(remote: string): 'https' | 'file' {
+/** The one transport the remote may use; anything else refuses `remote_unusable`. */
+export function transportOf(remote: string): 'https' | 'file' {
   if (HTTPS.test(remote) && !remote.includes('..')) return 'https';
   if (!remote.startsWith('-') && !remote.includes('://') && isAbsolute(remote)) return 'file';
   throw new FetchRefusal('remote_unusable');
@@ -179,6 +180,37 @@ export async function listRemoteTips(
     listed.set(match[2]!, match[1]!);
   }
   return refs.map((ref) => ({ ref, commit: listed.get(ref) ?? null }));
+}
+
+/**
+ * Fetches the commit `commit` and its history from `remote` into `git` by its object ID, without a
+ * ref, tags or submodules, over the same transport as the records. Answers once `git` holds it as
+ * a commit; anything else refuses `fetch_failed`.
+ */
+export async function fetchCommit(
+  git: GitRepository,
+  remote: string,
+  commit: string,
+): Promise<void> {
+  const transport = transportOf(remote);
+  if (!OBJECT_ID.test(commit)) throw new FetchRefusal('remote_unusable');
+  const fetched = await runTransport(git, transport, [
+    'fetch',
+    '--quiet',
+    '--no-tags',
+    '--no-write-fetch-head',
+    '--no-recurse-submodules',
+    '--',
+    remote,
+    commit,
+  ]);
+  if (fetched.code !== 0) throw new FetchRefusal('fetch_failed');
+  try {
+    if ((await resolveCommit(git, commit)) !== commit) throw new FetchRefusal('fetch_failed');
+  } catch (error) {
+    if (error instanceof VerifyRefusal) throw new FetchRefusal('fetch_failed');
+    throw error;
+  }
 }
 
 /**

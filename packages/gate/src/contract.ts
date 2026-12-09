@@ -9,10 +9,13 @@ import { checkContract, readStoredRecord, type GitRepository } from '@temrax/ver
 import type { ContractInput } from './types.ts';
 
 /**
- * The contract head stored under `digest` in the approval store of `config`, authorized when it is
- * a version-2 head and the latest authorized revision of its package in the contract store of
- * `config`, judged with the configuration's approvers. A store that cannot be read throws verify's
- * refusal.
+ * The contract head stored under `digest`, authorized when it is a version-2 head and the latest
+ * authorized revision of its package in the contract store of `config`, judged with the
+ * configuration's approvers. The head's bytes come from the approval store, where a verify plan
+ * keeps them, else from the contract store itself: both name a record by the digest of its
+ * canonical bytes, so the source changes nothing about which head it is or whether it is
+ * authorized. The merge queue run has only the published contract store. A store that cannot be
+ * read throws verify's refusal.
  */
 export async function deliveryContract(
   git: GitRepository,
@@ -20,9 +23,11 @@ export async function deliveryContract(
   digest: string,
 ): Promise<ContractInput> {
   const { approvalRef, contractRef } = evidenceSettings(config).git;
-  const head = await readStoredRecord({ ...git, ref: approvalRef }, digest, 'contract-head');
-  if (head === null || head.schemaVersion !== 2) return { digest, head, authorized: false };
   const store = contractRef === undefined ? null : { ...git, ref: contractRef };
+  const head =
+    (await readStoredRecord({ ...git, ref: approvalRef }, digest, 'contract-head')) ??
+    (store === null ? null : await readStoredRecord(store, digest, 'contract-head'));
+  if (head === null || head.schemaVersion !== 2) return { digest, head, authorized: false };
   const check = await checkContract(store, head, mergeGovernanceSettings(config).approvers);
   return { digest, head, authorized: check.outcome === 'bound' && check.digest === digest };
 }

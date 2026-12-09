@@ -102,6 +102,20 @@ export function publishedRefs(config: EffectiveConfig): readonly PublishedRef[] 
   return refs.sort(byRef);
 }
 
+/** The published refs of `config`, or the refusal `publishedRefs` throws for it. */
+export function listPublishedRefs(
+  config: EffectiveConfig,
+):
+  | { readonly status: 'listed'; readonly refs: readonly PublishedRef[] }
+  | { readonly status: 'refused'; readonly reason: PublishedRefusal } {
+  try {
+    return { status: 'listed', refs: publishedRefs(config) };
+  } catch (error) {
+    if (error instanceof Refused) return { status: 'refused', reason: error.reason };
+    throw error;
+  }
+}
+
 /**
  * Runs `read`; a store's refusal becomes the projection's, named by its ref: Git is `git_failed`,
  * anything else `store_refused` with the store's reason (`store_broken`, `record_unreadable`), the

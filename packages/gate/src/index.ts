@@ -14,6 +14,17 @@ export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decisio
 export { renderGateReport } from './report.ts';
 export { judgeGate } from './compose.ts';
 export { snapshotRefs } from './refs.ts';
+export { classifyChange } from './content.ts';
+export type { ChangeClass, ChangeKind } from './content.ts';
+export { judgeQueueRun, QueueRunSeamRefusal } from './queue-run.ts';
+export type {
+  EntryRead,
+  QueueRunAnswer,
+  QueueRunDecision,
+  QueueRunInput,
+  QueueRunReason,
+  QueueRunReasonCode,
+} from './queue-run.ts';
 export {
   checkGrowth,
   checkPublishedRecords,

@@ -262,7 +262,9 @@ written, and the composition refuses `decision_unrecordable`. The gate stays clo
   binding names the contract head the approved plan was bound to; the two guards below keep any
   caller from choosing a weaker contract;
 - `green`: the green record's digest, or `null`;
-- `verification`: `{ evidence, journal, adapter, checkers }`, the sources of verify's `recheck`;
+- `verification`: `{ evidence, journal, adapter, checkers }`, the sources of verify's `recheck`, or
+  `null` without a green record, as in the merge queue run; a green record without them refuses
+  `verify_refused` (detail `recheck_unavailable`);
 - `viewOf({ base, head })`: the router's view of a pair built under today's release rules,
   `{ sha256, paths }` with the released paths on either side.
 
@@ -270,9 +272,12 @@ It reads, in this order:
 
 1. The base configuration from the base commit (`baseConfiguration`), without an override.
 2. The tips of the verdict, result, acceptance and contract refs.
-3. The contract head stored under `contract` in the approval store; it is authorized when it is a
-   version-2 head and the latest authorized revision of its package in the contract store
-   (`checkContract`). Otherwise `contract_unknown` or `contract_unauthorized` (first guard).
+3. The contract head stored under `contract` in the approval store, else in the contract store:
+   both name a record by the digest of its canonical bytes, so the source changes nothing about
+   which head it is. It is authorized when it is a version-2 head and the latest authorized
+   revision of its package in the contract store (`checkContract`). Otherwise `contract_unknown` or
+   `contract_unauthorized` (first guard). The merge queue run has only the published contract
+   store ([queue gate](queue-gate.md), "The queue run of `temrax gate`").
 4. The green record from the evidence store: absent, `verify_missing`; else its mode, its bound
    contract (second guard: another digest is `verify_contract_mismatch`) and `recheck` of it on the
    merge commit.
