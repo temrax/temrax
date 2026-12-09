@@ -213,10 +213,8 @@ test('the queue gate observes from pin-9: its stage record, read alike by admiss
   assert.equal(record?.stage, 'observing');
   assert.equal(record?.evidence, 'docs/delivery/self-hosting.md');
   assert.match(record?.decision ?? '', /pin pin-9, pull request [1-9][0-9]*$/u);
-  // The pin holds the queue command from pin-9 on.
-  const pin = parsePin(JSON.parse(read('temrax.pin.json')));
-  assert.ok(Number(pin.tag.slice('pin-'.length)) >= 9);
-  // Admission and main-audit read the record as the wrapper does: nothing binds.
+  // Admission and main-audit read the record as the wrapper does: nothing binds. The pin is not
+  // asserted: the way back to pin-8 keeps this record and changes only the pin record.
   assert.equal(queueGateStage(text), 'observing');
   assert.deepEqual(stageOf(Buffer.from(text, 'utf8')), { stage: 'observing' });
 });
