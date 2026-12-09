@@ -1,4 +1,4 @@
-export { ENQUEUE_MUTATION, READ_QUERY } from './answers.ts';
+export { ENQUEUE_MUTATION, QUEUE_QUERY, READ_QUERY } from './answers.ts';
 export {
   addCheckout,
   LocalGitFailure,
@@ -15,3 +15,13 @@ export {
   type GitHubRunner,
   type GitHubVcsOptions,
 } from './github.ts';
+export {
+  githubQueue,
+  type GitHubQueue,
+  type GitHubQueueOptions,
+  type GroupEntry,
+  type GroupResult,
+  type GroupSubject,
+  type RefusedReason,
+  type StaleReason,
+} from './queue.ts';

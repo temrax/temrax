@@ -65,6 +65,48 @@ const objectId = /^[0-9a-f]{40}$/u;
 const isNumber = (id: unknown): id is number =>
   Number.isSafeInteger(id) && (id as number) > 0 && (id as number) <= 2_147_483_647;
 
+/** The platform repository, host and target branch an adapter names, checked. */
+export interface PlatformTarget {
+  readonly owner: string;
+  readonly name: string;
+  readonly host: string;
+  readonly target: string;
+}
+
+/** Checks the names of `options`; any malformed name is `invalid_repository`. */
+export function platformTarget(options: {
+  readonly repository: string;
+  readonly host?: string;
+  readonly target?: string;
+}): PlatformTarget {
+  const host = options.host ?? 'github.com';
+  const target = options.target ?? 'main';
+  if (
+    typeof options.repository !== 'string' ||
+    !repositoryName.test(options.repository) ||
+    !hostName.test(host) ||
+    !branchName.test(target)
+  )
+    throw new AdapterRefusal('invalid_repository');
+  const [owner = '', name = ''] = options.repository.split('/');
+  return { owner, name, host, target };
+}
+
+/** One GraphQL call through `runner`: its exit and the decoded answer, or `null` when it is none. */
+export async function graphqlCall(
+  runner: GitHubRunner,
+  host: string,
+  fields: readonly string[],
+): Promise<{ readonly exit: number; readonly document: ReturnType<typeof decodeAnswer> }> {
+  const answer = await runner.run(
+    ['api', 'graphql', '--hostname', host, ...fields],
+    null,
+    ANSWER_LIMIT,
+  );
+  if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
+  return { exit: answer.exit, document: decodeAnswer(answer.stdout) };
+}
+
 class GitHubAdapter implements Vcs {
   private readonly owner: string;
   private readonly name: string;
@@ -75,16 +117,7 @@ class GitHubAdapter implements Vcs {
   private readonly reports: ReportStore;
 
   constructor(options: GitHubVcsOptions) {
-    const host = options.host ?? 'github.com';
-    const target = options.target ?? 'main';
-    if (
-      typeof options.repository !== 'string' ||
-      !repositoryName.test(options.repository) ||
-      !hostName.test(host) ||
-      !branchName.test(target)
-    )
-      throw new AdapterRefusal('invalid_repository');
-    const [owner = '', name = ''] = options.repository.split('/');
+    const { owner, name, host, target } = platformTarget(options);
     this.owner = owner;
     this.name = name;
     this.host = host;
@@ -94,14 +127,8 @@ class GitHubAdapter implements Vcs {
     this.reports = options.reports;
   }
 
-  private async graphql(fields: readonly string[]) {
-    const answer = await this.runner.run(
-      ['api', 'graphql', '--hostname', this.host, ...fields],
-      null,
-      ANSWER_LIMIT,
-    );
-    if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
-    return { exit: answer.exit, document: decodeAnswer(answer.stdout) };
+  private graphql(fields: readonly string[]) {
+    return graphqlCall(this.runner, this.host, fields);
   }
 
   /** The pull request as the platform holds it now. */

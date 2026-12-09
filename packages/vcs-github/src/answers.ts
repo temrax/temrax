@@ -22,12 +22,25 @@ export const ENQUEUE_MUTATION =
   'mutation($id: ID!, $head: GitObjectID!) { enqueuePullRequest(input: ' +
   '{ pullRequestId: $id, expectedHeadOid: $head }) { mergeQueueEntry { id } } }';
 
+/**
+ * The queue read: the tip of the target branch and every entry of its merge queue, each with its
+ * group commit (`headCommit`, the commit that lands, with its parents), its base commit and its pull
+ * request. An entry that waits for its group has neither commit yet.
+ */
+export const QUEUE_QUERY =
+  'query($owner: String!, $name: String!, $target: String!, $ref: String!) { ' +
+  'repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { target { oid } } ' +
+  'mergeQueue(branch: $target) { entries(first: 100) { pageInfo { hasNextPage } ' +
+  'nodes { id position state baseCommit { oid } ' +
+  'headCommit { oid parents(first: 2) { nodes { oid } } } ' +
+  'pullRequest { number headRefOid state } } } } } }';
+
 /** The largest answer the adapter reads, in characters. */
 export const ANSWER_LIMIT = 1 << 20;
 
 const objectId = /^[0-9a-f]{40}$/u;
 const nodeId = /^PR_[A-Za-z0-9_-]{1,80}$/u;
-const entryId = /^[A-Za-z0-9_=-]{1,100}$/u;
+export const entryId = /^[A-Za-z0-9_=-]{1,100}$/u;
 // A branch name as GitHub shows it: no control characters, spaces or Git's forbidden marks.
 export const branchName = /^(?!\/|.*\/\/|.*\/$|.*\.\.|.*@\{)[A-Za-z0-9._/-]{1,255}$/u;
 
@@ -202,4 +215,117 @@ export function enqueuedEntry(document: Json | null): boolean {
   } catch {
     return false;
   }
+}
+
+/** The states of a merge queue entry. */
+export const ENTRY_STATES = [
+  'QUEUED',
+  'AWAITING_CHECKS',
+  'MERGEABLE',
+  'UNMERGEABLE',
+  'LOCKED',
+] as const;
+export type EntryState = (typeof ENTRY_STATES)[number];
+
+/** A merge queue entry as the platform answers it, read exactly. */
+export interface PlatformEntry {
+  readonly id: string;
+  readonly position: number;
+  readonly state: EntryState;
+  /** Its base commit; `null` while it has none. */
+  readonly base: string | null;
+  /** Its group commit and that commit's parents (at most two are asked for); `null` while it has none. */
+  readonly group: { readonly commit: string; readonly parents: readonly string[] } | null;
+  readonly pull: {
+    readonly number: number;
+    readonly head: string;
+    readonly state: 'OPEN' | 'CLOSED' | 'MERGED';
+  };
+}
+
+/** What the platform says about the target's merge queue, read exactly. */
+export interface PlatformQueue {
+  /** The tip of the target branch. */
+  readonly tip: string;
+  /** The entries in the answer's order; `null` when the target has no merge queue. */
+  readonly entries: readonly PlatformEntry[] | null;
+}
+
+function count(object: Json, key: string): number {
+  const value = member(object, key);
+  if (!Number.isSafeInteger(value) || (value as number) <= 0) throw invalid();
+  return value as number;
+}
+
+function oidOf(object: Json): string {
+  return text(exactly(object, 'oid'), 'oid', objectId);
+}
+
+function entryOf(value: unknown): PlatformEntry {
+  if (!isObject(value)) throw invalid();
+  const entry = exactly(
+    value,
+    'id',
+    'position',
+    'state',
+    'baseCommit',
+    'headCommit',
+    'pullRequest',
+  );
+  const state = member(entry, 'state');
+  if (!ENTRY_STATES.includes(state as EntryState)) throw invalid();
+  const baseCommit = optional(entry, 'baseCommit');
+  const headCommit = optional(entry, 'headCommit');
+  let group: PlatformEntry['group'] = null;
+  if (headCommit !== null) {
+    const commit = exactly(headCommit, 'oid', 'parents');
+    const parents = member(exactly(nested(commit, 'parents'), 'nodes'), 'nodes');
+    if (!Array.isArray(parents) || parents.length > 2) throw invalid();
+    group = {
+      commit: text(commit, 'oid', objectId),
+      parents: parents.map((parent) => {
+        if (!isObject(parent)) throw invalid();
+        return oidOf(parent);
+      }),
+    };
+  }
+  const pull = exactly(nested(entry, 'pullRequest'), 'number', 'headRefOid', 'state');
+  const pullState = member(pull, 'state');
+  if (pullState !== 'OPEN' && pullState !== 'CLOSED' && pullState !== 'MERGED') throw invalid();
+  return {
+    id: text(entry, 'id', entryId),
+    position: count(entry, 'position'),
+    state: state as EntryState,
+    base: baseCommit === null ? null : oidOf(baseCommit),
+    group,
+    pull: {
+      number: count(pull, 'number'),
+      head: text(pull, 'headRefOid', objectId),
+      state: pullState,
+    },
+  };
+}
+
+/**
+ * Reads the answer of `QUEUE_QUERY` exactly; any deviation, an absent target branch, an answer that
+ * does not show the whole queue, and an entry ID named twice are `invalid_record`.
+ */
+export function readQueueAnswer(document: Json): PlatformQueue {
+  const repository = exactly(
+    nested(exactly(nested(exactly(document, 'data'), 'data'), 'repository'), 'repository'),
+    'ref',
+    'mergeQueue',
+  );
+  // The target branch must exist: an absent one is a deviation like any other.
+  const tip = oidOf(nested(exactly(nested(repository, 'ref'), 'target'), 'target'));
+  const queue = optional(repository, 'mergeQueue');
+  if (queue === null) return { tip, entries: null };
+  const entries = exactly(nested(exactly(queue, 'entries'), 'entries'), 'pageInfo', 'nodes');
+  if (member(exactly(nested(entries, 'pageInfo'), 'hasNextPage'), 'hasNextPage') !== false)
+    throw invalid();
+  const nodes = member(entries, 'nodes');
+  if (!Array.isArray(nodes)) throw invalid();
+  const read = nodes.map(entryOf);
+  if (new Set(read.map((entry) => entry.id)).size !== read.length) throw invalid();
+  return { tip, entries: read };
 }
