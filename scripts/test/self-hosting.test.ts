@@ -207,7 +207,8 @@ test("review.required covers every shipped package's code and the enforcing tool
   // Every named path exists, and no prefix reaches a test folder or the docs.
   for (const path of paths) {
     assert.ok(existsSync(join(root, path)), path);
-    assert.ok(!/(^|\/)test\//u.test(path) && !path.startsWith('docs/'), path);
+    const parts = path.split('/');
+    assert.ok(!parts.includes('test') && parts[0] !== 'docs', path);
   }
 });
 
