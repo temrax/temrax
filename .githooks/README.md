@@ -22,11 +22,31 @@ hook and the Codex local environment run the bootstrap for every new session or 
 
 ## What runs where
 
-| Hook                             | Checks                                                                                                                                                                                                                                                 |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pre-commit`, `pre-merge-commit` | gitleaks over the staged changes; every staged file name and content against the search list and gitleaks                                                                                                                                              |
-| `commit-msg`                     | the whole message against the search list and gitleaks                                                                                                                                                                                                 |
-| `pre-push`                       | ref names; no update or deletion of an existing remote tag, no non-fast-forward update, no unknown remote state; for every commit the destination does not have: message, author and committer address (a GitHub `noreply` address), names and content |
+| Hook                             | Checks                                                                                                                                                                                                                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pre-commit`, `pre-merge-commit` | gitleaks over the staged changes; every staged file name and content against the search list and gitleaks                                                                                                                                                                                   |
+| `commit-msg`                     | the whole message against the search list and gitleaks                                                                                                                                                                                                                                      |
+| `pre-push`                       | ref names; no update or deletion of an existing remote tag, no non-fast-forward update, no unknown remote state; the record refs below (Record refs); for every commit the destination does not have: message, author and committer address (a GitHub `noreply` address), names and content |
+
+### Record refs
+
+The gate in the merge queue run judges from records published below `refs/temrax/`
+([published records](../docs/design/published-records.md)); `lib/record-refs.ts` lists them. For a
+push to a ref below `refs/temrax/` the pre-push hook adds:
+
+- only the four record refs take an update: `refs/temrax/choices`, `refs/temrax/contracts`,
+  `refs/temrax/results` and `refs/temrax/verdicts`; any other ref there is refused
+  (`record-ref-unlisted`), reports, acceptances and decisions included;
+- a record ref is never deleted (`record-ref-deletion`): the stores only grow; the rules for every
+  ref still hold, so only a fast-forward update passes;
+- every commit a record ref's update brings is in its store's form, in place of the `noreply` rule:
+  a tree of blobs named by their SHA-256, at most one parent, author and committer exactly
+  `Temrax verify <verify@temrax.invalid>`, and exactly the store's message (`temrax contract-choice`,
+  `temrax contract revision`, `temrax role-result`, `temrax verdict`) with its line end and nothing
+  else (`record-commit-form`). On every other ref that identity stays refused like any address that
+  is no `noreply` address;
+- every record blob is checked like any file: its name and content against the search list and
+  gitleaks.
 
 `temrax-hook.ts check-text <file>` checks a text that no hook sees, and
 `temrax-hook.ts scan-history <revision>...` checks every commit reachable from the revisions as a
