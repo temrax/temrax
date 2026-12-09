@@ -304,6 +304,12 @@ rule with each entry's `path`, `repository_id`, `ref` and `sha`, and the rule's
 `ruleset_source_type` `Organization`. Both entries there pin a commit, so the form of an entry
 without one was not seen; the readers take `sha` absent or `null` as no commit.
 
+**Seen in this repository (row M7.4).** The owner added the entry on 2026-12-09, with an empty
+queue: an organisation ruleset for this repository's default branch with the one `workflows` rule
+and no bypass. Read back, the branch pin's entry has `repository_id`, `path` and `ref` and no `sha`
+key at all; admission, `main-audit` and the wrapper read it as S1 and as the active entry.
+`.github/repository-settings.json` holds the read-back.
+
 **Fallback, should the read fail in a run.** G binds the fixed pair (`refs/heads/main`, B) only. Under a
 repoint the repaired wrapper then fails its own check 2, so after the raise the repair would block.
 The way back becomes:
@@ -450,6 +456,51 @@ only, and starts `scripts/queue-gate/v1/main.ts`, whose files import nothing out
 - **Not in version 1.** Recognising a rule pull request by its content, the enforcing-path list and
   the refusal of a change to the required file, the shadow, the pin record or the stage plan outside
   a rule pull request belong to row M7.3b, with the pinned gate.
+
+## The wrapper, version 2 (row M7.4)
+
+Version 2 starts the pinned gate. It lands as the shadow, `.github/workflows/queue-gate-shadow.yml`
+with the launcher `scripts/queue-gate/v2/`, and a second rule pull request then makes the required
+file equal to it, byte for byte ([add, run, then switch](#the-pin-and-the-way-back)). The modules it
+shares with version 1 are version 1's, byte for byte; it adds the enforcing list, the tool steps and
+the gate's start.
+
+- **The job.** Version 1's job plus the pnpm and Node setup by pinned actions, the job permission
+  to read pull requests (the queue entry names its pull request), and a last step that keeps the
+  queue run's output as the run's artifact. That step runs on `merge_group` only and cannot fail
+  the job. The job holds no secret and uses no cache.
+- **Version 1's checks stay.** The subject, the would-run check on X and the pin at S, with the
+  same reasons.
+- **The pinned gate, in a queue run.** When the pin at S is known, the launcher fetches its tag into
+  its own checkout and checks that the tag names the pinned commit. A pinned commit that does not
+  hold `packages/cli/src/gate-queue-run.ts` as a regular file starts nothing (`pin_unsupported`).
+  Otherwise the launcher checks the commit out detached in a new folder of its own, checks that the
+  checkout is clean, and installs it from its lock file with no token in the environment. It then
+  starts [`temrax gate queue-run`](#the-queue-run-of-temrax-gate) on (B, Q), with the run and
+  attempt, the enforcing list and an output folder below the runner's temporary folder. The gate
+  runs from a new, empty folder and gets only `PATH`, `HOME` and the job token as `GH_TOKEN`. Any
+  failed tool step, a tool or working folder found before the run included, is `tool_unavailable`;
+  an output folder found before the run fails the wrapper.
+- **The job token** goes to the launcher's own reads of GitHub and to the pinned gate only. Git runs
+  without it, and so does the install.
+- **The gate's exit.** 0 names no reason, 1 `queue_run_blocked`, 2 `queue_run_void`, 3
+  `queue_run_refused`, any other exit, a signal or the time limit `queue_run_failed`. The gate
+  reported a decision when it ended with 0, 1 or 2 and left its decision record.
+- **The role.** The run is the shadow when the workflow path in `GITHUB_WORKFLOW_REF` is exactly the
+  shadow's path, and the required workflow otherwise. The two files are byte-equal after the
+  switch, so only the platform's own value tells them apart.
+- **Red or green.** A wrapper failure and a would-run reason are red in both roles.
+  - The required workflow is red, beyond these, only when the stage at S is `required` and any
+    reason is named, the gate's included. While the queue gate observes, nothing the gate answers
+    turns the run red, a gate that cannot start included.
+  - The shadow is red, beyond these, only when a queue run reports no decision. Its subject reasons
+    do not count, since a shadow is never bound to the rule entry, and neither does the stage. So
+    its green run on a group commit, which the switch reads, shows that this version runs to a
+    judgement there.
+- **Result.** The job summary holds version 1's lines, the role, the tool and the gate's exit,
+  outcome and decision digest, and the gate's report. The artifact holds the gate's output folder
+  and the wrapper's own outcome.
+- **Not in version 2.** The recovery class (row M7.3c) and the narrow `doctor` check (row M7.3d).
 
 ## Switching the required set
 

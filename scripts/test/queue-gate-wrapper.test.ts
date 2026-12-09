@@ -744,7 +744,7 @@ test('own files: the required file has its form, and its launcher graph reads wh
   assert.deepEqual([...graph.files].sort(), OWN_FILES);
 });
 
-test('own files: the required workflow reads only, holds no secret, cache or install, and has no shadow yet', () => {
+test('own files: the required workflow reads only and holds no secret, cache or install', () => {
   const document = parseExactJson(
     own(REQUIRED_PATH)!.toString('utf8').slice('# prettier-ignore\n'.length),
   ) as Workflow;
@@ -754,7 +754,6 @@ test('own files: the required workflow reads only, holds no secret, cache or ins
   const text = own(REQUIRED_PATH)!.toString('utf8');
   for (const forbidden of ['secrets.', 'actions/cache', 'pnpm', 'npm ', 'environment'])
     assert.ok(!text.includes(forbidden), forbidden);
-  assert.equal(own(SHADOW_PATH), null);
 });
 
 test('json: the wrapper and the CI scripts read JSON exactly as the starter does', () => {

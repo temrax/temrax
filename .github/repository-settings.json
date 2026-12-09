@@ -1,5 +1,5 @@
 {
-  "$comment": "Desired state of the GitHub repository temrax/temrax, its organization settings and its rulesets. Field names and shapes follow the GitHub REST API read-back (gh api); every section must equal that read-back. The only required check is the ci-gate job of .github/workflows/ci.yml, bound to the GitHub Actions app (integration 15368); the merge queue runs the full set. Change this file in the same pull request that changes a setting.",
+  "$comment": "Desired state of the GitHub repository temrax/temrax, its organization settings and its rulesets. Field names and shapes follow the GitHub REST API read-back (gh api); every section must equal that read-back. The only required check is the ci-gate job of .github/workflows/ci.yml, bound to the GitHub Actions app (integration 15368); the merge queue runs the full set. Change this file in the same pull request that changes a setting. organization_rulesets holds the organization's rulesets that apply to this repository, read back through the repository's view of them (/repos/temrax/temrax/rulesets/<id>), which does not show the organization's repository condition: the queue gate ruleset names this repository only. Its workflows rule requires .github/workflows/queue-gate.yml on main without a commit (the branch pin).",
   "repository": {
     "full_name": "temrax/temrax",
     "visibility": "public",
@@ -135,6 +135,35 @@
         },
         {
           "type": "deletion"
+        }
+      ],
+      "bypass_actors": []
+    }
+  ],
+  "organization_rulesets": [
+    {
+      "name": "temrax-queue-gate",
+      "target": "branch",
+      "enforcement": "active",
+      "conditions": {
+        "ref_name": {
+          "exclude": [],
+          "include": ["~DEFAULT_BRANCH"]
+        }
+      },
+      "rules": [
+        {
+          "type": "workflows",
+          "parameters": {
+            "do_not_enforce_on_create": false,
+            "workflows": [
+              {
+                "repository_id": 1477678189,
+                "path": ".github/workflows/queue-gate.yml",
+                "ref": "refs/heads/main"
+              }
+            ]
+          }
         }
       ],
       "bypass_actors": []
