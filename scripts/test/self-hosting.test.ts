@@ -4,15 +4,32 @@
 // stage table in
 // docs/delivery/self-hosting.md equals the stage records.
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { resolveConfig } from '../../packages/core/src/config.ts';
+import {
+  mergeGovernanceSettings,
+  operationSettings,
+  resolveConfig,
+  reviewSettings,
+} from '../../packages/core/src/config.ts';
 import { evidenceSettings } from '../../packages/core/src/evidence.ts';
 import { executionSettings, verifyExecutionSettings } from '../../packages/core/src/execution.ts';
 import { observationSettings } from '../../packages/core/src/observation.ts';
 import { predicateById } from '../../packages/observer/src/predicates.ts';
-import { AUTHORS, parsePin, reviewRole, slotStage } from '../pinned-review.ts';
+import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
+import { gateStageOf } from '../checked-gh.ts';
+import { checkGateStage } from '../pinned-gate.ts';
+import {
+  AUTHORS,
+  authorFamily,
+  choosePath,
+  LAST_ROUTE_ONLY_PIN,
+  parsePin,
+  reviewRole,
+  slotStage,
+} from '../pinned-review.ts';
 
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8');
@@ -59,7 +76,7 @@ test('the observer observes: its stage record, free text off and a predicate it 
 test('slots observe: their stage record, one review slot in a state folder of its own, a starter that takes it', () => {
   const text = read('temrax.config.json');
   const config = resolveConfig({ project: text });
-  assert.equal(config.schemaVersion, 4);
+  assert.equal(config.schemaVersion, 5);
   const slots = (config.delivery?.stages ?? [])
     .filter((record) => record.component === 'slots')
     .at(-1);
@@ -97,6 +114,119 @@ test('verify observes: its stage record, a slot folder of its own, the checks th
   assert.deepEqual(own.resources, reviews.resources);
   // The starter keeps taking the review folder, whatever verify names.
   assert.equal(slotStage(JSON.parse(text)), 'observing');
+});
+
+test('review and gate observe from pin-8: their stage records, the starter takes the review path, the launcher runs the gate', () => {
+  const text = read('temrax.config.json');
+  const raw: unknown = JSON.parse(text);
+  const config = resolveConfig({ project: text });
+  assert.equal(config.schemaVersion, 5);
+  const pin = parsePin(JSON.parse(read('temrax.pin.json')));
+  for (const component of ['review', 'gate']) {
+    const record = (config.delivery?.stages ?? [])
+      .filter((entry) => entry.component === component)
+      .at(-1);
+    assert.equal(record?.stage, 'observing');
+    assert.equal(record?.evidence, 'docs/delivery/review-gate-evidence.md');
+    assert.match(record?.decision ?? '', /pin pin-8, pull request [1-9][0-9]*$/u);
+  }
+  // The starter's decision from this file and pin: the review path, for both authors.
+  assert.equal(choosePath(raw, pin).path, 'review');
+  assert.ok(Number(pin.tag.slice('pin-'.length)) > LAST_ROUTE_ONLY_PIN);
+  assert.equal(authorFamily(raw, 'claude'), 'claude');
+  assert.equal(authorFamily(raw, 'codex'), 'gpt');
+  // The launcher's stage check passes, and the checked submit sees the gate in use.
+  assert.doesNotThrow(() => checkGateStage(raw));
+  assert.equal(gateStageOf(text), 'observing');
+  // Nothing binds: the verdict, the gate and verify observe; the router stays where it was.
+  const governance = mergeGovernanceSettings(config);
+  assert.equal(governance.verdict.effectLevel, 'observing');
+  assert.equal(governance.gate.effectLevel, 'observing');
+  assert.equal(evidenceSettings(config).verify.effectLevel, 'observing');
+  assert.equal(config.router.effectLevel, 'required');
+});
+
+test('configuration version 5 states the lean review rule, the approver and the contract store', () => {
+  const config = resolveConfig({ project: read('temrax.config.json') });
+  assert.equal(operationSettings(config).mode, 'single-user');
+  const review = reviewSettings(config);
+  assert.deepEqual(review.familyPolicy, [
+    { role: 'review-of-claude', policy: 'other-family' },
+    { role: 'review-of-codex', policy: 'other-family' },
+  ]);
+  // One review and one narrow round over the fixes; blockers and majors are fixed, minors listed.
+  assert.equal(review.rounds, 2);
+  assert.equal(review.shortCheck, true);
+  assert.deepEqual(review.fixLevels, ['blocker', 'major']);
+  assert.deepEqual(review.second.tags, []);
+  assert.equal(review.acceptNonStrict, false);
+  // The roles the starter assigns are the router's, unchanged.
+  assert.deepEqual(
+    config.router.assignments.map((assignment) => assignment.role),
+    review.familyPolicy.map((entry) => entry.role),
+  );
+  // No approver yet: nobody authorizes a narrowing or accepts a surface while all of it observes.
+  assert.deepEqual(mergeGovernanceSettings(config).approvers, []);
+  assert.equal(evidenceSettings(config).git.contractRef, 'refs/temrax/contracts');
+});
+
+test("review.required covers every shipped package's code and the enforcing tooling, and no test or doc", () => {
+  const config = resolveConfig({ project: read('temrax.config.json') });
+  const required = reviewSettings(config).required;
+  // One role: the required set is blind to the author (self-hosting.md, pin-8).
+  assert.deepEqual(
+    required.map((entry) => entry.role),
+    ['review-of-claude'],
+  );
+  const paths = required[0]!.paths;
+  assert.ok(Array.isArray(paths));
+  const root = fileURLToPath(new URL('../../', import.meta.url));
+  const expected: string[] = [];
+  for (const name of readdirSync(join(root, 'packages'))) {
+    const manifest = JSON.parse(read(`packages/${name}/package.json`)) as { private?: boolean };
+    if (manifest.private === true) {
+      assert.ok(!paths.some((path) => path.startsWith(`packages/${name}/`)), name);
+      continue;
+    }
+    expected.push(`packages/${name}/package.json`);
+    if (existsSync(join(root, 'packages', name, 'src'))) expected.push(`packages/${name}/src/`);
+    for (const entry of readdirSync(join(root, 'packages', name)))
+      if (entry.endsWith('.schema.json')) expected.push(`packages/${name}/${entry}`);
+  }
+  for (const path of expected) assert.ok(paths.includes(path), path);
+  for (const path of [
+    'scripts/pinned-review.ts',
+    'scripts/pinned-gate.ts',
+    'scripts/checked-gh.ts',
+    'scripts/gh-guard.ts',
+    'scripts/contract-head.ts',
+    '.githooks/lib/',
+    '.github/workflows/ci.yml',
+  ])
+    assert.ok(paths.includes(path), path);
+  // Every named path exists, and no prefix reaches a test folder or the docs.
+  for (const path of paths) {
+    assert.ok(existsSync(join(root, path)), path);
+    const parts = path.split('/');
+    assert.ok(!parts.includes('test') && parts[0] !== 'docs', path);
+  }
+});
+
+test('the contract head template is a version-2 head the reader takes, with no surfaces', () => {
+  const document = read('docs/delivery/contract-heads.md');
+  const start = document.indexOf('```json\n');
+  const end = document.indexOf('\n```', start + 1);
+  assert.ok(start >= 0 && end > start);
+  const head = parseVerifyRecord(document.slice(start + '```json\n'.length, end), 'contract-head');
+  assert.equal(head.schemaVersion, 2);
+  assert.ok(head.schemaVersion === 2 && head.surfaces.length === 0);
+  assert.ok(head.schemaVersion === 2 && head.revision === 1 && head.previous === null);
+  assert.ok(head.schemaVersion === 2 && head.authorizer.role === 'architect');
+  // The start text carries the rule.
+  assert.match(
+    read('AGENTS.md'),
+    /One delivery package per pull request;\s+its authorized version-2/u,
+  );
 });
 
 test('the report folder of verify and its runners is ignored, so a second run starts clean', () => {

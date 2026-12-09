@@ -154,6 +154,7 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M5.7g | A queue entry is read by its ID: its head commit is the merge group's                        | REQ-VCS-002 (in part), REQ-GATE-012 (in part)                                                                                                                                                                  | delivered | [153](https://github.com/temrax/temrax/pull/153) |
 | M5.9  | Phase evidence for review and gate, on the bench                                             | REQ-REVIEW-006, REQ-REVIEW-014, REQ-GATE-001, REQ-GATE-004, REQ-GATE-006, REQ-GATE-007, REQ-GATE-009, REQ-GATE-016, REQ-GATE-019, REQ-PROD-010, REQ-PROD-016, REQ-PROD-017                                     | delivered | [150](https://github.com/temrax/temrax/pull/150) |
 | M5.T  | The review starter onto the review path; the guard covers the merge entrances                | REQ-REVIEW-005, REQ-REVIEW-007, REQ-VCS-002 (in part), REQ-GATE-007                                                                                                                                            | delivered | [152](https://github.com/temrax/temrax/pull/152) |
+| M5.10 | Review and gate in own use: `pin-8`, configuration version 5, contract heads version 2       | REQ-REVIEW-003, REQ-REVIEW-005, REQ-GATE-016, REQ-TEAM-001                                                                                                                                                     | delivered | [154](https://github.com/temrax/temrax/pull/154) |
 
 ## M7 cut 1
 

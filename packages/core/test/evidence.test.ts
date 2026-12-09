@@ -20,16 +20,17 @@ function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
     (layer === undefined || error.layer === layer);
 }
 
-test("T3: this repository's own configuration is version 4 since pin-6, with the verify values", () => {
+test("T3: this repository's own configuration is version 5 since pin-8, with the verify values of pin-6", () => {
   const text = read('../../../temrax.config.json');
-  assert.equal(parseConfig(text).schemaVersion, 4);
+  assert.equal(parseConfig(text).schemaVersion, 5);
   const effective = resolveConfig({ project: text });
-  assert.equal(effective.schemaVersion, 4);
+  assert.equal(effective.schemaVersion, 5);
   // Verify observes, in a slot folder of its own and with the two check kinds this repository can
-  // pass; every other value is the default.
+  // pass; the contract store is named explicitly (version 5); every other value is the default.
   assert.deepEqual(evidenceSettings(effective), {
     ...evidenceDefaults,
     verify: { ...evidenceDefaults.verify, effectLevel: 'observing', stateDir: 'verify' },
+    git: { ...evidenceDefaults.git, contractRef: 'refs/temrax/contracts' },
     stack: { adapter: 'node', checks: ['typecheck', 'format'] },
   });
   // The execution settings are the ones of version 3, unchanged.

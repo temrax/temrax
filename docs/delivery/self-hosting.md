@@ -8,8 +8,8 @@ read from the base commit of each pull request:
 - [`temrax.pin.json`](../../temrax.pin.json): the pin, a tag and its commit (REQ-DIST-006).
 - [`temrax.config.json`](../../temrax.config.json): the stage plan (`delivery.stages`), the
   review configuration of the router, since configuration version 2 the observation settings,
-  since version 3 the slot settings of pinned reviews, and since version 4 the evidence settings of
-  verify.
+  since version 3 the slot settings of pinned reviews, since version 4 the evidence settings of
+  verify, and since version 5 the review, merge governance and contract store settings.
 
 ## Stage plan
 
@@ -27,11 +27,13 @@ Both are rule pull requests. The table equals the configuration records; a test 
 | `observer`  | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
 | `slots`     | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
 | `verify`    | 4           | observing | 2026-12-06 | `pin-6`  | [verify-evidence.md](verify-evidence.md), [verify in own use](#verify-in-own-use)                                          |
+| `review`    | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
+| `gate`      | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
 
 <!-- stage-plan:end -->
 
-Not yet built, so not in the plan: `review` and `gate` (5), the procedure pack with the client
-adapters (6) and the team gate (7). The supervisor is no step of its own; it runs under
+Not yet built, so not in the plan: the procedure pack with the client adapters (6) and the team
+gate (7). The supervisor is no step of its own; it runs under
 the router.
 
 **The router is required where a review is required.** Since `pin-3` the pinned router is the
@@ -125,7 +127,9 @@ records repository of the own gate); the author set it hands over names the auth
 and `--author-model`, bound to `--candidate`. That path needs configuration version 5
 (`review_unconfigured`) and a pin after `pin-7` (`pin_without_review`), and never falls back to
 route: a failing review command adds `review_path_failed`. The
-[design note](../design/review-starter.md) has the decision table and the author set.
+[design note](../design/review-starter.md) has the decision table and the author set. Since
+`pin-8` the stage plan names the review path; what a review then needs is
+[below](#a-pinned-review-from-pin-8).
 
 The starter refuses before any model call unless:
 
@@ -1043,6 +1047,160 @@ clone `pin-6`, which exists. The configuration needs no change: `pin-6` reads ve
 neither new field is set. The return gives up what this raise gave: `pin-6` builds the C# keeper
 (the Windows host that enforces Smart App Control blocks it) and qualifies the Codex CLI only at
 effort `low`.
+
+## Raising the pin to `pin-8`
+
+`pin-8` names `9720682`, the commit of `main` that merged the queue entry read by its ID
+([pull request 153](https://github.com/temrax/temrax/pull/153)). It holds the review starter on the
+review path ([pull request 152](https://github.com/temrax/temrax/pull/152)), `vcs-github` and the
+launcher of the own gate ([pull request 149](https://github.com/temrax/temrax/pull/149)), and every
+part of M5 before them. `pin-7` (`40cc4a3`) stays the last good revision before it. With `pin-8`
+review and gate take part in Temrax's own work at stage `observing`: they record and never block. Nothing becomes `required`.
+
+The tool of `pin-8` adds `temrax review status|run --vcs github`, `temrax gate --vcs github`,
+`temrax gate accept` and the contract store; `pin-7` has none of them, so the stage plan may name
+`review` and `gate` only from this pin on.
+
+**Configuration version 5.** [`temrax.config.json`](../../temrax.config.json) is version 4
+unchanged (the router's `assignments` and `models`, which the starter reads, included) plus:
+
+| Field                                                      | Value                                 | Meaning                                                                                      |
+| ---------------------------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------- |
+| `operation.mode`                                           | `single-user`                         | one seat; every effect level may stay `observing`                                            |
+| `review.familyPolicy`                                      | `other-family` for both roles         | `review-of-claude` and `review-of-codex` take a reviewer of another family than every author |
+| `review.required`                                          | `review-of-claude` on the paths below | the configuration part of the gate's required set                                            |
+| `review.rounds`, `review.shortCheck`                       | `2`, `true`                           | one review and at most one narrow round over the fixes                                       |
+| `review.fixLevels`                                         | `blocker`, `major`                    | minors are listed, not fixed                                                                 |
+| `mergeGovernance.approvers`                                | none (`[]`)                           | no account accepts surfaces or authorizes a narrowing contract revision yet (below)          |
+| `mergeGovernance.verdict.effectLevel`, `.gate.effectLevel` | `observing`                           | the verdict and the gate record their outcome; it binds nothing                              |
+| `evidence.git.contractRef`                                 | `refs/temrax/contracts`               | the contract store ([contract heads](contract-heads.md))                                     |
+
+**No approver yet.** The approver list stays empty at `pin-8`: the account form that may stand in
+the repository's contents is an owner decision of its own. With no approver, nobody can authorize a
+contract revision that narrows its predecessor, and no surface can be accepted. While review and
+gate observe, neither binds anything. Revision 1 of a package and every revision that only adds are
+authorized by the architect role. The approvers come with a later rule pull request, before the gate
+binds anything.
+
+`review.familyMode` (`cross-family`), `review.acceptNonStrict` (`false`) and `review.second` (role
+`second-review`, no tag) keep their defaults: a second review runs only when the maintainer asks for
+one.
+
+**The lean classes as path prefixes.** The start text's classes map onto `review.required` as
+follows. Product code is, for every package that is not private, its `src/` folder, its
+`package.json` and the files it ships beside them (the schemas of `schema`, the catalog of
+`pricing`, `keeper.py`, `check-storage.js`). The tooling that enforces the rules is the review
+starter, the gate launcher, the checked command, the command guard and the contract head writer in
+`scripts/`, the hooks without their tests, the CI workflow with `scripts/ci/` and the repository
+settings record, and the client settings that start the guard. Tests, docs, other scripts and the
+private packages (`bench`, `suite-format`) have no entry. A test keeps the list equal to the
+workspace's packages. What the prefixes cannot express:
+
+- **The author.** The required set names one role per path class and does not look at the authors,
+  but the role of this repository follows the author's family. Naming both roles would require two
+  verdicts for every change; naming none would leave product code without a required review. So the
+  set names `review-of-claude`: for a Codex author the gate reports `assignment_missing` on its own
+  role while the review of `review-of-codex` stands. At `observing` that binds nothing. An
+  author-neutral role, which the starter then assigns, is a later tool change.
+- **The class.** Rounds, the narrow round and the counter-test differ between product code and
+  protective functions; `review.rounds` is one value for every path. The narrow round is allowed for
+  all and the counter-test stays a text rule.
+- **Exclusions.** A prefix covers everything below it, so a test inside a covered folder is covered
+  too; this repository keeps tests in `test/` folders, which no prefix covers.
+- **Rule paths.** That a rule path changes only in a rule or tool pull request stays a text rule.
+
+**The clone.** `pin-8` gets a tool clone of its own, next to the earlier ones, by the unchanged
+procedure of [the pin](#the-pin): a detached clone at `9720682`, `pnpm install --frozen-lockfile`
+and, on Windows, `node scripts/keeper-runtime.ts install`.
+
+### A pinned review from `pin-8`
+
+The stage plan at a base that contains this change has a `review` record at `observing`, so the
+starter takes the review path and runs `temrax review run --vcs github` of the `pin-8` clone. Every
+pinned review then needs:
+
+- `--pull-request <number>` and `--author-model <model>` (else `review_input_missing`); the pull
+  request is pushed, since the review reads it from GitHub;
+- `--repository` naming the records repository of the own gate, the main folder, which holds the
+  platform's base tip and the pull request's head: fetch first;
+- `--tool` naming the `pin-8` clone.
+
+The verdict and its report are written into the records repository (`refs/temrax/verdicts` and
+`refs/temrax/reports/<number>`); nothing is written to GitHub. When `main` changed a path of the
+reviewed pair's view since the merge base, the review refuses `base_moved_in_view` before any job:
+merge `main` first. Nothing falls back to route. A review whose base predates this change keeps the
+route path and the `pin-7` clone. `--check` runs `temrax review status` with the same target, without
+a model call. The review path writes no probe record yet.
+
+### The own gate at `observing`
+
+From the merge of this change on, `checked-gh.ts pr submit` refuses every pull request while the
+stage plan at the tip of the base branch names the gate, whatever the pull request's own base. The
+entrance is the launcher, from the main folder:
+
+```text
+node scripts/pinned-gate.ts --pull-request <number> --expected-head <full commit>
+     --repository <records repository> --contract <head file> --green <digest>
+     --tool <pin-8 clone>
+```
+
+It checks the platform's base tip, its own files against the base, the pin and the gate's stage, runs
+the submit's checks and admission, then the pinned `temrax gate --vcs github` on the merge commit of
+the base tip and the head, records the gate's line and exit, and enqueues the expected head. The
+gate's decision never decides the enqueue at `observing`; the launcher's exit is the submit's.
+
+- `--contract` is the package's stored head file ([contract heads](contract-heads.md)).
+- `--green` is the digest of the green record of the package's verify run. Where a package has no
+  verify run, the placeholder `0000000000000000000000000000000000000000000000000000000000000000`
+  stands in: it names no green record, and the gate must judge it `verify_missing`. The placeholder
+  is allowed until the green record is bound to the pull request mechanically.
+
+Until a package has an authorized version-2 head and a green record, the gate decides `blocked`
+(`contract_unknown` or `contract_unauthorized`, `verify_missing`, `verify_observing`); that is the
+expected decision at this stage and proves nothing about the change.
+
+**What does not hold here yet.** Claim 1, that only a delivery the gate opened lands on `main`, does
+not hold in Temrax's own use: the gate observes and the queue merges whatever it decided; the
+operator names the contract and the green record; the required set is blind to the author; who
+writes a contract revision and who accepts is a text rule. The gate inside the queue run is a later
+step.
+
+### The way back
+
+Returning to `pin-7` is one rule pull request that changes three things together: the pin record
+back to `pin-7`, the configuration back to the version-4 file of `9720682`, and the `review` and
+`gate` stage records removed. The loader of `pin-7` reads versions 1 to 4 only, so it must never meet
+a version-5 file (as for `pin-5`, see [back to `pin-5`](#verify-in-own-use)). It does not: the
+pull request of the return has a `pin-8` base, so its review runs through the `pin-8` clone and its
+submit through the launcher, whose gate only observes. Once it has merged, the base names `pin-7`,
+version 4 and no review or gate record: the starter takes the route path and `pr submit` works again.
+
+**When the gate blocks its own repair.** The launcher refuses before any write when the pin is
+unknown (the tag moved or deleted, the clone missing, not at the pinned commit or not clean), when
+its own files differ from the base's, or when the configuration at the base cannot be read; and
+`pr submit` refuses while the base names the gate. Then no entrance an agent may use submits the
+return. Three things avoid it: the return is taken while `pin-8` still runs, since the observing gate
+never blocks; a damaged clone is cloned again by the procedure, which needs no pull request; and if
+the launcher still refuses, the owner adds the pull request to the merge queue on the platform
+(emergency path, on the owner's word, recorded in the pull request). The review of such a return
+runs through `pin-8`, the pin of its base; when that cannot run, the external review tool reviews it
+on the owner's word, as for any return to a preceding pin.
+
+**Practised once.** On a throwaway branch that was never pushed, one commit on the head of this
+change set the pin record and the configuration back to their files at `9720682` (`pin-7`,
+version 4, no `review` or `gate` record). A local clone whose `origin/main` named that commit stood
+in for the merged return, and the starter of that commit ran `--check` for a Claude author against
+the `pin-7` clone:
+
+- the return: exit 0, path `route`, decision `reviewStage: null`, `schemaVersion: 4`, the review
+  slot held and released;
+- the twin that keeps the version-5 file with its `review` record: exit 3, `pin_without_review`,
+  before any slot;
+- the twin that keeps the version-5 file without the `review` and `gate` records: exit 0 on path
+  `route`, but the slot step recorded `config_unreadable` with `unsupported_version`. The loader of
+  `pin-7` cannot read version 5, and `temrax route` of that clone reads the same file at the base,
+  so every review would stop before its job. `--check` does not show it as a refusal while slots
+  observe: the configuration goes back in the same pull request as the pin.
 
 ## Fallback while the router was observing
 
