@@ -14,11 +14,13 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 import {
+  bringsJobIdRecords,
   checkHistory,
   checkMessageText,
   checkPush,
   checkStagedChanges,
   checkText,
+  loadRecordReader,
 } from './lib/checks.ts';
 import { requireGitleaks } from './lib/gitleaks.ts';
 import { HookBlocked } from './lib/process.ts';
@@ -64,15 +66,24 @@ function readStandardInput(): string {
   }
 }
 
-function runCommand(command: Command, args: readonly string[], searchList: SearchList): Finding[] {
+async function runCommand(
+  command: Command,
+  args: readonly string[],
+  searchList: SearchList,
+): Promise<Finding[]> {
   switch (command) {
     case 'pre-commit':
     case 'pre-merge-commit':
       return checkStagedChanges(searchList);
     case 'commit-msg':
       return checkMessageText(searchList, readInputFile(args[0], 'commit message'));
-    case 'pre-push':
-      return checkPush(searchList, args[1] ?? '', readStandardInput());
+    case 'pre-push': {
+      const input = readStandardInput();
+      // The record reader is loaded only for a push that brings verdicts or role results; without
+      // it nothing is exempt.
+      const reader = bringsJobIdRecords(input) ? await loadRecordReader() : null;
+      return checkPush(searchList, args[1] ?? '', input, reader);
+    }
     case 'check-text':
       return checkText(searchList, readInputFile(args[0], 'text'), path.basename(args[0] ?? ''));
     case 'scan-history':
@@ -80,12 +91,12 @@ function runCommand(command: Command, args: readonly string[], searchList: Searc
   }
 }
 
-function main(argv: readonly string[]): number {
+async function main(argv: readonly string[]): Promise<number> {
   const [command, ...args] = argv;
   if (!isCommand(command)) throw new HookBlocked(`unknown command ${command ?? '(none)'}`);
   requireGitleaks();
   const searchList = loadSearchListFromGit();
-  const findings = runCommand(command, args, searchList);
+  const findings = await runCommand(command, args, searchList);
   if (findings.length > 0) {
     const names = new NamePrinter(searchList);
     for (const finding of findings) say(formatFinding(finding, names));
@@ -100,7 +111,7 @@ function main(argv: readonly string[]): number {
 }
 
 try {
-  process.exitCode = main(process.argv.slice(2));
+  process.exitCode = await main(process.argv.slice(2));
 } catch (error) {
   if (error instanceof HookBlocked) {
     say(`blocked (fail closed): ${printable(error.message)}`);
