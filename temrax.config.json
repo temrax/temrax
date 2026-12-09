@@ -10,6 +10,10 @@
       {
         "role": "review-of-codex",
         "profiles": ["anthropic-review"]
+      },
+      {
+        "role": "review",
+        "profiles": ["openai-review", "anthropic-review"]
       }
     ],
     "maxBudgetUsd": 5,
@@ -85,11 +89,15 @@
       {
         "role": "review-of-codex",
         "policy": "other-family"
+      },
+      {
+        "role": "review",
+        "policy": "other-family"
       }
     ],
     "required": [
       {
-        "role": "review-of-claude",
+        "role": "review",
         "paths": [
           ".claude/settings.json",
           ".codex/hooks.json",

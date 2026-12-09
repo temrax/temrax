@@ -1064,16 +1064,16 @@ The tool of `pin-8` adds `temrax review status|run --vcs github`, `temrax gate -
 **Configuration version 5.** [`temrax.config.json`](../../temrax.config.json) is version 4
 unchanged (the router's `assignments` and `models`, which the starter reads, included) plus:
 
-| Field                                                      | Value                                 | Meaning                                                                                      |
-| ---------------------------------------------------------- | ------------------------------------- | -------------------------------------------------------------------------------------------- |
-| `operation.mode`                                           | `single-user`                         | one seat; every effect level may stay `observing`                                            |
-| `review.familyPolicy`                                      | `other-family` for both roles         | `review-of-claude` and `review-of-codex` take a reviewer of another family than every author |
-| `review.required`                                          | `review-of-claude` on the paths below | the configuration part of the gate's required set                                            |
-| `review.rounds`, `review.shortCheck`                       | `2`, `true`                           | one review and at most one narrow round over the fixes                                       |
-| `review.fixLevels`                                         | `blocker`, `major`                    | minors are listed, not fixed                                                                 |
-| `mergeGovernance.approvers`                                | none (`[]`)                           | no account accepts surfaces or authorizes a narrowing contract revision yet (below)          |
-| `mergeGovernance.verdict.effectLevel`, `.gate.effectLevel` | `observing`                           | the verdict and the gate record their outcome; it binds nothing                              |
-| `evidence.git.contractRef`                                 | `refs/temrax/contracts`               | the contract store ([contract heads](contract-heads.md))                                     |
+| Field                                                      | Value                         | Meaning                                                                             |
+| ---------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------- |
+| `operation.mode`                                           | `single-user`                 | one seat; every effect level may stay `observing`                                   |
+| `review.familyPolicy`                                      | `other-family` for every role | each role takes a reviewer of another family than every author                      |
+| `review.required`                                          | `review` on the paths below   | the configuration part of the gate's required set                                   |
+| `review.rounds`, `review.shortCheck`                       | `2`, `true`                   | one review and at most one narrow round over the fixes                              |
+| `review.fixLevels`                                         | `blocker`, `major`            | minors are listed, not fixed                                                        |
+| `mergeGovernance.approvers`                                | none (`[]`)                   | no account accepts surfaces or authorizes a narrowing contract revision yet (below) |
+| `mergeGovernance.verdict.effectLevel`, `.gate.effectLevel` | `observing`                   | the verdict and the gate record their outcome; it binds nothing                     |
+| `evidence.git.contractRef`                                 | `refs/temrax/contracts`       | the contract store ([contract heads](contract-heads.md))                            |
 
 **No approver yet.** The approver list stays empty at `pin-8`: the account form that may stand in
 the repository's contents is an owner decision of its own. With no approver, nobody can authorize a
@@ -1096,12 +1096,10 @@ settings record, and the client settings that start the guard. Tests, docs, othe
 private packages (`bench`, `suite-format`) have no entry. A test keeps the list equal to the
 workspace's packages. What the prefixes cannot express:
 
-- **The author.** The required set names one role per path class and does not look at the authors,
-  but the role of this repository follows the author's family. Naming both roles would require two
-  verdicts for every change; naming none would leave product code without a required review. So the
-  set names `review-of-claude`: for a Codex author the gate reports `assignment_missing` on its own
-  role while the review of `review-of-codex` stands. At `observing` that binds nothing. An
-  author-neutral role, which the starter then assigns, is a later tool change.
+- **The author.** The required set names one role per path class and does not look at the authors.
+  It names the neutral role `review`, which the starter passes for every author and whose family
+  policy leaves each author a reviewer of the other family
+  ([the neutral review role](#the-neutral-review-role)).
 - **The class.** Rounds, the narrow round and the counter-test differ between product code and
   protective functions; `review.rounds` is one value for every path. The narrow round is allowed for
   all and the counter-test stays a text rule.
@@ -1161,8 +1159,8 @@ expected decision at this stage and proves nothing about the change.
 
 **What does not hold here yet.** Claim 1, that only a delivery the gate opened lands on `main`, does
 not hold in Temrax's own use: the gate observes and the queue merges whatever it decided; the
-operator names the contract and the green record; the required set is blind to the author; who
-writes a contract revision and who accepts is a text rule. The gate inside the queue run is a later
+operator names the contract and the green record; who writes a contract revision and who accepts is
+a text rule. The gate inside the queue run is a later
 step.
 
 ### The way back
@@ -1228,6 +1226,54 @@ author's Windows host:
 - **The first own gate run.** Pull request 156 was submitted through `scripts/pinned-gate.ts` with
   its package's stored contract head and the placeholder green digest; its gate decision is recorded
   in the pull request.
+
+## The neutral review role
+
+Until this change the starter passed the role of the author's family, so the required set had to
+name one of the two roles: it named `review-of-claude`, and a Codex author's pull request showed
+`assignment_missing`. From this change on the review path passes one role for every author.
+[`temrax.config.json`](../../temrax.config.json) stays version 5 and gains:
+
+| Field                 | Value                                         | Meaning                                                             |
+| --------------------- | --------------------------------------------- | ------------------------------------------------------------------- |
+| `router.assignments`  | `review`: `openai-review`, `anthropic-review` | one role list with both reviewer profiles, in the order of `models` |
+| `review.familyPolicy` | `review`: `other-family`                      | the review command skips every profile of an author's family        |
+| `review.required`     | `review` on the same paths                    | the required set holds whoever wrote the change                     |
+
+`review-of-claude` and `review-of-codex` stay with their policies: the route path of a base before
+`pin-8` reads them, and so does the way back to `pin-7`. The pin stays `pin-8`. Its review command
+already takes any role that has a family policy and a role list. Under `other-family` in the
+cross-family mode, it leaves a Claude author `openai-review` (with the Codex CLI as its subscription
+fallback, as before) and a Codex author `anthropic-review` through the Claude CLI.
+
+The starter ([design](../design/review-starter.md#the-role)) passes `--role review` to `review run`
+and `review status`. Its cross-family allow-list judges that role and no longer reads the author's
+role on this path. It refuses a base whose `review` role has no `other-family` policy in the
+cross-family mode (`review_role_unconfigured`), or leaves the author no profile, or one of a third
+provider (`reviewer_not_allowed`). It never falls back to the author's role. The route path keeps
+the author's role.
+
+**Records under the old roles.** Verdicts written under `review-of-claude` or `review-of-codex`
+before this change stay valid under their own role, but they do not satisfy the required `review`:
+
+- the gate reports `assignment_missing` for such a pull request;
+- `review run --role review` plans its round 1.
+
+At `observing` that binds nothing, and no pull request is reviewed again for it. A count of the
+gate's decisions before it binds takes only pull requests whose review base contains this change. A
+pull request whose branch predates it merges `main` before its pinned review: the starter must equal
+its copy at the base.
+
+**Evidence, without a model call.**
+
+- The review command's assignment over this configuration leaves each author the reviewer above,
+  and without the policy it blocks `role_without_policy`. A test of the starter's role over the
+  repository's file shows this; so did the same call against the modules of the `pin-8` clone before
+  the pull request was ready.
+- The starter's tests: each case with its twin, both review-path argument lists, and nothing
+  started on a refusal.
+- A counter-test with an oracle written independently from the design note, over the starter's
+  role choice.
 
 ## Fallback while the router was observing
 
