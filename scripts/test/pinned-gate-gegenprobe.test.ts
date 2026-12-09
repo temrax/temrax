@@ -228,6 +228,14 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
             },
           ],
         }),
+      // No required workflow in the active rules: the wait for it reads nothing more.
+      readActiveRules: () => '[]',
+      readRepository: () => {
+        throw new Error('no required workflow, no repository read');
+      },
+      readPullRequestRuns: () => {
+        throw new Error('no required workflow, no run read');
+      },
       sleep: () => undefined,
       now: () => 0,
       readMergingAccount: () => ({

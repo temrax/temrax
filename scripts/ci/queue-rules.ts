@@ -2,19 +2,50 @@
 //
 //   node scripts/ci/queue-rules.ts
 //
-// Environment: GITHUB_REPOSITORY, GITHUB_API_URL and GITHUB_TOKEN (read access), set by GitHub
-// Actions. main-audit.yml runs it on every push to `main` as the tripwire of the queue: it is red
-// when the rules no longer hold a merge queue rule and `ci-gate` as the only required check. The
-// plan of ci.yml asks the same question before it admits a pull request (scripts/ci/plan.ts).
+// Environment: GITHUB_REPOSITORY, GITHUB_REPOSITORY_ID, GITHUB_API_URL and GITHUB_TOKEN (read
+// access), set by GitHub Actions. main-audit.yml runs it on every push to `main` as the tripwire of
+// the queue: it is red when the rules no longer hold one of the accepted sets. The plan of ci.yml
+// asks the same question before it admits a pull request (scripts/ci/plan.ts).
 //
-// Threat model: the external boundary is the rules answer of the GitHub API; it is read exactly,
-// and anything unexpected is a problem. The token only reads.
+// The accepted sets (docs/design/queue-gate.md, "Switching the required set"): a merge queue rule
+// and `ci-gate` bound to GitHub Actions as the only required check, and then either no `workflows`
+// rule (S0) or one with exactly one entry, the queue gate's required workflow of this repository on
+// `refs/heads/main` without a commit (S1). The stage plan record `queue-gate` chooses: absent or
+// `observing` accepts both, `required` only S1. The same entry pinned to a commit is the repaired
+// state the owner sets for a broken wrapper: admission accepts it in every stage, so the repair can
+// be admitted, and `main-audit` reports it until the entry returns to the branch pin. Admission
+// reads the record in the configuration of the commit it checks, `main-audit` in that of `main`.
+//
+// Threat model: the external boundary is the rules answer of the GitHub API and the configuration
+// file; each is read exactly, and anything unexpected is a problem. The token only reads.
+
+import { readFileSync } from 'node:fs';
+
+import { parseExactJson } from './exact-json.ts';
 
 const MAIN_BRANCH = 'main';
+const MAIN_REF = `refs/heads/${MAIN_BRANCH}`;
 const GATE_CHECK = 'ci-gate';
+/** The GitHub Actions app, which reports `ci-gate`. */
+export const GATE_INTEGRATION = 15368;
+/** The queue gate's required workflow; `scripts/queue-gate/` holds its wrapper. */
+export const REQUIRED_WORKFLOW = '.github/workflows/queue-gate.yml';
+export const CONFIG_FILE = 'temrax.config.json';
 export const RULES_PAGE = 100;
 export const RULES_OF_MAIN = `/rules/branches/${MAIN_BRANCH}?per_page=${RULES_PAGE}`;
 const API_TIMEOUT_MS = 20_000;
+const COMMIT = /^[0-9a-f]{40}$/;
+const ENTRY_KEYS = ['path', 'ref', 'repository_id', 'sha'];
+
+/** The stage of the queue gate, from the stage plan record `queue-gate`. */
+export type QueueGateStage = 'observing' | 'required';
+
+/** Who asks: the admission of a pull request, or the audit of `main`. */
+export interface QueueContext {
+  readonly repositoryId: number;
+  readonly stage: QueueGateStage;
+  readonly use: 'admission' | 'audit';
+}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -29,11 +60,45 @@ function textAt(record: unknown, ...path: string[]): string | undefined {
   return typeof current === 'string' ? current : undefined;
 }
 
+/** Which required-workflow set the `workflows` rules of `main` form, or why none. */
+type WorkflowSet = 'S0' | 'S1' | 'repaired' | { readonly problem: string };
+
+function workflowSet(rules: readonly unknown[], repositoryId: number): WorkflowSet {
+  const workflows = rules.filter((rule) => textAt(rule, 'type') === 'workflows');
+  if (workflows.length === 0) return 'S0';
+  if (workflows.length > 1) return { problem: 'main has more than one workflows rule' };
+  const rule = workflows[0];
+  const entries = isRecord(rule) && isRecord(rule.parameters) ? rule.parameters.workflows : null;
+  if (!Array.isArray(entries) || entries.length !== 1)
+    return { problem: 'the workflows rule of main does not hold exactly one entry' };
+  const entry = entries[0];
+  if (!isRecord(entry) || !Object.keys(entry).every((key) => ENTRY_KEYS.includes(key)))
+    return { problem: 'the workflows entry of main is unreadable' };
+  const sha = entry.sha ?? null;
+  if (
+    entry.repository_id !== repositoryId ||
+    entry.path !== REQUIRED_WORKFLOW ||
+    typeof entry.ref !== 'string'
+  )
+    return {
+      problem: `the workflows entry of main is not ${REQUIRED_WORKFLOW} of this repository`,
+    };
+  if (sha === null) {
+    if (entry.ref !== MAIN_REF)
+      return { problem: `the required workflow is not taken from ${MAIN_REF}` };
+    return 'S1';
+  }
+  if (typeof sha !== 'string' || !COMMIT.test(sha))
+    return { problem: 'the workflows entry of main names no full commit' };
+  return 'repaired';
+}
+
 /**
- * Whether the active rules of `main` make the merge queue the only path: a merge queue rule, and
- * `ci-gate` as the only required check. Returns the reason when they do not.
+ * Whether the active rules of `main` make the merge queue the only path: a merge queue rule,
+ * `ci-gate` bound to GitHub Actions as the only required check, and a required-workflow set the
+ * stage accepts. Returns the reason when they do not.
  */
-export function queueProblem(rules: unknown): string | undefined {
+export function queueProblem(rules: unknown, context: QueueContext): string | undefined {
   if (!Array.isArray(rules)) return 'the rules of main are not a list';
   if (rules.length >= RULES_PAGE) return 'the rules of main fill a page and may be incomplete';
   if (!rules.every((rule) => textAt(rule, 'type') !== undefined))
@@ -49,14 +114,54 @@ export function queueProblem(rules: unknown): string | undefined {
         : undefined;
     if (!Array.isArray(checks)) return 'a required status check rule of main is unreadable';
     for (const check of checks) {
-      const context = textAt(check, 'context');
-      if (context === undefined) return 'a required status check of main has no readable name';
-      contexts.add(context);
+      const name = textAt(check, 'context');
+      if (name === undefined) return 'a required status check of main has no readable name';
+      if (name === GATE_CHECK && (!isRecord(check) || check.integration_id !== GATE_INTEGRATION))
+        return `${GATE_CHECK} is not bound to GitHub Actions (integration ${GATE_INTEGRATION})`;
+      contexts.add(name);
     }
   }
   if (contexts.size !== 1 || !contexts.has(GATE_CHECK))
     return `the required checks of main are not exactly ${GATE_CHECK}`;
+  const set = workflowSet(rules, context.repositoryId);
+  if (typeof set === 'object') return set.problem;
+  if (set === 'S0' && context.stage === 'required')
+    return `main requires no ${REQUIRED_WORKFLOW} although the queue gate is required`;
+  if (set === 'repaired' && context.use === 'audit')
+    return `${REQUIRED_WORKFLOW} is pinned to a repair commit; the entry must return to ${MAIN_REF}`;
   return undefined;
+}
+
+/**
+ * The stage of the queue gate in a configuration text: the last `queue-gate` record of its stage
+ * plan, `observing` when it has none. A text that is no JSON object read exactly (a key given twice
+ * included), a stage plan of another form or another stage throws.
+ */
+export function queueGateStage(configuration: string): QueueGateStage {
+  let document: unknown;
+  try {
+    document = parseExactJson(configuration);
+  } catch {
+    throw new Error(`${CONFIG_FILE} is no JSON read exactly`);
+  }
+  if (!isRecord(document)) throw new Error(`${CONFIG_FILE} is no JSON object`);
+  const delivery = document.delivery;
+  if (delivery === undefined) return 'observing';
+  const stages = isRecord(delivery) ? delivery.stages : null;
+  if (stages === undefined) return 'observing';
+  if (!Array.isArray(stages) || !stages.every(isRecord))
+    throw new Error(`the stage plan of ${CONFIG_FILE} is unreadable`);
+  const record = stages.filter((entry) => entry.component === 'queue-gate').at(-1);
+  if (record === undefined) return 'observing';
+  if (record.stage !== 'observing' && record.stage !== 'required')
+    throw new Error(`the queue-gate record of ${CONFIG_FILE} names no known stage`);
+  return record.stage;
+}
+
+/** The repository's numeric ID from the run's environment. */
+export function repositoryIdOf(value: string): number {
+  if (!/^[1-9][0-9]{0,15}$/.test(value)) throw new Error('GITHUB_REPOSITORY_ID is not a number');
+  return Number(value);
 }
 
 /** A required environment variable; a missing one is an error with its name. */
@@ -79,19 +184,25 @@ export async function readRepository(path: string): Promise<unknown> {
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${path}`);
-  return response.json();
+  // Read exactly: a key given twice is an unreadable answer, not its last value.
+  return parseExactJson(await response.text());
 }
 
 async function main(): Promise<void> {
   try {
-    const problem = queueProblem(await readRepository(RULES_OF_MAIN));
+    const context: QueueContext = {
+      repositoryId: repositoryIdOf(requiredEnvironment('GITHUB_REPOSITORY_ID')),
+      stage: queueGateStage(readFileSync(CONFIG_FILE, 'utf8')),
+      use: 'audit',
+    };
+    const problem = queueProblem(await readRepository(RULES_OF_MAIN), context);
     if (problem !== undefined) {
       process.stdout.write(`queue rules: ${problem}; the merge queue is not the only path\n`);
       process.exitCode = 1;
       return;
     }
     process.stdout.write(
-      `queue rules: main has a merge queue rule and ${GATE_CHECK} as its only required check\n`,
+      `queue rules: main has a merge queue rule, ${GATE_CHECK} as its only required check and a required-workflow set the queue gate stage ${context.stage} accepts\n`,
     );
   } catch (error) {
     process.stdout.write(

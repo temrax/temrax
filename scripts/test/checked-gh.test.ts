@@ -239,6 +239,11 @@ function fixture(
         looks.push(`jobs of ${runId}`);
         return options.jobs?.(runId) ?? GREEN_JOBS;
       },
+      // No required workflow: the wait for its pull request stage reads nothing more
+      // (queue-gate-submit.test.ts covers the entry case).
+      readActiveRules: () => '[]',
+      readRepository: () => assert.fail('no required workflow, no repository read'),
+      readPullRequestRuns: () => assert.fail('no required workflow, no run read'),
       sleep(milliseconds) {
         clock += milliseconds;
       },

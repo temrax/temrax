@@ -281,6 +281,10 @@ function desk(
       readSubmitState: () => submitAnswer(tips[Math.min(record.reads++, tips.length - 1)]!),
       readAdmissionRuns: () => GREEN_RUNS,
       readRunJobs: () => GREEN_JOBS,
+      // No required workflow in the active rules: the wait for it reads nothing more.
+      readActiveRules: () => '[]',
+      readRepository: () => assert.fail('no required workflow, no repository read'),
+      readPullRequestRuns: () => assert.fail('no required workflow, no run read'),
       sleep: () => undefined,
       now: () => 0,
       readMergingAccount: () => account,
