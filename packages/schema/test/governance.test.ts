@@ -30,17 +30,22 @@ import {
   type Bound,
   type Json,
 } from './support/coverage.ts';
+import { contractChoiceV1 } from '../src/published-schemas.ts';
 
 type Kind = GovernanceRecordKind;
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), 'utf8');
 const example = (kind: Kind): Json => JSON.parse(read(`./fixtures/governance-v1/${kind}.json`));
-const schemaFiles: Record<Kind, string> = {
+const schemaFiles: Record<Exclude<Kind, 'contract-choice'>, string> = {
   verdict: 'review-verdict-v1.schema.json',
   'role-result': 'review-role-result-v1.schema.json',
   acceptance: 'gate-acceptance-v1.schema.json',
   'gate-decision': 'gate-decision-v1.schema.json',
 };
-const schema = (kind: Kind): Json => JSON.parse(read('../' + schemaFiles[kind]));
+// The contract choice's schema is compiled from the sources (`published-schemas.ts`).
+const schema = (kind: Kind): Json =>
+  kind === 'contract-choice'
+    ? JSON.parse(JSON.stringify(contractChoiceV1))
+    : JSON.parse(read('../' + schemaFiles[kind]));
 const json = JSON.stringify;
 function outcomeOfText(text: string, kind: Kind): string {
   try {
@@ -68,6 +73,7 @@ test('claim 8: each kind reads its example and refuses an unknown version beside
     'role-result',
     'acceptance',
     'gate-decision',
+    'contract-choice',
   ]);
   for (const kind of governanceRecordKinds) {
     const record = example(kind);
@@ -129,7 +135,8 @@ test('claim 8 structure: every node of each example refuses a missing key, an ex
         `${kind}: ${mutation.label}`,
       );
     }
-    assert.ok(mutations > 60, `${kind}: ${mutations}`);
+    // The contract choice has six flat fields; every other kind nests far more.
+    assert.ok(mutations > (kind === 'contract-choice' ? 25 : 60), `${kind}: ${mutations}`);
   }
 });
 
@@ -326,11 +333,21 @@ const decisionBounds: Bound<'gate-decision'>[] = [
     partners: ['decision'],
   },
 ];
+const choiceBounds: Bound<'contract-choice'>[] = [
+  {
+    kind: 'contract-choice',
+    path: 'pullRequest',
+    min: 1,
+    max: SAFE,
+    at: at('contract-choice', (r, n) => (r.pullRequest = n)),
+  },
+];
 const bounds = {
   verdict: verdictBounds,
   'role-result': reviewBounds('role-result'),
   acceptance: acceptanceBounds,
   'gate-decision': decisionBounds,
+  'contract-choice': choiceBounds,
 } as const;
 
 test('the bounds tables name every bound each schema declares, with the same limits', () => {
@@ -903,11 +920,12 @@ test('the fixed refs collide with no default evidence ref or observation root, a
   ];
   assert.deepEqual(collidingGovernanceRefs(defaults), []);
   const refs = Object.values(governanceRefs);
-  assert.equal(new Set(refs).size, 4);
+  assert.equal(new Set(refs).size, 5);
   for (const [index, ref] of refs.entries())
     for (const other of refs.slice(index + 1)) assert.ok(!refsCollide(ref, other), ref);
   assert.deepEqual(collidingGovernanceRefs(['refs/temrax/verdicts']), ['verdict']);
   assert.deepEqual(collidingGovernanceRefs(['refs/temrax/decisions/old']), ['gate-decision']);
   assert.deepEqual(collidingGovernanceRefs(['refs/temrax']), [...governanceRecordKinds]);
   assert.deepEqual(collidingGovernanceRefs(['refs/temrax/result']), []);
+  assert.deepEqual(collidingGovernanceRefs(['refs/temrax/choices']), ['contract-choice']);
 });

@@ -4,15 +4,18 @@ import roleResultV1 from '../review-role-result-v1.schema.json' with { type: 'js
 import acceptanceV1 from '../gate-acceptance-v1.schema.json' with { type: 'json' };
 import gateDecisionV1 from '../gate-decision-v1.schema.json' with { type: 'json' };
 import { refsCollide } from './config.ts';
+import { contractChoiceV1, recordTipsV1 } from './published-schemas.ts';
 import { compileResultSchema, isRecord } from './schema.ts';
 import { decodeJsonText, isUtcTimestamp, readSchemaVersion } from './json-text.ts';
 import {
   GovernanceRecordRefusal,
   type Acceptance,
+  type ContractChoice,
   type GateDecision,
   type GovernanceRecord,
   type GovernanceRecordKind,
   type GovernanceRecords,
+  type RecordTips,
   type ReviewBinding,
   type ReviewerProfile,
   type RoleResult,
@@ -28,6 +31,7 @@ const schemas = new Map<GovernanceRecordKind, ReadonlyMap<number, Check>>([
   ['role-result', new Map([[1, compileResultSchema(roleResultV1)]])],
   ['acceptance', new Map([[1, compileResultSchema(acceptanceV1)]])],
   ['gate-decision', new Map([[1, compileResultSchema(gateDecisionV1)]])],
+  ['contract-choice', new Map([[1, compileResultSchema(contractChoiceV1)]])],
 ]);
 /** Every record kind, in the order of the design note. */
 export const governanceRecordKinds: readonly GovernanceRecordKind[] = Object.freeze([
@@ -42,6 +46,7 @@ export const governanceRefs: Readonly<Record<GovernanceRecordKind, string>> = Ob
   'role-result': 'refs/temrax/results',
   acceptance: 'refs/temrax/acceptances',
   'gate-decision': 'refs/temrax/decisions',
+  'contract-choice': 'refs/temrax/choices',
 });
 /** At most 8 MiB of UTF-8, checked on the bytes the text encodes to before it is decoded. */
 const maximumRecordBytes = 8 * 1024 * 1024;
@@ -187,12 +192,16 @@ function strings(value: unknown): string[] {
   return [];
 }
 
+// A contract choice has no rule beyond its schema: each field has its own form.
+const checkChoice: (choice: ContractChoice) => void = () => undefined;
+
 const semantics: { readonly [K in GovernanceRecordKind]: (record: GovernanceRecords[K]) => void } =
   {
     verdict: checkReviewRecord,
     'role-result': checkReviewRecord,
     acceptance: checkAcceptance,
     'gate-decision': checkDecision,
+    'contract-choice': checkChoice,
   };
 
 /**
@@ -216,4 +225,31 @@ export function parseGovernanceRecord<K extends GovernanceRecordKind>(
   invalidUnless(strings(record).every((value) => value.isWellFormed()));
   (semantics[kind] as (value: GovernanceRecords[K]) => void)(record);
   return record;
+}
+
+const recordTipsSchema = compileResultSchema(recordTipsV1);
+
+/**
+ * Reads the record tips exactly, in the order of `parseGovernanceRecord`: size, JSON syntax,
+ * duplicate and reserved keys, fixed secret shapes, the exact `schemaVersion` token, `kind`, the
+ * closed structure; then the tips sorted by ref, unique, and their commits of one length.
+ */
+export function parseRecordTips(text: string): RecordTips {
+  if (typeof text === 'string' && Buffer.byteLength(text, 'utf8') > maximumRecordBytes)
+    throw new GovernanceRecordRefusal('invalid_document');
+  const document = decodeJsonText(text, maximumRecordBytes, refuse);
+  readSchemaVersion(document, [1], refuse);
+  invalidUnless(
+    isRecord(document) && document.kind === 'record-tips' && recordTipsSchema(document),
+  );
+  const tips: RecordTips = JSON.parse(text);
+  invalidUnless(strings(tips).every((value) => value.isWellFormed()));
+  invalidUnless(sortedUnique(tips.tips.map((tip) => tip.ref)));
+  invalidUnless(tips.tips.every((tip) => tip.commit.length === tips.tips[0]!.commit.length));
+  return tips;
+}
+
+/** The one byte form of record tips, as of a record. */
+export function canonicalRecordTipsText(tips: RecordTips): string {
+  return canonicalValue(tips);
 }

@@ -11,7 +11,7 @@ import {
   GovernanceRecordRefusal,
   parseGovernanceRecord,
 } from '@temrax/schema/governance';
-import type { GovernanceRecordKind } from '@temrax/schema/governance';
+import type { GovernanceRecordKind as AnyKind } from '@temrax/schema/governance';
 import { decisionRecord, diffDigest, judgeDelivery } from '../src/index.ts';
 import {
   accepted,
@@ -23,6 +23,9 @@ import {
   roleResult,
   verdict,
 } from './support/world.ts';
+
+// The four kinds of the bench; the contract choice has its own cases (published-records tests).
+type GovernanceRecordKind = Exclude<AnyKind, 'contract-choice'>;
 
 const kinds: readonly GovernanceRecordKind[] = [
   'verdict',
