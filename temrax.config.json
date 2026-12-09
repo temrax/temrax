@@ -110,6 +110,8 @@
           ".githooks/temrax-hook.ts",
           ".github/repository-settings.json",
           ".github/workflows/ci.yml",
+          ".github/workflows/queue-gate-shadow.yml",
+          ".github/workflows/queue-gate.yml",
           "packages/ci-github-actions/package.json",
           "packages/ci-github-actions/src/",
           "packages/cli/package.json",
@@ -191,7 +193,8 @@
           "scripts/contract-head.ts",
           "scripts/gh-guard.ts",
           "scripts/pinned-gate.ts",
-          "scripts/pinned-review.ts"
+          "scripts/pinned-review.ts",
+          "scripts/queue-gate/"
         ]
       }
     ],
