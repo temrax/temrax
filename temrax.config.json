@@ -1,10 +1,16 @@
 {
-  "schemaVersion": 4,
+  "schemaVersion": 5,
   "router": {
     "route": "api-first",
     "assignments": [
-      { "role": "review-of-claude", "profiles": ["openai-review"] },
-      { "role": "review-of-codex", "profiles": ["anthropic-review"] }
+      {
+        "role": "review-of-claude",
+        "profiles": ["openai-review"]
+      },
+      {
+        "role": "review-of-codex",
+        "profiles": ["anthropic-review"]
+      }
     ],
     "maxBudgetUsd": 5,
     "timeoutMs": 1800000,
@@ -30,8 +36,14 @@
   ],
   "credentials": {
     "names": [
-      { "provider": "openai", "name": "TEMRAX_OPENAI_API_KEY" },
-      { "provider": "anthropic", "name": "TEMRAX_ANTHROPIC_API_KEY" }
+      {
+        "provider": "openai",
+        "name": "TEMRAX_OPENAI_API_KEY"
+      },
+      {
+        "provider": "anthropic",
+        "name": "TEMRAX_ANTHROPIC_API_KEY"
+      }
     ]
   },
   "observation": {
@@ -56,6 +68,136 @@
     "stack": {
       "adapter": "node",
       "checks": ["typecheck", "format"]
+    },
+    "git": {
+      "contractRef": "refs/temrax/contracts"
+    }
+  },
+  "operation": {
+    "mode": "single-user"
+  },
+  "review": {
+    "familyPolicy": [
+      {
+        "role": "review-of-claude",
+        "policy": "other-family"
+      },
+      {
+        "role": "review-of-codex",
+        "policy": "other-family"
+      }
+    ],
+    "required": [
+      {
+        "role": "review-of-claude",
+        "paths": [
+          ".claude/settings.json",
+          ".codex/hooks.json",
+          ".githooks/commit-msg",
+          ".githooks/lib/",
+          ".githooks/lists/",
+          ".githooks/pre-commit",
+          ".githooks/pre-merge-commit",
+          ".githooks/pre-push",
+          ".githooks/temrax-hook.ts",
+          ".github/repository-settings.json",
+          ".github/workflows/ci.yml",
+          "packages/ci-github-actions/package.json",
+          "packages/ci-github-actions/src/",
+          "packages/cli/package.json",
+          "packages/cli/src/",
+          "packages/core/package.json",
+          "packages/core/src/",
+          "packages/gate/package.json",
+          "packages/gate/src/",
+          "packages/keeper-win32-x64/keeper.py",
+          "packages/keeper-win32-x64/package.json",
+          "packages/observer/package.json",
+          "packages/observer/src/",
+          "packages/pricing/package.json",
+          "packages/pricing/price-catalog-v1.schema.json",
+          "packages/pricing/price-catalog.json",
+          "packages/pricing/src/",
+          "packages/resources/package.json",
+          "packages/resources/src/",
+          "packages/review/package.json",
+          "packages/review/src/",
+          "packages/router/package.json",
+          "packages/router/src/",
+          "packages/runner-node/package.json",
+          "packages/runner-node/src/",
+          "packages/runner-playwright/package.json",
+          "packages/runner-playwright/src/",
+          "packages/runner-pytest/package.json",
+          "packages/runner-pytest/src/",
+          "packages/runner-vitest/package.json",
+          "packages/runner-vitest/src/",
+          "packages/schema/ci-dispatch-v1.schema.json",
+          "packages/schema/ci-shard-result-v1.schema.json",
+          "packages/schema/config-v1.schema.json",
+          "packages/schema/config-v2.schema.json",
+          "packages/schema/config-v3.schema.json",
+          "packages/schema/config-v4.schema.json",
+          "packages/schema/config-v5.schema.json",
+          "packages/schema/gate-acceptance-v1.schema.json",
+          "packages/schema/gate-decision-v1.schema.json",
+          "packages/schema/observer-event-v1.schema.json",
+          "packages/schema/package.json",
+          "packages/schema/result-v1.schema.json",
+          "packages/schema/review-role-result-v1.schema.json",
+          "packages/schema/review-verdict-v1.schema.json",
+          "packages/schema/slot-state-v1.schema.json",
+          "packages/schema/src/",
+          "packages/schema/stack-request-v1.schema.json",
+          "packages/schema/stack-response-v1.schema.json",
+          "packages/schema/verify-base-plan-v1.schema.json",
+          "packages/schema/verify-contract-head-v1.schema.json",
+          "packages/schema/verify-contract-head-v2.schema.json",
+          "packages/schema/verify-dispatch-v1.schema.json",
+          "packages/schema/verify-green-record-v1.schema.json",
+          "packages/schema/verify-marker-v1.schema.json",
+          "packages/schema/verify-plan-approval-v1.schema.json",
+          "packages/schema/verify-plan-scaffold-v1.schema.json",
+          "packages/schema/verify-result-v1.schema.json",
+          "packages/schema/verify-step-record-v1.schema.json",
+          "packages/schema/verify-step-v1.schema.json",
+          "packages/slots/package.json",
+          "packages/slots/src/",
+          "packages/stack-node/package.json",
+          "packages/stack-node/src/",
+          "packages/stack-python/package.json",
+          "packages/stack-python/src/",
+          "packages/supervisor/check-storage.js",
+          "packages/supervisor/package.json",
+          "packages/supervisor/src/",
+          "packages/telemetry/package.json",
+          "packages/telemetry/src/",
+          "packages/vcs-github/package.json",
+          "packages/vcs-github/src/",
+          "packages/vcs-local/package.json",
+          "packages/vcs-local/src/",
+          "packages/verify/package.json",
+          "packages/verify/src/",
+          "scripts/checked-gh.ts",
+          "scripts/ci/",
+          "scripts/contract-head.ts",
+          "scripts/gh-guard.ts",
+          "scripts/pinned-gate.ts",
+          "scripts/pinned-review.ts"
+        ]
+      }
+    ],
+    "rounds": 2,
+    "shortCheck": true,
+    "fixLevels": ["blocker", "major"]
+  },
+  "mergeGovernance": {
+    "approvers": [],
+    "verdict": {
+      "effectLevel": "observing"
+    },
+    "gate": {
+      "effectLevel": "observing"
     }
   },
   "delivery": {
@@ -101,6 +243,20 @@
         "date": "2026-12-06",
         "evidence": "docs/delivery/verify-evidence.md",
         "decision": "owner decision after the M4 acceptance, pin pin-6, pull request #96"
+      },
+      {
+        "component": "review",
+        "stage": "observing",
+        "date": "2026-12-09",
+        "evidence": "docs/delivery/review-gate-evidence.md",
+        "decision": "owner decision after the M5 acceptance, pin pin-8, pull request #NNN"
+      },
+      {
+        "component": "gate",
+        "stage": "observing",
+        "date": "2026-12-09",
+        "evidence": "docs/delivery/review-gate-evidence.md",
+        "decision": "owner decision after the M5 acceptance, pin pin-8, pull request #NNN"
       }
     ]
   }
