@@ -87,8 +87,16 @@ export function parseOptions(argv: readonly string[]): HeadOptions {
   return {
     repository: path('--repository'),
     head: path('--head'),
-    git: values.get('--git') ?? 'git',
+    git: gitOption(values.get('--git')),
   };
+}
+
+/** The Git executable: absolute, as verify's Git runner requires; by default the starter's. */
+function gitOption(value: string | undefined): string {
+  if (value === undefined)
+    return process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git';
+  if (!isAbsolute(value)) throw new HeadRefusal('usage', '--git takes an absolute path');
+  return value;
 }
 
 /** The effective configuration at the base; it must be version 5, which names the contract store. */
@@ -105,7 +113,9 @@ export function baseConfig(git: string, repository: string): EffectiveConfig {
   let config: EffectiveConfig;
   try {
     const bytes = blobAtBase(git, repository, base, CONFIG_PATH);
-    config = resolveConfig({ project: new TextDecoder('utf-8', { fatal: true }).decode(bytes) });
+    config = resolveConfig({
+      project: new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes),
+    });
   } catch (error) {
     if (
       error instanceof StarterRefusal ||
@@ -139,7 +149,9 @@ export function readHead(path: string): ContractHeadV2 {
         length += read;
         if (length > MAXIMUM_HEAD_BYTES) throw new Error('too large');
       }
-      text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, length));
+      text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+        bytes.subarray(0, length),
+      );
     } finally {
       closeSync(descriptor);
     }

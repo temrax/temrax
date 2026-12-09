@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { isAbsolute, join } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -175,6 +175,7 @@ test('usage: every option is named once with an absolute path; the twin parses',
     ['--repository', absolute, '--head', absolute, '--head', absolute],
     ['--repository', absolute, '--head', absolute, '--config', absolute],
     ['--repository', absolute, '--head'],
+    ['--repository', absolute, '--head', absolute, '--git', 'git'],
   ])
     assert.throws(
       () => parseOptions(argv),
@@ -183,8 +184,30 @@ test('usage: every option is named once with an absolute path; the twin parses',
   assert.deepEqual(parseOptions(['--repository', absolute, '--head', absolute]), {
     repository: absolute,
     head: absolute,
-    git: 'git',
+    git: process.platform === 'win32' ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git',
   });
+});
+
+test('the default Git is the absolute path verify runs, so a run without --git stores', async (t) => {
+  const w = world(t);
+  const options = parseOptions([
+    '--repository',
+    w.records,
+    '--head',
+    w.file('head.json', JSON.stringify(head())),
+  ]);
+  assert.ok(isAbsolute(options.git));
+  assert.equal((await writeHead(options)).revision, 1);
+});
+
+test('a byte-order mark is kept for the readers: a head or a base configuration with one refuses; the twins have none', async (t) => {
+  const w = world(t);
+  const mark = String.fromCharCode(0xfeff);
+  await refused(w, mark + JSON.stringify(head()), 'invalid_contract');
+  w.base(mark + versionFive());
+  await refused(w, head(), 'config_unreadable');
+  w.base(versionFive());
+  assert.equal((await write(w, JSON.stringify(head()))).revision, 1);
 });
 
 test('base_unknown: no origin/main in the records repository; the twin has one', async (t) => {

@@ -36,7 +36,8 @@ From the main folder, after `git fetch origin`:
 node scripts/contract-head.ts --repository <records repository> --head <head file> [--git <git>]
 ```
 
-The command reads the configuration at the tip of `origin/main` of the records repository, never a
+`--git` takes an absolute path; without it the command runs the Git the review starter runs by
+default. The command reads the configuration at the tip of `origin/main` of the records repository, never a
 working tree: the store's ref, the approvers and the model profiles come from there. It writes the
 head as the package's next revision and prints one JSON line, `{"outcome":"stored", "package",
 "revision", "digest", "repeated"}`, with exit 0. Writing the package's current revision again is
