@@ -53,7 +53,15 @@ push to a ref below `refs/temrax/` the pre-push hook adds:
   of hiding a commit. On every other ref that identity stays refused like any address that is no
   `noreply` address;
 - every record blob is checked like any file: its name and content against the search list and
-  gitleaks.
+  gitleaks, with one exemption. A verdict or role result names its router job by a UUID Temrax
+  makes itself (`job.id`), which is no session or thread identifier. So on `refs/temrax/verdicts`
+  and `refs/temrax/results`, when a blob is exactly a record of that store's kind (exact UTF-8, read
+  by the record reader, its canonical text), a match of the UUID class (Z12) that lies wholly inside
+  the value of `job.id` is not a hit, for the general and the private part alike. The same UUID
+  anywhere else in the blob, a blob that is not exactly such a record, another ref, every other
+  rule class and gitleaks are checked as before. For this the hook loads the record reader from
+  `packages/schema/src/`: a change there changes the hook too, which is why `packages/schema` is
+  in the review paths of the configuration.
 
 For every ref, the record refs included, the pushed object must be a commit, or for a branch or tag
 an annotated tag of one (`object-not-commit`): a ref to a blob or a tree would bring content no

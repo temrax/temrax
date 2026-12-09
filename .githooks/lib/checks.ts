@@ -4,8 +4,12 @@ import { createHash } from 'node:crypto';
 
 import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
 import { HookBlocked, gitBytes, gitConfigValue, gitSucceeds, gitText } from './process.ts';
+import {
+  canonicalGovernanceText,
+  parseGovernanceRecord,
+} from '../../packages/schema/src/governance.ts';
 import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
-import { scanText, type Finding, type SearchList } from './search-list.ts';
+import { scanText, type ExemptMatch, type Finding, type SearchList } from './search-list.ts';
 
 const ZERO_OBJECT_ID = /^0+$/;
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
@@ -49,15 +53,20 @@ function parseRawEntries(output: string): TreeEntry[] {
   return entries;
 }
 
+/** A narrow exemption of one blob's content, or none; see `jobIdExemption`. */
+type ContentExemption = (content: Buffer) => ExemptMatch | undefined;
+
 /**
  * Checks a file name and its content against the search list and queues both for gitleaks, which
- * never sees names itself.
+ * never sees names itself. `exemptFor` may exempt one exact match of the content; the name, every
+ * other match and gitleaks are never exempt.
  */
 function checkEntry(
   searchList: SearchList,
   entry: TreeEntry,
   context: string,
   gitleaks: GitleaksBatch,
+  exemptFor?: ContentExemption,
 ): Finding[] {
   const findings = scanText(searchList, entry.path, `file name${context}`, entry.path);
   gitleaks.add(entry.path, `file name${context}`, entry.path);
@@ -67,9 +76,58 @@ function checkEntry(
   }
   // Every blob goes to gitleaks: patches omit binary files, `-diff` files and merge resolutions.
   const content = gitBytes(['cat-file', 'blob', entry.objectId]);
-  findings.push(...scanText(searchList, content.toString('utf8'), `file${context}`, entry.path));
+  findings.push(
+    ...scanText(
+      searchList,
+      content.toString('utf8'),
+      `file${context}`,
+      entry.path,
+      exemptFor?.(content),
+    ),
+  );
   gitleaks.add(content, `file${context}`, entry.path);
   return findings;
+}
+
+// The class of the session and thread identifier rule (UUID form).
+const UUID_CLASS = 'Z12';
+// The record kind of the two stores whose records carry a router job ID that Temrax made itself.
+const JOB_ID_KINDS: ReadonlyMap<string, 'verdict' | 'role-result'> = new Map([
+  ['refs/temrax/verdicts', 'verdict'],
+  ['refs/temrax/results', 'role-result'],
+]);
+const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/**
+ * The exemption of a verdict or role result blob: when the blob is exactly a record of its store's
+ * kind (exact UTF-8, read by the record reader, its canonical text), a match of the UUID class
+ * that lies wholly inside the value of `job.id` is not a hit, whichever list's rule of that class
+ * found it (a rule may match the whole UUID or a part of it). `job.id` is the router job Temrax
+ * itself names with a random UUID, not a session or thread. Any other blob, match, class or field
+ * is scanned as before; a match that reaches past the value is a hit.
+ */
+function jobIdExemption(kind: 'verdict' | 'role-result', content: Buffer): ExemptMatch | undefined {
+  let text: string;
+  let id: string;
+  try {
+    text = exactUtf8.decode(content);
+    const record = parseGovernanceRecord(text, kind);
+    if (canonicalGovernanceText(record) !== text) return undefined;
+    id = record.job.id;
+  } catch {
+    return undefined;
+  }
+  // In the canonical text `job` is a top-level key once, and a quote inside a string value is
+  // escaped, so this text occurs once and names exactly where the value stands.
+  const prefix = '"job":{"id":';
+  if (JSON.stringify(id) !== `"${id}"`) return undefined; // the value is written as it is
+  const needle = `${prefix}"${id}",`;
+  const at = text.indexOf(needle);
+  if (at < 0 || text.indexOf(needle, at + 1) >= 0) return undefined;
+  const start = at + prefix.length + 1;
+  const end = start + id.length;
+  return (rule, line, from, to) =>
+    rule.ruleClass === UUID_CLASS && line === 1 && from >= start && to <= end;
 }
 
 /** pre-commit and pre-merge-commit: gitleaks over the staged changes, then every staged file. */
@@ -240,6 +298,7 @@ function checkCommit(
   memory: ScanMemory,
   identity: CommitCheck,
   gitleaks: GitleaksBatch,
+  exemptFor?: ContentExemption,
 ): Finding[] {
   const label = commit.slice(0, 12);
   const message = gitText(['log', '-1', '--format=%B', commit]);
@@ -253,7 +312,7 @@ function checkCommit(
   );
   for (const entry of entries) {
     if (memory.isNew(entry)) {
-      findings.push(...checkEntry(searchList, entry, ` @${label}`, gitleaks));
+      findings.push(...checkEntry(searchList, entry, ` @${label}`, gitleaks, exemptFor));
     }
   }
   return findings;
@@ -263,6 +322,7 @@ function checkCommitRange(
   searchList: SearchList,
   range: readonly string[],
   identity: CommitCheck = new IdentityCheck(searchList),
+  exemptFor?: ContentExemption,
 ): Finding[] {
   const commits = gitText(['rev-list', ...range])
     .split(/\r?\n/)
@@ -270,7 +330,7 @@ function checkCommitRange(
   const memory = new ScanMemory();
   const gitleaks = new GitleaksBatch();
   const findings = commits.flatMap((commit) =>
-    checkCommit(searchList, commit, memory, identity, gitleaks),
+    checkCommit(searchList, commit, memory, identity, gitleaks, exemptFor),
   );
   findings.push(...gitleaks.scan());
   if (commits.length > 0) findings.push(...scanCommitsWithGitleaks(range));
@@ -451,7 +511,12 @@ export function checkPush(searchList: SearchList, destination: string, input: st
     // A record ref's commits carry the stores' identity and message instead of a noreply address.
     const identity =
       record === null ? undefined : new RecordCommitCheck(update.remoteRef, record.message);
-    findings.push(...checkCommitRange(searchList, range, identity));
+    // A verdict or role result names its router job by a UUID Temrax made: that one value is no
+    // session or thread identifier.
+    const kind = record === null ? undefined : JOB_ID_KINDS.get(update.remoteRef);
+    const exemptFor =
+      kind === undefined ? undefined : (content: Buffer) => jobIdExemption(kind, content);
+    findings.push(...checkCommitRange(searchList, range, identity, exemptFor));
   }
   return findings;
 }
