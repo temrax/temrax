@@ -1,7 +1,7 @@
 // The repository's own self-hosting records: the pin record has its form, the configuration passes
 // the configuration loader, the starter accepts it for both authors, the observer observes with free
-// text off, slots observe with one review slot, verify observes in a slot folder of its own, and the
-// stage table in
+// text off, slots observe with one review slot, verify observes in a slot folder of its own, the
+// queue gate observes, and the stage table in
 // docs/delivery/self-hosting.md equals the stage records.
 import assert from 'node:assert/strict';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
@@ -21,6 +21,7 @@ import { predicateById } from '../../packages/observer/src/predicates.ts';
 import { assignReview } from '../../packages/review/src/index.ts';
 import { candidate, inputOf } from '../../packages/review/test/support/world.ts';
 import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
+import { queueGateStage } from '../ci/queue-rules.ts';
 import { gateStageOf } from '../checked-gh.ts';
 import { checkGateStage } from '../pinned-gate.ts';
 import {
@@ -34,6 +35,7 @@ import {
   reviewRole,
   slotStage,
 } from '../pinned-review.ts';
+import { stageOf } from '../queue-gate/v1/would-run.ts';
 
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8');
@@ -201,6 +203,22 @@ test('review and gate observe from pin-8: their stage records, the starter takes
   assert.equal(governance.gate.effectLevel, 'observing');
   assert.equal(evidenceSettings(config).verify.effectLevel, 'observing');
   assert.equal(config.router.effectLevel, 'required');
+});
+
+test('the queue gate observes from pin-9: its stage record, read alike by admission and the wrapper', () => {
+  const text = read('temrax.config.json');
+  const record = (resolveConfig({ project: text }).delivery?.stages ?? [])
+    .filter((entry) => entry.component === 'queue-gate')
+    .at(-1);
+  assert.equal(record?.stage, 'observing');
+  assert.equal(record?.evidence, 'docs/delivery/self-hosting.md');
+  assert.match(record?.decision ?? '', /pin pin-9, pull request [1-9][0-9]*$/u);
+  // The pin holds the queue command from pin-9 on.
+  const pin = parsePin(JSON.parse(read('temrax.pin.json')));
+  assert.ok(Number(pin.tag.slice('pin-'.length)) >= 9);
+  // Admission and main-audit read the record as the wrapper does: nothing binds.
+  assert.equal(queueGateStage(text), 'observing');
+  assert.deepEqual(stageOf(Buffer.from(text, 'utf8')), { stage: 'observing' });
 });
 
 test('configuration version 5 states the lean review rule, the approver and the contract store', () => {
