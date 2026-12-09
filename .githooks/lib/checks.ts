@@ -4,10 +4,6 @@ import { createHash } from 'node:crypto';
 
 import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
 import { HookBlocked, gitBytes, gitConfigValue, gitSucceeds, gitText } from './process.ts';
-import {
-  canonicalGovernanceText,
-  parseGovernanceRecord,
-} from '../../packages/schema/src/governance.ts';
 import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
 import { scanText, type ExemptMatch, type Finding, type SearchList } from './search-list.ts';
 
@@ -98,6 +94,47 @@ const JOB_ID_KINDS: ReadonlyMap<string, 'verdict' | 'role-result'> = new Map([
 ]);
 const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+/** The record reader of `packages/schema` that the job ID exemption reads a blob with. */
+export interface RecordReader {
+  /** `parseGovernanceRecord`: the exact reader; it throws on anything outside the record's form. */
+  parse(text: string, kind: 'verdict' | 'role-result'): unknown;
+  /** `canonicalGovernanceText`: the one byte form of a record. */
+  canonical(record: unknown): string;
+}
+
+/**
+ * Loads the record reader from `packages/schema/src/` beside this hooks folder, for the job ID
+ * exemption only. The hooks stay self-contained: they never import it statically, and a hooks
+ * folder without it (a copy, an older checkout) loads nothing, so no blob gets the exemption and
+ * every blob is scanned whole, as before (fail closed).
+ */
+export async function loadRecordReader(): Promise<RecordReader | null> {
+  try {
+    const url = new URL('../../packages/schema/src/governance.ts', import.meta.url);
+    const loaded: Record<string, unknown> = await import(url.href);
+    const parse = loaded['parseGovernanceRecord'];
+    const canonical = loaded['canonicalGovernanceText'];
+    if (typeof parse !== 'function' || typeof canonical !== 'function') return null;
+    return {
+      parse: (text, kind) => parse(text, kind),
+      canonical: (record) => canonical(record),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/** Whether a push updates a store whose records carry a job ID, so the reader may be needed. */
+export function bringsJobIdRecords(input: string): boolean {
+  try {
+    return parsePushUpdates(input).some(
+      (update) => JOB_ID_KINDS.has(update.remoteRef) && !ZERO_OBJECT_ID.test(update.localObjectId),
+    );
+  } catch {
+    return false; // the push check refuses that input itself
+  }
+}
+
 /**
  * The exemption of a verdict or role result blob: when the blob is exactly a record of its store's
  * kind (exact UTF-8, read by the record reader, its canonical text), a match of the UUID class
@@ -106,14 +143,20 @@ const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
  * itself names with a random UUID, not a session or thread. Any other blob, match, class or field
  * is scanned as before; a match that reaches past the value is a hit.
  */
-function jobIdExemption(kind: 'verdict' | 'role-result', content: Buffer): ExemptMatch | undefined {
+function jobIdExemption(
+  reader: RecordReader,
+  kind: 'verdict' | 'role-result',
+  content: Buffer,
+): ExemptMatch | undefined {
   let text: string;
   let id: string;
   try {
     text = exactUtf8.decode(content);
-    const record = parseGovernanceRecord(text, kind);
-    if (canonicalGovernanceText(record) !== text) return undefined;
-    id = record.job.id;
+    const record = reader.parse(text, kind);
+    if (reader.canonical(record) !== text) return undefined;
+    const job = (record as { readonly job?: { readonly id?: unknown } }).job;
+    if (typeof job?.id !== 'string') return undefined;
+    id = job.id;
   } catch {
     return undefined;
   }
@@ -461,7 +504,12 @@ function recordUpdate(update: PushUpdate): { readonly message: string } | Findin
 }
 
 /** pre-push: ref names, push rules, and every commit the destination does not have yet. */
-export function checkPush(searchList: SearchList, destination: string, input: string): Finding[] {
+export function checkPush(
+  searchList: SearchList,
+  destination: string,
+  input: string,
+  reader: RecordReader | null = null,
+): Finding[] {
   const findings: Finding[] = [];
   let knownCommits: string[] | undefined;
   for (const update of parsePushUpdates(input)) {
@@ -512,10 +560,12 @@ export function checkPush(searchList: SearchList, destination: string, input: st
     const identity =
       record === null ? undefined : new RecordCommitCheck(update.remoteRef, record.message);
     // A verdict or role result names its router job by a UUID Temrax made: that one value is no
-    // session or thread identifier.
+    // session or thread identifier. Without the record reader there is no exemption.
     const kind = record === null ? undefined : JOB_ID_KINDS.get(update.remoteRef);
     const exemptFor =
-      kind === undefined ? undefined : (content: Buffer) => jobIdExemption(kind, content);
+      kind === undefined || reader === null
+        ? undefined
+        : (content: Buffer) => jobIdExemption(reader, kind, content);
     findings.push(...checkCommitRange(searchList, range, identity, exemptFor));
   }
   return findings;

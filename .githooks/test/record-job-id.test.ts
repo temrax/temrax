@@ -7,7 +7,7 @@
 // holds none. Records are invented.
 import assert from 'node:assert/strict';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
@@ -169,6 +169,41 @@ test('on another record ref and on a branch the same UUID is a hit as before', (
   sandbox.git(['config', 'core.hooksPath', HOOKS_FOLDER]);
   blockedByUuidRule(push(sandbox, remote, 'HEAD:refs/heads/main'), 'a branch file');
   // Twin: the same record on the verdicts store passes.
+  const passed = push(
+    sandbox,
+    remote,
+    `${storeCommit(sandbox, [verdict], 'temrax verdict')}:refs/temrax/verdicts`,
+  );
+  assert.equal(passed.status, 0, passed.stderr);
+});
+
+test('a hooks folder without packages/schema exempts nothing and still runs every hook', (t) => {
+  const { sandbox, remote } = hookedSandbox(t);
+  // A copy of the hooks with no packages folder beside it: the record reader cannot load.
+  const copied = path.join(sandbox.root, 'copy', '.githooks');
+  cpSync(HOOKS_FOLDER, copied, { recursive: true });
+  sandbox.git(['config', 'core.hooksPath', copied]);
+  const id = randomUUID();
+  const verdict = recordText('verdict', (r) => (r.job.id = id));
+  // pre-commit runs as always: a clean file commits, a UUID in a file is a hit.
+  sandbox.write('notes.md', 'plain\n');
+  sandbox.git(['add', '--', 'notes.md']);
+  const clean = sandbox.git(['commit', '-q', '-m', 'Add notes']);
+  assert.equal(clean.status, 0, clean.stderr);
+  sandbox.write('leak.md', `session ${randomUUID()}\n`);
+  sandbox.git(['add', '--', 'leak.md']);
+  blockedByUuidRule(sandbox.git(['commit', '-q', '-m', 'Leak']), 'pre-commit of a UUID');
+  // pre-push: without the reader the verdict is scanned whole, so its job ID is a hit.
+  blockedByUuidRule(
+    push(
+      sandbox,
+      remote,
+      `${storeCommit(sandbox, [verdict], 'temrax verdict')}:refs/temrax/verdicts`,
+    ),
+    'a verdict without the record reader',
+  );
+  // Twin: the repository's own hooks, which load the reader, take the same verdict.
+  sandbox.git(['config', 'core.hooksPath', HOOKS_FOLDER]);
   const passed = push(
     sandbox,
     remote,
