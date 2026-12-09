@@ -304,6 +304,12 @@ rule with each entry's `path`, `repository_id`, `ref` and `sha`, and the rule's
 `ruleset_source_type` `Organization`. Both entries there pin a commit, so the form of an entry
 without one was not seen; the readers take `sha` absent or `null` as no commit.
 
+**Seen in this repository (row M7.4).** The owner added the entry on 2026-12-09, with an empty
+queue: an organisation ruleset for this repository's default branch with the one `workflows` rule
+and no bypass. Read back, the branch pin's entry has `repository_id`, `path` and `ref` and no `sha`
+key at all; admission, `main-audit` and the wrapper read it as S1 and as the active entry.
+`.github/repository-settings.json` holds the read-back.
+
 **Fallback, should the read fail in a run.** G binds the fixed pair (`refs/heads/main`, B) only. Under a
 repoint the repaired wrapper then fails its own check 2, so after the raise the repair would block.
 The way back becomes:
