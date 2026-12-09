@@ -19,16 +19,17 @@ Both are rule pull requests. The table equals the configuration records; a test 
 
 <!-- stage-plan:start -->
 
-| Component   | Ladder step | Stage     | Since      | From pin | Evidence                                                                                                                   |
-| ----------- | ----------- | --------- | ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
-| `stage0-ci` | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
-| `hooks`     | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
-| `router`    | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
-| `observer`  | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
-| `slots`     | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
-| `verify`    | 4           | observing | 2026-12-06 | `pin-6`  | [verify-evidence.md](verify-evidence.md), [verify in own use](#verify-in-own-use)                                          |
-| `review`    | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
-| `gate`      | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
+| Component    | Ladder step | Stage     | Since      | From pin | Evidence                                                                                                                   |
+| ------------ | ----------- | --------- | ---------- | -------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `stage0-ci`  | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
+| `hooks`      | 0           | required  | 2026-12-01 | –        | [scaffold-evidence.md](scaffold-evidence.md)                                                                               |
+| `router`     | 1           | required  | 2026-12-03 | `pin-3`  | [router-evidence.md](router-evidence.md), [raising it to `required`](#raising-the-pin-to-pin-3-and-the-router-to-required) |
+| `observer`   | 2           | observing | 2026-12-03 | `pin-4`  | [observer-evidence.md](observer-evidence.md), [the observer in own use](#the-observer-in-own-use)                          |
+| `slots`      | 3           | observing | 2026-12-04 | `pin-5`  | [slots-evidence.md](slots-evidence.md), [slots in own use](#slots-in-own-use)                                              |
+| `verify`     | 4           | observing | 2026-12-06 | `pin-6`  | [verify-evidence.md](verify-evidence.md), [verify in own use](#verify-in-own-use)                                          |
+| `review`     | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
+| `gate`       | 5           | observing | 2026-12-09 | `pin-8`  | [review-gate-evidence.md](review-gate-evidence.md), [raising the pin to `pin-8`](#raising-the-pin-to-pin-8)                |
+| `queue-gate` | 5           | observing | 2026-12-09 | `pin-9`  | [the queue gate](../design/queue-gate.md), [raising the pin to `pin-9`](#raising-the-pin-to-pin-9)                         |
 
 <!-- stage-plan:end -->
 
@@ -92,6 +93,10 @@ Gaps that stay with `required`:
   tag ruleset blocks update and deletion of `refs/tags/pin-*` as it does for `refs/tags/v*`.
 - A pin is never moved or deleted. Raising the pin is a rule pull request that names the new tag and
   commit; the previous pin stays the last good revision.
+- The tag is pushed before the pull request that names it is marked ready. The queue gate's wrapper
+  reads the pin record of the commit under test, on the pull request stage and in the queue run, and
+  refuses it unless its tag names the recorded commit at `origin`
+  ([raising the pin to `pin-9`](#raising-the-pin-to-pin-9)).
 - The pinned router runs from a separate clone of this repository at the pinned commit, one folder
   per pin, outside every worktree. Nobody commits there. The clone procedure, from `pin-7` on:
 
@@ -1274,6 +1279,71 @@ its copy at the base.
   started on a refusal.
 - A counter-test with an oracle written independently from the design note, over the starter's
   role choice.
+
+## Raising the pin to `pin-9`
+
+`pin-9` names `7d48eca`, the commit of `main` that merged the queue run of `temrax gate`
+([pull request 162](https://github.com/temrax/temrax/pull/162)). Its merge group run and the
+`main-audit` run on it passed. Beyond `pin-8` it holds:
+
+- `temrax gate records`, which writes the contract choice and checks the published record refs
+  ([pull request 160](https://github.com/temrax/temrax/pull/160));
+- the queue entry of a group commit in `vcs-github`
+  ([pull request 159](https://github.com/temrax/temrax/pull/159));
+- `temrax gate queue-run`, the gate's judgement of a group commit in the merge queue run, and one
+  contract resolver for the local gate and the run: the approval store first, then the contract
+  store ([pull request 162](https://github.com/temrax/temrax/pull/162)).
+
+`pin-8` (`9720682`) stays the last good revision before it. The configuration stays version 5, and
+review and gate stay `observing`.
+
+**What changes with it.**
+
+- **Publication.** The gate launcher publishes the records a queue run judges from before every
+  enqueue, once the pinned commit holds `temrax gate records`
+  ([published records](../design/published-records.md)). That starts with the first submit on a
+  base that names `pin-9`. The first publication pushes the whole contract store and every verdict
+  the records repository holds; the pre-push hook checks each.
+- **The contract.** The local gate finds the package's head in the contract store when the approval
+  store lacks it, so a stored, authorized head is no longer `contract_unknown`. Without a verify
+  run, an own submit expects `would-block` with `verify_missing`, plus any review reason.
+- **The tool.** Reviews and submits on a base that names `pin-9` use the `pin-9` clone. A review
+  whose base predates this change keeps the `pin-8` clone.
+- **The queue gate record.** The stage plan gains `queue-gate` at `observing`
+  ([local and server responsibility](../design/queue-gate.md#local-and-server-responsibility)).
+  Admission, `main-audit` and the wrapper read an absent record as `observing`, so the record
+  changes no outcome; it is the record the raise sets `required`. The wrapper's version 1 still
+  starts no gate (`pin_unsupported`); version 2, which starts `temrax gate queue-run` from the
+  pinned tool, comes through the shadow.
+
+**The tag before the pull request is ready.** The wrapper's would-run check reads the pin record of
+the commit under test and names `pin_tag_mismatch` when the tag does not name the recorded commit
+at `origin`, which makes its run red. It runs on the pull request stage and in the queue run. So the
+annotated tag `pin-9` is pushed on `7d48eca` before this pull request is marked ready, and
+`git ls-remote` shows `refs/tags/pin-9^{}` at that commit. Should the pull request not land, the tag
+stays and names its commit, and another target would be `pin-10`. Every later pin is raised in the
+same order ([the pin](#the-pin)).
+
+**The clone.** `pin-9` gets a tool clone of its own by the unchanged procedure of
+[the pin](#the-pin): a detached clone at `7d48eca`, `pnpm install --frozen-lockfile` and, on
+Windows, `node scripts/keeper-runtime.ts install`.
+
+### The way back to `pin-8`
+
+Returning to `pin-8` is one rule pull request that sets the pin record back to `pin-8`
+(`9720682`). The configuration stays version 5 and the `queue-gate` record stays: the loader of
+`pin-8` reads both, since a stage component is an identifier. After the return:
+
+- the launcher publishes nothing (`pin_unsupported` in its records line);
+- the local gate reads the head from the approval store only, so `contract_unknown` returns;
+- a wrapper that starts the gate reports `pin_unsupported`, which blocks nothing while the queue
+  gate observes;
+- the records already published stay readable at `origin`, since a pushed object cannot be
+  recalled.
+
+The return is reviewed through `pin-9`, the pin of its base, and submitted through the launcher,
+whose gate only observes. When the launcher refuses, the owner adds it to the merge queue on the
+platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
 
 ## Fallback while the router was observing
 
