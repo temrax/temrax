@@ -16,9 +16,14 @@ import {
   VerifyRefusal,
   type GitRepository,
 } from '@temrax/verify';
-import { judgeGate, type GateInput } from './compose.ts';
+import { judgeGate, type GateAnswer, type GateInput } from './compose.ts';
 import { classifyChange, type ChangeClass } from './content.ts';
-import { checkPublishedRecords, listPublishedRefs, type PublishedTip } from './published.ts';
+import {
+  checkPublishedRecords,
+  listPublishedRefs,
+  type PublishedAnswer,
+  type PublishedTip,
+} from './published.ts';
 
 /** How often the records are fetched and judged before the run gives up on moving tips. */
 export const QUEUE_JUDGEMENTS = 3;
@@ -136,10 +141,10 @@ const sameTips = (left: readonly PublishedTip[], right: readonly PublishedTip[])
   left.every((tip, i) => tip.ref === right[i]!.ref && tip.commit === right[i]!.commit);
 
 /** The parents of `commit` as far as the run needs them: none, one, or the first two. */
-async function parentsOf(git: GitRepository, commit: string): Promise<string[]> {
+async function parentsOf(reads: QueueRunReads, commit: string): Promise<string[]> {
   const parents: string[] = [];
   for (const nth of [1, 2]) {
-    const parent = await resolveCommit(git, `${commit}^${nth}`);
+    const parent = await reads.commit(`${commit}^${nth}`);
     if (parent === null) break;
     parents.push(parent);
   }
@@ -156,8 +161,54 @@ const codeOf = (error: unknown): string => {
  * describes. Every step that cannot bind the subject or read the records ends the run with its
  * reason and no decision; a mixed rule change blocks and is judged on.
  */
-export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswer> {
-  const { git, repository, base, group } = input;
+export function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswer> {
+  return queueRunWith(input, gitReads(input));
+}
+
+/**
+ * What the run reads from its own repository and the stores in it. `judgeQueueRun` reads them
+ * through Git and the gate's composition; the counter-test of the run's steps replaces them.
+ */
+export interface QueueRunReads {
+  /** The commit a revision names, or `null` (`resolveCommit`); throws verify's refusal. */
+  commit(revision: string): Promise<string | null>;
+  tree(commit: string): Promise<string>;
+  /** The base configuration; throws the loader's or verify's refusal. */
+  configuration(base: string): Promise<EffectiveConfig>;
+  changed(base: string, group: string): Promise<string[]>;
+  check(config: EffectiveConfig): Promise<PublishedAnswer>;
+  /** The contracts chosen for the pull request at `head`, in the store's order. */
+  choices(pullRequest: number, head: string): Promise<string[]>;
+  judge(input: GateInput): Promise<GateAnswer>;
+}
+
+function gitReads(input: QueueRunInput): QueueRunReads {
+  const { git, repository } = input;
+  return {
+    commit: (revision) => resolveCommit(git, revision),
+    tree: (commit) => treeOf(git, commit),
+    configuration: async (base) => (await baseConfiguration(git, base)).config,
+    changed: (base, group) => changedPaths(git, base, group),
+    check: (config) => checkPublishedRecords(git, config, repository),
+    choices: async (pullRequest, head) =>
+      (await gitGovernanceStore(git, 'contract-choice').list())
+        .filter(
+          ({ record }) =>
+            record.repository === repository &&
+            record.pullRequest === pullRequest &&
+            record.head === head,
+        )
+        .map(({ record }) => record.contract),
+    judge: judgeGate,
+  };
+}
+
+/** `judgeQueueRun` over the given reads. */
+export async function queueRunWith(
+  input: QueueRunInput,
+  reads: QueueRunReads,
+): Promise<QueueRunAnswer> {
+  const { repository, base, group } = input;
   const reasons: QueueRunReason[] = [];
   const state = {
     pullRequest: null as number | null,
@@ -175,10 +226,10 @@ export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswe
     throw new Stop();
   };
   try {
-    await bind(input, state, stop);
-    const config = await configurationOf(git, base, stop);
+    await bind(input, reads, state, stop);
+    const config = await configurationOf(reads, base, stop);
     state.content = classifyChange(
-      await changesOf(git, base, group, stop),
+      await changesOf(reads, base, group, stop),
       config,
       input.enforcing,
     );
@@ -187,7 +238,7 @@ export async function judgeQueueRun(input: QueueRunInput): Promise<QueueRunAnswe
         code: 'mixed_rule_change',
         detail: { rule: state.content.rule, product: state.content.product },
       });
-    await judge(input, config, state, stop);
+    await judge(input, reads, config, state, stop);
     await readAgain(input, state, stop);
   } catch (error) {
     if (!(error instanceof Stop)) throw error;
@@ -233,14 +284,19 @@ type State = {
 type StopFn = (code: QueueRunReasonCode, detail?: Record<string, unknown>) => never;
 
 /** Subject checks 4 to 6 of the note: Q's one parent B, the current entry, Q's tree the merge. */
-async function bind(input: QueueRunInput, state: State, stop: StopFn): Promise<void> {
-  const { git, base, group } = input;
+async function bind(
+  input: QueueRunInput,
+  reads: QueueRunReads,
+  state: State,
+  stop: StopFn,
+): Promise<void> {
+  const { base, group } = input;
   try {
-    if ((await resolveCommit(git, group)) !== group || (await resolveCommit(git, base)) !== base)
+    if ((await reads.commit(group)) !== group || (await reads.commit(base)) !== base)
       stop('subject_unreadable');
-    const parents = await parentsOf(git, group);
+    const parents = await parentsOf(reads, group);
     if (parents.length !== 1 || parents[0] !== base) stop('subject_parents', { parents });
-    state.tree.group = await treeOf(git, group);
+    state.tree.group = await reads.tree(group);
   } catch (error) {
     if (error instanceof VerifyRefusal) stop('subject_unreadable');
     throw error;
@@ -258,7 +314,7 @@ async function bind(input: QueueRunInput, state: State, stop: StopFn): Promise<v
   } catch (error) {
     stop('head_unfetched', { code: codeOf(error) });
   }
-  if ((await resolveCommit(git, head).catch(() => null)) !== head)
+  if ((await reads.commit(head).catch(() => null)) !== head)
     stop('head_unfetched', { code: 'head_missing' });
 
   let merged: Awaited<ReturnType<QueueRunInput['mergeTree']>>;
@@ -282,12 +338,12 @@ function unbound(read: EntryRead, which: 'first' | 'last', stop: StopFn): never 
 }
 
 async function configurationOf(
-  git: GitRepository,
+  reads: QueueRunReads,
   base: string,
   stop: StopFn,
 ): Promise<EffectiveConfig> {
   try {
-    return (await baseConfiguration(git, base)).config;
+    return await reads.configuration(base);
   } catch (error) {
     if (error instanceof ConfigRefusal || error instanceof VerifyRefusal)
       stop('configuration_refused', { code: error.code });
@@ -297,13 +353,13 @@ async function configurationOf(
 
 /** The paths Q changes on B; a Git read that fails leaves the subject unread. */
 async function changesOf(
-  git: GitRepository,
+  reads: QueueRunReads,
   base: string,
   group: string,
   stop: StopFn,
 ): Promise<string[]> {
   try {
-    return await changedPaths(git, base, group);
+    return await reads.changed(base, group);
   } catch (error) {
     if (error instanceof VerifyRefusal) stop('subject_unreadable');
     throw error;
@@ -313,6 +369,7 @@ async function changesOf(
 /** Fetches, checks and judges the published records until their tips hold still, at most 3 times. */
 async function judge(
   input: QueueRunInput,
+  reads: QueueRunReads,
   config: EffectiveConfig,
   state: State,
   stop: StopFn,
@@ -339,7 +396,7 @@ async function judge(
       if (code === 'remote_moved') continue;
       stop('records_unfetched', { code });
     }
-    const checked = await checkPublishedRecords(git, config, repository);
+    const checked = await reads.check(config);
     if (checked.status === 'refused')
       stop('records_refused', {
         code: checked.reason.code,
@@ -347,15 +404,10 @@ async function judge(
         detail: checked.reason.detail,
       });
     state.records = { tips: checked.tips, counts: checked.counts };
-    const choices = (await gitGovernanceStore(git, 'contract-choice').list()).filter(
-      ({ record }) =>
-        record.repository === repository &&
-        record.pullRequest === pullRequest &&
-        record.head === head,
-    );
+    const choices = await reads.choices(pullRequest, head);
     if (choices.length === 0) stop('contract_unchosen');
-    state.contract = choices[0]!.record.contract;
-    const answer = await judgeGate({
+    state.contract = choices[0]!;
+    const answer = await reads.judge({
       git,
       subject: { repository, pullRequest, base, head, merge: group },
       contract: state.contract,
@@ -370,6 +422,8 @@ async function judge(
     try {
       remote = await input.listRecords(refs);
     } catch (error) {
+      // A decision counts only from a judgement whose records the remote still holds.
+      state.decision = null;
       stop('records_unfetched', { code: codeOf(error) });
     }
     // The remote still holds exactly what was judged: done. Otherwise judge the new tips.
