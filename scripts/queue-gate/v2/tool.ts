@@ -21,7 +21,7 @@ export const PIN_REF = 'refs/queue-gate/pin';
 export const INSTALL_TIMEOUT_MS = 5 * 60_000;
 export const GATE_TIMEOUT_MS = 10 * 60_000;
 
-export type ToolStep = 'fetch' | 'executables' | 'checkout' | 'install';
+export type ToolStep = 'fetch' | 'executables' | 'folders' | 'checkout' | 'install';
 
 export interface Pin {
   readonly tag: string;
@@ -50,8 +50,8 @@ export interface ToolSources {
   which(name: string): string | null;
   /** The bytes of a regular file, or null for anything else or nothing. */
   readFile(path: string): Uint8Array | null;
-  /** Creates a folder and its parents. */
-  makeFolder(path: string): void;
+  /** Creates a folder in an existing parent; false when anything is at the path already. */
+  makeNewFolder(path: string): boolean;
 }
 
 export interface Executables {
@@ -86,12 +86,12 @@ export function pick(
 /**
  * The tool checkout of the pin in `folder`, step by step: the pin's tag fetched and naming the
  * pinned commit; the commit holding the queue command (else `unsupported`); the executables found;
- * the detached checkout at that commit, clean; the install from the lock file. The first step that
- * fails names the tool unavailable.
+ * the tool folder and the gate's working folder both new; the detached checkout at that commit,
+ * clean; the install from the lock file. The first step that fails names the tool unavailable.
  */
 export function prepareTool(
   pin: Pin,
-  folder: string,
+  places: { readonly tool: string; readonly cwd: string },
   node: string,
   env: (name: string) => string | undefined,
   sources: ToolSources,
@@ -117,6 +117,10 @@ export function prepareTool(
   const gh = sources.which('gh');
   const pnpm = sources.which('pnpm');
   if (git === null || gh === null || pnpm === null) return unavailable('executables');
+
+  if (!sources.makeNewFolder(places.tool) || !sources.makeNewFolder(places.cwd))
+    return unavailable('folders');
+  const folder = places.tool;
 
   const added = sources.git(['worktree', 'add', '--detach', '--quiet', folder, pin.commit]);
   if (added.status !== 0) return unavailable('checkout');
@@ -188,8 +192,9 @@ export interface GateRun {
 }
 
 /**
- * Starts the pinned gate on the queue run's group commit, from an empty working folder, with the
- * job token as `GH_TOKEN` and only `PATH` and `HOME` beside it; `out` must not exist yet.
+ * Starts the pinned gate on the queue run's group commit, from the new working folder the tool
+ * steps made, with the job token as `GH_TOKEN` and only `PATH` and `HOME` beside it; `out` lies in
+ * the wrapper's new output folder, so it does not exist yet.
  */
 export function runGate(
   tool: Extract<Tool, { kind: 'ready' }>,
@@ -200,7 +205,6 @@ export function runGate(
   env: (name: string) => string | undefined,
   sources: ToolSources,
 ): GateRun {
-  sources.makeFolder(places.cwd);
   const answer = sources.run(
     tool.executables.node,
     queueRunArguments(tool, target, enforcing, places.out),

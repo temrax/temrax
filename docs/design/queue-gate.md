@@ -474,12 +474,15 @@ the gate's start.
 - **The pinned gate, in a queue run.** When the pin at S is known, the launcher fetches its tag into
   its own checkout and checks that the tag names the pinned commit. A pinned commit that does not
   hold `packages/cli/src/gate-queue-run.ts` as a regular file starts nothing (`pin_unsupported`).
-  Otherwise the launcher checks the commit out detached in a folder of its own, checks that the
+  Otherwise the launcher checks the commit out detached in a new folder of its own, checks that the
   checkout is clean, and installs it from its lock file with no token in the environment. It then
   starts [`temrax gate queue-run`](#the-queue-run-of-temrax-gate) on (B, Q), with the run and
   attempt, the enforcing list and an output folder below the runner's temporary folder. The gate
-  runs from an empty folder and gets only `PATH`, `HOME` and the job token as `GH_TOKEN`. Any failed
-  tool step is `tool_unavailable`.
+  runs from a new, empty folder and gets only `PATH`, `HOME` and the job token as `GH_TOKEN`. Any
+  failed tool step, a tool or working folder found before the run included, is `tool_unavailable`;
+  an output folder found before the run fails the wrapper.
+- **The job token** goes to the launcher's own reads of GitHub and to the pinned gate only. Git runs
+  without it, and so does the install.
 - **The gate's exit.** 0 names no reason, 1 `queue_run_blocked`, 2 `queue_run_void`, 3
   `queue_run_refused`, any other exit, a signal or the time limit `queue_run_failed`. The gate
   reported a decision when it ended with 0, 1 or 2 and left its decision record.

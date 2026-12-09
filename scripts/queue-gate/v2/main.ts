@@ -21,7 +21,8 @@
 // Trust boundaries: the run's environment, the event file, GitHub's answers (rules, runs), the
 // answer of `git ls-remote`, the Git objects of S, X and the base, the tool checkout's state and the
 // exit status of every program are external and read exactly; the pinned gate's answer and the
-// values between these modules are internal.
+// values between these modules are internal. The job token goes to the wrapper's own REST reads and
+// to the pinned gate only: no Git process and no install sees it.
 
 import { spawnSync } from 'node:child_process';
 import {
@@ -304,6 +305,19 @@ function unique<T>(values: readonly T[]): T[] {
   return [...new Set(values)];
 }
 
+/** The variables that hold the job token: only the REST reads and the pinned gate get it. */
+export const TOKEN_VARIABLES: readonly string[] = ['GITHUB_TOKEN', 'GH_TOKEN'];
+
+/** An environment without the job token, for every Git process the wrapper starts. */
+export function withoutToken(
+  env: Readonly<Record<string, string | undefined>>,
+): Record<string, string> {
+  const kept: Record<string, string> = {};
+  for (const [name, value] of Object.entries(env))
+    if (value !== undefined && !TOKEN_VARIABLES.includes(name)) kept[name] = value;
+  return kept;
+}
+
 // ---- The run: everything it reads comes through these sources --------------------------------
 
 /** What the wrapper reads and starts; tests replace every part. */
@@ -467,12 +481,14 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
   let report: string | null = null;
   const places = mode === 'queue' ? placesOf(required('RUNNER_TEMP')) : null;
   if (places !== null) {
-    sources.makeFolder(places.artifact);
+    // A fresh runner has none of the wrapper's folders; one found there holds something unknown.
+    if (!sources.makeNewFolder(places.artifact))
+      throw new Error("the wrapper's output folder exists before the run");
     const pin = knownPin(atSource(PIN_PATH), tagCommit);
     if (pin === null) pins.push('pin_unknown');
     else {
       const group = mergeGroupOf(event);
-      tool = prepareTool(pin, places.tool, sources.node, sources.env, sources);
+      tool = prepareTool(pin, places, sources.node, sources.env, sources);
       if (tool.kind === 'unsupported') pins.push('pin_unsupported');
       else if (tool.kind === 'unavailable') gate = { kind: 'tool_unavailable' };
       else {
@@ -549,6 +565,7 @@ function liveSources(): WrapperSources {
     },
     git: (args) => {
       const result = spawnSync('git', [...args], {
+        env: withoutToken(process.env),
         stdio: ['ignore', 'pipe', 'pipe'],
         maxBuffer: 64 * 1024 * 1024,
       });
@@ -589,7 +606,14 @@ function liveSources(): WrapperSources {
         return null;
       }
     },
-    makeFolder: (path) => void mkdirSync(path, { recursive: true }),
+    makeNewFolder: (path) => {
+      try {
+        mkdirSync(path);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     writeFile: (path, text) => writeFileSync(path, text),
     readModule,
     node: process.execPath,

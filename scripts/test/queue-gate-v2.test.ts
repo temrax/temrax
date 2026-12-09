@@ -20,6 +20,8 @@ import {
   knownPin,
   placesOf,
   roleOf,
+  TOKEN_VARIABLES,
+  withoutToken,
   type DecideInput,
   type GateResult,
   type WrapperSources,
@@ -211,8 +213,12 @@ test('pin: a pin record whose tag names its commit at origin is known; any other
 // ---- The tool steps ----------------------------------------------------------------------------
 
 const FOLDER = '/runner/temp/queue-gate-tool';
+const CWD = '/runner/temp/queue-gate-cwd';
+const PLACES = { tool: FOLDER, cwd: CWD };
 
 interface ToolWorld {
+  /** Paths where something is already. */
+  existing?: readonly string[];
   fetch?: number;
   peeled?: string;
   command?: string;
@@ -256,7 +262,11 @@ function toolSources(world: ToolWorld = {}) {
       return executables[name] ?? null;
     },
     readFile: (file) => files.get(file) ?? null,
-    makeFolder: (folder) => void folders.push(folder),
+    makeNewFolder: (folder) => {
+      if (world.existing?.includes(folder) || folders.includes(folder)) return false;
+      folders.push(folder);
+      return true;
+    },
   };
   return { sources, calls, files, folders };
 }
@@ -272,7 +282,9 @@ const env = (name: string) => ENV[name];
 
 test('tool: the pin fetched by its tag, holding the command, checked out clean and installed is ready', () => {
   const world = toolSources();
-  const tool = prepareTool(PIN, FOLDER, '/usr/bin/node', env, world.sources);
+  const tool = prepareTool(PIN, PLACES, '/usr/bin/node', env, world.sources);
+  // The tool folder and the gate's working folder are made new, before the checkout.
+  assert.deepEqual(world.folders, [FOLDER, CWD]);
   assert.deepEqual(tool, {
     kind: 'ready',
     folder: FOLDER,
@@ -315,7 +327,7 @@ test('tool: a pinned commit without the queue command, as a regular file, starts
     `100755 blob ${'1'.repeat(40)}\t${QUEUE_COMMAND_PATH}\0`,
   ]) {
     const world = toolSources({ command });
-    assert.deepEqual(prepareTool(PIN, FOLDER, '/n', env, world.sources), { kind: 'unsupported' });
+    assert.deepEqual(prepareTool(PIN, PLACES, '/n', env, world.sources), { kind: 'unsupported' });
     assert.ok(!world.calls.some((call) => call.args[0] === 'worktree' || call.kind === 'run'));
   }
 });
@@ -326,6 +338,8 @@ test('tool: the first step that fails names the tool unavailable; nothing after 
     [{ peeled: OTHER }, { kind: 'unavailable', step: 'fetch' }],
     [{ executables: { gh: null } }, { kind: 'unavailable', step: 'executables' }],
     [{ executables: { pnpm: null } }, { kind: 'unavailable', step: 'executables' }],
+    [{ existing: [FOLDER] }, { kind: 'unavailable', step: 'folders' }],
+    [{ existing: [CWD] }, { kind: 'unavailable', step: 'folders' }],
     [{ add: 128 }, { kind: 'unavailable', step: 'checkout' }],
     [{ head: OTHER }, { kind: 'unavailable', step: 'checkout' }],
     [{ status: '?? stray.ts' }, { kind: 'unavailable', step: 'checkout' }],
@@ -335,12 +349,14 @@ test('tool: the first step that fails names the tool unavailable; nothing after 
   for (const [world, expected] of cases) {
     const sources = toolSources(world);
     assert.deepEqual(
-      prepareTool(PIN, FOLDER, '/n', env, sources.sources),
+      prepareTool(PIN, PLACES, '/n', env, sources.sources),
       expected,
       JSON.stringify(world),
     );
     if (expected.kind === 'unavailable' && expected.step !== 'install')
       assert.ok(!sources.calls.some((call) => call.kind === 'run'), JSON.stringify(world));
+    if (expected.kind === 'unavailable' && expected.step === 'folders')
+      assert.ok(!sources.calls.some((call) => call.args[0] === 'worktree'), JSON.stringify(world));
   }
 });
 
@@ -390,7 +406,7 @@ test('gate: the command line names the group, the run, every enforcing prefix an
   ]);
 });
 
-test('gate: it runs from an empty folder with only PATH, HOME and the job token, and reads what it left', () => {
+test('gate: it runs from the new working folder with only PATH, HOME and the job token, and reads what it left', () => {
   const world = toolSources();
   world.files.set('/t/out/queue-run.json', Buffer.from('{"outcome":"blocked"}\n'));
   world.files.set('/t/out/decision.json', Buffer.from('{}'));
@@ -403,7 +419,8 @@ test('gate: it runs from an empty folder with only PATH, HOME and the job token,
     env,
     world.sources,
   );
-  assert.deepEqual(world.folders, ['/t/cwd']);
+  // The tool steps made the working folder; the start makes none.
+  assert.deepEqual(world.folders, []);
   const call = world.calls.find((entry) => entry.kind === 'run')!;
   assert.equal(call.args[0], '/usr/bin/node');
   assert.deepEqual(call.options, {
@@ -613,6 +630,10 @@ interface QueueWorld {
   exit?: number | null;
   decision?: boolean;
   atQ?: Record<string, string>;
+  /** Whether the rules of main hold the entry that binds the required file at main (S1). */
+  bound?: boolean;
+  /** Paths where something is already. */
+  existing?: readonly string[];
 }
 
 /**
@@ -700,12 +721,15 @@ function queueSources(world: QueueWorld = {}) {
     },
     which: (name) => `/usr/bin/${name}`,
     readFile: (file) => files.get(file) ?? null,
-    makeFolder: () => {},
+    makeNewFolder: (folder) => !(world.existing ?? []).includes(folder),
     writeFile: (file, text) => void written.set(file, text),
     readModule,
     node: '/usr/bin/node',
     api: async (apiPath) => {
-      if (apiPath.startsWith('/rules/')) return { status: 200, text: '[{"type":"merge_queue"}]' };
+      const entry = { repository_id: 4242, path: REQUIRED_PATH, ref: 'refs/heads/main' };
+      const workflows = { type: 'workflows', parameters: { workflows: [entry] } };
+      const rules = [{ type: 'merge_queue' }, ...(world.bound ? [workflows] : [])];
+      if (apiPath.startsWith('/rules/')) return { status: 200, text: JSON.stringify(rules) };
       return { status: 404, text: '{"message":"Not Found"}' };
     },
   };
@@ -730,11 +754,41 @@ test('run: the required workflow judges the group commit with the pinned gate an
   assert.ok(world.written.get('/runner/temp/queue-gate/wrapper.json')?.includes('"wrapper":"v2"'));
 });
 
-test('run: the required workflow under required is red on a blocked gate, green on a passed one', async () => {
-  const blocked = await execute(queueSources({ stage: 'required' }).sources);
+test('run: the required workflow under required, bound to its entry, is red on a blocked gate and green on a passed one', async () => {
+  const blocked = await execute(queueSources({ stage: 'required', bound: true }).sources);
+  assert.deepEqual(blocked.outcome?.subjectReasons, [], blocked.lines.join('\n'));
+  assert.deepEqual(blocked.outcome?.gateReasons, ['queue_run_blocked']);
   assert.equal(blocked.exitCode, 1);
-  // Under the branch pin with no entry the subject is unbound too; a bound twin passes only on exit 0.
-  assert.ok(blocked.outcome?.subjectReasons.includes('source_unbound'));
+  const passed = await execute(queueSources({ stage: 'required', bound: true, exit: 0 }).sources);
+  assert.equal(passed.outcome?.decision, 'would-pass', passed.lines.join('\n'));
+  assert.equal(passed.exitCode, 0);
+  // While the stage observes, the same blocked gate leaves the bound run green.
+  const observing = await execute(queueSources({ bound: true }).sources);
+  assert.equal(observing.exitCode, 0);
+});
+
+test('run: an output folder found before the run fails the wrapper; a tool or working folder found there leaves the tool unavailable', async () => {
+  const stale = await execute(queueSources({ existing: ['/runner/temp/queue-gate'] }).sources);
+  assert.equal(stale.exitCode, 1);
+  assert.equal(stale.outcome, null);
+  assert.ok(stale.lines.some((line) => line.startsWith('- wrapper_failed:')));
+  for (const folder of ['/runner/temp/queue-gate-tool', '/runner/temp/queue-gate-cwd']) {
+    const world = queueSources({ existing: [folder] });
+    const run = await execute(world.sources);
+    assert.deepEqual(run.outcome?.gateReasons, ['tool_unavailable'], folder);
+    assert.ok(run.lines.includes('- gate: not started; tool_unavailable at step folders'), folder);
+    assert.deepEqual(world.runs, [], folder);
+  }
+});
+
+test('git: every Git process of the wrapper runs without the job token, with the rest of the environment', () => {
+  assert.deepEqual(
+    withoutToken({ PATH: '/usr/bin', GITHUB_TOKEN: TOKEN, GH_TOKEN: TOKEN, X: undefined }),
+    {
+      PATH: '/usr/bin',
+    },
+  );
+  assert.deepEqual(TOKEN_VARIABLES, ['GITHUB_TOKEN', 'GH_TOKEN']);
 });
 
 test('run: a tool that cannot be installed leaves the required workflow green while observing, the shadow red', async () => {
