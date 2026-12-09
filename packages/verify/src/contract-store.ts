@@ -14,6 +14,7 @@ import {
 } from './canonical.ts';
 import {
   addToStore,
+  checkStoreChain,
   checkStoreHistory,
   checkStoreRef,
   readStoreBlob,
@@ -166,6 +167,30 @@ async function storedRevisions(store: ContractStore): Promise<ContractRevision[]
   return revisionsAt(store, tip, await readStoreEntries(store, tip, broken));
 }
 
+/** The commit message of every write of the contract store. */
+export const contractStoreMessage = 'temrax contract revision';
+
+/** The contract store in the form it is published in: its tip, and every revision of it. */
+export interface PublishedContracts {
+  readonly tip: string | null;
+  readonly revisions: readonly ContractRevision[];
+}
+
+/**
+ * The contract store as it may be published (`docs/design/published-records.md`): every commit
+ * the tip reaches in the store form with the store's message (`checkStoreChain`), a history that
+ * only grew, and every entry a canonical version-2 head named by its digest. Anything else
+ * refuses with verify's refusal.
+ */
+export async function readPublishedContracts(store: ContractStore): Promise<PublishedContracts> {
+  await checkStoreRef(store, broken);
+  const tip = await readStoreTip(store, broken);
+  if (tip === null) return { tip, revisions: [] };
+  const entries = await readStoreEntries(store, tip, broken);
+  await checkStoreChain(store, tip, contractStoreMessage, broken);
+  return { tip, revisions: await revisionsAt(store, tip, entries) };
+}
+
 /** The package's authorized contract as the store holds it now, with `approvers` of the base. */
 export async function authorizedContract(
   store: ContractStore,
@@ -199,7 +224,7 @@ export async function storeContract(
   const digest = recordDigest(checked);
   await addToStore(store, {
     texts: [text],
-    message: 'temrax contract revision',
+    message: contractStoreMessage,
     broken,
     admit: async (tip, entries) => {
       const revisions = await revisionsAt(store, tip, entries);

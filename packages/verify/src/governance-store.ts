@@ -20,6 +20,8 @@ import {
 import { sha256 } from './canonical.ts';
 import {
   addToStore,
+  checkStoreChain,
+  checkStoreHistory,
   checkStoreRef,
   readStoreEntries,
   readStoreTip,
@@ -104,6 +106,44 @@ function textToAdd<K extends GovernanceRecordKind>(record: GovernanceRecords[K],
   return text;
 }
 
+/** The commit message of every write of a kind's store. */
+export const storeMessage = (kind: GovernanceRecordKind) => `temrax ${kind}`;
+
+/** A store in the form it is published in: its tip, and every record of it. */
+export interface PublishedGovernanceStore<K extends GovernanceRecordKind> {
+  /** The commit the kind's ref names, `null` before the first write. */
+  readonly tip: string | null;
+  readonly records: readonly StoredGovernanceRecord<K>[];
+}
+
+/**
+ * The kind's store as it may be published (`docs/design/published-records.md`): every commit the
+ * tip reaches in the store form with the kind's message (`checkStoreChain`), a history that only
+ * grew (`checkStoreHistory`), and every record of the tip read exactly. Anything else refuses the
+ * whole store, as `list` does; nothing is skipped.
+ */
+export async function readPublishedGovernanceStore<K extends GovernanceRecordKind>(
+  repository: GitRepository,
+  kind: K,
+): Promise<PublishedGovernanceStore<K>> {
+  const store: DigestStore = {
+    repository: repository.repository,
+    git: repository.git,
+    ref: governanceRefs[kind],
+  };
+  try {
+    await checkStoreRef(store, broken);
+    const tip = await readStoreTip(store, broken);
+    if (tip === null) return { tip, records: [] };
+    const entries = await readStoreEntries(store, tip, broken);
+    await checkStoreChain(store, tip, storeMessage(kind), broken);
+    await checkStoreHistory(store, tip, entries, broken);
+    return { tip, records: await readRecords(store, entries, kind) };
+  } catch (error) {
+    throw portRefusal(error);
+  }
+}
+
 /** The store of one kind's records in a repository, at the kind's fixed ref. */
 export function gitGovernanceStore<K extends GovernanceRecordKind>(
   repository: GitRepository,
@@ -134,7 +174,7 @@ export function gitGovernanceStore<K extends GovernanceRecordKind>(
     try {
       await addToStore(store, {
         texts: [text],
-        message: `temrax ${kind}`,
+        message: storeMessage(kind),
         broken,
         admit: async (tip, entries) => {
           const stored = tip === null ? [] : await readRecords(store, entries, kind);
