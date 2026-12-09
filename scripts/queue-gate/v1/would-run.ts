@@ -95,8 +95,10 @@ export function stageOf(
   return { stage: record.stage };
 }
 
+/** Whether a file is the same at two commits: the same bytes, or absent at both. */
 function same(a: Uint8Array | null, b: Uint8Array | null): boolean {
-  return a !== null && b !== null && Buffer.compare(a, b) === 0;
+  if (a === null || b === null) return a === b;
+  return Buffer.compare(a, b) === 0;
 }
 
 /** Part 3 for one workflow file at X: its form, and its launcher's graph at X. */

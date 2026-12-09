@@ -10,8 +10,9 @@
 //
 // The merge queue is the only path into `main`. A pull request run admits the pull request to the
 // queue and runs nothing else: an open, non-draft pull request into `main` at the head of the run,
-// and only while the active rules of `main` prove the queue (a merge queue rule, and `ci-gate` as
-// the only required check; scripts/ci/queue-rules.ts). A merge group owes the jobs its change set
+// and only while the active rules of `main` hold a set the queue gate stage at the commit under test
+// accepts (a merge queue rule, `ci-gate` as the only required check, and the required workflow as
+// that stage demands; scripts/ci/queue-rules.ts). A merge group owes the jobs its change set
 // selects (scripts/ci/select.ts): the change from the merge group base to its head. `static` and
 // `secrets` always run; an unreadable, empty or unknown change set gives the full set, with every
 // output written.
@@ -36,7 +37,16 @@ import {
   type Contract,
   type Obligation,
 } from './gate.ts';
-import { RULES_OF_MAIN, queueProblem, readRepository, requiredEnvironment } from './queue-rules.ts';
+import {
+  CONFIG_FILE,
+  RULES_OF_MAIN,
+  queueGateStage,
+  queueProblem,
+  readRepository,
+  repositoryIdOf,
+  requiredEnvironment,
+  type QueueGateStage,
+} from './queue-rules.ts';
 import { RUNNER_OUTPUT, isForkPullRequest, linuxRunner } from './runner.ts';
 import { select, type RepositoryTree } from './select.ts';
 import { PACKAGE_TEST, readTimes, windowsParts } from './windows-parts.ts';
@@ -69,6 +79,8 @@ export interface PlanInput {
   readonly sha: string;
   /** The parsed event file. */
   readonly event: unknown;
+  /** The repository's numeric ID (`GITHUB_REPOSITORY_ID`), which a required workflow names. */
+  readonly repositoryId: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -149,7 +161,20 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
   switch (input.eventName) {
     case 'pull_request': {
       const pullRequest = readEventPullRequest(input.event);
-      const problem = queueProblem(await sources.rulesOfMain());
+      // The stage that chooses the accepted rule sets is read at the commit under test.
+      let stage: QueueGateStage;
+      try {
+        stage = queueGateStage(sources.tree().read(CONFIG_FILE));
+      } catch (error) {
+        throw new PlanRefused(
+          `the queue gate stage is unreadable (${error instanceof Error ? error.message : String(error)})`,
+        );
+      }
+      const problem = queueProblem(await sources.rulesOfMain(), {
+        repositoryId: input.repositoryId,
+        stage,
+        use: 'admission',
+      });
       if (problem !== undefined)
         throw new PlanRefused(
           `${problem}: a pull request run only admits to the merge queue, so it admits nothing without one`,
@@ -254,6 +279,7 @@ async function main(): Promise<void> {
       eventName: requiredEnvironment('GITHUB_EVENT_NAME'),
       sha,
       event: JSON.parse(readFileSync(requiredEnvironment('GITHUB_EVENT_PATH'), 'utf8')),
+      repositoryId: repositoryIdOf(requiredEnvironment('GITHUB_REPOSITORY_ID')),
     };
     // Before anything is written: a variable outside the allowed runners fails the plan.
     const runner = linuxRunner(

@@ -337,7 +337,7 @@ const QUEUE_RULES = [
   { type: 'merge_queue', parameters: {} },
   {
     type: 'required_status_checks',
-    parameters: { required_status_checks: [{ context: 'ci-gate' }] },
+    parameters: { required_status_checks: [{ context: 'ci-gate', integration_id: 15368 }] },
   },
 ];
 
@@ -360,7 +360,9 @@ const TREE: RepositoryTree = {
       ? "new URL('../docs/glossary.md')"
       : file === 'scripts/test/checked-gh.test.ts'
         ? "import '../checked-gh.ts';"
-        : '',
+        : file === 'temrax.config.json'
+          ? '{}'
+          : '',
 };
 
 function sourcesFor(scenario: Scenario): PlanSources {
@@ -434,7 +436,12 @@ async function run(scenario: Scenario): Promise<Record<string, string>> {
             : 'skipped';
     }
     if (name === 'plan') {
-      const input: PlanInput = { eventName: scenario.eventName, sha: SHA, event };
+      const input: PlanInput = {
+        eventName: scenario.eventName,
+        sha: SHA,
+        event,
+        repositoryId: 1101,
+      };
       let lines: string[];
       try {
         if (scenario.planFails) throw new Error('the plan job failed');

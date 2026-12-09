@@ -58,8 +58,9 @@ needs a rule pull request first.
 ## The invocation
 
 An organisation ruleset targets this repository's default branch with one rule, "Require workflows
-to pass before merging". Its one entry names this repository, the path `.github/workflows/<file>`
-(the name is fixed by row M7.1), the ref `refs/heads/main` and no commit (a branch pin). The
+to pass before merging". Its one entry names this repository, the path
+`.github/workflows/queue-gate.yml` (row M7.1), the ref `refs/heads/main` and no commit (a branch
+pin). The
 repository's own ruleset of `main` (merge queue and `ci-gate`) stays; the rules of both add up.
 
 **Platform facts.** Each was observed once, live, on 2026-12-08 in a throwaway public repository of
@@ -209,7 +210,8 @@ This **would-run check** has three parts, and none of them executes Q's code ins
    group commit that changes any of them. A new version of the wrapper comes under new paths. Row
    M7.1 keeps that graph small and apart from other scripts.
 2. **Add, run, then switch.** A new version lands first as a **shadow**: a repository workflow at a
-   second path (named by row M7.1) with its own launcher files. As a repository workflow it runs the
+   second path, `.github/workflows/queue-gate-shadow.yml`, with its own launcher files
+   (`scripts/queue-gate/v<n>/`). As a repository workflow it runs the
    candidate's own files in that pull request's queue run, so GitHub itself validates and starts the
    new version on a real group commit. That result proves only that it runs, nothing else. A second
    rule pull request then makes the required file equal, byte for byte, to the shadow. G refuses a
@@ -221,15 +223,21 @@ This **would-run check** has three parts, and none of them executes Q's code ins
 
    The first version follows the same pattern: under (iii) its final path is its own shadow until
    the owner adds the entry ([Observing in stage 1a](#observing-in-stage-1a)). A change of the
-   wrapper costs two rule pull requests.
+   wrapper costs two rule pull requests. Version 1 (row M7.1) starts no gate; the version that
+   starts the pinned gate is version 2, with rows M7.3b and M7.4, and it comes through the shadow:
+   two rule pull requests.
 
 3. **Static checks** on Q, also in the pull request stage:
-   - the required file and the shadow: present, readable as YAML, triggered by `merge_group` and
-     `pull_request`, every `needs` target present and the job graph without a cycle, every job with
-     `runs-on` and steps, and every action pinned by a full commit;
-   - the launcher: accepted by Node's syntax check (`node --check`, which runs nothing); every
-     relative import of its module graph resolves at Q, and every package import is pinned by Q's
-     lock file;
+   - the required file and the shadow: present, in the one accepted form (the line
+     `# prettier-ignore`, then the whole workflow as exact JSON: JSON is YAML, so GitHub reads it,
+     and the wrapper reads it with JSON alone; the comment keeps the formatter from rewriting it),
+     triggered by `merge_group` and `pull_request`, every `needs` target present and the job graph
+     without a cycle, every job with `runs-on` and steps, every action pinned by a full commit, and
+     exactly one step that starts a launcher;
+   - the launcher: accepted by Node's syntax check (`node --check`, which runs nothing); it imports
+     only Node's built-in modules and files of its own version folder, each by a static declaration,
+     and every such file resolves at Q. The wrapper stays without packages, so it needs no install
+     step and no lock file;
    - the pin record: in its form, naming a tag that exists at `origin` and names the recorded
      commit;
    - the configuration: readable as JSON, with the stage plan records the wrapper itself reads.
@@ -277,13 +285,14 @@ branch pin on `main`). So the wrapper the owner pinned for a repair binds its ow
 the branch pin binds every other run. A run whose source matches no active entry reports a subject
 failure.
 
-**Assumption, probed in row M7.1 with one run in this repository:** the run's read token reads that
-endpoint with the entry's path, repository, ref and commit. Evidence so far: `main-audit` and the
-admission plan read the same endpoint with a token that may only read contents, and the REST
-reference lists the `workflows` rule with the parameters `path`, `repository_id`, `ref` and `sha`.
-Whether the token sees the parameters of an organisation entry is not shown.
+**Probed in row M7.1, and it holds.** A job token holding only contents and actions read reads that
+endpoint: in this repository, which has no organisation entry yet, it reads the repository's own
+rules; in the throwaway repository of the platform facts, it reads the organisation's `workflows`
+rule with each entry's `path`, `repository_id`, `ref` and `sha`, and the rule's
+`ruleset_source_type` `Organization`. Both entries there pin a commit, so the form of an entry
+without one was not seen; the readers take `sha` absent or `null` as no commit.
 
-**Fallback if it does not hold.** G binds the fixed pair (`refs/heads/main`, B) only. Under a
+**Fallback, should the read fail in a run.** G binds the fixed pair (`refs/heads/main`, B) only. Under a
 repoint the repaired wrapper then fails its own check 2, so after the raise the repair would block.
 The way back becomes:
 
@@ -348,7 +357,13 @@ It cannot weaken the decision of the queue run:
 **A tool change of row M7.1.** `checked-gh pr submit` and the launcher wait for the pull request
 stage run of the required workflow as they wait for the admission `ci-gate`, reading it through
 the jobs API by its required-workflow ID (fact 2). Otherwise the enqueue is refused while that run
-is still going (fact 5).
+is still going (fact 5). After the admission they read the active rules of `main`; for each
+`workflows` entry (one of another repository refuses) they find, in the repository's list of
+`pull_request` runs at the expected head, the newest run with the entry's path and a workflow URL
+below `actions/required_workflows/` of this repository, and judge it by its jobs: every job
+succeeded is green, a run whose every job was skipped is a draft run and pending, any other ending
+is red. No green run within the wait refuses with nothing enqueued; a head pushed before the rules
+changed needs a new push. Without an entry nothing more is read.
 
 **Assumption with a proposed probe.** A required file that lists only `merge_group` might not be
 demanded on the pull request at all; then the pull request mode could go. It was not tried. The
@@ -384,6 +399,39 @@ switch of the required set out of the raise. The three green runs count from the
 M7.1; row M7.4's shadow then runs entirely under the protected invocation. The owner decides with
 the pull request of this note.
 
+## The wrapper, version 1 (row M7.1)
+
+The owner chose (iii). Row M7.1 lands the required file `.github/workflows/queue-gate.yml`, in the
+accepted form, with one job `queue-gate` on `pull_request` (skipped on a draft, as in `ci.yml`) and
+`merge_group`. The job reads only (contents and actions), holds no secret and uses no cache or
+install step. It checks out S, the workflow's own commit (`GITHUB_WORKFLOW_SHA`), fetches the
+commit under test X (`GITHUB_SHA`: Q, or the pull request's merge commit) and `main` as Git objects
+only, and starts `scripts/queue-gate/v1/main.ts`, whose files import nothing outside their folder.
+
+- **Stage.** The last `queue-gate` record of the stage plan at S; none means `observing`.
+- **Pull request mode.** The event, the base branch `main` (`subject_base`) and the source (check
+  2; under the branch pin S must be a commit of `main`), then the would-run check on the merge
+  commit. No records, no pin, no gate.
+- **Queue mode.** Subject checks 1 to 4 (`subject_event`, `source_unbound`, `source_ambiguous`,
+  `rules_unreadable` with the fallback pair, `source_ref`, `source_sha`, `subject_head`,
+  `subject_parents`), the second time with the rules read again; the would-run check on Q; the pin
+  record at S with its tag at `origin` (`pin_unknown`), and then `pin_unsupported`, because version
+  1 starts no gate. Checks 5 and 6 are the pinned gate's (rows M7.3a and M7.3b).
+- **Would-run reasons.** Part 1 `wrapper_changed`; part 2 `required_file_changed`; part 3
+  `required_file_missing`, `workflow_unreadable`, `workflow_triggers`, `workflow_jobs`,
+  `workflow_needs`, `workflow_action_unpinned`, `workflow_launcher`, `launcher_syntax`,
+  `launcher_import_form`, `launcher_import_unresolved`, `pin_unreadable`, `pin_tag_unreadable`,
+  `pin_tag_mismatch`, `config_unreadable`, `config_stage_unreadable`. Every part runs; the reasons
+  are their union.
+- **Result.** The job summary names the mode, S, X, B, the run and attempt, every reason, the
+  would-decision (`would-block` with any reason, else `would-pass`), `observing-no-merge-guarantee`
+  and the active rules as the job token reads them. The run is red only when the wrapper itself
+  fails, when the would-run check names a reason, or when the stage at S is `required` and any
+  reason is named; version 1 is therefore red on every queue run under `required`.
+- **Not in version 1.** Recognising a rule pull request by its content, the enforcing-path list and
+  the refusal of a change to the required file, the shadow, the pin record or the stage plan outside
+  a rule pull request belong to row M7.3b, with the pinned gate.
+
 ## Switching the required set
 
 1. **Only with an empty queue.** The architect holds every submit and waits until the queue is
@@ -405,9 +453,11 @@ the pull request of this note.
 
    While the record is absent or `observing`, both sets are accepted, so the owner's step can come
    whenever the queue is empty without turning admission red. Once it is `required`, only S1 is.
-   The repaired state (the entry pinned to a repair commit on another ref) is accepted for admission
-   while `required`, or the repair could not be admitted, and it is a finding of `main-audit` until
-   the owner returns the entry to the branch pin. Anything else is refused, as today.
+   The repaired state (the entry pinned to a repair commit, on any ref) is accepted for admission in
+   every stage: the platform enforces the entry whatever the record says, so under `observing` too
+   the repair could not be admitted otherwise. It is a finding of `main-audit` until the owner
+   returns the entry to the branch pin. Anything else is refused, as today. `ci-gate` is now also
+   checked by source: bound to GitHub Actions (integration 15368).
 
 3. **At the raise** the rule pull request sets the stages `required`. Under (iii) S1 is in place
    since stage 1a, so admission and `main-audit` demand it at once, with no gap. Under (ii) the
