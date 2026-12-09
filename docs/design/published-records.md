@@ -66,7 +66,10 @@ a history that dropped an entry, and `record_unreadable` with the record's diges
 code. A store only grew when no commit its tip reaches holds an entry the tip lacks or names with
 another blob (`checkStoreHistory`, now also for the governance stores); a ref moved back to an older
 commit is caught only against recorded tips (below). The tips are read before the stores and again
-after, and each store's reader must have read the tip that is listed.
+after, and each store's reader must have read the tip that is listed. A commit with an empty tree is
+in the store form: it holds no record. The check reads choices only as records; whether a choice's
+contract is held, and which revision it is, is the writer's refusal and the gate's judgement. With
+several faults at once the first refusal answers; which one is first is not part of this note.
 
 ## The contract choice
 

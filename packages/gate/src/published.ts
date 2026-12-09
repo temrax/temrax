@@ -44,6 +44,7 @@ export type PublishedRefusalCode =
   | 'store_refused'
   | 'foreign_record'
   | 'choice_conflict'
+  | 'contract_unstored'
   | 'approver_revision'
   | 'contract_chain_unauthorized'
   | 'stores_moved'
@@ -235,8 +236,11 @@ export type ChoiceAnswer =
 
 /**
  * Writes the contract choice for one pull request head into its store, under the base's
- * configuration. A head has one choice: another contract for a head that has one refuses
- * `choice_conflict`, and the operator pushes a new head. The same choice again changes nothing.
+ * configuration. The chosen contract must be a revision of the configuration's contract store
+ * (`contract_unstored` otherwise), or no run could read it; whether it is its package's latest
+ * authorized revision is the gate's judgement. A head has one choice: another contract for a head
+ * that has one refuses `choice_conflict`, and the operator pushes a new head. The same choice again
+ * changes nothing.
  */
 export async function writeContractChoice(
   git: GitRepository,
@@ -254,7 +258,12 @@ export async function writeContractChoice(
   };
   try {
     // The configuration must name the published stores, and no configured ref may collide.
-    publishedRefs(config);
+    const contractRef = publishedRefs(config).find((entry) => entry.holds === 'contract-head')!.ref;
+    const { revisions } = await reading(contractRef, () =>
+      readPublishedContracts({ ...git, ref: contractRef }),
+    );
+    if (!revisions.some((revision) => revision.digest === record.contract))
+      throw new Refused('contract_unstored', contractRef, { digest: record.contract });
     const added = await reading(ref, () =>
       gitGovernanceStore(git, 'contract-choice').add(record, (stored) => {
         const other = stored.find(
