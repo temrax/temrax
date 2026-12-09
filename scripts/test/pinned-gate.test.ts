@@ -17,6 +17,7 @@ import {
   LAUNCHER_FILES,
   LauncherRefusal,
   parseOptions,
+  RECORDS_COMMAND_PATH,
   type GateRun,
   type LauncherInput,
   type LauncherSeams,
@@ -112,8 +113,12 @@ interface World {
 
 // origin holds the pinned commit A with tag pin-1 and the base B on main (the launcher's files,
 // the pin record naming A, the configuration). The records repository is a clone; the tool clone
-// stands at A with its keeper runtime.
-function world(t: TestContext, baseConfig = config()): World {
+// stands at A with its keeper runtime. With `recordsCommand`, A holds the records command's file.
+function world(
+  t: TestContext,
+  baseConfig = config(),
+  options: { readonly recordsCommand?: boolean } = {},
+): World {
   const root = mkdtempSync(join(tmpdir(), 'pinned-gate-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
@@ -122,6 +127,8 @@ function world(t: TestContext, baseConfig = config()): World {
   git(root, 'init', '-q', '--bare', remote);
   git(source, 'init', '-q');
   write(source, 'notes.txt', 'pinned state\n');
+  if (options.recordsCommand === true)
+    write(source, RECORDS_COMMAND_PATH, '// the records command of the invented pin\n');
   write(source, '.gitignore', 'packages/keeper-win32-x64/runtime/\n');
   git(source, 'add', '.');
   git(source, 'commit', '-q', '-m', 'pinned');
@@ -326,6 +333,8 @@ test('a known pin: the pinned gate runs after today checks, then the expected he
       pin: { tag: 'pin-1', commit: w.pinned },
       base: w.base,
       gate: { exit: 0, line: { outcome: 'observed' } },
+      // The invented pin has no records command: nothing is published.
+      records: { status: 'pin_unsupported' },
       submit: 0,
     },
   ]);
@@ -552,4 +561,327 @@ test('a tool checkout whose Git reads another work tree makes the pin unknown', 
   assert.equal(launch(w.input(), searchList(t), record.seams, OWN), 3);
   assert.deepEqual([record.lines[0]?.code, record.lines[0]?.check], ['pin_unknown', 'tool_dirty']);
   assert.equal(record.gates.length + record.writes.length, 0);
+});
+
+// The records before the enqueue (`docs/design/published-records.md`). The records repository's
+// hooks path is its own `.githooks`, whose `pre-push` stand-in logs what it is shown and answers
+// `hookExit`; the pinned records command is a seam whose answer the test writes. Nothing reaches
+// the network: `origin` is the world's bare repository.
+
+/** The records repository's own hooks folder with a logging `pre-push` stand-in. */
+function hooked(w: World, hookExit = 0): string {
+  const log = join(w.root, 'pre-push.log').replaceAll('\\', '/');
+  write(w.records, '.githooks/pre-push', `#!/bin/sh\ncat >> "${log}"\nexit ${hookExit}\n`);
+  git(w.records, 'config', 'core.hooksPath', join(w.records, '.githooks'));
+  return log;
+}
+
+/** A store commit on `ref` of the records repository, on its tip. */
+function storeCommit(w: World, ref: string, text: string): string {
+  const blob = spawnSync(GIT, ['-C', w.records, 'hash-object', '-w', '--stdin'], {
+    input: text,
+    env: environment(),
+    encoding: 'utf8',
+  }).stdout.trim();
+  const tree = spawnSync(GIT, ['-C', w.records, 'mktree'], {
+    input: `100644 blob ${blob}\t${'c'.repeat(64)}\n`,
+    env: environment(),
+    encoding: 'utf8',
+  }).stdout.trim();
+  let parent: string[] = [];
+  try {
+    parent = ['-p', git(w.records, 'rev-parse', '--verify', '--quiet', ref)];
+  } catch {
+    parent = [];
+  }
+  const commit = git(w.records, 'commit-tree', tree, ...parent, '-m', 'temrax verdict');
+  git(w.records, 'update-ref', ref, commit);
+  return commit;
+}
+
+const PUBLISHED = [
+  'refs/temrax/choices',
+  'refs/temrax/contracts',
+  'refs/temrax/results',
+  'refs/temrax/verdicts',
+];
+
+/** The answer line of `temrax gate records` with these tips; `fields` replace parts of it. */
+function recordsAnswer(
+  tips: readonly { ref: string; commit: string | null }[],
+  fields: Record<string, unknown> = {},
+  exit = 0,
+): { exit: number; text: string } {
+  return {
+    exit,
+    text: JSON.stringify({
+      command: 'gate',
+      subcommand: 'records',
+      exit,
+      pullRequest: 7,
+      outcome: 'checked',
+      tips,
+      counts: {},
+      ...fields,
+    }),
+  };
+}
+
+/** The local tips of the published refs, as the records command would answer them. */
+function localTips(w: World) {
+  return PUBLISHED.map((ref) => {
+    try {
+      return { ref, commit: git(w.records, 'rev-parse', '--verify', '--quiet', ref) };
+    } catch {
+      return { ref, commit: null };
+    }
+  });
+}
+
+const remoteRecords = (w: World) =>
+  git(w.remote, 'for-each-ref', '--format=%(refname) %(objectname)', 'refs/temrax/');
+
+/** Seams whose records command answers `answers` in turn; the last repeats. */
+function recordsDesk(
+  t: TestContext,
+  w: World,
+  answers: readonly (() => { exit: number; text: string })[],
+) {
+  const record = desk(t, [w.base]);
+  const runs: (readonly string[])[] = [];
+  const seams: LauncherSeams = {
+    ...record.seams,
+    runRecords: (argv) => {
+      runs.push(argv);
+      return answers[Math.min(runs.length - 1, answers.length - 1)]!();
+    },
+  };
+  return { record, runs, seams };
+}
+
+test('records: the answered tips are pushed through the pre-push hook before the enqueue', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  const log = hooked(w);
+  const verdict = storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  const contract = storeCommit(w, 'refs/temrax/contracts', 'revision 1');
+  // Outside the list, with content: never pushed.
+  storeCommit(w, 'refs/temrax/acceptances', 'acceptance');
+  storeCommit(w, 'refs/temrax/decisions', 'decision');
+  const { record, runs, seams } = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), seams, OWN), 0);
+  assert.deepEqual(runs, [
+    [
+      join(realTool(w), 'packages', 'cli', 'src', 'main.ts'),
+      'gate',
+      'records',
+      '--repository',
+      w.records,
+      '--repository-name',
+      'o/r',
+      '--pull-request',
+      '7',
+      '--base',
+      w.base,
+      '--head',
+      HEAD,
+      '--contract',
+      join(w.root, 'contract.json'),
+      '--git',
+      GIT,
+    ],
+  ]);
+  assert.equal(
+    remoteRecords(w),
+    [`refs/temrax/contracts ${contract}`, `refs/temrax/verdicts ${verdict}`].join('\n'),
+  );
+  // The hook saw exactly these two updates.
+  const seen = readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => line.split(' ')[2]);
+  assert.deepEqual(seen.sort(), ['refs/temrax/contracts', 'refs/temrax/verdicts']);
+  assert.deepEqual(record.lines[0]?.records, {
+    status: 'published',
+    tips: localTips(w),
+    pushed: ['refs/temrax/contracts', 'refs/temrax/verdicts'],
+  });
+  assert.equal(enqueues(record).length, 1);
+  // Again: the remote holds every tip, nothing is pushed.
+  const again = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), again.seams, OWN), 0);
+  assert.deepEqual(again.record.lines[0]?.records.pushed, []);
+});
+
+test('records: a refusal of the records command or an answer outside its form pushes nothing', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  hooked(w);
+  storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  const tips = () => localTips(w);
+  const cases: readonly [string, () => { exit: number; text: string }, Record<string, unknown>][] =
+    [
+      [
+        'a refusal',
+        () =>
+          recordsAnswer(
+            [],
+            { outcome: 'refused', reason: { code: 'store_refused', ref: null, detail: {} } },
+            1,
+          ),
+        { status: 'refused', code: 'records_refused', reason: 'store_refused' },
+      ],
+      [
+        'a ref outside the list',
+        () =>
+          recordsAnswer([...tips().slice(0, 3), { ref: 'refs/temrax/reports/7', commit: null }]),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+      [
+        'a ref missing',
+        () => recordsAnswer(tips().slice(1)),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+      [
+        'refs out of order',
+        () => recordsAnswer([...tips()].reverse()),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+      [
+        'a tip that is no object ID',
+        () =>
+          recordsAnswer(
+            tips().map((tip) => ({ ...tip, commit: tip.commit === null ? null : 'HEAD' })),
+          ),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+      [
+        'a tip with another field',
+        () => recordsAnswer(tips().map((tip) => ({ ...tip, extra: 1 }))),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+      [
+        'an exit that disagrees',
+        () => ({ ...recordsAnswer(tips()), exit: 1 }),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+      [
+        'a doubled key',
+        () => ({ exit: 0, text: recordsAnswer(tips()).text.replace('{', '{"outcome":"checked",') }),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+      [
+        'no answer',
+        () => ({ exit: null as unknown as number, text: '' }),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+    ];
+  for (const [label, answer, expected] of cases) {
+    const { record, seams } = recordsDesk(t, w, [answer]);
+    assert.equal(launch(w.input(), searchList(t), seams, OWN), 0, label);
+    assert.deepEqual(record.lines[0]?.records, expected, label);
+    // Observing: the enqueue goes on.
+    assert.equal(enqueues(record).length, 1, label);
+    assert.equal(remoteRecords(w), '', label);
+  }
+});
+
+test('records: without the repository own pre-push hook nothing is pushed', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  // No hooks path of its own.
+  const unhooked = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), unhooked.seams, OWN), 0);
+  assert.deepEqual(unhooked.record.lines[0]?.records, {
+    status: 'refused',
+    code: 'hooks_inactive',
+  });
+  // A hooks folder of its own without the pre-push entry.
+  hooked(w);
+  rmSync(join(w.records, '.githooks', 'pre-push'));
+  const entryless = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), entryless.seams, OWN), 0);
+  assert.deepEqual(entryless.record.lines[0]?.records, {
+    status: 'refused',
+    code: 'hooks_inactive',
+  });
+  assert.equal(remoteRecords(w), '');
+  // Twin: the hook in place.
+  hooked(w);
+  const twin = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), twin.seams, OWN), 0);
+  assert.equal(twin.record.lines[0]?.records.status, 'published');
+});
+
+test('records: a hook finding pushes nothing of the set; a remote the local store did not grow from is refused', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  hooked(w, 1);
+  const first = storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  storeCommit(w, 'refs/temrax/results', 'qa 1');
+  const blocked = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), blocked.seams, OWN), 0);
+  assert.deepEqual(blocked.record.lines[0]?.records, { status: 'refused', code: 'push_refused' });
+  assert.equal(remoteRecords(w), '');
+  // The remote holds the first round; the local store grew from it: a fast-forward.
+  hooked(w);
+  git(w.records, 'push', '-q', 'origin', `${first}:refs/temrax/verdicts`);
+  const second = storeCommit(w, 'refs/temrax/verdicts', 'round 2');
+  const grown = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), grown.seams, OWN), 0);
+  assert.equal(grown.record.lines[0]?.records.status, 'published');
+  assert.match(remoteRecords(w), new RegExp(`refs/temrax/verdicts ${second}`));
+  // The remote moves to a chain the local store does not hold: diverged, nothing pushed.
+  const other = join(w.root, 'other');
+  git(w.root, 'clone', '-q', w.remote, other);
+  const foreignTree = git(other, 'mktree');
+  const foreign = git(other, 'commit-tree', foreignTree, '-m', 'temrax verdict');
+  git(other, 'push', '-q', '--force', 'origin', `${foreign}:refs/temrax/verdicts`);
+  storeCommit(w, 'refs/temrax/verdicts', 'round 3');
+  const diverged = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), diverged.seams, OWN), 0);
+  assert.deepEqual(diverged.record.lines[0]?.records, {
+    status: 'refused',
+    code: 'remote_diverged',
+  });
+  assert.match(remoteRecords(w), new RegExp(`refs/temrax/verdicts ${foreign}`));
+  // An empty local store beside a remote one is diverged too.
+  git(w.records, 'update-ref', '-d', 'refs/temrax/verdicts');
+  const emptied = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+  assert.equal(launch(w.input(), searchList(t), emptied.seams, OWN), 0);
+  assert.deepEqual(emptied.record.lines[0]?.records, {
+    status: 'refused',
+    code: 'remote_diverged',
+  });
+});
+
+test('records: a later round written between the check and the enqueue is published once more', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  hooked(w);
+  storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  const checked = localTips(w);
+  const later = storeCommit(w, 'refs/temrax/verdicts', 'round 2 requests changes');
+  // The first answer names the tip before the later round; the second the tip now.
+  const moved = recordsDesk(t, w, [
+    () => recordsAnswer(checked),
+    () => recordsAnswer(localTips(w)),
+  ]);
+  assert.equal(launch(w.input(), searchList(t), moved.seams, OWN), 0);
+  assert.equal(moved.runs.length, 2);
+  assert.equal(moved.record.lines[0]?.records.status, 'published');
+  assert.match(remoteRecords(w), new RegExp(`refs/temrax/verdicts ${later}`));
+  // An answer behind a remote that already holds the later round: the remote did not grow from it.
+  const behind = recordsDesk(t, w, [() => recordsAnswer(checked)]);
+  assert.equal(launch(w.input(), searchList(t), behind.seams, OWN), 0);
+  assert.deepEqual(behind.record.lines[0]?.records, { status: 'refused', code: 'remote_diverged' });
+});
+
+test('records: a store that keeps moving past two answers is named; the enqueue goes on', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  hooked(w);
+  storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  const checked = localTips(w);
+  storeCommit(w, 'refs/temrax/verdicts', 'round 2');
+  const stale = recordsDesk(t, w, [() => recordsAnswer(checked)]);
+  assert.equal(launch(w.input(), searchList(t), stale.seams, OWN), 0);
+  assert.equal(stale.runs.length, 2);
+  assert.deepEqual(stale.record.lines[0]?.records, { status: 'refused', code: 'records_moved' });
+  assert.equal(enqueues(stale.record).length, 1);
 });
