@@ -14,8 +14,30 @@ import { stripTypeScriptTypes } from 'node:module';
 import type { ModuleRead } from './imports.ts';
 import { isRecord, parseExactJson } from './json.ts';
 
-const DYNAMIC = /\bimport\s*\(|\brequire\s*\(|\bcreateRequire\b/u;
 const PARSE_TIMEOUT_MS = 30_000;
+/** The words that load a module at run time when a call follows them. */
+const LOADING_CALL = /\b(?:import|require)\b/gu;
+/** White space and comments, which may stand between such a word and its call. */
+const GAP = /^(?:\s+|\/\/[^\n]*(?:\n|$)|\/\*[\s\S]*?\*\/)*/u;
+
+/** The name of `node:module`'s factory of CommonJS loaders, never written whole in this file. */
+const REQUIRE_FACTORY = new RegExp(`\\b${'create'}${'Require'}\\b`, 'u');
+
+/**
+ * Whether a text may load a module at run time: `import` or `require` followed by a call, with any
+ * white space or comments between, or the CommonJS loader factory of `node:module` named anywhere.
+ * It reads the text, not its syntax, so the words inside a string or a comment count too: a doubt
+ * refuses.
+ */
+export function loadsAtRunTime(text: string): boolean {
+  if (REQUIRE_FACTORY.test(text)) return true;
+  for (const match of text.matchAll(LOADING_CALL)) {
+    const rest = text.slice(match.index + match[0].length);
+    const gap = GAP.exec(rest)?.[0] ?? '';
+    if (rest.charAt(gap.length) === '(') return true;
+  }
+  return false;
+}
 
 /** The child's program: parse standard input as a module, answer its requests as JSON. */
 const PARSER = [
@@ -65,6 +87,6 @@ export function readModule(text: string): ModuleRead {
   );
   if (result.error || result.status !== 0) throw new Error('the module parser could not run');
   const read = parserAnswerOf(result.stdout);
-  if (read.parses && DYNAMIC.test(text)) return { parses: true, specifiers: null };
+  if (read.parses && loadsAtRunTime(text)) return { parses: true, specifiers: null };
   return read;
 }

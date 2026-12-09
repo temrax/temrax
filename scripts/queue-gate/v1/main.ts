@@ -141,6 +141,7 @@ export function shadowRunGreenOf(answer: unknown, commit: string, workflowsUrl: 
       typeof run.path !== 'string' ||
       typeof run.event !== 'string' ||
       typeof run.head_sha !== 'string' ||
+      !COMMIT.test(run.head_sha) ||
       typeof run.status !== 'string' ||
       (run.conclusion !== null && typeof run.conclusion !== 'string')
     )

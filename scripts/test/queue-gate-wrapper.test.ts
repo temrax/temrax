@@ -38,7 +38,7 @@ import {
 } from '../queue-gate/v1/would-run.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v1/workflow.ts';
 import { parseExactJson as ciJson } from '../ci/exact-json.ts';
-import { readModule } from '../queue-gate/v1/module.ts';
+import { loadsAtRunTime, readModule } from '../queue-gate/v1/module.ts';
 import { textModuleReader } from './support/queue-gate-text-module.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -593,6 +593,10 @@ test('shadow run: only the newest repository-workflow run of the shadow path on 
   );
   // A newer run that cannot be read is no reason to take an older green one.
   assert.equal(green(run({}), run({ id: 11, conclusion: 'failure', workflow_id: '77' })), false);
+  assert.equal(
+    green(run({}), run({ id: 11, conclusion: 'failure', head_sha: 'not-a-commit' })),
+    false,
+  );
   assert.equal(green(run({}), { id: 11 }), false);
   // An incomplete list is no evidence.
   assert.equal(shadowRunGreenOf({ total_count: 2, workflow_runs: [run({})] }, B, workflows), false);
@@ -666,8 +670,30 @@ test('module reader: a dynamic import or CommonJS loading cannot be read as a st
     "const m = await import('./a.ts');\n",
     "import { createRequire } from 'node:module';\nexport const r = createRequire;\n",
     "export const r = typeof require === 'function' ? require('./a.ts') : null;\n",
+    "const m = await import /* a comment */ ('./late.ts');\n",
+    "const m = await import // a comment\n  ('./late.ts');\n",
+    "export const r = require /* c */ /* d */ ('./a.ts');\n",
   ])
     assert.deepEqual(readModule(text), { parses: true, specifiers: null }, text);
+});
+
+test('run-time loading: a call after import or require, comments between included; its twins are not', () => {
+  for (const text of [
+    "import('./a.ts')",
+    "import /* c */ ('./a.ts')",
+    "import\n// c\n('./a.ts')",
+    "require ( './a.ts' )",
+    'const make = createRequire;',
+    "const text = 'import (';",
+  ])
+    assert.equal(loadsAtRunTime(text), true, text);
+  for (const text of [
+    "import { a } from './a.ts';",
+    'const url = import.meta.url;',
+    'const important = 1; const required = 2; requireSomething();',
+    '// a dynamic import is refused',
+  ])
+    assert.equal(loadsAtRunTime(text), false, text);
 });
 
 test('graph with the module reader: an unknown node: module or a comment-hidden re-export is refused', () => {
