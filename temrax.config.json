@@ -265,6 +265,13 @@
         "date": "2026-12-09",
         "evidence": "docs/delivery/review-gate-evidence.md",
         "decision": "owner decision after the M5 acceptance, pin pin-8, pull request 154"
+      },
+      {
+        "component": "queue-gate",
+        "stage": "observing",
+        "date": "2026-12-09",
+        "evidence": "docs/delivery/self-hosting.md",
+        "decision": "owner decision for M7 cut 1, stage 1a, pin pin-9, pull request 163"
       }
     ]
   }
