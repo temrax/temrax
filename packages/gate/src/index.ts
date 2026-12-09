@@ -14,6 +14,23 @@ export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decisio
 export { renderGateReport } from './report.ts';
 export { judgeGate } from './compose.ts';
 export { snapshotRefs } from './refs.ts';
+export {
+  checkGrowth,
+  checkPublishedRecords,
+  publishedKinds,
+  publishedRefs,
+  recordTipsOf,
+  writeContractChoice,
+} from './published.ts';
+export type {
+  ChoiceAnswer,
+  GrowthFinding,
+  PublishedAnswer,
+  PublishedRef,
+  PublishedRefusal,
+  PublishedRefusalCode,
+  PublishedTip,
+} from './published.ts';
 export type {
   GateAnswer,
   GateInput,

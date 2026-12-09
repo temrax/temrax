@@ -650,14 +650,30 @@ export async function blobBytes(target: GitRepository, blob: string): Promise<Bu
  * --batch`. The answer must hold, for each object in the order asked, exactly the header that names
  * it as a blob, as many bytes as the header says and a line feed, and nothing after the last.
  */
-export async function blobContents(
+export function blobContents(
   target: GitRepository,
   blobs: readonly string[],
 ): Promise<Map<string, Buffer>> {
+  return typedContents(target, blobs, 'blob');
+}
+
+/** The raw bytes of several objects that are commits themselves, read as `blobContents` reads. */
+export function commitContents(
+  target: GitRepository,
+  commits: readonly string[],
+): Promise<Map<string, Buffer>> {
+  return typedContents(target, commits, 'commit');
+}
+
+async function typedContents(
+  target: GitRepository,
+  objects: readonly string[],
+  type: 'blob' | 'commit',
+): Promise<Map<string, Buffer>> {
   const contents = new Map<string, Buffer>();
-  const asked = [...new Set(blobs)];
+  const asked = [...new Set(objects)];
   if (asked.length === 0) return contents;
-  if (!asked.every((blob) => objectIdPattern.test(blob))) throw new VerifyRefusal('git_failed');
+  if (!asked.every((object) => objectIdPattern.test(object))) throw new VerifyRefusal('git_failed');
   const answer = await runGit(
     target,
     ['cat-file', '--batch'],
@@ -666,15 +682,15 @@ export async function blobContents(
   if (answer.code !== 0) throw new VerifyRefusal('git_failed');
   const output = answer.stdout;
   let start = 0;
-  for (const blob of asked) {
+  for (const object of asked) {
     const lineEnd = output.indexOf(0x0a, start);
     if (lineEnd < 0) throw new VerifyRefusal('git_failed');
     const header = decodeText(output.subarray(start, lineEnd));
-    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) blob (0|[1-9][0-9]{0,14})$/u.exec(header);
-    if (!match || match[1] !== blob) throw new VerifyRefusal('git_failed');
-    const end = lineEnd + 1 + Number(match[2]);
+    const match = /^([0-9a-f]{40}|[0-9a-f]{64}) ([a-z]+) (0|[1-9][0-9]{0,14})$/u.exec(header);
+    if (!match || match[1] !== object || match[2] !== type) throw new VerifyRefusal('git_failed');
+    const end = lineEnd + 1 + Number(match[3]);
     if (end >= output.length || output[end] !== 0x0a) throw new VerifyRefusal('git_failed');
-    contents.set(blob, output.subarray(lineEnd + 1, end));
+    contents.set(object, output.subarray(lineEnd + 1, end));
     start = end + 1;
   }
   if (start !== output.length) throw new VerifyRefusal('git_failed');
