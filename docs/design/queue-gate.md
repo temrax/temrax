@@ -446,7 +446,10 @@ only, and starts `scripts/queue-gate/v1/main.ts`, whose files import nothing out
   GitHub's answers and the event file are read as exact JSON (a key given twice is unreadable); an
   unreadable rules answer is the fallback pair. The `ls-remote` answer must name the pin's tag, and
   its peeled commit, at most once each; a run list must be complete on one page and every run in it
-  readable before the newest is chosen.
+  readable before the newest is chosen. A run is readable when its ID and workflow ID are whole
+  numbers, its workflow URL, path, event and status are strings, its head is a full commit ID of 40
+  lowercase hex digits and its conclusion is a string or null. One run that is not, matching or not,
+  makes the whole list no evidence.
 - **Result.** The job summary names the mode, S, X, B, the run and attempt, every reason, the
   would-decision (`would-block` with any reason, else `would-pass`), `observing-no-merge-guarantee`
   and the active rules as the job token reads them. The run is red only when the wrapper itself
@@ -500,6 +503,12 @@ the gate's start.
 - **Result.** The job summary holds version 1's lines, the role, the tool and the gate's exit,
   outcome and decision digest, and the gate's report. The artifact holds the gate's output folder
   and the wrapper's own outcome.
+- **The switch (row M7.4c).** Once a group commit's shadow run reported a decision and was green,
+  the rule pull request of the switch makes the required file equal to the shadow, byte for byte,
+  and removes the shadow. Version 1, the wrapper of its own queue run, admits it by part 2 of its
+  would-run check. Version 1's files stay: they are the running wrapper's files while the switch is
+  judged. From the next group on, version 2 is the required wrapper, and a later change may remove
+  version 1's files.
 - **Not in version 2.** The recovery class (row M7.3c) and the narrow `doctor` check (row M7.3d).
 
 ## Switching the required set

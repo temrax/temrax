@@ -1366,6 +1366,21 @@ platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
   starter's `--check` took the review path with the role `review` and exited 0, for a Claude author
   and for a Codex author. The review slot was held and released each time, and no model was called.
 
+## The queue gate in the merge queue run
+
+Since 2026-12-09 an organisation ruleset requires `.github/workflows/queue-gate.yml` on `main`,
+without a commit (the branch pin); `.github/repository-settings.json` holds its read-back
+([the queue gate](../design/queue-gate.md#binding-to-the-active-rule-entry)). The required file ran
+version 1 of the wrapper, which binds the subject and starts no gate. Version 2 starts the pinned
+`temrax gate queue-run` on each group commit; it came in as the shadow
+([pull request 164](https://github.com/temrax/temrax/pull/164)) and becomes the required wrapper
+with this change, the switch. The stage stays `observing`: the run reports the gate's would-decision
+in its summary and artifact and never turns red for it.
+
+**Pull requests after the ruleset entry.** A draft gets a skipped run of the required workflow, and
+marking it ready starts none, so a ready pull request needs a new push (an empty commit will do)
+before its submit. The submit waits for that run at the expected head and refuses without it.
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job
