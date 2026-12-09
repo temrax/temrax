@@ -1218,7 +1218,16 @@ author's Windows host:
   `review_unconfigured`. That is the review path's rule (the configuration of the base), not a
   defect; the checks below ran against an open pull request on the new `main`.
 
-CHECK-RESULTS
+- **The checks.** Against [pull request 156](https://github.com/temrax/temrax/pull/156) (base
+  `721edad`, head `28512a6`), from the main folder as the records repository and with the `pin-8`
+  clone, the starter's `--check` took the review path for both authors and exited 0: the pinned
+  `review status` read the pull request from GitHub, found no record yet and planned round 1 over
+  the two changed files. A Claude author (`--author-model claude-opus-5-5`) got role
+  `review-of-claude`, a Codex author (`--author-model gpt-6.1-sol`) role `review-of-codex`; the
+  review slot was held and released each time, and no model was called.
+- **The first own gate run.** Pull request 156 was submitted through `scripts/pinned-gate.ts` with
+  its package's stored contract head and the placeholder green digest; its gate decision is recorded
+  in the pull request.
 
 ## Fallback while the router was observing
 
