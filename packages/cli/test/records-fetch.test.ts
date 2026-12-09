@@ -1,0 +1,213 @@
+// The reader of the published records in a run (`docs/design/published-records.md`): it fetches
+// exactly the published refs that exist on the remote into a repository that holds none of them,
+// and the projection check then reads them as the publisher did. A ref outside the list is never
+// fetched; a remote store the projection refuses is refused after the fetch; a store that did not
+// only grow since the tips a run recorded is named. The remote is a bare repository below the
+// test's folder, reached by its absolute path. Everything is invented.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { checkGrowth, checkPublishedRecords, publishedRefs, recordTipsOf } from '@temrax/gate';
+import { FetchRefusal, fetchPublishedRecords, listRemoteTips } from '../src/records-fetch.ts';
+import { EXIT } from '../src/outcome.ts';
+import { configOf } from '../../gate/test/support/world.ts';
+import { gateWorld, git, NAME, PULL } from './support/gate-world.ts';
+import type { GateWorld } from './support/gate-world.ts';
+import { gitPath } from './support/world.ts';
+
+const config = configOf({ gateEffect: 'required' });
+const refs = publishedRefs(config).map((entry) => entry.ref);
+
+/** The world's records repository after `gate records` wrote the choice: the remote of a run. */
+async function remoteWorld(t: test.TestContext): Promise<GateWorld> {
+  const world = await gateWorld(t);
+  const args = [
+    'gate',
+    'records',
+    '--repository',
+    world.bare,
+    '--repository-name',
+    NAME,
+    '--pull-request',
+    String(PULL),
+    '--base',
+    world.base,
+    '--head',
+    world.head,
+    '--contract',
+    world.contractFile,
+    '--git',
+    gitPath(),
+  ];
+  assert.equal(await world.run(args), EXIT.passed);
+  return world;
+}
+
+let runs = 0;
+/** A fresh repository of a run, below the world's folder. */
+function runRepository(world: GateWorld) {
+  const folder = join(world.world.root, `run-${(runs += 1)}`);
+  mkdirSync(folder);
+  git(folder, ['init', '--quiet']);
+  return { repository: folder, git: gitPath() };
+}
+
+const refused = (code: string) => (error: unknown) =>
+  error instanceof FetchRefusal && error.code === code;
+
+test('a run fetches exactly the published refs and the projection reads them as published', async (t) => {
+  const world = await remoteWorld(t);
+  const run = runRepository(world);
+  const fetched = await fetchPublishedRecords(run, world.bare, refs);
+  assert.deepEqual(
+    fetched,
+    refs.map((ref) => ({ ref, commit: world.tip(ref) })),
+  );
+  assert.ok(fetched.some((tip) => tip.commit === null));
+  // Exactly the refs that exist on the remote, nothing else, no tags.
+  assert.deepEqual(
+    git(run.repository, ['for-each-ref', '--format=%(refname)']).split('\n').filter(Boolean),
+    fetched.filter((tip) => tip.commit !== null).map((tip) => tip.ref),
+  );
+  const checked = await checkPublishedRecords(run, config, NAME);
+  assert.equal(checked.status, 'checked');
+  assert.deepEqual(checked.status === 'checked' && checked.tips, fetched);
+  // Right before a report, the remote tips are listed again: unchanged.
+  assert.deepEqual(await listRemoteTips(run, world.bare, refs), fetched);
+});
+
+test('a ref outside the list is never fetched, also one whose name ends like a listed ref', async (t) => {
+  const world = await remoteWorld(t);
+  git(world.bare, ['update-ref', 'refs/temrax/acceptances', world.base]);
+  git(world.bare, ['update-ref', 'refs/temrax/reports/7', world.base]);
+  git(world.bare, ['update-ref', 'refs/archive/refs/temrax/verdicts', world.base]);
+  git(world.bare, ['tag', 'v0.0.1', world.base]);
+  const run = runRepository(world);
+  const fetched = await fetchPublishedRecords(run, world.bare, refs);
+  // The verdicts store is empty on the remote: the tail match is not its tip.
+  assert.equal(fetched.find((tip) => tip.ref === 'refs/temrax/verdicts')!.commit, null);
+  const local = git(run.repository, ['for-each-ref', '--format=%(refname)']).split('\n');
+  for (const ref of ['refs/temrax/acceptances', 'refs/temrax/reports/7', 'refs/tags/v0.0.1'])
+    assert.ok(!local.includes(ref), ref);
+  assert.deepEqual(local.filter(Boolean).sort(), ['refs/temrax/choices', 'refs/temrax/contracts']);
+});
+
+test('a run repository that holds a published ref already, or an unusable remote, refuses', async (t) => {
+  const world = await remoteWorld(t);
+  const run = runRepository(world);
+  await fetchPublishedRecords(run, world.bare, refs);
+  await assert.rejects(fetchPublishedRecords(run, world.bare, refs), refused('refs_present'));
+  const fresh = runRepository(world);
+  // Built at run time: a URL with credentials in it.
+  const withCredentials = ['https://', ['user', 'secret'].join(':'), '@example.invalid/r.git'].join(
+    '',
+  );
+  for (const remote of [
+    withCredentials,
+    'http://example.invalid/r.git',
+    'ssh://example.invalid/r.git',
+    'file:///tmp/r.git',
+    'relative/path',
+    '--upload-pack=x',
+    'https://example.invalid/../r.git',
+  ])
+    await assert.rejects(
+      fetchPublishedRecords(fresh, remote, refs),
+      refused('remote_unusable'),
+      remote,
+    );
+  await assert.rejects(
+    listRemoteTips(fresh, world.bare, ['refs/temrax/x y']),
+    refused('remote_unusable'),
+  );
+  // A folder that is no repository cannot be listed.
+  await assert.rejects(
+    fetchPublishedRecords(fresh, join(world.world.root, 'nowhere'), refs),
+    refused('listing_unreadable'),
+  );
+  assert.equal(git(fresh.repository, ['for-each-ref']), '');
+});
+
+test('a remote store the projection refuses is refused after the fetch; its twin reads', async (t) => {
+  const world = await remoteWorld(t);
+  const choices = world.tip('refs/temrax/choices')!;
+  // A commit by another identity on top of the remote's choices store.
+  const tree = git(world.bare, ['rev-parse', `${choices}^{tree}`]);
+  git(world.bare, [
+    'update-ref',
+    'refs/temrax/choices',
+    git(world.bare, ['commit-tree', tree, '-p', choices, '-m', 'temrax contract-choice']),
+  ]);
+  const run = runRepository(world);
+  await fetchPublishedRecords(run, world.bare, refs);
+  const answer = await checkPublishedRecords(run, config, NAME);
+  assert.equal(answer.status, 'refused');
+  assert.equal(answer.status === 'refused' && answer.reason.code, 'store_refused');
+  assert.equal(answer.status === 'refused' && answer.reason.ref, 'refs/temrax/choices');
+  // Twin: the store's own tip.
+  git(world.bare, ['update-ref', 'refs/temrax/choices', choices]);
+  const twin = runRepository(world);
+  await fetchPublishedRecords(twin, world.bare, refs);
+  assert.equal((await checkPublishedRecords(twin, config, NAME)).status, 'checked');
+});
+
+test('across runs: a grown store passes the recorded tips; a rewound one is named', async (t) => {
+  const world = await remoteWorld(t);
+  const first = runRepository(world);
+  const recorded = recordTipsOf(NAME, await fetchPublishedRecords(first, world.bare, refs));
+  const before = world.tip('refs/temrax/choices')!;
+  // The store grows: a choice for a later head.
+  const later = world.commitOn(world.head, { 'src/a.ts': 'export const a = 3;\n' }, 'Later');
+  const args = [
+    'gate',
+    'records',
+    '--repository',
+    world.bare,
+    '--repository-name',
+    NAME,
+    '--pull-request',
+    String(PULL),
+    '--base',
+    world.base,
+    '--head',
+    later,
+    '--contract',
+    world.contractFile,
+    '--git',
+    gitPath(),
+  ];
+  assert.equal(await world.run(args), EXIT.passed);
+  const grown = runRepository(world);
+  const grownTips = await fetchPublishedRecords(grown, world.bare, refs);
+  assert.deepEqual(await checkGrowth(grown, recorded, grownTips), []);
+  // The store is rewound: replaced by a new chain that does not hold the recorded tip.
+  const empty = git(world.bare, ['mktree'], '');
+  const replaced = execFileSync(
+    gitPath(),
+    ['-C', world.bare, 'commit-tree', empty, '-m', 'temrax contract-choice'],
+    {
+      encoding: 'utf8',
+      env: {
+        ...Object.fromEntries(
+          Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+        ),
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+        GIT_AUTHOR_NAME: 'Temrax verify',
+        GIT_AUTHOR_EMAIL: 'verify@temrax.invalid',
+        GIT_COMMITTER_NAME: 'Temrax verify',
+        GIT_COMMITTER_EMAIL: 'verify@temrax.invalid',
+      },
+    },
+  ).trim();
+  git(world.bare, ['update-ref', 'refs/temrax/choices', replaced]);
+  const rewound = runRepository(world);
+  const rewoundTips = await fetchPublishedRecords(rewound, world.bare, refs);
+  // The new chain is in the store form; only the recorded tips tell that it did not grow.
+  assert.equal((await checkPublishedRecords(rewound, config, NAME)).status, 'checked');
+  assert.deepEqual(await checkGrowth(rewound, recorded, rewoundTips), [
+    { ref: 'refs/temrax/choices', reason: 'store_rewound', recorded: before, current: replaced },
+  ]);
+});

@@ -12,7 +12,8 @@
 - `review` plans and runs the round of a review role on a pull request, writes its record and
   reports it.
 - `gate` decides a pull request, reports the decision and merges it when the gate allows;
-  `gate accept` records an approver's acceptance at a terminal.
+  `gate accept` records an approver's acceptance at a terminal; `gate records` writes the
+  operator's contract choice and checks the records a merge queue run is to judge from.
 
 `render` belongs to a later phase. It answers with
 the refusal `command_not_in_phase` and exit code 3, so a caller can tell "not available yet" apart
@@ -280,6 +281,8 @@ temrax gate --vcs github --repository <records repository> --repository-name <ow
 temrax gate accept --repository <bare repository> --repository-name <owner/name>
             --pull-request <n> --contract <file> --surface <id> [--surface <id> ...] [--git <file>]
             [--vcs github --gh <file>]
+temrax gate records --repository <records repository> --repository-name <owner/name>
+            --pull-request <n> --base <commit> --head <commit> --contract <file> [--git <file>]
 ```
 
 The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
@@ -303,6 +306,17 @@ decision to `refs/temrax/decisions`, reports it on the pull request, and merges 
 of a required gate (`mergeGovernance.gate.effectLevel`) that is still current, bound to the base,
 head and tree the decision names. An observing gate records `would-merge` or `would-block` and never
 merges. There is no option that skips a check, and no command `merge`.
+
+`gate records` runs before a pull request enters the merge queue
+([design note](../../docs/design/published-records.md)). With the configuration at `--base` (both
+commit options take full commit IDs of the repository), it writes the contract choice of
+`--contract` for `--head` to `refs/temrax/choices`, and then checks the published stores: the
+verdicts, the role results, the contract choices and the contract store, each whole, in the store
+form, only grown, every record read exactly and of `--repository-name`. It answers every published
+ref with its tip and pushes nothing; the caller publishes exactly those tips. A contract the
+contract store does not hold, another contract for a head that has a choice, and every refusal of
+the check exit 1 with `outcome: refused` and the `reason` (`code`, `ref`, `detail`); 0 is `checked`
+with `choice`, `tips` and `counts`; 3 a refusal of the command line, the base or the head.
 
 `gate accept` runs only at a terminal. It shows the head, its tree, the contract and the images of
 the named surfaces, and the approver types the account. The record is written only for an account

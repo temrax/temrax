@@ -1,0 +1,223 @@
+// `temrax gate records` (`docs/design/published-records.md`): before the enqueue it writes the
+// operator's contract choice for the pull request head and checks the published stores in the form
+// they may be published in; it answers each published ref with its tip and never pushes. Each
+// refusal has its twin. Files, records, accounts and repositories are invented.
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import test from 'node:test';
+import { canonicalGovernanceText } from '@temrax/schema/governance';
+import { canonicalText, gitGovernanceStore, sha256, storeContract } from '@temrax/verify';
+import { GATE_RECORDS_OPTIONS } from '../src/gate-records.ts';
+import { EXIT } from '../src/outcome.ts';
+import { contractHead, screens, verdict } from '../../gate/test/support/world.ts';
+import { APPROVER, gateWorld, git, NAME, PULL } from './support/gate-world.ts';
+import type { GateWorld } from './support/gate-world.ts';
+import { gitPath } from './support/world.ts';
+
+const PUBLISHED = [
+  'refs/temrax/choices',
+  'refs/temrax/contracts',
+  'refs/temrax/results',
+  'refs/temrax/verdicts',
+];
+const CHOICES = 'refs/temrax/choices';
+
+function recordsArgs(world: GateWorld, extra: Readonly<Record<string, string>> = {}): string[] {
+  const values: Record<string, string> = {
+    '--repository': world.bare,
+    '--repository-name': NAME,
+    '--pull-request': String(PULL),
+    '--base': world.base,
+    '--head': world.head,
+    '--contract': world.contractFile,
+    '--git': gitPath(),
+    ...extra,
+  };
+  return ['gate', 'records', ...Object.entries(values).flat()];
+}
+
+/** A root commit of `tree` in the store form: the stores' identity and the verdict message. */
+function storeCommit(bare: string, tree: string): string {
+  return execFileSync(gitPath(), ['-C', bare, 'commit-tree', tree, '-m', 'temrax verdict'], {
+    encoding: 'utf8',
+    env: {
+      ...Object.fromEntries(
+        Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+      ),
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+      GIT_AUTHOR_NAME: 'Temrax verify',
+      GIT_AUTHOR_EMAIL: 'verify@temrax.invalid',
+      GIT_COMMITTER_NAME: 'Temrax verify',
+      GIT_COMMITTER_EMAIL: 'verify@temrax.invalid',
+    },
+  }).trim();
+}
+
+test('no option of gate records skips a check: there is no force switch', async (t) => {
+  assert.deepEqual(Object.keys(GATE_RECORDS_OPTIONS).sort(), [
+    '--base',
+    '--contract',
+    '--git',
+    '--head',
+    '--pull-request',
+    '--repository',
+    '--repository-name',
+  ]);
+  const world = await gateWorld(t);
+  for (const extra of [['--force'], ['--push'], ['--skip-check'], ['--ref', 'refs/temrax/x']]) {
+    assert.equal(await world.run([...recordsArgs(world), ...extra]), EXIT.refused, extra[0]);
+    assert.equal(world.last().refusal, 'invalid_option');
+  }
+  assert.equal(world.tip(CHOICES), null);
+});
+
+test('the choice is written and every published ref answered with its tip; again changes nothing', async (t) => {
+  const world = await gateWorld(t);
+  assert.equal(await world.run(recordsArgs(world)), EXIT.passed);
+  const first = world.last();
+  assert.equal(first.outcome, 'checked');
+  assert.equal(first.subcommand, 'records');
+  assert.deepEqual(first.contract, { package: 'demo', digest: world.contract });
+  assert.equal(first.choice.repeated, false);
+  assert.deepEqual(
+    first.tips.map((tip: { ref: string }) => tip.ref),
+    PUBLISHED,
+  );
+  for (const tip of first.tips) assert.equal(tip.commit, world.tip(tip.ref), tip.ref);
+  assert.deepEqual(first.counts, {
+    'refs/temrax/choices': 1,
+    'refs/temrax/contracts': 1,
+    'refs/temrax/results': 0,
+    'refs/temrax/verdicts': 0,
+  });
+  const stored = await gitGovernanceStore(
+    { repository: world.bare, git: gitPath() },
+    'contract-choice',
+  ).list();
+  assert.deepEqual(
+    stored.map((entry) => entry.record),
+    [
+      {
+        schemaVersion: 1,
+        kind: 'contract-choice',
+        repository: NAME,
+        pullRequest: PULL,
+        head: world.head,
+        contract: world.contract,
+      },
+    ],
+  );
+  const tip = world.tip(CHOICES);
+  assert.equal(await world.run(recordsArgs(world)), EXIT.passed);
+  assert.equal(world.last().choice.repeated, true);
+  assert.equal(world.tip(CHOICES), tip);
+});
+
+test('a contract the contract store does not hold is not chosen; nothing is written', async (t) => {
+  const world = await gateWorld(t);
+  const unstored = join(world.world.root, 'unstored.json');
+  writeFileSync(
+    unstored,
+    canonicalText({ ...contractHead({ surfaces: [screens] }), package: 'other' }),
+  );
+  assert.equal(await world.run(recordsArgs(world, { '--contract': unstored })), EXIT.domainBlocked);
+  assert.equal(world.last().reason.code, 'contract_unstored');
+  assert.equal(world.tip(CHOICES), null);
+  // A version-1 head is no choice at all.
+  const old = join(world.world.root, 'old.json');
+  writeFileSync(
+    old,
+    JSON.stringify({
+      schemaVersion: 1,
+      kind: 'contract-head',
+      package: 'demo',
+      scope: 'repository',
+      risks: [],
+      criteria: [],
+    }),
+  );
+  assert.equal(await world.run(recordsArgs(world, { '--contract': old })), EXIT.refused);
+  assert.equal(world.tip(CHOICES), null);
+});
+
+test('another contract for a chosen head refuses; another head takes its own choice', async (t) => {
+  const world = await gateWorld(t);
+  assert.equal(await world.run(recordsArgs(world)), EXIT.passed);
+  const addendum = {
+    ...contractHead({ risks: ['data-release', 'security'], surfaces: [screens] }),
+    revision: 2,
+    previous: world.contract,
+  };
+  await storeContract(
+    { repository: world.bare, git: gitPath(), ref: 'refs/temrax/contracts' },
+    addendum,
+    [APPROVER],
+  );
+  const file = join(world.world.root, 'revision-2.json');
+  writeFileSync(file, canonicalText(addendum));
+  const tip = world.tip(CHOICES);
+  assert.equal(await world.run(recordsArgs(world, { '--contract': file })), EXIT.domainBlocked);
+  assert.equal(world.last().reason.code, 'choice_conflict');
+  assert.equal(world.tip(CHOICES), tip);
+  // Twin: a new head of the pull request.
+  const later = world.commitOn(world.head, { 'src/a.ts': 'export const a = 3;\n' }, 'Later');
+  assert.equal(
+    await world.run(recordsArgs(world, { '--contract': file, '--head': later })),
+    EXIT.passed,
+  );
+});
+
+test('base and head are full commit IDs of the repository', async (t) => {
+  const world = await gateWorld(t);
+  for (const [extra, refusal] of [
+    [{ '--base': world.base.slice(0, 12) }, 'invalid_option'],
+    [{ '--head': 'HEAD' }, 'invalid_option'],
+    [{ '--head': 'f'.repeat(40) }, 'commit_unknown'],
+    [{ '--base': 'f'.repeat(40) }, 'base_unresolved'],
+  ] as const) {
+    assert.equal(await world.run(recordsArgs(world, extra)), EXIT.refused, JSON.stringify(extra));
+    assert.equal(world.last().refusal, refusal, JSON.stringify(extra));
+  }
+  assert.equal(world.tip(CHOICES), null);
+});
+
+test('a ref outside the list is never answered; a record its reader refuses refuses with its digest', async (t) => {
+  const world = await gateWorld(t);
+  // Outside the list: a review report tree and the acceptances store.
+  const report = git(
+    world.bare,
+    ['mktree'],
+    `100644 blob ${git(world.bare, ['hash-object', '-w', '--stdin'], 'finding text\n')}\treport.md\n`,
+  );
+  git(world.bare, ['update-ref', 'refs/temrax/reports/7', report]);
+  git(world.bare, ['update-ref', 'refs/temrax/acceptances', world.base]);
+  assert.equal(await world.run(recordsArgs(world)), EXIT.passed);
+  assert.deepEqual(
+    world.last().tips.map((tip: { ref: string }) => tip.ref),
+    PUBLISHED,
+  );
+  // A verdict with an extra field, in the store form.
+  const text = JSON.stringify({ ...verdict({ base: world.base, head: world.head }), extra: 1 });
+  const blob = git(world.bare, ['hash-object', '-w', '--stdin'], text);
+  const tree = git(world.bare, ['mktree'], `100644 blob ${blob}\t${sha256(text)}\n`);
+  const commit = storeCommit(world.bare, tree);
+  git(world.bare, ['update-ref', 'refs/temrax/verdicts', commit]);
+  assert.equal(await world.run(recordsArgs(world)), EXIT.domainBlocked);
+  assert.deepEqual(world.last().reason, {
+    code: 'store_refused',
+    ref: 'refs/temrax/verdicts',
+    detail: { reason: 'record_unreadable', digest: sha256(text), refusal: 'invalid_document' },
+  });
+  // Twin: the canonical record.
+  const good = canonicalGovernanceText(
+    verdict({ base: world.base, head: world.head, repository: NAME }),
+  );
+  const goodBlob = git(world.bare, ['hash-object', '-w', '--stdin'], good);
+  const goodTree = git(world.bare, ['mktree'], `100644 blob ${goodBlob}\t${sha256(good)}\n`);
+  git(world.bare, ['update-ref', 'refs/temrax/verdicts', storeCommit(world.bare, goodTree)]);
+  assert.equal(await world.run(recordsArgs(world)), EXIT.passed);
+  assert.equal(world.last().counts['refs/temrax/verdicts'], 1);
+});
