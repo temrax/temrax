@@ -7,10 +7,12 @@ import {
   decodeAnswer,
   ENQUEUE_MUTATION,
   enqueuedEntry,
+  QUEUE_QUERY,
   READ_QUERY,
   readPullAnswer,
+  readQueueAnswer,
 } from '../src/answers.ts';
-import { answerFor, selectionOf } from './support/graphql-shape.ts';
+import { answerFor, selectionMismatch, selectionOf } from './support/graphql-shape.ts';
 
 const HEAD = 'f'.repeat(40);
 const TIP = 'e'.repeat(40);
@@ -55,6 +57,77 @@ test('the enqueue mutation selects the entry the reader reads; earlier selection
     assert.notEqual(earlier, ENQUEUE_MUTATION);
     assert.equal(entry(earlier, leaves), false, selection);
   }
+});
+
+test('the queue query selects exactly the fields the exact reader reads', () => {
+  const GROUP = 'a'.repeat(40);
+  const answer = answerFor(QUEUE_QUERY, {
+    'target.oid': TIP,
+    hasNextPage: false,
+    id: 'MQE_lQDOExample0001',
+    position: 1,
+    'nodes.state': 'AWAITING_CHECKS',
+    'baseCommit.oid': TIP,
+    'headCommit.oid': GROUP,
+    'nodes.oid': TIP,
+    number: 7,
+    headRefOid: HEAD,
+    'pullRequest.state': 'OPEN',
+  });
+  assert.equal(selectionMismatch(QUEUE_QUERY, answer), null);
+  assert.deepEqual(readQueueAnswer(decodeAnswer(bytes(answer))!), {
+    tip: TIP,
+    entries: [
+      {
+        id: 'MQE_lQDOExample0001',
+        position: 1,
+        state: 'AWAITING_CHECKS',
+        base: TIP,
+        group: { commit: GROUP, parents: [TIP] },
+        pull: { number: 7, head: HEAD, state: 'OPEN' },
+      },
+    ],
+  });
+  // A selection without the parents, or with the tree, leaves the reader's fields.
+  for (const [from, to] of [
+    ['headCommit { oid parents(first: 2) { nodes { oid } } }', 'headCommit { oid }'],
+    ['baseCommit { oid }', 'baseCommit { oid tree { oid } }'],
+  ] as const) {
+    const other = QUEUE_QUERY.replace(from, to);
+    assert.notEqual(other, QUEUE_QUERY);
+    const text = answerFor(other, {
+      'target.oid': TIP,
+      hasNextPage: false,
+      id: 'MQE_lQDOExample0001',
+      position: 1,
+      'nodes.state': 'AWAITING_CHECKS',
+      oid: TIP,
+      number: 7,
+      headRefOid: HEAD,
+      'pullRequest.state': 'OPEN',
+    });
+    assert.throws(() => readQueueAnswer(decodeAnswer(bytes(text))!), /invalid_record/, to);
+    assert.notEqual(selectionMismatch(QUEUE_QUERY, text), null);
+  }
+});
+
+test('the selection check names every field outside the selection and accepts null fields', () => {
+  const text = 'query { a { b c { d } nodes { e } } }';
+  assert.equal(
+    selectionMismatch(text, '{"data":{"a":{"b":1,"c":null,"nodes":[{"e":2},{"e":3}]}}}'),
+    null,
+  );
+  assert.equal(selectionMismatch(text, '{"data":{"a":null}}'), null);
+  for (const answer of [
+    '{"data":{"a":{"b":1,"c":{"d":1},"nodes":[]}},"errors":[]}',
+    '{"data":{"a":{"b":1,"c":{"d":1}}}}',
+    '{"data":{"a":{"b":1,"c":{"d":1,"x":1},"nodes":[]}}}',
+    '{"data":{"a":{"b":{"z":1},"c":{"d":1},"nodes":[]}}}',
+    '{"data":{"a":{"b":1,"c":{"d":1},"nodes":{"e":1}}}}',
+    '{"data":{"a":{"b":1,"c":{"d":1},"nodes":[{"e":1,"f":2}]}}}',
+    '{"data":{"a":{"b":1,"c":[],"nodes":[]}}}',
+  ])
+    assert.notEqual(selectionMismatch(text, answer), null, answer);
 });
 
 test('the selection reader reads arguments, fragments and lists as GitHub answers them', () => {
