@@ -128,7 +128,9 @@ enough (REQ-PROD-002).
 paths give one form: `schemaVersion` 1, the read confinement, the probes and the probes that threw.
 It is written for every job that ran, a blocked one included, after `--result` and `--answer` and
 before the record store; a round without a job writes none. The file is checked with the other
-output files before anything runs: a relative path or an existing file refuses.
+output files before anything runs: a relative path, an existing file or a path that another output
+option names refuses. A file that appears at the path while the job runs is never replaced: the write
+fails (exit 4) with the result file written and the record store unchanged.
 
 The exit codes are those of `route`: 0 the answer passes, or observing; 1 a domain block; 2 a blocked
 job, a refused write or a failed report; 3 a refusal before any job (an option, the configuration or
