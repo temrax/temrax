@@ -15,7 +15,9 @@ the pull request to its package's latest authorized revision.
 - A later revision that only adds (a risk tag, a criterion, a test, a surface, a path) may also be
   written by the architect. A revision that narrows its predecessor (another scope, a dropped risk
   tag or criterion, `protective` lowered, a dropped or changed surface) counts only with an approver
-  listed in `mergeGovernance.approvers`: `{ "role": "approver", "account": <account> }`.
+  listed in `mergeGovernance.approvers`: `{ "role": "approver", "account": <account> }`. At `pin-8`
+  the list is empty, so no narrowing revision can be written; a package that needs one waits for the
+  rule change that names the approvers.
 - The head file that was stored is the file every later step of the package passes as `--contract`:
   `temrax verify`, the pinned gate launcher and `temrax gate accept`.
 

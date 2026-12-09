@@ -165,8 +165,8 @@ test('configuration version 5 states the lean review rule, the approver and the 
     config.router.assignments.map((assignment) => assignment.role),
     review.familyPolicy.map((entry) => entry.role),
   );
-  // The owner's account, the one approver of single-user mode.
-  assert.equal(mergeGovernanceSettings(config).approvers.length, 1);
+  // No approver yet: nobody authorizes a narrowing or accepts a surface while all of it observes.
+  assert.deepEqual(mergeGovernanceSettings(config).approvers, []);
   assert.equal(evidenceSettings(config).git.contractRef, 'refs/temrax/contracts');
 });
 

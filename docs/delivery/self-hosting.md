@@ -1071,9 +1071,16 @@ unchanged (the router's `assignments` and `models`, which the starter reads, inc
 | `review.required`                                          | `review-of-claude` on the paths below | the configuration part of the gate's required set                                            |
 | `review.rounds`, `review.shortCheck`                       | `2`, `true`                           | one review and at most one narrow round over the fixes                                       |
 | `review.fixLevels`                                         | `blocker`, `major`                    | minors are listed, not fixed                                                                 |
-| `mergeGovernance.approvers`                                | the owner's account                   | the one account that accepts surfaces and authorizes a narrowing contract revision           |
+| `mergeGovernance.approvers`                                | none (`[]`)                           | no account accepts surfaces or authorizes a narrowing contract revision yet (below)          |
 | `mergeGovernance.verdict.effectLevel`, `.gate.effectLevel` | `observing`                           | the verdict and the gate record their outcome; it binds nothing                              |
 | `evidence.git.contractRef`                                 | `refs/temrax/contracts`               | the contract store ([contract heads](contract-heads.md))                                     |
+
+**No approver yet.** The approver list stays empty at `pin-8`: the account form that may stand in
+the repository's contents is an owner decision of its own. With no approver, nobody can authorize a
+contract revision that narrows its predecessor, and no surface can be accepted. While review and
+gate observe, neither binds anything. Revision 1 of a package and every revision that only adds are
+authorized by the architect role. The approvers come with a later rule pull request, before the gate
+binds anything.
 
 `review.familyMode` (`cross-family`), `review.acceptNonStrict` (`false`) and `review.second` (role
 `second-review`, no tag) keep their defaults: a second review runs only when the maintainer asks for
