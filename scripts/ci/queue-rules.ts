@@ -21,6 +21,8 @@
 
 import { readFileSync } from 'node:fs';
 
+import { parseExactJson } from './exact-json.ts';
+
 const MAIN_BRANCH = 'main';
 const MAIN_REF = `refs/heads/${MAIN_BRANCH}`;
 const GATE_CHECK = 'ci-gate';
@@ -132,15 +134,15 @@ export function queueProblem(rules: unknown, context: QueueContext): string | un
 
 /**
  * The stage of the queue gate in a configuration text: the last `queue-gate` record of its stage
- * plan, `observing` when it has none. A text that is no JSON object, a stage plan of another form
- * or another stage throws.
+ * plan, `observing` when it has none. A text that is no JSON object read exactly (a key given twice
+ * included), a stage plan of another form or another stage throws.
  */
 export function queueGateStage(configuration: string): QueueGateStage {
   let document: unknown;
   try {
-    document = JSON.parse(configuration);
+    document = parseExactJson(configuration);
   } catch {
-    throw new Error(`${CONFIG_FILE} is no JSON`);
+    throw new Error(`${CONFIG_FILE} is no JSON read exactly`);
   }
   if (!isRecord(document)) throw new Error(`${CONFIG_FILE} is no JSON object`);
   const delivery = document.delivery;
@@ -182,7 +184,8 @@ export async function readRepository(path: string): Promise<unknown> {
     signal: AbortSignal.timeout(API_TIMEOUT_MS),
   });
   if (!response.ok) throw new Error(`GitHub answered ${response.status} for ${path}`);
-  return response.json();
+  // Read exactly: a key given twice is an unreadable answer, not its last value.
+  return parseExactJson(await response.text());
 }
 
 async function main(): Promise<void> {

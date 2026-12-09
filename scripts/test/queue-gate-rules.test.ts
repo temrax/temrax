@@ -136,6 +136,9 @@ test('stage: the last queue-gate record of the stage plan; none is observing; an
     '{"delivery": []}',
     config('x'),
     config({ component: 'queue-gate', stage: 'off' }),
+    // A key given twice is ambiguous, whichever value JSON.parse would keep.
+    '{"delivery": {"stages": [{"component": "queue-gate", "stage": "required", "stage": "observing"}]}}',
+    '{"delivery": {"stages": []}, "delivery": {}}',
   ])
     assert.throws(() => queueGateStage(text), Error, text);
 });
@@ -188,4 +191,8 @@ test('admission reads the stage at the commit it checks: required refuses S0, it
   assert.equal((await admission('{}', S0)).admission?.admitted, true);
   await assert.rejects(admission(undefined, S0), PlanRefused);
   await assert.rejects(admission('not json', S0), PlanRefused);
+  // A doubled stage that JSON.parse would read as observing refuses instead of admitting S0.
+  const doubled =
+    '{"delivery": {"stages": [{"component": "queue-gate", "stage": "required", "stage": "observing"}]}}';
+  await assert.rejects(admission(doubled, S0), PlanRefused);
 });

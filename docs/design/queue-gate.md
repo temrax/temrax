@@ -234,10 +234,13 @@ This **would-run check** has three parts, and none of them executes Q's code ins
      triggered by `merge_group` and `pull_request`, every `needs` target present and the job graph
      without a cycle, every job with `runs-on` and steps, every action pinned by a full commit, and
      exactly one step that starts a launcher;
-   - the launcher: accepted by Node's syntax check (`node --check`, which runs nothing); it imports
-     only Node's built-in modules and files of its own version folder, each by a static declaration,
-     and every such file resolves at Q. The wrapper stays without packages, so it needs no install
-     step and no lock file;
+   - the launcher: every file of its module graph a TypeScript module Node would load, read and
+     never run: its types strip (erasable syntax only) and V8 parses the result as a module, which
+     also lists the module's static imports exactly. (`node --check` of a TypeScript file with
+     imports parses nothing, seen on Node 24, so it is not used.) It imports only Node's built-in
+     modules and files of its own version folder, no dynamic import and no CommonJS loading, and
+     every such file is a regular file at Q. The wrapper stays without packages, so it needs no
+     install step and no lock file;
    - the pin record: in its form, naming a tag that exists at `origin` and names the recorded
      commit;
    - the configuration: readable as JSON, with the stage plan records the wrapper itself reads.
@@ -359,10 +362,10 @@ stage run of the required workflow as they wait for the admission `ci-gate`, rea
 the jobs API by its required-workflow ID (fact 2). Otherwise the enqueue is refused while that run
 is still going (fact 5). After the admission they read the active rules of `main`; for each
 `workflows` entry (one of another repository refuses) they find, in the repository's list of
-`pull_request` runs at the expected head, the newest run with the entry's path and a workflow URL
-below `actions/required_workflows/` of this repository, and judge it by its jobs: every job
-succeeded is green, a run whose every job was skipped is a draft run and pending, any other ending
-is red. No green run within the wait refuses with nothing enqueued; a head pushed before the rules
+`pull_request` runs at the expected head, the newest run with the entry's path and exactly the
+workflow URL of its own ID below `actions/required_workflows/` of this repository on the host's
+API, and judge it by its jobs: every job succeeded is green, a run whose every job was skipped is a
+draft run and pending, any other ending (a skipped job beside others included) is red. No green run within the wait refuses with nothing enqueued; a head pushed before the rules
 changed needs a new push. Without an entry nothing more is read.
 
 **Assumption with a proposed probe.** A required file that lists only `merge_group` might not be
@@ -423,11 +426,18 @@ only, and starts `scripts/queue-gate/v1/main.ts`, whose files import nothing out
   `launcher_import_form`, `launcher_import_unresolved`, `pin_unreadable`, `pin_tag_unreadable`,
   `pin_tag_mismatch`, `config_unreadable`, `config_stage_unreadable`. Every part runs; the reasons
   are their union.
+- **Reading.** Every file the check compares or reads is taken from its tree entry and counts only
+  as a regular file (mode 100644): a link, an executable or a folder at the path reads as no file.
+  GitHub's answers and the event file are read as exact JSON (a key given twice is unreadable); an
+  unreadable rules answer is the fallback pair. The `ls-remote` answer must name the pin's tag, and
+  its peeled commit, at most once each; a run list must be complete on one page and every run in it
+  readable before the newest is chosen.
 - **Result.** The job summary names the mode, S, X, B, the run and attempt, every reason, the
   would-decision (`would-block` with any reason, else `would-pass`), `observing-no-merge-guarantee`
   and the active rules as the job token reads them. The run is red only when the wrapper itself
-  fails, when the would-run check names a reason, or when the stage at S is `required` and any
-  reason is named; version 1 is therefore red on every queue run under `required`.
+  fails (any error, also after the reasons were found), when the would-run check names a reason, or
+  when the stage at S is `required` and any reason is named; version 1 is therefore red on every
+  queue run under `required`.
 - **Not in version 1.** Recognising a rule pull request by its content, the enforcing-path list and
   the refusal of a change to the required file, the shadow, the pin record or the stage plan outside
   a rule pull request belong to row M7.3b, with the pinned gate.
@@ -457,7 +467,8 @@ only, and starts `scripts/queue-gate/v1/main.ts`, whose files import nothing out
    every stage: the platform enforces the entry whatever the record says, so under `observing` too
    the repair could not be admitted otherwise. It is a finding of `main-audit` until the owner
    returns the entry to the branch pin. Anything else is refused, as today. `ci-gate` is now also
-   checked by source: bound to GitHub Actions (integration 15368).
+   checked by source: bound to GitHub Actions (integration 15368). Both read the configuration and
+   GitHub's answers as exact JSON: a key given twice refuses.
 
 3. **At the raise** the rule pull request sets the stages `required`. Under (iii) S1 is in place
    since stage 1a, so admission and `main-audit` demand it at once, with no gap. Under (ii) the

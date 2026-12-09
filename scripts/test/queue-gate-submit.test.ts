@@ -220,6 +220,18 @@ test('a red, running or draft-only run is not green; a newer green run decides',
     assert.ok(pending.submit() instanceof CommandRefused);
     assert.equal(pending.record.enqueued, 0);
   }
+  // A skipped job beside a successful one is no green run.
+  const mixed = fixture(t, {
+    requiredJobs: () =>
+      list('jobs', [
+        { name: 'helper', status: 'completed', conclusion: 'success' },
+        { name: 'queue-gate', status: 'completed', conclusion: 'skipped' },
+      ]),
+  });
+  const mixedRefusal = mixed.submit();
+  assert.ok(mixedRefusal instanceof CommandRefused);
+  assert.match(mixedRefusal.message, /job queue-gate ended skipped/);
+  assert.equal(mixed.record.enqueued, 0);
   const newer = fixture(t, {
     runs: [[requiredRun({ id: 200 }), requiredRun({ id: 210 })]],
     requiredJobs: (runId) =>
@@ -232,6 +244,12 @@ test('only the required run counts: a repository workflow at the same path, anot
   for (const other of [
     { workflow_url: `https://api.github.com/repos/o/r/actions/workflows/${REQUIRED_ID}` },
     { workflow_url: `https://api.github.com/repos/x/y/actions/required_workflows/${REQUIRED_ID}` },
+    {
+      workflow_url: `https://elsewhere.example/repos/o/r/actions/required_workflows/${REQUIRED_ID}`,
+    },
+    {
+      workflow_url: `https://api.github.com/repos/o/r/actions/required_workflows/${REQUIRED_ID + 1}`,
+    },
     { head_sha: 'b'.repeat(40) },
     { event: 'merge_group' },
     { path: '.github/workflows/other.yml' },

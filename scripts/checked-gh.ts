@@ -846,6 +846,11 @@ interface RequiredRun {
   readonly url: string;
 }
 
+/** The REST API address of a GitHub host: `api.github.com`, or a server's `/api/v3`. */
+export function apiUrlOf(host: string): string {
+  return host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
+}
+
 /**
  * The pull request stage runs of one required workflow at the expected head: event `pull_request`,
  * the entry's path, a workflow URL below `actions/required_workflows/` of this repository (a
@@ -858,8 +863,9 @@ export function requiredRuns(
   entry: RequiredWorkflowEntry,
   submit: Submit,
   state: SubmitState,
-  repository: string,
+  target: Target,
 ): readonly RequiredRun[] {
+  const requiredWorkflows = `${apiUrlOf(target.host)}/repos/${target.repository}/actions/required_workflows/`;
   const runs: RequiredRun[] = [];
   for (const run of completeList(answer, 'workflow_runs', 'workflow run')) {
     const id = field(run, 'id');
@@ -895,10 +901,7 @@ export function requiredRuns(
     if (
       event === 'pull_request' &&
       path === entry.path &&
-      workflowUrl.startsWith('https://') &&
-      workflowUrl.endsWith(
-        `/repos/${repository}/actions/required_workflows/${String(workflowId)}`,
-      ) &&
+      workflowUrl === `${requiredWorkflows}${String(workflowId)}` &&
       head === submit.expectedHead &&
       branch === state.headBranch &&
       state.headRepository !== null &&
@@ -912,8 +915,8 @@ export function requiredRuns(
 
 /**
  * The result of the newest matching run, by its jobs in the latest attempt: green when every job
- * completed with success (a skipped job beside them included); a run whose every job was skipped
- * is a draft run, and the run of the ready pull request comes later; any other ending is red.
+ * completed with success; a run whose every job was skipped is a draft run, and the run of the
+ * ready pull request comes later; any other ending, a skipped job beside others included, is red.
  */
 export function requiredRunOf(
   runs: readonly RequiredRun[],
@@ -941,20 +944,18 @@ export function requiredRunOf(
       reason: `job ${String(field(running, 'name'))} is ${String(field(running, 'status'))}`,
       url: newest.url,
     };
-  const failed = jobs.find(
-    (job) => field(job, 'conclusion') !== 'success' && field(job, 'conclusion') !== 'skipped',
-  );
-  if (failed !== undefined)
-    return {
-      kind: 'red',
-      url: newest.url,
-      reason: `job ${String(field(failed, 'name'))} ended ${String(field(failed, 'conclusion'))}`,
-    };
   if (jobs.every((job) => field(job, 'conclusion') === 'skipped'))
     return {
       kind: 'pending',
       reason: 'the newest run skipped every job (a draft run)',
       url: newest.url,
+    };
+  const failed = jobs.find((job) => field(job, 'conclusion') !== 'success');
+  if (failed !== undefined)
+    return {
+      kind: 'red',
+      url: newest.url,
+      reason: `job ${String(field(failed, 'name'))} ended ${String(field(failed, 'conclusion'))}`,
     };
   return { kind: 'green', url: newest.url };
 }
@@ -983,9 +984,8 @@ function awaitRequiredWorkflows(
     const answer = seams.readPullRequestRuns(submit.expectedHead, target);
     const results = entries.map((entry) => ({
       entry,
-      result: requiredRunOf(
-        requiredRuns(answer, entry, submit, state, target.repository),
-        (runId) => seams.readRunJobs(runId, target),
+      result: requiredRunOf(requiredRuns(answer, entry, submit, state, target), (runId) =>
+        seams.readRunJobs(runId, target),
       ),
     }));
     const red = results.find(({ result }) => result.kind === 'red');

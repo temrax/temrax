@@ -1,7 +1,8 @@
 // Counter-test of the queue gate wrapper, version 1: every scenario of an oracle a separate author
 // wrote from the design note alone (scripts/test/support/queue-gate-oracle.ts) runs against the
-// wrapper's own decision functions, and the two answers are compared as sets. Git, GitHub and Node's
-// syntax check are the scenario's invented answers; nothing runs.
+// wrapper's own decision functions, and the two answers are compared as sets. Git, GitHub and the
+// module reader are the scenario's invented answers (the reader by the note's text rules, with the
+// oracle's syntax marker); the wrapper's own V8 reader is tested in queue-gate-wrapper.test.ts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -25,6 +26,7 @@ import {
   wouldRunScenarios,
   type Files,
 } from './support/queue-gate-oracle.ts';
+import { textModuleReader } from './support/queue-gate-text-module.ts';
 
 const S = '5'.repeat(40);
 const X = '6'.repeat(40);
@@ -72,7 +74,7 @@ test('counter-test: the would-run check answers as the oracle does', () => {
     const sources: WouldRunSources = {
       blob: (commit, path) =>
         commit === S ? atSource(path) : commit === X ? atSubject(path) : null,
-      syntaxOk: (text) => !text.includes(SYNTAX_ERROR),
+      readModule: textModuleReader(SYNTAX_ERROR),
       tagCommit: () => scenario.tag,
       shadowRunGreen: (commit) => commit === S && scenario.shadowRunGreen,
     };

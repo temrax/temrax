@@ -11,7 +11,7 @@
 // Before the ruleset names the required file the run is a repository workflow, S is X, and parts 1
 // and 2 hold by construction.
 
-import { launcherGraph, type LauncherReason } from './imports.ts';
+import { launcherGraph, type LauncherReason, type ModuleReader } from './imports.ts';
 import { exactJsonOf, isRecord } from './json.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH, type WorkflowReason } from './workflow.ts';
 
@@ -35,10 +35,13 @@ export type WouldRunReason =
 
 /** What the check reads; tests replace every part. */
 export interface WouldRunSources {
-  /** The bytes of a file at a commit, or null when the commit has no such file. */
+  /**
+   * The bytes of a regular file (mode 100644) at a commit, or null when the commit has no such
+   * file or holds something else at the path (a link, an executable, a folder).
+   */
   blob(commit: string, path: string): Uint8Array | null;
-  /** Whether Node's syntax check accepts the text as a TypeScript module. */
-  syntaxOk(text: string): boolean;
+  /** The module reader of the launcher files. */
+  readModule: ModuleReader;
   /** The commit a tag names at origin, null when origin has no such tag, or unreadable. */
   tagCommit(tag: string): string | null | 'unreadable';
   /** Whether the shadow's repository workflow run on `merge_group` with head `commit` succeeded. */
@@ -110,7 +113,8 @@ function staticWorkflow(bytes: Uint8Array, at: WouldRunInput, sources: WouldRunS
       ...launcherGraph(
         workflow.launcher,
         (path) => sources.blob(at.subject, path),
-        sources.syntaxOk,
+        sources.readModule,
+        true,
       ).reasons,
     );
   return reasons;
@@ -123,7 +127,7 @@ export function wouldRun(at: WouldRunInput, sources: WouldRunSources): WouldRunR
   const atSubject = (path: string) => sources.blob(at.subject, path);
 
   // Part 1: the running launcher's files, as its graph at S names them.
-  const own = launcherGraph(at.launcher, atSource);
+  const own = launcherGraph(at.launcher, atSource, sources.readModule, false);
   if (own.files.some((path) => !same(atSource(path), atSubject(path))))
     reasons.add('wrapper_changed');
 
@@ -133,7 +137,9 @@ export function wouldRun(at: WouldRunInput, sources: WouldRunSources): WouldRunR
     const shadow = atSource(SHADOW_PATH);
     const shadowLauncher = shadow === null ? undefined : checkWorkflow(shadow).launcher;
     const shadowGraph =
-      shadowLauncher === undefined ? undefined : launcherGraph(shadowLauncher, atSource);
+      shadowLauncher === undefined
+        ? undefined
+        : launcherGraph(shadowLauncher, atSource, sources.readModule, true);
     const switchHolds =
       shadow !== null &&
       same(shadow, required) &&

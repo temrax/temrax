@@ -8,15 +8,17 @@ import { test } from 'node:test';
 
 import { REQUIRED_WORKFLOW } from '../ci/queue-rules.ts';
 import { parseExactJson as starterJson } from '../pinned-review.ts';
-import { importsOf, launcherGraph } from '../queue-gate/v1/imports.ts';
+import { launcherGraph } from '../queue-gate/v1/imports.ts';
 import { parseExactJson } from '../queue-gate/v1/json.ts';
 import {
   SELF,
   decide,
+  execute,
   pinReasons,
+  regularFileOf,
   shadowRunGreenOf,
-  syntaxOk,
   tagCommitOf,
+  type WrapperSources,
 } from '../queue-gate/v1/main.ts';
 import {
   pullRequestSubject,
@@ -35,6 +37,9 @@ import {
   type WouldRunSources,
 } from '../queue-gate/v1/would-run.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v1/workflow.ts';
+import { parseExactJson as ciJson } from '../ci/exact-json.ts';
+import { readModule } from '../queue-gate/v1/module.ts';
+import { textModuleReader } from './support/queue-gate-text-module.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const REPOSITORY = 'o/r';
@@ -268,7 +273,7 @@ function sources(
       const text = files[commit]?.[file];
       return text === undefined || text === null ? null : Buffer.from(text);
     },
-    syntaxOk: (text) => !text.includes(BROKEN_SYNTAX),
+    readModule: textModuleReader(BROKEN_SYNTAX),
     tagCommit: () => (options.tag === undefined ? PIN_COMMIT : options.tag),
     shadowRunGreen: (commit) => commit === B && (options.shadowGreen ?? true),
   };
@@ -546,7 +551,19 @@ test('tag: the peeled line of an annotated tag names the commit, else the tag li
   );
   assert.equal(tagCommitOf(`${PIN_COMMIT}\trefs/tags/pin-8\n`, 'pin-8'), PIN_COMMIT);
   assert.equal(tagCommitOf('', 'pin-8'), null);
-  assert.equal(tagCommitOf('garbage\n', 'pin-8'), 'unreadable');
+});
+
+test('tag: a doubled, foreign or malformed advertisement is unreadable, never its last line', () => {
+  for (const answer of [
+    'garbage\n',
+    `${OTHER}\trefs/tags/pin-8\n${PIN_COMMIT}\trefs/tags/pin-8\n`,
+    `${OTHER}\trefs/tags/pin-8\n${OTHER}\trefs/tags/pin-8^{}\n${PIN_COMMIT}\trefs/tags/pin-8^{}\n`,
+    `${PIN_COMMIT}\trefs/tags/pin-80\n`,
+    `${PIN_COMMIT}\trefs/heads/pin-8\n`,
+    `${PIN_COMMIT}\trefs/tags/pin-8^{}\n`,
+    `${PIN_COMMIT}\trefs/tags/pin-8\textra\n`,
+  ])
+    assert.equal(tagCommitOf(answer, 'pin-8'), 'unreadable', answer);
 });
 
 test('shadow run: only the newest repository-workflow run of the shadow path on S, succeeded', () => {
@@ -562,7 +579,8 @@ test('shadow run: only the newest repository-workflow run of the shadow path on 
     conclusion: 'success',
     ...overrides,
   });
-  const green = (...runs: unknown[]) => shadowRunGreenOf({ workflow_runs: runs }, B, workflows);
+  const green = (...runs: unknown[]) =>
+    shadowRunGreenOf({ total_count: runs.length, workflow_runs: runs }, B, workflows);
   assert.equal(green(run({})), true);
   assert.equal(green(run({ conclusion: 'failure' })), false);
   assert.equal(green(run({}), run({ id: 11, conclusion: 'failure' })), false);
@@ -573,14 +591,66 @@ test('shadow run: only the newest repository-workflow run of the shadow path on 
     green(run({ workflow_url: 'https://api.github.com/repos/o/r/actions/required_workflows/77' })),
     false,
   );
+  // A newer run that cannot be read is no reason to take an older green one.
+  assert.equal(green(run({}), run({ id: 11, conclusion: 'failure', workflow_id: '77' })), false);
+  assert.equal(green(run({}), { id: 11 }), false);
+  // An incomplete list is no evidence.
+  assert.equal(shadowRunGreenOf({ total_count: 2, workflow_runs: [run({})] }, B, workflows), false);
+  assert.equal(shadowRunGreenOf({ workflow_runs: [run({})] }, B, workflows), false);
   assert.equal(shadowRunGreenOf(undefined, B, workflows), false);
 });
 
-// ---- The wrapper's own files -----------------------------------------------------------------
+test('tree entry: only a regular file at exactly the path is read; a link, an executable or a folder is not', () => {
+  const oid = '1'.repeat(40);
+  const path = 'scripts/queue-gate/v1/json.ts';
+  assert.equal(regularFileOf(`100644 blob ${oid}\t${path}\0`, path), oid);
+  for (const answer of [
+    `120000 blob ${oid}\t${path}\0`,
+    `100755 blob ${oid}\t${path}\0`,
+    `040000 tree ${oid}\t${path}\0`,
+    `160000 commit ${oid}\t${path}\0`,
+    `100644 blob ${oid}\tother.ts\0`,
+    `100644 blob ${oid}\t${path}\x00100644 blob ${oid}\t${path}\x00`,
+    '',
+  ])
+    assert.equal(regularFileOf(answer, path), null, answer);
+});
 
-test('syntax: the real check refuses broken and non-erasable modules, imports included; its twin passes', () => {
+test('would-run: a launcher file turned into a link (read as no regular file) is wrapper_changed', () => {
+  // The live reader answers null for anything but a regular file, whatever bytes a link holds.
+  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v1/a.ts': null })), [
+    'wrapper_changed',
+    'launcher_import_unresolved',
+  ]);
+});
+
+// ---- The module reader -----------------------------------------------------------------------
+
+test('module reader: V8 reads every static import and re-export, comments and multi-line forms included', () => {
+  const read = readModule(
+    [
+      "import { a } from './a.ts';",
+      "import type { T } from './types.ts';",
+      "export * from /* a comment */ './extra.ts';",
+      'export {',
+      '  b,',
+      "} from './b.ts';",
+      "import /* before */ 'node:process';",
+      'export const c: number = 1;',
+    ].join('\n'),
+  );
+  assert.deepEqual(read, {
+    parses: true,
+    specifiers: ['./a.ts', './extra.ts', './b.ts', 'node:process'],
+  });
+});
+
+test('module reader: a broken or non-erasable module does not parse; its twin does', () => {
   const imports = "import { x } from './y.ts';\n";
-  assert.equal(syntaxOk(`${imports}const a: number = 1;\nexport const b = a + x;\n`), true);
+  assert.equal(
+    readModule(`${imports}const a: number = 1;\nexport const b = a + x;\n`).parses,
+    true,
+  );
   for (const body of [
     'const = ;\n',
     'const a: = 1;\n',
@@ -588,9 +658,36 @@ test('syntax: the real check refuses broken and non-erasable modules, imports in
     'let a = 1;\nlet a = 2;\n',
     'export const b = ;\n',
   ])
-    assert.equal(syntaxOk(`${imports}${body}`), false, body);
-  assert.equal(syntaxOk('const = ;\n'), false);
+    assert.deepEqual(readModule(`${imports}${body}`), { parses: false, specifiers: null }, body);
 });
+
+test('module reader: a dynamic import or CommonJS loading cannot be read as a static request', () => {
+  for (const text of [
+    "const m = await import('./a.ts');\n",
+    "import { createRequire } from 'node:module';\nexport const r = createRequire;\n",
+    "export const r = typeof require === 'function' ? require('./a.ts') : null;\n",
+  ])
+    assert.deepEqual(readModule(text), { parses: true, specifiers: null }, text);
+});
+
+test('graph with the module reader: an unknown node: module or a comment-hidden re-export is refused', () => {
+  const files: Record<string, string> = {
+    'v/main.ts': "import 'node:not_a_builtin';\nexport {};\n",
+  };
+  const at = (file: string) => (files[file] === undefined ? null : Buffer.from(files[file]!));
+  assert.deepEqual(launcherGraph('v/main.ts', at, readModule, true).reasons, [
+    'launcher_import_form',
+  ]);
+  files['v/main.ts'] = "export * from /* hidden */ './extra.ts';\n";
+  assert.deepEqual(launcherGraph('v/main.ts', at, readModule, true).reasons, [
+    'launcher_import_unresolved',
+  ]);
+  files['v/extra.ts'] = "import { readFileSync } from 'node:fs';\nexport const f = readFileSync;\n";
+  const twin = launcherGraph('v/main.ts', at, readModule, true);
+  assert.deepEqual(twin, { reasons: [], files: ['v/main.ts', 'v/extra.ts'] });
+});
+
+// ---- The wrapper's own files -----------------------------------------------------------------
 
 const own = (file: string) => {
   try {
@@ -600,24 +697,25 @@ const own = (file: string) => {
   }
 };
 
+const OWN_FILES = [
+  'scripts/queue-gate/v1/imports.ts',
+  'scripts/queue-gate/v1/json.ts',
+  'scripts/queue-gate/v1/main.ts',
+  'scripts/queue-gate/v1/module.ts',
+  'scripts/queue-gate/v1/subject.ts',
+  'scripts/queue-gate/v1/workflow.ts',
+  'scripts/queue-gate/v1/would-run.ts',
+];
+
 test('own files: the required file has its form, and its launcher graph reads whole and passes', () => {
   assert.equal(REQUIRED_WORKFLOW, REQUIRED_PATH);
   const required = own(REQUIRED_PATH);
   assert.ok(required);
   const found = checkWorkflow(required);
   assert.deepEqual(found, { reasons: [], launcher: SELF });
-  const graph = launcherGraph(SELF, own, syntaxOk);
+  const graph = launcherGraph(SELF, own, readModule, true);
   assert.deepEqual(graph.reasons, []);
-  assert.deepEqual([...graph.files].sort(), [
-    'scripts/queue-gate/v1/imports.ts',
-    'scripts/queue-gate/v1/json.ts',
-    'scripts/queue-gate/v1/main.ts',
-    'scripts/queue-gate/v1/subject.ts',
-    'scripts/queue-gate/v1/workflow.ts',
-    'scripts/queue-gate/v1/would-run.ts',
-  ]);
-  for (const file of graph.files)
-    assert.ok(!('reason' in importsOf(own(file)!.toString('utf8'))), file);
+  assert.deepEqual([...graph.files].sort(), OWN_FILES);
 });
 
 test('own files: the required workflow reads only, holds no secret, cache or install, and has no shadow yet', () => {
@@ -633,7 +731,14 @@ test('own files: the required workflow reads only, holds no secret, cache or ins
   assert.equal(own(SHADOW_PATH), null);
 });
 
-test('json: the wrapper reads JSON exactly as the starter does', () => {
+test('json: the wrapper and the CI scripts read JSON exactly as the starter does', () => {
+  const outcome = (reader: (text: string) => unknown, text: string) => {
+    try {
+      return reader(text);
+    } catch {
+      return 'refused';
+    }
+  };
   for (const text of [
     '{"a":1}',
     '{"a":1,"a":2}',
@@ -641,19 +746,125 @@ test('json: the wrapper reads JSON exactly as the starter does', () => {
     '{"__proto__":1}',
     '[1,{"b":[2]}]',
     '{',
-  ]) {
-    let ours: unknown;
-    let theirs: unknown;
-    try {
-      ours = parseExactJson(text);
-    } catch {
-      ours = 'refused';
-    }
-    try {
-      theirs = starterJson(text);
-    } catch {
-      theirs = 'refused';
-    }
-    assert.deepEqual(ours, theirs, text);
+  ])
+    for (const reader of [parseExactJson, ciJson])
+      assert.deepEqual(outcome(reader, text), outcome(starterJson, text), text);
+});
+
+// ---- The run as a whole ------------------------------------------------------------------------
+
+/**
+ * An invented checkout for a pull request run: S holds the wrapper's own files, X the same files
+ * changed as given; `main` is a third commit. Git, the event file and GitHub are answered here.
+ */
+function runSources(
+  options: {
+    rulesText?: string;
+    eventText?: string;
+    failApi?: boolean;
+    atX?: Record<string, string>;
+  } = {},
+): WrapperSources {
+  const S = '3'.repeat(40);
+  const X = '4'.repeat(40);
+  const MAIN = '5'.repeat(40);
+  const ownFiles = Object.fromEntries(
+    [REQUIRED_PATH, ...OWN_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
+  );
+  const changed = Object.fromEntries(
+    Object.entries(options.atX ?? {}).map(([file, text]) => [file, Buffer.from(text)]),
+  );
+  const trees: Record<string, Record<string, Buffer>> = {
+    [S]: ownFiles,
+    [X]: { ...ownFiles, ...changed },
+  };
+  const objects = new Map<string, Buffer>();
+  const pin = JSON.parse(own(PIN_PATH)!.toString('utf8')) as { tag: string; commit: string };
+  const env: Record<string, string> = {
+    GITHUB_EVENT_NAME: 'pull_request',
+    GITHUB_REPOSITORY: 'o/r',
+    GITHUB_REPOSITORY_ID: '4242',
+    GITHUB_WORKFLOW_REF: `o/r/${REQUIRED_PATH}@refs/pull/7/merge`,
+    GITHUB_WORKFLOW_SHA: S,
+    GITHUB_SHA: X,
+  };
+  const answer = (stdout: Buffer | string, status = 0) => ({
+    status,
+    stdout: typeof stdout === 'string' ? Buffer.from(stdout) : stdout,
+  });
+  return {
+    env: (name) => env[name],
+    eventText: () =>
+      options.eventText ?? JSON.stringify({ pull_request: { number: 7, base: { ref: 'main' } } }),
+    git: (args) => {
+      const [verb, ...rest] = args;
+      if (verb === 'rev-parse' && rest[0] === 'HEAD') return answer(`${S}\n`);
+      if (verb === 'rev-parse') return answer(`${MAIN}\n`);
+      if (verb === 'cat-file' && rest[0] === '-e') return answer('');
+      if (verb === 'ls-tree') {
+        const content = trees[rest[1]!]?.[rest[3]!];
+        if (content === undefined) return answer('');
+        const oid = String(objects.size + 1).padStart(40, '0');
+        objects.set(oid, content);
+        return answer(`100644 blob ${oid}\t${rest[3]!}\0`);
+      }
+      if (verb === 'cat-file' && rest[0] === 'blob') return answer(objects.get(rest[1]!)!);
+      if (verb === 'merge-base') return answer('');
+      if (verb === 'ls-remote') return answer(`${pin.commit}\trefs/tags/${pin.tag}\n`);
+      return answer('', 1);
+    },
+    readModule,
+    api: async (apiPath) => {
+      if (options.failApi) throw new Error('the network is gone');
+      if (apiPath.startsWith('/rules/'))
+        return { status: 200, text: options.rulesText ?? '[{"type":"merge_queue"}]' };
+      return { status: 404, text: '{"message":"Not Found"}' };
+    },
+  };
+}
+
+test('run: a pull request run before the entry is green, unbound, and its would-run check holds', async () => {
+  const run = await execute(runSources());
+  assert.equal(run.exitCode, 0, run.lines.join('\n'));
+  assert.deepEqual(run.outcome?.subjectReasons, ['source_unbound']);
+  assert.deepEqual(run.outcome?.wouldRunReasons, []);
+});
+
+test('run: hostile rule metadata is shown, not thrown; a doubled entry key makes the rules unreadable', async () => {
+  const hostile = await execute(
+    runSources({ rulesText: '[{"type":"merge_queue","ruleset_source_type":{"toString":1}}]' }),
+  );
+  assert.equal(hostile.exitCode, 0, hostile.lines.join('\n'));
+  const doubled = await execute(
+    runSources({
+      rulesText: `[{"type":"workflows","parameters":{"workflows":[{"repository_id":4242,"path":"${REQUIRED_PATH}","ref":"refs/pull/7/merge","ref":"refs/heads/main"}]}}]`,
+    }),
+  );
+  // Read with JSON.parse, the entry would bind this run's ref; read exactly, it binds nothing.
+  assert.deepEqual(doubled.outcome?.subjectReasons, ['rules_unreadable', 'source_ref']);
+  const unreachable = await execute(runSources({ failApi: true }));
+  assert.equal(unreachable.exitCode, 0);
+  assert.deepEqual(unreachable.outcome?.subjectReasons, ['rules_unreadable', 'source_ref']);
+});
+
+test('run: any failure of the wrapper is red, with wrapper_failed and no outcome', async () => {
+  for (const eventText of ['{"pull_request": {"number": 7, "number": 8}}', 'not json']) {
+    const run = await execute(runSources({ eventText }));
+    assert.equal(run.exitCode, 1, eventText);
+    assert.equal(run.outcome, null);
+    assert.ok(run.lines.some((line) => line.startsWith('- wrapper_failed:')));
   }
+});
+
+test('run: a would-run reason on X is red even while observing; its twin is green', async () => {
+  const broken = await execute(runSources({ atX: { [CONFIG_PATH]: '{' } }));
+  assert.equal(broken.exitCode, 1);
+  assert.deepEqual(broken.outcome?.wouldRunReasons, ['config_unreadable']);
+  const changedLauncher = await execute(
+    runSources({ atX: { 'scripts/queue-gate/v1/json.ts': '// changed\nexport {};\n' } }),
+  );
+  assert.equal(changedLauncher.exitCode, 1);
+  assert.ok(changedLauncher.outcome?.wouldRunReasons.includes('wrapper_changed'));
+  const twin = await execute(runSources({ atX: { 'docs/other.md': 'text\n' } }));
+  assert.equal(twin.exitCode, 0);
 });
