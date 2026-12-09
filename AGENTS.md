@@ -51,7 +51,9 @@ version; local runs use the Node on `PATH`, and CI runs both lines.
 1. **Claim.** Open a draft pull request from the template (CI runs once it is marked ready). Its package head names the order, the
    acceptance evidence, whether a protective function is touched, and the open architecture points
    the package closes. Set the package's row in
-   [docs/delivery/packages.md](docs/delivery/packages.md).
+   [docs/delivery/packages.md](docs/delivery/packages.md). One delivery package per pull request;
+   its authorized version-2 contract head exists before the work starts
+   ([contract heads](docs/delivery/contract-heads.md)).
 2. **Build** with tests.
 3. **Review and CI.** The review effort follows the risk of the change. A review comes from a
    model family other than every author of the package, at the commit pair, with an English

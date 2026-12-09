@@ -18,6 +18,7 @@ import { evidenceSettings } from '../../packages/core/src/evidence.ts';
 import { executionSettings, verifyExecutionSettings } from '../../packages/core/src/execution.ts';
 import { observationSettings } from '../../packages/core/src/observation.ts';
 import { predicateById } from '../../packages/observer/src/predicates.ts';
+import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
 import { gateStageOf } from '../checked-gh.ts';
 import { checkGateStage } from '../pinned-gate.ts';
 import {
@@ -127,7 +128,7 @@ test('review and gate observe from pin-8: their stage records, the starter takes
       .at(-1);
     assert.equal(record?.stage, 'observing');
     assert.equal(record?.evidence, 'docs/delivery/review-gate-evidence.md');
-    assert.match(record?.decision ?? '', /pin pin-8, pull request #[1-9][0-9]*$/u);
+    assert.match(record?.decision ?? '', /pin pin-8, pull request [1-9][0-9]*$/u);
   }
   // The starter's decision from this file and pin: the review path, for both authors.
   assert.equal(choosePath(raw, pin).path, 'review');
@@ -208,6 +209,23 @@ test("review.required covers every shipped package's code and the enforcing tool
     assert.ok(existsSync(join(root, path)), path);
     assert.ok(!/(^|\/)test\//u.test(path) && !path.startsWith('docs/'), path);
   }
+});
+
+test('the contract head template is a version-2 head the reader takes, with no surfaces', () => {
+  const document = read('docs/delivery/contract-heads.md');
+  const start = document.indexOf('```json\n');
+  const end = document.indexOf('\n```', start + 1);
+  assert.ok(start >= 0 && end > start);
+  const head = parseVerifyRecord(document.slice(start + '```json\n'.length, end), 'contract-head');
+  assert.equal(head.schemaVersion, 2);
+  assert.ok(head.schemaVersion === 2 && head.surfaces.length === 0);
+  assert.ok(head.schemaVersion === 2 && head.revision === 1 && head.previous === null);
+  assert.ok(head.schemaVersion === 2 && head.authorizer.role === 'architect');
+  // The start text carries the rule.
+  assert.match(
+    read('AGENTS.md'),
+    /One delivery package per pull request;\s+its authorized version-2/u,
+  );
 });
 
 test('the report folder of verify and its runners is ignored, so a second run starts clean', () => {
