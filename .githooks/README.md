@@ -79,13 +79,15 @@ and in addition to the commits the push brings, which are checked as before:
 - the message, everything after the headers (a signature appended to it included), against the
   search list (general and private part) and gitleaks; the squash suffix exemption of commit
   messages does not apply to it;
-- the tag's own name in its `tag` header, and every header line beyond `object`, `type`, `tag` and
-  `tagger`, against the search list and gitleaks;
+- the tag's own name in its `tag` header (place `name in tag <id>`), and every header line beyond
+  `object`, `type`, `tag` and the `tagger` line directly after `tag` (place `header of tag <id>`),
+  against the search list and gitleaks; a `tagger` line anywhere else is such a further header;
 - the tagger, by the rule for a commit's author and committer: its address must be a GitHub
-  `noreply` address or GitHub's service address `noreply@github.com` (`noreply-address`, class
-  S0). A tag object without a `tagger` line directly after its `tag` header, or with a tagger line
-  not in Git's form `tagger <name> <<address>> <seconds> <zone>`, fails that rule, and such a
-  line is scanned whole against the search list and gitleaks;
+  `noreply` address or GitHub's service address `noreply@github.com`, both compared without case
+  (`noreply-address`, class S0). A tag object without a `tagger` line directly after its `tag`
+  header, or with a tagger line not in Git's form `tagger <name> <<address>> <seconds> <zone>`,
+  fails that rule; such a line is scanned whole against the whole search list and gitleaks (place
+  `tagger of tag <id>`), with no own-identity exemption;
 - the tagger's address and name, each against the search list and gitleaks. As for a commit's
   author, the own configured address (`user.email`, compared without case) is scanned with the
   general rules and gitleaks only. The tagger name of the own configured identity, the name exactly
@@ -93,8 +95,12 @@ and in addition to the commits the push brings, which are checked as before:
   rules and gitleaks only. Any other name, also the own name with another address, gets the whole
   list.
 
-A tag object whose first three headers are not `object`, `type` and `tag` in that order, or whose
-`type` header differs from the type of the object it names, blocks the push (exit 2). A finding
+The rule for every ref above comes first: a pushed tag object that Git cannot follow down to a
+commit, among them one whose first headers are out of order or whose `type` header names another
+type than the object it names has, is refused by `object-not-commit` (exit 1), and no text of its
+chain is read; a chain with such a tag object further down counts the same. For a tag object that passes it, the hook reads the headers itself: first three headers that
+are not `object`, `type` and `tag` in that order, or a `type` header that differs from the type of
+the object it names, still block the push (exit 2), as a second guard. A finding
 names its place by the first twelve hex digits of the tag object's ID (`message of tag <id>`,
 `name in tag <id>`, `header of tag <id>`, `tagger of tag <id>`, `tagger address of tag <id>`,
 `tagger name of tag <id>`) and never prints the tag's text.
