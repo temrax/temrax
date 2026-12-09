@@ -1202,6 +1202,33 @@ the `pin-7` clone:
   so every review would stop before its job. `--check` does not show it as a refusal while slots
   observe: the configuration goes back in the same pull request as the pin.
 
+### After the merge
+
+[Pull request 154](https://github.com/temrax/temrax/pull/154) merged as `721edad`. Then, on the
+author's Windows host:
+
+- **The tag.** `pin-8` is an annotated tag on `9720682` (tag object `1fb1ea9`); `git ls-remote`
+  at `origin` lists `refs/tags/pin-8` with that object and `refs/tags/pin-8^{}` with `9720682`.
+- **The clone.** A detached clone at `pin-8` by the procedure of [the pin](#the-pin): clean after
+  `pnpm install --frozen-lockfile` and the keeper runtime install (CPython 3.15.2, 39 files). The
+  Code Integrity log held no block (event 3077) during the work.
+- **The merged pull request is no target.** For a merged pull request the review command takes the
+  first parent of its merge commit as the base, here `4978743` with configuration version 4, so
+  `--check` against pull request 154 took the review path and the pinned `review status` refused
+  `review_unconfigured`. That is the review path's rule (the configuration of the base), not a
+  defect; the checks below ran against an open pull request on the new `main`.
+
+- **The checks.** Against [pull request 156](https://github.com/temrax/temrax/pull/156) (base
+  `721edad`, head `28512a6`), from the main folder as the records repository and with the `pin-8`
+  clone, the starter's `--check` took the review path for both authors and exited 0: the pinned
+  `review status` read the pull request from GitHub, found no record yet and planned round 1 over
+  the two changed files. A Claude author (`--author-model claude-opus-5-5`) got role
+  `review-of-claude`, a Codex author (`--author-model gpt-6.1-sol`) role `review-of-codex`; the
+  review slot was held and released each time, and no model was called.
+- **The first own gate run.** Pull request 156 was submitted through `scripts/pinned-gate.ts` with
+  its package's stored contract head and the placeholder green digest; its gate decision is recorded
+  in the pull request.
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job
