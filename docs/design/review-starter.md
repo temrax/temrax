@@ -106,6 +106,11 @@ one entry. Each profile must name a model: the first entry of `models` (a list) 
 with that `id`. No such assignment, an empty or missing list, or a profile that names no model
 refuses `reviewer_not_allowed`.
 
+Some forms count as "no such assignment" too: a configuration, `router` or entry that is no object
+(a list is none), and `assignments` that is no list. When `models` is no list, no profile names a
+model. Texts compare exactly, without case folding or trimming. A profile names a model when it is
+equal to its `id`, compared as `===` compares them.
+
 **Route path.** The role is the author's: `review-of-claude` for a Claude author, `review-of-codex`
 for a Codex author. Every model of its profiles must have the other provider as its `provider`;
 otherwise `reviewer_not_allowed`.
@@ -118,13 +123,15 @@ read. The checks run in this order:
    - `review` of the configuration is an object, and its `familyPolicy` is a list;
    - the first entry of that list that is an object with `role` `review` has the text
      `other-family` exactly as its `policy`;
-   - `review` has no key `familyMode`, or it has the text `cross-family` there.
+   - `review` has no key `familyMode`, or it has the text `cross-family` there (a key that holds
+     `null` is a key).
 
    Anything else refuses `review_role_unconfigured`. Under this policy and mode, the review command
    never assigns a profile of the author's family.
 
 3. The allow-list judges the role that is passed. The profiles of `review` are read as above
-   (`reviewer_not_allowed`). The profiles left for the author are those whose model's `family` is
+   (`reviewer_not_allowed`), so a profile that names no model refuses before any family is
+   compared. The profiles left for the author are those whose model's `family` is
    not the author's family; the comparison is exact, and a value that is no text never equals it.
    At least one profile must be left, and every one left must have the other provider as its
    `provider`; otherwise `reviewer_not_allowed`. A profile of the author's family is not judged,

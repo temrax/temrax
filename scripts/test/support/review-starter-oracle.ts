@@ -1,12 +1,13 @@
 // The oracle of the review starter's decisions for the counter-test, written from
 // docs/design/review-starter.md alone: the decision table and the paragraph under it, the `origin`
-// bullet of "The review path", "The authors file" and "No silent fallback". It does not read the
-// starter.
+// bullet of "The review path", "The authors file", "The role" and "No silent fallback". It does not
+// read the starter.
 
 export type StarterPath = 'route' | 'review';
 export type ReviewAuthor = 'claude' | 'codex';
 export type PathAnswer = { readonly path: StarterPath } | { readonly refused: string };
 export type FamilyAnswer = { readonly family: string } | { readonly refused: string };
+export type RoleAnswer = { readonly role: string } | { readonly refused: string };
 export type RepositoryNameAnswer = { readonly name: string } | { readonly refused: string };
 export type PathFailure = 'review_path_failed' | null;
 
@@ -86,6 +87,131 @@ function familiesOfProvider(config: unknown, provider: string): readonly unknown
   return (profiles as readonly unknown[])
     .filter((entry): entry is JsonObject => isJsonObject(entry) && entry.provider === provider)
     .map((entry) => entry.family);
+}
+
+/** "The other provider is `openai` for a Claude author and `anthropic` for a Codex author." */
+const OTHER_PROVIDER: Readonly<Record<ReviewAuthor, string>> = {
+  claude: 'openai',
+  codex: 'anthropic',
+};
+/**
+ * "The role is the author's: `review-of-claude` for a Claude author, `review-of-codex` for a Codex
+ * author."
+ */
+const ROUTE_ROLE: Readonly<Record<ReviewAuthor, string>> = {
+  claude: 'review-of-claude',
+  codex: 'review-of-codex',
+};
+/** "The role is `review`, the same for every author." */
+const REVIEW_ROLE = 'review';
+/** "has the text `other-family` exactly as its `policy`" */
+const OTHER_FAMILY_POLICY = 'other-family';
+/** "`review` has no key `familyMode`, or it has the text `cross-family` there." */
+const FAMILY_MODE_KEY = 'familyMode';
+const CROSS_FAMILY_MODE = 'cross-family';
+const REVIEWER_NOT_ALLOWED = { refused: 'reviewer_not_allowed' } as const;
+const REVIEW_ROLE_UNCONFIGURED = { refused: 'review_role_unconfigured' } as const;
+
+/**
+ * The role the starter passes on `path`, chosen from the base configuration and the author. Only
+ * the role choice: the router-stage check, the slots stage, the table and the review path's inputs
+ * come before it, and the path is given.
+ */
+export function oracleRole(config: unknown, author: ReviewAuthor, path: StarterPath): RoleAnswer {
+  return path === 'route' ? routeRole(config, author) : reviewRole(config, author);
+}
+
+/**
+ * "**Route path.** The role is the author's ... Every model of its profiles must have the other
+ * provider as its `provider`; otherwise `reviewer_not_allowed`."
+ */
+function routeRole(config: unknown, author: ReviewAuthor): RoleAnswer {
+  const role = ROUTE_ROLE[author];
+  const models = modelsOfRole(config, role);
+  if (models === null) return REVIEWER_NOT_ALLOWED;
+  if (!models.every((model) => model.provider === OTHER_PROVIDER[author])) {
+    return REVIEWER_NOT_ALLOWED;
+  }
+  return { role };
+}
+
+/**
+ * "**Review path.** The role is `review`, the same for every author. The author's route role is not
+ * read. The checks run in this order:"
+ */
+function reviewRole(config: unknown, author: ReviewAuthor): RoleAnswer {
+  // "1. The author's family, as in [the authors file](...) (`author_family_unknown`)."
+  const family = oracleFamily(config, author);
+  if ('refused' in family) return family;
+  // "2. The policy: ... Anything else refuses `review_role_unconfigured`."
+  if (!hasOtherFamilyPolicy(config)) return REVIEW_ROLE_UNCONFIGURED;
+  // "3. ... The profiles of `review` are read as above (`reviewer_not_allowed`)."
+  const models = modelsOfRole(config, REVIEW_ROLE);
+  if (models === null) return REVIEWER_NOT_ALLOWED;
+  // "The profiles left for the author are those whose model's `family` is not the author's family;
+  // the comparison is exact, and a value that is no text never equals it."
+  const left = models.filter((model) => model.family !== family.family);
+  // "At least one profile must be left, and every one left must have the other provider as its
+  // `provider`; otherwise `reviewer_not_allowed`."
+  if (left.length === 0) return REVIEWER_NOT_ALLOWED;
+  if (!left.every((model) => model.provider === OTHER_PROVIDER[author])) {
+    return REVIEWER_NOT_ALLOWED;
+  }
+  return { role: REVIEW_ROLE };
+}
+
+/**
+ * "- `review` of the configuration is an object, and its `familyPolicy` is a list;
+ *  - the first entry of that list that is an object with `role` `review` has the text
+ *    `other-family` exactly as its `policy`;
+ *  - `review` has no key `familyMode`, or it has the text `cross-family` there."
+ */
+function hasOtherFamilyPolicy(config: unknown): boolean {
+  const review: unknown = isJsonObject(config) ? config.review : undefined;
+  if (!isJsonObject(review)) return false;
+  const policies: unknown = review.familyPolicy;
+  if (!Array.isArray(policies)) return false;
+  const policy = firstObjectWithRole(policies, REVIEW_ROLE);
+  if (policy === undefined || policy.policy !== OTHER_FAMILY_POLICY) return false;
+  return !Object.hasOwn(review, FAMILY_MODE_KEY) || review.familyMode === CROSS_FAMILY_MODE;
+}
+
+/**
+ * "**The profiles of a role** are read the same way on both paths. `router.assignments` must be a
+ * list. Its first entry that is an object with that `role` must have a `profiles` list with at
+ * least one entry. ... No such assignment, an empty or missing list, or a profile that names no
+ * model refuses `reviewer_not_allowed`." The model each profile names, in the profiles' order; null
+ * where the note refuses. A `router` that is no object has no `assignments` list, so no such
+ * assignment.
+ */
+function modelsOfRole(config: unknown, role: string): readonly JsonObject[] | null {
+  const router: unknown = isJsonObject(config) ? config.router : undefined;
+  const assignments: unknown = isJsonObject(router) ? router.assignments : undefined;
+  if (!Array.isArray(assignments)) return null;
+  const assignment = firstObjectWithRole(assignments, role);
+  if (assignment === undefined) return null;
+  const profiles: unknown = assignment.profiles;
+  if (!Array.isArray(profiles) || profiles.length === 0) return null;
+  const models = (profiles as readonly unknown[]).map((profile) => modelNamedBy(config, profile));
+  return models.every((model) => model !== undefined) ? (models as readonly JsonObject[]) : null;
+}
+
+/**
+ * "Each profile must name a model: the first entry of `models` (a list) that is an object with that
+ * `id`." The profile is the `id`, compared exactly; the note does not ask for a text, so a number
+ * names the model whose `id` is that number, and a list or object profile names none.
+ */
+function modelNamedBy(config: unknown, profile: unknown): JsonObject | undefined {
+  const models: unknown = isJsonObject(config) ? config.models : undefined;
+  if (!Array.isArray(models)) return undefined;
+  return (models as readonly unknown[]).find(
+    (entry): entry is JsonObject => isJsonObject(entry) && entry.id === profile,
+  );
+}
+
+/** "the first entry of that list that is an object with `role` ..." */
+function firstObjectWithRole(list: readonly unknown[], role: string): JsonObject | undefined {
+  return list.find((entry): entry is JsonObject => isJsonObject(entry) && entry.role === role);
 }
 
 /**
