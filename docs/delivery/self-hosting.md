@@ -1345,6 +1345,27 @@ The return is reviewed through `pin-9`, the pin of its base, and submitted throu
 whose gate only observes. When the launcher refuses, the owner adds it to the merge queue on the
 platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
 
+### After the merge of `pin-9`
+
+[Pull request 163](https://github.com/temrax/temrax/pull/163) merged as `4ba17df`, with one parent
+`7d48eca`. Then, on the author's Windows host:
+
+- **The tag.** `pin-9` is an annotated tag on `7d48eca` (tag object `b79056e`), pushed before the
+  pull request was marked ready. `git ls-remote` at `origin` lists `refs/tags/pin-9` with that
+  object and `refs/tags/pin-9^{}` with `7d48eca`.
+- **The order held.** The wrapper's pull request run at the final head and its queue run on the
+  group commit named no would-run reason: the pin record's tag named its commit at `origin` in both.
+  The queue run (48307382344) was green with the would-decision `would-block`: the subject was
+  unbound (`source_unbound`, no ruleset entry yet) and the pin `pin_unsupported` (version 1 starts no
+  gate). It read the new `queue-gate` record as `observing`.
+- **The clone.** A detached clone at `pin-9` by the procedure of [the pin](#the-pin): clean after
+  `pnpm install --frozen-lockfile` and the keeper runtime install (CPython 3.15.2, 39 files). The
+  Code Integrity log held no block (event 3077) during the work.
+- **The checks.** Against [pull request 164](https://github.com/temrax/temrax/pull/164) (base
+  `4ba17df`), from the main folder as the records repository and with the `pin-9` clone, the
+  starter's `--check` took the review path with the role `review` and exited 0, for a Claude author
+  and for a Codex author. The review slot was held and released each time, and no model was called.
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job
