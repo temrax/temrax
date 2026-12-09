@@ -8,6 +8,7 @@ import { isDeepStrictEqual } from 'node:util';
 import {
   authorFamily,
   choosePath,
+  chooseRole,
   repositoryNameOf,
   reviewPathFailure,
   StarterRefusal,
@@ -17,6 +18,7 @@ import {
   oracleFamily,
   oraclePath,
   oracleRepositoryName,
+  oracleRole,
   type ReviewAuthor,
   type StarterPath,
 } from './support/review-starter-oracle.ts';
@@ -747,4 +749,458 @@ test(`reviewPathFailure marks the oracle's failures on all ${failureScenarios.le
   });
   t.diagnostic(`reviewPathFailure scenarios compared: ${failureScenarios.length}`);
   assertNoDifference(differences, failureScenarios.length);
+});
+
+// chooseRole: "The role".
+
+interface RoleScenario {
+  readonly configText: string;
+  readonly author: ReviewAuthor;
+  readonly path: StarterPath;
+}
+
+interface Assignment {
+  readonly role: string;
+  readonly profiles: readonly string[];
+}
+
+/** Model profiles; a Claude author's family is `claude`, a Codex author's `gpt`, unless varied. */
+const CLAUDE_MODEL = { id: 'a1', provider: 'anthropic', family: 'claude' };
+const GPT_MODEL = { id: 'o1', provider: 'openai', family: 'gpt' };
+const THIRD_MODEL = { id: 'x1', provider: 'other', family: 'third' };
+const SECOND_CLAUDE_MODEL = { id: 'a2', provider: 'anthropic', family: 'claude' };
+const SECOND_GPT_MODEL = { id: 'o2', provider: 'openai', family: 'gpt' };
+const NUMBERED_GPT_MODEL = { id: 5, provider: 'openai', family: 'gpt' };
+/** Model profiles that take the `id` of another provider's model. */
+const GPT_ID_OF_CLAUDE = { id: 'o1', provider: 'anthropic', family: 'claude' };
+const CLAUDE_ID_OF_GPT = { id: 'a1', provider: 'openai', family: 'gpt' };
+
+/** `models` lists crossed with every assignment; undefined drops the key from the JSON text. */
+const MODEL_LISTS: readonly unknown[] = [
+  [CLAUDE_MODEL, GPT_MODEL],
+  [CLAUDE_MODEL, GPT_MODEL, THIRD_MODEL, SECOND_CLAUDE_MODEL, SECOND_GPT_MODEL, NUMBERED_GPT_MODEL],
+  [CLAUDE_MODEL, GPT_MODEL, { ...THIRD_MODEL, family: 'claude' }, SECOND_GPT_MODEL],
+  [CLAUDE_MODEL, { ...GPT_MODEL, family: 'claude' }, THIRD_MODEL],
+  [{ ...CLAUDE_MODEL, family: 'shared' }, { ...GPT_MODEL, family: 'shared' }, THIRD_MODEL],
+  [GPT_ID_OF_CLAUDE, CLAUDE_ID_OF_GPT, CLAUDE_MODEL, GPT_MODEL, THIRD_MODEL],
+  [CLAUDE_MODEL, GPT_MODEL, THIRD_MODEL, GPT_ID_OF_CLAUDE, CLAUDE_ID_OF_GPT],
+  [CLAUDE_MODEL, THIRD_MODEL],
+  [GPT_MODEL, THIRD_MODEL],
+  [CLAUDE_MODEL, { id: 'o1', provider: 'openai' }, THIRD_MODEL],
+  undefined,
+  [null, 'a1', ['o1'], 7, CLAUDE_MODEL, GPT_MODEL, THIRD_MODEL],
+];
+
+/** The assignments of a configuration under which every author passes on both paths. */
+const ALLOWED_ASSIGNMENTS: readonly Assignment[] = [
+  { role: 'review', profiles: ['a1', 'o1'] },
+  { role: 'review-of-claude', profiles: ['o1'] },
+  { role: 'review-of-codex', profiles: ['a1'] },
+];
+
+/** `profiles` of the varied role's assignment; undefined drops the key from the JSON text. */
+const PROFILE_VARIANTS: readonly unknown[] = [
+  ['a1', 'o1'],
+  ['o1', 'a1'],
+  ['o1'],
+  ['a1'],
+  ['x1'],
+  ['o1', 'x1'],
+  ['a1', 'x1'],
+  ['a1', 'o1', 'x1'],
+  ['o2'],
+  ['a1', 'o2'],
+  ['o1', 'zz'],
+  ['zz', 'a1', 'o1'],
+  ['o1', 'o1'],
+  ['O1'],
+  ['o1 '],
+  [5],
+  [null],
+  [['o1']],
+  [{ id: 'o1' }],
+  [],
+  undefined,
+  null,
+  'o1',
+  { 0: 'o1', length: 1 },
+];
+
+function assignment(role: unknown, profiles: unknown): Record<string, unknown> {
+  return { role, profiles };
+}
+
+function capitalized(text: string): string {
+  return `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}
+
+/** An assignment list with the varied role's `profiles` set, given the other roles' assignments. */
+type AssignmentPattern = (
+  varied: Assignment,
+  profiles: unknown,
+  others: readonly Assignment[],
+) => readonly unknown[];
+
+const ASSIGNMENT_PATTERNS: readonly AssignmentPattern[] = [
+  (varied, profiles, others) => [assignment(varied.role, profiles), ...others],
+  (varied, profiles, others) => [...others, assignment(varied.role, profiles)],
+  // "Its first entry that is an object with that `role`" decides, before or after an allowed one.
+  (varied, profiles, others) => [assignment(varied.role, profiles), ...others, varied],
+  (varied, profiles, others) => [varied, assignment(varied.role, profiles), ...others],
+  // Entries that are no objects or name no such role come first.
+  (varied, profiles, others) => [
+    null,
+    varied.role,
+    [varied.role],
+    7,
+    { ...varied, role: capitalized(varied.role) },
+    assignment(`${varied.role} `, []),
+    { profiles: varied.profiles },
+    { ...varied, role: [varied.role] },
+    { Role: varied.role, profiles: varied.profiles },
+    ...others,
+    assignment(varied.role, profiles),
+  ],
+];
+
+/** Each role's assignment missing, or in each pattern with each `profiles` variant. */
+function variedAssignmentLists(): readonly unknown[] {
+  return ALLOWED_ASSIGNMENTS.flatMap((varied) => {
+    const others = ALLOWED_ASSIGNMENTS.filter((other) => other !== varied);
+    return [
+      others,
+      ...ASSIGNMENT_PATTERNS.flatMap((pattern) =>
+        PROFILE_VARIANTS.map((profiles) => pattern(varied, profiles, others)),
+      ),
+    ];
+  });
+}
+
+/** Lists that hold no assignment where the note reads it. */
+const LISTS_WITHOUT_ASSIGNMENT: readonly unknown[] = [
+  [],
+  [ALLOWED_ASSIGNMENTS],
+  ALLOWED_ASSIGNMENTS.map(({ role, profiles }) => ({ role, Profiles: profiles })),
+  ALLOWED_ASSIGNMENTS.map(({ role, profiles }) => ({ role, profile: profiles })),
+  ALLOWED_ASSIGNMENTS.map(({ role, profiles }) => ({ name: role, profiles })),
+  ALLOWED_ASSIGNMENTS.map(({ role, profiles }) => ({ role, profiles: profiles.join(',') })),
+  ALLOWED_ASSIGNMENTS.map(({ role, profiles }) => ({
+    role,
+    profiles: profiles.map((id) => ({ id })),
+  })),
+  ALLOWED_ASSIGNMENTS.map(({ role, profiles }) => ({ role: role.toUpperCase(), profiles })),
+];
+
+/** `router` values without an `assignments` list; undefined drops the key from the JSON text. */
+const ROUTERS_WITHOUT_LIST: readonly unknown[] = [
+  undefined,
+  null,
+  'router',
+  7,
+  true,
+  [],
+  [{ assignments: ALLOWED_ASSIGNMENTS }],
+  {},
+  { assignments: null },
+  { assignments: 'review' },
+  { assignments: 7 },
+  { assignments: {} },
+  { assignments: ALLOWED_ASSIGNMENTS[0] },
+  {
+    assignments: Object.fromEntries(
+      ALLOWED_ASSIGNMENTS.map(({ role, profiles }) => [role, { profiles }]),
+    ),
+  },
+  { assignments: { ...ALLOWED_ASSIGNMENTS, length: ALLOWED_ASSIGNMENTS.length } },
+  { Assignments: ALLOWED_ASSIGNMENTS },
+  { assignment: ALLOWED_ASSIGNMENTS },
+  { roles: ALLOWED_ASSIGNMENTS },
+];
+
+function routersOf(): readonly unknown[] {
+  return [
+    ...ROUTERS_WITHOUT_LIST,
+    ...[...LISTS_WITHOUT_ASSIGNMENT, ...variedAssignmentLists()].map((assignments) => ({
+      assignments,
+    })),
+  ];
+}
+
+const OTHER_FAMILY_ENTRY = { role: 'review', policy: 'other-family' };
+const CROSS_FAMILY_REVIEW = { familyPolicy: [OTHER_FAMILY_ENTRY] };
+const CROSS_FAMILY_MODE_REVIEW = { familyPolicy: [OTHER_FAMILY_ENTRY], familyMode: 'cross-family' };
+const SINGLE_FAMILY_REVIEW = { familyPolicy: [OTHER_FAMILY_ENTRY], familyMode: 'single-family' };
+const ANY_POLICY_REVIEW = { familyPolicy: [{ role: 'review', policy: 'any' }] };
+
+/** `models` slots: Claude's, GPT's and one more model profile, the extra one first or last. */
+const CLAUDE_SLOT: readonly unknown[] = [
+  CLAUDE_MODEL,
+  { ...CLAUDE_MODEL, family: 'shared' },
+  { ...CLAUDE_MODEL, family: 7 },
+  { id: 'a1', provider: 'anthropic' },
+  undefined,
+];
+const GPT_SLOT: readonly unknown[] = [
+  GPT_MODEL,
+  { ...GPT_MODEL, family: 'shared' },
+  { ...GPT_MODEL, family: null },
+  { ...GPT_MODEL, family: 'claude' },
+  undefined,
+];
+const EXTRA_SLOT: readonly unknown[] = [
+  undefined,
+  THIRD_MODEL,
+  { ...THIRD_MODEL, family: 'claude' },
+  { ...THIRD_MODEL, family: 'gpt' },
+  SECOND_CLAUDE_MODEL,
+  { ...SECOND_CLAUDE_MODEL, family: 'claude-2' },
+  SECOND_GPT_MODEL,
+  { ...SECOND_GPT_MODEL, family: 'gpt-2' },
+  GPT_ID_OF_CLAUDE,
+  CLAUDE_ID_OF_GPT,
+  { ...GPT_MODEL, family: 'claude' },
+  null,
+  'o1',
+  ['o1', 'openai', 'gpt'],
+  NUMBERED_GPT_MODEL,
+  { ...GPT_MODEL, id: 'O1' },
+  { provider: 'openai', family: 'gpt' },
+  { ...GPT_MODEL, provider: 'Openai' },
+  { id: 'o1' },
+];
+
+/** `models` values that are no list; undefined drops the key from the JSON text. */
+const MODELS_WITHOUT_LIST: readonly unknown[] = [
+  undefined,
+  null,
+  'a1',
+  7,
+  {},
+  { a1: CLAUDE_MODEL, o1: GPT_MODEL },
+  { 0: CLAUDE_MODEL, 1: GPT_MODEL, length: 2 },
+];
+
+function slottedModelLists(): readonly unknown[] {
+  const lists = CLAUDE_SLOT.flatMap((claude) =>
+    GPT_SLOT.flatMap((gpt) =>
+      EXTRA_SLOT.flatMap((extra) => [
+        [extra, claude, gpt],
+        [claude, gpt, extra],
+      ]),
+    ),
+  );
+  return [
+    ...lists.map((list) => list.filter((entry) => entry !== undefined)),
+    ...MODELS_WITHOUT_LIST,
+  ];
+}
+
+/** Assignments crossed with every slotted `models` list. */
+const ROUTERS_OVER_MODELS: readonly unknown[] = [
+  { assignments: ALLOWED_ASSIGNMENTS },
+  {
+    assignments: [
+      assignment('review', ['a1', 'o1', 'x1']),
+      assignment('review-of-claude', ['o1', 'x1']),
+      assignment('review-of-codex', ['a1', 'x1']),
+    ],
+  },
+  {
+    assignments: [
+      assignment('review', ['a2', 'o2', 'a1', 'o1']),
+      assignment('review-of-claude', ['o2', 'o1']),
+      assignment('review-of-codex', ['a2', 'a1']),
+    ],
+  },
+  {
+    assignments: [
+      assignment('review', ['a1', 5]),
+      assignment('review-of-claude', [5]),
+      assignment('review-of-codex', ['a1']),
+    ],
+  },
+];
+
+/** `familyPolicy` values; undefined drops the key from the JSON text. */
+const FAMILY_POLICIES: readonly unknown[] = [
+  [OTHER_FAMILY_ENTRY],
+  [{ role: 'review', policy: 'other-model' }],
+  [{ role: 'review', policy: 'any' }],
+  [{ role: 'review', policy: 'Other-family' }],
+  [{ role: 'review', policy: 'other-family ' }],
+  [{ role: 'review', policy: 'other_family' }],
+  [{ role: 'review' }],
+  [{ role: 'review', policy: null }],
+  [{ role: 'review', policy: ['other-family'] }],
+  [{ role: 'review', policy: { family: 'other' } }],
+  [{ role: 'Review', policy: 'other-family' }],
+  [
+    { role: 'review-of-claude', policy: 'other-family' },
+    { role: 'review-of-codex', policy: 'other-family' },
+  ],
+  [{ policy: 'other-family' }],
+  [null, 'review', ['review', 'other-family'], 7, OTHER_FAMILY_ENTRY],
+  [
+    { role: 'review-of-claude', policy: 'any' },
+    { role: 'Review', policy: 'any' },
+    OTHER_FAMILY_ENTRY,
+  ],
+  [OTHER_FAMILY_ENTRY, { role: 'review', policy: 'any' }],
+  [{ role: 'review', policy: 'other-model' }, OTHER_FAMILY_ENTRY],
+  [{ role: 'review', policy: 'any' }, OTHER_FAMILY_ENTRY],
+  [{ role: 'review', policy: 'Other-family' }, OTHER_FAMILY_ENTRY],
+  [],
+  undefined,
+  null,
+  'other-family',
+  OTHER_FAMILY_ENTRY,
+  { review: 'other-family' },
+];
+
+/** `familyMode` values; undefined drops the key, which the note allows. */
+const FAMILY_MODES: readonly unknown[] = [
+  undefined,
+  'cross-family',
+  'single-family',
+  null,
+  'Cross-family',
+  'cross-family ',
+  'cross_family',
+  '',
+  7,
+  true,
+  ['cross-family'],
+  { mode: 'cross-family' },
+];
+
+/** `review` values that are no object holding the policy; undefined drops the key. */
+const REVIEWS_WITHOUT_POLICY: readonly unknown[] = [
+  undefined,
+  null,
+  'review',
+  7,
+  true,
+  [],
+  [CROSS_FAMILY_REVIEW],
+  { FamilyPolicy: [OTHER_FAMILY_ENTRY] },
+  { policies: [OTHER_FAMILY_ENTRY] },
+  { familyPolicies: [OTHER_FAMILY_ENTRY] },
+];
+
+function reviewsOf(): readonly unknown[] {
+  return [
+    ...REVIEWS_WITHOUT_POLICY,
+    ...FAMILY_POLICIES.flatMap((familyPolicy) =>
+      FAMILY_MODES.map((familyMode) => ({ familyPolicy, familyMode })),
+    ),
+  ];
+}
+
+/** Assignments and `models` lists crossed with every `review` value. */
+const ROUTERS_UNDER_POLICIES: readonly unknown[] = [
+  { assignments: ALLOWED_ASSIGNMENTS },
+  { assignments: [] },
+  {
+    assignments: [
+      assignment('review', ['a1', 'o1', 'x1']),
+      assignment('review-of-claude', ['o1']),
+      assignment('review-of-codex', ['a1']),
+    ],
+  },
+];
+const MODELS_UNDER_POLICIES: readonly unknown[] = [
+  [CLAUDE_MODEL, GPT_MODEL, THIRD_MODEL],
+  [
+    { ...CLAUDE_MODEL, family: 'shared' },
+    { ...GPT_MODEL, family: 'shared' },
+  ],
+  [CLAUDE_MODEL, THIRD_MODEL],
+  undefined,
+];
+
+const ALLOWED_CONFIG = {
+  schemaVersion: 5,
+  models: [CLAUDE_MODEL, GPT_MODEL],
+  router: { assignments: ALLOWED_ASSIGNMENTS },
+  review: CROSS_FAMILY_REVIEW,
+};
+
+/** Configurations that are no object or hold the parts where the note does not read them. */
+const MISPLACED_CONFIGS: readonly unknown[] = [
+  null,
+  5,
+  'config',
+  true,
+  [],
+  [ALLOWED_CONFIG],
+  { ...ALLOWED_CONFIG, router: undefined, assignments: ALLOWED_ASSIGNMENTS },
+  {
+    ...ALLOWED_CONFIG,
+    models: undefined,
+    router: { ...ALLOWED_CONFIG.router, models: ALLOWED_CONFIG.models },
+  },
+  { ...ALLOWED_CONFIG, models: undefined, Models: ALLOWED_CONFIG.models },
+  { ...ALLOWED_CONFIG, review: undefined, familyPolicy: [OTHER_FAMILY_ENTRY] },
+  { ...ALLOWED_CONFIG, review: { router: CROSS_FAMILY_REVIEW } },
+];
+
+function configsOf(
+  routers: readonly unknown[],
+  modelLists: readonly unknown[],
+  reviews: readonly unknown[],
+): readonly unknown[] {
+  return routers.flatMap((router) =>
+    modelLists.flatMap((models) =>
+      reviews.map((review) => ({ schemaVersion: 5, models, router, review })),
+    ),
+  );
+}
+
+function roleScenariosOf(): readonly RoleScenario[] {
+  const configs = [
+    ...configsOf(routersOf(), MODEL_LISTS, [CROSS_FAMILY_REVIEW, ANY_POLICY_REVIEW]),
+    ...configsOf(ROUTERS_OVER_MODELS, slottedModelLists(), [
+      CROSS_FAMILY_MODE_REVIEW,
+      SINGLE_FAMILY_REVIEW,
+    ]),
+    ...configsOf(ROUTERS_UNDER_POLICIES, MODELS_UNDER_POLICIES, reviewsOf()),
+    ...MISPLACED_CONFIGS,
+  ];
+  const configTexts = distinct(
+    configs.map((config) => JSON.stringify(config)),
+    (text) => text,
+  );
+  return configTexts.flatMap((configText) =>
+    AUTHORS.flatMap((author) => PATHS.map((path) => ({ configText, author, path }))),
+  );
+}
+
+const roleScenarios = roleScenariosOf();
+
+function expectedRole(scenario: RoleScenario): unknown {
+  return oracleRole(JSON.parse(scenario.configText), scenario.author, scenario.path);
+}
+
+test(`chooseRole takes the oracle's role on all ${roleScenarios.length} scenarios`, (t) => {
+  const counts = oracleAnswerCounts(roleScenarios, expectedRole);
+  t.diagnostic(`chooseRole scenarios compared: ${roleScenarios.length}`);
+  t.diagnostic(`oracle answers: ${JSON.stringify(Object.fromEntries(counts))}`);
+  assertReached(counts, [
+    { refused: 'reviewer_not_allowed' },
+    { refused: 'review_role_unconfigured' },
+    { refused: 'author_family_unknown' },
+    { role: 'review' },
+    { role: 'review-of-claude' },
+    { role: 'review-of-codex' },
+  ]);
+  const differences = differencesOf(roleScenarios, {
+    describe: (scenario) =>
+      `author ${scenario.author}, path ${scenario.path}, configuration ${scenario.configText}`,
+    expected: expectedRole,
+    actual: (scenario) =>
+      answerOf(() => ({
+        role: chooseRole(JSON.parse(scenario.configText), scenario.author, scenario.path),
+      })),
+  });
+  assertNoDifference(differences, roleScenarios.length);
 });

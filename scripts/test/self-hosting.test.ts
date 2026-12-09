@@ -18,6 +18,8 @@ import { evidenceSettings } from '../../packages/core/src/evidence.ts';
 import { executionSettings, verifyExecutionSettings } from '../../packages/core/src/execution.ts';
 import { observationSettings } from '../../packages/core/src/observation.ts';
 import { predicateById } from '../../packages/observer/src/predicates.ts';
+import { assignReview } from '../../packages/review/src/index.ts';
+import { candidate, inputOf } from '../../packages/review/test/support/world.ts';
 import { parseVerifyRecord } from '../../packages/schema/src/verify.ts';
 import { gateStageOf } from '../checked-gh.ts';
 import { checkGateStage } from '../pinned-gate.ts';
@@ -25,7 +27,9 @@ import {
   AUTHORS,
   authorFamily,
   choosePath,
+  chooseRole,
   LAST_ROUTE_ONLY_PIN,
+  NEUTRAL_ROLE,
   parsePin,
   reviewRole,
   slotStage,
@@ -47,8 +51,61 @@ test('the repository configuration loads and gives each author a reviewer of the
   assert.equal(config.router.route, 'api-first');
   assert.ok(config.router.maxBudgetUsd > 0);
   const raw: unknown = JSON.parse(text);
-  for (const author of ['claude', 'codex'] as const)
+  for (const author of ['claude', 'codex'] as const) {
     assert.equal(reviewRole(raw, author), AUTHORS[author].role);
+    assert.equal(chooseRole(raw, author, 'review'), NEUTRAL_ROLE);
+  }
+});
+
+test("the review command assigns the neutral role a reviewer of the other family for each author, as the starter's role", () => {
+  const text = read('temrax.config.json');
+  const raw: unknown = JSON.parse(text);
+  const config = resolveConfig({ project: text });
+  const assign = (author: 'claude' | 'codex', model: string, of = config) =>
+    assignReview(
+      inputOf({
+        role: chooseRole(raw, author, 'review'),
+        authors: {
+          candidate,
+          entries: [{ kind: 'author', family: authorFamily(raw, author), model }],
+        },
+      }),
+      of,
+    );
+  const outcome = (assignment: ReturnType<typeof assignReview>) =>
+    assignment.status === 'assigned'
+      ? {
+          role: assignment.role,
+          policy: assignment.policy,
+          eligible: assignment.eligible.map((entry) => [entry.profile.id, entry.disclosure]),
+        }
+      : { blocked: assignment.reason.code };
+  // A Claude author: only the OpenAI profile; the Anthropic one has the author's family.
+  assert.deepEqual(outcome(assign('claude', 'claude-opus-5-5')), {
+    role: 'review',
+    policy: 'other-family',
+    eligible: [['openai-review', null]],
+  });
+  // A Codex author: only the Anthropic profile.
+  assert.deepEqual(outcome(assign('codex', 'gpt-6.1-sol')), {
+    role: 'review',
+    policy: 'other-family',
+    eligible: [['anthropic-review', null]],
+  });
+  // Twin: without its family policy the role is blocked by the review command, and the starter
+  // refuses it before.
+  const document = JSON.parse(text);
+  document.review.familyPolicy = document.review.familyPolicy.filter(
+    (entry: { role: string }) => entry.role !== NEUTRAL_ROLE,
+  );
+  const unpoliced = resolveConfig({ project: JSON.stringify(document) });
+  assert.deepEqual(outcome(assign('claude', 'claude-opus-5-5', unpoliced)), {
+    blocked: 'role_without_policy',
+  });
+  assert.throws(
+    () => chooseRole(document, 'claude', 'review'),
+    (error: { code?: string }) => error.code === 'review_role_unconfigured',
+  );
 });
 
 test("the router's effect level equals the stage of its last stage record", () => {
@@ -153,14 +210,17 @@ test('configuration version 5 states the lean review rule, the approver and the 
   assert.deepEqual(review.familyPolicy, [
     { role: 'review-of-claude', policy: 'other-family' },
     { role: 'review-of-codex', policy: 'other-family' },
+    { role: 'review', policy: 'other-family' },
   ]);
+  assert.equal(review.familyMode, 'cross-family');
   // One review and one narrow round over the fixes; blockers and majors are fixed, minors listed.
   assert.equal(review.rounds, 2);
   assert.equal(review.shortCheck, true);
   assert.deepEqual(review.fixLevels, ['blocker', 'major']);
   assert.deepEqual(review.second.tags, []);
   assert.equal(review.acceptNonStrict, false);
-  // The roles the starter assigns are the router's, unchanged.
+  // Every role list of the router has a family policy: the authors' roles of the route path and
+  // the neutral role of the review path.
   assert.deepEqual(
     config.router.assignments.map((assignment) => assignment.role),
     review.familyPolicy.map((entry) => entry.role),
@@ -173,10 +233,10 @@ test('configuration version 5 states the lean review rule, the approver and the 
 test("review.required covers every shipped package's code and the enforcing tooling, and no test or doc", () => {
   const config = resolveConfig({ project: read('temrax.config.json') });
   const required = reviewSettings(config).required;
-  // One role: the required set is blind to the author (self-hosting.md, pin-8).
+  // One role, the neutral one the starter passes for every author (self-hosting.md, M7.R).
   assert.deepEqual(
     required.map((entry) => entry.role),
-    ['review-of-claude'],
+    [NEUTRAL_ROLE],
   );
   const paths = required[0]!.paths;
   assert.ok(Array.isArray(paths));
