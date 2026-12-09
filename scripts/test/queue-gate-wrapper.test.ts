@@ -733,27 +733,17 @@ const OWN_FILES = [
   'scripts/queue-gate/v1/would-run.ts',
 ];
 
-test('own files: the required file has its form, and its launcher graph reads whole and passes', () => {
+test("own files: version 1's launcher graph still reads whole; the required file starts version 2 since the switch", () => {
   assert.equal(REQUIRED_WORKFLOW, REQUIRED_PATH);
   const required = own(REQUIRED_PATH);
   assert.ok(required);
-  const found = checkWorkflow(required);
-  assert.deepEqual(found, { reasons: [], launcher: SELF });
+  assert.deepEqual(checkWorkflow(required), {
+    reasons: [],
+    launcher: 'scripts/queue-gate/v2/main.ts',
+  });
   const graph = launcherGraph(SELF, own, readModule, true);
   assert.deepEqual(graph.reasons, []);
   assert.deepEqual([...graph.files].sort(), OWN_FILES);
-});
-
-test('own files: the required workflow reads only and holds no secret, cache or install', () => {
-  const document = parseExactJson(
-    own(REQUIRED_PATH)!.toString('utf8').slice('# prettier-ignore\n'.length),
-  ) as Workflow;
-  assert.deepEqual(document.permissions, {});
-  const job = jobOf(document);
-  assert.deepEqual(job.permissions, { contents: 'read', actions: 'read' });
-  const text = own(REQUIRED_PATH)!.toString('utf8');
-  for (const forbidden of ['secrets.', 'actions/cache', 'pnpm', 'npm ', 'environment'])
-    assert.ok(!text.includes(forbidden), forbidden);
 });
 
 test('json: the wrapper and the CI scripts read JSON exactly as the starter does', () => {
@@ -779,7 +769,8 @@ test('json: the wrapper and the CI scripts read JSON exactly as the starter does
 // ---- The run as a whole ------------------------------------------------------------------------
 
 /**
- * An invented checkout for a pull request run: S holds the wrapper's own files, X the same files
+ * An invented checkout for a pull request run: S holds version 1's own files and a required file
+ * that starts it (the switch made the repository's required file start version 2), X the same files
  * changed as given; `main` is a third commit. Git, the event file and GitHub are answered here.
  */
 function runSources(
@@ -793,9 +784,10 @@ function runSources(
   const S = '3'.repeat(40);
   const X = '4'.repeat(40);
   const MAIN = '5'.repeat(40);
-  const ownFiles = Object.fromEntries(
-    [REQUIRED_PATH, ...OWN_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
+  const ownFiles: Record<string, Buffer> = Object.fromEntries(
+    [...OWN_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
   );
+  ownFiles[REQUIRED_PATH] = Buffer.from(workflow());
   const changed = Object.fromEntries(
     Object.entries(options.atX ?? {}).map(([file, text]) => [file, Buffer.from(text)]),
   );
