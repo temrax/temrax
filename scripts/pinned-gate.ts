@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, realpathSync } from 'node:fs';
+import { accessSync, constants, readFileSync, realpathSync, statSync } from 'node:fs';
 import { isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -463,7 +463,10 @@ function gitRun(input: LauncherInput, args: readonly string[]) {
   return { status: run.status, stdout: run.stdout ?? '' };
 }
 
-/** The pre-push hook of the records repository is the repository's own `.githooks`. */
+/**
+ * The pre-push hook of the records repository is the repository's own `.githooks`, with a
+ * `pre-push` entry Git runs: a file this process may execute (on Windows Git runs it as it is).
+ */
 function checkHooks(input: LauncherInput): void {
   const hooks = gitRun(input, ['rev-parse', '--path-format=absolute', '--git-path', 'hooks']);
   if (hooks.status !== 0) throw new PublishRefusal('hooks_inactive');
@@ -472,11 +475,13 @@ function checkHooks(input: LauncherInput): void {
   try {
     used = realpathSync(hooks.stdout.trim());
     own = realpathSync(join(input.repository, '.githooks'));
+    const entry = join(own, 'pre-push');
+    if (!statSync(entry).isFile()) throw new Error('no file');
+    accessSync(entry, constants.X_OK);
   } catch {
     throw new PublishRefusal('hooks_inactive');
   }
-  if (relative(own, used) !== '' || !existsSync(join(own, 'pre-push')))
-    throw new PublishRefusal('hooks_inactive');
+  if (relative(own, used) !== '') throw new PublishRefusal('hooks_inactive');
 }
 
 /** The tips of the published refs at `origin`, by exact name. */
@@ -518,7 +523,7 @@ function localTips(input: LauncherInput): ReadonlyMap<string, string> {
  */
 function pushTips(input: LauncherInput, tips: readonly RecordTip[]): string[] {
   const remote = remoteTips(input);
-  const specs: string[] = [];
+  const moves: { readonly ref: string; readonly commit: string }[] = [];
   for (const { ref, commit } of tips) {
     const there = remote.get(ref);
     if (commit === null) {
@@ -532,25 +537,25 @@ function pushTips(input: LauncherInput, tips: readonly RecordTip[]): string[] {
       gitRun(input, ['merge-base', '--is-ancestor', there, commit]).status !== 0
     )
       throw new PublishRefusal('remote_diverged');
-    specs.push(`${commit}:${ref}`);
+    moves.push({ ref, commit });
   }
-  if (specs.length > 0) {
+  if (moves.length > 0) {
+    // The source names the commit as an object, peeled: `^{commit}` can never be a ref name, so
+    // no local branch or tag named like the object can stand in for it.
     const pushed = gitRun(input, [
       'push',
       '--atomic',
       '--no-follow-tags',
       '--quiet',
       'origin',
-      ...specs,
+      ...moves.map(({ ref, commit }) => `${commit}^{commit}:${ref}`),
     ]);
     if (pushed.status !== 0) throw new PublishRefusal('push_refused');
     const after = remoteTips(input);
-    for (const spec of specs) {
-      const [commit, ref] = spec.split(':');
-      if (after.get(ref!) !== commit) throw new PublishRefusal('readback_mismatch');
-    }
+    for (const { ref, commit } of moves)
+      if (after.get(ref) !== commit) throw new PublishRefusal('readback_mismatch');
   }
-  return specs.map((spec) => spec.split(':')[1]!);
+  return moves.map(({ ref }) => ref);
 }
 
 /**

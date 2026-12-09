@@ -291,8 +291,10 @@ export function parsePushUpdates(input: string): PushUpdate[] {
 }
 
 /**
- * Commits the push destination itself advertises and that exist here. Local remote-tracking refs
- * prove nothing about the destination (a different push URL, stale refs).
+ * Commits the push destination itself advertises outside the record namespace and that exist here.
+ * Local remote-tracking refs prove nothing about the destination (a different push URL, stale
+ * refs), and a record commit at the destination proves nothing about a branch or tag: a new ref of
+ * those still has every such commit checked by the `noreply` rule.
  */
 function commitsKnownToDestination(destination: string): string[] {
   if (!destination || destination.startsWith('-')) {
@@ -306,7 +308,8 @@ function commitsKnownToDestination(destination: string): string[] {
   }
   const known = new Set<string>();
   for (const line of advertised.split(/\r?\n/)) {
-    const objectId = line.split('\t')[0] ?? '';
+    const [objectId = '', ref = ''] = line.split('\t');
+    if (ref.startsWith(RECORD_NAMESPACE)) continue;
     if (OBJECT_ID.test(objectId) && gitSucceeds(['cat-file', '-e', `${objectId}^{commit}`])) {
       known.add(objectId);
     }
@@ -350,6 +353,12 @@ function refusedUpdate(update: PushUpdate): Finding | undefined {
   return undefined;
 }
 
+/** The type of an object as Git names it (`commit`, `tag`, `tree`, `blob`). */
+function objectType(objectId: string): string {
+  if (!OBJECT_ID.test(objectId)) throw new HookBlocked('pushed object id not in its form');
+  return gitText(['cat-file', '-t', objectId]).trim();
+}
+
 /**
  * A push to a record ref: only the listed refs, never a deletion. Answers the store message of a
  * listed ref, a refusing finding, or `null` for a ref outside the record namespace.
@@ -380,8 +389,22 @@ export function checkPush(searchList: SearchList, destination: string, input: st
       continue;
     }
     if (ZERO_OBJECT_ID.test(update.localObjectId)) continue; // deletion: nothing is sent
+    // What is pushed must be a commit, or for a branch or tag a tag of one: a ref to a blob or a
+    // tree would bring content no commit check reads. A record ref takes a commit only.
+    const pushed = objectType(update.localObjectId);
+    const peelsToCommit =
+      pushed === 'tag' && gitSucceeds(['cat-file', '-e', `${update.localObjectId}^{commit}`]);
+    if (pushed !== 'commit' && (record !== null || !peelsToCommit)) {
+      findings.push(
+        pushRuleFinding(record === null ? 'object-not-commit' : 'record-commit-form', update),
+      );
+      continue;
+    }
     let range: string[];
-    if (ZERO_OBJECT_ID.test(update.remoteObjectId)) {
+    if (record !== null && ZERO_OBJECT_ID.test(update.remoteObjectId)) {
+      // A new record ref: every commit of its chain, also one the destination holds elsewhere.
+      range = [update.localObjectId];
+    } else if (ZERO_OBJECT_ID.test(update.remoteObjectId)) {
       knownCommits ??= commitsKnownToDestination(destination);
       range = [update.localObjectId, ...knownCommits.map((commit) => `^${commit}`)];
     } else {

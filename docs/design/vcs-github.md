@@ -174,20 +174,22 @@ is passed through.
    included.
 6. **The records are published** ([published records](published-records.md)). A pin whose commit
    holds no `packages/cli/src/gate-records.ts` publishes nothing (`pin_unsupported`). Otherwise:
-   - the records repository's hooks path must be its own `.githooks` with a `pre-push` entry
-     (`hooks_inactive`);
+   - the records repository's hooks path must be its own `.githooks` with a `pre-push` entry that
+     is a file the launcher may execute, so Git runs it (`hooks_inactive`);
    - the pinned `temrax gate records` runs with an argument list the launcher builds (repository,
      its name, the pull request, the base of step 1, the expected head, the contract, Git); the last
      line of its output (the text after the last line end, one final line end not counted) is read
      exactly: exit 0, `checked`, and exactly the four record refs of the pre-push hook's list in
      order, each with an object ID or `null`, and no other field in a tip. A refusal of the command
-     is `records_refused` with its code: exit 1 with `outcome: refused` and a reason code, or exit 3
-     with the command line's refusal code. Anything else, a refusal without a readable code
-     included, is `answer_unreadable`;
+     is `records_refused` with its code, in exactly two forms: exit 1 with `subcommand: records`,
+     `outcome: refused` and a `reason` whose `code` is an identifier; or exit 3 with the command
+     line's refusal line (`command: gate`, no `subcommand`, a `refusal` code). Anything else, a
+     refusal without a readable code or with another exit included, is `answer_unreadable`;
    - `origin`'s tips of the four refs are listed by exact name; a remote tip the local tip did not
      grow from, or a remote store beside an empty local one, is `remote_diverged`;
    - the tips `origin` does not hold yet are pushed by commit, all or none
-     (`git push --atomic --no-follow-tags`), never forced, through the pre-push hook; a refused push
+     (`git push --atomic --no-follow-tags`, each as `<commit>^{commit}:<ref>`, a source no local ref
+     name can stand in for), never forced, through the pre-push hook; a refused push
      is `push_refused`, and the remote is read back (`readback_mismatch`);
    - the local tips are read again: a store that moved meanwhile, such as a review written between
      the check and the enqueue, is checked and published once more, and if it moved again it is
