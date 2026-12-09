@@ -234,6 +234,14 @@ This **would-run check** has three parts, and none of them executes Q's code ins
      commit;
    - the configuration: readable as JSON, with the stage plan records the wrapper itself reads.
 
+**The trusted source of parts 1 and 2.** Parts 1 and 2 compare with the wrapper of the run's own
+source commit, which is B under the branch pin. Under the owner's repoint the active entry pins a
+commit P, and subject check 2 has confirmed that the run's `GITHUB_WORKFLOW_SHA` is P. Then the two
+parts compare with P instead of B: a group commit may change the required file and the wrapper's
+files only by making them equal, byte for byte, to P's. That group commit is the repair. It needs no
+shadow, because the run checking it is P's wrapper running on that very group commit. The
+authority is the entry, which only the owner can set.
+
 **What the would-run check cannot exclude**, disclosed: a failure that shows only at run time and
 that the shadow's run did not meet. That covers a launcher path that depends on a later pull
 request's content, a change of the runner image or of GitHub's own validation, and a run that fails
@@ -252,7 +260,9 @@ repository workflow again.
 1. The architect holds every submit until the queue is empty.
 2. The owner repoints the rule entry to a repair commit: a branch with the repaired wrapper, pinned
    to that commit.
-3. The repair pull request gets a new push (fact 10), lands, and restores `main`.
+3. The repair pull request makes `main`'s required file and wrapper files equal to the repair
+   commit's, which the would-run check admits under the repoint. It gets a new push (fact 10),
+   lands, and restores `main`.
 4. With an empty queue, the owner returns the entry to the branch pin on `main`.
 
 Every other pull request head needs a new push after each of the two rule changes.
@@ -279,8 +289,9 @@ The way back becomes:
 
 1. With an empty queue, the owner removes the entry.
 2. The repair is a rule pull request that also lowers the record `queue-gate` to `observing`. Its
-   own configuration then accepts S0 at admission
-   ([Switching the required set](#switching-the-required-set)), and it lands under `ci-gate` alone.
+   own configuration then accepts S0 at admission, and it enters the queue by the recovery submit
+   ([Switching the required set](#switching-the-required-set), item 5). It lands under `ci-gate`
+   alone.
 3. With an empty queue, the owner adds the entry again.
 4. The record returns to `required` only by a later rule pull request, on the owner's word.
 
@@ -381,7 +392,8 @@ the pull request of this note.
    **Fresh heads.** A rule change does not re-evaluate an existing pull request head (fact 10), so a
    ready pull request has no run of the changed set at its head. Before its submit, every such
    pull request gets a new push (merging `main`, or an empty commit). `pr submit` and the launcher
-   wait for its pull request stage run (row M7.1) and refuse without it, nothing enqueued.
+   wait for the pull request stage run that the active rules require (row M7.1), and refuse without
+   it, with nothing enqueued.
 2. **Two accepted sets.** `queueProblem` (the admission of every pull request and `main-audit`)
    checks the active rules of `main` by name and source. Row M7.1 teaches it two sets, chosen by the
    stage plan record `queue-gate`. Admission is the candidate's own `ci.yml`, a tripwire and no
@@ -409,8 +421,26 @@ the pull request of this note.
    - Without a good pin: merges stay blocked. The owner may remove the entry with an empty queue,
      which lowers the protection and is named in the pull request that follows. That rule pull
      request lowers the record to `observing`. Its own configuration then accepts S0, so its
-     admission passes, and it lands under `ci-gate` alone. `main-audit` is red from the removal
-     until it lands.
+     admission passes; it enters the queue by the recovery submit (item 5) and lands under
+     `ci-gate` alone. `main-audit` is red from the removal until it lands.
+
+5. **The recovery submit, owner-authorized.** It applies only while two things hold: the active
+   rules of `main` are S0 although the base selects `queue-gate` `required`, which only the owner's
+   removal of the entry produces; and the pull request is a rule pull request whose change lowers
+   that record to `observing`, a repair included. The owner's word for the removal is recorded in
+   that pull request.
+   - The submit and the launcher wait for what the active rules require. With no `workflows` entry
+     they wait for the admission `ci-gate` alone, and the fresh-head rule asks for no run of the
+     required workflow.
+   - If B's pin is known and supported, the launcher runs the preliminary local judgement at that
+     pin. A local reason of the queue path (below) stops it, and otherwise it enqueues. No run of
+     the queue gate follows.
+   - If B's pin is unknown or broken, the launcher refuses as today. The pull request then enters
+     the queue through the platform's own enqueue, done by the owner, as the launcher's note
+     describes for an unknown pin ([vcs-github](vcs-github.md), "The launcher of the own gate"),
+     and this is recorded in the pull request.
+   - Either way the delivery lands outside the merge guarantee. Raising the record again is a later
+     rule pull request on the owner's word.
 
 ## Local and server responsibility
 
