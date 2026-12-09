@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "kind": "contract-choice",
+  "repository": "toy-org/toy-repo",
+  "pullRequest": 7,
+  "head": "2222222222222222222222222222222222222222",
+  "contract": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+}

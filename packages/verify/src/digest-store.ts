@@ -6,6 +6,7 @@
 import { sha256 } from './canonical.ts';
 import {
   blobBytes,
+  commitContents,
   decodeText,
   gitText,
   objectIdPattern,
@@ -130,6 +131,66 @@ export async function checkStoreHistory(
     if (commit === tip) continue;
     for (const [digest, blob] of await listStoreEntries(store, commit, broken))
       if (entries.get(digest) !== blob) throw new VerifyRefusal(broken);
+  }
+}
+
+// Author and committer of every store commit: the fixed identity of `git.ts`, at any time and
+// time zone Git writes.
+const storeSignature =
+  /^Temrax verify <verify@temrax\.invalid> (?:0|[1-9][0-9]{0,15}) [+-][0-9]{4}$/u;
+
+/**
+ * The parent a raw commit in the store form names (`null` for the first commit of a chain), or
+ * `undefined` when it is no store commit: `tree`, at most one `parent`, `author` and `committer`
+ * with the store's identity, then exactly `message` and its line end. Any other header (a
+ * signature, an encoding) or text makes it another commit.
+ */
+function storeCommitParent(text: string, message: string): string | null | undefined {
+  const end = text.indexOf('\n\n');
+  if (end < 0 || text.slice(end + 2) !== `${message}\n`) return undefined;
+  const headers = text.slice(0, end).split('\n');
+  const named = (line: string | undefined, name: string, form: RegExp) =>
+    line !== undefined && line.startsWith(`${name} `) && form.test(line.slice(name.length + 1));
+  const parent = named(headers[1], 'parent', objectIdPattern) ? headers[1]!.slice(7) : null;
+  const people = headers.slice(parent === null ? 1 : 2);
+  const inForm =
+    named(headers[0], 'tree', objectIdPattern) &&
+    people.length === 2 &&
+    named(people[0], 'author', storeSignature) &&
+    named(people[1], 'committer', storeSignature);
+  return inForm ? parent : undefined;
+}
+
+/**
+ * Checks the form of every commit the tip reaches, the form a store is published in: a tree, at
+ * most one parent (so the history is one chain), the store's fixed identity as author and
+ * committer, and exactly `message`; nothing else. The chain is followed by the parents the raw
+ * commits name, so a walk Git cut short (a shallow boundary) breaks the store instead of hiding a
+ * commit: each listed commit's parent must be the next one listed, and the last has none.
+ * Together with `checkStoreHistory` and the store's reader, a published chain then holds the
+ * store's records and nothing else.
+ */
+export async function checkStoreChain(
+  store: DigestStore,
+  tip: string,
+  message: string,
+  broken: BrokenStore,
+): Promise<void> {
+  const listing = await gitText(store, ['rev-list', '--topo-order', tip]);
+  const commits = listing.split('\n').filter((line) => line.length > 0);
+  if (commits[0] !== tip || !commits.every((commit) => objectIdPattern.test(commit)))
+    throw new VerifyRefusal(broken);
+  const contents = await commitContents(store, commits);
+  for (const [index, commit] of commits.entries()) {
+    let text: string;
+    try {
+      text = decodeText(contents.get(commit)!);
+    } catch {
+      throw new VerifyRefusal(broken);
+    }
+    const parent = storeCommitParent(text, message);
+    if (parent === undefined || parent !== (commits[index + 1] ?? null))
+      throw new VerifyRefusal(broken);
   }
 }
 

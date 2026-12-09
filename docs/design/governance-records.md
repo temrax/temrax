@@ -12,9 +12,10 @@ adds them merges; a change is a new version beside it.
 
 ## Reader
 
-`@temrax/schema/governance` holds the types, the four schemas and one exact reader,
-`parseGovernanceRecord(text, kind)`, with `kind` one of `verdict`, `role-result`, `acceptance` and
-`gate-decision`. It reads in the order of the verify records' reader:
+`@temrax/schema/governance` holds the types, the schemas and one exact reader,
+`parseGovernanceRecord(text, kind)`, with `kind` one of `verdict`, `role-result`, `acceptance`,
+`gate-decision` and `contract-choice` (the fifth kind, from the
+[published records](published-records.md)). It reads in the order of the verify records' reader:
 
 1. Text above 8 MiB of UTF-8 is `invalid_document`; text that is no JSON (a leading byte order
    mark included) is `invalid_json`; a duplicate key in one object or the key `__proto__`,
@@ -168,15 +169,24 @@ Rules:
 - `decision` is `merge` or `would-merge` exactly when `reasons` is empty, and then `inputs.verify` is
   not `null`.
 
+## 5. `contract-choice`
+
+The contract the operator names for one pull request head in stage 1a of the queue gate:
+`repository`, `pullRequest` (positive), `head` (object ID) and `contract` (digest), and no rule
+beyond the forms. It names no account and no model. Its schema, and the `record-tips` form beside
+it, are compiled from `packages/schema/src/published-schemas.ts`; the
+[published records](published-records.md) note describes both.
+
 ## Where the records live
 
 The review and gate packages write the records into local Git refs in the form of the verify stores:
 a commit chain whose tree holds one blob per record, named by the digest of its canonical bytes,
 moved by compare-and-set and only ever added to. One chain per kind, at fixed refs in this version:
-`refs/temrax/verdicts`, `refs/temrax/results`, `refs/temrax/acceptances` and `refs/temrax/decisions`
-(`governanceRefs`). A writer refuses when one of them collides with a configured evidence ref or the
-observation namespace's ref root (`collidingGovernanceRefs`). The records stay local; publishing
-them is a later decision.
+`refs/temrax/verdicts`, `refs/temrax/results`, `refs/temrax/acceptances`, `refs/temrax/decisions`
+and `refs/temrax/choices` (`governanceRefs`). A writer refuses when one of them collides with a
+configured evidence ref or the observation namespace's ref root (`collidingGovernanceRefs`). Which
+of them are published for the gate in the merge queue run, and in which form, is the
+[published records](published-records.md) note; the acceptances and the decisions stay local.
 
 ## `doctor`
 
@@ -195,5 +205,6 @@ family, come with the assignment of the review package.
 Claim 8 per kind: the valid example reads, version 2 is `unsupported_version`, an invalid twin is
 refused; every structural mutation, every bound one past its limit and every rule above has a case.
 A counter-test with an oracle written only from this note, by a separate author, decides a matrix
-of records of all four kinds independently. The `doctor` check has a probe with a faulty role list
+of records of the first four kinds independently; the contract choice has its claim 8 cases beside
+the published records. The `doctor` check has a probe with a faulty role list
 and its twin.

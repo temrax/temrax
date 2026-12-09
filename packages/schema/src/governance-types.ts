@@ -2,7 +2,8 @@
  * The records review and the gate decide from (REQ-GATE-003): records only, never comment text.
  * Each kind has its own schema and version; `docs/design/governance-records.md` describes them.
  */
-export type GovernanceRecordKind = 'verdict' | 'role-result' | 'acceptance' | 'gate-decision';
+export type GovernanceRecordKind =
+  'verdict' | 'role-result' | 'acceptance' | 'gate-decision' | 'contract-choice';
 export type ReadProfile = 'strict' | 'non-strict';
 export type Billing = 'api' | 'subscription';
 
@@ -162,11 +163,33 @@ export interface GateDecision {
   /** Sorted by code, role, surface and record; empty exactly for a merge. */
   readonly reasons: readonly BlockReason[];
 }
+/**
+ * The contract the operator names for one pull request head (stage 1a of the queue gate,
+ * `docs/design/published-records.md`). It names no account and no model.
+ */
+export interface ContractChoice {
+  readonly schemaVersion: 1;
+  readonly kind: 'contract-choice';
+  readonly repository: string;
+  readonly pullRequest: number;
+  /** The pull request head the choice is for. */
+  readonly head: string;
+  /** SHA-256 of the contract head the operator names. */
+  readonly contract: string;
+}
 export interface GovernanceRecords {
   readonly verdict: Verdict;
   readonly 'role-result': RoleResult;
   readonly acceptance: Acceptance;
   readonly 'gate-decision': GateDecision;
+  readonly 'contract-choice': ContractChoice;
+}
+/** The tip a run read of each published store, by ref; sorted by ref, one object ID length. */
+export interface RecordTips {
+  readonly schemaVersion: 1;
+  readonly kind: 'record-tips';
+  readonly repository: string;
+  readonly tips: readonly { readonly ref: string; readonly commit: string }[];
 }
 export type GovernanceRecord = GovernanceRecords[GovernanceRecordKind];
 export type GovernanceRecordRefusalCode =
