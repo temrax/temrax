@@ -231,10 +231,39 @@ is passed through.
 5. The pinned `temrax gate --vcs github` runs. Its output line and exit are recorded; an observing
    gate never blocks, so the enqueue follows whatever it answered, a gate that could not start
    included.
-6. The expected head is enqueued with `expectedHeadOid`; an answer that names a queue entry (its ID)
+6. **The records are published** ([published records](published-records.md)). A pin whose commit
+   holds no `packages/cli/src/gate-records.ts` publishes nothing (`pin_unsupported`). Otherwise:
+   - the records repository's hooks path, as Git names it (only its line end removed), must be its
+     own `.githooks` with a `pre-push` entry that is a file the launcher may execute, so Git runs
+     it (`hooks_inactive`);
+   - the pinned `temrax gate records` runs with an argument list the launcher builds (repository,
+     its name, the pull request, the base of step 1, the expected head, the contract, Git); the last
+     line of its output (the text after the last line end, one final line end not counted) is read
+     exactly: exit 0, `checked`, and exactly the four record refs of the pre-push hook's list in
+     order, each with an object ID or `null`, and no other field in a tip. A refusal of the command
+     is `records_refused` with its code, in exactly two forms: exit 1 with `subcommand: records`,
+     `outcome: refused` and a `reason` whose `code` is an identifier; or exit 3 with the command
+     line's refusal line (`command: gate`, no `subcommand`, a `refusal` code). Anything else, a
+     refusal without a readable code or with another exit included, is `answer_unreadable`;
+   - every answered tip must be a commit itself, never a tag that would peel to one
+     (`tip_not_commit`);
+   - `origin`'s tips of the four refs are listed by exact name; a remote tip the local tip did not
+     grow from, or a remote store beside an empty local one, is `remote_diverged`;
+   - the tips `origin` does not hold yet are pushed by commit, all or none
+     (`git push --atomic --no-follow-tags`, each as `<commit>^{commit}:<ref>`, a source no local ref
+     name can stand in for), never forced, through the pre-push hook; a refused push
+     is `push_refused`, and the remote is read back (`readback_mismatch`);
+   - the local tips are read again: a store that moved meanwhile, such as a review written between
+     the check and the enqueue, is checked and published once more, and if it moved again it is
+     `records_moved`.
+
+   The push and the remote listings run with the user's own Git configuration, which holds the
+   credentials of `origin`. In this stage the outcome is recorded and never stops the enqueue.
+
+7. The expected head is enqueued with `expectedHeadOid`; an answer that names a queue entry (its ID)
    confirms it, and any other answer exits 2 without reporting an enqueue (the call was sent: read
-   the queue before any retry). The output is one JSON line: pin, base, the gate's line and exit, and
-   the submit's exit.
+   the queue before any retry). The output is one JSON line: pin, base, the gate's line and exit,
+   the records' outcome, and the submit's exit.
 
 Exit codes: 3 for a refusal of steps 1 to 3, with nothing written and no gate run; otherwise the
 submit's: 0 enqueued, or nothing to change (merged, or queued at the expected head; no gate runs);
@@ -245,8 +274,10 @@ and no gate run; the exit of the failed call when marking ready or enqueuing fai
 
 External, read exactly: GitHub's answers (GraphQL and REST text), the arguments, files (the pin
 record and configuration at the base, the contract), Git (the base's blobs, the tool checkout, the
-tags at `origin`, the records repository) and the exits of `gh`, Git and the gate. Internal, trusted
-and out of scope: values between Temrax modules, such as the gate's answer and the adapter's.
+tags at `origin`, the records repository, its hooks path, the record tips at `origin`) and the exits
+of `gh`, Git, the gate and the records command, and the records command's output line. Internal,
+trusted and out of scope: values between Temrax modules, such as the gate's answer and the
+adapter's.
 
 For the queue read: external, read exactly, are the exit of `gh` and the GraphQL text; Git is the
 gate's check 6. Internal, trusted and out of scope, are Q, B and `expected` (their form is checked)

@@ -1,7 +1,10 @@
 // What each hook checks. Every function returns findings; preconditions that fail throw
 // HookBlocked. File content is read by object id, so a path never needs quoting or parsing.
+import { createHash } from 'node:crypto';
+
 import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
 import { HookBlocked, gitBytes, gitConfigValue, gitSucceeds, gitText } from './process.ts';
+import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
 import { scanText, type Finding, type SearchList } from './search-list.ts';
 
 const ZERO_OBJECT_ID = /^0+$/;
@@ -113,13 +116,18 @@ function isAllowedAddress(address: string): boolean {
   return NOREPLY_ADDRESS.test(address) || address.toLowerCase() === GITHUB_SERVICE_ADDRESS;
 }
 
+/** What a pushed commit's metadata must satisfy, beside the content checks every commit gets. */
+interface CommitCheck {
+  check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[];
+}
+
 /**
  * Author and committer address: each must be a GitHub `noreply` address (or GitHub's service
  * address), and each is scanned like any text. The author's own configured address carries the
  * account login and id, which identity metadata may show; for that one address the private rules
  * are skipped, the general rules and gitleaks still apply.
  */
-class IdentityCheck {
+class IdentityCheck implements CommitCheck {
   private readonly searchList: SearchList;
   private readonly generalOnly: SearchList;
   private readonly ownAddress: string | undefined;
@@ -157,6 +165,62 @@ class IdentityCheck {
   }
 }
 
+const STORE_SIGNATURE =
+  /^Temrax verify <verify@temrax\.invalid> (?:0|[1-9][0-9]{0,15}) [+-][0-9]{4}$/;
+const STORE_ENTRY = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/;
+
+/** A tree entry of a record store: a regular blob named by the SHA-256 of its own bytes. */
+function isStoreEntry(entry: string): boolean {
+  const match = STORE_ENTRY.exec(entry);
+  if (!match) return false;
+  const digest = createHash('sha256').update(gitBytes(['cat-file', 'blob', match[1]!]));
+  return digest.digest('hex') === match[2];
+}
+
+/**
+ * A commit of a record ref is in its store's form: a tree, at most one parent, the stores' fixed
+ * identity as author and committer, exactly the store's message, and a tree of regular blobs, each
+ * named by the SHA-256 of its bytes. Its content is scanned like every other commit's.
+ */
+class RecordCommitCheck implements CommitCheck {
+  private readonly ref: string;
+  private readonly message: string;
+
+  constructor(ref: string, message: string) {
+    this.ref = ref;
+    this.message = message;
+  }
+
+  check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
+    const raw = gitText(['cat-file', 'commit', commit]);
+    gitleaks.add(`${STORE_NAME} ${STORE_ADDRESS}`, `author or committer of ${label}`);
+    const end = raw.indexOf('\n\n');
+    const headers = end < 0 ? [] : raw.slice(0, end).split('\n');
+    const named = (line: string | undefined, name: string, form: RegExp) =>
+      line !== undefined && line.startsWith(`${name} `) && form.test(line.slice(name.length + 1));
+    const people = named(headers[1], 'parent', OBJECT_ID) ? headers.slice(2) : headers.slice(1);
+    const tree = gitText(['ls-tree', '-z', '--full-tree', commit]).split('\0').filter(Boolean);
+    const inForm =
+      end >= 0 &&
+      raw.slice(end + 2) === `${this.message}\n` &&
+      named(headers[0], 'tree', OBJECT_ID) &&
+      people.length === 2 &&
+      named(people[0], 'author', STORE_SIGNATURE) &&
+      named(people[1], 'committer', STORE_SIGNATURE) &&
+      tree.every(isStoreEntry);
+    if (inForm) return [];
+    return [
+      {
+        list: 'push',
+        rule: 'rule record-commit-form',
+        ruleClass: 'push',
+        place: `commit ${label} of a record ref`,
+        name: this.ref,
+      },
+    ];
+  }
+}
+
 /** Tracks what was already scanned, so a range scan reads each name and blob pair once. */
 class ScanMemory {
   private readonly seen = new Set<string>();
@@ -174,7 +238,7 @@ function checkCommit(
   searchList: SearchList,
   commit: string,
   memory: ScanMemory,
-  identity: IdentityCheck,
+  identity: CommitCheck,
   gitleaks: GitleaksBatch,
 ): Finding[] {
   const label = commit.slice(0, 12);
@@ -195,12 +259,15 @@ function checkCommit(
   return findings;
 }
 
-function checkCommitRange(searchList: SearchList, range: readonly string[]): Finding[] {
+function checkCommitRange(
+  searchList: SearchList,
+  range: readonly string[],
+  identity: CommitCheck = new IdentityCheck(searchList),
+): Finding[] {
   const commits = gitText(['rev-list', ...range])
     .split(/\r?\n/)
     .filter(Boolean);
   const memory = new ScanMemory();
-  const identity = new IdentityCheck(searchList);
   const gitleaks = new GitleaksBatch();
   const findings = commits.flatMap((commit) =>
     checkCommit(searchList, commit, memory, identity, gitleaks),
@@ -224,8 +291,10 @@ export function parsePushUpdates(input: string): PushUpdate[] {
 }
 
 /**
- * Commits the push destination itself advertises and that exist here. Local remote-tracking refs
- * prove nothing about the destination (a different push URL, stale refs).
+ * Commits the push destination itself advertises outside the record namespace and that exist here.
+ * Local remote-tracking refs prove nothing about the destination (a different push URL, stale
+ * refs), and a record commit at the destination proves nothing about a branch or tag: a new ref of
+ * those still has every such commit checked by the `noreply` rule.
  */
 function commitsKnownToDestination(destination: string): string[] {
   if (!destination || destination.startsWith('-')) {
@@ -239,7 +308,8 @@ function commitsKnownToDestination(destination: string): string[] {
   }
   const known = new Set<string>();
   for (const line of advertised.split(/\r?\n/)) {
-    const objectId = line.split('\t')[0] ?? '';
+    const [objectId = '', ref = ''] = line.split('\t');
+    if (ref.startsWith(RECORD_NAMESPACE)) continue;
     if (OBJECT_ID.test(objectId) && gitSucceeds(['cat-file', '-e', `${objectId}^{commit}`])) {
       known.add(objectId);
     }
@@ -283,26 +353,105 @@ function refusedUpdate(update: PushUpdate): Finding | undefined {
   return undefined;
 }
 
+/** The parents a raw commit names in its headers, in order. */
+function rawParents(commit: string): string[] {
+  const raw = gitText(['cat-file', 'commit', commit]);
+  const end = raw.indexOf('\n\n');
+  const headers = (end < 0 ? raw : raw.slice(0, end)).split('\n');
+  return headers.filter((line) => line.startsWith('parent ')).map((line) => line.slice(7));
+}
+
+/**
+ * Whether the commits of `range` form one unbroken chain from `tip` by the parents their raw
+ * objects name: the first listed is `tip`, each listed commit's one parent is the next one listed,
+ * and the last one's is `oldTip` (none for a new ref). Git's walk stops at a shallow boundary; the
+ * raw parents do not.
+ */
+function isWholeChain(range: readonly string[], tip: string, oldTip: string | null): boolean {
+  const commits = gitText(['rev-list', '--topo-order', ...range])
+    .split(/\r?\n/)
+    .filter(Boolean);
+  if (commits[0] !== tip) return false;
+  return commits.every((commit, index) => {
+    const parents = rawParents(commit);
+    const expected = commits[index + 1] ?? oldTip;
+    return expected === null
+      ? parents.length === 0
+      : parents.length === 1 && parents[0] === expected;
+  });
+}
+
+/** The type of an object as Git names it (`commit`, `tag`, `tree`, `blob`). */
+function objectType(objectId: string): string {
+  if (!OBJECT_ID.test(objectId)) throw new HookBlocked('pushed object id not in its form');
+  return gitText(['cat-file', '-t', objectId]).trim();
+}
+
+/**
+ * A push to a record ref: only the listed refs, never a deletion. Answers the store message of a
+ * listed ref, a refusing finding, or `null` for a ref outside the record namespace.
+ */
+function recordUpdate(update: PushUpdate): { readonly message: string } | Finding | null {
+  if (!update.remoteRef.startsWith(RECORD_NAMESPACE)) return null;
+  const message = RECORD_REFS.get(update.remoteRef);
+  if (message === undefined) return pushRuleFinding('record-ref-unlisted', update);
+  if (ZERO_OBJECT_ID.test(update.localObjectId))
+    return pushRuleFinding('record-ref-deletion', update); // the stores only grow
+  return { message };
+}
+
 /** pre-push: ref names, push rules, and every commit the destination does not have yet. */
 export function checkPush(searchList: SearchList, destination: string, input: string): Finding[] {
   const findings: Finding[] = [];
   let knownCommits: string[] | undefined;
   for (const update of parsePushUpdates(input)) {
     findings.push(...checkRefNames(searchList, update));
+    const record = recordUpdate(update);
+    if (record !== null && 'rule' in record) {
+      findings.push(record);
+      continue;
+    }
     const refusal = refusedUpdate(update);
     if (refusal) {
       findings.push(refusal);
       continue;
     }
     if (ZERO_OBJECT_ID.test(update.localObjectId)) continue; // deletion: nothing is sent
+    // What is pushed must be a commit, or for a branch or tag a tag of one: a ref to a blob or a
+    // tree would bring content no commit check reads. A record ref takes a commit only.
+    const pushed = objectType(update.localObjectId);
+    const peelsToCommit =
+      pushed === 'tag' && gitSucceeds(['cat-file', '-e', `${update.localObjectId}^{commit}`]);
+    if (pushed !== 'commit' && (record !== null || !peelsToCommit)) {
+      findings.push(
+        pushRuleFinding(record === null ? 'object-not-commit' : 'record-commit-form', update),
+      );
+      continue;
+    }
     let range: string[];
-    if (ZERO_OBJECT_ID.test(update.remoteObjectId)) {
+    if (record !== null && ZERO_OBJECT_ID.test(update.remoteObjectId)) {
+      // A new record ref: every commit of its chain, also one the destination holds elsewhere.
+      range = [update.localObjectId];
+    } else if (ZERO_OBJECT_ID.test(update.remoteObjectId)) {
       knownCommits ??= commitsKnownToDestination(destination);
       range = [update.localObjectId, ...knownCommits.map((commit) => `^${commit}`)];
     } else {
       range = [`${update.remoteObjectId}..${update.localObjectId}`];
     }
-    findings.push(...checkCommitRange(searchList, range));
+    // The commits a record ref's update adds must be its whole chain down to the old tip (or to the
+    // first commit), by the parents the raw commits name: a walk Git cuts short at a shallow
+    // boundary would leave a commit unchecked.
+    if (record !== null) {
+      const oldTip = ZERO_OBJECT_ID.test(update.remoteObjectId) ? null : update.remoteObjectId;
+      if (!isWholeChain(range, update.localObjectId, oldTip)) {
+        findings.push(pushRuleFinding('record-commit-form', update));
+        continue;
+      }
+    }
+    // A record ref's commits carry the stores' identity and message instead of a noreply address.
+    const identity =
+      record === null ? undefined : new RecordCommitCheck(update.remoteRef, record.message);
+    findings.push(...checkCommitRange(searchList, range, identity));
   }
   return findings;
 }

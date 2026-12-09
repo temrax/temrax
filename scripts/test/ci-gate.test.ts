@@ -31,6 +31,8 @@ import { MAX_PARTS } from '../ci/windows-parts.ts';
 const SHA = 'a'.repeat(40);
 const HEAD = 'b'.repeat(40);
 const BASE = 'c'.repeat(40);
+const REPOSITORY_ID = 1101;
+const AUDIT = { repositoryId: REPOSITORY_ID, stage: 'observing', use: 'audit' } as const;
 
 const QUEUE_RULES = [
   { type: 'pull_request', parameters: {} },
@@ -50,7 +52,12 @@ const TREE: RepositoryTree = {
     'packages/toy/src/toy.ts',
     'packages/toy/test/toy.test.ts',
   ],
-  read: (path) => (path === 'test/glossary.test.mjs' ? "readFileSync('../docs/glossary.md')" : ''),
+  read: (path) =>
+    path === 'test/glossary.test.mjs'
+      ? "readFileSync('../docs/glossary.md')"
+      : path === 'temrax.config.json'
+        ? '{"delivery":{"stages":[]}}'
+        : '',
 };
 
 const LEGACY_RULES = [
@@ -99,6 +106,7 @@ function pullRequestEvent(overrides: Record<string, unknown> = {}): PlanInput {
   return {
     eventName: 'pull_request',
     sha: SHA,
+    repositoryId: REPOSITORY_ID,
     event: {
       pull_request: {
         number: 7,
@@ -115,6 +123,7 @@ function mergeGroupEvent(group: Record<string, unknown> = {}): PlanInput {
   return {
     eventName: 'merge_group',
     sha: SHA,
+    repositoryId: REPOSITORY_ID,
     event: {
       merge_group: { head_sha: SHA, base_sha: BASE, base_ref: 'refs/heads/main', ...group },
     },
@@ -229,10 +238,10 @@ test('plan: without a proven queue ruleset a pull request run is refused, so not
     { rules: QUEUE_RULES },
   ];
   for (const rules of unproven) {
-    assert.notEqual(queueProblem(rules), undefined);
+    assert.notEqual(queueProblem(rules, AUDIT), undefined);
     await assert.rejects(plan(pullRequestEvent(), sources({ rules })), PlanRefused);
   }
-  assert.equal(queueProblem(QUEUE_RULES), undefined);
+  assert.equal(queueProblem(QUEUE_RULES, AUDIT), undefined);
 });
 
 test('admission: only an open, ready pull request into main at the head of the run', () => {

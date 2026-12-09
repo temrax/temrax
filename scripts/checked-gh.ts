@@ -120,6 +120,12 @@ export interface GhSeams {
   readAdmissionRuns(head: string, target: Target): string;
   /** The jobs of the latest attempt of one workflow run (REST), raw. */
   readRunJobs(runId: number, target: Target): string;
+  /** The active rules of `main` (REST `rules/branches/main`), raw. */
+  readActiveRules(target: Target): string;
+  /** The repository itself (REST `repos/{repository}`), raw; read only for its numeric ID. */
+  readRepository(target: Target): string;
+  /** Every workflow run on `pull_request` for one head commit (REST `actions/runs`), raw. */
+  readPullRequestRuns(head: string, target: Target): string;
   /** Waits; only `pr submit` waits, for its admission run. */
   sleep(milliseconds: number): void;
   now(): number;
@@ -772,6 +778,238 @@ function awaitAdmission(submit: Submit, state: SubmitState, target: Target, seam
   }
 }
 
+// ---- pr submit: the pull request stage of the required workflows ---------------------------
+//
+// A workflow that an organisation ruleset requires also runs on the pull request, from its pinned
+// source, and GitHub refuses the enqueue while that run is red or still running. Such a run carries
+// a workflow ID of its own below `actions/required_workflows/`, which `/actions/workflows/<id>` does
+// not answer, so it is found in the repository's run list by that URL and its path, and judged by
+// its jobs. A rule change does not run the workflow for a head pushed before it: such a head finds
+// no run, and the submit refuses until a new push.
+
+/** One `workflows` entry of the active rules of `main`. */
+export interface RequiredWorkflowEntry {
+  readonly path: string;
+  readonly repositoryId: number;
+  readonly ref: string;
+  readonly sha: string | null;
+}
+
+const WORKFLOW_ENTRY_KEYS = ['path', 'ref', 'repository_id', 'sha'];
+
+/**
+ * The `workflows` entries of the active rules of `main`, read exactly: a list on one page, every
+ * rule with a type, every entry with exactly `path`, `repository_id`, `ref` and, when pinned to a
+ * commit, `sha` (absent or null when not). Anything else blocks.
+ */
+export function requiredWorkflowEntries(answer: string): RequiredWorkflowEntry[] {
+  const rules = parsed(answer, 'rules');
+  if (!Array.isArray(rules) || rules.length >= PAGE) throw unexpected('rules');
+  const entries: RequiredWorkflowEntry[] = [];
+  for (const rule of rules) {
+    const type = field(rule, 'type');
+    if (typeof type !== 'string') throw unexpected('rules');
+    if (type !== 'workflows') continue;
+    const list = field(field(rule, 'parameters'), 'workflows');
+    if (!Array.isArray(list)) throw unexpected('rules');
+    for (const entry of list) {
+      const path = field(entry, 'path');
+      const repositoryId = field(entry, 'repository_id');
+      const ref = field(entry, 'ref');
+      const sha = field(entry, 'sha') ?? null;
+      if (
+        typeof entry !== 'object' ||
+        entry === null ||
+        !Object.keys(entry).every((key) => WORKFLOW_ENTRY_KEYS.includes(key)) ||
+        typeof path !== 'string' ||
+        typeof repositoryId !== 'number' ||
+        !Number.isSafeInteger(repositoryId) ||
+        typeof ref !== 'string' ||
+        (sha !== null && (typeof sha !== 'string' || !COMMIT.test(sha)))
+      )
+        throw unexpected('rules');
+      entries.push({ path, repositoryId, ref, sha: sha as string | null });
+    }
+  }
+  return entries;
+}
+
+/** The numeric ID of the repository answer, read exactly. */
+export function repositoryIdOf(answer: string): number {
+  const id = field(parsed(answer, 'repository'), 'id');
+  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) throw unexpected('repository');
+  return id;
+}
+
+interface RequiredRun {
+  readonly id: number;
+  readonly url: string;
+}
+
+/** The REST API address of a GitHub host: `api.github.com`, or a server's `/api/v3`. */
+export function apiUrlOf(host: string): string {
+  return host === 'github.com' ? 'https://api.github.com' : `https://${host}/api/v3`;
+}
+
+/**
+ * The pull request stage runs of one required workflow at the expected head: event `pull_request`,
+ * the entry's path, a workflow URL below `actions/required_workflows/` of this repository (a
+ * repository workflow at the same path is not the required one), the head commit, branch and
+ * repository, and, where GitHub names pull requests on the run, this one. Every run is read
+ * exactly before any filter.
+ */
+export function requiredRuns(
+  answer: string,
+  entry: RequiredWorkflowEntry,
+  submit: Submit,
+  state: SubmitState,
+  target: Target,
+): readonly RequiredRun[] {
+  const requiredWorkflows = `${apiUrlOf(target.host)}/repos/${target.repository}/actions/required_workflows/`;
+  const runs: RequiredRun[] = [];
+  for (const run of completeList(answer, 'workflow_runs', 'workflow run')) {
+    const id = field(run, 'id');
+    const url = field(run, 'html_url');
+    const workflowId = field(run, 'workflow_id');
+    const workflowUrl = field(run, 'workflow_url');
+    const pullRequests = field(run, 'pull_requests');
+    const event = field(run, 'event');
+    const path = field(run, 'path');
+    const head = field(run, 'head_sha');
+    const branch = field(run, 'head_branch');
+    const headRepository = field(run, 'head_repository');
+    const repositoryName = headRepository === null ? null : field(headRepository, 'full_name');
+    const numbers = Array.isArray(pullRequests)
+      ? pullRequests.map((pullRequest) => field(pullRequest, 'number'))
+      : [];
+    if (
+      !Number.isSafeInteger(id) ||
+      typeof url !== 'string' ||
+      !url.startsWith('https://') ||
+      !Number.isSafeInteger(workflowId) ||
+      typeof workflowUrl !== 'string' ||
+      !Array.isArray(pullRequests) ||
+      !numbers.every((number) => Number.isSafeInteger(number)) ||
+      typeof event !== 'string' ||
+      typeof path !== 'string' ||
+      typeof head !== 'string' ||
+      !COMMIT.test(head) ||
+      (branch !== null && typeof branch !== 'string') ||
+      (repositoryName !== null && typeof repositoryName !== 'string')
+    )
+      throw unexpected('workflow run');
+    if (
+      event === 'pull_request' &&
+      path === entry.path &&
+      workflowUrl === `${requiredWorkflows}${String(workflowId)}` &&
+      head === submit.expectedHead &&
+      branch === state.headBranch &&
+      state.headRepository !== null &&
+      repositoryName === state.headRepository &&
+      (numbers.length === 0 || numbers.includes(Number(submit.number)))
+    )
+      runs.push({ id: id as number, url });
+  }
+  return runs;
+}
+
+/**
+ * The result of the newest matching run, by its jobs in the latest attempt: green when every job
+ * completed with success; a run whose every job was skipped is a draft run, and the run of the
+ * ready pull request comes later; any other ending, a skipped job beside others included, is red.
+ */
+export function requiredRunOf(
+  runs: readonly RequiredRun[],
+  readJobs: (runId: number) => string,
+): AdmissionResult {
+  const newest = [...runs].sort((a, b) => b.id - a.id)[0];
+  if (newest === undefined)
+    return { kind: 'pending', reason: 'no run of it for the expected head yet', url: undefined };
+  const jobs = completeList(readJobs(newest.id), 'jobs', 'workflow job');
+  for (const job of jobs) {
+    const conclusion = field(job, 'conclusion');
+    if (
+      typeof field(job, 'name') !== 'string' ||
+      typeof field(job, 'status') !== 'string' ||
+      (conclusion !== null && typeof conclusion !== 'string')
+    )
+      throw unexpected('workflow job');
+  }
+  if (jobs.length === 0)
+    return { kind: 'pending', reason: 'its run has no job yet', url: newest.url };
+  const running = jobs.find((job) => field(job, 'status') !== 'completed');
+  if (running !== undefined)
+    return {
+      kind: 'pending',
+      reason: `job ${String(field(running, 'name'))} is ${String(field(running, 'status'))}`,
+      url: newest.url,
+    };
+  if (jobs.every((job) => field(job, 'conclusion') === 'skipped'))
+    return {
+      kind: 'pending',
+      reason: 'the newest run skipped every job (a draft run)',
+      url: newest.url,
+    };
+  const failed = jobs.find((job) => field(job, 'conclusion') !== 'success');
+  if (failed !== undefined)
+    return {
+      kind: 'red',
+      url: newest.url,
+      reason: `job ${String(field(failed, 'name'))} ended ${String(field(failed, 'conclusion'))}`,
+    };
+  return { kind: 'green', url: newest.url };
+}
+
+/**
+ * Waits, at most ADMISSION_WAIT_MS, until the pull request stage run of every workflow the active
+ * rules of `main` require is green at the expected head. Without such a workflow it reads nothing
+ * more. An entry of another repository, a red run, or none green in time refuses the submit.
+ */
+function awaitRequiredWorkflows(
+  submit: Submit,
+  state: SubmitState,
+  target: Target,
+  seams: GhSeams,
+): void {
+  const entries = requiredWorkflowEntries(seams.readActiveRules(target));
+  if (entries.length === 0) return;
+  const repositoryId = repositoryIdOf(seams.readRepository(target));
+  const foreign = entries.find((entry) => entry.repositoryId !== repositoryId);
+  if (foreign !== undefined)
+    throw new CommandRefused(
+      `the active rules of ${QUEUE_BRANCH} require ${foreign.path} of another repository; nothing enqueued`,
+    );
+  const deadline = seams.now() + ADMISSION_WAIT_MS;
+  for (let first = true; ; first = false) {
+    const answer = seams.readPullRequestRuns(submit.expectedHead, target);
+    const results = entries.map((entry) => ({
+      entry,
+      result: requiredRunOf(requiredRuns(answer, entry, submit, state, target), (runId) =>
+        seams.readRunJobs(runId, target),
+      ),
+    }));
+    const red = results.find(({ result }) => result.kind === 'red');
+    if (red !== undefined && red.result.kind === 'red')
+      throw new CommandRefused(
+        `the required workflow ${red.entry.path} is red at the expected head (${red.result.reason}): ${red.result.url}; nothing enqueued`,
+      );
+    const waiting = results.find(({ result }) => result.kind === 'pending');
+    if (waiting === undefined) {
+      for (const { entry, result } of results)
+        if (result.kind === 'green')
+          seams.say(`required workflow ${entry.path} green at the expected head: ${result.url}`);
+      return;
+    }
+    const reason = waiting.result.kind === 'pending' ? waiting.result.reason : '';
+    if (seams.now() >= deadline)
+      throw new CommandRefused(
+        `no green run of the required workflow ${waiting.entry.path} at the expected head within ${ADMISSION_WAIT_MS / 1000} s (${reason}); a head pushed before the rules changed needs a new push; nothing enqueued`,
+      );
+    if (first) seams.say(`waiting for the required workflow ${waiting.entry.path} (${reason})`);
+    seams.sleep(ADMISSION_POLL_MS);
+  }
+}
+
 // ---- pr submit: the gate as the entrance ---------------------------------------------------
 
 /** The stages in which the gate is the merge entrance. */
@@ -815,10 +1053,11 @@ export interface GatedSubmit {
 }
 
 /**
- * Marks the pull request ready when it is a draft, waits a bounded time for its admission run, and
- * puts exactly the expected head into the merge queue (`enqueuePullRequest` with `expectedHeadOid`,
- * so GitHub refuses any other head), only when the admission `ci-gate` of the expected head is
- * green. Submitting a head that is already queued, or a merged pull request, changes nothing.
+ * Marks the pull request ready when it is a draft, waits a bounded time for its admission run and
+ * for the pull request stage run of every workflow the active rules of `main` require, and puts
+ * exactly the expected head into the merge queue (`enqueuePullRequest` with `expectedHeadOid`, so
+ * GitHub refuses any other head), only when the admission `ci-gate` and those runs of the expected
+ * head are green. Submitting a head that is already queued, or a merged pull request, changes nothing.
  * Another head than the expected one, on the pull request or in the queue, is refused, and so is a
  * red, running, missing or only older green admission once the wait is over. While the stage plan
  * at the tip of the base branch names the gate, only the gate launcher submits (`gated`), at the
@@ -862,6 +1101,7 @@ export function submitToQueue(
     if (status !== 0) return status;
   }
   awaitAdmission(submit, state, target, seams);
+  awaitRequiredWorkflows(submit, state, target, seams);
   gated?.run(state);
   const answer = seams.runGhForAnswer([
     'api',
@@ -1051,6 +1291,47 @@ function readRunJobs(runId: number, target: Target): string {
   );
 }
 
+function readActiveRules(target: Target): string {
+  return readGh(
+    [
+      'api',
+      `--hostname=${target.host}`,
+      '-X',
+      'GET',
+      `repos/${target.repository}/rules/branches/${QUEUE_BRANCH}`,
+      '-F',
+      `per_page=${PAGE}`,
+    ],
+    'active rules',
+  );
+}
+
+function readRepository(target: Target): string {
+  return readGh(
+    ['api', `--hostname=${target.host}`, '-X', 'GET', `repos/${target.repository}`],
+    'repository',
+  );
+}
+
+function readPullRequestRuns(head: string, target: Target): string {
+  return readGh(
+    [
+      'api',
+      `--hostname=${target.host}`,
+      '-X',
+      'GET',
+      `repos/${target.repository}/actions/runs`,
+      '-f',
+      'event=pull_request',
+      '-f',
+      `head_sha=${head}`,
+      '-F',
+      `per_page=${PAGE}`,
+    ],
+    'pull request runs',
+  );
+}
+
 function sleep(milliseconds: number): void {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds);
 }
@@ -1091,6 +1372,9 @@ export function hostSeams(searchList: SearchList): GhSeams {
     readSubmitState,
     readAdmissionRuns,
     readRunJobs,
+    readActiveRules,
+    readRepository,
+    readPullRequestRuns,
     sleep,
     now: () => Date.now(),
     say,
