@@ -222,16 +222,25 @@ interface CommitCheck {
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[];
 }
 
+function noreplyFinding(place: string): Finding {
+  return { list: 'identity', rule: 'rule noreply-address', ruleClass: 'S0', place };
+}
+
+// A tagger line as Git writes it: `tagger <name> <<address>> <seconds> <zone>`.
+const TAGGER_LINE = /^tagger ([^<>\n]*) <([^<>\n]*)> [0-9]+ [+-][0-9]{4}$/;
+
 /**
  * Author and committer address: each must be a GitHub `noreply` address (or GitHub's service
  * address), and each is scanned like any text. The author's own configured address carries the
  * account login and id, which identity metadata may show; for that one address the private rules
- * are skipped, the general rules and gitleaks still apply.
+ * are skipped, the general rules and gitleaks still apply. A tag object's tagger meets the same
+ * rule (`checkTagger`).
  */
 class IdentityCheck implements CommitCheck {
   private readonly searchList: SearchList;
   private readonly generalOnly: SearchList;
   private readonly ownAddress: string | undefined;
+  private readonly ownName: string | undefined;
 
   constructor(searchList: SearchList) {
     this.searchList = searchList;
@@ -240,6 +249,7 @@ class IdentityCheck implements CommitCheck {
       rules: searchList.rules.filter((rule) => rule.kind === 'general'),
     };
     this.ownAddress = gitConfigValue('user.email')?.toLowerCase();
+    this.ownName = gitConfigValue('user.name');
   }
 
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
@@ -249,21 +259,121 @@ class IdentityCheck implements CommitCheck {
       .split('\0');
     const findings: Finding[] = [];
     if (fields.length !== 2 || !fields.every(isAllowedAddress)) {
-      findings.push({
-        list: 'identity',
-        rule: 'rule noreply-address',
-        ruleClass: 'S0',
-        place: `author or committer of ${label}`,
-      });
+      findings.push(noreplyFinding(`author or committer of ${label}`));
     }
     for (const address of fields) {
-      const place = `author or committer address of ${label}`;
-      const list = address.toLowerCase() === this.ownAddress ? this.generalOnly : this.searchList;
-      findings.push(...scanText(list, address, place));
-      gitleaks.add(address, place);
+      findings.push(
+        ...this.scanAddress(address, `author or committer address of ${label}`, gitleaks),
+      );
     }
     return findings;
   }
+
+  /**
+   * The tagger line of a tag object, or undefined when it has none. The address must meet the
+   * `noreply` rule; a missing tagger or a line not in Git's form fails it, and such a line is
+   * scanned whole. Address and name are scanned apart. The name of the own configured identity
+   * (the configured `user.name` with the own address) is metadata like the own address: the
+   * private rules skip it; every other name gets the whole list.
+   */
+  checkTagger(line: string | undefined, label: string, gitleaks: GitleaksBatch): Finding[] {
+    const place = `tagger of tag ${label}`;
+    if (line === undefined) return [noreplyFinding(place)];
+    const parts = TAGGER_LINE.exec(line);
+    if (!parts) {
+      gitleaks.add(line, place);
+      return [noreplyFinding(place), ...scanText(this.searchList, line, place)];
+    }
+    const [, name = '', address = ''] = parts;
+    const findings = isAllowedAddress(address) ? [] : [noreplyFinding(place)];
+    findings.push(...this.scanAddress(address, `tagger address of tag ${label}`, gitleaks));
+    const namePlace = `tagger name of tag ${label}`;
+    const ownIdentity = this.isOwnAddress(address) && name === this.ownName;
+    findings.push(...scanText(ownIdentity ? this.generalOnly : this.searchList, name, namePlace));
+    gitleaks.add(name, namePlace);
+    return findings;
+  }
+
+  private isOwnAddress(address: string): boolean {
+    return address.toLowerCase() === this.ownAddress;
+  }
+
+  private scanAddress(address: string, place: string, gitleaks: GitleaksBatch): Finding[] {
+    const list = this.isOwnAddress(address) ? this.generalOnly : this.searchList;
+    gitleaks.add(address, place);
+    return scanText(list, address, place);
+  }
+}
+
+/** A tag object as its raw text names it. */
+interface TagObject {
+  readonly target: string;
+  readonly targetType: string;
+  readonly name: string;
+  readonly tagger: string | undefined;
+  /** Every header line beyond `object`, `type`, `tag` and `tagger`. */
+  readonly otherHeaders: readonly string[];
+  /** Everything after the headers, a signature included. */
+  readonly message: string;
+}
+
+const TAG_HEADERS = /^object (\S+)\ntype (\S+)\ntag ([^\n]*)(?:\n|$)/;
+
+/** Reads a tag object; one whose first three headers are not in Git's form blocks. */
+function readTagObject(objectId: string): TagObject {
+  const raw = gitText(['cat-file', 'tag', objectId]);
+  const end = raw.indexOf('\n\n');
+  const head = end < 0 ? raw : raw.slice(0, end + 1);
+  const parts = TAG_HEADERS.exec(head);
+  if (!parts) throw new HookBlocked('tag object not in its form');
+  const [whole, target = '', targetType = '', name = ''] = parts;
+  const rest = head.slice(whole.length).split('\n').filter(Boolean);
+  const tagger = rest[0]?.startsWith('tagger ') ? rest.shift() : undefined;
+  return {
+    target,
+    targetType,
+    name,
+    tagger,
+    otherHeaders: rest,
+    message: end < 0 ? '' : raw.slice(end + 2),
+  };
+}
+
+/**
+ * Every tag object from `tagId` down to the first object that is no tag: its name, any further
+ * header and its message against the search list and gitleaks, and its tagger by the identity
+ * rule. The next object's type is read from Git, never taken from the tag's own `type` header; a
+ * header that names another type blocks.
+ */
+function checkTagChain(searchList: SearchList, tagId: string): Finding[] {
+  const identity = new IdentityCheck(searchList);
+  const gitleaks = new GitleaksBatch();
+  const findings: Finding[] = [];
+  const seen = new Set<string>();
+  let current = tagId;
+  for (;;) {
+    if (seen.has(current)) throw new HookBlocked('tag object names itself');
+    seen.add(current);
+    const tag = readTagObject(current);
+    const label = current.slice(0, 12);
+    const texts: ReadonlyArray<readonly [string, string]> = [
+      [tag.name, `name in tag ${label}`],
+      [tag.otherHeaders.join('\n'), `header of tag ${label}`],
+      [tag.message, `message of tag ${label}`],
+    ];
+    for (const [text, place] of texts) {
+      if (text === '') continue;
+      findings.push(...scanText(searchList, text, place));
+      gitleaks.add(text, place);
+    }
+    findings.push(...identity.checkTagger(tag.tagger, label, gitleaks));
+    const targetType = objectType(tag.target);
+    if (targetType !== tag.targetType) throw new HookBlocked('tag object names another type');
+    if (targetType !== 'tag') break;
+    current = tag.target;
+  }
+  findings.push(...gitleaks.scan());
+  return findings;
 }
 
 const STORE_SIGNATURE =
@@ -536,6 +646,10 @@ export function checkPush(
       );
       continue;
     }
+    // An annotated tag carries text of its own beside the commits it names: its name, tagger and
+    // message, and those of every tag it names in turn. Each is checked, also one the destination
+    // already holds.
+    if (pushed === 'tag') findings.push(...checkTagChain(searchList, update.localObjectId));
     let range: string[];
     if (record !== null && ZERO_OBJECT_ID.test(update.remoteObjectId)) {
       // A new record ref: every commit of its chain, also one the destination holds elsewhere.

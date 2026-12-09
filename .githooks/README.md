@@ -22,11 +22,11 @@ hook and the Codex local environment run the bootstrap for every new session or 
 
 ## What runs where
 
-| Hook                             | Checks                                                                                                                                                                                                                                                                                      |
-| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `pre-commit`, `pre-merge-commit` | gitleaks over the staged changes; every staged file name and content against the search list and gitleaks                                                                                                                                                                                   |
-| `commit-msg`                     | the whole message against the search list and gitleaks                                                                                                                                                                                                                                      |
-| `pre-push`                       | ref names; no update or deletion of an existing remote tag, no non-fast-forward update, no unknown remote state; the record refs below (Record refs); for every commit the destination does not have: message, author and committer address (a GitHub `noreply` address), names and content |
+| Hook                             | Checks                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `pre-commit`, `pre-merge-commit` | gitleaks over the staged changes; every staged file name and content against the search list and gitleaks                                                                                                                                                                                                                                                                                                                                      |
+| `commit-msg`                     | the whole message against the search list and gitleaks                                                                                                                                                                                                                                                                                                                                                                                         |
+| `pre-push`                       | ref names; no update or deletion of an existing remote tag, no non-fast-forward update, no unknown remote state; the record refs below (Record refs); for every commit the destination does not have: message, author and committer address (a GitHub `noreply` address), names and content; for every annotated tag a pushed ref names, nested ones included: name, headers, tagger (a GitHub `noreply` address) and message (Annotated tags) |
 
 ### Record refs
 
@@ -68,9 +68,44 @@ an annotated tag of one (`object-not-commit`): a ref to a blob or a tree would b
 commit check reads. A new branch or tag counts as already known only the commits the destination
 advertises outside `refs/temrax/`, so a record commit it brings is checked by the `noreply` rule.
 
+### Annotated tags
+
+An annotated tag is an object of its own with text beside the commit it names. When the object a
+push puts on a ref (a tag or a branch) is an annotated tag, the pre-push hook checks that tag
+object and, when it names another tag object (a nested tag, a tag of a tag), that one too, and so
+on down to the commit. Each tag object is checked whether or not the destination already holds it,
+and in addition to the commits the push brings, which are checked as before:
+
+- the message, everything after the headers (a signature appended to it included), against the
+  search list (general and private part) and gitleaks; the squash suffix exemption of commit
+  messages does not apply to it;
+- the tag's own name in its `tag` header, and every header line beyond `object`, `type`, `tag` and
+  `tagger`, against the search list and gitleaks;
+- the tagger, by the rule for a commit's author and committer: its address must be a GitHub
+  `noreply` address or GitHub's service address `noreply@github.com` (`noreply-address`, class
+  S0). A tag object without a `tagger` line directly after its `tag` header, or with a tagger line
+  not in Git's form `tagger <name> <<address>> <seconds> <zone>`, fails that rule, and such a
+  line is scanned whole against the search list and gitleaks;
+- the tagger's address and name, each against the search list and gitleaks. As for a commit's
+  author, the own configured address (`user.email`, compared without case) is scanned with the
+  general rules and gitleaks only. The tagger name of the own configured identity, the name exactly
+  equal to `user.name` with the own address, is identity metadata in the same way: the general
+  rules and gitleaks only. Any other name, also the own name with another address, gets the whole
+  list.
+
+A tag object whose first three headers are not `object`, `type` and `tag` in that order, or whose
+`type` header differs from the type of the object it names, blocks the push (exit 2). A finding
+names its place by the first twelve hex digits of the tag object's ID (`message of tag <id>`,
+`name in tag <id>`, `header of tag <id>`, `tagger of tag <id>`, `tagger address of tag <id>`,
+`tagger name of tag <id>`) and never prints the tag's text.
+
+A lightweight tag has no tag object: it is a ref to a commit and is checked like any ref to a
+commit, unchanged.
+
 `temrax-hook.ts check-text <file>` checks a text that no hook sees, and
 `temrax-hook.ts scan-history <revision>...` checks every commit reachable from the revisions as a
-push to an empty destination would; CI runs it over the whole history with the general part.
+push to an empty destination would, without the tag objects (Annotated tags); CI runs it over the
+whole history with the general part.
 
 GitHub ends the subject of a squash merge with ` (#<number>)`. In a commit message, the pull
 request number class (Z10) skips exactly that suffix, once, at the end of line 1; every other rule
@@ -88,8 +123,9 @@ still reads it, and the same text anywhere else is a hit.
   only the general part runs; with the key set and its file missing, every hook blocks. Private
   rules never take exceptions. Output names the private files by fixed labels (`private list`,
   `private general list`, `private exceptions`), never by their file names.
-- Author and committer addresses are scanned like any text; for the author's own configured
-  address, which carries the account login, only the general rules and gitleaks apply.
+- Author, committer and tagger addresses are scanned like any text; for the author's own configured
+  address, which carries the account login, only the general rules and gitleaks apply, and so for
+  the tagger name of the own configured identity (Annotated tags).
 - gitleaks runs with `--ignore-gitleaks-allow`: an inline allow marker never silences a finding.
 
 ## Output and exit codes
@@ -142,8 +178,8 @@ once.
 
 Which surface is checked where:
 
-| Surface                                                               | Check                                  |
-| --------------------------------------------------------------------- | -------------------------------------- |
-| files, commit messages, branch and tag names, author addresses        | Git hooks                              |
-| pull request, issue, comment and review texts; merging account's name | `scripts/checked-gh.ts`                |
-| repository description, topics, organisation profile                  | manual `check-text` run at each change |
+| Surface                                                                                  | Check                                  |
+| ---------------------------------------------------------------------------------------- | -------------------------------------- |
+| files, commit messages, branch and tag names, author addresses, tag messages and taggers | Git hooks                              |
+| pull request, issue, comment and review texts; merging account's name                    | `scripts/checked-gh.ts`                |
+| repository description, topics, organisation profile                                     | manual `check-text` run at each change |
