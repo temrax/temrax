@@ -148,7 +148,9 @@ test('an observing gate would merge, with the disclosure', async (t) => {
 test('the green record must be bound to the contract the caller names', async (t) => {
   const world = await greenWorld(t);
   await world.addVerdict();
-  // Another package's authorized contract: a caller cannot swap in a weaker one.
+  // Another package's authorized contract: a caller cannot swap in a weaker one. The gate reads
+  // its head from the contract store, where it is its package's authorized revision, so the first
+  // guard passes; the green record is bound to another contract, and the second guard blocks.
   const other = { ...toyHead, package: 'TOY-2', risks: [] };
   const digest = await storeContract({ ...world.input.git, ref: 'refs/temrax/contracts' }, other, [
     'Owner-One',
@@ -156,7 +158,7 @@ test('the green record must be bound to the contract the caller names', async (t
   const answer = decided(await world.judge({ contract: digest }));
   assert.deepEqual(
     answer.decision.reasons.map((entry) => entry.code),
-    ['contract_unknown', 'verify_contract_mismatch'],
+    ['verify_contract_mismatch'],
   );
 });
 

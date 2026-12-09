@@ -9,9 +9,7 @@ import { mkdirSync, mkdtempSync } from 'node:fs';
 import { join } from 'node:path';
 import type { PullRequest, Vcs } from '@temrax/core/vcs';
 import { judgeGate, snapshotRefs, surfaceImages, writeAcceptance } from '@temrax/gate';
-import type { GateAnswer, GateInput, PairView } from '@temrax/gate';
-import { releasedPaths } from '@temrax/review';
-import { routerLimits } from '@temrax/router';
+import type { GateAnswer, GateInput } from '@temrax/gate';
 import type { ContractHead } from '@temrax/schema/verify';
 import { addCheckout, LocalGitFailure, mergeCommit, removeCheckout } from '@temrax/vcs-github';
 import {
@@ -28,9 +26,10 @@ import {
   type GitRepository,
 } from '@temrax/verify';
 import { runMergeStep, type MergeRun } from './gate-merge.ts';
+import { gateQueueRun } from './gate-queue-run.ts';
 import { gateRecords } from './gate-records.ts';
+import { pairViews } from './gate-views.ts';
 import type { Host, Terminal } from './host.ts';
-import { readJobView } from './job-run.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -168,29 +167,6 @@ async function checkCheckout(checkout: GitRepository, merge: string): Promise<vo
     if (error instanceof VerifyRefusal) throw unusable('the checkout cannot be read');
     throw error;
   }
-}
-
-/** The router's view of a pair under today's release rules; a cause throws. */
-function pairViews(
-  host: Host,
-  places: Places,
-  repository: GitRepository,
-  configuration: BaseConfiguration,
-): GateInput['viewOf'] {
-  const { config } = configuration;
-  const limit = routerLimits(config.router).limits.jobTimeoutMs;
-  return async ({ base, head }): Promise<PairView> => {
-    const deadline = Date.now() + limit;
-    const read = await readJobView(
-      host,
-      places,
-      { repository: repository.repository, base, candidate: head, git: repository.git },
-      config,
-      deadline,
-    );
-    if ('cause' in read) throw new Error(read.cause);
-    return { sha256: read.view.sha256, paths: releasedPaths(read.view) };
-  };
 }
 
 /** Everything one judgement reads beside the stores: verify's recheck sources and the views. */
@@ -540,5 +516,6 @@ export async function gateCommand(argv: readonly string[], host: Host): Promise<
   const [first, ...rest] = argv;
   if (first === 'accept') return accept(rest, host);
   if (first === 'records') return gateRecords(rest, host);
+  if (first === 'queue-run') return gateQueueRun(rest, host);
   return decide(argv, host);
 }

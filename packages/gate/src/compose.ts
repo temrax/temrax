@@ -86,7 +86,8 @@ export interface GateInput {
   readonly contract: string;
   /** The digest of the green record, or `null` without one. */
   readonly green: string | null;
-  readonly verification: RecheckSources;
+  /** The sources of verify's recheck; `null` only without a green record, as in a queue run. */
+  readonly verification: RecheckSources | null;
   /** The router's view of a pair, built under today's release rules; throws when it cannot. */
   viewOf(pair: { readonly base: string; readonly head: string }): Promise<PairView>;
 }
@@ -171,6 +172,9 @@ async function readVerify(input: GateInput, approvalRef: string): Promise<Verify
   if (input.green === null) return null;
   const { git, subject, verification } = input;
   const digest = input.green;
+  // A green record counts only with its recheck on the merge commit.
+  if (verification === null)
+    throw new Refused('verify_refused', { refusal: 'recheck_unavailable' });
   return reading('verify_refused', async () => {
     let green;
     try {
