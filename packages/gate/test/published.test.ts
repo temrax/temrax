@@ -319,9 +319,22 @@ test('one choice per head: another contract for a chosen head refuses; the same 
   const again = await writeContractChoice(repository.git, config, choice);
   assert.deepEqual(again.status === 'written' && again.repeated, true);
   const tip = repository.run('rev-parse', governanceRefs['contract-choice']);
-  const other = await writeContractChoice(repository.git, config, {
+  // A contract the contract store does not hold is never chosen.
+  const unstored = await writeContractChoice(repository.git, config, {
     ...choice,
     contract: 'd'.repeat(64),
+  });
+  assert.equal(unstored.status === 'refused' && unstored.reason.code, 'contract_unstored');
+  assert.equal(repository.run('rev-parse', governanceRefs['contract-choice']), tip);
+  // Another held contract for the chosen head: refused.
+  const revision = await storeContract(
+    { ...repository.git, ref: contracts },
+    { ...contractHead({ risks: ['data-release', 'security'] }), revision: 2, previous: contract },
+    ['Owner-One'],
+  );
+  const other = await writeContractChoice(repository.git, config, {
+    ...choice,
+    contract: revision,
   });
   assert.equal(other.status, 'refused');
   assert.equal(other.status === 'refused' && other.reason.code, 'choice_conflict');
@@ -331,7 +344,7 @@ test('one choice per head: another contract for a chosen head refuses; the same 
   const own = await writeContractChoice(repository.git, config, {
     ...choice,
     head: later,
-    contract: 'd'.repeat(64),
+    contract: revision,
   });
   assert.equal(own.status, 'written');
   assert.equal((await check(repository)).status, 'checked');
