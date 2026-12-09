@@ -40,6 +40,9 @@ import { stageOf } from '../queue-gate/v1/would-run.ts';
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8');
 
+/** The queue gate's shadow: it exists only while a new wrapper version is added and not switched. */
+const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
+
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
   assert.match(pin.tag, /^pin-[1-9]/u);
@@ -278,11 +281,17 @@ test("review.required covers every shipped package's code and the enforcing tool
     'scripts/contract-head.ts',
     '.githooks/lib/',
     '.github/workflows/ci.yml',
+    // The queue gate's wrapper, its required workflow and its shadow (row M7.4d).
+    'scripts/queue-gate/',
+    '.github/workflows/queue-gate.yml',
+    QUEUE_GATE_SHADOW,
   ])
     assert.ok(paths.includes(path), path);
-  // Every named path exists, and no prefix reaches a test folder or the docs.
+  // Every named path exists but the shadow, which exists only between the pull request that adds
+  // a new wrapper version and the one that switches to it; no prefix reaches a test folder or the
+  // docs.
   for (const path of paths) {
-    assert.ok(existsSync(join(root, path)), path);
+    if (path !== QUEUE_GATE_SHADOW) assert.ok(existsSync(join(root, path)), path);
     const parts = path.split('/');
     assert.ok(!parts.includes('test') && parts[0] !== 'docs', path);
   }

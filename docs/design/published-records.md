@@ -109,7 +109,10 @@ The command the launcher runs from the pinned tool before the enqueue
 the head and runs the projection check. It answers `checked` with every published ref and its tip,
 or the refusal; it never pushes. The launcher publishes exactly the answered tips, by commit and not
 by ref name, through the repository's pre-push hook. A pin without the command (`pin-8`) publishes
-nothing; the first pin with it is `pin-9`.
+nothing; the first pin with it is `pin-9`. The hook checks every record blob against the search
+list; its one exemption is the router job ID of a verdict or role result (`job.id`, a UUID Temrax
+makes), which is no session or thread identifier ([hooks](../../.githooks/README.md), "Record
+refs").
 
 ## The reader in a run
 
