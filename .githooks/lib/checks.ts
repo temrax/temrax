@@ -2,6 +2,7 @@
 // HookBlocked. File content is read by object id, so a path never needs quoting or parsing.
 import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
 import { HookBlocked, gitBytes, gitConfigValue, gitSucceeds, gitText } from './process.ts';
+import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
 import { scanText, type Finding, type SearchList } from './search-list.ts';
 
 const ZERO_OBJECT_ID = /^0+$/;
@@ -113,13 +114,18 @@ function isAllowedAddress(address: string): boolean {
   return NOREPLY_ADDRESS.test(address) || address.toLowerCase() === GITHUB_SERVICE_ADDRESS;
 }
 
+/** What a pushed commit's metadata must satisfy, beside the content checks every commit gets. */
+interface CommitCheck {
+  check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[];
+}
+
 /**
  * Author and committer address: each must be a GitHub `noreply` address (or GitHub's service
  * address), and each is scanned like any text. The author's own configured address carries the
  * account login and id, which identity metadata may show; for that one address the private rules
  * are skipped, the general rules and gitleaks still apply.
  */
-class IdentityCheck {
+class IdentityCheck implements CommitCheck {
   private readonly searchList: SearchList;
   private readonly generalOnly: SearchList;
   private readonly ownAddress: string | undefined;
@@ -157,6 +163,54 @@ class IdentityCheck {
   }
 }
 
+const STORE_SIGNATURE =
+  /^Temrax verify <verify@temrax\.invalid> (?:0|[1-9][0-9]{0,15}) [+-][0-9]{4}$/;
+const STORE_ENTRY = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t[0-9a-f]{64}$/;
+
+/**
+ * A commit of a record ref is in its store's form: a tree, at most one parent, the stores' fixed
+ * identity as author and committer, exactly the store's message, and a tree of blobs named by
+ * their digests. Its content is scanned like every other commit's.
+ */
+class RecordCommitCheck implements CommitCheck {
+  private readonly ref: string;
+  private readonly message: string;
+
+  constructor(ref: string, message: string) {
+    this.ref = ref;
+    this.message = message;
+  }
+
+  check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {
+    const raw = gitText(['cat-file', 'commit', commit]);
+    gitleaks.add(`${STORE_NAME} ${STORE_ADDRESS}`, `author or committer of ${label}`);
+    const end = raw.indexOf('\n\n');
+    const headers = end < 0 ? [] : raw.slice(0, end).split('\n');
+    const named = (line: string | undefined, name: string, form: RegExp) =>
+      line !== undefined && line.startsWith(`${name} `) && form.test(line.slice(name.length + 1));
+    const people = named(headers[1], 'parent', OBJECT_ID) ? headers.slice(2) : headers.slice(1);
+    const tree = gitText(['ls-tree', '-z', '--full-tree', commit]).split('\0').filter(Boolean);
+    const inForm =
+      end >= 0 &&
+      raw.slice(end + 2) === `${this.message}\n` &&
+      named(headers[0], 'tree', OBJECT_ID) &&
+      people.length === 2 &&
+      named(people[0], 'author', STORE_SIGNATURE) &&
+      named(people[1], 'committer', STORE_SIGNATURE) &&
+      tree.every((entry) => STORE_ENTRY.test(entry));
+    if (inForm) return [];
+    return [
+      {
+        list: 'push',
+        rule: 'rule record-commit-form',
+        ruleClass: 'push',
+        place: `commit ${label} of a record ref`,
+        name: this.ref,
+      },
+    ];
+  }
+}
+
 /** Tracks what was already scanned, so a range scan reads each name and blob pair once. */
 class ScanMemory {
   private readonly seen = new Set<string>();
@@ -174,7 +228,7 @@ function checkCommit(
   searchList: SearchList,
   commit: string,
   memory: ScanMemory,
-  identity: IdentityCheck,
+  identity: CommitCheck,
   gitleaks: GitleaksBatch,
 ): Finding[] {
   const label = commit.slice(0, 12);
@@ -195,12 +249,15 @@ function checkCommit(
   return findings;
 }
 
-function checkCommitRange(searchList: SearchList, range: readonly string[]): Finding[] {
+function checkCommitRange(
+  searchList: SearchList,
+  range: readonly string[],
+  identity: CommitCheck = new IdentityCheck(searchList),
+): Finding[] {
   const commits = gitText(['rev-list', ...range])
     .split(/\r?\n/)
     .filter(Boolean);
   const memory = new ScanMemory();
-  const identity = new IdentityCheck(searchList);
   const gitleaks = new GitleaksBatch();
   const findings = commits.flatMap((commit) =>
     checkCommit(searchList, commit, memory, identity, gitleaks),
@@ -283,12 +340,30 @@ function refusedUpdate(update: PushUpdate): Finding | undefined {
   return undefined;
 }
 
+/**
+ * A push to a record ref: only the listed refs, never a deletion. Answers the store message of a
+ * listed ref, a refusing finding, or `null` for a ref outside the record namespace.
+ */
+function recordUpdate(update: PushUpdate): { readonly message: string } | Finding | null {
+  if (!update.remoteRef.startsWith(RECORD_NAMESPACE)) return null;
+  const message = RECORD_REFS.get(update.remoteRef);
+  if (message === undefined) return pushRuleFinding('record-ref-unlisted', update);
+  if (ZERO_OBJECT_ID.test(update.localObjectId))
+    return pushRuleFinding('record-ref-deletion', update); // the stores only grow
+  return { message };
+}
+
 /** pre-push: ref names, push rules, and every commit the destination does not have yet. */
 export function checkPush(searchList: SearchList, destination: string, input: string): Finding[] {
   const findings: Finding[] = [];
   let knownCommits: string[] | undefined;
   for (const update of parsePushUpdates(input)) {
     findings.push(...checkRefNames(searchList, update));
+    const record = recordUpdate(update);
+    if (record !== null && 'rule' in record) {
+      findings.push(record);
+      continue;
+    }
     const refusal = refusedUpdate(update);
     if (refusal) {
       findings.push(refusal);
@@ -302,7 +377,10 @@ export function checkPush(searchList: SearchList, destination: string, input: st
     } else {
       range = [`${update.remoteObjectId}..${update.localObjectId}`];
     }
-    findings.push(...checkCommitRange(searchList, range));
+    // A record ref's commits carry the stores' identity and message instead of a noreply address.
+    const identity =
+      record === null ? undefined : new RecordCommitCheck(update.remoteRef, record.message);
+    findings.push(...checkCommitRange(searchList, range, identity));
   }
   return findings;
 }
