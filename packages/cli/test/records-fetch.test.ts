@@ -10,7 +10,12 @@ import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
 import { checkGrowth, checkPublishedRecords, publishedRefs, recordTipsOf } from '@temrax/gate';
-import { FetchRefusal, fetchPublishedRecords, listRemoteTips } from '../src/records-fetch.ts';
+import {
+  FetchRefusal,
+  fetchPublishedRecords,
+  listRemoteTips,
+  transportEnvironment,
+} from '../src/records-fetch.ts';
 import { EXIT } from '../src/outcome.ts';
 import { configOf } from '../../gate/test/support/world.ts';
 import { gateWorld, git, NAME, PULL } from './support/gate-world.ts';
@@ -210,4 +215,54 @@ test('across runs: a grown store passes the recorded tips; a rewound one is name
   assert.deepEqual(await checkGrowth(rewound, recorded, rewoundTips), [
     { ref: 'refs/temrax/choices', reason: 'store_rewound', recorded: before, current: replaced },
   ]);
+});
+
+test('no credential reaches a fetch: a repository configured with headers or cookies refuses', async (t) => {
+  const world = await remoteWorld(t);
+  for (const [key, value] of [
+    ['http.extraHeader', 'X-Example: invented'],
+    ['http.https://example.invalid/.extraHeader', 'X-Example: invented'],
+    ['http.cookieFile', join(world.world.root, 'cookies')],
+    ['credential.helper', 'store'],
+    ['include.path', join(world.world.root, 'more.gitconfig')],
+  ]) {
+    const run = runRepository(world);
+    git(run.repository, ['config', key!, value!]);
+    await assert.rejects(
+      fetchPublishedRecords(run, world.bare, refs),
+      refused('repository_configured'),
+      key,
+    );
+    await assert.rejects(listRemoteTips(run, world.bare, refs), refused('repository_configured'));
+    assert.equal(git(run.repository, ['for-each-ref']), '', key);
+  }
+  // Twin: a repository with inert keys only.
+  const twin = runRepository(world);
+  git(twin.repository, ['config', 'core.autocrlf', 'false']);
+  assert.equal((await fetchPublishedRecords(twin, world.bare, refs)).length, refs.length);
+});
+
+test("Git's environment names its own empty home and nothing of the user's", () => {
+  const saved = { ...process.env };
+  try {
+    Object.assign(process.env, {
+      HOME: 'invented-home',
+      USERPROFILE: 'invented-home',
+      CURL_HOME: 'invented-home',
+      NETRC: 'invented-home/_netrc',
+      XDG_CONFIG_HOME: 'invented-home/.config',
+      GIT_DIR: 'invented-git-dir',
+      GIT_CONFIG_COUNT: '1',
+    });
+    const environment = transportEnvironment('invented-empty-home');
+    assert.equal(environment.HOME, 'invented-empty-home');
+    assert.equal(environment.USERPROFILE, 'invented-empty-home');
+    for (const name of ['CURL_HOME', 'NETRC', 'XDG_CONFIG_HOME', 'GIT_DIR', 'GIT_CONFIG_COUNT'])
+      assert.equal(environment[name], undefined, name);
+    assert.equal(environment.GIT_CONFIG_NOSYSTEM, '1');
+    assert.equal(environment.GIT_TERMINAL_PROMPT, '0');
+  } finally {
+    for (const name of Object.keys(process.env)) if (!(name in saved)) delete process.env[name];
+    Object.assign(process.env, saved);
+  }
 });

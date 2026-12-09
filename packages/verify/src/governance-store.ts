@@ -28,7 +28,7 @@ import {
   type DigestStore,
 } from './digest-store.ts';
 import { blobContents, type GitRepository } from './git.ts';
-import { VerifyRefusal } from './refusal.ts';
+import { PublishedStoreRefusal, VerifyRefusal } from './refusal.ts';
 
 const broken = 'governance_store_broken';
 // Exact UTF-8: a byte order mark stays in the text, so the reader refuses it.
@@ -120,7 +120,7 @@ export interface PublishedGovernanceStore<K extends GovernanceRecordKind> {
  * The kind's store as it may be published (`docs/design/published-records.md`): every commit the
  * tip reaches in the store form with the kind's message (`checkStoreChain`), a history that only
  * grew (`checkStoreHistory`), and every record of the tip read exactly. Anything else refuses the
- * whole store, as `list` does; nothing is skipped.
+ * whole store with `PublishedStoreRefusal`; nothing is skipped.
  */
 export async function readPublishedGovernanceStore<K extends GovernanceRecordKind>(
   repository: GitRepository,
@@ -140,7 +140,11 @@ export async function readPublishedGovernanceStore<K extends GovernanceRecordKin
     await checkStoreHistory(store, tip, entries, broken);
     return { tip, records: await readRecords(store, entries, kind) };
   } catch (error) {
-    throw portRefusal(error);
+    const port = portRefusal(error);
+    if (!(port instanceof GovernanceStoreRefusal)) throw port;
+    if (port.reason === 'store_broken' || port.reason === 'record_unreadable')
+      throw new PublishedStoreRefusal(port.reason, port.digest, port.refusal);
+    throw new PublishedStoreRefusal('git_failed');
   }
 }
 

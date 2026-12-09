@@ -347,7 +347,8 @@ function oracle(state: State, realized: ReadonlyMap<string, string>): Expected {
     const records = tip.records.map((label) => ({ ...specOf(label), label }));
     for (const record of records) {
       if (record.kind !== kind || record.extraField) {
-        const reader = kind === 'contract-head' ? [] : ['invalid_document'];
+        // The note: `record_unreadable` with the record's digest and the reader's code.
+        const reader = ['invalid_document'];
         return refusal('store_refused', ref, [
           'record_unreadable',
           digestOfLabel(record.label),
@@ -833,11 +834,15 @@ describe('published records: the projection check against the oracle', () => {
       const answer = await checkPublishedRecords(repository.git, config, subject.repository);
       assert.equal(gitIn(repository, ['for-each-ref']), before, 'the check writes nothing');
       assert.deepEqual(projection(answer), comparable(expected));
-      if (expected.status === 'refused' && answer.status === 'refused') {
-        const detail = JSON.stringify(answer.reason.detail);
-        for (const mention of expected.mentions) {
-          assert.ok(detail.includes(mention), `the refusal names ${mention}: ${detail}`);
-        }
+      // The refusal detail is compared field by field: the store's reason, the digest and the
+      // reader's code, each exactly (`null` where the note names none).
+      if (
+        expected.status === 'refused' &&
+        answer.status === 'refused' &&
+        expected.mentions.length > 0
+      ) {
+        const [reason, digest = null, refusal = null] = expected.mentions;
+        assert.deepEqual(answer.reason.detail, { reason, digest, refusal });
       }
     });
   }

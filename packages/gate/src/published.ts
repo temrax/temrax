@@ -12,6 +12,7 @@ import { governanceRefs } from '@temrax/schema/governance';
 import {
   gitGovernanceStore,
   isAncestor,
+  PublishedStoreRefusal,
   readPublishedContracts,
   readPublishedGovernanceStore,
   refTips,
@@ -101,22 +102,28 @@ export function publishedRefs(config: EffectiveConfig): readonly PublishedRef[] 
   return refs.sort(byRef);
 }
 
-/** Runs `read`; a store's refusal becomes the projection's, named by its ref. */
+/**
+ * Runs `read`; a store's refusal becomes the projection's, named by its ref: Git is `git_failed`,
+ * anything else `store_refused` with the store's reason (`store_broken`, `record_unreadable`), the
+ * digest and the reader's code.
+ */
 async function reading<T>(ref: string, read: () => Promise<T>): Promise<T> {
   try {
     return await read();
   } catch (error) {
-    if (error instanceof GovernanceStoreRefusal)
-      throw new Refused('store_refused', ref, {
-        reason: error.reason,
-        digest: error.digest,
-        refusal: error.refusal,
-      });
-    if (error instanceof VerifyRefusal)
-      throw new Refused(error.code === 'git_failed' ? 'git_failed' : 'store_refused', ref, {
-        reason: error.code,
-      });
-    throw error;
+    const refusal =
+      error instanceof PublishedStoreRefusal || error instanceof GovernanceStoreRefusal
+        ? error
+        : error instanceof VerifyRefusal
+          ? new PublishedStoreRefusal(error.code === 'git_failed' ? 'git_failed' : 'store_broken')
+          : null;
+    if (refusal === null) throw error;
+    if (refusal.reason === 'git_failed') throw new Refused('git_failed', ref);
+    throw new Refused('store_refused', ref, {
+      reason: refusal.reason,
+      digest: refusal.digest,
+      refusal: refusal.refusal,
+    });
   }
 }
 

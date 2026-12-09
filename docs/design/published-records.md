@@ -61,10 +61,16 @@ check runs before the stores are published and after a run fetched them. It refu
 | `stores_moved`                | a published ref moved while the stores were read                                               |
 | `git_failed`                  | Git could not be read                                                                          |
 
-`store_refused` names the ref and the store's own reason: `store_broken` for the form, the chain or
-a history that dropped an entry, and `record_unreadable` with the record's digest and the reader's
-code. A store only grew when no commit its tip reaches holds an entry the tip lacks or names with
-another blob (`checkStoreHistory`, now also for the governance stores); a ref moved back to an older
+`store_refused` names the ref and the store's own reason in `detail`, `{ reason, digest, refusal }`:
+`store_broken` for the form, the chain or a history that dropped an entry (digest and code `null`),
+and `record_unreadable` with the digest the entry is named by and the record reader's code where the
+reader refused it (`null` for bytes that do not hash to the name, are no exact UTF-8, or are not the
+record's canonical text), for the contract store as for the governance stores. A Git failure while a
+store is read is `git_failed`, named by its ref. The chain is followed by the parents the raw commits
+name: each commit Git lists must name the next one as its parent and the last none, so a walk Git
+cut short (a shallow boundary) breaks the store instead of hiding a commit. A store only grew when no
+commit its tip reaches holds an entry the tip lacks or names with another blob (`checkStoreHistory`,
+now also for the governance stores); a ref moved back to an older
 commit is caught only against recorded tips (below). The tips are read before the stores and again
 after, and each store's reader must have read the tip that is listed. A commit with an empty tree is
 in the store form: it holds no record. The check reads choices only as records; whether a choice's
@@ -113,8 +119,13 @@ exactly those that exist, each into the ref of the same name and without tags, i
 that holds none of them yet, and checks that each fetched ref names the listed tip
 (`remote_moved` otherwise; the caller fetches again). Git runs from its full path without user or
 system configuration, hooks, credentials or prompts, with object checks on transfer, and with one
-transport: `https` for a URL without credentials, port or query, `file` for an absolute path. A ref
-the remote holds outside the list is never fetched. The run then runs the projection check, and
+transport: `https` for a URL without credentials, port or query, `file` for an absolute path. No
+credential can reach a request: the repository's own configuration may hold only keys that start no
+program and move no path (`repository_configured` otherwise, so no `http.*` header, cookie file or
+credential helper of the repository applies), and Git runs with a home folder of its own that is
+empty, so no `.netrc` and no user configuration is read. The run's repository is therefore one
+whose configuration holds no credential, for instance a checkout that does not keep the job's token.
+A ref the remote holds outside the list is never fetched. The run then runs the projection check, and
 right before it reports it lists the remote tips again; a moved tip means a new judgement.
 
 ## Completeness as the gate reads it

@@ -5,6 +5,8 @@
 // the reason, never an open gate. Repositories, records and accounts are invented.
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { test, type TestContext } from 'node:test';
 import {
   canonicalGovernanceText,
@@ -516,4 +518,14 @@ test('growth: a recorded tip that is the current tip or an ancestor passes; a re
     ),
     ['store_rewound'],
   );
+});
+
+test('a Git failure while a store is read is git_failed, named by its ref', async (t) => {
+  const { repository } = await world(t);
+  // The tree of the results store's tip goes missing: Git cannot list it.
+  const tip = repository.run('rev-parse', governanceRefs['role-result']);
+  const tree = repository.run('rev-parse', `${tip}^{tree}`);
+  const objects = repository.run('rev-parse', '--git-path', 'objects');
+  rmSync(join(repository.git.repository, objects, tree.slice(0, 2), tree.slice(2)));
+  refusedWith(await check(repository), 'git_failed', governanceRefs['role-result']);
 });

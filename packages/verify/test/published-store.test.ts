@@ -5,10 +5,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
-import { GovernanceStoreRefusal } from '@temrax/core/governance-store';
 import { governanceRefs, type Verdict } from '@temrax/schema/governance';
 import {
   contractStoreMessage,
@@ -17,7 +17,7 @@ import {
   readPublishedGovernanceStore,
   storeContract,
   storeMessage,
-  VerifyRefusal,
+  PublishedStoreRefusal,
 } from '../src/index.ts';
 import { toyRepository, type ToyRepository } from './support/world.ts';
 
@@ -85,7 +85,7 @@ function rawCommit(toy: ToyRepository, text: string): string {
 }
 
 const refused = (reason: string) => (error: unknown) =>
-  error instanceof GovernanceStoreRefusal && error.reason === reason;
+  error instanceof PublishedStoreRefusal && error.reason === reason;
 
 test('an empty store has no tip; written records read back with their tip', async (t) => {
   const { toy, repository, store } = world(t);
@@ -235,7 +235,7 @@ test('a record its reader refuses refuses the published store with its digest', 
   await assert.rejects(
     readPublishedGovernanceStore(repository, 'verdict'),
     (error) =>
-      error instanceof GovernanceStoreRefusal &&
+      error instanceof PublishedStoreRefusal &&
       error.reason === 'record_unreadable' &&
       error.digest === name &&
       error.refusal === 'invalid_document',
@@ -273,7 +273,10 @@ test('the contract store reads with its revisions; a foreign or shrunk chain ref
   const tip = read.tip!;
   const tree = toy.run('rev-parse', `${tip}^{tree}`);
   const broken = (error: unknown) =>
-    error instanceof VerifyRefusal && error.code === 'contract_store_broken';
+    error instanceof PublishedStoreRefusal &&
+    error.reason === 'store_broken' &&
+    error.digest === null &&
+    error.refusal === null;
   // Another identity on top.
   toy.run(
     'update-ref',
@@ -304,4 +307,73 @@ test('the contract store reads with its revisions; a foreign or shrunk chain ref
   assert.equal((await readPublishedContracts(store)).revisions.length, 1);
   toy.run('update-ref', contractRef, tip);
   assert.equal((await readPublishedContracts(store)).revisions.length, 2);
+});
+
+test('a shallow boundary does not hide a commit: the raw parent of each commit must be read', async (t) => {
+  const { toy, repository, store } = world(t);
+  await store.add(verdict);
+  const first = toy.run('rev-parse', ref);
+  const tree = toy.run('rev-parse', `${first}^{tree}`);
+  // A parent by another identity below a commit in the store form.
+  const foreign = commitTree(toy, tree, [], 'temrax verdict', {
+    GIT_AUTHOR_NAME: 'Toy Author',
+    GIT_AUTHOR_EMAIL: 'toy@example.invalid',
+    GIT_COMMITTER_NAME: 'Toy Author',
+    GIT_COMMITTER_EMAIL: 'toy@example.invalid',
+  });
+  const tip = commitTree(toy, tree, [foreign], 'temrax verdict');
+  toy.run('update-ref', ref, tip);
+  await assert.rejects(
+    readPublishedGovernanceStore(repository, 'verdict'),
+    refused('store_broken'),
+  );
+  // The tip named as a shallow boundary: the walk stops there, the raw parent still counts.
+  const shallow = join(toy.run('rev-parse', '--absolute-git-dir'), 'shallow');
+  writeFileSync(shallow, `${tip}\n`);
+  assert.equal(toy.run('rev-list', ref), tip);
+  await assert.rejects(
+    readPublishedGovernanceStore(repository, 'verdict'),
+    refused('store_broken'),
+  );
+  // Twin: the store's own chain, shallow file gone.
+  rmSync(shallow);
+  toy.run('update-ref', ref, first);
+  assert.equal((await readPublishedGovernanceStore(repository, 'verdict')).records.length, 1);
+});
+
+test('a contract entry its reader refuses is record_unreadable with its digest and the reader code', async (t) => {
+  const { toy, repository } = world(t);
+  const store = { ...repository, ref: contractRef };
+  await storeContract(store, head(1, null), []);
+  const tip = toy.run('rev-parse', contractRef);
+  const text = JSON.stringify({ ...head(2, null), extra: true });
+  const name = createHash('sha256').update(text, 'utf8').digest('hex');
+  const blob = toy.feed(text, 'hash-object', '-w', '--stdin');
+  const tree = toy.feed(`${toy.run('ls-tree', tip)}\n100644 blob ${blob}\t${name}\n`, 'mktree');
+  toy.run('update-ref', contractRef, commitTree(toy, tree, [tip], contractStoreMessage));
+  await assert.rejects(
+    readPublishedContracts(store),
+    (error) =>
+      error instanceof PublishedStoreRefusal &&
+      error.reason === 'record_unreadable' &&
+      error.digest === name &&
+      error.refusal === 'invalid_document',
+  );
+  // A blob whose bytes do not hash to its name: unreadable, with no reader code.
+  const misnamed = toy.feed(
+    `${toy.run('ls-tree', tip)}\n100644 blob ${blob}\t${'f'.repeat(64)}\n`,
+    'mktree',
+  );
+  toy.run('update-ref', contractRef, commitTree(toy, misnamed, [tip], contractStoreMessage));
+  await assert.rejects(
+    readPublishedContracts(store),
+    (error) =>
+      error instanceof PublishedStoreRefusal &&
+      error.reason === 'record_unreadable' &&
+      error.digest === 'f'.repeat(64) &&
+      error.refusal === null,
+  );
+  // Twin: the store's own tip.
+  toy.run('update-ref', contractRef, tip);
+  assert.equal((await readPublishedContracts(store)).revisions.length, 1);
 });

@@ -4,15 +4,30 @@
 // then checks the projection (`checkPublishedRecords`) and, right before it reports, lists the
 // remote tips again (`listRemoteTips`). Git runs from its full path, without user or system
 // configuration, hooks, credentials or terminal prompts, with one transport only: `https` for a
-// URL, `file` for an absolute path (the tests' remote).
+// URL, `file` for an absolute path (the tests' remote). No credential can reach the request: the
+// repository's own configuration may hold only keys that start no program and move no path (no
+// `http.*` header, cookie or credential setting), and Git runs with a home folder of its own that
+// is empty, so no `.netrc` of the user's is read.
 import { execFile } from 'node:child_process';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { PublishedTip } from '@temrax/gate';
-import { refTips, VerifyRefusal, type GitRepository } from '@temrax/verify';
+import {
+  refTips,
+  untrustedConfigurationKeys,
+  VerifyRefusal,
+  type GitRepository,
+} from '@temrax/verify';
 
 export type FetchRefusalCode =
-  'remote_unusable' | 'listing_unreadable' | 'refs_present' | 'fetch_failed' | 'remote_moved';
+  | 'remote_unusable'
+  | 'repository_configured'
+  | 'listing_unreadable'
+  | 'refs_present'
+  | 'fetch_failed'
+  | 'remote_moved';
 
 export class FetchRefusal extends Error {
   readonly code: FetchRefusalCode;
@@ -37,11 +52,16 @@ function transportOf(remote: string): 'https' | 'file' {
   throw new FetchRefusal('remote_unusable');
 }
 
-function environment(): NodeJS.ProcessEnv {
+// Variables that name a home, a configuration or credentials to Git or the transfer library.
+const DROPPED =
+  /^(?:GIT_.*|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|XDG_CONFIG_HOME|CURL_HOME|NETRC)$/iu;
+
+/** Git's environment: no inherited Git variable, and `home` as the only home folder. */
+export function transportEnvironment(home: string): NodeJS.ProcessEnv {
   return {
-    ...Object.fromEntries(
-      Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
-    ),
+    ...Object.fromEntries(Object.entries(process.env).filter(([key]) => !DROPPED.test(key))),
+    HOME: home,
+    USERPROFILE: home,
     GIT_CONFIG_NOSYSTEM: '1',
     GIT_CONFIG_SYSTEM: process.platform === 'win32' ? 'NUL' : '/dev/null',
     GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
@@ -53,14 +73,41 @@ function environment(): NodeJS.ProcessEnv {
   };
 }
 
+/** The repository's own configuration holds only inert keys; any other refuses. */
+async function checkOwnConfiguration(git: GitRepository): Promise<void> {
+  let keys: readonly string[];
+  try {
+    keys = await untrustedConfigurationKeys(git);
+  } catch (error) {
+    if (error instanceof VerifyRefusal) throw new FetchRefusal('repository_configured');
+    throw error;
+  }
+  if (keys.length > 0) throw new FetchRefusal('repository_configured');
+}
+
 /** Runs Git with the one transport allowed; answers its exit code and standard output. */
-function runTransport(
+async function runTransport(
   git: GitRepository,
   transport: 'https' | 'file',
   args: readonly string[],
 ): Promise<{ readonly code: number; readonly stdout: string }> {
   if (!isAbsolute(git.git) || !isAbsolute(git.repository))
-    return Promise.reject(new FetchRefusal('remote_unusable'));
+    throw new FetchRefusal('remote_unusable');
+  await checkOwnConfiguration(git);
+  const home = await mkdtemp(join(tmpdir(), 'temrax-records-home-'));
+  try {
+    return await transportRun(git, transport, args, home);
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+}
+
+function transportRun(
+  git: GitRepository,
+  transport: 'https' | 'file',
+  args: readonly string[],
+  home: string,
+): Promise<{ readonly code: number; readonly stdout: string }> {
   return new Promise((resolve, reject) => {
     execFile(
       git.git,
@@ -76,6 +123,8 @@ function runTransport(
         '-c',
         'credential.helper=',
         '-c',
+        'http.extraHeader=',
+        '-c',
         'transfer.fsckObjects=true',
         '-c',
         'gc.auto=0',
@@ -85,7 +134,7 @@ function runTransport(
       ],
       {
         cwd: git.repository,
-        env: environment(),
+        env: transportEnvironment(home),
         windowsHide: true,
         encoding: 'utf8',
         maxBuffer: 16 * 1024 * 1024,

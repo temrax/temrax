@@ -1,4 +1,9 @@
-export { VerifyRefusal, type VerifyRefusalCode } from './refusal.ts';
+export {
+  PublishedStoreRefusal,
+  VerifyRefusal,
+  type PublishedStoreReason,
+  type VerifyRefusalCode,
+} from './refusal.ts';
 export {
   canonicalJson,
   canonicalText,

@@ -5,6 +5,7 @@
 // its predecessor counts only with a listed approver, so a candidate cannot silently drop a risk tag
 // or a surface, and verify and the gate share one digest for the bound head.
 import type { ContractHead, ContractHeadV2 } from '@temrax/schema/verify';
+import { parseVerifyRecord, VerifyRecordRefusal } from '@temrax/schema/verify';
 import {
   canonicalJson,
   canonicalText,
@@ -23,7 +24,7 @@ import {
   type DigestStore,
 } from './digest-store.ts';
 import { decodeText } from './git.ts';
-import { VerifyRefusal } from './refusal.ts';
+import { PublishedStoreRefusal, VerifyRefusal } from './refusal.ts';
 
 /** The contract store; `ref` is `evidence.git.contractRef` of the base's configuration. */
 export type ContractStore = DigestStore;
@@ -177,18 +178,63 @@ export interface PublishedContracts {
 }
 
 /**
+ * One stored entry read exactly: bytes that hash to the digest it is named by, exact UTF-8, a head
+ * the contract head reader takes, of version 2, whose canonical text the bytes are. Anything else
+ * is `record_unreadable` with the digest and, where the reader refused, the reader's code.
+ */
+async function publishedRevision(
+  store: ContractStore,
+  digest: string,
+  blob: string,
+): Promise<ContractRevision> {
+  const unreadable = (code: string | null = null) =>
+    new PublishedStoreRefusal('record_unreadable', digest, code);
+  let bytes: Buffer;
+  try {
+    bytes = await readStoreBlob(store, digest, blob);
+  } catch (error) {
+    if (error instanceof VerifyRefusal && error.code === 'forged_record') throw unreadable();
+    throw error;
+  }
+  let text: string;
+  try {
+    text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw unreadable();
+  }
+  let head: ContractHead;
+  try {
+    head = parseVerifyRecord(text, 'contract-head');
+  } catch (error) {
+    if (error instanceof VerifyRecordRefusal) throw unreadable(error.code);
+    throw error;
+  }
+  if (head.schemaVersion !== 2 || canonicalText(head) !== text) throw unreadable();
+  return { head, digest };
+}
+
+/**
  * The contract store as it may be published (`docs/design/published-records.md`): every commit
  * the tip reaches in the store form with the store's message (`checkStoreChain`), a history that
  * only grew, and every entry a canonical version-2 head named by its digest. Anything else
- * refuses with verify's refusal.
+ * refuses the whole store with `PublishedStoreRefusal`.
  */
 export async function readPublishedContracts(store: ContractStore): Promise<PublishedContracts> {
-  await checkStoreRef(store, broken);
-  const tip = await readStoreTip(store, broken);
-  if (tip === null) return { tip, revisions: [] };
-  const entries = await readStoreEntries(store, tip, broken);
-  await checkStoreChain(store, tip, contractStoreMessage, broken);
-  return { tip, revisions: await revisionsAt(store, tip, entries) };
+  try {
+    await checkStoreRef(store, broken);
+    const tip = await readStoreTip(store, broken);
+    if (tip === null) return { tip, revisions: [] };
+    const entries = await readStoreEntries(store, tip, broken);
+    await checkStoreChain(store, tip, contractStoreMessage, broken);
+    await checkStoreHistory(store, tip, entries, broken);
+    const revisions: ContractRevision[] = [];
+    for (const [digest, blob] of [...entries].sort(([left], [right]) => (left < right ? -1 : 1)))
+      revisions.push(await publishedRevision(store, digest, blob));
+    return { tip, revisions };
+  } catch (error) {
+    if (!(error instanceof VerifyRefusal)) throw error;
+    throw new PublishedStoreRefusal(error.code === broken ? 'store_broken' : 'git_failed');
+  }
 }
 
 /** The package's authorized contract as the store holds it now, with `approvers` of the base. */

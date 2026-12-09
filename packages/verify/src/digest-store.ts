@@ -140,30 +140,35 @@ const storeSignature =
   /^Temrax verify <verify@temrax\.invalid> (?:0|[1-9][0-9]{0,15}) [+-][0-9]{4}$/u;
 
 /**
- * Whether a raw commit is in the store form: `tree`, at most one `parent`, `author` and `committer`
+ * The parent a raw commit in the store form names (`null` for the first commit of a chain), or
+ * `undefined` when it is no store commit: `tree`, at most one `parent`, `author` and `committer`
  * with the store's identity, then exactly `message` and its line end. Any other header (a
  * signature, an encoding) or text makes it another commit.
  */
-function isStoreCommit(text: string, message: string): boolean {
+function storeCommitParent(text: string, message: string): string | null | undefined {
   const end = text.indexOf('\n\n');
-  if (end < 0 || text.slice(end + 2) !== `${message}\n`) return false;
+  if (end < 0 || text.slice(end + 2) !== `${message}\n`) return undefined;
   const headers = text.slice(0, end).split('\n');
   const named = (line: string | undefined, name: string, form: RegExp) =>
     line !== undefined && line.startsWith(`${name} `) && form.test(line.slice(name.length + 1));
-  const people = named(headers[1], 'parent', objectIdPattern) ? headers.slice(2) : headers.slice(1);
-  return (
+  const parent = named(headers[1], 'parent', objectIdPattern) ? headers[1]!.slice(7) : null;
+  const people = headers.slice(parent === null ? 1 : 2);
+  const inForm =
     named(headers[0], 'tree', objectIdPattern) &&
     people.length === 2 &&
     named(people[0], 'author', storeSignature) &&
-    named(people[1], 'committer', storeSignature)
-  );
+    named(people[1], 'committer', storeSignature);
+  return inForm ? parent : undefined;
 }
 
 /**
  * Checks the form of every commit the tip reaches, the form a store is published in: a tree, at
  * most one parent (so the history is one chain), the store's fixed identity as author and
- * committer, and exactly `message`; nothing else. Together with `checkStoreHistory` and the
- * store's reader, a published chain then holds the store's records and nothing else.
+ * committer, and exactly `message`; nothing else. The chain is followed by the parents the raw
+ * commits name, so a walk Git cut short (a shallow boundary) breaks the store instead of hiding a
+ * commit: each listed commit's parent must be the next one listed, and the last has none.
+ * Together with `checkStoreHistory` and the store's reader, a published chain then holds the
+ * store's records and nothing else.
  */
 export async function checkStoreChain(
   store: DigestStore,
@@ -171,18 +176,21 @@ export async function checkStoreChain(
   message: string,
   broken: BrokenStore,
 ): Promise<void> {
-  const listing = await gitText(store, ['rev-list', tip]);
+  const listing = await gitText(store, ['rev-list', '--topo-order', tip]);
   const commits = listing.split('\n').filter((line) => line.length > 0);
-  if (!commits.every((commit) => objectIdPattern.test(commit))) throw new VerifyRefusal(broken);
+  if (commits[0] !== tip || !commits.every((commit) => objectIdPattern.test(commit)))
+    throw new VerifyRefusal(broken);
   const contents = await commitContents(store, commits);
-  for (const commit of commits) {
+  for (const [index, commit] of commits.entries()) {
     let text: string;
     try {
       text = decodeText(contents.get(commit)!);
     } catch {
       throw new VerifyRefusal(broken);
     }
-    if (!isStoreCommit(text, message)) throw new VerifyRefusal(broken);
+    const parent = storeCommitParent(text, message);
+    if (parent === undefined || parent !== (commits[index + 1] ?? null))
+      throw new VerifyRefusal(broken);
   }
 }
 
