@@ -22,3 +22,30 @@ export class VerifyRefusal extends Error {
     this.code = code;
   }
 }
+
+/** The reasons a store cannot be read in the form it is published in. */
+export type PublishedStoreReason = 'store_broken' | 'record_unreadable' | 'git_failed';
+
+/**
+ * Why a store could not be read in the form it is published in (`docs/design/published-records.md`):
+ * the store's form, chain or history (`store_broken`), one entry that is no record of the store
+ * (`record_unreadable`, with the digest it is named by and the record reader's code where the reader
+ * refused it), or Git.
+ */
+export class PublishedStoreRefusal extends Error {
+  readonly reason: PublishedStoreReason;
+  readonly digest: string | null;
+  readonly refusal: string | null;
+
+  constructor(
+    reason: PublishedStoreReason,
+    digest: string | null = null,
+    refusal: string | null = null,
+  ) {
+    super(reason);
+    this.name = 'PublishedStoreRefusal';
+    this.reason = reason;
+    this.digest = digest;
+    this.refusal = refusal;
+  }
+}
