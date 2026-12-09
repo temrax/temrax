@@ -28,11 +28,12 @@
 //  9. Part 1: the running launcher is the one the run starts from, its graph read at S; a file of
 //     that graph missing at X counts as changed.
 // 10. Shadow run (condition 5): "total_count = length < 100" means total_count equals the length
-//     of the list and that length is below 100. A run is readable when it is an object with an
-//     integer id and workflow_id, the strings path, event, head_sha, workflow_url and status, and a
-//     conclusion that is a string or null. workflow_url is compared with the list's workflows URL,
-//     a slash and the run's own workflow_id. Only status completed with conclusion success is
-//     green.
+//     of the list and that length is below 100. Readable, since clarified in the note: an object
+//     with id and workflow_id safe integers; workflow_url, path, event and status strings;
+//     head_sha a full commit ID of 40 lowercase hex digits; conclusion a string or null. One
+//     unreadable run, even one that does not match, makes the whole list "no". workflow_url is
+//     compared with the list's workflows URL, a slash and the run's own workflow_id. Only status
+//     completed with conclusion success is green.
 
 export const REQUIRED_WORKFLOW = '.github/workflows/queue-gate.yml';
 export const SHADOW_WORKFLOW = '.github/workflows/queue-gate-shadow.yml';
@@ -228,11 +229,19 @@ function isReadableRun(value: unknown): value is ReadableRun {
   return (
     Number.isSafeInteger(value['id']) &&
     Number.isSafeInteger(value['workflow_id']) &&
-    ['path', 'event', 'head_sha', 'workflow_url', 'status'].every(
+    ['path', 'event', 'workflow_url', 'status'].every(
       (field) => typeof value[field] === 'string',
     ) &&
+    isFullCommitId(value['head_sha']) &&
     (conclusion === null || typeof conclusion === 'string')
   );
+}
+
+// A full commit ID as the note defines it: 40 lowercase hex digits.
+const FULL_COMMIT_ID = /^[0-9a-f]{40}$/u;
+
+function isFullCommitId(value: unknown): boolean {
+  return typeof value === 'string' && FULL_COMMIT_ID.test(value);
 }
 
 function isObject(value: unknown): value is Readonly<Record<string, unknown>> {

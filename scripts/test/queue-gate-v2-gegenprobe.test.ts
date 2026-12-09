@@ -941,3 +941,42 @@ test('the shadow run on S is green as condition 5 of Appendix B says', () => {
   });
   assert.deepEqual(disagreements, []);
 });
+
+// The note's readability of head_sha, with the answer it names: a run that does not match but has
+// no full lowercase commit ID makes the whole list "no"; its twins differ only in that run.
+const HEAD_SHA_CASES: readonly {
+  readonly name: string;
+  readonly answer: unknown;
+  readonly green: boolean;
+}[] = [
+  {
+    name: 'a green run beside a run whose head_sha is short',
+    answer: runsPage([shadowRun(10), shadowRun(11, { head_sha: 'short' })]),
+    green: false,
+  },
+  {
+    name: 'a green run beside a run whose head_sha is uppercase hex',
+    answer: runsPage([shadowRun(10), shadowRun(11, { head_sha: 'ABCDEF0123'.repeat(4) })]),
+    green: false,
+  },
+  {
+    name: 'twin: a green run beside a run at another full head',
+    answer: runsPage([shadowRun(10), shadowRun(11, { head_sha: SUBJECT })]),
+    green: true,
+  },
+  { name: 'twin: the plain green run', answer: runsPage([shadowRun(10)]), green: true },
+];
+
+test('a run without a full lowercase head_sha makes the whole list no, its twins stay green', () => {
+  const disagreements = HEAD_SHA_CASES.flatMap(({ name, answer, green }) => {
+    try {
+      return [
+        ...mismatch(name, 'oracle', green, expectedShadowRunGreen(answer, SOURCE, WORKFLOWS_URL)),
+        ...mismatch(name, 'wrapper', green, shadowRunGreenOf(answer, SOURCE, WORKFLOWS_URL)),
+      ];
+    } catch (error) {
+      return [`${name}: threw ${String(error)}`];
+    }
+  });
+  assert.deepEqual(disagreements, []);
+});
