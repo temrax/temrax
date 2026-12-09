@@ -1097,7 +1097,10 @@ follows. Product code is, for every package that is not private, its `src/` fold
 `pricing`, `keeper.py`, `check-storage.js`). The tooling that enforces the rules is the review
 starter, the gate launcher, the checked command, the command guard and the contract head writer in
 `scripts/`, the hooks without their tests, the CI workflow with `scripts/ci/` and the repository
-settings record, and the client settings that start the guard. Tests, docs, other scripts and the
+settings record, and the client settings that start the guard. Since row M7.4d it also holds the
+queue gate's wrapper (`scripts/queue-gate/`) with its required workflow and its shadow, the
+enforcing paths of [the queue gate](../design/queue-gate.md#the-enforcing-paths-behind-ci-gate);
+the shadow's path is listed whether or not a shadow exists. Tests, docs, other scripts and the
 private packages (`bench`, `suite-format`) have no entry. A test keeps the list equal to the
 workspace's packages. What the prefixes cannot express:
 
