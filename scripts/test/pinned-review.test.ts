@@ -27,6 +27,7 @@ import { openSlots } from '../../packages/slots/src/index.ts';
 import { openSlotsWith } from '../../packages/slots/src/slots.ts';
 import {
   authorFamily,
+  checkRouterInUse,
   choosePath,
   chooseRole,
   codexHomeOf,
@@ -1370,5 +1371,47 @@ test('role: a base whose review role has no other-family policy in the cross-fam
     assert.equal(starterLines(run.stdout)[0]?.code, 'review_role_unconfigured');
     assert.ok(!existsSync(join(f.root, 'out')));
     assert.ok(!existsSync(join(f.root, 'home', '.temrax')));
+  }
+});
+
+test('the router stage is read exactly: a value that is no text is never converted', async (t) => {
+  const withStage = (stage: unknown) => {
+    const document = JSON.parse(config());
+    document.delivery.stages[0].stage = stage;
+    return `${JSON.stringify(document, null, 2)}\n`;
+  };
+  for (const stage of [['required'], ['observing'], { toString: null }, 1, null, true])
+    assert.equal(
+      refusal(() => checkRouterInUse(JSON.parse(withStage(stage)))),
+      'router_not_in_use',
+      JSON.stringify(stage),
+    );
+  // Twins: the exact texts.
+  for (const stage of ['observing', 'required'])
+    assert.equal(
+      refusal(() => checkRouterInUse(JSON.parse(withStage(stage)))),
+      'accepted',
+    );
+  // Through the starter, on both paths: refused with exit 3 before any call or output folder.
+  for (const make of [
+    () => fixture(t, withStage({ toString: null }), { tool: REVIEW_TOOL }),
+    () => {
+      const document = JSON.parse(configV5());
+      document.delivery.stages[0].stage = ['required'];
+      return reviewFixture(t, JSON.stringify(document));
+    },
+  ]) {
+    const f = make();
+    const record = join(f.root, 'calls.jsonl');
+    const run = await starter(
+      f.args(join(f.root, 'out'), ...reviewArgs),
+      join(f.root, 'home'),
+      '',
+      { FIXTURE_CALLS: record, FIXTURE_EXITS: '{}' },
+    );
+    assert.equal(run.status, 3, run.stderr);
+    assert.equal(starterLines(run.stdout)[0]?.code, 'router_not_in_use');
+    assert.deepEqual(calls(record), []);
+    assert.ok(!existsSync(join(f.root, 'out')));
   }
 });

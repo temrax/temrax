@@ -393,13 +393,18 @@ export function parsePin(value: unknown): Pin {
   return { tag: value.tag, commit: value.commit };
 }
 
-// The stage of the router, from the base configuration: both paths need it in use.
+// The stage of the router, from the base configuration: both paths need it in use. Only the exact
+// texts of a stage in use count; a value of another type is never converted.
 export function checkRouterInUse(config: unknown): void {
   const records = isRecord(config) && isRecord(config.delivery) ? config.delivery.stages : null;
   const router = Array.isArray(records)
     ? records.filter((record) => isRecord(record) && record.component === 'router').at(-1)
     : undefined;
-  if (!isRecord(router) || !ROUTER_IN_USE.includes(String(router.stage)))
+  if (
+    !isRecord(router) ||
+    typeof router.stage !== 'string' ||
+    !ROUTER_IN_USE.includes(router.stage)
+  )
     throw new StarterRefusal(
       'router_not_in_use',
       'the stage plan at the base does not use the router',
