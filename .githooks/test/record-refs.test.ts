@@ -221,3 +221,47 @@ test('every record blob is scanned: a private word and a secret block; a clean r
   const passed = push(sandbox, remote, `${clean}:${VERDICTS}`);
   assert.equal(passed.status, 0, passed.stderr);
 });
+
+test('a ref to a blob or a tree is refused; a record ref takes a commit only', (t) => {
+  const { sandbox, remote } = hookedSandbox(t);
+  const blob = output(sandbox, ['hash-object', '-w', '--stdin'], record(1));
+  const tree = storeTree(sandbox, [record(1)]);
+  for (const [object, ref, rule] of [
+    [blob, VERDICTS, 'record-commit-form'],
+    [tree, VERDICTS, 'record-commit-form'],
+    [blob, 'refs/heads/blob', 'object-not-commit'],
+    [tree, 'refs/tags/tree', 'object-not-commit'],
+  ] as const) {
+    const result = push(sandbox, remote, `${object}:${ref}`);
+    assert.notEqual(result.status, 0, ref);
+    assert.match(result.stderr, new RegExp(`push rule ${rule}`), ref);
+  }
+  assert.equal(sandbox.git(['for-each-ref'], { cwd: remote }).stdout.trim(), '');
+  // Twin: the commit of that tree, in the store form.
+  const commit = storeCommit(sandbox, tree, [], 'temrax verdict');
+  assert.equal(push(sandbox, remote, `${commit}:${VERDICTS}`).status, 0);
+});
+
+test('known commits: a new record ref checks its whole chain, a new branch every record commit', (t) => {
+  const { sandbox, remote } = hookedSandbox(t);
+  const noreply = {
+    GIT_AUTHOR_NAME: 'temrax-test',
+    GIT_AUTHOR_EMAIL: '1+temrax-test@users.noreply.github.com',
+    GIT_COMMITTER_NAME: 'temrax-test',
+    GIT_COMMITTER_EMAIL: '1+temrax-test@users.noreply.github.com',
+  };
+  // A branch commit the destination holds: as a new record ref it is no store commit.
+  const branch = storeCommit(sandbox, storeTree(sandbox, []), [], 'Plain', noreply);
+  assert.equal(push(sandbox, remote, `${branch}:refs/heads/main`).status, 0);
+  const asRecord = push(sandbox, remote, `${branch}:${VERDICTS}`);
+  assert.notEqual(asRecord.status, 0);
+  assert.match(asRecord.stderr, /push rule record-commit-form/);
+  // A record commit the destination holds: as a new branch it meets the noreply rule.
+  const stored = storeCommit(sandbox, storeTree(sandbox, [record(1)]), [], 'temrax verdict');
+  assert.equal(push(sandbox, remote, `${stored}:${VERDICTS}`).status, 0);
+  const asBranch = push(sandbox, remote, `${stored}:refs/heads/records`);
+  assert.notEqual(asBranch.status, 0);
+  assert.match(asBranch.stderr, /identity rule noreply-address \[S0\]/);
+  // Twin: a new branch from the known branch commit passes.
+  assert.equal(push(sandbox, remote, `${branch}:refs/heads/topic`).status, 0);
+});

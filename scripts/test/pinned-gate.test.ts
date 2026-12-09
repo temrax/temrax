@@ -4,7 +4,15 @@
 // gate. Commits, tags, configuration and accounts are invented.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
@@ -919,3 +927,40 @@ test('records: the answer is the last line of the output; an earlier line is not
     code: 'answer_unreadable',
   });
 });
+
+test('records: a local ref named like the answered commit does not change what is pushed', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  hooked(w);
+  const answered = storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  // Another store commit under a branch named like the answered object.
+  const other = storeCommit(w, 'refs/temrax/results', 'qa 1');
+  git(w.records, 'update-ref', `refs/heads/${answered}`, other);
+  const tips = localTips(w).map((tip) =>
+    tip.ref === 'refs/temrax/results' ? { ...tip, commit: null } : tip,
+  );
+  git(w.records, 'update-ref', '-d', 'refs/temrax/results');
+  const { record, seams } = recordsDesk(t, w, [() => recordsAnswer(tips)]);
+  assert.equal(launch(w.input(), searchList(t), seams, OWN), 0);
+  assert.equal(record.lines[0]?.records.status, 'published');
+  assert.equal(remoteRecords(w), `refs/temrax/verdicts ${answered}`);
+});
+
+test(
+  'records: a pre-push entry Git would not run is no hook',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const w = world(t, config(), { recordsCommand: true });
+    hooked(w);
+    chmodSync(join(w.records, '.githooks', 'pre-push'), 0o644);
+    storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+    const { record, seams } = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+    assert.equal(launch(w.input(), searchList(t), seams, OWN), 0);
+    assert.deepEqual(record.lines[0]?.records, { status: 'refused', code: 'hooks_inactive' });
+    assert.equal(remoteRecords(w), '');
+    // Twin: executable again.
+    chmodSync(join(w.records, '.githooks', 'pre-push'), 0o755);
+    const twin = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+    assert.equal(launch(w.input(), searchList(t), twin.seams, OWN), 0);
+    assert.equal(twin.record.lines[0]?.records.status, 'published');
+  },
+);
