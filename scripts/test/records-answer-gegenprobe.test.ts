@@ -1,14 +1,14 @@
 // Counter-test of the launcher's reading of the records command's answer, with an oracle written
-// from the design note alone (vcs-github, "The launcher of the own gate", step 6): the last line is
-// read exactly; exit 0, `checked`, and exactly the four record refs of the pre-push hook's list in
-// order, each with an object ID or `null`, answer the tips; a refusal of the command is
-// `records_refused` with its reason code; anything else is `answer_unreadable`.
+// from the design note alone (vcs-github, "The launcher of the own gate", step 6). The last line of
+// the output (the text after the last line end, one final line end not counted) is read exactly:
+// exit 0, `checked`, and exactly the four record refs of the pre-push hook's list in order, each
+// with an object ID or `null`, and no other field in a tip. A refusal is `records_refused` with its
+// code in exactly two forms: exit 1 with `subcommand: records`, `outcome: refused` and a `reason`
+// whose `code` is an identifier; or exit 3 with the command line's refusal line (`command: gate`,
+// no `subcommand`, a `refusal` code). Anything else is `answer_unreadable`.
 //
-// The note names what the line holds but not its key names. The CLI guide gives every answer line
-// `command`, `subcommand` and `exit`; the published records note names the tips `{ ref, commit }`.
-// The key that carries `checked`, the key of the tips list, and the refusal's key, reason shape and
-// exit are found once, below, as the first candidate form whose plain checked answer and plain
-// refusal the launcher reads; every expectation after that comes from the oracle alone.
+// The note names `outcome` for the refusal and the CLI guide names the tips `tips`, so a checked
+// line is `outcome: checked` with `tips`. Each line carries its `exit`, as every CLI line does.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { describe, test, type TestContext } from 'node:test';
@@ -27,10 +27,14 @@ const RECORD_REFS: readonly string[] = [
 const COMMAND = 'gate';
 const SUBCOMMAND = 'records';
 const CHECKED = 'checked';
+const REFUSED = 'refused';
+const CHECKED_EXIT = 0;
+const RECORDS_REFUSAL_EXIT = 1;
+const COMMAND_LINE_REFUSAL_EXIT = 3;
 /** A Git object ID: SHA-1 or SHA-256, in Git's lowercase hex. */
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
-/** A reason code in the CLI's form: lowercase words joined by `_`. */
-const REASON_CODE = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/u;
+/** An identifier in the CLI's code form: lowercase words joined by `_`. */
+const IDENTIFIER = /^[a-z][a-z0-9]*(?:_[a-z0-9]+)*$/u;
 
 interface Tip {
   readonly ref: string;
@@ -44,19 +48,7 @@ type Answer =
 
 const UNREADABLE: Answer = { code: 'answer_unreadable' };
 
-/** The key names the line uses, and how it carries a reason code; the note leaves them open. */
-interface AnswerForm {
-  readonly outcomeKey: string;
-  readonly tipsKey: string;
-  readonly withExit: boolean;
-  readonly refusedValue: string;
-  readonly reasonKey: string;
-  /** The reason code as the value itself, or as the `code` of an object. */
-  readonly reasonShape: 'text' | 'object';
-  readonly refusedExit: number;
-}
-
-/** The last line of the text; a final line end closes the line before it. */
+/** The text after the last line end, one final line end not counted. */
 function lastLine(text: string): string {
   const body = text.endsWith('\n') ? text.slice(0, -1) : text;
   return body.slice(body.lastIndexOf('\n') + 1);
@@ -104,6 +96,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function isIdentifier(value: unknown): value is string {
+  return typeof value === 'string' && IDENTIFIER.test(value);
+}
+
 /** Exactly the four refs in order, each `{ ref, commit }` with an object ID or null. */
 function readTips(value: unknown): Answer {
   if (!Array.isArray(value) || value.length !== RECORD_REFS.length) return UNREADABLE;
@@ -123,8 +119,27 @@ function readTips(value: unknown): Answer {
   return { tips };
 }
 
+/** The records form: `checked` at exit 0, or a refusal with a `reason` code at exit 1. */
+function readRecordsLine(answer: Record<string, unknown>, exit: number | null): Answer {
+  if (answer['outcome'] === CHECKED) {
+    return exit === CHECKED_EXIT ? readTips(answer['tips']) : UNREADABLE;
+  }
+  if (answer['outcome'] !== REFUSED || exit !== RECORDS_REFUSAL_EXIT) return UNREADABLE;
+  const reason = answer['reason'];
+  const code = isObject(reason) ? reason['code'] : undefined;
+  return isIdentifier(code) ? { code: 'records_refused', reason: code } : UNREADABLE;
+}
+
+/** The command line's refusal line: no subcommand and a `refusal` code at exit 3. */
+function readCommandLineRefusal(answer: Record<string, unknown>, exit: number | null): Answer {
+  const refusal = answer['refusal'];
+  return exit === COMMAND_LINE_REFUSAL_EXIT && isIdentifier(refusal)
+    ? { code: 'records_refused', reason: refusal }
+    : UNREADABLE;
+}
+
 /** The answer step 6 expects for a run's text and exit. */
-function expectedAnswer(run: RecordsRun, form: AnswerForm): Answer {
+function expectedAnswer(run: RecordsRun): Answer {
   const line = lastLine(run.text);
   if (hasDoubledKey(line)) return UNREADABLE;
   let answer: unknown;
@@ -133,22 +148,11 @@ function expectedAnswer(run: RecordsRun, form: AnswerForm): Answer {
   } catch {
     return UNREADABLE;
   }
-  if (!isObject(answer) || answer['command'] !== COMMAND || answer['subcommand'] !== SUBCOMMAND) {
-    return UNREADABLE;
-  }
-  // The line reports the command's own exit; one that disagrees is not its answer.
-  if (form.withExit && answer['exit'] !== run.exit) return UNREADABLE;
-  const outcome = answer[form.outcomeKey];
-  if (outcome === CHECKED) return run.exit === 0 ? readTips(answer[form.tipsKey]) : UNREADABLE;
-  // A refusal carries its reason code; a refusal without one is not read as a refusal.
-  const reason = reasonCodeOf(answer[form.reasonKey], form);
-  const isRefusal = outcome === form.refusedValue && run.exit !== null && run.exit !== 0;
-  return isRefusal && reason !== undefined ? { code: 'records_refused', reason } : UNREADABLE;
-}
-
-function reasonCodeOf(value: unknown, form: AnswerForm): string | undefined {
-  const code = form.reasonShape === 'text' ? value : isObject(value) ? value['code'] : undefined;
-  return typeof code === 'string' && REASON_CODE.test(code) ? code : undefined;
+  if (!isObject(answer) || answer['command'] !== COMMAND) return UNREADABLE;
+  // A line that names an exit names the command's own; one that disagrees is not read exactly.
+  if ('exit' in answer && answer['exit'] !== run.exit) return UNREADABLE;
+  if (!('subcommand' in answer)) return readCommandLineRefusal(answer, run.exit);
+  return answer['subcommand'] === SUBCOMMAND ? readRecordsLine(answer, run.exit) : UNREADABLE;
 }
 
 // ---- The launcher's answer ----
@@ -178,81 +182,46 @@ function objectId(seed: string, length: 40 | 64 = 40): string {
     .digest('hex');
 }
 
-const TIPS: readonly Tip[] = [
-  { ref: RECORD_REFS[0] ?? '', commit: objectId('choices') },
-  { ref: RECORD_REFS[1] ?? '', commit: null },
-  { ref: RECORD_REFS[2] ?? '', commit: objectId('results') },
-  { ref: RECORD_REFS[3] ?? '', commit: objectId('verdicts') },
-];
+const TIPS: readonly Tip[] = RECORD_REFS.map((ref, index) => ({
+  ref,
+  commit: index === 1 ? null : objectId(ref),
+}));
 
 function line(fields: Readonly<Record<string, unknown>>): string {
   return `${JSON.stringify(fields)}\n`;
 }
 
-function checkedFields(form: AnswerForm, tips: readonly unknown[]): Record<string, unknown> {
-  return {
-    command: COMMAND,
-    subcommand: SUBCOMMAND,
-    ...(form.withExit ? { exit: 0 } : {}),
-    [form.outcomeKey]: CHECKED,
-    [form.tipsKey]: tips,
-  };
+function checkedFields(tips: readonly unknown[] = TIPS): Record<string, unknown> {
+  return { command: COMMAND, subcommand: SUBCOMMAND, exit: 0, outcome: CHECKED, tips };
 }
 
-/** A refusal line's fields; `reason` is the raw value, absent when undefined. */
-function refusedFields(form: AnswerForm, reason: unknown, exit: number): Record<string, unknown> {
-  return {
-    command: COMMAND,
-    subcommand: SUBCOMMAND,
-    ...(form.withExit ? { exit } : {}),
-    [form.outcomeKey]: form.refusedValue,
-    [form.reasonKey]: reason,
-  };
+/** `store_refused` names the ref and the store's own reason beside its code. */
+const STORE_REASON = { code: 'store_refused', ref: 'refs/temrax/verdicts', detail: 'store_broken' };
+
+function recordsRefusal(reason: unknown, exit = RECORDS_REFUSAL_EXIT): Record<string, unknown> {
+  return { command: COMMAND, subcommand: SUBCOMMAND, exit, outcome: REFUSED, reason };
 }
 
-/** A reason in the form's shape. */
-function reasonValue(form: AnswerForm, code: string): unknown {
-  return form.reasonShape === 'text' ? code : { code };
+function commandLineRefusal(
+  refusal: unknown,
+  exit = COMMAND_LINE_REFUSAL_EXIT,
+): Record<string, unknown> {
+  return { command: COMMAND, exit, refusal };
 }
 
-function isReadAs(run: RecordsRun, expected: Answer): boolean {
-  try {
-    assert.deepEqual(actualAnswer(run), expected);
-    return true;
-  } catch {
-    return false;
-  }
+function run(fields: Readonly<Record<string, unknown>>, exit: number | null): RecordsRun {
+  return { exit, text: line(fields) };
 }
 
-/** Finds the key names among the CLI's usual ones: the first form whose plain answers read. */
-function findAnswerForm(): AnswerForm | undefined {
-  for (const withExit of [true, false]) {
-    for (const outcomeKey of ['status', 'outcome', 'state', 'answer']) {
-      for (const tipsKey of ['tips', 'refs', 'records']) {
-        const checked = { outcomeKey, tipsKey, withExit };
-        const unused = { refusedValue: '', reasonKey: '', reasonShape: 'text' as const };
-        const text = line(checkedFields({ ...checked, ...unused, refusedExit: 0 }, TIPS));
-        if (!isReadAs({ exit: 0, text }, { tips: TIPS })) continue;
-        for (const refusedValue of ['refused', 'blocked']) {
-          for (const reasonKey of ['reason', 'code', 'cause']) {
-            for (const reasonShape of ['text', 'object'] as const) {
-              for (const refusedExit of [3, 2, 1]) {
-                const form = { ...checked, refusedValue, reasonKey, reasonShape, refusedExit };
-                const reason = reasonValue(form, 'store_refused');
-                const refused = line(refusedFields(form, reason, refusedExit));
-                const expected: Answer = { code: 'records_refused', reason: 'store_refused' };
-                if (isReadAs({ exit: refusedExit, text: refused }, expected)) return form;
-              }
-            }
-          }
-        }
-      }
-    }
-  }
-  return undefined;
+function replaced(text: string, from: string, to: string): string {
+  const parts = text.split(from);
+  assert.equal(parts.length, 2, `exactly one ${from} in ${text}`);
+  return parts.join(to);
 }
 
-const FOUND_FORM = findAnswerForm();
+function tipsWith(index: number, tip: unknown): unknown[] {
+  return TIPS.map((entry, at) => (at === index ? tip : entry));
+}
 
 // ---- Cases: each fault beside its twin ----
 
@@ -262,253 +231,281 @@ interface Pair {
   readonly twin: RecordsRun;
 }
 
-function withTips(form: AnswerForm, tips: readonly unknown[]): string {
-  return line(checkedFields(form, tips));
-}
+const CHECKED_TEXT = line(checkedFields());
+const OK: RecordsRun = { exit: 0, text: CHECKED_TEXT };
+const RECORDS_REFUSED = run(recordsRefusal(STORE_REASON), RECORDS_REFUSAL_EXIT);
+const COMMAND_LINE_REFUSED = run(commandLineRefusal('invalid_option'), COMMAND_LINE_REFUSAL_EXIT);
+const EMPTY_STORES = RECORD_REFS.map((ref) => ({ ref, commit: null }));
 
-function replaced(text: string, from: string, to: string): string {
-  const parts = text.split(from);
-  assert.equal(parts.length, 2, `exactly one ${from} in ${text}`);
-  return parts.join(to);
-}
+const EXIT_PAIRS: readonly Pair[] = [
+  { name: 'the checked answer at exit 1', fault: { exit: 1, text: CHECKED_TEXT }, twin: OK },
+  { name: 'the checked answer with no exit', fault: { exit: null, text: CHECKED_TEXT }, twin: OK },
+  {
+    name: "the checked line's exit 1 against the process's exit 0",
+    fault: run({ ...checkedFields(), exit: 1 }, 0),
+    twin: OK,
+  },
+  ...[0, 2, 3].map((exit) => ({
+    name: `the records refusal at exit ${exit}`,
+    fault: run(recordsRefusal(STORE_REASON, exit), exit),
+    twin: RECORDS_REFUSED,
+  })),
+  {
+    name: "the records refusal whose line exit is not the process's",
+    fault: run(recordsRefusal(STORE_REASON, 2), RECORDS_REFUSAL_EXIT),
+    twin: RECORDS_REFUSED,
+  },
+  ...[0, 1, 2].map((exit) => ({
+    name: `the command line's refusal at exit ${exit}`,
+    fault: run(commandLineRefusal('invalid_option', exit), exit),
+    twin: COMMAND_LINE_REFUSED,
+  })),
+];
 
-function pairsFor(form: AnswerForm): Pair[] {
-  const checked = withTips(form, TIPS);
-  const ok: RecordsRun = { exit: 0, text: checked };
-  const refusal = (reason: unknown, exit = form.refusedExit): string =>
-    line(refusedFields(form, reason, exit));
-  const tipAt = (index: number, tip: unknown): unknown[] =>
-    TIPS.map((entry, at) => (at === index ? tip : entry));
-  const outcomeEntry = `"${form.outcomeKey}":"${CHECKED}"`;
-  const emptyStores = RECORD_REFS.map((ref) => ({ ref, commit: null }));
-  const pairs: Pair[] = [
-    { name: 'the checked answer with exit 1', fault: { exit: 1, text: checked }, twin: ok },
-    { name: 'the checked answer with no exit', fault: { exit: null, text: checked }, twin: ok },
-    {
-      name: 'a refusal without a reason',
-      fault: { exit: form.refusedExit, text: refusal(undefined) },
-      twin: { exit: form.refusedExit, text: refusal(reasonValue(form, 'store_refused')) },
-    },
-    {
-      name: 'a refusal whose reason is free text',
-      fault: { exit: form.refusedExit, text: refusal(reasonValue(form, 'Choice conflict.')) },
-      twin: { exit: form.refusedExit, text: refusal(reasonValue(form, 'choice_conflict')) },
-    },
-    {
-      name: 'a refusal with exit 0',
-      fault: { exit: 0, text: refusal(reasonValue(form, 'git_failed'), 0) },
-      twin: { exit: form.refusedExit, text: refusal(reasonValue(form, 'git_failed')) },
-    },
-    {
-      name: 'three refs, the verdicts missing',
-      fault: { exit: 0, text: withTips(form, TIPS.slice(0, 3)) },
-      twin: ok,
-    },
-    {
-      name: 'five refs, the reports added',
-      fault: {
-        exit: 0,
-        text: withTips(form, [...TIPS, { ref: 'refs/temrax/reports', commit: null }]),
-      },
-      twin: ok,
-    },
-    {
-      name: 'a ref outside the list in place of the results',
-      fault: {
-        exit: 0,
-        text: withTips(form, tipAt(2, { ref: 'refs/temrax/acceptances', commit: null })),
-      },
-      twin: ok,
-    },
-    {
-      name: 'a ref whose name ends like the verdicts',
-      fault: {
-        exit: 0,
-        text: withTips(form, tipAt(3, { ref: 'refs/heads/temrax/verdicts', commit: null })),
-      },
-      twin: ok,
-    },
-    {
-      name: 'the refs reordered',
-      fault: { exit: 0, text: withTips(form, [...TIPS].reverse()) },
-      twin: ok,
-    },
-    {
-      name: 'one ref twice in place of another',
-      fault: { exit: 0, text: withTips(form, tipAt(1, TIPS[0])) },
-      twin: ok,
-    },
-    {
-      name: 'a commit that is a branch name',
-      fault: { exit: 0, text: withTips(form, tipAt(0, { ref: RECORD_REFS[0], commit: 'main' })) },
-      twin: ok,
-    },
-    {
-      name: 'a commit of 39 hex digits',
-      fault: {
-        exit: 0,
-        text: withTips(form, tipAt(0, { ref: RECORD_REFS[0], commit: objectId('x').slice(1) })),
-      },
-      twin: {
-        exit: 0,
-        text: withTips(form, tipAt(0, { ref: RECORD_REFS[0], commit: objectId('x', 64) })),
-      },
-    },
-    {
-      name: 'a commit with an algorithm prefix',
-      fault: {
-        exit: 0,
-        text: withTips(form, tipAt(2, { ref: RECORD_REFS[2], commit: `sha1:${objectId('y')}` })),
-      },
-      twin: {
-        exit: 0,
-        text: withTips(form, tipAt(2, { ref: RECORD_REFS[2], commit: objectId('y') })),
-      },
-    },
-    {
-      name: 'an empty commit in place of null',
-      fault: { exit: 0, text: withTips(form, tipAt(1, { ref: RECORD_REFS[1], commit: '' })) },
-      twin: ok,
-    },
-    {
-      name: 'a tip with another field',
-      fault: {
-        exit: 0,
-        text: withTips(form, tipAt(0, { ...TIPS[0], records: 1 })),
-      },
-      twin: ok,
-    },
-    {
-      name: 'a tip without its commit',
-      fault: { exit: 0, text: withTips(form, tipAt(1, { ref: RECORD_REFS[1] })) },
-      twin: ok,
-    },
-    {
-      name: 'every store empty, and a tip list that is no list',
-      fault: {
-        exit: 0,
-        text: line({ ...checkedFields(form, []), [form.tipsKey]: { list: emptyStores } }),
-      },
-      twin: { exit: 0, text: withTips(form, emptyStores) },
-    },
-    {
-      name: 'a doubled outcome key, the first one a refusal',
-      fault: {
-        exit: 0,
-        text: replaced(
-          checked,
-          outcomeEntry,
-          `"${form.outcomeKey}":"${form.refusedValue}",${outcomeEntry}`,
-        ),
-      },
-      twin: ok,
-    },
-    {
-      name: 'a doubled ref key in a tip',
-      fault: {
-        exit: 0,
-        text: replaced(
-          checked,
-          `{"ref":"${RECORD_REFS[0]}"`,
-          `{"ref":"refs/temrax/reports","ref":"${RECORD_REFS[0]}"`,
-        ),
-      },
-      twin: ok,
-    },
-    { name: 'a line that is not JSON', fault: { exit: 0, text: `${CHECKED}\n` }, twin: ok },
-    { name: 'an empty text', fault: { exit: 0, text: '' }, twin: ok },
-    { name: 'a JSON list', fault: { exit: 0, text: `[${checked.trimEnd()}]\n` }, twin: ok },
-    {
-      name: 'another command',
-      fault: { exit: 0, text: line({ ...checkedFields(form, TIPS), command: 'review' }) },
-      twin: ok,
-    },
-    {
-      name: 'another subcommand',
-      fault: { exit: 0, text: line({ ...checkedFields(form, TIPS), subcommand: 'accept' }) },
-      twin: ok,
-    },
-    {
-      name: 'no subcommand',
-      fault: { exit: 0, text: line({ ...checkedFields(form, TIPS), subcommand: undefined }) },
-      twin: ok,
-    },
-    {
-      name: 'another outcome',
-      fault: {
-        exit: 0,
-        text: line({ ...checkedFields(form, TIPS), [form.outcomeKey]: 'Checked' }),
-      },
-      twin: ok,
-    },
-    {
-      name: 'the answer followed by another line',
-      fault: { exit: 0, text: `${checked}{"progress":1}\n` },
-      twin: { exit: 0, text: `{"progress":1}\n${checked}` },
-    },
-    {
-      name: 'the answer after a line that is not JSON, without a final line end',
-      fault: { exit: 0, text: `${checked.trimEnd()}\nnot an answer` },
-      twin: { exit: 0, text: `not an answer\n${checked.trimEnd()}` },
-    },
-  ];
-  if (form.withExit) {
-    pairs.push(
+const REFUSAL_PAIRS: readonly Pair[] = [
+  {
+    name: 'a records refusal without a reason',
+    fault: run(recordsRefusal(undefined), RECORDS_REFUSAL_EXIT),
+    twin: RECORDS_REFUSED,
+  },
+  {
+    name: 'a records refusal whose reason is a bare code',
+    fault: run(recordsRefusal('store_refused'), RECORDS_REFUSAL_EXIT),
+    twin: RECORDS_REFUSED,
+  },
+  {
+    name: 'a records refusal whose code is free text',
+    fault: run(recordsRefusal({ code: 'Choice conflict.' }), RECORDS_REFUSAL_EXIT),
+    twin: run(recordsRefusal({ code: 'choice_conflict' }), RECORDS_REFUSAL_EXIT),
+  },
+  {
+    name: 'a records refusal whose code is a number',
+    fault: run(recordsRefusal({ code: 7 }), RECORDS_REFUSAL_EXIT),
+    twin: run(recordsRefusal({ code: 'git_failed' }), RECORDS_REFUSAL_EXIT),
+  },
+  {
+    name: "a records refusal naming the ref and the store's reason, without its code",
+    fault: run(
+      recordsRefusal({ ref: STORE_REASON.ref, detail: STORE_REASON.detail }),
+      RECORDS_REFUSAL_EXIT,
+    ),
+    twin: RECORDS_REFUSED,
+  },
+  {
+    name: 'a records refusal of another subcommand',
+    fault: run({ ...recordsRefusal(STORE_REASON), subcommand: 'accept' }, RECORDS_REFUSAL_EXIT),
+    twin: RECORDS_REFUSED,
+  },
+  {
+    name: 'a records refusal with another outcome',
+    fault: run({ ...recordsRefusal(STORE_REASON), outcome: 'blocked' }, RECORDS_REFUSAL_EXIT),
+    twin: RECORDS_REFUSED,
+  },
+  {
+    name: 'a records refusal without its subcommand',
+    fault: run({ ...recordsRefusal(STORE_REASON), subcommand: undefined }, RECORDS_REFUSAL_EXIT),
+    twin: RECORDS_REFUSED,
+  },
+  {
+    name: 'a records refusal of another command',
+    fault: run({ ...recordsRefusal(STORE_REASON), command: 'review' }, RECORDS_REFUSAL_EXIT),
+    twin: RECORDS_REFUSED,
+  },
+  {
+    name: "the command line's refusal with a subcommand",
+    fault: run(
+      { ...commandLineRefusal('invalid_option'), subcommand: SUBCOMMAND },
+      COMMAND_LINE_REFUSAL_EXIT,
+    ),
+    twin: COMMAND_LINE_REFUSED,
+  },
+  {
+    name: "the command line's refusal of another command",
+    fault: run(
+      { ...commandLineRefusal('invalid_option'), command: 'review' },
+      COMMAND_LINE_REFUSAL_EXIT,
+    ),
+    twin: COMMAND_LINE_REFUSED,
+  },
+  {
+    name: "the command line's refusal without its code",
+    fault: run(commandLineRefusal(undefined), COMMAND_LINE_REFUSAL_EXIT),
+    twin: COMMAND_LINE_REFUSED,
+  },
+  {
+    name: "the command line's refusal whose code is free text",
+    fault: run(commandLineRefusal('Invalid option.'), COMMAND_LINE_REFUSAL_EXIT),
+    twin: run(commandLineRefusal('base_missing'), COMMAND_LINE_REFUSAL_EXIT),
+  },
+  {
+    name: "the command line's refusal with its code as a records reason",
+    fault: run(
+      { command: COMMAND, exit: COMMAND_LINE_REFUSAL_EXIT, reason: { code: 'invalid_option' } },
+      COMMAND_LINE_REFUSAL_EXIT,
+    ),
+    twin: COMMAND_LINE_REFUSED,
+  },
+];
+
+const TIP_PAIRS: readonly Pair[] = [
+  {
+    name: 'three refs, the verdicts missing',
+    fault: run(checkedFields(TIPS.slice(0, 3)), 0),
+    twin: OK,
+  },
+  {
+    name: 'five refs, the reports added',
+    fault: run(checkedFields([...TIPS, { ref: 'refs/temrax/reports', commit: null }]), 0),
+    twin: OK,
+  },
+  {
+    name: 'a ref outside the list in place of the results',
+    fault: run(checkedFields(tipsWith(2, { ref: 'refs/temrax/acceptances', commit: null })), 0),
+    twin: OK,
+  },
+  {
+    name: 'a ref whose name ends like the verdicts',
+    fault: run(checkedFields(tipsWith(3, { ref: 'refs/heads/temrax/verdicts', commit: null })), 0),
+    twin: OK,
+  },
+  { name: 'the refs reordered', fault: run(checkedFields([...TIPS].reverse()), 0), twin: OK },
+  {
+    name: 'one ref twice in place of another',
+    fault: run(checkedFields(tipsWith(1, TIPS[0])), 0),
+    twin: OK,
+  },
+  {
+    name: 'a commit that is a branch name',
+    fault: run(checkedFields(tipsWith(0, { ref: RECORD_REFS[0], commit: 'main' })), 0),
+    twin: OK,
+  },
+  {
+    name: 'a commit of 39 hex digits',
+    fault: run(
+      checkedFields(tipsWith(0, { ref: RECORD_REFS[0], commit: objectId('x').slice(1) })),
+      0,
+    ),
+    twin: run(checkedFields(tipsWith(0, { ref: RECORD_REFS[0], commit: objectId('x', 64) })), 0),
+  },
+  {
+    name: 'a commit with an algorithm prefix',
+    fault: run(
+      checkedFields(tipsWith(2, { ref: RECORD_REFS[2], commit: `sha1:${objectId('y')}` })),
+      0,
+    ),
+    twin: run(checkedFields(tipsWith(2, { ref: RECORD_REFS[2], commit: objectId('y') })), 0),
+  },
+  {
+    name: 'an empty commit in place of null',
+    fault: run(checkedFields(tipsWith(1, { ref: RECORD_REFS[1], commit: '' })), 0),
+    twin: OK,
+  },
+  {
+    name: 'a count inside a tip, against the counts beside the tips',
+    fault: run(checkedFields(tipsWith(0, { ...TIPS[0], count: 1 })), 0),
+    twin: run(
       {
-        name: "the line's exit 1 against the process's exit 0",
-        fault: { exit: 0, text: line({ ...checkedFields(form, TIPS), exit: 1 }) },
-        twin: ok,
+        ...checkedFields(),
+        choice: { pullRequest: 7, head: objectId('head'), contract: objectId('contract', 64) },
+        counts: Object.fromEntries(RECORD_REFS.map((ref) => [ref, 1])),
       },
-      {
-        name: "a refusal whose line exit is not the process's",
-        fault: {
-          exit: form.refusedExit,
-          text: refusal(reasonValue(form, 'stores_moved'), form.refusedExit + 1),
-        },
-        twin: { exit: form.refusedExit, text: refusal(reasonValue(form, 'stores_moved')) },
-      },
-    );
-  }
-  if (form.reasonShape === 'object') {
-    // `store_refused` names the ref and the store's own reason beside its code.
-    const details = { ref: RECORD_REFS[3], reason: 'store_broken' };
-    pairs.push({
-      name: "a refusal naming the ref and the store's reason, without its code",
-      fault: { exit: form.refusedExit, text: refusal(details) },
-      twin: { exit: form.refusedExit, text: refusal({ code: 'store_refused', ...details }) },
-    });
-  }
-  return pairs;
-}
+      0,
+    ),
+  },
+  {
+    name: 'a tip without its commit',
+    fault: run(checkedFields(tipsWith(1, { ref: RECORD_REFS[1] })), 0),
+    twin: OK,
+  },
+  {
+    name: 'every store empty, and a tip list that is no list',
+    fault: run({ ...checkedFields(), tips: { list: EMPTY_STORES } }, 0),
+    twin: run(checkedFields(EMPTY_STORES), 0),
+  },
+  { name: 'no tips', fault: run({ ...checkedFields(), tips: undefined }, 0), twin: OK },
+];
 
-/** Lines the note leaves open: the real answer is reported, not judged. */
-function probesFor(form: AnswerForm): { readonly name: string; readonly run: RecordsRun }[] {
-  const checked = withTips(form, TIPS);
-  return [
-    {
-      name: 'the checked answer with another top-level field',
-      run: { exit: 0, text: line({ ...checkedFields(form, TIPS), repository: 'owner/name' }) },
+const TEXT_PAIRS: readonly Pair[] = [
+  {
+    name: 'a doubled outcome key, the first one a refusal',
+    fault: {
+      exit: 0,
+      text: replaced(
+        CHECKED_TEXT,
+        '"outcome":"checked"',
+        '"outcome":"refused","outcome":"checked"',
+      ),
     },
-    {
-      name: 'the checked answer followed by an empty line',
-      run: { exit: 0, text: `${checked}\n` },
+    twin: OK,
+  },
+  {
+    name: 'a doubled ref key in a tip',
+    fault: {
+      exit: 0,
+      text: replaced(
+        CHECKED_TEXT,
+        `{"ref":"${RECORD_REFS[0]}"`,
+        `{"ref":"refs/temrax/reports","ref":"${RECORD_REFS[0]}"`,
+      ),
     },
-    {
-      name: 'the checked answer with a CRLF line end',
-      run: { exit: 0, text: `${checked.trimEnd()}\r\n` },
-    },
-    // The note names no exit for a refusal; the CLI guide's table has 1, 2 and 3.
-    ...[1, 2, 3]
-      .filter((exit) => exit !== form.refusedExit)
-      .map((exit) => ({
-        name: `a refusal with exit ${exit}`,
-        run: {
-          exit,
-          text: line(refusedFields(form, reasonValue(form, 'configuration_unsupported'), exit)),
-        },
-      })),
-  ];
-}
+    twin: OK,
+  },
+  { name: 'a line that is not JSON', fault: { exit: 0, text: `${CHECKED}\n` }, twin: OK },
+  { name: 'an empty text', fault: { exit: 0, text: '' }, twin: OK },
+  { name: 'a JSON list', fault: { exit: 0, text: `[${CHECKED_TEXT.trimEnd()}]\n` }, twin: OK },
+  {
+    name: 'a checked answer of another command',
+    fault: run({ ...checkedFields(), command: 'review' }, 0),
+    twin: OK,
+  },
+  {
+    name: 'a checked answer of another subcommand',
+    fault: run({ ...checkedFields(), subcommand: 'accept' }, 0),
+    twin: OK,
+  },
+  {
+    name: 'a checked answer without its subcommand',
+    fault: run({ ...checkedFields(), subcommand: undefined }, 0),
+    twin: OK,
+  },
+  { name: 'another outcome', fault: run({ ...checkedFields(), outcome: 'Checked' }, 0), twin: OK },
+  {
+    name: 'the answer followed by another line',
+    fault: { exit: 0, text: `${CHECKED_TEXT}{"progress":1}\n` },
+    twin: { exit: 0, text: `{"progress":1}\n${CHECKED_TEXT}` },
+  },
+  {
+    name: 'the answer before a line that is not JSON, neither with a final line end',
+    fault: { exit: 0, text: `${CHECKED_TEXT}not an answer` },
+    twin: { exit: 0, text: `not an answer\n${CHECKED_TEXT.trimEnd()}` },
+  },
+  {
+    name: 'the answer followed by an empty line',
+    fault: { exit: 0, text: `${CHECKED_TEXT}\n` },
+    twin: OK,
+  },
+];
+
+const PAIRS: readonly Pair[] = [...EXIT_PAIRS, ...REFUSAL_PAIRS, ...TIP_PAIRS, ...TEXT_PAIRS];
+
+/** Lines step 6 leaves open: the real answer is reported, not judged. */
+const PROBES: readonly { readonly name: string; readonly run: RecordsRun }[] = [
+  {
+    name: 'a checked line that names no exit',
+    run: run({ ...checkedFields(), exit: undefined }, 0),
+  },
+  {
+    name: "the command line's refusal line that names no exit",
+    run: run(
+      { ...commandLineRefusal('invalid_option'), exit: undefined },
+      COMMAND_LINE_REFUSAL_EXIT,
+    ),
+  },
+  {
+    name: 'the checked answer with a CRLF line end',
+    run: { exit: 0, text: `${CHECKED_TEXT.trimEnd()}\r\n` },
+  },
+];
 
 function describeAnswer(answer: Answer | Observed): string {
   if ('tips' in answer) return 'tips';
@@ -522,34 +519,25 @@ test('the launcher lists the four record refs in the hook order', () => {
   assert.deepEqual(PUBLISHED_REFS, RECORD_REFS);
 });
 
-test('the answer form is one of the CLI forms', (t: TestContext) => {
-  assert.ok(FOUND_FORM, 'no candidate form reads a plain checked answer and a plain refusal');
-  t.diagnostic(`form: ${JSON.stringify(FOUND_FORM)}`);
-});
-
 describe('records answer: each fault beside its twin', () => {
-  const form = FOUND_FORM;
-  if (form === undefined) return;
-  for (const pair of pairsFor(form)) {
+  for (const pair of PAIRS) {
     test(`fault: ${pair.name}`, () => {
-      const expected = expectedAnswer(pair.fault, form);
-      assert.notDeepEqual(expected, expectedAnswer(pair.twin, form), 'the twin must differ');
+      const expected = expectedAnswer(pair.fault);
+      assert.notDeepEqual(expected, expectedAnswer(pair.twin), 'the twin must differ');
       assert.deepEqual(actualAnswer(pair.fault), expected);
     });
     test(`twin: ${pair.name}`, () => {
-      const expected = expectedAnswer(pair.twin, form);
+      const expected = expectedAnswer(pair.twin);
       assert.notDeepEqual(expected, UNREADABLE, 'the twin must be readable');
       assert.deepEqual(actualAnswer(pair.twin), expected);
     });
   }
 });
 
-describe('records answer: lines the note leaves open, reported only', () => {
-  const form = FOUND_FORM;
-  if (form === undefined) return;
-  for (const probe of probesFor(form)) {
+describe('records answer: lines step 6 leaves open, reported only', () => {
+  for (const probe of PROBES) {
     test(probe.name, (t: TestContext) => {
-      const oracle = describeAnswer(expectedAnswer(probe.run, form));
+      const oracle = describeAnswer(expectedAnswer(probe.run));
       t.diagnostic(`oracle: ${oracle}; launcher: ${describeAnswer(actualAnswer(probe.run))}`);
     });
   }

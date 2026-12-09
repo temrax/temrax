@@ -1,8 +1,8 @@
 // Counter-test of the pre-push hook's record refs. The oracle is written from the hooks guide alone
-// (README, the pre-push row and "Record refs"), with the commit form of the published records note.
-// Every case is a real push from a sandbox whose hooks are this folder to a bare remote below the
-// sandbox: a single fault beside its passing twin. Commits are written by hand with fixed identities
-// and times, so the objects a case pushes are the same on every run.
+// (README, the pre-push row, "Record refs" and the paragraph after its list), with the commit form
+// of the published records note. Every case is a real push from a sandbox whose hooks are this
+// folder to a bare remote below the sandbox: a single fault beside its passing twin. Objects are
+// written by hand with fixed identities and times, so a case pushes the same objects on every run.
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -27,8 +27,20 @@ interface Identity {
   readonly address: string;
 }
 
-/** One commit a push update brings, as the oracle reads it. */
-interface BroughtCommit {
+/** One tree entry as the oracle reads it. */
+interface EntryView {
+  readonly type: 'blob' | 'tree';
+  readonly mode: string;
+  readonly name: string;
+  /** The SHA-256 of a blob's own bytes; null for a tree. */
+  readonly bytesDigest: string | null;
+}
+
+/** Where the destination holds a commit before the push. */
+type Held = 'nowhere' | 'below-record-namespace' | 'outside-record-namespace';
+
+/** One commit the pushed object reaches, as the oracle reads it. */
+interface ChainCommit {
   readonly author: Identity;
   readonly committer: Identity;
   readonly parents: number;
@@ -36,20 +48,25 @@ interface BroughtCommit {
   readonly message: string;
   /** A header besides tree, parent, author and committer, such as `encoding`. */
   readonly extraHeader: boolean;
-  /** Every tree entry is a blob named by a 64-hex digest. */
-  readonly digestBlobsOnly: boolean;
+  readonly entries: readonly EntryView[];
   readonly privateWord: boolean;
   readonly secret: boolean;
+  readonly held: Held;
 }
 
-/** One push update: the remote ref, its state before the push and the commits it brings. */
+/** The object a push update names. */
+type PushedObject = 'commit' | 'blob' | 'tree' | 'tag-of-commit' | 'tag-of-tree';
+
+/** One push update: the remote ref, its state before the push, the object and its commits. */
 interface PushUpdate {
   readonly remoteRef: string;
   readonly deletion: boolean;
   readonly remoteExists: boolean;
   /** The new tip descends from the remote tip; read only when the remote ref exists. */
   readonly fastForward: boolean;
-  readonly commits: readonly BroughtCommit[];
+  readonly object: PushedObject;
+  /** Every commit the pushed object reaches. */
+  readonly chain: readonly ChainCommit[];
 }
 
 type Rule =
@@ -57,9 +74,16 @@ type Rule =
   | 'record-ref-deletion'
   | 'non-fast-forward'
   | 'record-commit-form'
+  | 'object-not-commit'
   | 'noreply-address'
   | 'search-list'
   | 'gitleaks';
+
+/** The rules a push breaks, and rules the guide lets the hook name besides. */
+interface Verdict {
+  readonly rules: ReadonlySet<Rule>;
+  readonly alsoAllowed: ReadonlySet<Rule>;
+}
 
 const RECORD_NAMESPACE = 'refs/temrax/';
 const CHOICES = 'refs/temrax/choices';
@@ -76,41 +100,80 @@ const STORE_MESSAGES: ReadonlyMap<string, string> = new Map([
 const STORE_IDENTITY: Identity = { name: 'Temrax verify', address: 'verify@temrax.invalid' };
 /** A GitHub noreply address: `<id>+<login>@` or `<login>@users.noreply.github.com`. */
 const NOREPLY_ADDRESS = /^(?:[0-9]+\+)?[A-Za-z0-9-]+@users\.noreply\.github\.com$/u;
+const REGULAR_BLOB_MODE = '100644';
 
 function isSameIdentity(left: Identity, right: Identity): boolean {
   return left.name === right.name && left.address === right.address;
 }
 
-function isInStoreForm(commit: BroughtCommit, message: string): boolean {
-  return (
-    isSameIdentity(commit.author, STORE_IDENTITY) &&
-    isSameIdentity(commit.committer, STORE_IDENTITY) &&
-    commit.parents <= 1 &&
-    commit.message === message &&
-    !commit.extraHeader &&
-    commit.digestBlobsOnly
+/** A tree of regular blobs, each named by the SHA-256 of its own bytes. */
+function isStoreTree(entries: readonly EntryView[]): boolean {
+  return entries.every(
+    (entry) =>
+      entry.type === 'blob' && entry.mode === REGULAR_BLOB_MODE && entry.name === entry.bytesDigest,
   );
 }
 
-function hasNoreplyAddresses(commit: BroughtCommit): boolean {
+function isInStoreForm(commit: ChainCommit, message: string): boolean {
+  return (
+    isStoreTree(commit.entries) &&
+    commit.parents <= 1 &&
+    isSameIdentity(commit.author, STORE_IDENTITY) &&
+    isSameIdentity(commit.committer, STORE_IDENTITY) &&
+    commit.message === message &&
+    !commit.extraHeader
+  );
+}
+
+function hasNoreplyAddresses(commit: ChainCommit): boolean {
   return (
     NOREPLY_ADDRESS.test(commit.author.address) && NOREPLY_ADDRESS.test(commit.committer.address)
   );
 }
 
-/** The rules one push update breaks; an empty set means the push passes. */
-function expectedRules(update: PushUpdate): ReadonlySet<Rule> {
+function isBranchOrTag(ref: string): boolean {
+  return ref.startsWith('refs/heads/') || ref.startsWith('refs/tags/');
+}
+
+/** A commit, or for a branch or tag an annotated tag of one. */
+function isAcceptedObject(ref: string, object: PushedObject): boolean {
+  return object === 'commit' || (object === 'tag-of-commit' && isBranchOrTag(ref));
+}
+
+/**
+ * The commits the hook reads: a new record ref's whole chain; for a new branch or tag every commit
+ * the destination does not hold outside the record namespace; otherwise those it does not hold.
+ */
+function checkedCommits(update: PushUpdate): readonly ChainCommit[] {
+  const isNew = !update.remoteExists;
+  if (isNew && STORE_MESSAGES.has(update.remoteRef)) return update.chain;
+  if (isNew && isBranchOrTag(update.remoteRef)) {
+    return update.chain.filter((commit) => commit.held !== 'outside-record-namespace');
+  }
+  return update.chain.filter((commit) => commit.held === 'nowhere');
+}
+
+/** The rules one push update breaks; no rule means the push passes. */
+function expectedVerdict(update: PushUpdate): Verdict {
   const rules = new Set<Rule>();
+  const alsoAllowed = new Set<Rule>();
   const storeMessage = STORE_MESSAGES.get(update.remoteRef);
   if (update.remoteRef.startsWith(RECORD_NAMESPACE) && storeMessage === undefined) {
     rules.add('record-ref-unlisted');
   }
   if (update.deletion) {
     if (storeMessage !== undefined) rules.add('record-ref-deletion');
-    return rules;
+    return { rules, alsoAllowed };
   }
   if (update.remoteExists && !update.fastForward) rules.add('non-fast-forward');
-  for (const commit of update.commits) {
+  if (storeMessage !== undefined && update.object !== 'commit') {
+    rules.add('record-commit-form');
+    // The paragraph after the list names the record refs under `object-not-commit` too.
+    alsoAllowed.add('object-not-commit');
+  } else if (!isAcceptedObject(update.remoteRef, update.object)) {
+    rules.add('object-not-commit');
+  }
+  for (const commit of checkedCommits(update)) {
     if (storeMessage !== undefined) {
       if (!isInStoreForm(commit, storeMessage)) rules.add('record-commit-form');
     } else if (!hasNoreplyAddresses(commit)) {
@@ -119,10 +182,10 @@ function expectedRules(update: PushUpdate): ReadonlySet<Rule> {
     if (commit.privateWord) rules.add('search-list');
     if (commit.secret) rules.add('gitleaks');
   }
-  return rules;
+  return { rules, alsoAllowed };
 }
 
-// ---- Commits written by hand ----
+// ---- Objects written by hand ----
 
 interface BlobEntry {
   readonly name: string;
@@ -152,8 +215,7 @@ const TEST_IDENTITY: Identity = {
   address: '1+temrax-test@users.noreply.github.com',
 };
 const FIXED_TIME = '1767225600 +0000';
-const DIGEST_NAME = /^[0-9a-f]{64}$/u;
-const BLOB_MODE = '100644';
+const FOLDER_MODE = '040000';
 
 function sha256(text: string): string {
   return createHash('sha256').update(text, 'utf8').digest('hex');
@@ -174,6 +236,17 @@ function isBlob(entry: TreeEntry): entry is BlobEntry {
 
 function blobsOf(entries: readonly TreeEntry[]): BlobEntry[] {
   return entries.flatMap((entry) => (isBlob(entry) ? [entry] : blobsOf(entry.folder)));
+}
+
+function entryView(entry: TreeEntry): EntryView {
+  return isBlob(entry)
+    ? {
+        type: 'blob',
+        mode: entry.mode ?? REGULAR_BLOB_MODE,
+        name: entry.name,
+        bytesDigest: sha256(entry.content),
+      }
+    : { type: 'tree', mode: FOLDER_MODE, name: entry.name, bytesDigest: null };
 }
 
 function storeMessage(ref: string): string {
@@ -206,21 +279,6 @@ function noteCommit(parents: readonly string[] = [], note = 'a note\n'): CommitS
   };
 }
 
-/** What the oracle reads of a commit spec; the spec, not Git, is the source. */
-function broughtCommit(spec: CommitSpec): BroughtCommit {
-  const blobs = blobsOf(spec.tree);
-  return {
-    author: spec.author,
-    committer: spec.committer,
-    parents: spec.parents.length,
-    message: spec.message,
-    extraHeader: spec.extraHeader !== undefined,
-    digestBlobsOnly: spec.tree.every((entry) => isBlob(entry) && DIGEST_NAME.test(entry.name)),
-    privateWord: blobs.some((blob) => blob.content.includes(PRIVATE_WORD)),
-    secret: blobs.some((blob) => blob.secret === true),
-  };
-}
-
 function rawCommit(spec: CommitSpec, tree: string): string {
   const headers = [
     `tree ${tree}`,
@@ -230,6 +288,11 @@ function rawCommit(spec: CommitSpec, tree: string): string {
   ];
   if (spec.extraHeader !== undefined) headers.push(spec.extraHeader);
   return `${headers.join('\n')}\n\n${spec.message}`;
+}
+
+function rawTag(target: string, type: 'commit' | 'tree', name: string): string {
+  const tagger = `${TEST_IDENTITY.name} <${TEST_IDENTITY.address}> ${FIXED_TIME}`;
+  return `object ${target}\ntype ${type}\ntag ${name}\ntagger ${tagger}\n\nRelease one\n`;
 }
 
 interface PushResult {
@@ -242,7 +305,9 @@ class World {
   readonly #sandbox: Sandbox;
   readonly #remote: string;
   readonly #specs = new Map<string, CommitSpec>();
-  #seeds = 0;
+  readonly #tags = new Map<string, { readonly target: string; readonly type: 'commit' | 'tree' }>();
+  readonly #blobs = new Set<string>();
+  readonly #seeds: { readonly ref: string; readonly commit: string }[] = [];
 
   constructor() {
     this.#sandbox = createSandbox();
@@ -260,40 +325,97 @@ class World {
     return result.stdout.trim();
   }
 
-  #tree(entries: readonly TreeEntry[]): string {
+  blob(content: string): string {
+    const id = this.#run(['hash-object', '-w', '--stdin'], undefined, content);
+    this.#blobs.add(id);
+    return id;
+  }
+
+  tree(entries: readonly TreeEntry[]): string {
     const lines = entries.map((entry) => {
       if (isBlob(entry)) {
-        const blob = this.#run(['hash-object', '-w', '--stdin'], undefined, entry.content);
-        return `${entry.mode ?? BLOB_MODE} blob ${blob}\t${entry.name}`;
+        return `${entry.mode ?? REGULAR_BLOB_MODE} blob ${this.blob(entry.content)}\t${entry.name}`;
       }
-      return `040000 tree ${this.#tree(entry.folder)}\t${entry.name}`;
+      return `${FOLDER_MODE} tree ${this.tree(entry.folder)}\t${entry.name}`;
     });
     return this.#run(['mktree'], undefined, lines.map((line) => `${line}\n`).join(''));
   }
 
   /** Writes the commit and its tree locally; answers its ID. */
   commit(spec: CommitSpec): string {
-    const raw = rawCommit(spec, this.#tree(spec.tree));
+    const raw = rawCommit(spec, this.tree(spec.tree));
     const id = this.#run(['hash-object', '-t', 'commit', '-w', '--stdin'], undefined, raw);
     this.#specs.set(id, spec);
     return id;
   }
 
-  brought(id: string): BroughtCommit {
-    const spec = this.#specs.get(id);
-    if (spec === undefined) throw new Error(`no spec for ${id}`);
-    return broughtCommit(spec);
+  /** Writes an annotated tag of a commit or a tree; answers its ID. */
+  tag(target: string, type: 'commit' | 'tree', name: string): string {
+    const raw = rawTag(target, type, name);
+    const id = this.#run(['hash-object', '-t', 'tag', '-w', '--stdin'], undefined, raw);
+    this.#tags.set(id, { target, type });
+    return id;
   }
 
   /** Sets a remote ref by a fetch on the remote's side, so no hook judges the seed. */
   seed(ref: string, commit: string): void {
-    this.#seeds += 1;
-    const local = `refs/seed/${this.#seeds}`;
+    this.#seeds.push({ ref, commit });
+    const local = `refs/seed/${this.#seeds.length}`;
     this.#run(['update-ref', local, commit]);
     this.#run(
       ['fetch', '-q', '--no-tags', this.#sandbox.repository, `+${local}:${ref}`],
       this.#remote,
     );
+  }
+
+  objectKind(id: string): PushedObject {
+    if (this.#specs.has(id)) return 'commit';
+    const tag = this.#tags.get(id);
+    if (tag !== undefined) return tag.type === 'commit' ? 'tag-of-commit' : 'tag-of-tree';
+    return this.#blobs.has(id) ? 'blob' : 'tree';
+  }
+
+  /** Every commit the object reaches, read from the specs this world wrote. */
+  #chain(id: string): string[] {
+    const tag = this.#tags.get(id);
+    if (tag !== undefined) return tag.type === 'commit' ? this.#chain(tag.target) : [];
+    const seen: string[] = [];
+    const visit = (commit: string): void => {
+      const spec = this.#specs.get(commit);
+      if (spec === undefined || seen.includes(commit)) return;
+      seen.push(commit);
+      spec.parents.forEach(visit);
+    };
+    visit(id);
+    return seen;
+  }
+
+  #held(commit: string): Held {
+    const holders = this.#seeds.filter((seed) => this.#chain(seed.commit).includes(commit));
+    if (holders.some((seed) => !seed.ref.startsWith(RECORD_NAMESPACE))) {
+      return 'outside-record-namespace';
+    }
+    return holders.length > 0 ? 'below-record-namespace' : 'nowhere';
+  }
+
+  /** What the oracle reads of each commit the object reaches; the specs, not Git, are the source. */
+  chainViews(id: string): ChainCommit[] {
+    return this.#chain(id).map((commit) => {
+      const spec = this.#specs.get(commit);
+      if (spec === undefined) throw new Error(`no spec for ${commit}`);
+      const blobs = blobsOf(spec.tree);
+      return {
+        author: spec.author,
+        committer: spec.committer,
+        parents: spec.parents.length,
+        message: spec.message,
+        extraHeader: spec.extraHeader !== undefined,
+        entries: spec.tree.map(entryView),
+        privateWord: blobs.some((blob) => blob.content.includes(PRIVATE_WORD)),
+        secret: blobs.some((blob) => blob.secret === true),
+        held: this.#held(commit),
+      };
+    });
   }
 
   remoteTip(ref: string): string | null {
@@ -304,9 +426,10 @@ class World {
   }
 
   /** Runs `git push` without blocking, so pushes of several cases overlap. */
-  push(refspec: string): Promise<PushResult> {
+  push(refspec: string, dryRun: boolean): Promise<PushResult> {
+    const args = ['push', '--no-progress', ...(dryRun ? ['--dry-run'] : []), 'origin', refspec];
     return new Promise((resolve, reject) => {
-      const child = spawn('git', ['push', '--no-progress', 'origin', refspec], {
+      const child = spawn('git', args, {
         cwd: this.#sandbox.repository,
         env: this.#sandbox.env,
         windowsHide: true,
@@ -332,6 +455,11 @@ class World {
 /** One push: the refspec, what the oracle reads, and the remote tip after a passing push. */
 interface Push {
   readonly refspec: string;
+  /**
+   * A remote never writes a non-commit to a branch, so a push whose hook verdict is asked there
+   * runs as a dry run; Git runs the pre-push hook for it all the same.
+   */
+  readonly dryRun: boolean;
   readonly update: PushUpdate;
   readonly newTip: string | null;
 }
@@ -347,30 +475,40 @@ interface Pair {
 /** The remote ref before the push: absent, behind the new tip, or on another line. */
 type RemoteState = 'absent' | 'behind' | 'diverged';
 
-function updateTo(
-  world: World,
-  ref: string,
-  tip: string,
-  remote: RemoteState,
-  brought: readonly string[] = [tip],
-): Push {
+interface UpdateOptions {
+  readonly remote?: RemoteState;
+  readonly dryRun?: boolean;
+}
+
+function updateTo(world: World, ref: string, object: string, options: UpdateOptions = {}): Push {
+  const remote = options.remote ?? 'absent';
   return {
-    refspec: `${remote === 'diverged' ? '+' : ''}${tip}:${ref}`,
+    refspec: `${remote === 'diverged' ? '+' : ''}${object}:${ref}`,
+    dryRun: options.dryRun ?? false,
     update: {
       remoteRef: ref,
       deletion: false,
       remoteExists: remote !== 'absent',
       fastForward: remote === 'behind',
-      commits: brought.map((id) => world.brought(id)),
+      object: world.objectKind(object),
+      chain: world.chainViews(object),
     },
-    newTip: tip,
+    newTip: object,
   };
 }
 
 function deletionOf(ref: string): Push {
   return {
     refspec: `:${ref}`,
-    update: { remoteRef: ref, deletion: true, remoteExists: true, fastForward: false, commits: [] },
+    dryRun: false,
+    update: {
+      remoteRef: ref,
+      deletion: true,
+      remoteExists: true,
+      fastForward: false,
+      object: 'commit',
+      chain: [],
+    },
     newTip: null,
   };
 }
@@ -378,29 +516,23 @@ function deletionOf(ref: string): Push {
 function unlistedPair(ref: string, branch: string): Pair {
   return {
     name: `an update of ${ref}, outside the list`,
-    fault: (world) => updateTo(world, ref, world.commit(noteCommit()), 'absent'),
-    twin: (world) => updateTo(world, branch, world.commit(noteCommit()), 'absent'),
+    fault: (world) => updateTo(world, ref, world.commit(noteCommit())),
+    twin: (world) => updateTo(world, branch, world.commit(noteCommit())),
   };
 }
 
 function deletionPair(ref: string): Pair {
-  const first = record(recordText('first', 1));
-  const second = record(recordText('second', 2));
   return {
     name: `a deletion of ${ref}`,
     fault: (world) => {
-      world.seed(ref, world.commit(storeCommit(ref, [first])));
+      world.seed(ref, world.commit(storeCommit(ref, [FIRST])));
       return deletionOf(ref);
     },
     twin: (world) => {
-      const base = world.commit(storeCommit(ref, [first]));
+      const base = world.commit(storeCommit(ref, [FIRST]));
       world.seed(ref, base);
-      return updateTo(
-        world,
-        ref,
-        world.commit(storeCommit(ref, [first, second], [base])),
-        'behind',
-      );
+      const next = world.commit(storeCommit(ref, [FIRST, SECOND], [base]));
+      return updateTo(world, ref, next, { remote: 'behind' });
     },
   };
 }
@@ -427,9 +559,14 @@ function formPair(
       }
       const spec = storeCommit(ref, tree, parents);
       const tip = world.commit(withChange ? change(spec) : spec);
-      return updateTo(world, ref, tip, onStore ? 'behind' : 'absent');
+      return updateTo(world, ref, tip, { remote: onStore ? 'behind' : 'absent' });
     };
   return { name: `${name} on ${ref}`, fault: build(true), twin: build(false) };
+}
+
+/** Every record blob of the commit with one change. */
+function withBlobs(change: (blob: BlobEntry) => BlobEntry): (spec: CommitSpec) => CommitSpec {
+  return (spec) => ({ ...spec, tree: blobsOf(spec.tree).map(change) });
 }
 
 /** A store commit pushed to a branch; the twin carries the test's noreply identity. */
@@ -437,17 +574,86 @@ function storeIdentityOnBranchPair(branch: string): Pair {
   const records = [record(recordText('verdict', 1))];
   return {
     name: `the store identity on ${branch}`,
-    fault: (world) =>
-      updateTo(world, branch, world.commit(storeCommit(VERDICTS, records)), 'absent'),
+    fault: (world) => updateTo(world, branch, world.commit(storeCommit(VERDICTS, records))),
     twin: (world) => {
       const spec = {
         ...storeCommit(VERDICTS, records),
         author: TEST_IDENTITY,
         committer: TEST_IDENTITY,
       };
-      return updateTo(world, branch, world.commit(spec), 'absent');
+      return updateTo(world, branch, world.commit(spec));
     },
   };
+}
+
+/** A record ref named a blob, a tree or a tag; the twin names the store commit. */
+function recordObjectPair(ref: string, kind: 'blob' | 'tree' | 'tag'): Pair {
+  const records = [record(recordText(kind, 1))];
+  return {
+    name: `a ${kind} on ${ref}`,
+    fault: (world) => {
+      const commit = world.commit(storeCommit(ref, records));
+      const objects = {
+        blob: () => world.blob(records[0]?.content ?? ''),
+        tree: () => world.tree(records),
+        tag: () => world.tag(commit, 'commit', 'record-tag'),
+      };
+      return updateTo(world, ref, objects[kind]());
+    },
+    twin: (world) => updateTo(world, ref, world.commit(storeCommit(ref, records))),
+  };
+}
+
+/** A branch or tag named a blob or a tree; the twin names a commit or an annotated tag of one. */
+function refObjectPair(ref: string, kind: 'blob' | 'tree', twinKind: 'commit' | 'tag'): Pair {
+  return {
+    name: `a ${kind} on ${ref}`,
+    fault: (world) => {
+      const tree: TreeEntry[] = [{ name: 'note.txt', content: 'a note\n' }];
+      const object = kind === 'blob' ? world.blob('a note\n') : world.tree(tree);
+      return updateTo(world, ref, object);
+    },
+    twin: (world) => {
+      const commit = world.commit(noteCommit());
+      return updateTo(
+        world,
+        ref,
+        twinKind === 'commit' ? commit : world.tag(commit, 'commit', 'v1'),
+      );
+    },
+  };
+}
+
+/** An annotated tag of a tree; the twin is an annotated tag of a commit. */
+function tagOfTreePair(ref: string, dryRun: boolean): Pair {
+  return {
+    name: `an annotated tag of a tree on ${ref}`,
+    fault: (world) => {
+      const tree = world.tree([{ name: 'note.txt', content: 'a note\n' }]);
+      return updateTo(world, ref, world.tag(tree, 'tree', 'v1'), { dryRun });
+    },
+    twin: (world) => {
+      const commit = world.commit(noteCommit());
+      return updateTo(world, ref, world.tag(commit, 'commit', 'v1'), { dryRun });
+    },
+  };
+}
+
+/** A new ref made from a commit the destination holds under `heldAt`; the twin holds it elsewhere. */
+function knownCommitPair(
+  name: string,
+  ref: string,
+  commitFor: (twin: boolean) => CommitSpec,
+  heldAt: { readonly fault: string; readonly twin: string },
+): Pair {
+  const build =
+    (twin: boolean): Build =>
+    (world) => {
+      const known = world.commit(commitFor(twin));
+      world.seed(twin ? heldAt.twin : heldAt.fault, known);
+      return updateTo(world, ref, known);
+    };
+  return { name, fault: build(false), twin: build(true) };
 }
 
 const OTHER_NAME = 'Temrax Verify';
@@ -482,17 +688,14 @@ const PAIRS: readonly Pair[] = [
     name: `a forced rewrite of ${RESULTS}`,
     fault: (world) => {
       world.seed(RESULTS, world.commit(storeCommit(RESULTS, [FIRST])));
-      return updateTo(world, RESULTS, world.commit(storeCommit(RESULTS, [SECOND])), 'diverged');
+      const other = world.commit(storeCommit(RESULTS, [SECOND]));
+      return updateTo(world, RESULTS, other, { remote: 'diverged' });
     },
     twin: (world) => {
       const base = world.commit(storeCommit(RESULTS, [FIRST]));
       world.seed(RESULTS, base);
-      return updateTo(
-        world,
-        RESULTS,
-        world.commit(storeCommit(RESULTS, [FIRST, SECOND], [base])),
-        'behind',
-      );
+      const next = world.commit(storeCommit(RESULTS, [FIRST, SECOND], [base]));
+      return updateTo(world, RESULTS, next, { remote: 'behind' });
     },
   },
   {
@@ -500,41 +703,29 @@ const PAIRS: readonly Pair[] = [
     fault: (world) => {
       const base = world.commit(storeCommit(CHOICES, [FIRST]));
       world.seed(CHOICES, world.commit(storeCommit(CHOICES, [FIRST, SECOND], [base])));
-      return updateTo(world, CHOICES, base, 'diverged', []);
+      return updateTo(world, CHOICES, base, { remote: 'diverged' });
     },
     twin: (world) => {
       const base = world.commit(storeCommit(CHOICES, [FIRST]));
       const tip = world.commit(storeCommit(CHOICES, [FIRST, SECOND], [base]));
       world.seed(CHOICES, tip);
       const third = record(recordText('third', 3));
-      return updateTo(
-        world,
-        CHOICES,
-        world.commit(storeCommit(CHOICES, [FIRST, SECOND, third], [tip])),
-        'behind',
-      );
+      const next = world.commit(storeCommit(CHOICES, [FIRST, SECOND, third], [tip]));
+      return updateTo(world, CHOICES, next, { remote: 'behind' });
     },
   },
   {
     name: 'a forced rewrite of a branch',
     fault: (world) => {
       world.seed('refs/heads/topic', world.commit(noteCommit()));
-      return updateTo(
-        world,
-        'refs/heads/topic',
-        world.commit(noteCommit([], 'another note\n')),
-        'diverged',
-      );
+      const other = world.commit(noteCommit([], 'another note\n'));
+      return updateTo(world, 'refs/heads/topic', other, { remote: 'diverged' });
     },
     twin: (world) => {
       const base = world.commit(noteCommit());
       world.seed('refs/heads/topic', base);
-      return updateTo(
-        world,
-        'refs/heads/topic',
-        world.commit(noteCommit([base], 'another note\n')),
-        'behind',
-      );
+      const next = world.commit(noteCommit([base], 'another note\n'));
+      return updateTo(world, 'refs/heads/topic', next, { remote: 'behind' });
     },
   },
   // Commit forms on the record refs.
@@ -574,10 +765,7 @@ const PAIRS: readonly Pair[] = [
   formPair(
     'an empty line after the message',
     CONTRACTS,
-    (spec) => ({
-      ...spec,
-      message: `${storeMessage(CONTRACTS)}\n`,
-    }),
+    (spec) => ({ ...spec, message: `${storeMessage(CONTRACTS)}\n` }),
     true,
   ),
   formPair('an encoding header', CONTRACTS, (spec) => ({
@@ -588,17 +776,35 @@ const PAIRS: readonly Pair[] = [
     ...spec,
     tree: [{ name: sha256('folder'), folder: spec.tree }],
   })),
-  formPair('a blob not named by a digest', CHOICES, (spec) => ({
-    ...spec,
-    tree: blobsOf(spec.tree).map((blob, index) => ({ ...blob, name: `record-${index}.json` })),
-  })),
-  formPair('a blob named by a 40-hex digest', VERDICTS, (spec) => ({
-    ...spec,
-    tree: blobsOf(spec.tree).map((blob) => ({
+  formPair(
+    'a blob not named by a digest',
+    CHOICES,
+    withBlobs((blob) => ({ ...blob, name: 'record.json' })),
+  ),
+  formPair(
+    'a blob named by its 40-hex SHA-1',
+    VERDICTS,
+    withBlobs((blob) => ({
       ...blob,
       name: createHash('sha1').update(blob.content, 'utf8').digest('hex'),
     })),
-  })),
+  ),
+  formPair(
+    "a 64-hex name that is not the SHA-256 of the blob's bytes",
+    VERDICTS,
+    withBlobs((blob) => ({ ...blob, name: sha256(`another ${blob.content}`) })),
+    true,
+  ),
+  formPair(
+    'an executable record blob',
+    RESULTS,
+    withBlobs((blob) => ({ ...blob, mode: '100755' })),
+  ),
+  formPair(
+    'a symbolic link entry',
+    CHOICES,
+    withBlobs((blob) => ({ ...blob, mode: '120000' })),
+  ),
   {
     name: `two parents on ${VERDICTS}`,
     fault: (world) => {
@@ -606,17 +812,13 @@ const PAIRS: readonly Pair[] = [
       world.seed(VERDICTS, base);
       const side = world.commit(storeCommit(VERDICTS, [SECOND]));
       const merge = world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [base, side]));
-      return updateTo(world, VERDICTS, merge, 'behind', [side, merge]);
+      return updateTo(world, VERDICTS, merge, { remote: 'behind' });
     },
     twin: (world) => {
       const base = world.commit(storeCommit(VERDICTS, [FIRST]));
       world.seed(VERDICTS, base);
-      return updateTo(
-        world,
-        VERDICTS,
-        world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [base])),
-        'behind',
-      );
+      const next = world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [base]));
+      return updateTo(world, VERDICTS, next, { remote: 'behind' });
     },
   },
   {
@@ -626,13 +828,75 @@ const PAIRS: readonly Pair[] = [
         ...storeCommit(VERDICTS, [FIRST]),
         message: 'temrax verdicts\n',
       });
-      const tip = world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [older]));
-      return updateTo(world, VERDICTS, tip, 'absent', [older, tip]);
+      return updateTo(
+        world,
+        VERDICTS,
+        world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [older])),
+      );
     },
     twin: (world) => {
       const older = world.commit(storeCommit(VERDICTS, [FIRST]));
-      const tip = world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [older]));
-      return updateTo(world, VERDICTS, tip, 'absent', [older, tip]);
+      return updateTo(
+        world,
+        VERDICTS,
+        world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [older])),
+      );
+    },
+  },
+  // A record ref takes a commit only.
+  recordObjectPair(VERDICTS, 'blob'),
+  recordObjectPair(CONTRACTS, 'tree'),
+  recordObjectPair(RESULTS, 'tag'),
+  // Every other ref takes a commit, or for a branch or tag an annotated tag of one.
+  refObjectPair('refs/heads/blob', 'blob', 'commit'),
+  refObjectPair('refs/heads/tree', 'tree', 'commit'),
+  refObjectPair('refs/tags/blob', 'blob', 'tag'),
+  refObjectPair('refs/tags/tree', 'tree', 'commit'),
+  tagOfTreePair('refs/tags/v1', false),
+  tagOfTreePair('refs/heads/release', true),
+  // Commits the destination already holds.
+  knownCommitPair(
+    `a new ${VERDICTS} made from a commit the destination holds on a branch`,
+    VERDICTS,
+    (twin) => (twin ? storeCommit(VERDICTS, [FIRST]) : noteCommit()),
+    { fault: 'refs/heads/main', twin: 'refs/heads/store' },
+  ),
+  {
+    name: `a new ${CHOICES} on top of a commit the destination holds on a branch`,
+    fault: (world) => {
+      const known = world.commit(noteCommit());
+      world.seed('refs/heads/main', known);
+      return updateTo(world, CHOICES, world.commit(storeCommit(CHOICES, [FIRST], [known])));
+    },
+    twin: (world) => {
+      const known = world.commit(storeCommit(CHOICES, [SECOND]));
+      world.seed('refs/heads/store', known);
+      return updateTo(world, CHOICES, world.commit(storeCommit(CHOICES, [FIRST], [known])));
+    },
+  },
+  knownCommitPair(
+    `a new branch made from a record commit the destination holds on ${VERDICTS}`,
+    'refs/heads/copy',
+    () => storeCommit(VERDICTS, [FIRST]),
+    { fault: VERDICTS, twin: 'refs/heads/other' },
+  ),
+  knownCommitPair(
+    `a new tag made from a record commit the destination holds on ${RESULTS}`,
+    'refs/tags/copy',
+    () => storeCommit(RESULTS, [FIRST]),
+    { fault: RESULTS, twin: 'refs/heads/other' },
+  ),
+  {
+    name: `a new branch on top of a record commit the destination holds on ${CONTRACTS}`,
+    fault: (world) => {
+      const known = world.commit(storeCommit(CONTRACTS, [FIRST]));
+      world.seed(CONTRACTS, known);
+      return updateTo(world, 'refs/heads/topic', world.commit(noteCommit([known])));
+    },
+    twin: (world) => {
+      const known = world.commit(storeCommit(CONTRACTS, [FIRST]));
+      world.seed('refs/heads/other', known);
+      return updateTo(world, 'refs/heads/topic', world.commit(noteCommit([known])));
     },
   },
   // The store identity anywhere else.
@@ -645,62 +909,59 @@ const PAIRS: readonly Pair[] = [
         world,
         'refs/heads/topic',
         world.commit({ ...noteCommit(), committer: STORE_IDENTITY }),
-        'absent',
       ),
-    twin: (world) => updateTo(world, 'refs/heads/topic', world.commit(noteCommit()), 'absent'),
+    twin: (world) => updateTo(world, 'refs/heads/topic', world.commit(noteCommit())),
   },
   // Record blobs against the search list and gitleaks.
   {
     name: `a private word in a record blob on ${VERDICTS}`,
     fault: (world) => {
       const blob = record(`{"kind":"verdict","note":"${PRIVATE_WORD}"}\n`);
-      return updateTo(world, VERDICTS, world.commit(storeCommit(VERDICTS, [blob])), 'absent');
+      return updateTo(world, VERDICTS, world.commit(storeCommit(VERDICTS, [blob])));
     },
     twin: (world) => {
       const blob = record('{"kind":"verdict","note":"plain"}\n');
-      return updateTo(world, VERDICTS, world.commit(storeCommit(VERDICTS, [blob])), 'absent');
+      return updateTo(world, VERDICTS, world.commit(storeCommit(VERDICTS, [blob])));
     },
   },
   {
     name: `a secret in a record blob on ${RESULTS}`,
     fault: (world) => {
       const blob = record(`{"kind":"role-result","note":"${fakeGithubToken()}"}\n`, true);
-      return updateTo(world, RESULTS, world.commit(storeCommit(RESULTS, [blob])), 'absent');
+      return updateTo(world, RESULTS, world.commit(storeCommit(RESULTS, [blob])));
     },
     twin: (world) => {
       const blob = record('{"kind":"role-result","note":"plain"}\n');
-      return updateTo(world, RESULTS, world.commit(storeCommit(RESULTS, [blob])), 'absent');
+      return updateTo(world, RESULTS, world.commit(storeCommit(RESULTS, [blob])));
     },
   },
   {
     name: `a private word in a blob of the older brought commit on ${CHOICES}`,
     fault: (world) => {
       const older = world.commit(storeCommit(CHOICES, [record(`{"note":"${PRIVATE_WORD}"}\n`)]));
-      const tip = world.commit(storeCommit(CHOICES, [SECOND], [older]));
-      return updateTo(world, CHOICES, tip, 'absent', [older, tip]);
+      return updateTo(world, CHOICES, world.commit(storeCommit(CHOICES, [SECOND], [older])));
     },
     twin: (world) => {
       const older = world.commit(storeCommit(CHOICES, [record('{"note":"plain"}\n')]));
-      const tip = world.commit(storeCommit(CHOICES, [SECOND], [older]));
-      return updateTo(world, CHOICES, tip, 'absent', [older, tip]);
+      return updateTo(world, CHOICES, world.commit(storeCommit(CHOICES, [SECOND], [older])));
     },
   },
 ];
 
-/** Cases the guide leaves open: the real answer is reported, not judged. */
+/**
+ * A case the guide leaves open, reported only: whether a fast-forward of an existing record ref
+ * "brings" a commit the destination already holds on a branch. The new-ref sentence covers only a
+ * new record ref; the pre-push row reads only commits the destination does not have.
+ */
 const PROBES: readonly { readonly name: string; readonly build: Build }[] = [
   {
-    name: `a 64-hex blob name that is not the blob's SHA-256, on ${VERDICTS}`,
+    name: `an existing ${VERDICTS} moved forward to a commit the destination holds on a branch`,
     build: (world) => {
-      const blob = { ...FIRST, name: sha256('another text') };
-      return updateTo(world, VERDICTS, world.commit(storeCommit(VERDICTS, [blob])), 'absent');
-    },
-  },
-  {
-    name: `an executable record blob on ${RESULTS}`,
-    build: (world) => {
-      const blob = { ...FIRST, mode: '100755' };
-      return updateTo(world, RESULTS, world.commit(storeCommit(RESULTS, [blob])), 'absent');
+      const base = world.commit(storeCommit(VERDICTS, [FIRST]));
+      world.seed(VERDICTS, base);
+      const known = world.commit(noteCommit([base]));
+      world.seed('refs/heads/side', known);
+      return updateTo(world, VERDICTS, known, { remote: 'behind' });
     },
   },
 ];
@@ -713,6 +974,7 @@ const NAMED_RULES: readonly Rule[] = [
   'record-ref-deletion',
   'non-fast-forward',
   'record-commit-form',
+  'object-not-commit',
   'noreply-address',
 ];
 
@@ -740,27 +1002,30 @@ async function runPush(build: Build): Promise<PushRun> {
   try {
     const push = build(world);
     const before = world.remoteTip(push.update.remoteRef);
-    const result = await world.push(push.refspec);
+    const result = await world.push(push.refspec, push.dryRun);
     return { push, result, before, after: world.remoteTip(push.update.remoteRef) };
   } finally {
     world.dispose();
   }
 }
 
-async function assertPushAsOracle(build: Build, blocked: boolean): Promise<void> {
+async function assertPushAsOracle(t: TestContext, build: Build, blocked: boolean): Promise<void> {
   const { push, result, before, after } = await runPush(build);
-  const rules = expectedRules(push.update);
+  const { rules, alsoAllowed } = expectedVerdict(push.update);
   // The case itself must be a fault or a twin as the oracle reads it.
   assert.equal(rules.size > 0, blocked, `oracle: ${[...rules].join(', ') || 'pass'}`);
   if (rules.size === 0) {
     assert.equal(result.status, 0, `the push should pass:\n${result.stderr}`);
-    assert.equal(after, push.newTip, 'the remote ref should move');
+    assert.equal(after, push.dryRun ? before : push.newTip, 'the remote ref');
     return;
   }
   assert.notEqual(result.status, 0, 'the push should be blocked');
   for (const rule of rules) assertRuleNamed(rule, result.stderr);
-  const others = namedRules(result.stderr).filter((rule) => !rules.has(rule));
+  const named = namedRules(result.stderr);
+  const others = named.filter((rule) => !rules.has(rule) && !alsoAllowed.has(rule));
   assert.deepEqual(others, [], `no other rule should be named:\n${result.stderr}`);
+  const besides = named.filter((rule) => alsoAllowed.has(rule));
+  if (besides.length > 0) t.diagnostic(`also named: ${besides.join(', ')}`);
   assert.ok(!result.stderr.includes(PRIVATE_WORD), 'a finding never prints the matched text');
   assert.ok(!/ghp_[A-Za-z0-9]{36}/u.test(result.stderr), 'a finding never prints the secret');
   assert.equal(after, before, 'the remote ref should stay');
@@ -777,19 +1042,20 @@ const PUSHES_AT_ONCE = Math.min(4, availableParallelism());
 
 describe('record refs: each fault beside its passing twin', { concurrency: PUSHES_AT_ONCE }, () => {
   for (const pair of PAIRS) {
-    test(`blocked: ${pair.name}`, () => assertPushAsOracle(pair.fault, true));
-    test(`passes: twin of ${pair.name}`, () => assertPushAsOracle(pair.twin, false));
+    test(`blocked: ${pair.name}`, (t) => assertPushAsOracle(t, pair.fault, true));
+    test(`passes: twin of ${pair.name}`, (t) => assertPushAsOracle(t, pair.twin, false));
   }
 });
 
-describe('record refs: cases the guide leaves open, reported only', () => {
+describe('record refs: a case the guide leaves open, reported only', () => {
   for (const probe of PROBES) {
     test(probe.name, async (t: TestContext) => {
-      const { push, result, after } = await runPush(probe.build);
-      const oracle = [...expectedRules(push.update)].join(', ') || 'pass';
-      const moved = after === push.newTip ? 'moved' : 'stayed';
+      const { push, result, before, after } = await runPush(probe.build);
+      const oracle = [...expectedVerdict(push.update).rules].join(', ') || 'pass';
+      const moved = after === before ? 'stayed' : 'moved';
+      const named = namedRules(result.stderr).join(', ') || 'none';
       t.diagnostic(
-        `oracle: ${oracle}; push exit ${result.status}, remote ref ${moved}, rules named: ${namedRules(result.stderr).join(', ') || 'none'}`,
+        `oracle: ${oracle}; push exit ${result.status}, remote ref ${moved}, rules named: ${named}`,
       );
     });
   }

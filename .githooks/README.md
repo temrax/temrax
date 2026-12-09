@@ -45,8 +45,10 @@ push to a ref below `refs/temrax/` the pre-push hook adds:
   a tree of regular blobs (mode `100644`), each named by the SHA-256 of its own bytes, at most one
   parent, author and committer exactly `Temrax verify <verify@temrax.invalid>`, and exactly the
   store's message (`temrax contract-choice`, `temrax contract revision`, `temrax role-result`,
-  `temrax verdict`) with its line end and nothing else (`record-commit-form`). A new record ref has
-  every commit of its chain checked, also one the destination already holds under another ref. On
+  `temrax verdict`) with its line end and nothing else (`record-commit-form`). The commits checked
+  are those the update adds to the record ref: its whole chain for a new record ref, every commit
+  after its old tip for an update, each also when the destination already holds it under another
+  ref. On
   every other ref that identity stays refused like any address that is no `noreply` address;
 - every record blob is checked like any file: its name and content against the search list and
   gitleaks.
