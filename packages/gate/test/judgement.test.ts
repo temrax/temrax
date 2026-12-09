@@ -429,8 +429,10 @@ test('the required set comes only from contract, configuration and diff', () => 
 });
 
 test('no force switch exists', () => {
-  // The package exports these functions and the code list; none of them skips a check.
+  // The package exports these functions and the code and kind lists; none of them skips a check.
   assert.deepEqual(Object.keys(gate).sort(), [
+    'checkGrowth',
+    'checkPublishedRecords',
     'decisionRecord',
     'deriveRequired',
     'diffDigest',
@@ -438,11 +440,15 @@ test('no force switch exists', () => {
     'judgeAcceptances',
     'judgeDelivery',
     'judgeGate',
+    'publishedKinds',
+    'publishedRefs',
     'reasonCodes',
+    'recordTipsOf',
     'renderGateReport',
     'snapshotRefs',
     'surfaceImages',
     'writeAcceptance',
+    'writeContractChoice',
   ]);
   // Unknown input keys are never read.
   const blocked = deliveryOf({ verify: null });

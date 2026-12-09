@@ -1,4 +1,9 @@
-export { VerifyRefusal, type VerifyRefusalCode } from './refusal.ts';
+export {
+  PublishedStoreRefusal,
+  VerifyRefusal,
+  type PublishedStoreReason,
+  type VerifyRefusalCode,
+} from './refusal.ts';
 export {
   canonicalJson,
   canonicalText,
@@ -28,13 +33,16 @@ export {
 export {
   authorizedContract,
   checkContract,
+  contractStoreMessage,
   isAddendum,
+  readPublishedContracts,
   resolveChain,
   storeContract,
   type ContractChain,
   type ContractCheck,
   type ContractRevision,
   type ContractStore,
+  type PublishedContracts,
 } from './contract-store.ts';
 export { admitPlan, type Admission, type AdmissionInput } from './admission.ts';
 export {
@@ -215,4 +223,9 @@ export {
   type GreenRecordSources,
 } from './green-record.ts';
 export { completeReceipt, recordedCompletion } from './reuse.ts';
-export { gitGovernanceStore } from './governance-store.ts';
+export {
+  gitGovernanceStore,
+  readPublishedGovernanceStore,
+  storeMessage,
+  type PublishedGovernanceStore,
+} from './governance-store.ts';
