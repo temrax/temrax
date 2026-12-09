@@ -41,8 +41,8 @@ import type { RoleResult, Verdict } from '@temrax/schema/governance';
 import { changedPaths, gitGovernanceStore, mergeBase } from '@temrax/verify';
 import type { GitRepository } from '@temrax/verify';
 import type { Host } from './host.ts';
-import { bindJobRequest, readJobView, runBoundJob } from './job-run.ts';
-import type { JobView } from './job-run.ts';
+import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
+import type { JobRun, JobView } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -58,7 +58,7 @@ import {
   repositoryName,
   utf8File,
 } from './review-input.ts';
-import { checkOutputFiles } from './route.ts';
+import { checkOutputFiles, jobProbeRecordText } from './route.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 const PULL_OPTIONS = {
@@ -80,6 +80,7 @@ export const REVIEW_RUN_OPTIONS = {
   '--prompt-file': 'value',
   '--result': 'value',
   '--answer': 'value',
+  '--probe-record': 'value',
   '--first-role': 'value',
   '--locale': 'value',
   '--route': 'value',
@@ -488,6 +489,7 @@ interface RunRequest {
   readonly prompt: string;
   readonly resultFile: string;
   readonly answerFile: string | null;
+  readonly probeRecordFile: string | null;
   readonly firstRole: string | null;
   readonly locale: Locale;
   readonly override: string | undefined;
@@ -499,7 +501,10 @@ function runRequest(host: Host, options: ParsedOptions): RunRequest {
   const resultFile = hostPath(host, requiredValue(options, '--result'), '--result');
   const answer = options.value('--answer');
   const answerFile = answer === undefined ? null : hostPath(host, answer, '--answer');
-  checkOutputFiles(host, [resultFile, answerFile]);
+  const probeRecord = options.value('--probe-record');
+  const probeRecordFile =
+    probeRecord === undefined ? null : hostPath(host, probeRecord, '--probe-record');
+  checkOutputFiles(host, [resultFile, answerFile, probeRecordFile]);
   const prompt = utf8File(hostPath(host, requiredValue(options, '--prompt-file'), '--prompt-file'));
   if (prompt === null)
     throw new CliRefusal('prompt_unreadable', 'the prompt file is not readable UTF-8 text');
@@ -520,6 +525,7 @@ function runRequest(host: Host, options: ParsedOptions): RunRequest {
     prompt,
     resultFile,
     answerFile,
+    probeRecordFile,
     firstRole: firstRole === undefined ? null : identifier(firstRole, '--first-role'),
     locale: choice(options, '--locale', LOCALES, 'en'),
     override: overrideText(route as Route | undefined, confinement),
@@ -595,6 +601,22 @@ function writeEvidence(request: RunRequest, result: Result, text: string | null)
   if (request.answerFile === null || text === null) return false;
   writeFileSync(request.answerFile, text, { flag: 'wx' });
   return true;
+}
+
+// The probe record of a job that ran, as `route` writes it; only with `--probe-record`. A round
+// without a job (a current record, a blocked plan or assignment) writes none.
+function writeProbeRecord(
+  request: RunRequest,
+  job: JobRun,
+  readConfinement: ReadConfinement,
+): string | null {
+  if (request.probeRecordFile === null) return null;
+  writeFileSync(
+    request.probeRecordFile,
+    jobProbeRecordText(job.probes, readConfinement, job.probeExceptions),
+    { flag: 'wx' },
+  );
+  return request.probeRecordFile;
 }
 
 // `run`: the planned round of the role; a current record answers without a job.
@@ -697,7 +719,16 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     configDir: null,
   });
   const answerWritten = writeEvidence(request, job.result, job.text);
-  const files = { result: request.resultFile, answer: answerWritten ? request.answerFile : null };
+  const probeRecord = writeProbeRecord(
+    request,
+    job,
+    codexJobSettings(config, host.home, places, settings).confinement.kind,
+  );
+  const files = {
+    result: request.resultFile,
+    answer: answerWritten ? request.answerFile : null,
+    probeRecord,
+  };
   if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined)
     return out(EXIT.jobBlocked, {
       status: 'job_blocked',

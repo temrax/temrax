@@ -438,3 +438,166 @@ test(
     assert.deepEqual(stored(pull, 'refs/temrax/verdicts', 'verdict'), []);
   },
 );
+
+interface ProbeRecord {
+  readonly schemaVersion: number;
+  readonly readConfinement: string;
+  readonly probes: readonly {
+    channel: string;
+    billing: string;
+    model: string;
+    passed: boolean;
+    failed: string[];
+  }[];
+  readonly probeExceptions: readonly unknown[];
+}
+
+const probeRecordOf = (file: string) => JSON.parse(readFileSync(file, 'utf8')) as ProbeRecord;
+
+test(
+  'review run --probe-record: a probed job writes the record, also when its probe blocks it; without the option, or without a job, none is written',
+  compiledToyOptions(),
+  async (t) => {
+    const pull = await setup(t, 'VERDICT: REQUEST_CHANGES');
+    // Without the option: the job runs and the output line names no record.
+    assert.equal(await run(pull.args('run'), pull.world.host), EXIT.domainBlocked);
+    assert.equal(pull.lastLine().status, 'written');
+    assert.equal(pull.lastLine().probeRecord, null);
+
+    // A probed job: the record names the read confinement and the probe that ran.
+    await pull.moveHead('export const example = 3;\n');
+    pull.stub.behave({ billing: 'subscription', answer: 'VERDICT: APPROVE' });
+    const passed = join(pull.world.root, 'probe-passed.json');
+    assert.equal(
+      await run(pull.args('run', ['--probe-record', passed]), pull.world.host),
+      EXIT.passed,
+    );
+    assert.equal(pull.lastLine().status, 'written');
+    assert.equal(pull.lastLine().probeRecord, passed);
+    const record = probeRecordOf(passed);
+    assert.deepEqual(Object.keys(record), [
+      'schemaVersion',
+      'readConfinement',
+      'probes',
+      'probeExceptions',
+    ]);
+    assert.equal(record.schemaVersion, 1);
+    assert.equal(record.readConfinement, 'strict');
+    assert.deepEqual(
+      record.probes.map(({ channel, billing, model, passed, failed }) => [
+        channel,
+        billing,
+        model,
+        passed,
+        failed,
+      ]),
+      [['claude-cli', 'subscription', MODEL, true, []]],
+    );
+    assert.deepEqual(record.probeExceptions, []);
+
+    // The same pair again: the verdict is current, no job runs and no record is written.
+    const current = join(pull.world.root, 'probe-current.json');
+    assert.equal(
+      await run(pull.args('run', ['--probe-record', current]), pull.world.host),
+      EXIT.passed,
+    );
+    assert.equal(pull.lastLine().status, 'current');
+    assert.equal(existsSync(current), false);
+
+    // Its twin: a probe that fails blocks the job, and the record still says which checks failed.
+    const leaky = await setup(t, 'VERDICT: APPROVE');
+    leaky.stub.behave({ billing: 'subscription', answer: 'VERDICT: APPROVE', leaky: true });
+    const blocked = join(leaky.world.root, 'probe-blocked.json');
+    assert.equal(
+      await run(leaky.args('run', ['--probe-record', blocked]), leaky.world.host),
+      EXIT.jobBlocked,
+    );
+    assert.equal(leaky.lastLine().status, 'job_blocked');
+    assert.equal(leaky.lastLine().probeRecord, blocked);
+    const failed = probeRecordOf(blocked);
+    assert.equal(failed.probes.length, 1);
+    assert.equal(failed.probes[0]!.passed, false);
+    assert.ok(failed.probes[0]!.failed.includes('answer'));
+  },
+);
+
+test(
+  'review run --probe-record refuses an existing file and a relative path before any job; a new file in an existing folder is taken',
+  compiledToyOptions(),
+  async (t) => {
+    const pull = await setup(t, 'VERDICT: APPROVE');
+    const existing = pull.world.file('probe-existing.json', '{}\n');
+    for (const [file, refusal] of [
+      [existing, 'output_exists'],
+      ['probe-relative.json', 'invalid_option'],
+      [join(pull.world.root, 'missing', 'probe.json'), 'output_folder_missing'],
+    ] as const) {
+      assert.equal(
+        await run(pull.args('run', ['--probe-record', file]), pull.world.host),
+        EXIT.refused,
+        refusal,
+      );
+      assert.equal(pull.lastLine().refusal, refusal);
+    }
+    // The existing file is untouched, and nothing ran.
+    assert.equal(readFileSync(existing, 'utf8'), '{}\n');
+    assert.equal(pull.stub.calls().length, 0);
+    assert.deepEqual(stored(pull, 'refs/temrax/verdicts', 'verdict'), []);
+    // Its twin: a new file in an existing folder runs the job.
+    const fresh = join(pull.world.root, 'probe-fresh.json');
+    assert.equal(
+      await run(pull.args('run', ['--probe-record', fresh]), pull.world.host),
+      EXIT.passed,
+    );
+    assert.equal(probeRecordOf(fresh).schemaVersion, 1);
+  },
+);
+
+test(
+  'the probe record of review run equals the one route writes for the same pair and profile',
+  compiledToyOptions(),
+  async (t) => {
+    const pull = await setup(t, 'VERDICT: APPROVE');
+    const fromReview = join(pull.world.root, 'probe-review.json');
+    assert.equal(
+      await run(pull.args('run', ['--probe-record', fromReview]), pull.world.host),
+      EXIT.passed,
+    );
+    const fromRoute = join(pull.world.root, 'probe-route.json');
+    const { world } = pull;
+    assert.equal(
+      await run(
+        [
+          'route',
+          '--repository',
+          world.repository,
+          '--base',
+          world.base,
+          '--candidate',
+          world.candidate,
+          '--role',
+          'code-review',
+          '--prompt-file',
+          world.file('prompt-route.txt', PROMPT),
+          '--result',
+          join(world.root, 'result-route.json'),
+          '--probe-record',
+          fromRoute,
+          '--route',
+          'subscription-only',
+          '--git',
+          gitPath(),
+          '--claude',
+          pull.stub.executable,
+        ],
+        world.host,
+      ),
+      EXIT.passed,
+    );
+    const route = probeRecordOf(fromRoute);
+    const review = probeRecordOf(fromReview);
+    assert.deepEqual(Object.keys(review), Object.keys(route));
+    assert.deepEqual(review, route);
+    assert.equal(route.probes.length, 1);
+  },
+);
