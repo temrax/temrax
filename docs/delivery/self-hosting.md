@@ -1179,7 +1179,21 @@ the launcher still refuses, the owner adds the pull request to the merge queue o
 runs through `pin-8`, the pin of its base; when that cannot run, the external review tool reviews it
 on the owner's word, as for any return to a preceding pin.
 
-WAY-BACK-RESULT
+**Practised once.** On a throwaway branch that was never pushed, one commit on the head of this
+change set the pin record and the configuration back to their files at `9720682` (`pin-7`,
+version 4, no `review` or `gate` record). A local clone whose `origin/main` named that commit stood
+in for the merged return, and the starter of that commit ran `--check` for a Claude author against
+the `pin-7` clone:
+
+- the return: exit 0, path `route`, decision `reviewStage: null`, `schemaVersion: 4`, the review
+  slot held and released;
+- the twin that keeps the version-5 file with its `review` record: exit 3, `pin_without_review`,
+  before any slot;
+- the twin that keeps the version-5 file without the `review` and `gate` records: exit 0 on path
+  `route`, but the slot step recorded `config_unreadable` with `unsupported_version`. The loader of
+  `pin-7` cannot read version 5, and `temrax route` of that clone reads the same file at the base,
+  so every review would stop before its job. `--check` does not show it as a refusal while slots
+  observe: the configuration goes back in the same pull request as the pin.
 
 ## Fallback while the router was observing
 
