@@ -52,9 +52,10 @@ function transportOf(remote: string): 'https' | 'file' {
   throw new FetchRefusal('remote_unusable');
 }
 
-// Variables that name a home, a configuration or credentials to Git or the transfer library.
+// Variables that name a home, a configuration, a proxy (whose URL can carry a user and password)
+// or credentials to Git or the transfer library. A fetch goes to the remote directly.
 const DROPPED =
-  /^(?:GIT_.*|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|XDG_CONFIG_HOME|CURL_HOME|NETRC)$/iu;
+  /^(?:GIT_.*|HOME|USERPROFILE|HOMEDRIVE|HOMEPATH|XDG_CONFIG_HOME|CURL_HOME|NETRC|[A-Z]*_PROXY|NO_PROXY)$/iu;
 
 /** Git's environment: no inherited Git variable, and `home` as the only home folder. */
 export function transportEnvironment(home: string): NodeJS.ProcessEnv {
@@ -124,6 +125,8 @@ function transportRun(
         'credential.helper=',
         '-c',
         'http.extraHeader=',
+        '-c',
+        'http.proxy=',
         '-c',
         'transfer.fsckObjects=true',
         '-c',

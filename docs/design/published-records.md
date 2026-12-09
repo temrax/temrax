@@ -123,7 +123,9 @@ transport: `https` for a URL without credentials, port or query, `file` for an a
 credential can reach a request: the repository's own configuration may hold only keys that start no
 program and move no path (`repository_configured` otherwise, so no `http.*` header, cookie file or
 credential helper of the repository applies), and Git runs with a home folder of its own that is
-empty, so no `.netrc` and no user configuration is read. The run's repository is therefore one
+empty, so no `.netrc` and no user configuration is read; no proxy variable is passed on and
+`http.proxy` is empty, so the request goes to the remote directly and no proxy URL's user and
+password is sent. The run's repository is therefore one
 whose configuration holds no credential, for instance a checkout that does not keep the job's token.
 A ref the remote holds outside the list is never fetched. The run then runs the projection check, and
 right before it reports it lists the remote tips again; a moved tip means a new judgement.

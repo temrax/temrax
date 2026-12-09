@@ -253,11 +253,30 @@ test("Git's environment names its own empty home and nothing of the user's", () 
       XDG_CONFIG_HOME: 'invented-home/.config',
       GIT_DIR: 'invented-git-dir',
       GIT_CONFIG_COUNT: '1',
+      // Built at run time: a proxy URL with a user and password in it.
+      https_proxy: ['http://', ['user', 'secret'].join(':'), '@proxy.invalid:3128'].join(''),
+      HTTPS_PROXY: 'http://proxy.invalid:3128',
+      http_proxy: 'http://proxy.invalid:3128',
+      ALL_PROXY: 'http://proxy.invalid:3128',
+      all_proxy: 'http://proxy.invalid:3128',
+      NO_PROXY: 'example.invalid',
     });
     const environment = transportEnvironment('invented-empty-home');
     assert.equal(environment.HOME, 'invented-empty-home');
     assert.equal(environment.USERPROFILE, 'invented-empty-home');
-    for (const name of ['CURL_HOME', 'NETRC', 'XDG_CONFIG_HOME', 'GIT_DIR', 'GIT_CONFIG_COUNT'])
+    for (const name of [
+      'CURL_HOME',
+      'NETRC',
+      'XDG_CONFIG_HOME',
+      'GIT_DIR',
+      'GIT_CONFIG_COUNT',
+      'https_proxy',
+      'HTTPS_PROXY',
+      'http_proxy',
+      'ALL_PROXY',
+      'all_proxy',
+      'NO_PROXY',
+    ])
       assert.equal(environment[name], undefined, name);
     assert.equal(environment.GIT_CONFIG_NOSYSTEM, '1');
     assert.equal(environment.GIT_TERMINAL_PROMPT, '0');
