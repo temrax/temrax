@@ -177,10 +177,13 @@ is passed through.
    - the records repository's hooks path must be its own `.githooks` with a `pre-push` entry
      (`hooks_inactive`);
    - the pinned `temrax gate records` runs with an argument list the launcher builds (repository,
-     its name, the pull request, the base of step 1, the expected head, the contract, Git); its last
-     line is read exactly: exit 0, `checked`, and exactly the four record refs of the pre-push hook's
-     list in order, each with an object ID or `null`. A refusal of the command is
-     `records_refused` with its reason code; anything else is `answer_unreadable`;
+     its name, the pull request, the base of step 1, the expected head, the contract, Git); the last
+     line of its output (the text after the last line end, one final line end not counted) is read
+     exactly: exit 0, `checked`, and exactly the four record refs of the pre-push hook's list in
+     order, each with an object ID or `null`, and no other field in a tip. A refusal of the command
+     is `records_refused` with its code: exit 1 with `outcome: refused` and a reason code, or exit 3
+     with the command line's refusal code. Anything else, a refusal without a readable code
+     included, is `answer_unreadable`;
    - `origin`'s tips of the four refs are listed by exact name; a remote tip the local tip did not
      grow from, or a remote store beside an empty local one, is `remote_diverged`;
    - the tips `origin` does not hold yet are pushed by commit, all or none

@@ -366,7 +366,7 @@ export function recordsArguments(
   ];
 }
 
-/** What the pinned records command answered: its exit and its last output line as text. */
+/** What the pinned records command answered: its exit and its whole standard output. */
 export interface RecordsRun {
   readonly exit: number | null;
   readonly text: string;
@@ -382,29 +382,43 @@ export function runPinnedRecords(argv: readonly string[], tool: string): Records
     maxBuffer: 16 * 1024 * 1024,
   });
   if (run.error) return { exit: null, text: '' };
-  return { exit: run.status, text: (run.stdout ?? '').trim().split('\n').at(-1) ?? '' };
+  return { exit: run.status, text: run.stdout ?? '' };
+}
+
+/** The last line of an output: the text after the last line end, one final line end not counted. */
+function lastLine(text: string): string {
+  const body = text.endsWith('\n') ? text.slice(0, -1) : text;
+  return body.slice(body.lastIndexOf('\n') + 1);
 }
 
 /**
- * The tips the records command answered, read exactly: the command, the subcommand, exit 0 and
- * `checked`, and exactly the published refs in order, each with an object ID or `null`. A refusal
- * of the command is named by its reason code; anything else is unreadable.
+ * The tips the records command answered, read exactly from the last line of its output: the
+ * command, the subcommand, exit 0 and `checked`, and exactly the published refs in order, each with
+ * an object ID or `null`. A refusal of the command is `records_refused` with its code: exit 1 with
+ * `outcome: refused` and a reason code, or exit 3 with the command line's refusal code. Anything
+ * else, a refusal without a readable code included, is `answer_unreadable`.
  */
 export function readRecordsAnswer(run: RecordsRun): readonly RecordTip[] {
   let answer: unknown;
   try {
-    answer = parseExactJson(run.text);
+    answer = parseExactJson(lastLine(run.text));
   } catch {
     throw new PublishRefusal('answer_unreadable');
   }
-  if (!isRecord(answer) || answer.command !== 'gate' || answer.subcommand !== 'records')
-    throw new PublishRefusal('answer_unreadable');
+  if (!isRecord(answer) || answer.command !== 'gate') throw new PublishRefusal('answer_unreadable');
+  // A refusal of the command line, the base or the head, before any write.
+  if (answer.exit === 3 && run.exit === 3 && answer.subcommand === undefined) {
+    const code = answer.refusal;
+    if (typeof code !== 'string' || !REASON_CODE.test(code))
+      throw new PublishRefusal('answer_unreadable');
+    throw new PublishRefusal('records_refused', code);
+  }
+  if (answer.subcommand !== 'records') throw new PublishRefusal('answer_unreadable');
   if (answer.outcome === 'refused' && answer.exit === 1 && run.exit === 1) {
     const code = isRecord(answer.reason) ? answer.reason.code : undefined;
-    throw new PublishRefusal(
-      'records_refused',
-      typeof code === 'string' && REASON_CODE.test(code) ? code : undefined,
-    );
+    if (typeof code !== 'string' || !REASON_CODE.test(code))
+      throw new PublishRefusal('answer_unreadable');
+    throw new PublishRefusal('records_refused', code);
   }
   const tips = answer.tips;
   if (

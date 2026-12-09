@@ -1,5 +1,7 @@
 // What each hook checks. Every function returns findings; preconditions that fail throw
 // HookBlocked. File content is read by object id, so a path never needs quoting or parsing.
+import { createHash } from 'node:crypto';
+
 import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
 import { HookBlocked, gitBytes, gitConfigValue, gitSucceeds, gitText } from './process.ts';
 import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
@@ -165,12 +167,20 @@ class IdentityCheck implements CommitCheck {
 
 const STORE_SIGNATURE =
   /^Temrax verify <verify@temrax\.invalid> (?:0|[1-9][0-9]{0,15}) [+-][0-9]{4}$/;
-const STORE_ENTRY = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t[0-9a-f]{64}$/;
+const STORE_ENTRY = /^100644 blob ([0-9a-f]{40}|[0-9a-f]{64})\t([0-9a-f]{64})$/;
+
+/** A tree entry of a record store: a regular blob named by the SHA-256 of its own bytes. */
+function isStoreEntry(entry: string): boolean {
+  const match = STORE_ENTRY.exec(entry);
+  if (!match) return false;
+  const digest = createHash('sha256').update(gitBytes(['cat-file', 'blob', match[1]!]));
+  return digest.digest('hex') === match[2];
+}
 
 /**
  * A commit of a record ref is in its store's form: a tree, at most one parent, the stores' fixed
- * identity as author and committer, exactly the store's message, and a tree of blobs named by
- * their digests. Its content is scanned like every other commit's.
+ * identity as author and committer, exactly the store's message, and a tree of regular blobs, each
+ * named by the SHA-256 of its bytes. Its content is scanned like every other commit's.
  */
 class RecordCommitCheck implements CommitCheck {
   private readonly ref: string;
@@ -197,7 +207,7 @@ class RecordCommitCheck implements CommitCheck {
       people.length === 2 &&
       named(people[0], 'author', STORE_SIGNATURE) &&
       named(people[1], 'committer', STORE_SIGNATURE) &&
-      tree.every((entry) => STORE_ENTRY.test(entry));
+      tree.every(isStoreEntry);
     if (inForm) return [];
     return [
       {

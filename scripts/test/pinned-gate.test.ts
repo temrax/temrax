@@ -730,6 +730,19 @@ test('records: a refusal of the records command or an answer outside its form pu
         { status: 'refused', code: 'records_refused', reason: 'store_refused' },
       ],
       [
+        'a refusal without a reason code',
+        () => recordsAnswer([], { outcome: 'refused', reason: { ref: null, detail: {} } }, 1),
+        { status: 'refused', code: 'answer_unreadable' },
+      ],
+      [
+        'a refusal of the command line, before any write',
+        () => ({
+          exit: 3,
+          text: `${JSON.stringify({ command: 'gate', exit: 3, refusal: 'base_unresolved', message: 'x' })}\n`,
+        }),
+        { status: 'refused', code: 'records_refused', reason: 'base_unresolved' },
+      ],
+      [
         'a ref outside the list',
         () =>
           recordsAnswer([...tips().slice(0, 3), { ref: 'refs/temrax/reports/7', commit: null }]),
@@ -884,4 +897,25 @@ test('records: a store that keeps moving past two answers is named; the enqueue 
   assert.equal(stale.runs.length, 2);
   assert.deepEqual(stale.record.lines[0]?.records, { status: 'refused', code: 'records_moved' });
   assert.equal(enqueues(stale.record).length, 1);
+});
+
+test('records: the answer is the last line of the output; an earlier line is not read', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  hooked(w);
+  const verdict = storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  const progress = recordsDesk(t, w, [
+    () => ({ exit: 0, text: `{"progress":1}\n${recordsAnswer(localTips(w)).text}\n` }),
+  ]);
+  assert.equal(launch(w.input(), searchList(t), progress.seams, OWN), 0);
+  assert.equal(progress.record.lines[0]?.records.status, 'published');
+  assert.equal(remoteRecords(w), `refs/temrax/verdicts ${verdict}`);
+  // Twin: the answer followed by another line is no answer.
+  const trailing = recordsDesk(t, w, [
+    () => ({ exit: 0, text: `${recordsAnswer(localTips(w)).text}\n{"progress":2}\n` }),
+  ]);
+  assert.equal(launch(w.input(), searchList(t), trailing.seams, OWN), 0);
+  assert.deepEqual(trailing.record.lines[0]?.records, {
+    status: 'refused',
+    code: 'answer_unreadable',
+  });
 });

@@ -40,7 +40,7 @@ push to a ref below `refs/temrax/` the pre-push hook adds:
 - a record ref is never deleted (`record-ref-deletion`): the stores only grow; the rules for every
   ref still hold, so only a fast-forward update passes;
 - every commit a record ref's update brings is in its store's form, in place of the `noreply` rule:
-  a tree of blobs named by their SHA-256, at most one parent, author and committer exactly
+  a tree of regular blobs (mode `100644`), each named by the SHA-256 of its own bytes, at most one parent, author and committer exactly
   `Temrax verify <verify@temrax.invalid>`, and exactly the store's message (`temrax contract-choice`,
   `temrax contract revision`, `temrax role-result`, `temrax verdict`) with its line end and nothing
   else (`record-commit-form`). On every other ref that identity stays refused like any address that
