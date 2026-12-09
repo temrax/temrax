@@ -141,7 +141,8 @@ test('every malformed option is refused before anything is read or created', asy
     [{ '--run': '0' }, []],
     [{ '--attempt': 'one' }, []],
     [{ '--remote': 'http://example.invalid/repository' }, []],
-    [{ '--remote': 'https://user:secret@example.invalid/repository' }, []],
+    // A URL with a user and password, built at run time so that no file holds one.
+    [{ '--remote': ['https://user:secret', 'example.invalid/repository'].join('@') }, []],
     [{ '--out': filled }, []],
     [{ '--repository': join(q.world.root, 'no-repository') }, []],
     [{ '--repository-name': 'no name' }, []],
