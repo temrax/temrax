@@ -473,7 +473,8 @@ function checkHooks(input: LauncherInput): void {
   let used: string;
   let own: string;
   try {
-    used = realpathSync(hooks.stdout.trim());
+    // Only the line end goes: a path may end in a space, and that path is the one Git uses.
+    used = realpathSync(hooks.stdout.replace(/\r?\n$/u, ''));
     own = realpathSync(join(input.repository, '.githooks'));
     const entry = join(own, 'pre-push');
     if (!statSync(entry).isFile()) throw new Error('no file');
@@ -522,6 +523,13 @@ function localTips(input: LauncherInput): ReadonlyMap<string, string> {
  * the pre-push hook; a remote tip must be one the local store grew from. Reads the remote back.
  */
 function pushTips(input: LauncherInput, tips: readonly RecordTip[]): string[] {
+  // Every answered tip is itself a commit: a tag would be peeled to another object by the push.
+  for (const { commit } of tips) {
+    if (commit === null) continue;
+    const type = gitRun(input, ['cat-file', '-t', commit]);
+    if (type.status !== 0 || type.stdout.replace(/\r?\n$/u, '') !== 'commit')
+      throw new PublishRefusal('tip_not_commit');
+  }
   const remote = remoteTips(input);
   const moves: { readonly ref: string; readonly commit: string }[] = [];
   for (const { ref, commit } of tips) {

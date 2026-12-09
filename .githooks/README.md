@@ -48,8 +48,10 @@ push to a ref below `refs/temrax/` the pre-push hook adds:
   `temrax verdict`) with its line end and nothing else (`record-commit-form`). The commits checked
   are those the update adds to the record ref: its whole chain for a new record ref, every commit
   after its old tip for an update, each also when the destination already holds it under another
-  ref. On
-  every other ref that identity stays refused like any address that is no `noreply` address;
+  ref. The chain is followed by the parents the raw commits name, down to the old tip or to a
+  commit without a parent, so a walk Git cuts short (a shallow boundary) refuses the update instead
+  of hiding a commit. On every other ref that identity stays refused like any address that is no
+  `noreply` address;
 - every record blob is checked like any file: its name and content against the search list and
   gitleaks.
 

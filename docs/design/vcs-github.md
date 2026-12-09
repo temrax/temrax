@@ -174,8 +174,9 @@ is passed through.
    included.
 6. **The records are published** ([published records](published-records.md)). A pin whose commit
    holds no `packages/cli/src/gate-records.ts` publishes nothing (`pin_unsupported`). Otherwise:
-   - the records repository's hooks path must be its own `.githooks` with a `pre-push` entry that
-     is a file the launcher may execute, so Git runs it (`hooks_inactive`);
+   - the records repository's hooks path, as Git names it (only its line end removed), must be its
+     own `.githooks` with a `pre-push` entry that is a file the launcher may execute, so Git runs
+     it (`hooks_inactive`);
    - the pinned `temrax gate records` runs with an argument list the launcher builds (repository,
      its name, the pull request, the base of step 1, the expected head, the contract, Git); the last
      line of its output (the text after the last line end, one final line end not counted) is read
@@ -185,6 +186,8 @@ is passed through.
      `outcome: refused` and a `reason` whose `code` is an identifier; or exit 3 with the command
      line's refusal line (`command: gate`, no `subcommand`, a `refusal` code). Anything else, a
      refusal without a readable code or with another exit included, is `answer_unreadable`;
+   - every answered tip must be a commit itself, never a tag that would peel to one
+     (`tip_not_commit`);
    - `origin`'s tips of the four refs are listed by exact name; a remote tip the local tip did not
      grow from, or a remote store beside an empty local one, is `remote_diverged`;
    - the tips `origin` does not hold yet are pushed by commit, all or none

@@ -52,6 +52,8 @@ interface ChainCommit {
   readonly privateWord: boolean;
   readonly secret: boolean;
   readonly held: Held;
+  /** The remote ref's tip before the push reaches this commit. */
+  readonly inOldTip: boolean;
 }
 
 /** The object a push update names. */
@@ -141,13 +143,16 @@ function isAcceptedObject(ref: string, object: PushedObject): boolean {
 }
 
 /**
- * The commits the hook reads: a new record ref's whole chain; for a new branch or tag every commit
- * the destination does not hold outside the record namespace; otherwise those it does not hold.
+ * The commits the hook reads. For a record ref, those the update adds to it: its whole chain when
+ * new, every commit after its old tip otherwise, also one held under another ref. For a new branch
+ * or tag every commit the destination does not hold outside the record namespace; otherwise those
+ * it does not hold.
  */
 function checkedCommits(update: PushUpdate): readonly ChainCommit[] {
-  const isNew = !update.remoteExists;
-  if (isNew && STORE_MESSAGES.has(update.remoteRef)) return update.chain;
-  if (isNew && isBranchOrTag(update.remoteRef)) {
+  if (STORE_MESSAGES.has(update.remoteRef)) {
+    return update.chain.filter((commit) => !commit.inOldTip);
+  }
+  if (!update.remoteExists && isBranchOrTag(update.remoteRef)) {
     return update.chain.filter((commit) => commit.held !== 'outside-record-namespace');
   }
   return update.chain.filter((commit) => commit.held === 'nowhere');
@@ -398,8 +403,20 @@ class World {
     return holders.length > 0 ? 'below-record-namespace' : 'nowhere';
   }
 
+  /** The commits the remote ref's tip reaches, by its latest seed. */
+  #oldChain(ref: string): string[] {
+    const seed = this.#seeds.findLast((entry) => entry.ref === ref);
+    return seed === undefined ? [] : this.#chain(seed.commit);
+  }
+
+  /** Marks a commit as the pushing repository's shallow boundary: Git reads it without parents. */
+  markShallow(commit: string): void {
+    this.#sandbox.write('.git/shallow', `${commit}\n`);
+  }
+
   /** What the oracle reads of each commit the object reaches; the specs, not Git, are the source. */
-  chainViews(id: string): ChainCommit[] {
+  chainViews(id: string, ref: string): ChainCommit[] {
+    const oldChain = this.#oldChain(ref);
     return this.#chain(id).map((commit) => {
       const spec = this.#specs.get(commit);
       if (spec === undefined) throw new Error(`no spec for ${commit}`);
@@ -414,6 +431,7 @@ class World {
         privateWord: blobs.some((blob) => blob.content.includes(PRIVATE_WORD)),
         secret: blobs.some((blob) => blob.secret === true),
         held: this.#held(commit),
+        inOldTip: oldChain.includes(commit),
       };
     });
   }
@@ -491,7 +509,7 @@ function updateTo(world: World, ref: string, object: string, options: UpdateOpti
       remoteExists: remote !== 'absent',
       fastForward: remote === 'behind',
       object: world.objectKind(object),
-      chain: world.chainViews(object),
+      chain: world.chainViews(object, ref),
     },
     newTip: object,
   };
@@ -946,22 +964,36 @@ const PAIRS: readonly Pair[] = [
       return updateTo(world, CHOICES, world.commit(storeCommit(CHOICES, [SECOND], [older])));
     },
   },
-];
-
-/**
- * A case the guide leaves open, reported only: whether a fast-forward of an existing record ref
- * "brings" a commit the destination already holds on a branch. The new-ref sentence covers only a
- * new record ref; the pre-push row reads only commits the destination does not have.
- */
-const PROBES: readonly { readonly name: string; readonly build: Build }[] = [
+  // Every commit after the old tip, also one the destination holds under another ref.
   {
     name: `an existing ${VERDICTS} moved forward to a commit the destination holds on a branch`,
-    build: (world) => {
+    fault: (world) => {
       const base = world.commit(storeCommit(VERDICTS, [FIRST]));
       world.seed(VERDICTS, base);
       const known = world.commit(noteCommit([base]));
       world.seed('refs/heads/side', known);
       return updateTo(world, VERDICTS, known, { remote: 'behind' });
+    },
+    twin: (world) => {
+      const base = world.commit(storeCommit(VERDICTS, [FIRST]));
+      world.seed(VERDICTS, base);
+      const known = world.commit(storeCommit(VERDICTS, [FIRST, SECOND], [base]));
+      world.seed('refs/heads/side', known);
+      return updateTo(world, VERDICTS, known, { remote: 'behind' });
+    },
+  },
+  // A shallow boundary in the pushing repository hides no part of a new record ref's chain.
+  {
+    name: `a new ${CONTRACTS} whose store-form tip is a shallow boundary over an out-of-form parent`,
+    fault: (world) => {
+      const hidden = world.commit(noteCommit());
+      const tip = world.commit(storeCommit(CONTRACTS, [FIRST], [hidden]));
+      world.markShallow(tip);
+      return updateTo(world, CONTRACTS, tip);
+    },
+    twin: (world) => {
+      const parent = world.commit(storeCommit(CONTRACTS, [SECOND]));
+      return updateTo(world, CONTRACTS, world.commit(storeCommit(CONTRACTS, [FIRST], [parent])));
     },
   },
 ];
@@ -1044,19 +1076,5 @@ describe('record refs: each fault beside its passing twin', { concurrency: PUSHE
   for (const pair of PAIRS) {
     test(`blocked: ${pair.name}`, (t) => assertPushAsOracle(t, pair.fault, true));
     test(`passes: twin of ${pair.name}`, (t) => assertPushAsOracle(t, pair.twin, false));
-  }
-});
-
-describe('record refs: a case the guide leaves open, reported only', () => {
-  for (const probe of PROBES) {
-    test(probe.name, async (t: TestContext) => {
-      const { push, result, before, after } = await runPush(probe.build);
-      const oracle = [...expectedVerdict(push.update).rules].join(', ') || 'pass';
-      const moved = after === before ? 'stayed' : 'moved';
-      const named = namedRules(result.stderr).join(', ') || 'none';
-      t.diagnostic(
-        `oracle: ${oracle}; push exit ${result.status}, remote ref ${moved}, rules named: ${named}`,
-      );
-    });
   }
 });

@@ -353,6 +353,34 @@ function refusedUpdate(update: PushUpdate): Finding | undefined {
   return undefined;
 }
 
+/** The parents a raw commit names in its headers, in order. */
+function rawParents(commit: string): string[] {
+  const raw = gitText(['cat-file', 'commit', commit]);
+  const end = raw.indexOf('\n\n');
+  const headers = (end < 0 ? raw : raw.slice(0, end)).split('\n');
+  return headers.filter((line) => line.startsWith('parent ')).map((line) => line.slice(7));
+}
+
+/**
+ * Whether the commits of `range` form one unbroken chain from `tip` by the parents their raw
+ * objects name: the first listed is `tip`, each listed commit's one parent is the next one listed,
+ * and the last one's is `oldTip` (none for a new ref). Git's walk stops at a shallow boundary; the
+ * raw parents do not.
+ */
+function isWholeChain(range: readonly string[], tip: string, oldTip: string | null): boolean {
+  const commits = gitText(['rev-list', '--topo-order', ...range])
+    .split(/\r?\n/)
+    .filter(Boolean);
+  if (commits[0] !== tip) return false;
+  return commits.every((commit, index) => {
+    const parents = rawParents(commit);
+    const expected = commits[index + 1] ?? oldTip;
+    return expected === null
+      ? parents.length === 0
+      : parents.length === 1 && parents[0] === expected;
+  });
+}
+
 /** The type of an object as Git names it (`commit`, `tag`, `tree`, `blob`). */
 function objectType(objectId: string): string {
   if (!OBJECT_ID.test(objectId)) throw new HookBlocked('pushed object id not in its form');
@@ -409,6 +437,16 @@ export function checkPush(searchList: SearchList, destination: string, input: st
       range = [update.localObjectId, ...knownCommits.map((commit) => `^${commit}`)];
     } else {
       range = [`${update.remoteObjectId}..${update.localObjectId}`];
+    }
+    // The commits a record ref's update adds must be its whole chain down to the old tip (or to the
+    // first commit), by the parents the raw commits name: a walk Git cuts short at a shallow
+    // boundary would leave a commit unchecked.
+    if (record !== null) {
+      const oldTip = ZERO_OBJECT_ID.test(update.remoteObjectId) ? null : update.remoteObjectId;
+      if (!isWholeChain(range, update.localObjectId, oldTip)) {
+        findings.push(pushRuleFinding('record-commit-form', update));
+        continue;
+      }
     }
     // A record ref's commits carry the stores' identity and message instead of a noreply address.
     const identity =

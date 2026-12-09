@@ -5,6 +5,7 @@
 // Each refusal has its twin. Records and texts are invented.
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
@@ -264,4 +265,62 @@ test('known commits: a new record ref checks its whole chain, a new branch every
   assert.match(asBranch.stderr, /identity rule noreply-address \[S0\]/);
   // Twin: a new branch from the known branch commit passes.
   assert.equal(push(sandbox, remote, `${branch}:refs/heads/topic`).status, 0);
+});
+
+test('a record chain is whole by its raw parents: a shallow boundary does not hide a commit', (t) => {
+  const { sandbox, remote } = hookedSandbox(t);
+  const noreply = {
+    GIT_AUTHOR_NAME: 'temrax-test',
+    GIT_AUTHOR_EMAIL: '1+temrax-test@users.noreply.github.com',
+    GIT_COMMITTER_NAME: 'temrax-test',
+    GIT_COMMITTER_EMAIL: '1+temrax-test@users.noreply.github.com',
+  };
+  const tree = storeTree(sandbox, [record(1)]);
+  const foreign = storeCommit(sandbox, tree, [], 'temrax verdict', noreply);
+  const tip = storeCommit(sandbox, tree, [foreign], 'temrax verdict');
+  const shallow = path.join(sandbox.repository, '.git', 'shallow');
+  writeFileSync(shallow, `${tip}\n`);
+  const hidden = push(sandbox, remote, `${tip}:${VERDICTS}`);
+  assert.notEqual(hidden.status, 0);
+  assert.match(hidden.stderr, /push rule record-commit-form/);
+  rmSync(shallow);
+  // Twin: a store-form parent and no shallow boundary.
+  const parent = storeCommit(sandbox, tree, [], 'temrax verdict');
+  const whole = storeCommit(
+    sandbox,
+    storeTree(sandbox, [record(1), record(2)]),
+    [parent],
+    'temrax verdict',
+  );
+  assert.equal(push(sandbox, remote, `${whole}:${VERDICTS}`).status, 0);
+});
+
+test('an update of a record ref checks every commit after its old tip, also one held on a branch', (t) => {
+  const { sandbox, remote } = hookedSandbox(t);
+  const noreply = {
+    GIT_AUTHOR_NAME: 'temrax-test',
+    GIT_AUTHOR_EMAIL: '1+temrax-test@users.noreply.github.com',
+    GIT_COMMITTER_NAME: 'temrax-test',
+    GIT_COMMITTER_EMAIL: '1+temrax-test@users.noreply.github.com',
+  };
+  const first = storeCommit(sandbox, storeTree(sandbox, [record(1)]), [], 'temrax verdict');
+  assert.equal(push(sandbox, remote, `${first}:${VERDICTS}`).status, 0);
+  // An out-of-form commit on top of the store, already held by the destination on a branch: the
+  // remote fetches it itself, so no hook of this sandbox judges that.
+  const plain = storeCommit(sandbox, storeTree(sandbox, [record(1)]), [first], 'Plain', noreply);
+  const seeded = sandbox.git(['fetch', '-q', sandbox.repository, `${plain}:refs/heads/held`], {
+    cwd: remote,
+  });
+  assert.equal(seeded.status, 0, seeded.stderr);
+  const moved = push(sandbox, remote, `${plain}:${VERDICTS}`);
+  assert.notEqual(moved.status, 0);
+  assert.match(moved.stderr, /push rule record-commit-form/);
+  // Twin: a store-form commit on top.
+  const next = storeCommit(
+    sandbox,
+    storeTree(sandbox, [record(1), record(2)]),
+    [first],
+    'temrax verdict',
+  );
+  assert.equal(push(sandbox, remote, `${next}:${VERDICTS}`).status, 0);
 });

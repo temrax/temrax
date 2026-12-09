@@ -576,10 +576,11 @@ test('a tool checkout whose Git reads another work tree makes the pin unknown', 
 // `hookExit`; the pinned records command is a seam whose answer the test writes. Nothing reaches
 // the network: `origin` is the world's bare repository.
 
-/** The records repository's own hooks folder with a logging `pre-push` stand-in. */
+/** The records repository's own hooks folder with a logging `pre-push` stand-in Git runs. */
 function hooked(w: World, hookExit = 0): string {
   const log = join(w.root, 'pre-push.log').replaceAll('\\', '/');
   write(w.records, '.githooks/pre-push', `#!/bin/sh\ncat >> "${log}"\nexit ${hookExit}\n`);
+  chmodSync(join(w.records, '.githooks', 'pre-push'), 0o755);
   git(w.records, 'config', 'core.hooksPath', join(w.records, '.githooks'));
   return log;
 }
@@ -962,5 +963,39 @@ test(
     const twin = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
     assert.equal(launch(w.input(), searchList(t), twin.seams, OWN), 0);
     assert.equal(twin.record.lines[0]?.records.status, 'published');
+  },
+);
+
+test('records: an answered tip that is a tag, not a commit, is never pushed', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  hooked(w);
+  const commit = storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  const tag = spawnSync(GIT, ['-C', w.records, 'mktag'], {
+    input: `object ${commit}\ntype commit\ntag records\ntagger Fixture Author <fixture@example.invalid> 1765000000 +0000\n\ninvented\n`,
+    env: environment(),
+    encoding: 'utf8',
+  }).stdout.trim();
+  const tips = localTips(w).map((tip) =>
+    tip.ref === 'refs/temrax/verdicts' ? { ...tip, commit: tag } : tip,
+  );
+  const { record, seams } = recordsDesk(t, w, [() => recordsAnswer(tips)]);
+  assert.equal(launch(w.input(), searchList(t), seams, OWN), 0);
+  assert.deepEqual(record.lines[0]?.records, { status: 'refused', code: 'tip_not_commit' });
+  assert.equal(remoteRecords(w), '');
+});
+
+test(
+  'records: a hooks path that differs from the own folder only by a trailing space is not it',
+  { skip: process.platform === 'win32' },
+  (t) => {
+    const w = world(t, config(), { recordsCommand: true });
+    hooked(w);
+    mkdirSync(join(w.records, '.githooks '));
+    git(w.records, 'config', 'core.hooksPath', join(w.records, '.githooks '));
+    storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+    const { record, seams } = recordsDesk(t, w, [() => recordsAnswer(localTips(w))]);
+    assert.equal(launch(w.input(), searchList(t), seams, OWN), 0);
+    assert.deepEqual(record.lines[0]?.records, { status: 'refused', code: 'hooks_inactive' });
+    assert.equal(remoteRecords(w), '');
   },
 );
