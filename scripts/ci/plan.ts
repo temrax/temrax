@@ -79,8 +79,11 @@ export interface PlanInput {
   readonly sha: string;
   /** The parsed event file. */
   readonly event: unknown;
-  /** The repository's numeric ID (`GITHUB_REPOSITORY_ID`), which a required workflow names. */
-  readonly repositoryId: number;
+  /**
+   * The repository's numeric ID (`GITHUB_REPOSITORY_ID`), which a required workflow names. Only a
+   * pull request run needs it; without it that run admits nothing.
+   */
+  readonly repositoryId?: number;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -161,6 +164,8 @@ export async function plan(input: PlanInput, sources: PlanSources): Promise<Cont
   switch (input.eventName) {
     case 'pull_request': {
       const pullRequest = readEventPullRequest(input.event);
+      if (input.repositoryId === undefined)
+        throw new PlanRefused('GITHUB_REPOSITORY_ID is not set, so no required workflow is known');
       // The stage that chooses the accepted rule sets is read at the commit under test.
       let stage: QueueGateStage;
       try {
@@ -279,7 +284,9 @@ async function main(): Promise<void> {
       eventName: requiredEnvironment('GITHUB_EVENT_NAME'),
       sha,
       event: JSON.parse(readFileSync(requiredEnvironment('GITHUB_EVENT_PATH'), 'utf8')),
-      repositoryId: repositoryIdOf(requiredEnvironment('GITHUB_REPOSITORY_ID')),
+      ...(process.env.GITHUB_REPOSITORY_ID === undefined
+        ? {}
+        : { repositoryId: repositoryIdOf(process.env.GITHUB_REPOSITORY_ID) }),
     };
     // Before anything is written: a variable outside the allowed runners fails the plan.
     const runner = linuxRunner(

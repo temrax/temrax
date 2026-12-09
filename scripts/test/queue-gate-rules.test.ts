@@ -196,3 +196,34 @@ test('admission reads the stage at the commit it checks: required refuses S0, it
     '{"delivery": {"stages": [{"component": "queue-gate", "stage": "required", "stage": "observing"}]}}';
   await assert.rejects(admission(doubled, S0), PlanRefused);
 });
+
+test('admission without the repository ID admits nothing; a merge group needs none', async () => {
+  const sources: PlanSources = {
+    rulesOfMain: async () => S0,
+    pullRequest: async () => assert.fail('nothing is read without the repository ID'),
+    changedPaths: async () => undefined,
+    tree: () => ({ files: [], read: () => '{}' }),
+  };
+  const event = {
+    pull_request: { number: 7, draft: false, head: { sha: 'b'.repeat(40) }, base: { ref: 'main' } },
+  };
+  await assert.rejects(
+    plan({ eventName: 'pull_request', sha: 'a'.repeat(40), event }, sources),
+    /GITHUB_REPOSITORY_ID is not set/,
+  );
+  const group = await plan(
+    {
+      eventName: 'merge_group',
+      sha: 'a'.repeat(40),
+      event: {
+        merge_group: {
+          head_sha: 'a'.repeat(40),
+          base_sha: 'c'.repeat(40),
+          base_ref: 'refs/heads/main',
+        },
+      },
+    },
+    sources,
+  );
+  assert.equal(group.event, 'merge_group');
+});
