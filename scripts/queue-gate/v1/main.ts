@@ -19,6 +19,7 @@
 
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { stripTypeScriptTypes } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -147,11 +148,23 @@ function tagCommit(tag: string): string | null | 'unreadable' {
   return tagCommitOf(result.stdout.toString('utf8'), tag);
 }
 
-function syntaxOk(text: string): boolean {
+/**
+ * Whether a launcher text is a TypeScript module Node would load: its types strip (erasable syntax
+ * only, a parse error throws), and Node's syntax check accepts the result as a JavaScript module.
+ * Node's own check of a `.mts` file with imports does not parse it (seen on Node 24), so the check
+ * runs on the stripped text as `.mjs`. Nothing runs.
+ */
+export function syntaxOk(text: string): boolean {
+  let script: string;
+  try {
+    script = stripTypeScriptTypes(text);
+  } catch {
+    return false;
+  }
   const folder = mkdtempSync(join(tmpdir(), 'queue-gate-'));
   try {
-    const file = join(folder, 'check.mts');
-    writeFileSync(file, text);
+    const file = join(folder, 'check.mjs');
+    writeFileSync(file, script);
     return spawnSync(process.execPath, ['--check', file], { stdio: 'ignore' }).status === 0;
   } finally {
     rmSync(folder, { recursive: true, force: true });

@@ -2,9 +2,7 @@
 // check and the decision, each case with its permitted twin. Git, GitHub and Node's syntax check are
 // replaced by invented answers, except in the last tests, which read the wrapper's own files.
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
@@ -12,7 +10,14 @@ import { REQUIRED_WORKFLOW } from '../ci/queue-rules.ts';
 import { parseExactJson as starterJson } from '../pinned-review.ts';
 import { importsOf, launcherGraph } from '../queue-gate/v1/imports.ts';
 import { parseExactJson } from '../queue-gate/v1/json.ts';
-import { SELF, decide, pinReasons, shadowRunGreenOf, tagCommitOf } from '../queue-gate/v1/main.ts';
+import {
+  SELF,
+  decide,
+  pinReasons,
+  shadowRunGreenOf,
+  syntaxOk,
+  tagCommitOf,
+} from '../queue-gate/v1/main.ts';
 import {
   pullRequestSubject,
   queueSubject,
@@ -573,16 +578,19 @@ test('shadow run: only the newest repository-workflow run of the shadow path on 
 
 // ---- The wrapper's own files -----------------------------------------------------------------
 
-function realSyntaxOk(text: string): boolean {
-  const folder = mkdtempSync(path.join(tmpdir(), 'queue-gate-test-'));
-  try {
-    const file = path.join(folder, 'check.mts');
-    writeFileSync(file, text);
-    return spawnSync(process.execPath, ['--check', file], { stdio: 'ignore' }).status === 0;
-  } finally {
-    rmSync(folder, { recursive: true, force: true });
-  }
-}
+test('syntax: the real check refuses broken and non-erasable modules, imports included; its twin passes', () => {
+  const imports = "import { x } from './y.ts';\n";
+  assert.equal(syntaxOk(`${imports}const a: number = 1;\nexport const b = a + x;\n`), true);
+  for (const body of [
+    'const = ;\n',
+    'const a: = 1;\n',
+    'enum E { A }\n',
+    'let a = 1;\nlet a = 2;\n',
+    'export const b = ;\n',
+  ])
+    assert.equal(syntaxOk(`${imports}${body}`), false, body);
+  assert.equal(syntaxOk('const = ;\n'), false);
+});
 
 const own = (file: string) => {
   try {
@@ -598,7 +606,7 @@ test('own files: the required file has its form, and its launcher graph reads wh
   assert.ok(required);
   const found = checkWorkflow(required);
   assert.deepEqual(found, { reasons: [], launcher: SELF });
-  const graph = launcherGraph(SELF, own, realSyntaxOk);
+  const graph = launcherGraph(SELF, own, syntaxOk);
   assert.deepEqual(graph.reasons, []);
   assert.deepEqual([...graph.files].sort(), [
     'scripts/queue-gate/v1/imports.ts',
