@@ -53,15 +53,58 @@ export function selectionOf(text: string): Selection {
   return selection;
 }
 
-/** The answer text for `text`, each leaf the value `leaves` names for its field name. */
+/**
+ * The answer text for `text`, each leaf the value `leaves` names for `<parent>.<field>` or, failing
+ * that, for its field name.
+ */
 export function answerFor(text: string, leaves: Readonly<Record<string, unknown>>): string {
-  const build = (selection: Selection): Record<string, unknown> =>
+  const build = (selection: Selection, parent: string): Record<string, unknown> =>
     Object.fromEntries(
       [...selection].map(([name, inner]) => {
-        if (inner !== null) return [name, name === 'nodes' ? [build(inner)] : build(inner)];
-        if (!Object.hasOwn(leaves, name)) throw new Error(`no value for the leaf ${name}`);
-        return [name, leaves[name]];
+        if (inner !== null)
+          return [name, name === 'nodes' ? [build(inner, name)] : build(inner, name)];
+        const key = Object.hasOwn(leaves, `${parent}.${name}`) ? `${parent}.${name}` : name;
+        if (!Object.hasOwn(leaves, key)) throw new Error(`no value for the leaf ${name}`);
+        return [name, leaves[key]];
       }),
     );
-  return JSON.stringify({ data: build(selectionOf(text)) });
+  return JSON.stringify({ data: build(selectionOf(text), 'data') });
+}
+
+/**
+ * Where the answer text `answer` leaves the selection of `text`, or `null` when it has exactly the
+ * selected fields: every selected object holds exactly its fields, `nodes` is a list of such objects,
+ * a leaf is no object or list, and a selected field may be `null`.
+ */
+export function selectionMismatch(text: string, answer: string): string | null {
+  const check = (selection: Selection, value: unknown, path: string): string | null => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value))
+      return `${path} is not an object`;
+    const own = Object.keys(value).sort();
+    const wanted = [...selection.keys()].sort();
+    if (own.join() !== wanted.join()) return `${path} has ${own.join()} for ${wanted.join()}`;
+    for (const [name, inner] of selection) {
+      const field = (value as Record<string, unknown>)[name];
+      const at = `${path}.${name}`;
+      if (field === null) continue;
+      if (inner === null) {
+        if (typeof field === 'object') return `${at} is not a leaf`;
+      } else if (name === 'nodes') {
+        if (!Array.isArray(field)) return `${at} is not a list`;
+        for (const [index, node] of field.entries()) {
+          const found = check(inner, node, `${at}[${index}]`);
+          if (found !== null) return found;
+        }
+      } else {
+        const found = check(inner, field, at);
+        if (found !== null) return found;
+      }
+    }
+    return null;
+  };
+  const document: unknown = JSON.parse(answer);
+  if (typeof document !== 'object' || document === null || Array.isArray(document))
+    return 'the answer is not an object';
+  if (Object.keys(document).join() !== 'data') return 'the answer holds more than data';
+  return check(selectionOf(text), (document as { data: unknown }).data, 'data');
 }

@@ -3,8 +3,11 @@
 Scope: REQ-VCS-002 in part (the GitHub VCS adapter of single-user mode), REQ-GATE-007 (every merge
 entrance goes through the gate or is refused; the third recovery case of
 [record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 8), and REQ-GATE-012 in
-part (the merge goes through the platform's queue). Team mode, check runs and the switch of
-Temrax's own daily submissions to the launcher are later work.
+part (the merge goes through the platform's queue). For the gate in the merge queue run it reads
+[the queue entry of a group commit](#the-queue-entry-of-a-group-commit): REQ-VCS-002 and
+REQ-VERIFY-019 in part, the subject's check 5 of [the gate in the merge queue run](queue-gate.md).
+Team mode, check runs and the switch of Temrax's own daily submissions to the launcher are later
+work.
 
 ## Placement
 
@@ -18,9 +21,9 @@ The adapter reaches GitHub through a runner port of the shape of `ci-github-acti
 (`run(args, input, limit)` → exit code and standard output). The CLI passes that package's
 `ghCommand` with the `gh` executable it was given: `gh` authenticates itself, Temrax never reads or
 holds a token, `GH_REPO` and `GH_HOST` are dropped and prompts are off. Every call targets the
-configured host and repository by name. The adapter sends three fixed GraphQL texts, built from
-checked values only: the read query, the enqueue mutation and nothing else. Every answer is read
-exactly. Tests use recorded answers through the port; no test reaches the network or calls a write.
+configured host and repository by name. The package sends three fixed GraphQL texts, built from
+checked values only: the read query, the enqueue mutation, the queue read of the group commit, and
+nothing else. Every answer is read exactly. Tests use recorded answers through the port; no test reaches the network or calls a write.
 
 ## `read(id)`
 
@@ -39,7 +42,7 @@ and whether the adapter's target branch has a merge queue.
   commit of its merge-group run). The enqueue binds the entry to the head (`expectedHeadOid`), and
   a head that moves removes the pull request from the queue, so "queued at the head" means: an entry
   exists and the pull request's own head is that head. The group commit is exactly the landed commit
-  a gate inside the queue run (team mode) needs; single-user mode does not read it.
+  a gate inside the queue run needs; `read` does not read it, the queue read below does.
 - A missing pull request is `missing_pr`: no pull request in the answer, and every error, if any, of
   type `NOT_FOUND`. Any other GraphQL error, a missing or malformed field, an open pull request
   whose base branch is gone, a merged one without a merge commit, and a draft in the queue are
@@ -110,6 +113,62 @@ a tree at `refs/temrax/reports/<id>`, added by compare-and-set; a record reporte
 first text. Nothing is written to GitHub: no comment and no check run. A refused report would end
 every gate run in `report_failed`; a comment would be a write of text by the product that the
 repository's checked write path never sees.
+
+## The queue entry of a group commit
+
+The gate inside the merge queue run knows the group commit Q it checks and Q's expected parent B
+(from the run's event). It needs to know that Q is the current queue entry of exactly one pull
+request, and at which head H ([the gate in the merge queue run](queue-gate.md), "The subject",
+check 5). `githubQueue({ repository, host?, target?, runner })` gives
+`groupEntry({ group, base, expected? })` for it, beside `githubVcs` and through the same runner port
+and name checks. The core `Vcs` contract does not change. `expected` is the entry ID and the head
+that a first read returned; the gate passes it at its second read, right before it writes its
+result.
+
+One fixed query reads the tip of the target branch and every entry of its merge queue, each with its
+ID, position, state, base commit, group commit (`headCommit`) with up to two of its parents, and its
+pull request's number, head and state. It is read exactly, as `read` is: every object holds exactly
+its fields, object IDs are 40 lower-case hexadecimal characters, numbers are positive integers, entry
+IDs are unique, an entry state is one of `QUEUED`, `AWAITING_CHECKS`, `MERGEABLE`, `UNMERGEABLE` and
+`LOCKED`, and a pull request state one of `OPEN`, `CLOSED` and `MERGED`. An entry that waits for its
+group has no group commit and no base commit yet; no other field may be absent, the target branch
+included. An answer that does not show the whole queue in one page (`hasNextPage`) is refused like
+any other deviation.
+
+The result is `current` with the entry (ID, position, state, pull request number, head H, B and Q);
+`stale` with a reason, for a group the platform drops, so that the gate reports nothing for it; or
+`refused` with a reason, when the subject itself is wrong. How the run records each is the gate's
+part. The first row that matches decides, where an entry "names Q" when its group commit is Q:
+
+| Row | Condition                                                                       | Result                                                    |
+| --- | ------------------------------------------------------------------------------- | --------------------------------------------------------- |
+| 1   | Q, B or `expected` is malformed                                                 | `invalid_input`, before any call                          |
+| 2   | the call does not complete or fails; the answer is not exact; no merge queue    | `PlatformUnavailable`; `invalid_record`; `queue_required` |
+| 3   | two or more entries name Q                                                      | refused `group_not_single`                                |
+| 4   | no entry names Q, and the tip of the target is Q                                | stale `landed`                                            |
+| 5   | no entry names Q                                                                | stale `entry_missing`                                     |
+| 6   | Q has not exactly one parent                                                    | refused `parents_not_single`                              |
+| 7   | Q's parent is not B, or the entry's base commit is not B                        | refused `base_mismatch`                                   |
+| 8   | the tip of the target is not B                                                  | stale `base_moved`                                        |
+| 9   | the entry is not `AWAITING_CHECKS` or `MERGEABLE`, or its pull request not open | stale `entry_not_current`                                 |
+| 10  | `expected` names another entry ID                                               | stale `entry_replaced`                                    |
+| 11  | `expected` names another head than the pull request's                           | stale `head_moved`                                        |
+| 12  | otherwise                                                                       | `current`                                                 |
+
+- **Stale, replaced, reformed.** A pull request taken out of the queue, or put into it again, leaves
+  no entry naming the old Q: a new entry gets a new group commit. When a leading group fails, the
+  queue forms a new group for the pull request behind it, so a still running run of the failed group
+  finds nothing (row 5), and the new group is judged on its own subject. Facts 6, 7 and 9 of the
+  queue note are the platform's side.
+- **One pull request per group** (REQ-VERIFY-019). This repository's queue builds one group at a
+  time, so only the first entry has a group commit. Under a wider setting, a group built on another
+  group has that group as its parent, not the tip (row 7 or 8), and a group commit two entries name
+  is row 3. The gate's check 6 (Q's tree equals `git merge-tree --write-tree B H`, with the exported
+  `mergeTree`) also refuses a tree that holds a second pull request.
+- **A head pushed after the enqueue.** The platform removes the entry (row 5). In the moment before
+  the removal the entry still names Q with the new head: a first read returns that head, and the
+  gate's check 6 refuses it unless the merge tree is the same; a push between the two reads is
+  row 11.
 
 ## `temrax gate` and `temrax gate accept`
 
@@ -220,6 +279,10 @@ of `gh`, Git, the gate and the records command, and the records command's output
 trusted and out of scope: values between Temrax modules, such as the gate's answer and the
 adapter's.
 
+For the queue read: external, read exactly, are the exit of `gh` and the GraphQL text; Git is the
+gate's check 6. Internal, trusted and out of scope, are Q, B and `expected` (their form is checked)
+and the gate's use of the result.
+
 ## Evidence
 
 Each case with its twin:
@@ -233,7 +296,12 @@ Each case with its twin:
   follows both;
 - the pin unknown (no gate run, no write) and the pin known (gate, then enqueue);
 - the report stored, repeated, and refused for a moved head;
-- the merge commit: a conflict refused before judging, and a moved `main` judged at the merge tree.
+- the merge commit: a conflict refused before judging, and a moved `main` judged at the merge tree;
+- the queue entry of a group commit: found and current; a head pushed after the enqueue; an entry
+  removed; a queue reformed after its leader failed; two pull requests in one group; a group commit
+  with two parents; and each other row of its table. Every recorded answer is checked against the
+  query's own selection.
 
 An oracle written by a separate author from this note decides the order of `merge` and the
-launcher's table independently.
+launcher's table independently, and one written from the queue read's table alone decides
+`groupEntry` over the combinations of entries, parents, base commits, tips, states and `expected`.
