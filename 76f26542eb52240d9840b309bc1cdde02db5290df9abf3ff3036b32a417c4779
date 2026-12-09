@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.2b","previous":null,"protective":true,"revision":1,"risks":["data-release","merge-path"],"schemaVersion":2,"scope":[".githooks/","docs/delivery/packages.md","docs/design/","scripts/pinned-gate.ts","scripts/test/"],"surfaces":[]}
