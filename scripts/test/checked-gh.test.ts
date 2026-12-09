@@ -27,6 +27,7 @@ import {
   gateStageOf,
   readSubmitAnswer,
   runCheckedGh,
+  submitStateText,
   submitToQueue,
   SUBMIT_QUERY,
   targetOfOrigin,
@@ -35,7 +36,10 @@ import {
   type MergingAccount,
 } from '../checked-gh.ts';
 import { ENQUEUE_MUTATION as ADAPTER_ENQUEUE_MUTATION } from '../../packages/vcs-github/src/answers.ts';
-import { answerFor } from '../../packages/vcs-github/test/support/graphql-shape.ts';
+import {
+  answerFor,
+  selectionMismatch,
+} from '../../packages/vcs-github/test/support/graphql-shape.ts';
 
 const CHECKED_GH = path.resolve(import.meta.dirname, '..', 'checked-gh.ts');
 const EXIT_FINDINGS = 1;
@@ -958,6 +962,137 @@ test('submit: while the stage plan at the base names the gate, only the launcher
   );
   assert.equal(gateStageOf(later), 'off');
   assert.equal(gateStageOf(null), null);
+});
+
+// ---- pr submit: a base without the configuration file ----
+
+/** The error GitHub adds when the selected file is missing at the base tip (live shape, 2026-12-09). */
+function notFound(
+  pathOfError: readonly string[] = ['repository', 'pullRequest', 'baseRef', 'target', 'file'],
+  type = 'NOT_FOUND',
+): Record<string, unknown> {
+  return {
+    type,
+    path: pathOfError,
+    locations: [{ line: 1, column: 276 }],
+    message: "Could not resolve file for path 'temrax.config.json'.",
+  };
+}
+
+/**
+ * The answer to the submit query's own selection on a base without the configuration file: the
+ * file field is `null`, the pull request changed by `change`, and `errors` as given (GitHub's
+ * NOT_FOUND unless given).
+ */
+function missingConfigAnswer(
+  errors: readonly unknown[] = [notFound()],
+  change: Record<string, unknown> = {},
+): string {
+  const leaves = {
+    id: 'PR_kwDOAbc123',
+    state: 'OPEN',
+    isDraft: false,
+    headRefOid: COMMIT,
+    baseRefName: 'main',
+    headRefName: 'claude/topic',
+    nameWithOwner: 'o/r',
+    oid: BASE_TIP,
+    text: 'unused',
+    isTruncated: false,
+  };
+  const { data } = JSON.parse(answerFor(SUBMIT_QUERY, leaves)) as {
+    data: { repository: { pullRequest: Record<string, unknown> } };
+  };
+  Object.assign(
+    data.repository.pullRequest,
+    { mergeQueueEntry: null, baseRef: baseRef(null) },
+    change,
+  );
+  return JSON.stringify({ data, errors });
+}
+
+test('submit: a base without the configuration file is no gate, though gh exits 1 on its answer', (t) => {
+  const answer = missingConfigAnswer();
+  // The recorded data is exactly the query's selection, its file `null`.
+  const { data } = JSON.parse(answer);
+  assert.equal(selectionMismatch(SUBMIT_QUERY, JSON.stringify({ data })), null);
+  // gh's exit 1 on it is read on, and the answer reads as a base without configuration.
+  assert.equal(submitStateText(1, answer), answer);
+  const state = readSubmitAnswer(answer);
+  assert.equal(state.baseConfig, null);
+  assert.equal(state.baseTip, BASE_TIP);
+  assert.equal(gateStageOf(state.baseConfig), null);
+  const f = fixture(t, { readSubmit: () => submitStateText(1, answer) });
+  assert.equal(f.run(SUBMIT), 0);
+  assert.ok(enqueued(f));
+  // Its twin with the file present: exit 0 and the same reading as before.
+  assert.equal(submitStateText(0, submitAnswer()), submitAnswer());
+});
+
+test('submit: any other error with a missing configuration file still blocks before any write', (t) => {
+  const refusals: ReadonlyArray<readonly [string, string]> = [
+    ['another error alongside', missingConfigAnswer([notFound(), { message: 'x' }])],
+    ['the same error twice', missingConfigAnswer([notFound(), notFound()])],
+    [
+      'NOT_FOUND for another path',
+      missingConfigAnswer([notFound(['repository', 'pullRequest', 'baseRef'])]),
+    ],
+    [
+      'NOT_FOUND for the pull request',
+      missingConfigAnswer([notFound(['repository', 'pullRequest'])]),
+    ],
+    [
+      'a longer path',
+      missingConfigAnswer([
+        notFound(['repository', 'pullRequest', 'baseRef', 'target', 'file', 'object']),
+      ]),
+    ],
+    ['another type at the file', missingConfigAnswer([notFound(undefined, 'FORBIDDEN')])],
+    ['no type', missingConfigAnswer([{ ...notFound(), type: undefined }])],
+    ['a path of another form', missingConfigAnswer([{ ...notFound(), path: 'file' }])],
+    ['no errors listed', missingConfigAnswer([])],
+    ['errors no list', JSON.stringify({ data: null, errors: notFound() })],
+  ];
+  for (const [name, answer] of refusals) {
+    assert.throws(() => submitStateText(1, answer), HookBlocked, name);
+    assert.throws(() => readSubmitAnswer(answer), HookBlocked, name);
+    const f = fixture(t, { readSubmit: () => submitStateText(1, answer) });
+    assert.throws(() => f.run(SUBMIT), HookBlocked, name);
+    assert.equal(f.calls.length, 0, name);
+  }
+  // The error alone is not enough: the data must be there and say the same.
+  const inconsistent: ReadonlyArray<readonly [string, string]> = [
+    ['data empty', JSON.stringify({ data: {}, errors: [notFound()] })],
+    ['data null', JSON.stringify({ data: null, errors: [notFound()] })],
+    ['no data member', JSON.stringify({ errors: [notFound()] })],
+    ['no pull request', JSON.stringify({ data: { repository: null }, errors: [notFound()] })],
+    ['a file in the data', missingConfigAnswer(undefined, { baseRef: baseRef(ROUTER_ONLY) })],
+    [
+      'a gated file in the data',
+      missingConfigAnswer(undefined, { baseRef: baseRef(gateAt('observing')) }),
+    ],
+    ['no base branch', missingConfigAnswer(undefined, { baseRef: null })],
+  ];
+  for (const [name, answer] of inconsistent) {
+    assert.throws(() => readSubmitAnswer(answer), HookBlocked, name);
+    const f = fixture(t, { readSubmit: () => submitStateText(1, answer) });
+    assert.throws(() => f.run(SUBMIT), HookBlocked, name);
+    assert.equal(f.calls.length, 0, name);
+  }
+  // Another exit, or an answer that is no JSON read exactly, is a failed gh.
+  for (const [status, answer] of [
+    [2, missingConfigAnswer()],
+    [4, missingConfigAnswer()],
+    [1, ''],
+    [1, 'not json'],
+    [1, submitAnswer()],
+    [1, missingConfigAnswer().replace('"errors":', '"errors":[],"errors":')],
+  ] as const)
+    assert.throws(
+      () => submitStateText(status, answer),
+      (error: Error) => error instanceof HookBlocked && /gh failed/.test(error.message),
+      `${status} ${answer}`,
+    );
 });
 
 test('submit: a base configuration that cannot be read exactly blocks before any write', (t) => {
