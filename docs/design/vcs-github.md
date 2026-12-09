@@ -68,7 +68,8 @@ records repository:
 
 **Known limit.** Entries ahead in the queue change what lands: the queue builds a group commit on
 them after the enqueue. The queue's own required check verifies that commit. Binding the decision to
-it needs the gate inside the queue run, on the group commit, which is a step of team mode.
+it needs the gate inside the queue run, on the group commit: [the gate in the merge queue
+run](queue-gate.md).
 
 ## `merge(request)`
 

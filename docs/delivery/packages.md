@@ -155,6 +155,12 @@ M0.9 architecture register — reviewed 2026-11-30.
 | M5.9  | Phase evidence for review and gate, on the bench                                             | REQ-REVIEW-006, REQ-REVIEW-014, REQ-GATE-001, REQ-GATE-004, REQ-GATE-006, REQ-GATE-007, REQ-GATE-009, REQ-GATE-016, REQ-GATE-019, REQ-PROD-010, REQ-PROD-016, REQ-PROD-017                                     | delivered | [150](https://github.com/temrax/temrax/pull/150) |
 | M5.T  | The review starter onto the review path; the guard covers the merge entrances                | REQ-REVIEW-005, REQ-REVIEW-007, REQ-VCS-002 (in part), REQ-GATE-007                                                                                                                                            | delivered | [152](https://github.com/temrax/temrax/pull/152) |
 
+## M7 cut 1
+
+| ID   | Title                                            | Requirements                                                                                                                                                                                                                                                                                                                                                                   | Status    | PR                                               |
+| ---- | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | --------- | ------------------------------------------------ |
+| M7.0 | The gate in the merge queue run: rule and design | REQ-GATE-009, REQ-GATE-010 (in part), REQ-GATE-011 (in part), REQ-GATE-012 (in part), REQ-GATE-013 (in part), REQ-GATE-015 (in part), REQ-VERIFY-019 (in part), REQ-VERIFY-020 (in part), REQ-VERIFY-024 (in part), REQ-VCS-002 (in part), REQ-VCS-005 (in part), REQ-TEAM-002 (in part), REQ-TEAM-003 (in part), REQ-TEAM-005 (in part), REQ-TEAM-006 (in part), REQ-PROD-010 | delivered | [155](https://github.com/temrax/temrax/pull/155) |
+
 ## Platform prototypes
 
 | ID    | Title                                                                      | Requirements | Status    | PR                                               |
