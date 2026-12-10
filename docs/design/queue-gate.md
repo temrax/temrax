@@ -698,7 +698,32 @@ run, without a sandbox ([record 0009](../architecture/adr/0009-security-and-trus
 decision 6). V has no secret, no environment, a read token and no cache that G loads. Its green
 record and receipts go into its artifact. G admits them only through the CI adapter's collection
 bound to run, attempt and Q, against the full expected set of obligations; an artifact of another
-run or attempt, and a receipt without its dispatch, are refused. V's manifest is the CI record
+run or attempt, and a receipt without its dispatch, are refused.
+
+**The three commands** (row M7.6a). P is `temrax gate queue-plan`: it chooses the confirmation for
+H from the base's approval store, writes the read-only work tree of Q, plans the server's base plan
+there with the configuration at B, decides the path and the obligations, and writes its artifact
+folder: the `ci-verify-plan` manifest and the records it carries as `evidence/<sha256>` (the base
+plan, the contract head, the confirmation, and the confirmed scaffold and base plan). Its answer
+names the digest of the manifest's bytes, which becomes P's job output. Without a confirmation that
+can hold it writes nothing and answers why (`confirmation_missing`; `confirmation_unbound` when
+the store lacks the scaffold or base plan it names; `confirmation_stale`, `configuration_changed`;
+or the plan's own stop), and V does not run. V is `temrax verify queue-run`: in its own checkout
+of Q it reads P's artifact, counts the cases, builds the scaffold, derives the server approval,
+stores both in a throwaway approval store of its checkout, runs exactly P's obligations with
+`verify run`, and writes the `ci-verify-run` manifest with the green record, the step records and
+their dispatches; a run that is not green writes the manifest with no green record. V names its own
+attempt, so after a rerun of the failed jobs the plan of P's earlier attempt still binds it. G is
+`temrax gate queue-run` with the stage 1b options.
+
+**P's artifact.** Any job of the run can upload an artifact under P's prefix, V included. G takes
+P's plan only from the artifact whose manifest has the digest P's job output names, and every
+artifact with that manifest must carry exactly the records it names, each under the digest of its
+bytes (`plan_missing`, `plan_unreadable`); a plan of another run, workflow, subject or pin is
+`plan_foreign`. So V can withhold the plan, which leaves verify missing, but cannot change it.
+G judges V with `judgeServerVerify` of `@temrax/gate`, then `judgeVerifyRun`: it derives the
+scaffold and the server approval from P's plan and V's inventory, admits V's artifact bound to them,
+and applies the confirmation once more on the server's scaffold. V's manifest is the CI record
 `ci-verify-run`; G collects V's artifacts from its own run's list (`collectVerifyArtifacts`) and
 admits them with `admitVerifyRun` of `@temrax/gate`, whose refusal codes name the first binding that
 fails (artifact missing, ambiguous or unreadable; manifest unreadable; foreign run, attempt or
@@ -857,6 +882,8 @@ Once that version uses it, it is frozen.
 ```text
 temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> --group <Q>
   --run <id> --attempt <n> --enforcing <prefix>... --out <folder> --gh <file> [--git <file>]
+  [--plan-digest <sha256> --workflow-ref <ref> --workflow-sha <commit>
+   --pin-tag <pin-n> --pin-commit <commit>]
 ```
 
 - `--remote` is the repository's https URL without credentials (a full path in tests). Q with its
@@ -866,6 +893,11 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
 - The pull request and H come from the queue entry, never from an option. There is no `--green`
   and no `--contract`: in stage 1a verify is absent (`verify_missing`), and in stage 1b G collects
   V's artifact by run and attempt.
+- The stage 1b options come all together or not at all (row M7.6a). `--plan-digest` is the
+  digest of P's manifest, which P's job output carries; `--workflow-ref`, `--workflow-sha`, the
+  pin's tag and commit are the run's own. Without them the run planned no V, as with every wrapper
+  up to version 3, and verify stays missing. None of them answers for a check: a digest that is
+  not P's binds no plan, and verify stays missing too.
 - `--enforcing` names the [enforcing paths](#the-enforcing-paths-behind-ci-gate), which live with
   the wrapper at the workflow's commit. A prefix that ends in `/` covers its folder and every path
   below it; any other prefix covers exactly one path. Both are compared folded, as the guard
@@ -873,7 +905,9 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
 - The output folder `<out>` must not exist. The command writes its files into a new folder beside
   it and renames that folder to `<out>`, so the output appears whole or not at all; the line on
   standard output follows it:
-  - one JSON line on standard output, and the same line in `<out>/queue-run.json`;
+  - one JSON line on standard output, and the same line in `<out>/queue-run.json`; in stage 1b
+    its `verify` names G's judgement of V (`verified` with the green record, `failed`,
+    `refused` with the code, or `confirmation_stale` with the condition), `null` without one;
   - the report for the job summary in `<out>/report.md`;
   - when the run reports a decision, the decision record's canonical text in `<out>/decision.json`.
 
@@ -922,6 +956,9 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
      (`gate_refused`).
    - The remote's tips are listed again. If one moved, the run judges again; after three
      judgements without still tips it ends with `not_current`.
+   - In stage 1b, before the first judgement: G's judgement of V for the bound subject (below).
+     When it is `verified`, the composition takes V's green record as its verify input in place of
+     a green record and its recheck; the decision record names it. Otherwise verify is missing.
 7. The second read of the entry, bound to the first read's entry and head. Anything but a current
    entry withholds the decision. A group that landed in the meantime keeps it (`entry_landed`);
    this happens only while the required workflow is a repository workflow (stage 1a).

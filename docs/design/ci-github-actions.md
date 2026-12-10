@@ -10,7 +10,9 @@ synthetic suite; this package adds no CI job). Tested against a stub only: no li
 token and no network in the suite. Written new.
 
 **Packages.** `@temrax/schema/ci` reads the two records exactly (`ci-dispatch`, `ci-shard-result`,
-version 1). `@temrax/core/ci` holds the provider-neutral `CiAdapter` seam the entry layer supplies.
+version 1), and since row M7.6a the two manifests of the queue run: `ci-verify-plan` (P's plan
+artifact) and `ci-verify-run` (V's artifact), version 1 ([queue gate](queue-gate.md), "Trust
+boundaries of G and V"). `@temrax/core/ci` holds the provider-neutral `CiAdapter` seam the entry layer supplies.
 `@temrax/ci-github-actions` (dependency table row 3) implements it, including its GitHub access:
 record 0012 decision 2 gives dispatch, results, artifacts and concurrency to the CI adapter, and
 adapters do not depend on each other, so the GitHub calls this needs live in the adapter's
@@ -69,3 +71,11 @@ caller's store, which re-hashes on reading.
 label, maximum shards, Node version and service containers, each checked against a fixed form.
 Inputs reach steps only through `env`, never inside a `run` text; actions are pinned by commit;
 runs of one head share a concurrency group without cancelling the running one.
+
+**The queue run's artifacts** (row M7.6a). `collectPlanArtifacts` and `collectVerifyArtifacts` list
+the artifacts of the run itself through its own listing (never by a name or ID a job reported) and
+keep those of P's prefix `temrax-plan-` and V's prefix `temrax-verify-`, each followed by the
+attempt. An artifact the listing names for another run or head, or an expired one, is handed on as
+`unreadable` without a download; a download or an archive the reader refuses is `unreadable` too.
+The archive gives the manifest `manifest.json` and the record files `evidence/<sha256>`; any other
+name makes it `unreadable`. The gate decides what an unreadable artifact means.

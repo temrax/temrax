@@ -85,8 +85,8 @@ a confirmation as stored (the version-2 approval with the scaffold and base plan
 server's plan for the group commit (its scaffold and the base plan that scaffold names). Records that
 do not belong together (an approval that does not name the scaffold or base plan given with it, or a
 scaffold whose binding differs from the approval's; a server scaffold that does not name its base
-plan) refuse with `invalid_plan`. Neither reads Git or a store; the queue run's use of them comes
-with row M7.6.
+plan) refuse with `invalid_plan`. Neither reads Git or a store; the queue run applies them twice,
+in P before V and in G after it (row M7.6a, below).
 
 - `correspondence(confirmed, server, head)` (REQ-VERIFY-024): `corresponds` when the server's binding
   names the confirmed subject's base and tree, `head` is the subject's pull request head, and the
@@ -108,6 +108,31 @@ with row M7.6.
   case inventory may differ, and growth is checked after the run. The confirmation decides what is
   selected, not how a step runs: a non-fixed step whose command changed but whose members are the
   same transfers; a command moved by a selection rule or the adapter is `configuration_changed`.
+
+**The server plan in the queue run** (`@temrax/verify`, row M7.6a;
+[queue gate](queue-gate.md), "Trust boundaries of G and V"). Pure functions but the first:
+
+- `writeReadOnlyTree(target, commit, folder)` writes the regular files of a commit's tree from Git's
+  objects into a new folder, byte for byte, with Git in verification's environment; no checkout
+  runs, so no filter, smudge, attribute, line-end conversion or LFS applies. A symbolic link, a
+  gitlink or a path that could leave the folder refuses (`tree_entry_refused`) before anything is
+  written.
+- `chooseConfirmation(stored, { base, head, contract }, isAncestor)`: of the version-2 approvals
+  for the pull request head and contract, the one whose subject base is the run's base B; else the
+  newest whose base is an ancestor of B, ties by digest; never one whose base is no ancestor.
+- `planServerRun(confirmed, { binding, basePlan })`: P's decision before V. `run` with the path
+  (`correspondence` when the server's binding names the confirmed base and tree, else `transfer`),
+  the groups and the obligations: the confirmed groups that run on the correspondence path, every
+  group on the transfer path. A base plan that differs on the confirmed tree is
+  `confirmation_stale` (`scaffold_changed`); a transfer condition that does not hold is
+  `confirmation_stale` with it, before any case is counted; a moved rule is
+  `configuration_changed`.
+- `serverApproval(confirmed, scaffold, { head, plannedAt })`: the approval V runs under, derived
+  and never stored by a person: a version-2 approval of the server scaffold with the confirmation's
+  mode, approver, subject, decisions and growth decision, approved at `plannedAt`. A growth basis
+  that named the confirmed scaffold names the server scaffold. V derives it from the scaffold of the
+  cases it counted; G derives it again from P's plan and V's case inventory and compares the
+  digests. Decisions for other groups than the scaffold's refuse with `invalid_plan`.
 
 ## Configuration version 4
 
