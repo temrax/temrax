@@ -1,0 +1,269 @@
+// `temrax gate queue-plan`: job P of the queue run (stage 1b, row M7.6a; the M7.6 design note,
+// section 2). Trusted like G, it plans the server's side before V: it takes the architect's
+// confirmation for the pull request head from the approval store, writes a read-only work tree of the
+// group commit Q (its files read, none executed), plans the server's base plan there with the base's
+// configuration, decides the path and the obligations, and writes P's artifact folder for V:
+// `manifest.json` (`ci-verify-plan`) and the records it carries as `evidence/<sha256>`. Without a
+// confirmation that can hold it writes nothing and answers why.
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { CiVerifyPlan } from '@temrax/schema/ci';
+import { parseCiRecord } from '@temrax/schema/ci';
+import type { ContractHead } from '@temrax/schema/verify';
+import {
+  canonicalJson,
+  canonicalText,
+  chooseConfirmation,
+  environmentProfileDigest,
+  isAncestor,
+  planBinding,
+  planServerRun,
+  readPublishedApprovals,
+  recordDigest,
+  resolveCommit,
+  treeOf,
+  VerifyRefusal,
+  writeReadOnlyTree,
+  type GitRepository,
+  type StoredConfirmation,
+  type ToolCommand,
+} from '@temrax/verify';
+import type { Host } from './host.ts';
+import { parseOptions, requiredValue } from './options.ts';
+import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { placesOf } from './places.ts';
+import { pullRequestNumber, repositoryName } from './review-input.ts';
+import { gitExecutable, hostPath } from './settings.ts';
+import { readContract } from './verify.ts';
+import {
+  PlanStopped,
+  planCandidate,
+  readBase,
+  stepEnvironment,
+  verifyPlaces,
+  type Profile,
+} from './verify-plan.ts';
+
+/** The options of `temrax gate queue-plan`; none answers for a check. */
+export const GATE_QUEUE_PLAN_OPTIONS = {
+  '--repository': 'value',
+  '--repository-name': 'value',
+  '--pull-request': 'value',
+  '--base': 'value',
+  '--head': 'value',
+  '--group': 'value',
+  '--contract': 'value',
+  '--run-id': 'value',
+  '--attempt': 'value',
+  '--workflow-ref': 'value',
+  '--workflow-sha': 'value',
+  '--pin-tag': 'value',
+  '--pin-commit': 'value',
+  '--out': 'value',
+  '--git': 'value',
+  '--node': 'value',
+} as const;
+
+const COMMIT = /^[0-9a-f]{40}$/u;
+const commitValue = (value: string, name: string) => {
+  if (!COMMIT.test(value))
+    throw new CliRefusal('invalid_option', `option ${name} takes a full commit ID`);
+  return value;
+};
+
+/** `temrax gate queue-plan [options]`. */
+export async function gateQueuePlan(argv: readonly string[], host: Host): Promise<ExitCode> {
+  const options = parseOptions(argv, GATE_QUEUE_PLAN_OPTIONS);
+  const target: GitRepository = {
+    repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
+    git: gitExecutable(host, options),
+  };
+  const repository = repositoryName(requiredValue(options, '--repository-name'));
+  const pullRequest = Number(pullRequestNumber(requiredValue(options, '--pull-request')));
+  const base = commitValue(requiredValue(options, '--base'), '--base');
+  const head = commitValue(requiredValue(options, '--head'), '--head');
+  const group = commitValue(requiredValue(options, '--group'), '--group');
+  const contract: ContractHead = readContract(
+    hostPath(host, requiredValue(options, '--contract'), '--contract'),
+  );
+  const out = hostPath(host, requiredValue(options, '--out'), '--out');
+  if (existsSync(out))
+    throw new CliRefusal('invalid_option', 'option --out names a folder that exists');
+  const nodeOption = options.value('--node');
+  const tools = new Map<string, ToolCommand>([
+    [
+      'node',
+      {
+        executable: nodeOption === undefined ? host.node : hostPath(host, nodeOption, '--node'),
+        args: [],
+      },
+    ],
+  ]);
+  // The run and the pin as the wrapper names them; the record's reader checks their forms below.
+  const context = {
+    run: {
+      id: requiredValue(options, '--run-id'),
+      attempt: Number(requiredValue(options, '--attempt')),
+    },
+    workflow: {
+      ref: requiredValue(options, '--workflow-ref'),
+      sha: requiredValue(options, '--workflow-sha'),
+    },
+    pin: {
+      tag: requiredValue(options, '--pin-tag'),
+      commit: requiredValue(options, '--pin-commit'),
+    },
+  };
+  const line = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
+    host.write(
+      JSON.stringify({
+        command: 'gate',
+        subcommand: 'queue-plan',
+        exit,
+        pullRequest,
+        base,
+        head,
+        group,
+        ...fields,
+      }),
+    );
+    return exit;
+  };
+
+  const environment = stepEnvironment(host.platform, host.environment);
+  if (environment === null)
+    throw new CliRefusal(
+      'environment_ambiguous',
+      'a variable of the step environment is given twice',
+    );
+  const profile: Profile = { environment, tools };
+  const profileDigest = environmentProfileDigest(environment, tools);
+  const places = verifyPlaces(placesOf(host.home).state);
+  for (const folder of [places.root, places.jobs]) mkdirSync(folder, { recursive: true });
+  const work = mkdtempSync(join(places.root, 'queue-plan-'));
+  try {
+    const tree = await treeOf(target, group);
+    if ((await resolveCommit(target, head)) !== head)
+      throw new CliRefusal('commit_unknown', 'option --head names no commit of the repository');
+    // The confirmation: the base's approval ref, the chosen head and contract, the base's ancestry.
+    const configuration = await readBase(target, base);
+    const approvals = await readPublishedApprovals({
+      ...target,
+      ref: configuration.settings.git.approvalRef,
+    });
+    const stored: StoredConfirmation[] = [];
+    const records = new Map<string, unknown>();
+    for (const entry of approvals.records) {
+      records.set(entry.digest, entry.record);
+      if (entry.kind === 'plan-approval' && entry.record.schemaVersion === 2)
+        stored.push({ digest: entry.digest, approval: entry.record });
+    }
+    const ancestors = new Set<string>();
+    for (const { approval } of stored)
+      if (approval.subject.base !== base && (await isAncestor(target, approval.subject.base, base)))
+        ancestors.add(approval.subject.base);
+    const chosen = chooseConfirmation(
+      stored,
+      { base, head, contract: recordDigest(contract) },
+      (older) => ancestors.has(older),
+    );
+    if (chosen === null)
+      return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'confirmation_missing' });
+    const confirmedScaffold = records.get(chosen.approval.scaffold);
+    const confirmedBasePlan = records.get(chosen.approval.binding.basePlan);
+    if (confirmedScaffold === undefined || confirmedBasePlan === undefined)
+      return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: 'confirmation_unbound' });
+
+    // The server's plan from a read-only work tree of Q: its files read, none executed.
+    const folder = join(work, 'q');
+    await writeReadOnlyTree(target, group, folder);
+    const planned = await planCandidate({
+      host,
+      candidate: target,
+      head: group,
+      checkout: folder,
+      base,
+      contract,
+      profile,
+      profileDigest,
+      places,
+    });
+    const binding = planBinding({
+      head: group,
+      tree,
+      base,
+      contract,
+      profile: profileDigest,
+      basePlan: planned.basePlan,
+    });
+    const decided = planServerRun(
+      {
+        approval: chosen.approval,
+        scaffold: confirmedScaffold as never,
+        basePlan: confirmedBasePlan as never,
+      },
+      { binding, basePlan: planned.basePlan },
+    );
+    if (decided.outcome !== 'run')
+      return line(EXIT.domainBlocked, {
+        outcome: 'unplanned',
+        reason: decided.outcome,
+        ...(decided.outcome === 'confirmation_stale' ? { condition: decided.reason } : {}),
+      });
+
+    // P's artifact: the manifest and the records V needs.
+    const carried = [
+      planned.basePlan,
+      contract,
+      chosen.approval,
+      confirmedScaffold,
+      confirmedBasePlan,
+    ];
+    const texts = new Map(
+      carried.map((record) => [recordDigest(record as never), canonicalText(record as never)]),
+    );
+    const manifest: CiVerifyPlan = {
+      schemaVersion: 1,
+      kind: 'ci-verify-plan',
+      repository,
+      run: context.run,
+      workflow: context.workflow,
+      subject: { base, head, group, tree, pullRequest },
+      pin: context.pin,
+      plannedAt: (host.now ?? (() => new Date()))().toISOString(),
+      binding,
+      confirmation: chosen.digest,
+      path: decided.path,
+      groups: decided.groups,
+      obligations: decided.obligations,
+      records: [...texts.keys()].sort(),
+    };
+    const text = canonicalJson(manifest);
+    try {
+      parseCiRecord(text, 'ci-verify-plan');
+    } catch {
+      throw new CliRefusal(
+        'invalid_option',
+        'the run, workflow or pin options are not in their forms',
+      );
+    }
+    mkdirSync(join(out, 'evidence'), { recursive: true });
+    writeFileSync(join(out, 'manifest.json'), text, { flag: 'wx' });
+    for (const [digest, record] of texts)
+      writeFileSync(join(out, 'evidence', digest), record, { flag: 'wx' });
+    return line(EXIT.passed, {
+      outcome: 'planned',
+      path: decided.path,
+      confirmation: chosen.digest,
+      obligations: decided.obligations.length,
+    });
+  } catch (error) {
+    if (error instanceof PlanStopped)
+      return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: error.stop });
+    if (error instanceof VerifyRefusal)
+      return line(EXIT.domainBlocked, { outcome: 'unplanned', reason: error.code });
+    throw error;
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}

@@ -27,6 +27,7 @@ import {
 } from '@temrax/verify';
 import { runMergeStep, type MergeRun } from './gate-merge.ts';
 import { gateQueueRun } from './gate-queue-run.ts';
+import { gateQueuePlan } from './gate-queue-plan.ts';
 import { gateRecords } from './gate-records.ts';
 import { pairViews } from './gate-views.ts';
 import type { Host, Terminal } from './host.ts';
@@ -518,6 +519,7 @@ export async function gateCommand(argv: readonly string[], host: Host): Promise<
   const [first, ...rest] = argv;
   if (first === 'accept') return accept(rest, host);
   if (first === 'records') return gateRecords(rest, host);
+  if (first === 'queue-plan') return gateQueuePlan(rest, host);
   if (first === 'queue-run') return gateQueueRun(rest, host);
   return decide(argv, host);
 }
