@@ -826,9 +826,12 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
   its pair, the step that failed (`view`, `base_changes` or `head_changes`) and the failure's
   own message. For a view that is the reader's account (its state, exit and Git's first error
   line), the supervisor's helper failure (step, program name, code or status, its detail) or the
-  view's refusal. The message is at most 300 characters, holds no control character and no value
-  of the environment. It explains a `validity_unknown`; the decision and its record do not
-  change with it.
+  view's refusal. These places are public (the run's artifact and job summary; the local line is
+  copied into pull request texts), so before a message leaves the process every value of the
+  command's environment of at least eight characters becomes `<NAME>`, every UUID `<id>`, every
+  token of the platform's command line tool `<token>` and every home folder `<home>`. The
+  message is then at most 300 characters without a control character. It explains a
+  `validity_unknown`; the decision and its record do not change with it.
 
 **The steps.** Each step's reason ends the run, except the mixed change.
 

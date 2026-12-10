@@ -29,6 +29,7 @@ import { runMergeStep, type MergeRun } from './gate-merge.ts';
 import { gateQueueRun } from './gate-queue-run.ts';
 import { gateRecords } from './gate-records.ts';
 import { pairViews } from './gate-views.ts';
+import { publicViews } from './public-detail.ts';
 import type { Host, Terminal } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -227,11 +228,14 @@ async function gateInput(
 
 type Decided = Extract<GateAnswer, { status: 'decided' }>;
 
-function decisionSummary(answer: Decided) {
+function decisionSummary(
+  answer: Decided,
+  environment: Readonly<Record<string, string | undefined>>,
+) {
   const { decision } = answer;
   return {
     // Each record whose validity is unknown, with the step that failed and its own message.
-    views: answer.unknownValidity ?? [],
+    views: publicViews(answer.unknownValidity ?? [], environment),
     decision: decision.decision,
     effectLevel: decision.effectLevel,
     digest: answer.digest,
@@ -293,7 +297,7 @@ async function judgeAndMerge(
   return out(step.exit, {
     outcome: step.outcome,
     tree,
-    decision: 'answer' in step ? decisionSummary(step.answer) : null,
+    decision: 'answer' in step ? decisionSummary(step.answer, host.environment) : null,
     report: 'report' in step ? step.report : null,
     merge: mergeSummary(step),
     ...(step.outcome === 'refused' ? { reason: step.reason } : {}),
