@@ -23,7 +23,8 @@ queue.
   job ran that the plan did not require.
 - `main-audit.yml` runs on every push to `main`: it scans the whole history with gitleaks and the
   general search list, and it proves that the merge queue is still the only path (a merge queue
-  rule, and `ci-gate` as the only required check; `scripts/ci/queue-rules.ts`). It has no
+  rule, `ci-gate` as the only required status check, and the required queue-gate workflow the
+  stage accepts; `scripts/ci/queue-rules.ts`). It has no
   concurrency group, so no waiting run is ever dropped. `ci.yml` does not run on a push.
 
 ## Events
@@ -155,7 +156,14 @@ the pull request or in the queue is refused. There is no `--admin`.
 ## Cutover
 
 The owner switched `main` to the merge queue on 2026-12-06: "Require merge queue" (squash, build
-concurrency 1, group size 1, all green, status check timeout 25 minutes), `ci-gate` as the only
-required check, no bypass. `.github/repository-settings.json` holds the read-back. There is no
-legacy mode any more: going back to direct merges is a change of `ci.yml` and of the ruleset
-together, and `main-audit.yml` is red on every push while the rules and `ci.yml` disagree.
+concurrency 1, group size 1, all green, status check timeout 25 minutes), `ci-gate` as the required
+check, no bypass. `.github/repository-settings.json` holds the read-back. There is no legacy mode
+any more: going back to direct merges is a change of `ci.yml` and of the ruleset together, and
+`main-audit.yml` is red on every push while the rules and `ci.yml` disagree.
+
+Since 2026-12-09 the organisation ruleset also requires the workflow
+`.github/workflows/queue-gate.yml` from `main` for this repository, besides `ci-gate`. It runs the
+queue gate's wrapper (`scripts/queue-gate/v2/`), which judges each merge-group commit with the
+pinned gate while the stage is `observing`, so it turns red only when the wrapper itself fails or
+its would-run check names a reason. [`docs/design/queue-gate.md`](../design/queue-gate.md) holds
+the design and the way back for a broken wrapper.

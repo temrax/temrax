@@ -45,8 +45,6 @@ import { queueSubject, workflowEntries } from '../queue-gate/v2/subject.ts';
 import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v2/would-run.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v2/workflow.ts';
 import { queueProblem } from '../ci/queue-rules.ts';
-import { readModule as readModuleV1 } from '../queue-gate/v1/module.ts';
-import { wouldRun as wouldRunV1 } from '../queue-gate/v1/would-run.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const REPOSITORY = 'o/r';
@@ -519,18 +517,6 @@ test('own files: the required file reads only, holds no secret, cache or environ
   assert.equal(placesOf('/runner/temp').artifact, '/runner/temp/queue-gate');
 });
 
-test("own files: the modules version 2 shares with version 1 are version 1's, byte for byte", () => {
-  for (const name of ['imports.ts', 'module.ts', 'subject.ts', 'workflow.ts', 'would-run.ts'])
-    assert.deepEqual(
-      own(`scripts/queue-gate/v2/${name}`),
-      own(`scripts/queue-gate/v1/${name}`),
-      name,
-    );
-  const body = (version: string) =>
-    own(`scripts/queue-gate/${version}/json.ts`)!.toString('utf8').split('\n').slice(1);
-  assert.deepEqual(body('v2'), body('v1'));
-});
-
 test("own files: the enforcing list is the design note's, with the wrapper and the two scripts of version 2", () => {
   assert.deepEqual(ENFORCING, [
     '.github/workflows/',
@@ -622,72 +608,6 @@ test('read-back: the same entry with a commit of another form is unreadable to b
       String(sha),
     );
   }
-});
-
-// ---- The switch, with this repository's own files ------------------------------------------------
-
-const V1_FILES = [
-  'scripts/queue-gate/v1/imports.ts',
-  'scripts/queue-gate/v1/json.ts',
-  'scripts/queue-gate/v1/main.ts',
-  'scripts/queue-gate/v1/module.ts',
-  'scripts/queue-gate/v1/subject.ts',
-  'scripts/queue-gate/v1/workflow.ts',
-  'scripts/queue-gate/v1/would-run.ts',
-];
-
-/**
- * Version 1's would-run check, which judges the switch from B, over this repository's files: at S
- * the required file starts version 1 and the shadow is today's required file; X is today's tree, the
- * required file equal to that shadow and no shadow. `atX` changes X; `green` is the shadow's run.
- */
-function switchCheck(atX: Record<string, string> = {}, green = true) {
-  const S = B;
-  const X = Q;
-  const required = own(REQUIRED_PATH)!;
-  const versionOne = Buffer.from(
-    required
-      .toString('utf8')
-      .replace('node scripts/queue-gate/v2/main.ts', 'node scripts/queue-gate/v1/main.ts'),
-  );
-  const files = Object.fromEntries(
-    [...V1_FILES, ...V2_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
-  );
-  const trees: Record<string, Record<string, Buffer>> = {
-    [S]: { ...files, [REQUIRED_PATH]: versionOne, [SHADOW_PATH]: required },
-    [X]: {
-      ...files,
-      [REQUIRED_PATH]: required,
-      ...Object.fromEntries(Object.entries(atX).map(([file, text]) => [file, Buffer.from(text)])),
-    },
-  };
-  const pin = JSON.parse(own(PIN_PATH)!.toString('utf8')) as { tag: string; commit: string };
-  return wouldRunV1(
-    { source: S, subject: X, launcher: 'scripts/queue-gate/v1/main.ts' },
-    {
-      blob: (commit, file) => trees[commit]?.[file] ?? null,
-      readModule: readModuleV1,
-      tagCommit: (tag) => (tag === pin.tag ? pin.commit : null),
-      shadowRunGreen: (commit) => commit === S && green,
-    },
-  );
-}
-
-test('switch: version 1 admits this tree, the required file equal to the shadow at B and no shadow left', () => {
-  assert.deepEqual(switchCheck(), []);
-});
-
-test('switch: without the shadow green on B, or with a changed file of either version, version 1 refuses it', () => {
-  assert.deepEqual(switchCheck({}, false), ['required_file_changed']);
-  assert.deepEqual(switchCheck({ 'scripts/queue-gate/v2/tool.ts': '// changed\nexport {};\n' }), [
-    'required_file_changed',
-  ]);
-  assert.deepEqual(switchCheck({ 'scripts/queue-gate/v1/json.ts': '// changed\nexport {};\n' }), [
-    'wrapper_changed',
-  ]);
-  assert.deepEqual(switchCheck({ [REQUIRED_PATH]: `${own(REQUIRED_PATH)!.toString('utf8')}\n` }), [
-    'required_file_changed',
-  ]);
 });
 
 // ---- The run as a whole ------------------------------------------------------------------------
