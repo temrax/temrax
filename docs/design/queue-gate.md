@@ -364,10 +364,10 @@ with its own rules, so a mixed change is blocked by that judge once the gate is 
   unknown at `origin` ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md),
   decision 6).
 
-**What is live and what waits.** Row M7.3c1 brings version 3 in as the shadow, together with the
-launcher's class. The shadow's runs on real group commits show that version 3 runs, and its class
-reads B's history as the required run will. The required run judges by the class once row M7.3c2
-makes the required file version 3. Neither of today's pins (`pin-9` and `pin-10`) carries the full
+**What is live and what waits.** Row M7.3c1 brought version 3 in as the shadow, together with the
+launcher's class. The shadow's runs on real group commits showed that version 3 runs and reads B's
+history as the required run does. Row M7.3c2 made the required file start version 3, so from the
+next group on the required run judges by the class. Neither of today's pins (`pin-9` and `pin-10`) carries the full
 check of stage 1b. So the class can return only to a pin whose gate observes, and it protects nothing
 yet: what it builds is the mechanics, proved with stand-in pins.
 
@@ -540,10 +540,12 @@ and the gate's start.
 
 **Version 3** (`scripts/queue-gate/v3/`, row M7.3c1) is version 2's files plus the recovery class
 (`recovery.ts`, [the way back with a working wrapper and a broken gate](#binding-to-the-active-rule-entry)).
-It comes in the same way: first as the shadow, whose files are new paths, so the running version
-2 admits it by part 1 of its would-run check. Then row M7.3c2 switches the required file to it and
-removes the shadow, and version 2 admits that switch by part 2. Version 2's files stay until a later
-row removes them.
+It came in the same way: first as the shadow, whose files are new paths, so the running version
+2 admitted it by part 1 of its would-run check. Then row M7.3c2 made the required file equal to the
+shadow, byte for byte, and removed the shadow; version 2, the wrapper of that change's own queue
+run, admits the switch by part 2, since the shadow's run on B reported a decision and was green.
+From the next group on version 3 is the required wrapper. Version 2's files stay while the switch is
+judged, as the running wrapper's files, and until a later row removes them.
 
 ## Switching the required set
 
