@@ -91,7 +91,8 @@ and in addition to the commits the push brings, which are checked as before:
 - the tagger's address and name, each against the search list and gitleaks. As for a commit's
   author, the own configured address (`user.email`, compared without case) is scanned with the
   general rules and gitleaks only. The tagger name of the own configured identity, the name exactly
-  equal to `user.name` with the own address, is identity metadata in the same way: the general
+  equal to `user.name` as stored (not trimmed: a configured name with a space Git trims when it
+  writes the tagger is another name) with the own address, is identity metadata in the same way: the general
   rules and gitleaks only. Any other name, also the own name with another address, gets the whole
   list.
 

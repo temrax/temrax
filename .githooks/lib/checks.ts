@@ -3,7 +3,14 @@
 import { createHash } from 'node:crypto';
 
 import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
-import { HookBlocked, gitBytes, gitConfigValue, gitSucceeds, gitText } from './process.ts';
+import {
+  HookBlocked,
+  gitBytes,
+  gitConfigExactValue,
+  gitConfigValue,
+  gitSucceeds,
+  gitText,
+} from './process.ts';
 import { RECORD_NAMESPACE, RECORD_REFS, STORE_ADDRESS, STORE_NAME } from './record-refs.ts';
 import { scanText, type ExemptMatch, type Finding, type SearchList } from './search-list.ts';
 
@@ -249,7 +256,8 @@ class IdentityCheck implements CommitCheck {
       rules: searchList.rules.filter((rule) => rule.kind === 'general'),
     };
     this.ownAddress = gitConfigValue('user.email')?.toLowerCase();
-    this.ownName = gitConfigValue('user.name');
+    // As stored: a configured name with a space Git trims from the tag is another name.
+    this.ownName = gitConfigExactValue('user.name');
   }
 
   check(commit: string, label: string, gitleaks: GitleaksBatch): Finding[] {

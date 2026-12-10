@@ -55,6 +55,19 @@ export function gitSucceeds(args: readonly string[], cwd?: string): boolean {
   return runProcess('git', args, undefined, cwd).status === 0;
 }
 
+/**
+ * Reads one Git config value exactly as stored, spaces included, only its terminator removed;
+ * undefined when the key is not set.
+ */
+export function gitConfigExactValue(key: string, cwd?: string): string | undefined {
+  const result = runProcess('git', ['config', '--get', '--null', key], undefined, cwd);
+  if (result.status === 1) return undefined;
+  if (result.status !== 0) throw new HookBlocked(`git config failed (exit ${result.status})`);
+  const text = result.stdout.toString('utf8');
+  if (!text.endsWith('\0')) throw new HookBlocked('git config answered out of its form');
+  return text.slice(0, -1);
+}
+
 /** Reads one Git config value; undefined when the key is not set. */
 export function gitConfigValue(key: string, cwd?: string): string | undefined {
   const result = runProcess('git', ['config', '--get', key], undefined, cwd);

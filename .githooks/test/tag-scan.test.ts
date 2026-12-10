@@ -282,6 +282,25 @@ test('the own tagger name takes the general rules only; with another address it 
   );
 });
 
+test('a configured name with a trailing space is not the name Git writes: it is a hit', (t) => {
+  const w = world(t);
+  // Git trims the space when it writes the tagger; the name as stored keeps it.
+  output(w.sandbox, ['config', 'user.name', `${PRIVATE_WORD} `]);
+  const spaced = annotate(w, 'spaced', 'Release one');
+  output(w.sandbox, ['config', 'user.name', PRIVATE_WORD]);
+  annotate(w, 'exact', 'Release one');
+  output(w.sandbox, ['config', 'user.name', `${PRIVATE_WORD} `]);
+
+  assertBlocked(
+    w,
+    push(w, 'spaced'),
+    'refs/tags/spaced',
+    at('tagger name of tag', spaced, PRIVATE_HIT),
+  );
+  output(w.sandbox, ['config', 'user.name', PRIVATE_WORD]);
+  assertPassed(w, push(w, 'exact'), 'refs/tags/exact');
+});
+
 test('the own tagger address takes the general rules only; as another address it is a hit', (t) => {
   const w = world(t);
   const privateAddress = `${PRIVATE_WORD}@users.noreply.github.com`;

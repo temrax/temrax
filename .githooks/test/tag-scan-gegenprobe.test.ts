@@ -334,9 +334,17 @@ function openWorld(t: TestContext): World {
   return world;
 }
 
+/** The configured name exactly as stored (README: "exactly equal to `user.name`"), not trimmed. */
+function configuredName(world: World): string {
+  const result = world.sandbox.git(['config', '--get', '--null', 'user.name']);
+  assert.equal(result.status, 0, 'user.name is set');
+  assert.ok(result.stdout.endsWith('\0'), 'git config answers with its terminator');
+  return result.stdout.slice(0, -1);
+}
+
 function configured(world: World): Identity {
   return {
-    name: must(world, ['config', 'user.name']),
+    name: configuredName(world),
     email: must(world, ['config', 'user.email']),
   };
 }
@@ -668,6 +676,11 @@ describe('own identity of the tagger', () => {
   test('another name with the own address gets the whole list, the address does not', (t) => {
     const tagger = { name: `${PRIVATE_WORD} other`, email: OWN_PRIVATE.email };
     check(t, { chain: [porcelainTag({ tagger })], own: OWN_PRIVATE });
+  });
+  test('a configured name with a trailing space is another name than the one Git writes', (t) => {
+    // Git trims the space when it writes the tagger; the stored name keeps it.
+    const own = { name: `${OWN_PRIVATE.name} `, email: OWN_PRIVATE.email };
+    check(t, { chain: [rawTag({ tagger: taggerLine(OWN_PRIVATE) })], own });
   });
   test('a name that equals user.name only without case is another name', (t) => {
     const tagger = { name: `${PRIVATE_WORD} Tester`, email: OWN_PRIVATE.email };
