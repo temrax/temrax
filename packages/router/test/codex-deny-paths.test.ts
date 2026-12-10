@@ -3,7 +3,7 @@
 // present runs. A path the host cannot inspect keeps its rule, and the look-ups run under the
 // attempt's abort and deadline. No client starts: the launcher answers from a queue.
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -12,6 +12,7 @@ import {
   codexConfig,
   codexNonStrictConfig,
   DENY_PATH_MISSING,
+  denyEntryMissing,
   denyPathMissing,
   ProviderRegistry,
   runJob,
@@ -96,6 +97,34 @@ test('a deny path is missing only when the host answers that no such file or fol
   // Every other answer is not "missing": here the file system refuses to look the name up at all.
   const refused = join(p.root, `a${String.fromCharCode(0)}b`);
   assert.equal(await denyPathMissing(refused, 'native'), false);
+});
+
+// A link at `link` to `target`: a file link where the host allows one, else a junction (a
+// Windows host without the right to make file links).
+function dangling(link: string, target: string): void {
+  try {
+    symlinkSync(target, link, 'file');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+    symlinkSync(target, link, 'junction');
+  }
+}
+
+test('a link counts as present for its own entry, and as missing when its target is', async (t) => {
+  const p = places(t);
+  const link = join(p.root, 'keys.env');
+  dangling(link, join(p.root, 'gone', 'keys.env'));
+  // The entry look-up does not follow the link; the adapter's look-up does.
+  assert.equal(await denyEntryMissing(link, 'native'), false);
+  assert.equal(await denyPathMissing(link, 'native'), true);
+  // Its twins: a path with no entry is missing for both, an existing file for neither.
+  assert.equal(await denyEntryMissing(p.leaf, 'native'), true);
+  assert.equal(await denyPathMissing(p.leaf, 'native'), true);
+  assert.equal(await denyEntryMissing(p.file, 'native'), false);
+  assert.equal(await denyEntryMissing(join(p.file, 'b'), 'native'), true);
+  // The same host-form rule: a path the host cannot read as the client does is never missing.
+  assert.equal(await denyEntryMissing('/temrax-invented/b', 'native', 'win32'), false);
+  assert.equal(await denyEntryMissing('/temrax-invented/b', 'wsl', 'linux'), false);
 });
 
 test('a path the host and the client do not read alike is never missing, without a look-up', async (t) => {

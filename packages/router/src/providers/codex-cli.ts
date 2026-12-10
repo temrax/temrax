@@ -2,7 +2,7 @@ import { isSupervised } from '@temrax/supervisor/execution';
 import { launcherBinding, checkPathControls, PathResolutionStopped } from '../launchers/index.ts';
 import type { PathControls } from '../launchers/index.ts';
 import { createHash } from 'node:crypto';
-import { stat } from 'node:fs/promises';
+import { lstat, stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { AUDIT_VERSION } from '../launchers/script-audit.ts';
 import type { Usage } from '@temrax/pricing';
@@ -81,10 +81,29 @@ const WINDOWS_UNC = /^[\\/]{2}[^\\/]/u;
 // Whether the host shows that a deny path names nothing. Only a path the host and the client read
 // alike counts (absolute in the host's own form; for the WSL launcher a Windows drive path), and
 // only a "no such file or folder" answer. Every other path and every other answer is not missing.
+// The look-up follows links: a link whose target is missing is missing.
 export async function denyPathMissing(
   path: string,
   location: 'native' | 'wsl',
   platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  return lookedUpMissing(path, location, platform, stat);
+}
+
+// The same for the path's own entry: a link, also one whose target is missing, is not missing.
+export async function denyEntryMissing(
+  path: string,
+  location: 'native' | 'wsl',
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  return lookedUpMissing(path, location, platform, lstat);
+}
+
+async function lookedUpMissing(
+  path: string,
+  location: 'native' | 'wsl',
+  platform: NodeJS.Platform,
+  look: (path: string) => Promise<unknown>,
 ): Promise<boolean> {
   const hostForm =
     platform === 'win32'
@@ -92,7 +111,7 @@ export async function denyPathMissing(
       : location === 'native' && path.startsWith('/');
   if (!hostForm) return false;
   try {
-    await stat(path);
+    await look(path);
     return false;
   } catch (error) {
     const code = (error as { readonly code?: unknown } | null)?.code;

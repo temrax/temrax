@@ -7,6 +7,7 @@ import { nativeExecution, wslExecution } from '@temrax/supervisor/execution';
 import type { Execution, WslOptions } from '@temrax/supervisor/execution';
 import type { GitHubRunner } from '@temrax/vcs-github';
 import type { NativeSlotSeams } from './native-slot.ts';
+import type { DenyLookups } from './job-run.ts';
 
 // Where a shell runs inside a WSL distribution.
 export interface WslTarget {
@@ -55,6 +56,9 @@ export interface Host {
   // How `route` waits for the shared native job directory; the host's supervisor and clock when
   // absent.
   readonly nativeSlot?: NativeSlotSeams;
+  // How a job judges its deny paths before any attempt (`checkDeny`); the host's file system when
+  // absent.
+  readonly denyLookups?: DenyLookups;
   // The terminal of an interactive command, or `null` when standard input or standard error is no
   // terminal. Absent: there is none.
   readonly terminal?: () => Terminal | null;

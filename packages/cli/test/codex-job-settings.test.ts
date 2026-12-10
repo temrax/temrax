@@ -45,14 +45,18 @@ test('strict and 7 days unless the configuration says otherwise', (t) => {
   );
 });
 
-test('the deny list names the key file and the job Codex login always, the user own logins when they exist', (t) => {
+test('the deny list names every credential file, present or not; the job precheck judges them', (t) => {
   const root = home(t);
   const places = placesOf(root);
   const elsewhere: ClientSettings = { launcher: 'native', codexHome: join(root, 'codex-home') };
-  assert.deepEqual(credentialFiles(root, places, elsewhere), [
+  const all = [
     places.keyFile,
     join(root, 'codex-home', 'auth.json'),
-  ]);
+    join(root, '.codex', 'auth.json'),
+    join(root, '.claude', '.credentials.json'),
+  ];
+  // Nothing is looked up here: absent files are named as well.
+  assert.deepEqual(credentialFiles(root, places, elsewhere), all);
   for (const file of [
     join(root, '.codex', 'auth.json'),
     join(root, '.claude', '.credentials.json'),
@@ -60,12 +64,7 @@ test('the deny list names the key file and the job Codex login always, the user 
     mkdirSync(join(file, '..'), { recursive: true });
     writeFileSync(file, 'invented');
   }
-  assert.deepEqual(credentialFiles(root, places, elsewhere), [
-    places.keyFile,
-    join(root, 'codex-home', 'auth.json'),
-    join(root, '.codex', 'auth.json'),
-    join(root, '.claude', '.credentials.json'),
-  ]);
+  assert.deepEqual(credentialFiles(root, places, elsewhere), all);
   // The user's own Codex home as the job's: named once.
   const own: ClientSettings = { launcher: 'native', codexHome: join(root, '.codex') };
   assert.deepEqual(credentialFiles(root, places, own), [
