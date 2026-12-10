@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { realGitBehind } from '../../packages/supervisor/test/support/real-git.ts';
 import { ENQUEUE_MUTATION, type MergingAccount } from '../checked-gh.ts';
 import {
+  checkConfirmation,
   CONFIRMATION_COMMAND_PATH,
   launch,
   LAUNCHER_FILES,
@@ -1066,8 +1067,17 @@ test('confirmation: the pinned query is asked with checked values; each answer i
       { status: 'failed', refusal: null },
     ],
     [
-      { exit: 3, line: { refusal: 'verify_refused' } },
+      { exit: 3, line: { command: 'verify', exit: 3, refusal: 'verify_refused', message: 'x' } },
       { status: 'failed', refusal: 'verify_refused' },
+    ],
+    // A refusal that is not the query's own line keeps no code: another command, another exit.
+    [
+      { exit: 3, line: { command: 'gate', exit: 3, refusal: 'verify_refused' } },
+      { status: 'failed', refusal: null },
+    ],
+    [
+      { exit: 3, line: { command: 'verify', exit: 1, refusal: 'verify_refused' } },
+      { status: 'failed', refusal: null },
     ],
     // An answer outside its form is no confirmation.
     [
@@ -1156,4 +1166,56 @@ test('confirmation: a query that throws is recorded as failed; the enqueue goes 
   assert.deepEqual(record.lines[0]?.confirmation, { status: 'failed', refusal: null });
   assert.equal(record.lines[0]?.launcher, 'submitted');
   assert.equal(enqueues(record).length, 1);
+});
+
+test('confirmation: the pin is read at its commit; a pin commit the tool cannot read is failed, the twin is asked', (t) => {
+  const w = world(t, config(), { confirmationCommand: true });
+  const input = w.input();
+  const answer: GateRun = { exit: 1, line: null };
+  let asked = 0;
+  const run = () => {
+    asked += 1;
+    return answer;
+  };
+  const prepared = (commit: string) => ({
+    base: w.base,
+    pin: { tag: 'pin-1', commit },
+    tool: realTool(w),
+    recovery: null,
+  });
+  // The twin: the pin's own commit holds the query's file, so the query is asked.
+  assert.deepEqual(checkConfirmation(input, prepared(w.pinned), run), {
+    status: 'failed',
+    refusal: null,
+  });
+  assert.equal(asked, 1);
+  // A commit the tool clone does not hold: Git fails, the check is failed and nothing is asked.
+  assert.deepEqual(checkConfirmation(input, prepared('f'.repeat(40)), run), {
+    status: 'failed',
+    refusal: null,
+  });
+  assert.equal(asked, 1);
+  // A pin commit without the file: dormant, and Git writes no error for it.
+  const bare = world(t);
+  const quiet = spawnSync(
+    GIT,
+    ['-C', realTool(bare), 'ls-tree', '--name-only', bare.pinned, '--', CONFIRMATION_COMMAND_PATH],
+    { encoding: 'utf8' },
+  );
+  assert.equal(quiet.status, 0);
+  assert.equal(quiet.stdout + quiet.stderr, '');
+  assert.deepEqual(
+    checkConfirmation(
+      bare.input(),
+      {
+        base: bare.base,
+        pin: { tag: 'pin-1', commit: bare.pinned },
+        tool: realTool(bare),
+        recovery: null,
+      },
+      run,
+    ),
+    { status: 'pin_unsupported' },
+  );
+  assert.equal(asked, 1);
 });

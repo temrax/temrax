@@ -789,12 +789,20 @@ function askConfirmation(
   prepared: Prepared,
   run: (argv: readonly string[], tool: string) => GateRun,
 ): ConfirmationCheck {
+  // Whether the pin's commit holds the query's file: Git lists the path, or nothing when the pin
+  // has no such file (no error output either); any failure of Git is `failed`.
   const has = gitRun({ ...input, repository: prepared.tool }, [
-    'cat-file',
-    '-e',
-    `${prepared.pin.commit}:${CONFIRMATION_COMMAND_PATH}`,
+    '--literal-pathspecs',
+    'ls-tree',
+    '--name-only',
+    prepared.pin.commit,
+    '--',
+    CONFIRMATION_COMMAND_PATH,
   ]);
-  if (has.status !== 0) return { status: 'pin_unsupported' };
+  if (has.status !== 0) return { status: 'failed', refusal: null };
+  const listed = has.stdout.replace(/\n$/u, '');
+  if (listed === '') return { status: 'pin_unsupported' };
+  if (listed !== CONFIRMATION_COMMAND_PATH) return { status: 'failed', refusal: null };
   const answer = run(confirmationArguments(input, prepared), prepared.tool);
   const line = isRecord(answer.line) ? answer.line : {};
   // An answer counts only as the query's answer to this question: its own command and operation,
@@ -824,11 +832,14 @@ function askConfirmation(
     REASON_CODE.test(line.reason)
   )
     return { status: 'missing', reason: line.reason };
-  return {
-    status: 'failed',
-    refusal:
-      typeof line.refusal === 'string' && REASON_CODE.test(line.refusal) ? line.refusal : null,
-  };
+  // A refusal is the query's when the line is `verify`'s and repeats the process's exit (the CLI's
+  // refusal line names no operation and no input value).
+  const refused =
+    line.command === 'verify' &&
+    line.exit === answer.exit &&
+    typeof line.refusal === 'string' &&
+    REASON_CODE.test(line.refusal);
+  return { status: 'failed', refusal: refused ? (line.refusal as string) : null };
 }
 
 export interface LauncherSeams extends GhSeams {

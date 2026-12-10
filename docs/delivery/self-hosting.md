@@ -1482,7 +1482,8 @@ query's refusal code or none.
   start, answers outside its form or breaks is recorded as `failed`, and the launcher enqueues
   exactly as without the check. An answer counts only as the answer to the question asked: the
   query's own command and operation, the exit it reports equal to the process's, and the base and
-  head it names the ones asked. A missing confirmation is a reason in the line, not a stop.
+  head it names the ones asked; a refusal code is kept only from a refusal line of `verify` that repeats
+  the process's exit. A missing confirmation is a reason in the line, not a stop.
 - The publication of the confirmation with the records, and any stop on a missing one, come with
   later rows.
 
