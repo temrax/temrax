@@ -52,7 +52,6 @@ export const OBSERVE_OPTIONS = {
   '--config-dir': 'value',
   '--stream': 'value',
   '--main': 'value',
-  '--registry': 'value',
   '--delivery-pattern': 'value',
   '--claude-projects': 'value',
   '--codex-sessions': 'value',
@@ -63,11 +62,9 @@ export const OBSERVE_OPTIONS = {
 
 const STREAMS = ['operational', 'evaluation'] as const;
 const MAIN_REF = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
-const REPOSITORY_PATH = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._/-]{1,240}$/u;
 const ADAPTER_ID = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/u;
 /** Any identifier the event schema allows as a delivery id. */
 export const DEFAULT_DELIVERY_PATTERN = '^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$';
-export const DEFAULT_REGISTRY = 'docs/delivery/packages.md';
 export const DEFAULT_MAIN = 'refs/remotes/origin/main';
 const CLIENT_RECORD_BYTES = 64 * 1024 * 1024;
 const RESULT_BYTES = 1024 * 1024;
@@ -84,7 +81,6 @@ interface ObserveRequest {
   readonly configDir: string;
   readonly stream: ObservationStream;
   readonly main: string;
-  readonly registry: string;
   readonly deliveryPattern: string;
   readonly claudeProjects: string;
   readonly claudeGiven: boolean;
@@ -136,9 +132,6 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
   const main = options.value('--main') ?? DEFAULT_MAIN;
   if (!MAIN_REF.test(main))
     throw new CliRefusal('invalid_option', 'option --main takes a full branch or remote ref name');
-  const registry = options.value('--registry') ?? DEFAULT_REGISTRY;
-  if (!REPOSITORY_PATH.test(registry))
-    throw new CliRefusal('invalid_option', 'option --registry takes a repository file path');
   const deliveryPattern = options.value('--delivery-pattern') ?? DEFAULT_DELIVERY_PATTERN;
   try {
     if (deliveryPattern.length === 0 || deliveryPattern.length > 200) throw new SyntaxError();
@@ -181,7 +174,6 @@ function observeRequest(host: Host, options: ParsedOptions): ObserveRequest {
       configDir === undefined ? repository : resolve(hostPath(host, configDir, '--config-dir')),
     stream: choice(options, '--stream', STREAMS, 'operational'),
     main,
-    registry,
     deliveryPattern,
     claudeProjects: claude.path,
     claudeGiven: claude.given,
@@ -610,7 +602,6 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
   try {
     merges = await readDeliveryMerges(request.repository, {
       main: request.main,
-      registry: request.registry,
       idPattern: request.deliveryPattern,
     });
     worktrees = await readWorktrees(request.repository);
@@ -680,7 +671,6 @@ export async function observe(argv: readonly string[], host: Host): Promise<Exit
     merges: {
       delivered: merges.merges.length,
       unregistered: merges.unregistered,
-      ambiguous: merges.ambiguous,
     },
     routerResultsAwaitingBinding: awaiting,
   };

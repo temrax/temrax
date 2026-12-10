@@ -603,8 +603,8 @@ command, are later work.
 
 ```text
 temrax observe --repository <dir> [--root <dir>] [--config-dir <dir>]
-               [--stream operational|evaluation] [--main <ref>] [--registry <path>]
-               [--delivery-pattern <pattern>] [--claude-projects <dir>] [--codex-sessions <dir>]
+               [--stream operational|evaluation] [--main <ref>] [--delivery-pattern <pattern>]
+               [--claude-projects <dir>] [--codex-sessions <dir>]
                [--router-results <dir>]... [--verify-results <dir>]... [--expect <adapter>]...
 ```
 
@@ -620,9 +620,10 @@ appends them to the journal of one stream and writes that stream's report. `--ro
    `default`). A refused configuration exits 3 (`config_refused`); a predicate the observer does
    not know exits 3 (`predicate_unknown`).
 2. **Deliveries** from Git: merges on `--main` (default `refs/remotes/origin/main`) whose subject
-   names a pull request, joined to the row of `--registry` (default `docs/delivery/packages.md`)
-   whose id matches `--delivery-pattern` (default: any event identifier) and links that pull
-   request. Worktrees from `git worktree list`; work windows from each worktree's `HEAD` reflog.
+   names a pull request; the delivery is the subject's first word when `--delivery-pattern`
+   (default: any event identifier) matches it whole, and a merge without one is counted as
+   unregistered. No package list is read. Worktrees from `git worktree list`; work windows from
+   each worktree's `HEAD` reflog.
 3. **Telemetry**, read only below the declared folders, through the versioned adapters of
    `@temrax/telemetry`:
    - Claude Code transcripts below `--claude-projects` (default `<home>/.claude/projects`) in a

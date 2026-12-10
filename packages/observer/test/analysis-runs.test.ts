@@ -11,7 +11,7 @@ import {
   stretchesOf,
   type DeliveryFacts,
 } from '../src/index.ts';
-import { git, ID_PATTERN, MAIN, REGISTRY, registry, toy } from './support/deliveries.ts';
+import { git, ID_PATTERN, MAIN, toy } from './support/deliveries.ts';
 import { event, journal, routerResult, sha256, tokens } from './support/events.ts';
 
 // Invented models and rates in USD per million tokens; amounts calculated by hand.
@@ -208,18 +208,11 @@ test('a reviewed commit binds to the delivery its own branch line delivered, nev
   const repo = toy(t);
   const start = git(repo.repository, null, 'rev-parse', 'HEAD').trim();
   const worktree = repo.worktree('toy-bind', 'toy/bind', '2026-01-01T01:00:00Z');
-  repo.commitIn(
-    worktree,
-    '2026-01-01T01:10:00Z',
-    REGISTRY,
-    registry([['TOY.1', [31]]]),
-    'TOY.1 Claim',
-  );
+  repo.commitIn(worktree, '2026-01-01T01:10:00Z', 'claim.txt', 'claim\n', 'TOY.1 Claim');
   const reviewed = git(worktree, null, 'rev-parse', 'HEAD').trim();
   repo.squash('toy/bind', '2026-01-01T02:00:00Z', 'TOY.1 Bind (#31)');
   const { merges } = await readDeliveryMerges(repo.repository, {
     main: MAIN,
-    registry: REGISTRY,
     idPattern: ID_PATTERN,
   });
   const unknown = 'f'.repeat(40);
@@ -239,17 +232,10 @@ test('a reviewed commit binds to the delivery its own branch line delivered, nev
 test('a worktree whose reflog holds nothing gives no window, whatever it has checked out', async (t) => {
   const repo = toy(t);
   const worktree = repo.worktree('toy-expired', 'toy/expired', '2026-01-01T01:00:00Z');
-  repo.commitIn(
-    worktree,
-    '2026-01-01T01:10:00Z',
-    REGISTRY,
-    registry([['TOY.1', [41]]]),
-    'TOY.1 Claim',
-  );
+  repo.commitIn(worktree, '2026-01-01T01:10:00Z', 'claim.txt', 'claim\n', 'TOY.1 Claim');
   repo.squash('toy/expired', '2026-01-01T02:00:00Z', 'TOY.1 Expired (#41)');
   const { merges } = await readDeliveryMerges(repo.repository, {
     main: MAIN,
-    registry: REGISTRY,
     idPattern: ID_PATTERN,
   });
   const read = () =>
@@ -278,17 +264,10 @@ test('a branch name deleted and reused for another delivery gives the old stretc
   git(old, '2026-01-01T01:20:00Z', 'checkout', '--quiet', '--detach', 'main');
   git(repo.repository, null, 'branch', '-D', '--quiet', 'toy/reuse');
   const fresh = repo.worktree('toy-new', 'toy/reuse', '2026-01-01T02:00:00Z');
-  repo.commitIn(
-    fresh,
-    '2026-01-01T02:10:00Z',
-    REGISTRY,
-    registry([['TOY.5', [51]]]),
-    'TOY.5 Claim',
-  );
+  repo.commitIn(fresh, '2026-01-01T02:10:00Z', 'claim.txt', 'claim\n', 'TOY.5 Claim');
   repo.squash('toy/reuse', '2026-01-01T03:00:00Z', 'TOY.5 Reused name (#51)');
   const { merges } = await readDeliveryMerges(repo.repository, {
     main: MAIN,
-    registry: REGISTRY,
     idPattern: ID_PATTERN,
   });
   const windows = await readWorkWindows(repo.repository, {
@@ -397,16 +376,7 @@ test("a session with only a window and a gap still marks its delivery's coverage
 test('a commit binds only to merged heads that descend from it, and to exactly one delivery', async (t) => {
   const repo = toy(t);
   const worktree = repo.worktree('toy-parts', 'toy/parts', '2026-01-01T01:00:00Z');
-  repo.commitIn(
-    worktree,
-    '2026-01-01T01:10:00Z',
-    REGISTRY,
-    registry([
-      ['TOY.1', [61]],
-      ['TOY.2', [62]],
-    ]),
-    'Claim both',
-  );
+  repo.commitIn(worktree, '2026-01-01T01:10:00Z', 'claim.txt', 'claim\n', 'Claim both');
   const early = git(worktree, null, 'rev-parse', 'HEAD').trim();
   repo.squash('toy/parts', '2026-01-01T02:00:00Z', 'TOY.1 First part (#61)');
   // The same branch continues after the first merge into a second delivery.
@@ -419,7 +389,6 @@ test('a commit binds only to merged heads that descend from it, and to exactly o
   const after = git(worktree, null, 'rev-parse', 'HEAD').trim();
   const { merges } = await readDeliveryMerges(repo.repository, {
     main: MAIN,
-    registry: REGISTRY,
     idPattern: ID_PATTERN,
   });
   const bound = await readCommitDeliveries(repo.repository, {
@@ -468,20 +437,13 @@ test('only entries known to keep the line extend a stretch: a reset to a spaced 
 test('a reset away from a delivered head gives the stretch after it no window', async (t) => {
   const repo = toy(t);
   const worktree = repo.worktree('toy-reset', 'toy/reset', '2026-01-01T01:00:00Z');
-  repo.commitIn(
-    worktree,
-    '2026-01-01T01:10:00Z',
-    REGISTRY,
-    registry([['TOY.1', [71]]]),
-    'TOY.1 Claim',
-  );
+  repo.commitIn(worktree, '2026-01-01T01:10:00Z', 'claim.txt', 'claim\n', 'TOY.1 Claim');
   repo.squash('toy/reset', '2026-01-01T02:00:00Z', 'TOY.1 Reset (#71)');
   // Back to the start of the main line, then new work that no merge holds.
   git(worktree, '2026-01-01T03:00:00Z', 'reset', '--hard', '--quiet', 'HEAD~1');
   repo.commitIn(worktree, '2026-01-01T03:10:00Z', 'unrelated.txt', 'unrelated\n', 'Unrelated work');
   const { merges } = await readDeliveryMerges(repo.repository, {
     main: MAIN,
-    registry: REGISTRY,
     idPattern: ID_PATTERN,
   });
   const windows = await readWorkWindows(repo.repository, {

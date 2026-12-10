@@ -96,7 +96,7 @@ test('observe journals the project and writes its report below the namespace onl
     { adapter: 'router-result', read: 3, refused: 0 },
   ]);
   assert.deepEqual(report.run!.sessions, { placed: 2, unplaced: 0 });
-  assert.deepEqual(report.run!.merges, { delivered: 1, unregistered: 0, ambiguous: 0 });
+  assert.deepEqual(report.run!.merges, { delivered: 1, unregistered: 0 });
   assert.equal(report.run!.routerResultsAwaitingBinding, 1);
   // TOY.1 is checked by the interim predicate the version 2 configuration names: merged, and the
   // approval of its reviewed head is bound to it through Git.
@@ -252,7 +252,8 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
     [['observe', '--repository', 'relative/folder'], 'invalid_option'],
     [args(project, ['--stream', 'bench']), 'invalid_option'],
     [[...args(project).slice(0, 3), '--main', 'HEAD'], 'invalid_option'],
-    [[...args(project), '--registry', '../outside.md'], 'invalid_option'],
+    // The package list is no longer read: the option it had is unknown.
+    [[...args(project), '--registry', 'docs/delivery/packages.md'], 'invalid_option'],
     [[...args(project).slice(0, 5), '--delivery-pattern', '(unclosed'], 'invalid_option'],
     [[...args(project), '--expect', 'Not_An_Adapter'], 'invalid_option'],
     [[...args(project), '--expect', 'router-result'], 'invalid_option'],

@@ -51,7 +51,6 @@ test('the sources import only local Node modules, the shared kernel and each oth
 test('the delivery and process readers run only read-only Git forms, with checked arguments', async (t) => {
   assert.deepEqual([...gitReadForms].sort(), [
     'commits-off-main',
-    'file-at',
     'first-parent-log',
     'is-ancestor',
     'reflog',
@@ -62,16 +61,9 @@ test('the delivery and process readers run only read-only Git forms, with checke
   const root = world(t);
   // An argument that could become an option or leave the repository is refused before Git runs.
   await assert.rejects(readProcessState(root, '--output=x', { rules: ['RULES.md'] }), TypeError);
+  await assert.rejects(readDeliveryMerges(root, { main: '--all', idPattern: '^T$' }), TypeError);
   await assert.rejects(
-    readDeliveryMerges(root, { main: '--all', registry: 'docs/packages.md', idPattern: '^T$' }),
-    TypeError,
-  );
-  await assert.rejects(
-    readDeliveryMerges(root, {
-      main: 'refs/heads/toy-main',
-      registry: '../outside.md',
-      idPattern: '^T$',
-    }),
+    readDeliveryMerges(root, { main: 'refs/heads/toy-main', idPattern: '' }),
     TypeError,
   );
   await assert.rejects(

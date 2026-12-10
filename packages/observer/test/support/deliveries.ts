@@ -1,5 +1,6 @@
-// A throw-away repository with a main line, a package registry, worktrees and squash merges at
-// chosen times, below the test's own temporary folder. Every name and value is invented.
+// A throw-away repository with a main line, worktrees and squash merges whose subjects name their
+// delivery, at chosen times, below the test's own temporary folder. Every name and value is
+// invented.
 import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -8,7 +9,6 @@ import type { TestContext } from 'node:test';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 
 export const MAIN = 'refs/heads/main';
-export const REGISTRY = 'docs/delivery/packages.md';
 export const ID_PATTERN = '^TOY\\.[0-9]+$';
 
 /** Runs Git with an invented identity and, when given, a fixed time for commits and reflogs. */
@@ -44,29 +44,6 @@ export interface Toy {
   commitIn(worktree: string, at: string, file: string, text: string, message: string): void;
   /** Squash-merges the branch's head onto `main` with the subject's pull request suffix. */
   squash(branch: string, at: string, subject: string): string;
-}
-
-/** The registry's first link form, `[#n](…/pull/n)`. */
-export const hashLink = (n: number) => `[#${n}](https://example.invalid/pull/${n})`;
-/** The form a hook that refuses `#NNN` in files leaves, `[n](…/pull/n)`. */
-export const bareLink = (n: number) => `[${n}](https://example.invalid/pull/${n})`;
-
-/** The registry text with one row per delivery and its pull requests. */
-export function registry(
-  rows: readonly (readonly [string, readonly number[]])[],
-  link: (n: number) => string = hashLink,
-): string {
-  return [
-    '# Toy packages',
-    '',
-    '| ID | Title | Requirements | Status | PR |',
-    '| --- | --- | --- | --- | --- |',
-    ...rows.map(
-      ([id, pulls]) =>
-        `| ${id} | toy package | REQ-TOY-001 | in_progress | ${pulls.map(link).join(', ')} |`,
-    ),
-    '',
-  ].join('\n');
 }
 
 export function toy(t: TestContext): Toy {

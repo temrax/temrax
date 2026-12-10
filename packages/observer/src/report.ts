@@ -32,7 +32,7 @@ import { namespaceFolder, streamLayout } from './layout.ts';
 import { readJournalLines, readReportInput } from './report-input.ts';
 import { isText, readList } from './read-list.ts';
 
-export const REPORT_FORMAT = 'temrax-observation-report/1';
+export const REPORT_FORMAT = 'temrax-observation-report/2';
 
 /** What the entry layer observed in the run that wrote the report: counts only. */
 export interface RunFacts {
@@ -46,11 +46,10 @@ export interface RunFacts {
   }[];
   /** Client sessions placed in a worktree of the repository, and those that were not. */
   readonly sessions: { readonly placed: number; readonly unplaced: number };
-  /** Merges on the main line: registered deliveries, unregistered and ambiguous ones. */
+  /** Merges on the main line: deliveries, and merges whose subject names no delivery. */
   readonly merges: {
     readonly delivered: number;
     readonly unregistered: number;
-    readonly ambiguous: number;
   };
   /** Router results whose reviewed commit binds to no delivery yet: not journaled, not valued. */
   readonly routerResultsAwaitingBinding: number;
@@ -175,7 +174,6 @@ export type GapId =
   | 'router_results_awaiting_binding'
   | 'sessions_unplaced'
   | 'merges_unregistered'
-  | 'merges_ambiguous'
   | 'source_refused';
 
 export interface ObservationReport {
@@ -442,7 +440,6 @@ export function buildReport(given: ReportInput): ObservationReport {
     add('router_results_awaiting_binding', run.routerResultsAwaitingBinding);
     add('sessions_unplaced', run.sessions.unplaced);
     add('merges_unregistered', run.merges.unregistered);
-    add('merges_ambiguous', run.merges.ambiguous);
     for (const source of run.sources)
       add('source_refused', source.refused, { adapter: source.adapter });
   }
@@ -545,7 +542,7 @@ export function renderReport(report: ObservationReport): string {
       `- sources: ${run.sources.map((source) => `\`${source.adapter}\` read ${source.read}, refused ${source.refused}`).join('; ') || 'none'}`,
     );
     out.push(
-      `- sessions placed ${run.sessions.placed}, unplaced ${run.sessions.unplaced}; merges delivered ${run.merges.delivered}, unregistered ${run.merges.unregistered}, ambiguous ${run.merges.ambiguous}; \`router_results_awaiting_binding\` ${run.routerResultsAwaitingBinding}`,
+      `- sessions placed ${run.sessions.placed}, unplaced ${run.sessions.unplaced}; merges delivered ${run.merges.delivered}, unregistered ${run.merges.unregistered}; \`router_results_awaiting_binding\` ${run.routerResultsAwaitingBinding}`,
     );
   }
   out.push('', '## `figures`', '');

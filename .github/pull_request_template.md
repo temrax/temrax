@@ -1,13 +1,14 @@
 ## Package head
 
-- Package: <ID and title from docs/delivery/packages.md>
+- Package: <ID and title>
+- Requirements: <full requirement IDs | none>
 - Order: <what this package delivers and for whom>
 - Acceptance evidence: <how acceptance is shown>
 - Protective function touched: <yes, which | no>
 - Architecture points closed: <decision numbers | none>
 - Authors: <model families that wrote commits on this branch>
 - Rule paths touched: <yes, rule or tool pull request | no>
-- Deviations from the package row: <none | each with reason>
+- Deviations from the order: <none | each with reason>
 
 ## Evidence
 

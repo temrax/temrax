@@ -1,9 +1,13 @@
 # Delivery packages
 
-One row per package. The delivering pull request sets the status of its own row: `open`,
-`in_progress` (the draft pull request is the claim) or `delivered` (the pull request is merged).
-The requirements column names the full requirement IDs a package serves; a dash means none are
-recorded yet.
+This list is frozen as the record of the packages up to 2026-12-10; pull requests no longer edit
+it, and no row is added. A later package is recorded by its pull request: the title starts with the
+package ID, which the observer reads from the merge subject on `main`, and the body names the
+requirements it serves.
+
+In the rows below, the status was `open`, `in_progress` (the draft pull request was the claim) or
+`delivered` (the pull request is merged). The requirements column names the full requirement IDs a
+package serves; a dash means none were recorded.
 
 ## M0
 

@@ -7,23 +7,13 @@ import {
   readDeliveryMerges,
   readWorkWindows,
   readWorktrees,
-  registryRows,
   stretchesOf,
+  subjectDelivery,
   type DeliveryMerge,
 } from '../src/index.ts';
-import {
-  bareLink,
-  git,
-  hashLink,
-  ID_PATTERN,
-  MAIN,
-  REGISTRY,
-  registry,
-  toy,
-  type Toy,
-} from './support/deliveries.ts';
+import { git, ID_PATTERN, MAIN, toy, type Toy } from './support/deliveries.ts';
 
-const settings = { main: MAIN, registry: REGISTRY, idPattern: ID_PATTERN };
+const settings = { main: MAIN, idPattern: ID_PATTERN };
 const session = (name: string) => createHash('sha256').update(`toy-session\n${name}`).digest('hex');
 const windowsOf = (lines: readonly string[]) =>
   lines
@@ -39,186 +29,90 @@ const windowsOf = (lines: readonly string[]) =>
     ]);
 
 // Two deliveries in their own worktrees, a renamed branch, a branch switched inside one worktree,
-// a branch never merged, and a merge no registry row links.
+// a branch never merged, and a merge whose subject names no delivery.
 function deliveries(t: Parameters<typeof toy>[0]) {
   const repo: Toy = toy(t);
   const one = repo.worktree('toy-one-x', 'toy/one-x', '2026-01-01T01:00:00Z');
   git(one, '2026-01-01T01:10:00Z', 'branch', '-m', 'toy/one-x', 'toy/one');
-  repo.commitIn(one, '2026-01-01T01:20:00Z', REGISTRY, registry([['TOY.1', [11]]]), 'TOY.1 Claim');
+  repo.commitIn(one, '2026-01-01T01:20:00Z', 'claim.txt', 'TOY.1\n', 'TOY.1 Claim');
   repo.commitIn(one, '2026-01-01T01:30:00Z', 'one.txt', 'one\n', 'TOY.1 Work');
   const first = repo.squash('toy/one', '2026-01-01T02:00:00Z', 'TOY.1 One thing (#11)');
   const two = repo.worktree('toy-two', 'toy/two-a', '2026-01-01T03:00:00Z');
-  repo.commitIn(
-    two,
-    '2026-01-01T03:10:00Z',
-    REGISTRY,
-    registry([
-      ['TOY.1', [11]],
-      ['TOY.2', [12, 13]],
-    ]),
-    'TOY.2a Claim',
-  );
-  const second = repo.squash('toy/two-a', '2026-01-01T03:30:00Z', 'TOY.2a Part a (#12)');
+  repo.commitIn(two, '2026-01-01T03:10:00Z', 'claim.txt', 'TOY.2\n', 'TOY.2 Claim');
+  const second = repo.squash('toy/two-a', '2026-01-01T03:30:00Z', 'TOY.2 Part a (#12)');
   git(two, '2026-01-01T03:40:00Z', 'checkout', '--quiet', '-b', 'toy/two-b', 'main');
-  repo.commitIn(two, '2026-01-01T03:50:00Z', 'two.txt', 'two b\n', 'TOY.2b Work');
-  const third = repo.squash('toy/two-b', '2026-01-01T04:00:00Z', 'TOY.2b Part b (#13)');
+  repo.commitIn(two, '2026-01-01T03:50:00Z', 'two.txt', 'two b\n', 'TOY.2 Work');
+  const third = repo.squash('toy/two-b', '2026-01-01T04:00:00Z', 'TOY.2 Part b (#13)');
   git(two, '2026-01-01T04:10:00Z', 'checkout', '--quiet', '-b', 'toy/three', 'main');
   repo.commitIn(two, '2026-01-01T04:20:00Z', 'three.txt', 'three\n', 'TOY.3 Work, never merged');
-  repo.write('2026-01-01T05:00:00Z', 'four.txt', 'four\n', 'A change outside the registry (#99)');
+  repo.write('2026-01-01T05:00:00Z', 'four.txt', 'four\n', 'A change without a delivery ID (#99)');
   return { repo, one, two, first, second, third };
 }
 
-test('registry rows link pull requests to delivery ids that match the pattern whole', () => {
-  const rows = registryRows(
-    [
-      registry([
-        ['TOY.1', [11]],
-        ['TOY.2', [12, 13]],
-      ]),
-      '| TOY.10x | not a whole match | | | [#14](https://example.invalid/pull/14) |',
-      '| TOY.4 | no link | | | #15 |',
-      '| TOY 5 | a space | | | [#16](https://example.invalid/pull/16) |',
-    ].join('\n'),
-    ID_PATTERN,
-  );
-  assert.deepEqual(
-    rows.map((row) => [row.id, [...row.pullRequests]]),
-    [
-      ['TOY.1', [11]],
-      ['TOY.2', [12, 13]],
-    ],
-  );
-  assert.throws(() => registryRows('', ''), TypeError);
-  // A pattern without anchors still has to match the whole id.
-  assert.deepEqual(
-    registryRows(
-      '| TOY.10x | partial | | | [#14](https://example.invalid/pull/14) |',
-      'TOY\\.[0-9]+',
-    ).map((row) => row.id),
-    [],
-  );
+test('a merge subject names the delivery of its first word when the pattern matches it whole', () => {
+  assert.equal(subjectDelivery('TOY.1 One thing (#11)', ID_PATTERN), 'TOY.1');
+  assert.equal(subjectDelivery('TOY.1 (#11)', ID_PATTERN), 'TOY.1');
+  assert.equal(subjectDelivery('TOY.1', ID_PATTERN), 'TOY.1');
+  // No ID, another word, or a first word the pattern matches only in part: no delivery.
+  assert.equal(subjectDelivery('Toy change without an ID (#12)', ID_PATTERN), null);
+  assert.equal(subjectDelivery('TOY.10x Partial (#13)', ID_PATTERN), null);
+  assert.equal(subjectDelivery('TOY.1: a colon (#14)', ID_PATTERN), null);
+  assert.equal(subjectDelivery(' TOY.1 a leading space (#15)', ID_PATTERN), null);
+  assert.equal(subjectDelivery('', ID_PATTERN), null);
+  // A pattern without anchors still has to match the whole word.
+  assert.equal(subjectDelivery('TOY.10x Partial (#13)', 'TOY\\.[0-9]+'), null);
+  assert.equal(subjectDelivery('XTOY.1 Prefixed (#16)', 'TOY\\.[0-9]+'), null);
+  assert.equal(subjectDelivery('TOY.1 Unanchored (#17)', 'TOY\\.[0-9]+'), 'TOY.1');
+  // A word the pattern admits that is no event identifier names no delivery.
+  assert.equal(subjectDelivery('TOY/1 Slash (#18)', '.+'), null);
+  assert.equal(subjectDelivery(`${'T'.repeat(65)} Long (#19)`, '.+'), null);
+  assert.throws(() => subjectDelivery('TOY.1 (#11)', ''), TypeError);
 });
 
-test('a registry link names the pull request of its target, unless its label names another', () => {
-  const pull = (n: number) => `https://example.invalid/pull/${n}`;
-  const read = (cell: string) =>
-    registryRows(`| TOY.1 | toy | | | ${cell} |`, ID_PATTERN).flatMap((row) => [
-      ...row.pullRequests,
-    ]);
-  assert.deepEqual(read(`[#21](${pull(21)})`), [21]);
-  assert.deepEqual(read(`[22](${pull(22)})`), [22]);
-  assert.deepEqual(read(`[the pull request](${pull(23)})`), [23]);
-  assert.deepEqual(read(`[024](${pull(24)})`), [24]);
-  // A label that names a different number than the target links nothing.
-  assert.deepEqual(read(`[25](${pull(26)})`), []);
-  assert.deepEqual(read(`[#27](${pull(28)})`), []);
-  assert.deepEqual(read(`[#29](${pull(29)}), [30](${pull(31)}), [32](${pull(32)})`), [29, 32]);
-  // A target that names no pull request: only the first form's `#n` label links.
-  assert.deepEqual(read('[#33](../changes/33)'), [33]);
-  assert.deepEqual(read('[34](../changes/34)'), []);
-  assert.deepEqual(read(`[35](${pull(35)}/files)`), []);
-  assert.deepEqual(read(`[36](${pull(36)}?tab=checks)`), []);
-  assert.deepEqual(read(`[37](${pull(0)})`), []);
-  // Text that is no link links nothing.
-  assert.deepEqual(read(`#38 ${pull(38)} [39] (${pull(39)})`), []);
-  // A link never spans cells.
-  assert.deepEqual(read(`[4 | 0](${pull(40)})`), []);
-  assert.deepEqual(read(`[41] | (${pull(41)})`), []);
-  // An unclosed bracket neither swallows the link after it nor hides its label.
-  assert.deepEqual(read(`[99]([#42](${pull(42)})`), [42]);
-  assert.deepEqual(read(`[unfinished [43](${pull(44)})`), []);
-  assert.deepEqual(read(`[45](${pull(45)} [46](${pull(46)})`), [46]);
-});
-
-// Unclosed brackets with no `]` after them: a scan that runs to the end of the text from each one
-// is quadratic (about 10 s here on a desktop), a linear one takes milliseconds. The bound leaves a
-// wide margin both ways.
-test('a registry row full of unclosed brackets is read in linear time', () => {
-  const started = performance.now();
-  const rows = registryRows(
-    [
-      `| TOY.1 | toy | [47](https://example.invalid/pull/47) | ${'['.repeat(200_000)} |`,
-      `| TOY.2 | toy | ${'[x]('.repeat(50_000)} | [48](https://example.invalid/pull/48) |`,
-    ].join('\n'),
-    ID_PATTERN,
-  );
-  const elapsed = performance.now() - started;
-  assert.deepEqual(
-    rows.map((row) => [row.id, [...row.pullRequests]]),
-    [
-      ['TOY.1', [47]],
-      ['TOY.2', [48]],
-    ],
-  );
-  assert.ok(elapsed < 2000, `read in ${Math.round(elapsed)} ms`);
-});
-
-test('merges whose rows use the bare link form count when read again at their own commits', async (t) => {
+test('a pattern with alternatives matches the whole first word, whichever alternative comes first', async (t) => {
+  // The shorter alternative first matches only a prefix of the word; the whole word still counts.
+  assert.equal(subjectDelivery('TOY.1 One thing (#11)', 'TOY|TOY\\.[0-9]+'), 'TOY.1');
+  assert.equal(subjectDelivery('TOY.1 One thing (#11)', 'TOY\\.[0-9]+|TOY'), 'TOY.1');
+  assert.equal(subjectDelivery('TOY Bare (#12)', 'TOY|TOY\\.[0-9]+'), 'TOY');
+  assert.equal(subjectDelivery('TOY.1x Longer (#13)', 'TOY|TOY\\.[0-9]+'), null);
+  // A pattern that compiles only inside the anchoring group is refused.
+  assert.throws(() => subjectDelivery('TOY.1 (#11)', 'TOY)|(TOY'), SyntaxError);
   const repo = toy(t);
-  const rows = (...lines: readonly string[]) =>
-    [
-      '| ID | Title | Requirements | Status | PR |',
-      '| --- | --- | --- | --- | --- |',
-      ...lines.map((cells) => `| ${cells} |`),
-      '',
-    ].join('\n');
-  const first = 'TOY.1 | first form | | delivered | ' + hashLink(41);
-  const second = 'TOY.2 | bare form | | delivered | ' + bareLink(42);
-  const mislabelled = 'TOY.3 | mislabelled | | delivered | [44](https://example.invalid/pull/43)';
-  const twice = [
-    'TOY.4 | twice | | delivered | ' + bareLink(45),
-    'TOY.5 | twice | | | ' + bareLink(45),
-  ];
-  const at = (hour: number, minute = 0) =>
-    `2026-01-01T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00Z`;
-  const deliver = (hour: number, number: number, text: string) => {
-    const branch = `toy/pr-${number}`;
-    const folder = repo.worktree(`toy-pr-${number}`, branch, at(hour));
-    repo.commitIn(folder, at(hour, 10), REGISTRY, text, `TOY Row for ${number}`);
-    return repo.squash(branch, at(hour, 30), `TOY Change (#${number})`);
+  repo.write('2026-01-01T01:00:00Z', 'one.txt', 'one\n', 'TOY.1 Alternatives (#21)');
+  const read = await readDeliveryMerges(repo.repository, {
+    main: MAIN,
+    idPattern: 'TOY|TOY\\.[0-9]+',
+  });
+  assert.deepEqual([read.merges.map((merge) => merge.delivery), read.unregistered], [['TOY.1'], 0]);
+});
+
+test('every merge naming a pull request counts: by its subject delivery, else as unregistered', async (t) => {
+  const repo = toy(t);
+  const at = (hour: number) => `2026-01-01T${String(hour).padStart(2, '0')}:00:00Z`;
+  const merge = (hour: number, subject: string) => {
+    repo.write(at(hour), `change-${hour}.txt`, `${hour}\n`, subject);
+    return git(repo.repository, null, 'rev-parse', 'HEAD').trim();
   };
-  const one = deliver(1, 41, rows(first));
-  const two = deliver(2, 42, rows(first, second));
-  deliver(3, 43, rows(first, second, mislabelled));
-  deliver(4, 45, rows(first, second, mislabelled, ...twice));
-  // A later fix of the mislabelled row does not reach back: rows are read at each merge's commit.
-  repo.write(
-    at(5),
-    REGISTRY,
-    rows(first, second, 'TOY.3 | fixed | | delivered | ' + bareLink(43), ...twice),
-    'TOY.3 Row fixed (#46)',
-  );
+  const one = merge(1, 'TOY.1 With its ID (#41)');
+  merge(2, 'Toy change without an ID (#42)');
+  merge(3, 'TOY.10x A first word matched only in part (#43)');
+  merge(4, 'TOY.4 No pull request suffix');
+  merge(5, 'TOY.5 A suffix not at the end (#45) here');
+  const again = merge(6, 'TOY.1 The same delivery once more (#46)');
   const read = await readDeliveryMerges(repo.repository, settings);
   assert.deepEqual(
-    read.merges.map((merge) => [merge.delivery, merge.commit, merge.pullRequest]),
+    read.merges.map((item) => [item.delivery, item.commit, item.pullRequest]),
     [
       ['TOY.1', one, 41],
-      ['TOY.2', two, 42],
+      ['TOY.1', again, 46],
     ],
   );
-  // 43 (mislabelled at its merge) and 46 (no row) are unregistered; 45 is linked twice.
-  assert.deepEqual([read.unregistered, read.ambiguous], [2, 1]);
+  // 42 and 43 name a pull request but no delivery; the two without the suffix are no merges.
+  assert.equal(read.unregistered, 2);
+  assert.deepEqual(Object.keys(read).sort(), ['merges', 'unregistered']);
 });
 
-test('a merge that two registry rows link is ambiguous, never given to either', async (t) => {
-  const repo = toy(t);
-  const one = repo.worktree('toy-twice', 'toy/twice', '2026-01-01T01:00:00Z');
-  repo.commitIn(
-    one,
-    '2026-01-01T01:10:00Z',
-    REGISTRY,
-    registry([
-      ['TOY.1', [21]],
-      ['TOY.2', [21]],
-    ]),
-    'Two rows, one pull request',
-  );
-  repo.squash('toy/twice', '2026-01-01T02:00:00Z', 'TOY.1 Twice (#21)');
-  const read = await readDeliveryMerges(repo.repository, settings);
-  assert.deepEqual([read.merges.length, read.unregistered, read.ambiguous], [0, 0, 1]);
-});
-
-test('merges on the main line are deliveries through the registry row that links their pull request', async (t) => {
+test('merges on the main line are deliveries through their subject', async (t) => {
   const { repo, first, second, third } = deliveries(t);
   const read = await readDeliveryMerges(repo.repository, settings);
   assert.deepEqual(
@@ -229,8 +123,8 @@ test('merges on the main line are deliveries through the registry row that links
       ['TOY.2', third, 13, '2026-01-01T04:00:00.000Z'],
     ],
   );
-  // The last commit names pull request 99, which no row links.
-  assert.deepEqual([read.unregistered, read.ambiguous], [1, 0]);
+  // The last commit names pull request 99, but its subject names no delivery.
+  assert.equal(read.unregistered, 1);
 });
 
 test('a session in a worktree gets the window of the delivery its branch line delivered', async (t) => {

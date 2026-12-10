@@ -43,7 +43,7 @@ export { GitReadFailure, gitReadForms } from './local-git.ts';
 export { readList } from './read-list.ts';
 export {
   readDeliveryMerges,
-  registryRows,
+  subjectDelivery,
   type DeliveryMerge,
   type DeliveryMerges,
   type DeliverySettings,

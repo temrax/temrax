@@ -471,7 +471,7 @@ export function copyRun(value: unknown): RunFacts | null {
   );
   if (new Set(sources.map((item) => item.adapter)).size !== sources.length) fail('run.sources');
   const sessions = object(run.sessions, ['placed', 'unplaced'], 'run.sessions');
-  const merges = object(run.merges, ['delivered', 'unregistered', 'ambiguous'], 'run.merges');
+  const merges = object(run.merges, ['delivered', 'unregistered'], 'run.merges');
   return {
     collect: oneOf(run.collect, COLLECT, 'run.collect'),
     sources,
@@ -482,7 +482,6 @@ export function copyRun(value: unknown): RunFacts | null {
     merges: {
       delivered: count(merges.delivered, 'run.merges.delivered'),
       unregistered: count(merges.unregistered, 'run.merges.unregistered'),
-      ambiguous: count(merges.ambiguous, 'run.merges.ambiguous'),
     },
     routerResultsAwaitingBinding: count(
       run.routerResultsAwaitingBinding,

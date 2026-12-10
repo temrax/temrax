@@ -114,7 +114,7 @@ test('the recorded journal is a valid chain of invented events', () => {
 
 test('a report from the recorded journal: figures with coverage and gaps, deliveries by fixed id', () => {
   const report = reportOf(recorded);
-  assert.equal(report.format, 'temrax-observation-report/1');
+  assert.equal(report.format, 'temrax-observation-report/2');
   assert.deepEqual(report.journal, {
     lines: 24,
     refusedLines: 0,
@@ -601,7 +601,7 @@ test('report input is read exactly: a wrong count, state or identifier refuses t
     collect: 'collected',
     sources: [{ adapter: 'claude-transcript', read: 1, refused: 0 }],
     sessions: { placed: 1, unplaced: 0 },
-    merges: { delivered: 2, unregistered: 0, ambiguous: 0 },
+    merges: { delivered: 2, unregistered: 0 },
     routerResultsAwaitingBinding: 0,
   } as const;
   const input = {
