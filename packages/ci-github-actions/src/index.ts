@@ -29,3 +29,8 @@ export {
   type ServiceContainer,
   type WorkflowVariables,
 } from './template.ts';
+export {
+  collectVerifyArtifacts,
+  verifyArtifactPrefix,
+  type CollectedArtifact,
+} from './run-artifacts.ts';
