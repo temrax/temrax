@@ -769,7 +769,8 @@ export function runPinnedConfirmation(argv: readonly string[], tool: string): Ga
 /**
  * Asks the pinned tool whether the head's predicted merge is confirmed. Never throws: while the gate
  * observes, what it answers is a reason in the launcher's line and never stops the enqueue; a pin
- * without the query leaves the check dormant (`pin_unsupported`), and so does any failure.
+ * without the query leaves the check dormant (`pin_unsupported`), and any failure is recorded as
+ * `failed`.
  */
 export function checkConfirmation(
   input: LauncherInput,
