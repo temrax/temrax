@@ -1,14 +1,12 @@
 // Deliveries as Git records them: a merge on the main line whose subject names its pull request,
-// joined to the one row of the package registry at that merge that links the same pull request.
-import { fileAt, firstParentLog, refName, repositoryPath } from './local-git.ts';
+// with the delivery the subject's first word names.
+import { firstParentLog, refName } from './local-git.ts';
 import { readList } from './read-list.ts';
 
 export interface DeliverySettings {
   /** The main line, for example `refs/remotes/origin/main`. */
   readonly main: string;
-  /** The repository path of the package registry, for example `docs/delivery/packages.md`. */
-  readonly registry: string;
-  /** The pattern a delivery id in the registry's first column matches, whole. */
+  /** The pattern a delivery id, the merge subject's first word, matches whole. */
   readonly idPattern: string;
 }
 
@@ -24,24 +22,14 @@ export interface DeliveryMerge {
 
 export interface DeliveryMerges {
   readonly merges: readonly DeliveryMerge[];
-  /** Merges naming a pull request that no registry row at the merge links. */
+  /** Merges naming a pull request whose subject's first word is no delivery id. */
   readonly unregistered: number;
-  /** Merges whose pull request several rows link. */
-  readonly ambiguous: number;
 }
 
 /** A delivery id is also an event identifier, so it can stand in `context.delivery`. */
 const IDENTIFIER = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/u;
 // GitHub's squash and merge subjects end with the pull request number.
 const PULL_REQUEST_SUFFIX = / \(#([1-9][0-9]{0,8})\)$/u;
-// A Markdown link inside one cell. Neither label nor target holds a bracket, so an unclosed `[`
-// cannot swallow the link after it, and each scan stops at the next bracket: linear in the cell.
-const LINK = /\[([^[\]]*)\]\(([^()[\]\s]*)\)/gu;
-// A target that ends in a pull request path names that pull request.
-const TARGET_PULL_REQUEST = /\/pull\/([1-9][0-9]{0,8})$/u;
-// A label that is a number, with or without `#`, names that number.
-const LABEL_NUMBER = /^#?([0-9]{1,12})$/u;
-const LABEL_PULL_REQUEST = /^#([1-9][0-9]{0,8})$/u;
 const COMMIT = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 const COMMITTED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/u;
 
@@ -52,48 +40,22 @@ function idMatcher(pattern: string): RegExp {
 }
 
 /**
- * The pull request a link names. A target ending in `/pull/<n>` names `n`, whatever its label says,
- * unless the label is a number other than `n`: then the link names nothing. A target without that
- * ending names the number of a `#<n>` label, the registry's first link form.
+ * The delivery a merge subject names: its first word, the text before the first space, when that
+ * word is an event identifier and the pattern matches it whole. Anything else names none.
  */
-function linkedPullRequest(label: string, target: string): number | null {
-  const fromTarget = TARGET_PULL_REQUEST.exec(target)?.[1];
-  if (fromTarget === undefined) {
-    const fromLabel = LABEL_PULL_REQUEST.exec(label)?.[1];
-    return fromLabel === undefined ? null : Number.parseInt(fromLabel, 10);
-  }
-  const number = Number.parseInt(fromTarget, 10);
-  const named = LABEL_NUMBER.exec(label)?.[1];
-  return named === undefined || Number.parseInt(named, 10) === number ? number : null;
-}
-
-/** The rows of a registry text that link a pull request: their id and the linked numbers. */
-export function registryRows(text: string, idPattern: string) {
+export function subjectDelivery(subject: string, idPattern: string): string | null {
   const matcher = idMatcher(idPattern);
-  const rows: { readonly id: string; readonly pullRequests: ReadonlySet<number> }[] = [];
-  for (const line of text.split('\n')) {
-    if (!line.startsWith('|')) continue;
-    const cells = line.split('|');
-    const id = cells[1]?.trim();
-    if (id === undefined || !IDENTIFIER.test(id)) continue;
-    const whole = matcher.exec(id);
-    if (whole === null || whole[0] !== id) continue;
-    const pullRequests = new Set<number>();
-    // Cell by cell: a link never spans a cell boundary.
-    for (const cell of cells)
-      for (const [, label, target] of cell.matchAll(LINK)) {
-        const number = linkedPullRequest(label!, target!);
-        if (number !== null) pullRequests.add(number);
-      }
-    if (pullRequests.size > 0) rows.push({ id, pullRequests });
-  }
-  return rows;
+  const space = subject.indexOf(' ');
+  const word = space === -1 ? subject : subject.slice(0, space);
+  if (!IDENTIFIER.test(word)) return null;
+  const whole = matcher.exec(word);
+  return whole !== null && whole[0] === word ? word : null;
 }
 
 /**
  * Reads the deliveries of the main line from Git: every first-parent commit whose subject ends in
- * ` (#<number>)`, with the registry row at that commit that links the same pull request. A merge
- * that no row or several rows link is counted, never guessed.
+ * ` (#<number>)`, with the delivery its subject's first word names. A merge whose first word names
+ * none is counted, never guessed.
  */
 export async function readDeliveryMerges(
   repository: string,
@@ -103,15 +65,12 @@ export async function readDeliveryMerges(
     typeof settings !== 'object' ||
     settings === null ||
     typeof settings.main !== 'string' ||
-    !refName.test(settings.main) ||
-    typeof settings.registry !== 'string' ||
-    !repositoryPath.test(settings.registry)
+    !refName.test(settings.main)
   )
-    throw new TypeError('main must be a branch ref and registry a repository path');
+    throw new TypeError('main must be a branch ref');
   idMatcher(settings.idPattern);
   const merges: DeliveryMerge[] = [];
   let unregistered = 0;
-  let ambiguous = 0;
   for (const line of (await firstParentLog(repository, settings.main)).split('\n')) {
     if (line === '') continue;
     const [commit, tree, committed, subject] = line.split('\0');
@@ -126,25 +85,18 @@ export async function readDeliveryMerges(
     if (number === undefined || !COMMIT.test(commit) || !COMMIT.test(tree)) continue;
     // Git writes the committer time in strict ISO 8601 with an offset; anything else is no time.
     if (!COMMITTED.test(committed) || !Number.isFinite(Date.parse(committed))) continue;
-    const pullRequest = Number.parseInt(number, 10);
-    const registry = await fileAt(repository, commit, settings.registry);
-    const ids = new Set(
-      (registry === null ? [] : registryRows(registry, settings.idPattern))
-        .filter((row) => row.pullRequests.has(pullRequest))
-        .map((row) => row.id),
-    );
-    if (ids.size === 0) unregistered += 1;
-    else if (ids.size > 1) ambiguous += 1;
+    const delivery = subjectDelivery(subject, settings.idPattern);
+    if (delivery === null) unregistered += 1;
     else
       merges.push({
-        delivery: [...ids][0]!,
+        delivery,
         commit,
         tree,
         mergedAt: new Date(committed).toISOString(),
-        pullRequest,
+        pullRequest: Number.parseInt(number, 10),
       });
   }
-  return { merges, unregistered, ambiguous };
+  return { merges, unregistered };
 }
 
 const MERGED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/u;

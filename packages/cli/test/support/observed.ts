@@ -1,5 +1,5 @@
-// An invented project for `temrax observe`: a repository with a package registry, a worktree whose
-// line was squash-merged as delivery TOY.1, a worktree whose line is not merged, and the telemetry
+// An invented project for `temrax observe`: a repository with a worktree whose line was
+// squash-merged as delivery TOY.1 (the subject's first word), a worktree whose line is not merged, and the telemetry
 // a host would hold for them (a Claude Code transcript, Codex rollouts, router results). Every
 // name, time and value is invented; the transcripts and the router result are the telemetry
 // package's recorded examples with the folder, session and commit replaced.
@@ -16,7 +16,6 @@ import { dirname, join, relative } from 'node:path';
 import { testGit } from '../../../supervisor/test/support/real-git.ts';
 import { MODEL, type World } from './world.ts';
 
-export const REGISTRY = 'docs/delivery/packages.md';
 export const PATTERN = '^TOY\\.[0-9]+$';
 export const MAIN = 'refs/heads/main';
 // Canaries: values the journal and the report must never hold.
@@ -99,9 +98,7 @@ export function observed(
     worktree,
     'main',
   );
-  const registry =
-    '| ID | Title | Status | PR |\n| --- | --- | --- | --- |\n| TOY.1 | toy | delivered | [#11](https://example.invalid/pull/11) |\n';
-  commit(worktree, '2030-01-01T01:20:00Z', REGISTRY, registry, 'TOY.1 Claim');
+  commit(worktree, '2030-01-01T01:20:00Z', 'claim.txt', 'TOY.1\n', 'TOY.1 Claim');
   if (files.length > 0) {
     for (const [file, text] of files) {
       put(worktree, file, text);
