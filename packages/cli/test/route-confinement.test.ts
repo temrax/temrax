@@ -318,7 +318,11 @@ test(
       );
       assert.ok(profile.includes(`${JSON.stringify(join(codexHome, 'auth.json'))}="deny"`));
       assert.ok(!profile.includes(JSON.stringify(placesOf(world.home).keyFile)));
-      assert.deepEqual(job.record.deny, { leftOut: ['key-file'], missing: [] });
+      // The world has no key file and neither of the user's own logins: all three are left out.
+      assert.deepEqual(job.record.deny, {
+        leftOut: ['key-file', 'credential', 'credential'],
+        missing: [],
+      });
       assert.equal(readdirSync(placesOf(world.home).state).includes('qualifications'), false);
     }
   },

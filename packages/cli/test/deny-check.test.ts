@@ -3,12 +3,13 @@
 // job instead; every look-up runs under the job's deadline, and a look-up that never answers ends
 // the job with a named cause. Invented paths below the test's own temporary folder; no process.
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { PathResolutionStopped } from '@temrax/router';
-import { checkDeny, denyCheckCause, hostDenyLookups } from '../src/job-run.ts';
+import { checkDeny, credentialFiles, denyCheckCause, hostDenyLookups } from '../src/job-run.ts';
+import { placesOf } from '../src/places.ts';
 import type { DenyLookups, NamedDeny } from '../src/job-run.ts';
 
 function folder(t: test.TestContext): string {
@@ -62,6 +63,33 @@ test('a key file that is a link to a missing target refuses the job; a key file 
     leftOut: [],
     missing: [],
   });
+});
+
+test('under non-strict every credential file is judged by the precheck: a dangling login link refuses, an absent login is left out', async (t) => {
+  const root = folder(t);
+  const places = placesOf(root);
+  const files = credentialFiles(root, places, { launcher: 'native', codexHome: join(root, 'job') });
+  const [keyFile, jobLogin, ownLogin, claudeLogin] = files;
+  mkdirSync(join(root, '.temrax'));
+  writeFileSync(keyFile!, '');
+  // The job's login exists; the user's own Codex login is absent; the Claude login is a link to a
+  // missing target.
+  mkdirSync(join(root, 'job'));
+  writeFileSync(jobLogin!, '{}');
+  mkdirSync(join(root, '.claude'));
+  dangling(claudeLogin!, join(root, 'gone', '.credentials.json'));
+  const named = (paths: readonly string[]): NamedDeny[] =>
+    paths.map((path) => ({
+      path,
+      role: path === places.keyFile ? 'key-file' : 'credential',
+      omissible: true,
+    }));
+  assert.deepEqual(await checkDeny(named(files), LATER(), hostDenyLookups('native')), {
+    kept: [keyFile, jobLogin],
+    leftOut: ['credential'],
+    missing: ['credential'],
+  });
+  assert.ok(ownLogin!.endsWith(join('.codex', 'auth.json')));
 });
 
 test('a path that may not be left out is missing whenever its target is, link or not', async () => {

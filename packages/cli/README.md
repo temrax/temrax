@@ -146,8 +146,9 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    checks and trace and forgets any pass of its key. Under `non-strict` the Codex CLI starts without
    a probe in the client's own read-only mode: the whole file system readable, nothing written, no
    network, and a fixed deny list of credential files as a best effort (Temrax's key file, the job's
-   Codex login and the user's own when it is another file, the home's Claude login; each only when
-   it exists, a missing key file or job login recorded in `deny.leftOut`). Claim 5 does not hold for
+   Codex login and the user's own when it is another file, the home's Claude login; one whose own
+   entry is missing is left out and recorded in `deny.leftOut`, one that is a link to a missing
+   target blocks the job as `deny.missing`). Claim 5 does not hold for
    such a job.
    The Claude CLI is probed per job under either profile.
 

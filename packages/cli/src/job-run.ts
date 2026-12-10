@@ -1,7 +1,7 @@
 // One router job from the command line, shared by `route` and `review`: the view of both commits,
 // the bound request, and the job on the configured adapters with its probes and the native slot.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { join, posix } from 'node:path';
 import { routerReadDefaults } from '@temrax/core/config';
 import type { EffectiveConfig } from '@temrax/core/config';
@@ -474,7 +474,10 @@ export const PRICE_CATALOG = `temrax-bundled-${createHash('sha256')
   .slice(0, 16)}`;
 
 // The credential files the `non-strict` confinement denies as a best effort: Temrax's key file, the
-// Codex home's login and the home's Claude login when it exists. Named, never read.
+// Codex home's login, the user's own Codex login when the job's Codex home is another folder, and
+// the home's Claude login. Named, never read, and never looked up here: the job's precheck
+// (`checkDeny`) leaves out one whose own entry is missing and refuses one that is a link to a
+// missing target, under the job's deadline.
 export function credentialFiles(home: string, places: Places, settings: ClientSettings): string[] {
   const codexLogin =
     settings.launcher === 'wsl' && settings.wsl !== undefined
@@ -486,8 +489,8 @@ export function credentialFiles(home: string, places: Places, settings: ClientSe
   return [
     places.keyFile,
     codexLogin,
-    ...(defaultLogin !== codexLogin && existsSync(defaultLogin) ? [defaultLogin] : []),
-    ...(existsSync(claudeLogin) ? [claudeLogin] : []),
+    ...(defaultLogin !== codexLogin ? [defaultLogin] : []),
+    claudeLogin,
   ];
 }
 
