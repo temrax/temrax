@@ -3,7 +3,8 @@
 // run's steps and every path set of the change's classes; the implementation must agree on each.
 // The run's own reads are scripted here, so the scenarios cover the steps' order, the outcome, the
 // reported decision and the rounds, not Git; the Git-backed reads are covered in
-// `queue-run.test.ts`. Commits, entries and paths are invented.
+// `queue-run-subject.test.ts`, `queue-run-decision.test.ts` and `queue-run-records.test.ts`.
+// Commits, entries and paths are invented.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { ConfigRefusal } from '@temrax/core/config';
