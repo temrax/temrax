@@ -25,14 +25,12 @@ export const gitReadForms: ReadonlySet<string> = new Set([
   'refs-containing',
   'is-ancestor',
   'commits-off-main',
-  'file-at',
   'worktrees',
   'tree-files',
 ]);
 
 export const fullId = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u;
 export const refName = /^refs\/(?:heads|remotes)\/[A-Za-z0-9._/-]{1,240}$/u;
-export const repositoryPath = /^(?!\/)(?!.*(?:^|\/)\.\.?(?:\/|$))[A-Za-z0-9._/-]{1,240}$/u;
 
 function environment(): NodeJS.ProcessEnv {
   const env = Object.fromEntries(
@@ -147,17 +145,6 @@ export function commitsOffMain(repository: string, tips: readonly string[], main
     main,
     '--',
   ]);
-}
-
-/** The text of the file at `<commit>:<path>`, or `null` when the commit has no such file. */
-export async function fileAt(repository: string, commit: string, path: string) {
-  checked(fullId.test(commit) && repositoryPath.test(path));
-  try {
-    return await run(repository, 'file-at', ['cat-file', 'blob', `${commit}:${path}`]);
-  } catch (error) {
-    if (error instanceof GitReadFailure) return null;
-    throw error;
-  }
 }
 
 /**

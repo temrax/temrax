@@ -70,19 +70,17 @@ In scope: a prompt, an answer, free text that is switched off, a full path or a 
 
 These parts read local sources only: Git, the journal and the price catalog of `@temrax/pricing`.
 Git runs only the read-only forms of `gitReadForms` (`log`, `for-each-ref`, `worktree list`,
-`symbolic-ref --quiet HEAD`, `cat-file blob`, `ls-tree`), each with an argv built from checked parts,
+`symbolic-ref --quiet HEAD`, `ls-tree`), each with an argv built from checked parts,
 without user or system configuration, replace objects, lazy fetch or any transport.
 
-### Deliveries: `readDeliveryMerges(repository, { main, registry, idPattern })`
+### Deliveries: `readDeliveryMerges(repository, { main, idPattern })`
 
 A delivery is a merge on the main line (`main`, a full ref name) whose subject ends in
-` (#<number>)`, joined to the one row of the package registry (`registry`, a repository path) at
-that merge whose first cell matches `idPattern` whole and that links the same pull request. A link
-(read inside one cell, with no bracket in its label or target) whose target ends in `/pull/<number>` links that number whatever its label (`#<number>`, the bare
-number or text), unless the label is another number; a link whose target names no pull request
-links only through a `#<number>` label. Every first-parent commit is read; a merge that no row links is counted as
-`unregistered`, one that several rows link as `ambiguous`; nothing is guessed. A delivery may have
-several merges (a package delivered in parts).
+` (#<number>)` and whose first word (the text before the first space) is an event identifier that
+`idPattern` matches whole: that word is the delivery. Every first-parent commit is read; a merge
+whose first word names no delivery is counted as `unregistered`; nothing is guessed.
+`subjectDelivery(subject, idPattern)` gives the delivery one subject names, or `null`. A delivery
+may have several merges (a package delivered in parts under one ID).
 
 ### Work windows: `readWorkWindows(repository, { sessions, merges, main, observedAt, stream })`
 
@@ -217,7 +215,9 @@ gives (`attribution` units may name `delivery`, `cut`, `role` and `run`).
 
 ## Report: `buildReport`, `renderReport`, `writeReport`, `selectStream`
 
-The report (format `temrax-observation-report/1`) is built from one stream's analysis. It is
+The report (format `temrax-observation-report/2`; version 2 drops `run.merges.ambiguous` and the
+gap `merges_ambiguous` of version 1, since a merge subject names at most one delivery) is built
+from one stream's analysis. It is
 English and uses fixed identifiers for every section, state and gap (record 0014 decision 11); a
 display per locale is a later phase. It holds identifiers and counts only: delivery, cut, role,
 adapter and model identifiers as the journal's schema admits them; a run is named
@@ -238,7 +238,7 @@ is `null`, never zero.
 | Section      | Content                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |
 | ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `journal`    | lines read, `refusedLines`, `duplicateEvents`, `conflictingEventIds`, `otherStreamEntries`                                                                                                                                                                                                                                                                                                                                                                                                |
-| `run`        | what the run that wrote the report observed (or `null`): the collector's status, source files read and refused by adapter, sessions placed and unplaced, merges delivered, unregistered and ambiguous, `routerResultsAwaitingBinding`                                                                                                                                                                                                                                                     |
+| `run`        | what the run that wrote the report observed (or `null`): the collector's status, source files read and refused by adapter, sessions placed and unplaced, merges delivered and unregistered, `routerResultsAwaitingBinding`                                                                                                                                                                                                                                                                |
 | `figures`    | `costPerCheckedDelivery` and `fullCostPerSuccessfulDelivery` (`state`, deliveries divided by, `perDelivery`, `total`, and `coverage`: the summed deliveries complete and incomplete, those whose cost is unknown (`costUnknown`), and their gap events, each counted once by its event id; `partial` when a valuation gap, an incomplete delivery or a delivery of unknown cost stands beside the figure); `unattributed` with the gap events that name no delivery; `supersededAttempts` |
 | `deliveries` | per delivery: `state` (`checked`, `not_checked`) with the predicate's reasons, `origin`, `cost`, cost by part and shares, seconds by phase, waiting by reason, open spans, time shares, `interventions` (`unknown` when none is recorded, else by class), coverage (expected sources, gap events, session gap events, per run)                                                                                                                                                            |
 | `spec`       | `cuts` (runs, role time, usage, amendments, deliveries, coverage) and `origins` (deliveries by `cut`, `no_spec`, `unknown`, `conflicting`)                                                                                                                                                                                                                                                                                                                                                |
@@ -246,20 +246,20 @@ is `null`, never zero.
 
 Named gaps, each with its records and, where it applies, its adapter or key:
 
-| Gap id                                                      | Meaning                                                                                                            |
-| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
-| `journal_lines_refused`, `conflicting_event_ids`            | journal lines the reader refused; event ids that name different content (left out whole)                           |
-| `other_stream_entries`                                      | entries of the other stream, excluded                                                                              |
-| `source_gap`                                                | a gap event of an adapter, by `dimension/reason`                                                                   |
-| `probe_gate_cost`                                           | the router's probe gates, whose cost result version 1 does not record                                              |
-| `valuation_gap`, `model_not_in_catalog`                     | usage without amount by reason; usage of a model the price catalog does not list, by model (never a guessed price) |
-| `usage_without_basis`                                       | usage of an adapter whose granularity the analysis does not know                                                   |
-| `time_not_recorded`                                         | a part (`review`, `qa`, `verification`, `gate`) without any span of its phase: its time share is unknown           |
-| `cost_not_recorded`                                         | `verification` and `gate`, which have no cost source                                                               |
-| `interventions_not_recorded`                                | deliveries without any intervention record                                                                         |
-| `origin_unknown`, `missing_cut`                             | deliveries without an origin record; gap events of a missing cut                                                   |
-| `router_results_awaiting_binding`, `sessions_unplaced`      | from the run: router results not journaled yet; client sessions not in a worktree of the repository                |
-| `merges_unregistered`, `merges_ambiguous`, `source_refused` | from the run: merges no registry row or several rows link; source files refused before their adapter (link, bound) |
+| Gap id                                                 | Meaning                                                                                                            |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `journal_lines_refused`, `conflicting_event_ids`       | journal lines the reader refused; event ids that name different content (left out whole)                           |
+| `other_stream_entries`                                 | entries of the other stream, excluded                                                                              |
+| `source_gap`                                           | a gap event of an adapter, by `dimension/reason`                                                                   |
+| `probe_gate_cost`                                      | the router's probe gates, whose cost result version 1 does not record                                              |
+| `valuation_gap`, `model_not_in_catalog`                | usage without amount by reason; usage of a model the price catalog does not list, by model (never a guessed price) |
+| `usage_without_basis`                                  | usage of an adapter whose granularity the analysis does not know                                                   |
+| `time_not_recorded`                                    | a part (`review`, `qa`, `verification`, `gate`) without any span of its phase: its time share is unknown           |
+| `cost_not_recorded`                                    | `verification` and `gate`, which have no cost source                                                               |
+| `interventions_not_recorded`                           | deliveries without any intervention record                                                                         |
+| `origin_unknown`, `missing_cut`                        | deliveries without an origin record; gap events of a missing cut                                                   |
+| `router_results_awaiting_binding`, `sessions_unplaced` | from the run: router results not journaled yet; client sessions not in a worktree of the repository                |
+| `merges_unregistered`, `source_refused`                | from the run: merges whose subject names no delivery; source files refused before their adapter (link, bound)      |
 
 `renderReport(report)` gives English Markdown with every identifier in backticks: an exact amount
 in full, a range rounded outward to cents, an upper bound as `≤`, an unknown as `` `unknown` ``.

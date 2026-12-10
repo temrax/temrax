@@ -230,13 +230,17 @@ so it would count no delivery of Temrax as checked.
 
 **The measurement line of a pull request.** Every pull request carries the measurement line of the
 template. Its observer part comes from `temrax observe` of the tool clone of the current pin, run
-after the merge (a delivery exists only once its merge is on `main` and its package row links the
-pull request) and before the package's worktree is removed (client sessions are placed only in
-current worktrees):
+after the merge (a delivery exists only once its merge is on `main` with the package ID as the
+first word of its subject) and before the package's worktree is removed (client sessions are
+placed only in current worktrees). A pin before the change that reads the delivery from the merge
+subject still joins merges to rows of the frozen [package list](packages.md), so it counts every
+later merge as unregistered until the pin is raised. The pattern covers the IDs of the form
+`M7.4d`, `M7.R` and `CI-10`:
 
 ```text
 node <pinned clone>/packages/cli/src/main.ts observe --repository <main checkout, pulled>
-     --root <observation folder outside every checkout> --delivery-pattern '^M[0-9]+\.[0-9]+$'
+     --root <observation folder outside every checkout>
+     --delivery-pattern '^(?:M[0-9]+\.[0-9A-Z]+[a-z]?|[A-Z]+[0-9]*[a-z]?(?:-[A-Z0-9]+[a-z]?)*)$'
      --router-results <folder of pinned review results> [--router-results <folder> ...]
      --expect claude-transcript|codex-rollout --expect router-result
 ```

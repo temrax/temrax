@@ -126,7 +126,7 @@ The nine bounded contexts are Evidence, Routing, Review, Merge governance, Obser
 - **stage** — A component's position in Temrax's own development. The progression is `built`, `accepted`, `observing`, `required`. A component can also be `suspended`.
 - **stage plan** — Records each component's stage and the date, evidence and decision for a change.
 - **maturity** — The README's display of a component's development stage.
-- **package status** — Status in the [startup package list](delivery/packages.md), which tracks claims and merges while packages follow the startup procedure. An open row becomes `in_progress` with its draft claim and `delivered` when the delivery pull request merges.
+- **package status** — Status of a package in the [startup package list](delivery/packages.md), the frozen record of the packages up to 2026-12-10: `open`, `in_progress` or `delivered`. A later package has no row: the state of its pull request is its status, and its package ID is the first word of the pull request title, and so of its merge subject on `main`, where the observer reads the delivery from.
 - **register state** — State in the contract-based register. Once packages follow DEFINE and SHIP, a clear proposal becomes `READY` when its contract lands on main. SHIP marks the package register row `DONE` in the delivery pull request, starting with its first commit.
 - **report state** — The worker reports `finished`, `owner_needed` or `blocked` for its assignment, independently of either package life cycle.
 - **initial setup** — The first delivery package establishing the repository scaffold and development workflow.
