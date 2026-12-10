@@ -116,13 +116,21 @@ a report: records alone decide. A report that fails after its record was written
 the newest, and the next round with its scope. `temrax review run` takes `--repository` (the bare
 repository of `vcs-local`), `--pull-request`, `--repository-name` (`owner/name`), `--role`,
 `--authors` (the declaration file), `--prompt-file` and `--result`, and optionally `--answer`,
-`--operation`, `--first-role`, `--locale`, `--route`, `--read-confinement` and the client options of
+`--probe-record`, `--operation`, `--first-role`, `--locale`, `--route`, `--read-confinement` and the client options of
 `route`.
 
 Base and head come from the adapter's request (`vcs.read`). The configuration comes from the base
 commit only, as for the assignment; there is no `--config-dir`. The command reads only the router,
 models, review and merge governance sections, so a base whose version-5 file holds only those is
 enough (REQ-PROD-002).
+
+`--probe-record` writes the probe record of the round's job with `route`'s own function, so both
+paths give one form: `schemaVersion` 1, the read confinement, the probes and the probes that threw.
+It is written for every job that ran, a blocked one included, after `--result` and `--answer` and
+before the record store; a round without a job writes none. The file is checked with the other
+output files before anything runs: a relative path, an existing file or a path that another output
+option names refuses. A file that appears at the path while the job runs is never replaced: the write
+fails (exit 4) with the result file written and the record store unchanged.
 
 The exit codes are those of `route`: 0 the answer passes, or observing; 1 a domain block; 2 a blocked
 job, a refused write or a failed report; 3 a refusal before any job (an option, the configuration or
