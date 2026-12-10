@@ -177,10 +177,18 @@ register wording comes with row M7.5b, together with REQ-VERIFY-020 as decision 
   practically fails. Or a rule pull request amends REQ-VERIFY-024 before row M7.5. Either way the
   scaffold record and its digest keep their meaning.
 - **Other tree** (B moved): the server computes the scaffold again. The confirmation carries over
-  only under REQ-VERIFY-020 as written: groups, members, fixed obligations, contract and profile
-  equal, and no test impact of the base changes. Otherwise the run refuses `confirmation_stale` and
+  only under REQ-VERIFY-020: groups, members, fixed obligations and contract equal, and no test
+  impact of the base changes. Otherwise the run refuses `confirmation_stale` and
   the pull request leaves the queue. At tier 1 practically every base move has test impact, so this
   means a new confirmation and a new enqueue each time; row M7.4 counts how often it would happen.
+
+**The selection, not the environment** (owner decision 2026-12-10, variant C; REQ-VERIFY-020 and
+REQ-VERIFY-024 as amended). The confirmation binds the selection: the groups with their members and
+fixed obligations, the decisions and the contract. The run binds its own environment: the scaffolds
+correspond, and a confirmation transfers, whatever environment profile and case inventory the
+architect's host had; the server's approval and green record name the server's own profile. So
+correspondence compares the scaffolds without the merge commit, the profile and the inventory
+([verify contracts](verify-contracts.md), "The server's reading of a confirmation").
 
 **One contract per pull request.** Plan binding, green record, gate input and decision each carry
 one package and one contract digest ([verify contracts](verify-contracts.md), [gate](gate.md)). So
