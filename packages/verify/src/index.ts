@@ -253,5 +253,11 @@ export {
   storeMessage,
   type PublishedGovernanceStore,
 } from './governance-store.ts';
-export { chooseConfirmation, serverApproval, type StoredConfirmation } from './server-plan.ts';
+export {
+  chooseConfirmation,
+  planServerRun,
+  serverApproval,
+  type ServerRun,
+  type StoredConfirmation,
+} from './server-plan.ts';
 export { writeReadOnlyTree } from './read-only-tree.ts';

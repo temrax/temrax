@@ -2,9 +2,11 @@
 // confirmation P uses for a pull request head, and the server's own approval for the group commit
 // that V runs under. Both are pure: P reads the published approvals and asks Git for ancestry, and
 // G derives the same approval from P's plan and V's case inventory to compare it with V's.
-import type { PlanApprovalV2, PlanScaffold } from '@temrax/schema/verify';
+import type { BasePlan, PlanApprovalV2, PlanBinding, PlanScaffold } from '@temrax/schema/verify';
 import { recordDigest } from './canonical.ts';
+import { planScaffold } from './plan.ts';
 import { VerifyRefusal } from './refusal.ts';
+import { transferConfirmation, type Confirmed, type TransferCondition } from './transfer.ts';
 
 /** A stored confirmation with its digest. */
 export interface StoredConfirmation {
@@ -74,4 +76,70 @@ export function serverApproval(
     approvedAt: run.plannedAt,
     subject: { base: scaffold.binding.base, head: run.head, tree: scaffold.binding.tree },
   };
+}
+
+/** What P decides for the run before V starts. */
+export type ServerRun =
+  | {
+      readonly outcome: 'run';
+      /** `correspondence`: the confirmed base and tree; `transfer`: the base moved. */
+      readonly path: 'correspondence' | 'transfer';
+      /** The groups V runs, sorted. */
+      readonly groups: readonly string[];
+      /** The identities of their steps in the server's base plan, sorted, each once. */
+      readonly obligations: readonly string[];
+    }
+  | {
+      readonly outcome: 'confirmation_stale';
+      readonly reason: TransferCondition | 'scaffold_changed';
+    }
+  | { readonly outcome: 'configuration_changed' };
+
+/**
+ * P's decision for the group commit (the M7.6 design note, section 2): with the confirmed subject's
+ * base and tree, V runs the groups the confirmation runs, and a server base plan other than the
+ * confirmed one is stale before V runs (the scaffolds could not correspond); with another tree the
+ * D-7 transfer test decides before V, on a scaffold with no cases counted (it compares none), and
+ * V runs every group. G repeats both after V, with V's inventory.
+ */
+export function planServerRun(
+  confirmed: Confirmed,
+  server: { readonly binding: PlanBinding; readonly basePlan: BasePlan },
+): ServerRun {
+  const { approval } = confirmed;
+  const sameTree =
+    approval.subject.base === server.binding.base && approval.subject.tree === server.binding.tree;
+  const stepsOf = (groups: readonly string[]) =>
+    [
+      ...new Set(
+        server.basePlan.groups
+          .filter((group) => groups.includes(group.group))
+          .flatMap((group) => group.steps),
+      ),
+    ].sort();
+  if (sameTree) {
+    if (recordDigest(server.basePlan) !== recordDigest(confirmed.basePlan))
+      return { outcome: 'confirmation_stale', reason: 'scaffold_changed' };
+    const groups = approval.decisions
+      .filter((decision) => decision.decision === 'run')
+      .map((decision) => decision.group)
+      .sort();
+    return { outcome: 'run', path: 'correspondence', groups, obligations: stepsOf(groups) };
+  }
+  const scaffold = planScaffold({
+    binding: server.binding,
+    basePlan: server.basePlan,
+    // No cases counted yet (V counts them): zero per group, which the transfer test never compares.
+    inventory: {
+      total: 0,
+      kinds: [],
+      groups: server.basePlan.groups.map((group) => ({ group: group.group, cases: 0 })),
+    },
+  });
+  const transfer = transferConfirmation(confirmed, { scaffold, basePlan: server.basePlan });
+  if (transfer.outcome === 'configuration_changed') return transfer;
+  if (transfer.outcome === 'confirmation_stale')
+    return { outcome: 'confirmation_stale', reason: transfer.condition };
+  const groups = server.basePlan.groups.map((group) => group.group).sort();
+  return { outcome: 'run', path: 'transfer', groups, obligations: stepsOf(groups) };
 }

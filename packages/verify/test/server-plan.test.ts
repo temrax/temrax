@@ -7,15 +7,19 @@ import { canonicalText } from '../src/canonical.ts';
 import type { PlanApprovalV2 } from '@temrax/schema/verify';
 import { parseVerifyRecord } from '@temrax/schema/verify';
 import {
+  basePlan,
   chooseConfirmation,
+  planBinding,
   planScaffold,
+  planServerRun,
   recordDigest,
   serverApproval,
   VerifyRefusal,
+  type AdapterGroup,
   type StoredConfirmation,
 } from '../src/index.ts';
-import { approvalOf, toyWorld } from './support/approved.ts';
-import { toyInventory } from './support/world.ts';
+import { approvalOf, decisions, toyWorld } from './support/approved.ts';
+import { testStep, toyGroups, toyInventory } from './support/world.ts';
 
 const B = 'b'.repeat(40);
 const OLD = 'a'.repeat(40);
@@ -129,5 +133,107 @@ test('server approval: a version-2 team approval of the server scaffold, the sam
         run,
       ),
     (error: unknown) => error instanceof VerifyRefusal && error.code === 'invalid_plan',
+  );
+});
+
+// ---- P's decision before V ---------------------------------------------------------------------
+
+async function planWorld(t: import('node:test').TestContext) {
+  const world = await toyWorld(t);
+  const confirmedOf = (choices: Readonly<Record<string, 'run' | 'exclude'>> = {}) => {
+    const approval: PlanApprovalV2 = {
+      ...approvalOf(world.scaffold, {
+        mode: 'team',
+        decisions: decisions(world.scaffold, choices),
+      }),
+      schemaVersion: 2,
+      approver: { role: 'architect', profile: 'toy-architect' },
+      subject: {
+        base: world.scaffold.binding.base,
+        head: world.head,
+        tree: world.scaffold.binding.tree,
+      },
+    };
+    return { approval, scaffold: world.scaffold, basePlan: world.plan };
+  };
+  const server = (
+    options: {
+      base?: string;
+      tree?: string;
+      groups?: readonly AdapterGroup[];
+      configuration?: string;
+    } = {},
+  ) => {
+    const plan = basePlan({
+      base: options.base ?? world.plan.base,
+      configuration: {
+        digest: options.configuration ?? world.plan.configuration,
+        unknownPolicy: world.plan.unknownPolicy,
+      },
+      adapter: world.plan.adapter,
+      changed: world.plan.changed,
+      unknown: world.plan.unknown,
+      groups: options.groups ?? toyGroups(),
+    });
+    const binding = planBinding({
+      head: 'a'.repeat(40),
+      tree: options.tree ?? world.scaffold.binding.tree,
+      base: options.base ?? world.scaffold.binding.base,
+      contract: world.contract,
+      profile: world.scaffold.binding.profile,
+      basePlan: plan,
+    });
+    return { binding, basePlan: plan };
+  };
+  return { world, confirmedOf, server };
+}
+
+const stepsOfGroups = (plan: import('@temrax/schema/verify').BasePlan, groups: readonly string[]) =>
+  [
+    ...new Set(
+      plan.groups.filter((group) => groups.includes(group.group)).flatMap((group) => group.steps),
+    ),
+  ].sort();
+
+test('plan: the confirmed base and tree run the confirmed groups; another base plan is stale before V', async (t) => {
+  const { confirmedOf, server } = await planWorld(t);
+  const same = server();
+  const excluded = planServerRun(confirmedOf({ 'toy-beta': 'exclude' }), same);
+  assert.deepEqual(excluded, {
+    outcome: 'run',
+    path: 'correspondence',
+    groups: ['toy-alpha', 'toy-build'],
+    obligations: stepsOfGroups(same.basePlan, ['toy-alpha', 'toy-build']),
+  });
+  // The same base and tree with another base plan (a group more): the scaffolds cannot correspond.
+  const more = server({
+    groups: [...toyGroups(), { group: 'toy-gamma', steps: [testStep('toy/test/gamma.test.ts')] }],
+  });
+  assert.deepEqual(planServerRun(confirmedOf(), more), {
+    outcome: 'confirmation_stale',
+    reason: 'scaffold_changed',
+  });
+});
+
+test('plan: a moved base transfers and runs every group; an excluded group or a moved rule does not', async (t) => {
+  const { world, confirmedOf, server } = await planWorld(t);
+  const moved = server({ base: world.ancestor, tree: 'e'.repeat(40) });
+  const transfer = planServerRun(confirmedOf(), moved);
+  assert.deepEqual(transfer, {
+    outcome: 'run',
+    path: 'transfer',
+    groups: ['toy-alpha', 'toy-beta', 'toy-build'],
+    obligations: stepsOfGroups(moved.basePlan, ['toy-alpha', 'toy-beta', 'toy-build']),
+  });
+  assert.deepEqual(planServerRun(confirmedOf({ 'toy-beta': 'exclude' }), moved), {
+    outcome: 'confirmation_stale',
+    reason: 'group_excluded',
+  });
+  assert.deepEqual(
+    planServerRun(
+      confirmedOf(),
+      server({ base: world.ancestor, tree: 'e'.repeat(40), configuration: 'f'.repeat(64) }),
+    ),
+    { outcome: 'configuration_changed' },
   );
 });
