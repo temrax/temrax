@@ -49,7 +49,11 @@ const WIDE_DEADLINE_MS = 60_000;
 // How long a caller takes nothing. It is longer than SHORT_DEADLINE_MS, so the hold without a stop
 // request (claim 2) is the twin of the deadline case (claim 3).
 const HOLD_MS = 2_500;
+// The short deadline's floor. A deadline case gives its workloads STARTUP_FACTOR times the start-up
+// measured just before it, when that is more: a machine that starts processes slowly moves the
+// deadline, not the outcome.
 const SHORT_DEADLINE_MS = 2_000;
+const STARTUP_FACTOR = 3;
 // The launch must leave the short deadline this much time, or the workload never gets to write.
 const SHORT_DEADLINE_LEAD_MS = 1_000;
 // The last part of a hold in which a waiting workload makes no progress at all.
@@ -341,6 +345,21 @@ async function launch(
   };
   return { job, ticket, taken, expected };
 }
+/** How long a launch of the large workload takes on this machine until it is ready. */
+async function measuredStartup(t: TestContext): Promise<number> {
+  const from = Date.now();
+  const subject = await launch(t, LARGE, WIDE_DEADLINE_MS);
+  const took = Date.now() - from;
+  await settle(subject.ticket);
+  return took;
+}
+/** A deadline that leaves `lead` after STARTUP_FACTOR times the measured start-up, at least `floor`. */
+async function deadlineAfterStartup(t: TestContext, floor: number, lead: number): Promise<number> {
+  const startup = await measuredStartup(t);
+  const deadline = Math.max(floor, STARTUP_FACTOR * startup + lead);
+  t.diagnostic(`start-up ${startup} ms, deadline ${deadline} ms`);
+  return deadline;
+}
 const expectedTotal = (subject: Subject) =>
   subject.expected.stdout.length + subject.expected.stderr.length;
 
@@ -535,22 +554,23 @@ test(
   'the deadline ends the wait for a caller that takes nothing, and not before it: the end is confirmed incomplete (claim 3)',
   { skip, timeout: TEST_TIMEOUT_MS },
   async (t) => {
+    const shortDeadline = await deadlineAfterStartup(t, SHORT_DEADLINE_MS, SHORT_DEADLINE_LEAD_MS);
     const launchedFrom = Date.now();
-    const subject = await launch(t, LARGE, SHORT_DEADLINE_MS);
+    const subject = await launch(t, LARGE, shortDeadline);
     assert.ok(
-      Date.now() - launchedFrom <= SHORT_DEADLINE_MS - SHORT_DEADLINE_LEAD_MS,
+      Date.now() - launchedFrom <= shortDeadline - SHORT_DEADLINE_LEAD_MS,
       'precondition: the workload is ready well before the deadline',
     );
     letWorkloadWrite(subject.job);
-    const observed = holdCallerUntilEnd(subject.ticket, SHORT_DEADLINE_MS + STOP_TO_END_LIMIT_MS);
+    const observed = holdCallerUntilEnd(subject.ticket, shortDeadline + STOP_TO_END_LIMIT_MS);
     assert.ok(
       observed,
       'at the deadline the end is confirmed while the caller still takes nothing',
     );
     const endedAfter = observed.at - launchedFrom;
     assert.ok(
-      endedAfter >= SHORT_DEADLINE_MS - CLOCK_SLACK_MS,
-      `the end came ${endedAfter} ms after the start, before the deadline of ${SHORT_DEADLINE_MS} ms`,
+      endedAfter >= shortDeadline - CLOCK_SLACK_MS,
+      `the end came ${endedAfter} ms after the start, before the deadline of ${shortDeadline} ms`,
     );
     const state = confirmedEnd(observed.state);
     await assertDroppedAndCounted(subject, state);
@@ -597,9 +617,10 @@ test(
   'through nativeExecution an end confirmed with incomplete output refuses with output-incomplete, while under the same deadline and pause a small output returns whole (claim 4)',
   { skip, timeout: TEST_TIMEOUT_MS },
   async (t) => {
+    const lasts = await deadlineAfterStartup(t, NATIVE_DEADLINE_MS, NATIVE_READY_LEAD_MS);
     const large = executionJob(t);
     const small = executionJob(t);
-    const deadline = Date.now() + NATIVE_DEADLINE_MS;
+    const deadline = Date.now() + lasts;
     const largeRun = run(
       nativeExecution(large.slot)({ ...workloadExecution(large, LARGE), deadline }),
     );

@@ -143,13 +143,18 @@ test(
   linux,
   async (t) => {
     const folder = folderOf(t);
-    // While Node reads nothing for two seconds, the workload cannot have written its 8 MiB.
+    // Node reads nothing from the first byte on. The two seconds of the pause count only from when
+    // the workload has begun its 8 MiB, so the keeper meets a full destination during all of
+    // them, and the workload cannot have written its output by their end.
+    let beganWhileBlocked: boolean | undefined;
     let writtenWhileBlocked: boolean | undefined;
     const job = launch(folder, { stdout: 8 * MiB, stderr: 256 * 1024 }, 120000, () => {
+      beganWhileBlocked = block(20000, () => existsSync(join(folder, 'expected.json')));
       block(2000);
       writtenWhileBlocked = existsSync(join(folder, 'written'));
     });
     const state = await job.end();
+    assert.equal(beganWhileBlocked, true);
     assert.equal(writtenWhileBlocked, false);
     assert.deepEqual(
       { exit: state.exitCode, output: state.output, lost: state.lostBytes },
@@ -191,16 +196,39 @@ test(
   },
 );
 
+/**
+ * How long the 8 MiB workload takes on this machine from its launch until it begins to write, with
+ * a caller that reads promptly.
+ */
+async function writeStart(t: TestContext): Promise<number> {
+  const folder = folderOf(t);
+  const from = Date.now();
+  const job = launch(folder, { stdout: 8 * MiB, stderr: 0 }, 120000, () => {});
+  await until(() => existsSync(join(folder, 'expected.json')), Boolean);
+  const took = Date.now() - from;
+  await job.end();
+  return took;
+}
+
 test(
   'the deadline ends the wait for a caller that reads nothing, and the loss is counted',
   linux,
   async (t) => {
+    // The deadline leaves the workload three times its measured start, and at least two seconds,
+    // to begin its 8 MiB: a busy machine moves the deadline, not the outcome.
+    const deadline = Math.max(2000, 3 * (await writeStart(t)) + 1000);
     const folder = folderOf(t);
+    const from = Date.now();
+    let began: number | undefined;
     let endedWhileBlocked: boolean | undefined;
-    const job = launch(folder, { stdout: 8 * MiB, stderr: 0 }, 2000, () => {
-      endedWhileBlocked = block(20000, () => receipt(job.slot));
+    const job = launch(folder, { stdout: 8 * MiB, stderr: 0 }, deadline, () => {
+      if (block(deadline + 5000, () => existsSync(join(folder, 'expected.json'))))
+        began = Date.now() - from;
+      endedWhileBlocked = block(deadline + 20000, () => receipt(job.slot));
     });
     const state = await job.end();
+    t.diagnostic(`deadline ${deadline} ms; the workload began to write after ${began} ms`);
+    assert.ok(began !== undefined && began < deadline, 'the workload began before the deadline');
     assert.equal(endedWhileBlocked, true);
     assert.equal(state.output, 'incomplete');
     assert.ok(state.lostBytes > 0, String(state.lostBytes));
