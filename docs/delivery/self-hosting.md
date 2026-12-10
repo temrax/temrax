@@ -1444,6 +1444,9 @@ The configuration and the stage records stay: the loader of `pin-9` reads them. 
   its output names no `views`;
 - a pinned review on Windows needs the remembered Codex qualification moved aside before its start
   again;
+- the observer reads the frozen package list again, so deliveries merged after the move to the merge
+  subject count as unregistered;
+- `temrax review run --probe-record` is gone again;
 - the records written meanwhile stay readable, since `pin-10` writes the versions `pin-9` reads.
 
 The return is reviewed through `pin-10`, the pin of its base, and submitted through the launcher,
