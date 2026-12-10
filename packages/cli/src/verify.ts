@@ -104,7 +104,7 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   approve: APPROVING,
   // The architect's confirmation of the merge predicted for a pull request's head (stage 1b).
   confirm: { ...APPROVING, '--head': 'value' },
-  // Whether such a confirmation is stored, as the gate launcher asks before the enqueue.
+  // Whether such a confirmation is stored: the question for the gate launcher before the enqueue.
   [CONFIRMATION]: {
     '--repository': 'value',
     '--base': 'value',

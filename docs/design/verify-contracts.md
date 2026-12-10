@@ -78,7 +78,7 @@ head are its parents. Beyond version 1's rules:
 
 `temrax verify confirm` writes it in the architect's own session, never in the implementer's, into
 the base's approval store. `temrax verify confirmation` answers whether one is stored for a subject
-and a contract digest; the gate launcher asks it before the enqueue. Which server scaffold such a
+and a contract digest, for the gate launcher to ask before the enqueue (a later row). Which server scaffold such a
 confirmation covers in the queue run (the correspondence rule) and when it carries over to a moved
 base (REQ-VERIFY-020 as decision D-7 reads it) come with rows M7.5b and M7.6.
 

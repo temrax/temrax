@@ -58,12 +58,6 @@ import { regularFileOf } from './queue-gate/v3/tree.ts';
 //        --contract <file> --green <digest> --tool <dir> [--preceding-tool <dir>] [--git <file>]
 //        [--gh <file>]
 //
-// The confirmation (stage 1b, REQ-VERIFY-024): the architect confirms the merge predicted for the
-// head with `temrax verify confirm` in the architect's own session; the launcher only asks the pinned
-// `temrax verify confirmation` whether one is stored for the base tip, the expected head, their
-// merge's tree and the contract, and records the answer. While the gate observes, a missing
-// confirmation is a reason in the line and stops nothing.
-//
 // The launcher builds the gate's argument list itself; nothing the caller supplies is passed
 // through. Exit codes: 3 refused before any write; otherwise the exit of the submit (0 enqueued or
 // nothing to change, 1 a text or account hit the search list, 2 refused or blocked).
@@ -732,78 +726,8 @@ export function publishRecords(
   }
 }
 
-/** The pinned tool's file that holds `temrax verify confirmation`; a pin without it answers none. */
-export const CONFIRMATION_COMMAND_PATH = 'packages/cli/src/verify-confirm.ts';
-
-/** What the pinned `temrax verify confirmation` answered for the head, or why it did not answer. */
-export type ConfirmationCheck =
-  | { readonly status: 'confirmed'; readonly approvals: readonly string[] }
-  | { readonly status: 'missing'; readonly reason: string }
-  | { readonly status: 'pin_unsupported' }
-  | { readonly status: 'failed'; readonly refusal: string | null };
-
-/** The argument list of the pinned `temrax verify confirmation`, built here from checked values. */
-export function confirmationArguments(input: LauncherInput, prepared: Prepared): string[] {
-  return [
-    join(prepared.tool, 'packages', 'cli', 'src', 'main.ts'),
-    'verify',
-    'confirmation',
-    '--repository',
-    input.repository,
-    '--base',
-    prepared.base,
-    '--head',
-    input.expectedHead,
-    '--contract',
-    input.contract,
-    '--git',
-    input.git,
-  ];
-}
-
-/** Runs the pinned confirmation query: its exit and its last output line, read as JSON. */
-export function runPinnedConfirmation(argv: readonly string[], tool: string): GateRun {
-  return runPinnedGate(argv, tool);
-}
-
-/**
- * Asks the pinned tool whether the head's predicted merge is confirmed. Never throws: in this stage
- * what it answers is recorded and does not stop the enqueue.
- */
-export function checkConfirmation(
-  input: LauncherInput,
-  prepared: Prepared,
-  run: (argv: readonly string[], tool: string) => GateRun,
-): ConfirmationCheck {
-  const has = gitRun({ ...input, repository: prepared.tool }, [
-    'cat-file',
-    '-e',
-    `${prepared.pin.commit}:${CONFIRMATION_COMMAND_PATH}`,
-  ]);
-  if (has.status !== 0) return { status: 'pin_unsupported' };
-  const answer = run(confirmationArguments(input, prepared), prepared.tool);
-  const line = isRecord(answer.line) ? answer.line : {};
-  const approvals = line.approvals;
-  if (
-    answer.exit === 0 &&
-    line.outcome === 'confirmed' &&
-    Array.isArray(approvals) &&
-    approvals.length > 0 &&
-    approvals.every((digest) => typeof digest === 'string' && DIGEST.test(digest))
-  )
-    return { status: 'confirmed', approvals: approvals as string[] };
-  if (answer.exit === 1 && line.outcome === 'unconfirmed' && typeof line.reason === 'string')
-    return { status: 'missing', reason: line.reason };
-  return {
-    status: 'failed',
-    refusal: typeof line.refusal === 'string' ? line.refusal : null,
-  };
-}
-
 export interface LauncherSeams extends GhSeams {
   runGate(argv: readonly string[], tool: string): GateRun;
-  /** Runs the pinned confirmation query; the pinned tool's by default. */
-  runConfirmation?(argv: readonly string[], tool: string): GateRun;
   /** Runs the pinned records command; the pinned tool's by default. */
   runRecords?(argv: readonly string[], tool: string): RecordsRun;
   /** Writes the launcher's one output line. */
@@ -834,7 +758,6 @@ export function launch(
     return 3;
   }
   let gate: GateRun | null = null;
-  let confirmation: ConfirmationCheck | null = null;
   let records: Publication | null = null;
   const argv = gateArguments(input, prepared, target.repository);
   const record = {
@@ -853,11 +776,6 @@ export function launch(
         base: prepared.base,
         run: () => {
           gate = seams.runGate(argv, prepared.tool);
-          confirmation = checkConfirmation(
-            input,
-            prepared,
-            seams.runConfirmation ?? runPinnedConfirmation,
-          );
           records = publishRecords(
             input,
             prepared,
@@ -873,13 +791,12 @@ export function launch(
       launcher: 'submit_refused',
       ...record,
       gate,
-      confirmation,
       records,
       message: printable(error.message),
     });
     return 2;
   }
-  seams.line({ launcher: 'submitted', ...record, gate, confirmation, records, submit });
+  seams.line({ launcher: 'submitted', ...record, gate, records, submit });
   return submit;
 }
 
