@@ -345,8 +345,8 @@ from the candidate's word:
 - **Before the enqueue.** The launcher applies the same class: for such a head it runs the
   preliminary judgement with the preceding pin's tool clone, which stays on the host, instead of
   refusing `pin_unknown` or `pin_unsupported` for B's pin. For any other head it refuses as today.
-- **Precondition.** Both pins have the full check: the raise needs two pins with it (`pin-10` and
-  `pin-11`). Without a good preceding pin, merges stay blocked
+- **Precondition.** Both pins have the full check: the raise needs the first two pins that carry it.
+  Without a good preceding pin, merges stay blocked
   ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 6).
 
 Row M7.3c builds the class and proves the multi-file repair pair (with and without a good pin).
