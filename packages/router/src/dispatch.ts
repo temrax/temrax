@@ -118,15 +118,6 @@ export interface ProbeException {
 
 export const PROBE_MESSAGE_LIMIT = 500;
 
-// The deny rules one attempt's client did not receive: the host paths, as the read confinement
-// names them, that were missing when the attempt started. Host paths, so a caller records them
-// only in a form that names none (`review run` and `route` record a role per path).
-export interface DenyLeftOut {
-  readonly channel: string;
-  readonly billing: Billing;
-  readonly paths: readonly string[];
-}
-
 export interface DispatchResult {
   readonly status: 'finished' | 'stopped';
   readonly route: Route;
@@ -149,9 +140,6 @@ export interface DispatchResult {
   readonly text: string | null;
   // Every profile probe of the job that threw, in order.
   readonly probeExceptions: readonly ProbeException[];
-  // Every attempt whose client received fewer deny rules than its read confinement names, because
-  // those host paths did not exist when it started, in attempt order.
-  readonly denyLeftOut: readonly DenyLeftOut[];
   // The view, request and omissions every attempt of the job was bound to.
   readonly binding: ViewBinding;
 }
@@ -357,7 +345,6 @@ export async function dispatch(
 
   const attempts: AttemptRecord[] = [];
   const switches: Switch[] = [];
-  const denyLeftOut: DenyLeftOut[] = [];
   const stopped = (cause: DispatchResult['cause']): DispatchResult => ({
     status: 'stopped',
     route,
@@ -367,7 +354,6 @@ export async function dispatch(
     cause,
     text: null,
     probeExceptions,
-    denyLeftOut,
     binding: bound.binding,
   });
 
@@ -464,8 +450,6 @@ export async function dispatch(
       viewSha256: bound.binding.viewSha256,
       requestSha256: bound.binding.requestSha256,
     });
-    if (reported.denyLeftOut !== undefined && reported.denyLeftOut.length > 0)
-      denyLeftOut.push({ channel: adapter.id, billing, paths: [...reported.denyLeftOut] });
     // The adapter stopped before a step that could have passed the budget.
     if (billing === 'api' && reported.budgetReached === true) return stopped('budget');
 
@@ -488,7 +472,6 @@ export async function dispatch(
         cause: null,
         text: clean(reported.text),
         probeExceptions,
-        denyLeftOut,
         binding: bound.binding,
       };
     if (action === 'stop') return stopped(null);

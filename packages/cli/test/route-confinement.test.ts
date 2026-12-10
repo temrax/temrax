@@ -5,6 +5,8 @@
 // listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
@@ -19,7 +21,7 @@ import type { World } from './support/world.ts';
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
 const DAY = 86_400_000;
 
-const config = (router: Record<string, unknown> = {}) => ({
+const config = (router: Record<string, unknown> = {}, top: Record<string, unknown> = {}) => ({
   schemaVersion: 4,
   router: {
     route: 'subscription-only',
@@ -38,10 +40,15 @@ const config = (router: Record<string, unknown> = {}) => ({
     },
   ],
   credentials: { names: [] },
+  ...top,
 });
 
-function setup(t: test.TestContext, router: Record<string, unknown> = {}) {
-  const world = makeWorld(t, { config: config(router) });
+function setup(
+  t: test.TestContext,
+  router: Record<string, unknown> = {},
+  top: Record<string, unknown> = {},
+) {
+  const world = makeWorld(t, { config: config(router, top) });
   const stub = codexStub(join(world.root, 'codex'), { answer: 'VERDICT: APPROVE' });
   const codexHome = join(world.root, 'codex-home');
   let job = 0;
@@ -80,7 +87,7 @@ function setup(t: test.TestContext, router: Record<string, unknown> = {}) {
       record: JSON.parse(readFileSync(record, 'utf8')) as {
         readConfinement: string;
         probes: { qualification: string | null; passed: boolean }[];
-        denyLeftOut: { channel: string; billing: string; roles: string[] }[];
+        deny: { leftOut: string[]; missing: string[] };
       },
     };
   };
@@ -130,7 +137,7 @@ const probeFolder = (world: World, path: string) =>
   dirname(dirname(path)) === placesOf(world.home).checkouts;
 
 test(
-  'every deny path a Codex attempt receives exists as it starts, on a remembered qualification too; a missing one is left out and recorded by its role',
+  'every deny path a Codex attempt receives exists as it starts, on a remembered qualification too; a missing key file is left out and recorded by its role',
   compiledToyOptions(),
   async (t) => {
     const { world, stub, route } = setup(t);
@@ -153,15 +160,46 @@ test(
       assert.ok(call.denied.some((entry) => entry.path === world.repository));
       assert.ok(!call.denied.some((entry) => entry.path === keyFile));
     }
-    const leftOut = [{ channel: 'codex-cli', billing: 'subscription', roles: ['key-file'] }];
-    assert.deepEqual(first.record.denyLeftOut, leftOut);
-    assert.deepEqual(second.record.denyLeftOut, leftOut);
+    const leftOut = { leftOut: ['key-file'], missing: [] };
+    assert.deepEqual(first.record.deny, leftOut);
+    assert.deepEqual(second.record.deny, leftOut);
     // The twin: with a key file the rule on it reaches the client and nothing is left out.
     writeFileSync(keyFile, '');
     const third = await route();
-    assert.deepEqual(third.record.denyLeftOut, []);
+    assert.deepEqual(third.record.deny, { leftOut: [], missing: [] });
     const [review] = stub.exec().slice(3);
     assert.ok(review!.denied.some((entry) => entry.path === keyFile && entry.exists));
+  },
+);
+
+test(
+  'a configured deny path that does not exist refuses the job before any client starts; its twin that exists is denied',
+  compiledToyOptions(),
+  async (t) => {
+    // A path below the system's temporary folder that no one creates.
+    const absent = join(tmpdir(), `temrax-route-confinement-absent-${randomUUID()}`);
+    const security = (denyPaths: string[]) => ({
+      security: { exclude: [], secretPatterns: [], readProfile: { denyPaths, allowedTools: [] } },
+    });
+    const refused = setup(t, {}, security([absent]));
+    const job = await refused.route();
+    assert.equal(job.exit, EXIT.jobBlocked);
+    assert.deepEqual(job.record.deny, { leftOut: ['key-file'], missing: ['configured'] });
+    assert.deepEqual(job.record.probes, []);
+    assert.equal(refused.stub.exec().length, 0);
+    const result = JSON.parse(readFileSync(join(refused.world.root, 'result-1.json'), 'utf8')) as {
+      status: string;
+      cause: string;
+    };
+    assert.deepEqual([result.status, result.cause], ['blocked', 'deny_path_missing']);
+    const present = join(refused.world.root, 'configured-deny');
+    mkdirSync(present);
+    const twin = setup(t, {}, security([present]));
+    const passed = await twin.route();
+    assert.equal(passed.exit, EXIT.passed);
+    assert.deepEqual(passed.record.deny, { leftOut: ['key-file'], missing: [] });
+    for (const call of twin.stub.exec())
+      assert.ok(call.denied.some((entry) => entry.path === present && entry.exists));
   },
 );
 
@@ -235,9 +273,7 @@ test(
       );
       assert.ok(profile.includes(`${JSON.stringify(join(codexHome, 'auth.json'))}="deny"`));
       assert.ok(!profile.includes(JSON.stringify(placesOf(world.home).keyFile)));
-      assert.deepEqual(job.record.denyLeftOut, [
-        { channel: 'codex-cli', billing: 'subscription', roles: ['key-file'] },
-      ]);
+      assert.deepEqual(job.record.deny, { leftOut: ['key-file'], missing: [] });
       assert.equal(readdirSync(placesOf(world.home).state).includes('qualifications'), false);
     }
   },

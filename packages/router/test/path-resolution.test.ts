@@ -79,7 +79,8 @@ for (const scenario of ['live', 'abort', 'deadline', 'unconfirmed'] as const) {
   test(
     'path resolution preserves job controls and stops before another path: ' + scenario,
     async (t) => {
-      // A deny path that exists: the client is handed only those (codex-deny-paths.test.ts).
+      // A deny path that exists: the adapter refuses an attempt with a missing one
+      // (codex-deny-paths.test.ts).
       const denied = mkdtempSync(join(tmpdir(), 'temrax-path-resolution-'));
       t.after(() => rmSync(denied, { recursive: true, force: true }));
       const abort = new AbortController();

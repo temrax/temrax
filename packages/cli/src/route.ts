@@ -8,7 +8,7 @@ import type { ModelProfile, ProbeException, ResultHead, Route } from '@temrax/ro
 import type { Result } from '@temrax/schema';
 import type { Host } from './host.ts';
 import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
-import type { DenyLeftOutEntry } from './job-run.ts';
+import type { DenyEvidence } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -213,7 +213,7 @@ function summary(
   answerWritten: boolean,
   probes: readonly JobProbeEntry[],
   probeExceptions: readonly ProbeException[],
-  denyLeftOut: readonly DenyLeftOutEntry[],
+  deny: DenyEvidence,
 ) {
   return {
     command: 'route',
@@ -232,21 +232,21 @@ function summary(
     probeRecord: request.probeRecordFile,
     probes,
     probeExceptions,
-    denyLeftOut,
+    deny,
   };
 }
 
 // The probe record of a job: the probe record of `probeRecordText` with every probe that threw
-// instead of answering, with its message, after the probes, and every attempt whose client did not
-// receive a deny rule because its path was missing, by role.
+// instead of answering, with its message, after the probes, and the deny paths that did not exist
+// as the job started, by role.
 export function jobProbeRecordText(
   probes: readonly JobProbeEntry[],
   readConfinement: ReadConfinement,
   probeExceptions: readonly ProbeException[],
-  denyLeftOut: readonly DenyLeftOutEntry[],
+  deny: DenyEvidence,
 ): string {
   const record = JSON.parse(probeRecordText(probes, readConfinement)) as Record<string, unknown>;
-  return `${JSON.stringify({ ...record, probeExceptions, denyLeftOut }, null, 2)}\n`;
+  return `${JSON.stringify({ ...record, probeExceptions, deny }, null, 2)}\n`;
 }
 
 // Writes the probe record of a job to a new file. `route` and `review run` share it, so both give
@@ -257,13 +257,13 @@ export function writeJobProbeRecord(
   job: {
     readonly probes: readonly JobProbeEntry[];
     readonly probeExceptions: readonly ProbeException[];
-    readonly denyLeftOut: readonly DenyLeftOutEntry[];
+    readonly deny: DenyEvidence;
   },
   readConfinement: ReadConfinement,
 ): void {
   writeFileSync(
     file,
-    jobProbeRecordText(job.probes, readConfinement, job.probeExceptions, job.denyLeftOut),
+    jobProbeRecordText(job.probes, readConfinement, job.probeExceptions, job.deny),
     { flag: 'wx' },
   );
 }
@@ -302,7 +302,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     prompt: request.prompt,
   });
   const codexJob = codexJobSettings(config, host.home, places, settings);
-  const { result, text, probes, probeExceptions, denyLeftOut } = await runBoundJob(
+  const { result, text, probes, probeExceptions, deny } = await runBoundJob(
     host,
     places,
     settings,
@@ -327,11 +327,11 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
   if (request.probeRecordFile !== null)
     writeJobProbeRecord(
       request.probeRecordFile,
-      { probes, probeExceptions, denyLeftOut },
+      { probes, probeExceptions, deny },
       codexJob.confinement.kind,
     );
   host.write(
-    JSON.stringify(summary(result, request, answerWritten, probes, probeExceptions, denyLeftOut)),
+    JSON.stringify(summary(result, request, answerWritten, probes, probeExceptions, deny)),
   );
   return resultExit(result);
 }

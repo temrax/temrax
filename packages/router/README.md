@@ -180,20 +180,20 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   hooks, browsers, computer use, sub-agents, memories, and the image tools, whose viewer reads a
   file in the client's own process); Codex 0.167.1 still offers its
   agent-collaboration tools, and a call to one fails the profile probe.
-- **Deny paths exist when an attempt starts:** the Codex adapter hands its client a deny rule only
-  for a path that exists as the attempt starts (the `strict` deny paths and the `non-strict`
-  credential files alike). On a missing path the process-isolation backend of Codex 0.167.1
-  creates the missing parents, and on some Windows builds its sandbox then refuses every command,
-  so the reviewer reads nothing. A missing path is left out rather than refused: it holds nothing
-  to read, and under `strict` the allow-list still refuses it should it appear during the attempt,
-  as the probe's outside canary, which no rule names, shows; under `non-strict` the credential list
-  is a best effort anyway. A path counts as missing only when the host answers that no such file or
-  folder exists, and only for a path the host and the client read alike; any other path keeps its
-  rule. Each attempt reports what it left out (`AttemptReport.denyLeftOut`), dispatch and `runJob`
-  hand it on (`denyLeftOut`), and the CLI records it by role (`key-file`, `probe-folder`, …), never
-  by path, in the probe record and its output line. So a host without a key file still reviews, and
-  the CLI creates its probe folders before any attempt, so a job that starts on a remembered
-  qualification denies an existing canary folder too.
+- **Deny paths exist when an attempt starts:** every deny path the Codex adapter hands its client
+  (the `strict` deny paths, or the `non-strict` credential files) must exist as the attempt starts;
+  otherwise the adapter refuses the attempt before the client starts (`invalid_response` with the
+  detail `DENY_PATH_MISSING`). On a missing path the process-isolation backend of Codex 0.167.1
+  creates the missing parents, and on some Windows builds its sandbox then refuses every command, so
+  the reviewer would read nothing; and leaving the rule out could matter for a path that appears
+  inside a readable root during the call. A path counts as missing only when the host answers that
+  no such file or folder exists (`denyPathMissing`), and only for a path the host and the client
+  read alike; the look-ups run under the attempt's abort and deadline. The caller therefore names
+  only paths that exist: the CLI creates the job's probe folders before any attempt, leaves out a
+  missing key file (it lies in the Temrax folder, outside every readable root, and a host on the
+  subscription has none) and, under `non-strict`, a missing credential file, and refuses a job with
+  any other missing deny path with cause `deny_path_missing`. It records both by role (`key-file`,
+  `configured`, …), never by path, in the probe record and its output line (`deny`).
 - **Profile probe:** before the first start of each CLI adapter in a job, `cli.probe` must return
   true; a missing probe, `false` or an exception stops the job with cause `probe_failed` before any
   start. An exception is not dropped: `probeExceptions` of the dispatch result and of `runJob`

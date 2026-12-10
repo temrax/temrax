@@ -339,7 +339,8 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
 });
 
 test('codex-cli: the non-strict confinement runs the read-only profile with the named credentials denied', async (t) => {
-  // Credential files that exist, as the client is handed only those (codex-deny-paths.test.ts).
+  // Credential files that exist: the adapter refuses an attempt with a missing one
+  // (codex-deny-paths.test.ts).
   const root = mkdtempSync(join(tmpdir(), 'temrax-codex-credentials-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const credentials = [join(root, 'keys.env'), join(root, 'auth.json')];
@@ -354,7 +355,6 @@ test('codex-cli: the non-strict confinement runs the read-only profile with the 
   });
   const result = await adapter.attempt(request({ model: 'example-gpt-large' }));
   assert.equal(result.outcome, 'completed');
-  assert.equal(result.denyLeftOut, undefined);
   assert.deepEqual(
     h.commands[1]!.args,
     codexArgs(WORKDIR, 'example-gpt-large', 'high', codexNonStrictConfig(credentials)),

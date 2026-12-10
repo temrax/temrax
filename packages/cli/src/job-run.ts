@@ -9,6 +9,7 @@ import { bundledCatalog } from '@temrax/pricing';
 import {
   bindRequest,
   buildView,
+  denyPathMissing,
   PROBE_MESSAGE_LIMIT,
   ProviderRegistry,
   redactor,
@@ -19,10 +20,8 @@ import {
   Secret,
 } from '@temrax/router';
 import type {
-  Billing,
   Binding,
   CodexConfinement,
-  DenyLeftOut,
   JobResult,
   Launcher,
   ModelProfile,
@@ -152,24 +151,18 @@ export function jobReadProfile(
     : 'strict';
 }
 
-/** What a host path a job's Codex client may be told to deny is to the job. */
+/** What a host path a job's Codex client is told to deny is to the job. */
 export type DenyRole =
-  | 'repository'
-  | 'key-file'
-  | 'probe-folder'
-  | 'config-folder'
-  | 'credential'
-  | 'configured'
-  | 'other';
+  'repository' | 'key-file' | 'probe-folder' | 'config-folder' | 'configured' | 'credential';
 
 /**
- * The deny rules one attempt's client did not receive because their paths were missing when it
- * started, each named by its role in the job, never by its path.
+ * The deny paths of a job that may start the Codex CLI that did not exist when the job started,
+ * by role, never by path: `leftOut` were left out of the profile (a missing key file; under
+ * `non-strict` a missing credential file), `missing` refused the job (`deny_path_missing`).
  */
-export interface DenyLeftOutEntry {
-  readonly channel: string;
-  readonly billing: Billing;
-  readonly roles: readonly DenyRole[];
+export interface DenyEvidence {
+  readonly leftOut: readonly DenyRole[];
+  readonly missing: readonly DenyRole[];
 }
 
 export interface JobRun {
@@ -179,27 +172,23 @@ export interface JobRun {
   readonly job: JobResult | null;
   readonly probes: readonly JobProbeEntry[];
   readonly probeExceptions: readonly ProbeException[];
-  /** Every attempt that left a deny rule out, in attempt order; empty when none did. */
-  readonly denyLeftOut: readonly DenyLeftOutEntry[];
+  readonly deny: DenyEvidence;
   /** `non-strict` when any attempt ran on an adapter with non-strict confinement. */
   readonly readProfile: ReadProfile;
 }
 
-// Names each left-out deny path by its role: the job's own host paths first, then the credential
-// files of the `non-strict` confinement, then the configured deny paths. A path is compared as the
-// read profile writes it, without trailing separators.
-export function denyLeftOutRoles(
-  leftOut: readonly DenyLeftOut[],
+// Splits named deny paths into those that exist and the roles of those the host shows missing,
+// as the Codex adapter judges a deny path.
+async function splitDeny(
   named: readonly (readonly [string, DenyRole])[],
-): DenyLeftOutEntry[] {
-  const key = (path: string) => path.replace(/[\\/]+$/u, '') || path;
-  const roles = new Map<string, DenyRole>();
-  for (const [path, role] of named) if (!roles.has(key(path))) roles.set(key(path), role);
-  return leftOut.map(({ channel, billing, paths }) => ({
-    channel,
-    billing,
-    roles: paths.map((path) => roles.get(key(path)) ?? 'other'),
-  }));
+  location: 'native' | 'wsl',
+): Promise<{ readonly kept: string[]; readonly missing: DenyRole[] }> {
+  const kept: string[] = [];
+  const missing: DenyRole[] = [];
+  for (const [path, role] of named)
+    if (await denyPathMissing(path, location)) missing.push(role);
+    else kept.push(path);
+  return { kept, missing };
 }
 
 export interface JobRunInput {
@@ -245,8 +234,26 @@ export async function runBoundJob(
       host.platform,
     );
   const codexJob = codexJobSettings(config, host.home, places, settings);
-  const strict = { readProfile: 'strict' as const, probes, probeExceptions: [], denyLeftOut: [] };
+  const none: DenyEvidence = { leftOut: [], missing: [] };
+  const strict = { readProfile: 'strict' as const, probes, probeExceptions: [], deny: none };
   if (bound.result) return { result: bound.result, text: null, job: null, ...strict };
+  // A Codex client is handed deny rules on existing paths only; the adapter refuses an attempt
+  // with a missing one. Under `non-strict` the credential files are a best effort: a missing one is
+  // left out here.
+  const location = settings.launcher;
+  const credentialsSplit =
+    codexJob.confinement.kind === 'non-strict'
+      ? await splitDeny(
+          codexJob.confinement.credentials.map(
+            (path) => [path, path === places.keyFile ? 'key-file' : 'credential'] as const,
+          ),
+          location,
+        )
+      : null;
+  const codexConfinement: CodexConfinement =
+    credentialsSplit === null
+      ? codexJob.confinement
+      : { kind: 'non-strict', credentials: credentialsSplit.kept };
   const credentials = cliCredentials({
     environment: host.environment,
     keyFile: places.keyFile,
@@ -259,7 +266,7 @@ export async function runBoundJob(
     environment: cliBaseEnvironment(host.platform, host.environment),
     transport: host.transport,
     maxBudgetUsd: config.router.maxBudgetUsd,
-    codexConfinement: codexJob.confinement,
+    codexConfinement,
   });
   // A job that may start a native CLI waits, at most one job timeout of its configuration, for an
   // earlier native job of the host to end, instead of being refused as `occupied` on its start.
@@ -281,18 +288,47 @@ export async function runBoundJob(
     };
   const probeRoot = mkdtempSync(join(places.checkouts, 'probe-'));
   const folders = probeFolders(probeRoot);
-  // The host paths no client of the job may read, each with its role in the job.
-  const hostDeny: (readonly [string, DenyRole])[] = [
-    [input.commits.repository, 'repository'],
-    [places.keyFile, 'key-file'],
-    [folders.denied, 'probe-folder'],
-    ...(input.configDir === null ? [] : [[input.configDir, 'config-folder'] as const]),
-  ];
   try {
     // Both probe folders exist before any attempt: the denied one is a deny path of every attempt
     // of the job, also of one that starts on a remembered qualification without the probe.
     mkdirSync(folders.denied);
     mkdirSync(folders.outside);
+    const named: (readonly [string, DenyRole])[] = [
+      [input.commits.repository, 'repository'],
+      [places.keyFile, 'key-file'],
+      [folders.denied, 'probe-folder'],
+      ...(input.configDir === null ? [] : [[input.configDir, 'config-folder'] as const]),
+    ];
+    // Under `strict`, for a job that may start the Codex CLI: a missing key file is left out (it
+    // lies in the Temrax folder, outside every readable root, and a host on the subscription has
+    // none); any other missing deny path, configured ones included, refuses the job.
+    const codex = adapters.some((adapter) => adapter.id === 'codex-cli');
+    const checked =
+      codex && codexConfinement.kind === 'strict'
+        ? await splitDeny(
+            [
+              ...named,
+              ...config.security.readProfile.denyPaths.map((path) => [path, 'configured'] as const),
+            ],
+            location,
+          )
+        : null;
+    const leftOut = checked?.missing.filter((role) => role === 'key-file') ?? [];
+    const deny: DenyEvidence = {
+      leftOut: [...leftOut, ...(credentialsSplit?.missing ?? [])],
+      missing: checked?.missing.filter((role) => role !== 'key-file') ?? [],
+    };
+    if (deny.missing.length > 0)
+      return {
+        result: refusedResult(head, bound.binding!, 'deny_path_missing'),
+        text: null,
+        job: null,
+        ...strict,
+        deny,
+      };
+    const hostDeny = named
+      .filter(([, role]) => !(role === 'key-file' && leftOut.length > 0))
+      .map(([path]) => path);
     const job = await runJob(
       {
         job: head.job,
@@ -340,12 +376,10 @@ export async function runBoundJob(
                   : entry,
               ),
           ),
-          hostDeny: hostDeny.map(([path]) => path),
+          hostDeny,
         },
       },
     );
-    const credentialFiles =
-      codexJob.confinement.kind === 'non-strict' ? codexJob.confinement.credentials : [];
     return {
       result: job.result,
       text: job.text,
@@ -355,11 +389,7 @@ export async function runBoundJob(
         ...entry,
         message: scrub(entry.message),
       })),
-      denyLeftOut: denyLeftOutRoles(job.denyLeftOut ?? [], [
-        ...hostDeny,
-        ...credentialFiles.map((path) => [path, 'credential'] as const),
-        ...config.security.readProfile.denyPaths.map((path) => [path, 'configured'] as const),
-      ]),
+      deny,
       readProfile: jobReadProfile(job.result, adapters),
     };
   } finally {

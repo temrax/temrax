@@ -11,7 +11,6 @@ export { dispatch, PROBE_MESSAGE_LIMIT } from './dispatch.ts';
 export type {
   AttemptRecord,
   CliRelease,
-  DenyLeftOut,
   DispatchContext,
   DispatchRequest,
   DispatchResult,
@@ -53,6 +52,8 @@ export {
   codexCliProvider,
   codexConfig,
   codexNonStrictConfig,
+  DENY_PATH_MISSING,
+  denyPathMissing,
   CODEX_EFFORTS,
   GLOB_DEPTH,
   LOGIN_STATUS,

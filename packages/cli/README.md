@@ -146,7 +146,9 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    checks and trace and forgets any pass of its key. Under `non-strict` the Codex CLI starts without
    a probe in the client's own read-only mode: the whole file system readable, nothing written, no
    network, and a fixed deny list of credential files as a best effort (Temrax's key file, the job's
-   Codex login and the user's own when it is another file, the home's Claude login when present). Claim 5 does not hold for such a job.
+   Codex login and the user's own when it is another file, the home's Claude login; each only when
+   it exists, a missing key file or job login recorded in `deny.leftOut`). Claim 5 does not hold for
+   such a job.
    The Claude CLI is probed per job under either profile.
 
 7. **Dispatch and result**: the router runs the job under the configuration's limits and writes
@@ -170,7 +172,13 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    answer and probe record files are checked before the job: new, different files in existing
    folders, else nothing starts (`output_exists`, `invalid_option`, `output_folder_missing`).
    Denied host paths of every CLI reviewer: the repository, the key file, the probe's denied folder
-   and the configuration folder.
+   and the configuration folder. The job creates both probe folders before any attempt. For a job
+   that may start the Codex CLI under `strict`, every deny path must exist as the job starts, as the
+   Codex adapter requires: a missing key file is left out (it lies in the Temrax folder, outside
+   every readable root), and any other missing deny path, a configured one included, blocks the job
+   with cause `deny_path_missing` before any call. The probe record and the output line name both
+   in `deny`, by role and never by path: `leftOut` (`key-file`, `credential`) and `missing`
+   (`repository`, `probe-folder`, `config-folder`, `configured`).
 
    **The shared native job directory.** Every native CLI job of the host, from any installation,
    runs in the one job directory `<home>/.temrax/state/slots/native`, and the supervisor refuses a
@@ -185,7 +193,8 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
 
 The output line: `command`, `exit`, `job`, `status`, `cause` (blocked), `verdictLine` and
 `findings` (review) or `reportState` (role), `result`, `answer`, `probeRecord`, `probes` (the
-entries of the probe record) and `probeExceptions` (the probes that threw).
+entries of the probe record), `probeExceptions` (the probes that threw) and `deny` (as in the
+probe record).
 
 `--operation qa` is refused (`qa_not_available`): the generated read profile has no write tools in
 this phase, so a writing job cannot run end to end through a CLI. The router library keeps `qa`.

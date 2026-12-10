@@ -1,11 +1,12 @@
-// Counter-test of the deny-path rule of the Codex CLI adapter: a deny path of the read confinement
-// reaches the client's permission profile only when it exists on the host as the attempt starts;
-// every other path is left out of the profile and named, in deny-list order, in the attempt
-// report's `denyLeftOut`, and through the job API per attempt. The oracle here was written from the
-// rule's text alone, without reading the adapter's check or its own tests: it walks each path down
-// from the test's temporary folder, one name at a time, with `lstatSync` and `readdirSync`, and the
-// permission argument is read with a parser of its own. Seeded draws plant trees of folders, files,
-// missing leaves, missing branches and paths below a regular file, and draw deny lists from them.
+// Counter-test of the deny-path rule of the Codex CLI adapter: before it starts its client, the
+// adapter checks every path of the deny list in use. When one does not exist on the host as the
+// attempt starts, the attempt is refused before any launch (`invalid_response` with the detail
+// `DENY_PATH_MISSING`); when all exist, the client's permission profile denies exactly those paths
+// in deny-list order. The oracle here was written from the rule's text alone, without reading the
+// adapter's check or its own tests: it walks each path down from the test's temporary folder, one
+// name at a time, with `lstatSync` and `readdirSync`, and the permission argument is read with a
+// parser of its own. Seeded draws plant trees of folders, files, missing leaves, missing branches
+// and paths below a regular file, and draw deny lists from them.
 import assert from 'node:assert/strict';
 import {
   lstatSync,
@@ -20,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { isAbsolute, join, relative, sep } from 'node:path';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
-import { ProviderRegistry, runJob } from '../src/index.ts';
+import { DENY_PATH_MISSING, ProviderRegistry, runJob } from '../src/index.ts';
 import type {
   AttemptReport,
   AttemptRequest,
@@ -95,6 +96,7 @@ const LISTS_PER_SEED = 6;
 
 type Kind = 'folder' | 'file' | 'missing leaf' | 'missing branch' | 'below a file';
 const EXISTING: readonly Kind[] = ['folder', 'file'];
+const MISSING: readonly Kind[] = ['missing leaf', 'missing branch', 'below a file'];
 
 interface Entry {
   readonly path: string;
@@ -177,11 +179,9 @@ function presentOnHost(root: string, path: string): boolean {
   return true;
 }
 
-function split(root: string, deny: readonly string[]) {
-  return {
-    kept: deny.filter((path) => presentOnHost(root, path)),
-    leftOut: deny.filter((path) => !presentOnHost(root, path)),
-  };
+// The attempt runs only when every path of the list in use names something on the host.
+function allPresent(root: string, deny: readonly string[]): boolean {
+  return deny.every((path) => presentOnHost(root, path));
 }
 
 // The oracle agrees with how the tree was planted.
@@ -348,24 +348,35 @@ function attemptRequest(deny: readonly string[]): AttemptRequest {
   };
 }
 
-function checkLeftOut(report: AttemptReport, leftOut: readonly string[], label: string): void {
-  if (leftOut.length === 0)
-    assert.ok(!Object.hasOwn(report, 'denyLeftOut'), `${label}: no denyLeftOut key`);
-  else assert.deepEqual(report.denyLeftOut, leftOut, `${label}: denyLeftOut`);
-}
-
-// The client's deny entries are the oracle's kept paths, none of them missing on the host.
-function checkHanded(
-  root: string,
-  command: ProcessCommand,
-  profile: Profile,
-  kept: readonly string[],
+// A refusal before any launch: no command reached the launcher, not even the login check.
+function checkRefused(
+  report: AttemptReport,
+  commands: readonly ProcessCommand[],
   label: string,
 ): void {
-  const handed = clientDeny(command, profile);
-  assert.deepEqual(handed, kept, `${label}: deny entries handed to the client`);
+  assert.equal(report.outcome, 'invalid_response', `${label}: outcome`);
+  assert.equal(report.detail, DENY_PATH_MISSING, `${label}: detail`);
+  assert.equal(commands.length, 0, `${label}: commands launched`);
+  assert.ok(!Object.hasOwn(report, 'denyLeftOut'), `${label}: no denyLeftOut key`);
+}
+
+// A run: the login check and the `exec` launch, whose profile denies exactly `deny`, in order,
+// none of it missing on the host.
+function checkRan(
+  root: string,
+  report: AttemptReport,
+  commands: readonly ProcessCommand[],
+  profile: Profile,
+  deny: readonly string[],
+  label: string,
+): void {
+  assert.equal(report.outcome, 'completed', `${label}: outcome`);
+  assert.equal(commands.length, 2, `${label}: commands launched`);
+  const handed = clientDeny(commands[1]!, profile);
+  assert.deepEqual(handed, deny, `${label}: deny entries handed to the client`);
   for (const path of handed)
     assert.ok(presentOnHost(root, path), `${label}: ${path} handed to the client but missing`);
+  assert.ok(!Object.hasOwn(report, 'denyLeftOut'), `${label}: no denyLeftOut key`);
 }
 
 const shown = (root: string, paths: readonly string[]) =>
@@ -373,9 +384,11 @@ const shown = (root: string, paths: readonly string[]) =>
 
 // ---- The cases ----
 
-test('Gegenprobe, deny paths, strict: seeded trees hand the client exactly the existing paths and report the missing ones in order', async (t) => {
+test('Gegenprobe, deny paths, strict: seeded lists run with exactly their paths when all exist and are refused before any launch otherwise', async (t) => {
   const root = ownFolder(t);
-  let mixedBoth = 0;
+  let refused = 0;
+  let mixedRefused = 0;
+  let run = 0;
   for (const seed of SEEDS) {
     const random = seeded(seed);
     const entries = plantTree(random, join(root, `seed-${seed}`));
@@ -384,22 +397,28 @@ test('Gegenprobe, deny paths, strict: seeded trees hand the client exactly the e
       const deny = draw(random, entries, MODES[index % MODES.length]!).map((entry) => entry.path);
       const confinement: CodexConfinement | undefined =
         random.below(2) === 0 ? undefined : { kind: 'strict' };
-      const expected = split(root, deny);
-      if (expected.kept.length > 0 && expected.leftOut.length > 0) mixedBoth += 1;
+      const runs = allPresent(root, deny);
       const label = `seed ${seed}, list ${index} ${shown(root, deny)}`;
       const h = codexAdapter(answers(), confinement);
       const report = await h.adapter.attempt(attemptRequest(deny));
-      assert.equal(report.outcome, 'completed', label);
-      assert.equal(h.commands.length, 2, label);
-      checkHanded(root, h.commands[1]!, 'temrax_review', expected.kept, label);
-      checkLeftOut(report, expected.leftOut, label);
+      if (runs) {
+        run += 1;
+        checkRan(root, report, h.commands, 'temrax_review', deny, label);
+      } else {
+        refused += 1;
+        if (deny.some((path) => presentOnHost(root, path))) mixedRefused += 1;
+        checkRefused(report, h.commands, label);
+      }
     }
   }
-  assert.ok(mixedBoth >= SEEDS.length, `lists with kept and left-out paths: ${mixedBoth}`);
+  assert.ok(run >= SEEDS.length && refused >= SEEDS.length, `run ${run}, refused ${refused}`);
+  assert.ok(mixedRefused > 0, 'a refused list that also holds existing paths');
 });
 
-test('Gegenprobe, deny paths, non-strict: the credentials follow the same split and the strict deny list is neither passed nor reported', async (t) => {
+test('Gegenprobe, deny paths, non-strict: the credentials decide alike, and the strict deny list neither refuses nor reaches the client', async (t) => {
   const root = ownFolder(t);
+  let refused = 0;
+  let run = 0;
   for (const seed of SEEDS) {
     const random = seeded(seed * 31 + 5);
     const base = join(root, `seed-${seed}`);
@@ -413,14 +432,17 @@ test('Gegenprobe, deny paths, non-strict: the credentials follow the same split 
         ...[1, 2, 3].map((part) => join(base, `strict-only-${index}-${part}`, 'leaf')),
         ...entries.map((entry) => entry.path).filter((path) => !credentials.includes(path)),
       ]);
-      const expected = split(root, credentials);
+      assert.ok(!allPresent(root, strictOnly), 'the strict list holds missing paths');
       const label = `seed ${seed}, list ${index} ${shown(root, credentials)}`;
       const h = codexAdapter(answers(), { kind: 'non-strict', credentials });
       const report = await h.adapter.attempt(attemptRequest(strictOnly));
-      assert.equal(report.outcome, 'completed', label);
-      assert.equal(h.commands.length, 2, label);
-      checkHanded(root, h.commands[1]!, 'temrax_read_only', expected.kept, label);
-      checkLeftOut(report, expected.leftOut, label);
+      if (allPresent(root, credentials)) {
+        run += 1;
+        checkRan(root, report, h.commands, 'temrax_read_only', credentials, label);
+      } else {
+        refused += 1;
+        checkRefused(report, h.commands, label);
+      }
       for (const command of h.commands)
         for (const arg of command.args)
           for (const path of strictOnly)
@@ -430,6 +452,7 @@ test('Gegenprobe, deny paths, non-strict: the credentials follow the same split 
             );
     }
   }
+  assert.ok(run >= SEEDS.length && refused >= SEEDS.length, `run ${run}, refused ${refused}`);
 });
 
 const CONFINEMENTS: readonly {
@@ -452,7 +475,35 @@ const CONFINEMENTS: readonly {
   },
 ];
 
-test('Gegenprobe, deny paths: existence is judged at each attempt start, so a path created or removed between two attempts changes the split', async (t) => {
+test('Gegenprobe, deny paths: each kind of missing path refuses on its own, at any place in the list', async (t) => {
+  const root = ownFolder(t);
+  for (const confinement of CONFINEMENTS) {
+    const random = seeded(confinement.name.length * 101);
+    const entries = plantTree(random, join(root, confinement.name));
+    checkOracle(root, entries);
+    const present = entries.filter((entry) => EXISTING.includes(entry.kind));
+    for (const kind of MISSING)
+      for (const missing of entries.filter((entry) => entry.kind === kind)) {
+        const others = random.shuffled(present).slice(0, 1 + random.below(present.length));
+        const place = random.below(others.length + 1);
+        const deny = [
+          ...others.slice(0, place).map((entry) => entry.path),
+          missing.path,
+          ...others.slice(place).map((entry) => entry.path),
+        ];
+        const label = `${confinement.name}, ${kind} at ${place} ${shown(root, deny)}`;
+        assert.equal(allPresent(root, deny), false, `${label}: oracle`);
+        const h = codexAdapter(answers(), confinement.confine(deny));
+        checkRefused(
+          await h.adapter.attempt(attemptRequest(confinement.strictDeny(deny))),
+          h.commands,
+          label,
+        );
+      }
+  }
+});
+
+test('Gegenprobe, deny paths: existence is judged at each attempt start, so a path created between two attempts lets the second run and a path removed refuses it', async (t) => {
   const root = ownFolder(t);
   for (const confinement of CONFINEMENTS) {
     const base = join(root, confinement.name);
@@ -463,77 +514,48 @@ test('Gegenprobe, deny paths: existence is judged at each attempt start, so a pa
     writeFileSync(gone, 'invented\n');
     const later = join(base, 'later.txt');
     const laterBranch = join(base, 'later-folder', 'inner');
-    const never = join(base, 'never', 'there');
-    const deny = [stable, later, gone, laterBranch, never];
-    const h = codexAdapter([...answers(), ...answers()], confinement.confine(deny));
-    const request = attemptRequest(confinement.strictDeny(deny));
 
-    const first = split(root, deny);
-    assert.deepEqual(first, { kept: [stable, gone], leftOut: [later, laterBranch, never] });
-    const one = await h.adapter.attempt(request);
-    assert.equal(one.outcome, 'completed', confinement.name);
-    checkHanded(root, h.commands[1]!, confinement.profile, first.kept, `${confinement.name} first`);
-    checkLeftOut(one, first.leftOut, `${confinement.name} first`);
-
+    // Created between the attempts: the first is refused, the second runs.
+    const created = [stable, later, laterBranch];
+    const grows = codexAdapter(answers(), confinement.confine(created));
+    const growing = attemptRequest(confinement.strictDeny(created));
+    assert.equal(allPresent(root, created), false);
+    checkRefused(await grows.adapter.attempt(growing), grows.commands, `${confinement.name} first`);
     writeFileSync(later, 'invented\n');
     mkdirSync(laterBranch, { recursive: true });
-    rmSync(gone);
-
-    const second = split(root, deny);
-    assert.deepEqual(second, { kept: [stable, later, laterBranch], leftOut: [gone, never] });
-    const two = await h.adapter.attempt(request);
-    assert.equal(two.outcome, 'completed', confinement.name);
-    assert.equal(h.commands.length, 4, confinement.name);
-    checkHanded(
+    assert.equal(allPresent(root, created), true);
+    checkRan(
       root,
-      h.commands[3]!,
+      await grows.adapter.attempt(growing),
+      grows.commands,
       confinement.profile,
-      second.kept,
+      created,
       `${confinement.name} second`,
     );
-    checkLeftOut(two, second.leftOut, `${confinement.name} second`);
-  }
-});
 
-test('Gegenprobe, deny paths: a failed login and a failed thread carry the same left-out list as a completed attempt', async (t) => {
-  const root = ownFolder(t);
-  for (const confinement of CONFINEMENTS) {
-    const random = seeded(confinement.name.length * 101);
-    const entries = plantTree(random, join(root, confinement.name));
-    checkOracle(root, entries);
-    const deny = random.shuffled(entries.map((entry) => entry.path));
-    const expected = split(root, deny);
-    assert.ok(expected.kept.length > 0 && expected.leftOut.length > 0);
-    const request = attemptRequest(confinement.strictDeny(deny));
-
-    const login = codexAdapter(
-      [ran('', { code: 1, stderr: 'Not logged in' })],
-      confinement.confine(deny),
-    );
-    const refused = await login.adapter.attempt(request);
-    assert.equal(refused.outcome, 'authentication_failed', confinement.name);
-    assert.equal(login.commands.length, 1, `${confinement.name}: no inference started`);
-    checkLeftOut(refused, expected.leftOut, `${confinement.name} failed login`);
-
-    const thread = codexAdapter(
-      [ran('Logged in using ChatGPT'), ran(codexStream('failed'), { code: 1 })],
-      confinement.confine(deny),
-    );
-    const failed = await thread.adapter.attempt(request);
-    assert.notEqual(failed.outcome, 'completed', confinement.name);
-    assert.equal(thread.commands.length, 2, confinement.name);
-    checkHanded(
+    // Removed between the attempts: the first runs, the second is refused.
+    const removed = [gone, stable];
+    const shrinks = codexAdapter(answers(), confinement.confine(removed));
+    const shrinking = attemptRequest(confinement.strictDeny(removed));
+    assert.equal(allPresent(root, removed), true);
+    checkRan(
       root,
-      thread.commands[1]!,
+      await shrinks.adapter.attempt(shrinking),
+      shrinks.commands,
       confinement.profile,
-      expected.kept,
-      `${confinement.name} failed thread`,
+      removed,
+      `${confinement.name} before removal`,
     );
-    checkLeftOut(failed, expected.leftOut, `${confinement.name} failed thread`);
+    rmSync(gone);
+    assert.equal(allPresent(root, removed), false);
+    const after = await shrinks.adapter.attempt(shrinking);
+    assert.equal(after.outcome, 'invalid_response', `${confinement.name} after removal`);
+    assert.equal(after.detail, DENY_PATH_MISSING, `${confinement.name} after removal`);
+    assert.equal(shrinks.commands.length, 2, `${confinement.name}: no launch after removal`);
   }
 });
 
-test('Gegenprobe, deny paths, job API: the job names the left-out paths per attempt and the probe sees the full list', async (t) => {
+test('Gegenprobe, deny paths, job API: a missing host deny path blocks the job before any launch, its twin finishes, and the probe sees the full list', async (t) => {
   const root = ownFolder(t);
   const folder = join(root, 'folder');
   mkdirSync(folder);
@@ -544,10 +566,12 @@ test('Gegenprobe, deny paths, job API: the job names the left-out paths per atte
   const belowFile = join(file, 'below');
 
   for (const hostDeny of [
-    [missingLeaf, folder, belowFile, file, missingBranch],
+    [folder, missingLeaf, file],
+    [file, missingBranch],
+    [belowFile, folder],
     [file, folder],
   ]) {
-    const expected = split(root, hostDeny);
+    const runs = allPresent(root, hostDeny);
     const label = shown(root, hostDeny);
     const h = launcher(answers());
     const adapter = fixtureCodexProvider({
@@ -567,18 +591,16 @@ test('Gegenprobe, deny paths, job API: the job names the left-out paths per atte
         cli: { checkoutRoot: checkoutRoot(), probe, hostDeny },
       }),
     );
-    if (expected.leftOut.length === 0)
-      assert.ok(!Object.hasOwn(outcome, 'denyLeftOut'), `${label}: no denyLeftOut key`);
-    else
-      assert.deepEqual(
-        outcome.denyLeftOut,
-        [{ channel: 'codex-cli', billing: 'subscription', paths: expected.leftOut }],
-        label,
-      );
+    assert.ok(!Object.hasOwn(outcome, 'denyLeftOut'), `${label}: no denyLeftOut key`);
     assert.equal(probed.length, 1, label);
     assert.deepEqual(probed[0]!.codex?.deny, hostDeny, `${label}: the probe sees the full list`);
-    const exec = h.commands.filter((command) => command.args[0] === 'exec');
-    assert.equal(exec.length, 1, label);
-    checkHanded(root, exec[0]!, 'temrax_review', expected.kept, label);
+    if (runs) {
+      assert.equal(outcome.result.status, 'finished', label);
+      assert.equal(h.commands.length, 2, label);
+      assert.deepEqual(clientDeny(h.commands[1]!, 'temrax_review'), hostDeny, label);
+    } else {
+      assert.equal(outcome.result.status, 'blocked', label);
+      assert.equal(h.commands.length, 0, `${label}: commands launched`);
+    }
   }
 });
