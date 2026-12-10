@@ -6,6 +6,7 @@ import type {
   ContractHead,
   GroupDecision,
   PlanApproval,
+  PlanApprovalV1,
   PlanScaffold,
 } from '@temrax/schema/verify';
 import {
@@ -54,8 +55,8 @@ export function decisions(
 
 export function approvalOf(
   scaffold: PlanScaffold,
-  overrides: Partial<PlanApproval> = {},
-): PlanApproval {
+  overrides: Partial<PlanApprovalV1> = {},
+): PlanApprovalV1 {
   const digest = recordDigest(scaffold);
   return {
     schemaVersion: 1,
@@ -86,7 +87,7 @@ export interface ToyWorld {
   planNow(options?: PlanOptions): Promise<{ plan: BasePlan; inventory: CaseInventory }>;
   /** Stores an approval of the original scaffold, changed by `overrides`, and returns its digest. */
   approve(
-    overrides?: Partial<PlanApproval>,
+    overrides?: Partial<PlanApprovalV1>,
     scaffold?: PlanScaffold,
     plan?: BasePlan,
   ): Promise<string>;
@@ -163,7 +164,7 @@ export async function toyWorld(
   const configuration = await baseConfiguration(target, base);
   const store: ApprovalStore = { ...target, ref: configuration.settings.git.approvalRef };
   const approve = (
-    overrides: Partial<PlanApproval> = {},
+    overrides: Partial<PlanApprovalV1> = {},
     approved = scaffold,
     approvedPlan = plan,
   ) =>

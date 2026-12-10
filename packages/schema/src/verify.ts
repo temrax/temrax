@@ -5,6 +5,7 @@ import stepV1 from '../verify-step-v1.schema.json' with { type: 'json' };
 import basePlanV1 from '../verify-base-plan-v1.schema.json' with { type: 'json' };
 import planScaffoldV1 from '../verify-plan-scaffold-v1.schema.json' with { type: 'json' };
 import planApprovalV1 from '../verify-plan-approval-v1.schema.json' with { type: 'json' };
+import planApprovalV2 from '../verify-plan-approval-v2.schema.json' with { type: 'json' };
 import dispatchV1 from '../verify-dispatch-v1.schema.json' with { type: 'json' };
 import stepRecordV1 from '../verify-step-record-v1.schema.json' with { type: 'json' };
 import greenRecordV1 from '../verify-green-record-v1.schema.json' with { type: 'json' };
@@ -31,8 +32,8 @@ import {
 export * from './verify-types.ts';
 
 type Check = (value: unknown) => boolean;
-// Each kind has its own schemas by exact version; the contract head reads versions 1 and 2, every
-// other kind version 1.
+// Each kind has its own schemas by exact version; the contract head and the plan approval read
+// versions 1 and 2, every other kind version 1.
 const schemas = new Map<VerifyRecordKind, ReadonlyMap<number, Check>>([
   [
     'contract-head',
@@ -44,7 +45,13 @@ const schemas = new Map<VerifyRecordKind, ReadonlyMap<number, Check>>([
   ['step', new Map([[1, compileResultSchema(stepV1)]])],
   ['base-plan', new Map([[1, compileResultSchema(basePlanV1)]])],
   ['plan-scaffold', new Map([[1, compileResultSchema(planScaffoldV1)]])],
-  ['plan-approval', new Map([[1, compileResultSchema(planApprovalV1)]])],
+  [
+    'plan-approval',
+    new Map([
+      [1, compileResultSchema(planApprovalV1)],
+      [2, compileResultSchema(planApprovalV2)],
+    ]),
+  ],
   ['dispatch', new Map([[1, compileResultSchema(dispatchV1)]])],
   ['step-record', new Map([[1, compileResultSchema(stepRecordV1)]])],
   ['green-record', new Map([[1, compileResultSchema(greenRecordV1)]])],
@@ -209,6 +216,14 @@ function checkApproval(approval: PlanApproval): void {
   // A team approval names the architect's model profile (REQ-VERIFY-024).
   invalidUnless(approval.mode !== 'team' || approval.approver.profile !== null);
   invalidUnless((approval.growth.approver !== null) === (approval.growth.decision === 'approved'));
+  if (approval.schemaVersion !== 2) return;
+  // A confirmation is the architect role's, with its model profile, for the predicted merge of its
+  // subject: the binding's base and tree are the subject's (REQ-VERIFY-024).
+  invalidUnless(approval.approver.role === 'architect' && approval.approver.profile !== null);
+  invalidUnless(
+    approval.binding.base === approval.subject.base &&
+      approval.binding.tree === approval.subject.tree,
+  );
 }
 
 function checkStepRecord(record: StepRecord): void {
@@ -239,8 +254,14 @@ function objectIds(record: VerifyRecords[VerifyRecordKind]): string[] {
   switch (record.kind) {
     case 'base-plan':
       return [record.base];
-    case 'plan-scaffold':
     case 'plan-approval':
+      return [
+        ...bindingIds(record.binding),
+        ...(record.schemaVersion === 2
+          ? [record.subject.base, record.subject.head, record.subject.tree]
+          : []),
+      ];
+    case 'plan-scaffold':
     case 'dispatch':
     case 'green-record':
       return bindingIds(record.binding);

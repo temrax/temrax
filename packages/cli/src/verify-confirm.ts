@@ -1,0 +1,147 @@
+// `temrax verify confirm`: the architect's confirmation of the merge predicted for a pull request
+// (stage 1b, REQ-VERIFY-024). It forms the merge of `--head` into `--base` in `--repository`,
+// refuses a conflict and any changed path outside the contract's scope before anything runs, then
+// plans, counts and stores a version-2 plan approval in a detached worktree of that merge, which
+// it removes afterwards. The command runs in the architect's session, never the implementer's: the
+// launcher only checks and publishes what it stored.
+import { execFile } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
+import type { ContractHead } from '@temrax/schema/verify';
+import {
+  gitEnvironment,
+  gitSettings,
+  pathsOutsideScope,
+  predictedMerge,
+  VerifyRefusal,
+  type PredictedMerge,
+} from '@temrax/verify';
+import type { Host } from './host.ts';
+import { CliRefusal, type ExitCode } from './outcome.ts';
+import { placesOf } from './places.ts';
+
+/** What a confirmation needs of its request. */
+export interface ConfirmRequest {
+  readonly repository: string;
+  readonly git: string;
+  readonly base: string;
+  readonly head: string | null;
+  readonly contract: ContractHead;
+}
+
+/** At most this many paths outside the scope are named in the refusal. */
+const NAMED_PATHS = 20;
+
+/**
+ * Git in `repository` as verification runs it (no user or system configuration, hooks, replace
+ * objects, grafts or transport; `@temrax/verify`'s environment and settings); the exit code and
+ * output.
+ */
+function git(
+  executable: string,
+  repository: string,
+  args: readonly string[],
+): Promise<{ code: number; stdout: string }> {
+  return new Promise((resolve) => {
+    execFile(
+      executable,
+      ['-C', repository, ...gitSettings, ...args],
+      { env: gitEnvironment(), windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+      (error, stdout) =>
+        resolve({
+          code: error === null ? 0 : typeof error.code === 'number' ? error.code : -1,
+          stdout,
+        }),
+    );
+  });
+}
+
+/**
+ * Confirms the merge predicted for the request's head: forms it, checks the contract's scope, and
+ * runs `run` for a checkout of it. The worktree is removed whatever `run` answers.
+ */
+export async function confirm<R extends ConfirmRequest>(
+  host: Host,
+  request: R,
+  run: (host: Host, request: R, merge: PredictedMerge) => Promise<ExitCode>,
+): Promise<ExitCode> {
+  const target = { repository: request.repository, git: request.git };
+  let merge: PredictedMerge | null;
+  let outside: string[];
+  try {
+    merge = await predictedMerge(target, request.base, request.head!);
+    outside = merge === null ? [] : await pathsOutsideScope(target, merge, request.contract);
+  } catch (error) {
+    if (error instanceof VerifyRefusal)
+      throw new CliRefusal('verify_refused', `the predicted merge was not formed: ${error.code}`);
+    throw error;
+  }
+  if (merge === null)
+    throw new CliRefusal('merge_conflict', 'the head does not merge cleanly into the base');
+  if (outside.length > 0)
+    throw new CliRefusal(
+      'contract_scope',
+      `changed paths outside the contract's scope: ${outside.slice(0, NAMED_PATHS).join(', ')}`,
+    );
+  const parent = join(placesOf(host.home).state, 'verify', 'confirm');
+  mkdirSync(parent, { recursive: true });
+  const folder = mkdtempSync(join(parent, 'merge-'));
+  rmSync(folder, { recursive: true, force: true });
+  const added = await git(request.git, request.repository, [
+    'worktree',
+    'add',
+    '--detach',
+    '--quiet',
+    folder,
+    merge.commit,
+  ]);
+  if (added.code !== 0) {
+    rmSync(folder, { recursive: true, force: true });
+    await git(request.git, request.repository, ['worktree', 'prune']);
+    throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not made');
+  }
+  const admin = adminFolder(folder);
+  try {
+    return await run(host, { ...request, repository: folder }, merge);
+  } finally {
+    if (!(await removeWorktree(request.git, request.repository, folder, admin)))
+      // eslint-disable-next-line no-unsafe-finally
+      throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not removed');
+  }
+}
+
+/** The worktree's administrative folder in the repository, as its `.git` file names it. */
+function adminFolder(folder: string): string | null {
+  try {
+    const named = /^gitdir: (.+?)\r?\n?$/u.exec(readFileSync(join(folder, '.git'), 'utf8'));
+    return named !== null && isAbsolute(named[1]!) ? named[1]! : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Removes the worktree and its registration, a locked one too: Git's own removal first (twice
+ * `--force` removes a locked worktree), else the folder, the lock and a prune. True only when
+ * neither the folder nor its administrative folder in the repository is left.
+ */
+async function removeWorktree(
+  executable: string,
+  repository: string,
+  folder: string,
+  admin: string | null,
+): Promise<boolean> {
+  const removed = await git(executable, repository, [
+    'worktree',
+    'remove',
+    '--force',
+    '--force',
+    folder,
+  ]);
+  if (removed.code !== 0 || existsSync(folder) || (admin !== null && existsSync(admin))) {
+    rmSync(folder, { recursive: true, force: true });
+    await git(executable, repository, ['worktree', 'unlock', folder]);
+    await git(executable, repository, ['worktree', 'prune']);
+  }
+  return admin !== null && !existsSync(folder) && !existsSync(admin);
+}

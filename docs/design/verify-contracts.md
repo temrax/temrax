@@ -20,7 +20,8 @@ any other integer `unsupported_version`), checks it before the structure, and ne
 
 ## Records (`@temrax/schema/verify`)
 
-One schema file per kind, `verify-<kind>-v1.schema.json`. `parseVerifyRecord(text, kind)` refuses
+One schema file per kind and version, `verify-<kind>-v<n>.schema.json`: every kind at version 1,
+the contract head and the plan approval also at version 2. `parseVerifyRecord(text, kind)` refuses
 with `invalid_json`, `invalid_document`, `unsupported_version` or `secret_value` in this order: size
 (at most 8 MiB of UTF-8 bytes), JSON syntax, duplicate and prototype keys, fixed secret shapes, the version, `kind`
 (another kind is `invalid_document`), the closed structure, the rules below. Every field is
@@ -65,6 +66,21 @@ steps and records are unique. The scaffold's inventory is the executable case co
 any dispatch; the approval binds it through the scaffold digest and records the comparison basis
 (`initial` and `previous` scaffold digests) and whether growth needed and got an approver
 (REQ-VERIFY-016).
+
+**The plan approval, version 2: the confirmation (stage 1b, REQ-VERIFY-024).** Version 2 is
+version 1 plus `subject`: the `base`, `head` and `tree` of a pull request's predicted merge. The
+`binding` names the merge commit the confirming command formed; the base and the pull request's
+head are its parents. Beyond version 1's rules:
+
+- the binding's `base` and `tree` equal the subject's;
+- the approver is the role `architect` and names a model profile;
+- every Git object ID of the record has one length.
+
+`temrax verify confirm` writes it in the architect's own session, never in the implementer's, into
+the base's approval store. `temrax verify confirmation` answers whether one is stored for a subject
+and a contract digest, for the gate launcher to ask before the enqueue (a later row). Which server scaffold such a
+confirmation covers in the queue run (the correspondence rule) and when it carries over to a moved
+base (REQ-VERIFY-020 as decision D-7 reads it) come with rows M7.5b and M7.6.
 
 ## Configuration version 4
 

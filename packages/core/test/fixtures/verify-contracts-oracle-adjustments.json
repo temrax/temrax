@@ -8,7 +8,8 @@
     "From the ambiguity list the contract texts now also say that criteria are unique by id, inventory kinds unique by test kind and green-record steps unique by step, that a ref has at most 16 segments, and that a test step has at least one member.",
     "The oracle module returns its rows instead of writing them to a file of 1.7 MB; the rows are unchanged.",
     "M5.1a (configuration version 5 opened): every row that used version 5 as the unknown configuration version now uses version 6 (the tokens 5.0 and 50e-1 became 6.0 and 60e-1), with the row names changed to match; no expectation changed.",
-    "M5.1a (contract head version 2 opened): the contract head reads versions 1 and 2. The four contract-head rows that set the token 2 on the version-1 example (version token 2, version token 2.0, version 2 decides before a wrong kind, version 2 decides before structure) are now read by the version-2 schema and refused as invalid_document; the token 3 rows keep unsupported_version, and every other kind keeps version 1 only."
+    "M5.1a (contract head version 2 opened): the contract head reads versions 1 and 2. The four contract-head rows that set the token 2 on the version-1 example (version token 2, version token 2.0, version 2 decides before a wrong kind, version 2 decides before structure) are now read by the version-2 schema and refused as invalid_document; the token 3 rows keep unsupported_version, and every other kind keeps version 1 only.",
+    "M7.5a (plan approval version 2 opened): the plan approval reads versions 1 and 2. The four plan-approval rows that set the token 2 on the version-1 example (version token 2, version token 2.0, version 2 decides before a wrong kind, version 2 decides before structure) are now read by the version-2 schema and refused as invalid_document; the token 3 rows keep unsupported_version."
   ],
   "records": {
     "step: args with space, quote and backslash": "invalid_document",
@@ -19,7 +20,11 @@
     "contract-head: version token 2": "invalid_document",
     "contract-head: version token 2.0": "invalid_document",
     "contract-head: version 2 decides before a wrong kind": "invalid_document",
-    "contract-head: version 2 decides before structure": "invalid_document"
+    "contract-head: version 2 decides before structure": "invalid_document",
+    "plan-approval: version token 2": "invalid_document",
+    "plan-approval: version token 2.0": "invalid_document",
+    "plan-approval: version 2 decides before a wrong kind": "invalid_document",
+    "plan-approval: version 2 decides before structure": "invalid_document"
   },
   "layerEvidence": {
     "version 3 project with namespace approvals keeps its meaning": "invalid_reference",

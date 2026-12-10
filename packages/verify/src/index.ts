@@ -72,10 +72,19 @@ export {
   treeOf,
   treePaths,
   untrustedConfigurationKeys,
+  gitEnvironment,
+  gitSettings,
   type GitRepository,
   type TrackedEntry,
 } from './git.ts';
 export { prefixCovers, scopeCovers } from './scope.ts';
+export {
+  mergeTree,
+  pathsOutsideScope,
+  predictedMerge,
+  storedConfirmations,
+  type PredictedMerge,
+} from './confirmation.ts';
 export {
   isGraphPath,
   maximumGraphLength,

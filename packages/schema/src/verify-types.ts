@@ -176,7 +176,7 @@ export type CaseGrowth =
       readonly decision: 'approved';
       readonly approver: Approver;
     };
-export interface PlanApproval {
+export interface PlanApprovalV1 {
   readonly schemaVersion: 1;
   readonly kind: 'plan-approval';
   readonly binding: PlanBinding;
@@ -188,6 +188,25 @@ export interface PlanApproval {
   readonly growth: CaseGrowth;
   readonly approvedAt: string;
 }
+/**
+ * The pull request a confirmation names (REQ-VERIFY-024): the base and head the launcher merges
+ * and the tree of that merge. The approval's binding names the predicted merge commit, whose base
+ * and tree these are.
+ */
+export interface PlanSubject {
+  readonly base: string;
+  readonly head: string;
+  readonly tree: string;
+}
+/**
+ * Version 2, the confirmation of stage 1b: version 1 plus the subject, made by the architect role
+ * with its model profile for the scaffold of the predicted merge.
+ */
+export interface PlanApprovalV2 extends Omit<PlanApprovalV1, 'schemaVersion'> {
+  readonly schemaVersion: 2;
+  readonly subject: PlanSubject;
+}
+export type PlanApproval = PlanApprovalV1 | PlanApprovalV2;
 export interface Dispatch {
   readonly schemaVersion: 1;
   readonly kind: 'dispatch';

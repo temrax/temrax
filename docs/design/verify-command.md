@@ -11,11 +11,13 @@ Every option comes from a fixed allow-list per operation (`parseOptions`): no po
 no `--name=value`, no unknown or repeated option; nothing of the command line reaches another
 program unparsed.
 
-| Operation | Does                                                                                                 |
-| --------- | ---------------------------------------------------------------------------------------------------- |
-| `plan`    | plans the change between `--base` and the checkout's `HEAD` and counts its cases; stores nothing     |
-| `approve` | plans the same way, then stores a single-user plan approval of that scaffold under `git.approvalRef` |
-| `run`     | plans and counts again, then `runVerification` under the approval `--approval` names                 |
+| Operation      | Does                                                                                                      |
+| -------------- | --------------------------------------------------------------------------------------------------------- |
+| `plan`         | plans the change between `--base` and the checkout's `HEAD` and counts its cases; stores nothing          |
+| `approve`      | plans the same way, then stores a single-user plan approval of that scaffold under `git.approvalRef`      |
+| `confirm`      | the architect's confirmation: plans the merge of `--head` into `--base`, then stores a version-2 approval |
+| `confirmation` | answers whether a confirmation is stored for a base, head, merge tree and contract; plans nothing         |
+| `run`          | plans and counts again, then `runVerification` under the approval `--approval` names                      |
 
 Shared options: `--repository` (the candidate checkout, a fully qualified path), `--base` (a full
 object ID), `--contract` (a contract head file, read exactly: a regular file of at most 64 KiB of
