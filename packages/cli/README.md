@@ -622,7 +622,8 @@ appends them to the journal of one stream and writes that stream's report. `--ro
 2. **Deliveries** from Git: merges on `--main` (default `refs/remotes/origin/main`) whose subject
    names a pull request; the delivery is the subject's first word when `--delivery-pattern`
    (default: any event identifier) matches it whole, and a merge without one is counted as
-   unregistered. No package list is read. Worktrees from `git worktree list`; work windows from each worktree's `HEAD` reflog.
+   unregistered. No package list is read. Worktrees from `git worktree list`; work windows from
+   each worktree's `HEAD` reflog.
 3. **Telemetry**, read only below the declared folders, through the versioned adapters of
    `@temrax/telemetry`:
    - Claude Code transcripts below `--claude-projects` (default `<home>/.claude/projects`) in a
