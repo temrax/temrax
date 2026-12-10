@@ -244,6 +244,22 @@ export function jobProbeRecordText(
   return `${JSON.stringify({ ...record, probeExceptions }, null, 2)}\n`;
 }
 
+// Writes the probe record of a job to a new file. `route` and `review run` share it, so both give
+// one form. A file that appeared after the output files were checked is never replaced: the write
+// throws instead.
+export function writeJobProbeRecord(
+  file: string,
+  job: {
+    readonly probes: readonly JobProbeEntry[];
+    readonly probeExceptions: readonly ProbeException[];
+  },
+  readConfinement: ReadConfinement,
+): void {
+  writeFileSync(file, jobProbeRecordText(job.probes, readConfinement, job.probeExceptions), {
+    flag: 'wx',
+  });
+}
+
 // Runs one router job standalone and writes its `result.json`.
 export async function route(argv: readonly string[], host: Host): Promise<ExitCode> {
   const options = parseOptions(argv, ROUTE_OPTIONS);
@@ -301,10 +317,10 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     answerWritten = true;
   }
   if (request.probeRecordFile !== null)
-    writeFileSync(
+    writeJobProbeRecord(
       request.probeRecordFile,
-      jobProbeRecordText(probes, codexJob.confinement.kind, probeExceptions),
-      { flag: 'wx' },
+      { probes, probeExceptions },
+      codexJob.confinement.kind,
     );
   host.write(JSON.stringify(summary(result, request, answerWritten, probes, probeExceptions)));
   return resultExit(result);
