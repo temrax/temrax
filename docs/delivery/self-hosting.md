@@ -1388,6 +1388,68 @@ in its summary and artifact and never turns red for it.
 marking it ready starts none, so a ready pull request needs a new push (an empty commit will do)
 before its submit. The submit waits for that run at the expected head and refuses without it.
 
+## Raising the pin to `pin-10`
+
+`pin-10` names `fffd65d`, the commit of `main` that merged the check that every deny path of a Codex
+attempt exists ([pull request 175](https://github.com/temrax/temrax/pull/175)). Its merge group run
+and the `main-audit` run on it passed. Beyond `pin-9` the pinned tool holds:
+
+- the probe record of `temrax review run` (`--probe-record`), as `route` writes it
+  ([pull request 168](https://github.com/temrax/temrax/pull/168));
+- the queue run's names for a record whose validity is unknown, in closed fields (`views`)
+  ([pull request 172](https://github.com/temrax/temrax/pull/172));
+- the observer's reading of the delivery from the merge subject
+  ([pull request 173](https://github.com/temrax/temrax/pull/173));
+- the Linux keeper that keeps every captured byte under back-pressure
+  ([pull request 174](https://github.com/temrax/temrax/pull/174));
+- a job that creates its probe folders before any attempt and refuses a Codex attempt with a missing
+  deny path (`deny_path_missing`) before the client starts
+  ([pull request 175](https://github.com/temrax/temrax/pull/175)).
+
+`pin-9` (`7d48eca`) stays the last good revision before it. The configuration stays version 5, and
+review, gate and the queue gate stay `observing`. The verdict and decision records keep their
+versions.
+
+**What changes with it.**
+
+- **The queue run reads the views.** The required wrapper starts `temrax gate queue-run` of the
+  pinned tool on a Linux runner. The keeper of `pin-9` dropped the rest of a captured output once
+  the channel to Node was full, so the view of a review record's pair (some 5 MB) ended
+  `output-incomplete`. The run then judged the record `validity_unknown` where the launcher judged
+  it (the comparison points from pull request 170 on). With `pin-10` the view arrives whole, so the
+  run judges a review record as the launcher does. A view that still fails is named in `views` by
+  its class; `output_incomplete` names a dropped output.
+- **Reviews keep their remembered qualification.** `temrax review run` of `pin-9` denied a probe
+  folder that exists only while the job runs its qualification probe. With a remembered
+  qualification the Codex sandbox on Windows then refused every command, and the reviewer read
+  nothing, so the remembered qualification was moved aside before each review start. With `pin-10`
+  every deny path exists before the attempt, and a review runs with its remembered qualification.
+- **The tool.** Reviews and submits on a base that names `pin-10` use the `pin-10` clone. A review
+  whose base predates this change keeps the `pin-9` clone and the step before its start.
+
+**The tag before the pull request is ready**, as for `pin-9`: the annotated tag `pin-10` is pushed on
+`fffd65d` before this pull request is marked ready, and `git ls-remote` shows
+`refs/tags/pin-10^{}` at that commit.
+
+**The clone.** `pin-10` gets a tool clone of its own by the unchanged procedure of
+[the pin](#the-pin): a detached clone at `fffd65d`, `pnpm install --frozen-lockfile` and, on
+Windows, `node scripts/keeper-runtime.ts install`.
+
+### The way back to `pin-9`
+
+Returning to `pin-9` is one rule pull request that sets the pin record back to `pin-9` (`7d48eca`).
+The configuration and the stage records stay: the loader of `pin-9` reads them. After the return:
+
+- the queue run judges a review record `validity_unknown` again where the launcher judges it, and
+  its output names no `views`;
+- a pinned review on Windows needs the remembered Codex qualification moved aside before its start
+  again;
+- the records written meanwhile stay readable, since `pin-10` writes the versions `pin-9` reads.
+
+The return is reviewed through `pin-10`, the pin of its base, and submitted through the launcher,
+whose gate only observes. When the launcher refuses, the owner adds it to the merge queue on the
+platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job
