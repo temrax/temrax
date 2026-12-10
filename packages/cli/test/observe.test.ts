@@ -292,6 +292,31 @@ test('claim 8 at the input boundary: each invalid line or configuration is refus
   assert.ok(!world.lines.at(-1)!.includes('TEMRAX_EXAMPLE_SECRET_VALUE'));
 });
 
+// The toy pattern, then one alternative of padding up to the length.
+const patternOf = (length: number): string => {
+  const head = `${PATTERN}|`;
+  return `${head}${'Z'.repeat(length - head.length)}`;
+};
+
+function withPattern(project: Observed, pattern: string): string[] {
+  const argv = args(project);
+  argv[argv.indexOf('--delivery-pattern') + 1] = pattern;
+  return argv;
+}
+
+test('--delivery-pattern takes 200 characters and finds the delivery; 201 are refused, nothing written', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  assert.deepEqual([patternOf(200).length, patternOf(201).length], [200, 201]);
+  assert.equal(await run(withPattern(project, patternOf(201)), world.host), EXIT.refused);
+  assert.equal(last(world).refusal, 'invalid_option');
+  assert.ok(!existsSync(join(project.repository, '.temrax')));
+  assert.equal(await run(withPattern(project, patternOf(200)), world.host), EXIT.passed);
+  const report = reportOf(project.repository, last(world));
+  assert.deepEqual(report.run!.merges, { delivered: 1, unregistered: 0 });
+  assert.equal(report.deliveries[0]!.delivery, 'TOY.1');
+});
+
 test('a root outside the repository receives the namespace; the repository stays untouched', async (t) => {
   const world = makeWorld(t);
   const project = observed(world, V2);
