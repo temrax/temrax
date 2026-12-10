@@ -6,7 +6,15 @@
 // or starts a gate. Commits, tags and configuration are invented.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -172,7 +180,12 @@ function world(
     git(source, 'checkout', '-q', '-b', name, B);
     change();
     git(source, 'add', '-A');
-    if (name === 'executable') git(source, 'update-index', '--chmod=+x', 'scripts/checked-gh.ts');
+    // The executable bit in the index and, where the file system keeps it, on the file too: a
+    // work tree that differs from the commit would stop the next checkout.
+    if (name === 'executable') {
+      chmodSync(join(source, 'scripts/checked-gh.ts'), 0o755);
+      git(source, 'update-index', '--chmod=+x', 'scripts/checked-gh.ts');
+    }
     git(source, 'commit', '-q', '-m', name);
     const commit = git(source, 'rev-parse', 'HEAD');
     git(source, 'checkout', '-q', 'main');
