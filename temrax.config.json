@@ -167,6 +167,7 @@
           "packages/schema/verify-green-record-v1.schema.json",
           "packages/schema/verify-marker-v1.schema.json",
           "packages/schema/verify-plan-approval-v1.schema.json",
+          "packages/schema/verify-plan-approval-v2.schema.json",
           "packages/schema/verify-plan-scaffold-v1.schema.json",
           "packages/schema/verify-result-v1.schema.json",
           "packages/schema/verify-step-record-v1.schema.json",
