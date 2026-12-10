@@ -55,8 +55,8 @@ test('claim 8: every kind reads its example and refuses an unknown version besid
   for (const kind of verifyRecordKinds) {
     const text = json(read(kind));
     assert.deepEqual(parseVerifyRecord(text, kind), JSON.parse(text));
-    // The contract head also reads version 2; every other kind only version 1.
-    const next = kind === 'contract-head' ? 3 : 2;
+    // The contract head and the plan approval also read version 2; every other kind only version 1.
+    const next = kind === 'contract-head' || kind === 'plan-approval' ? 3 : 2;
     refused(
       text.replace('"schemaVersion":1', `"schemaVersion":${next}`),
       kind,
@@ -648,6 +648,60 @@ test('REQ-VERIFY-006, -016 and -024: approval decisions, evidence, team profile 
   }
 });
 
+/** A copy of the version-2 plan approval, the confirmation, with `change` applied. */
+function confirmation(change: (record: Json) => void = () => {}): string {
+  const record = JSON.parse(
+    readFileSync(new URL('./fixtures/verify-v2/plan-approval.json', import.meta.url), 'utf8'),
+  ) as Json;
+  change(record);
+  return json(record);
+}
+
+test('REQ-VERIFY-024, stage 1b: a version-2 approval names its subject, made by the architect with a model profile', () => {
+  const text = confirmation();
+  const read = parseVerifyRecord(text, 'plan-approval');
+  assert.equal(read.schemaVersion, 2);
+  assert.deepEqual(read.schemaVersion === 2 ? read.subject : null, {
+    base: commit('c'),
+    head: commit('d'),
+    tree: commit('b'),
+  });
+  const twins: [string, (approval: Json) => void, boolean][] = [
+    [
+      'the binding and the subject move together',
+      (a) => {
+        a.binding.base = commit('e');
+        a.subject.base = commit('e');
+      },
+      true,
+    ],
+    ['the subject names another base', (a) => (a.subject.base = commit('e')), false],
+    ['the subject names another tree', (a) => (a.subject.tree = commit('e')), false],
+    ['the head is another commit', (a) => (a.subject.head = commit('f')), true],
+    ['an owner confirms', (a) => (a.approver = { role: 'owner', profile: 'toy-owner' }), false],
+    ['the architect without a model profile', (a) => (a.approver.profile = null), false],
+    ['no subject', (a) => delete a.subject, false],
+    ['a subject field more', (a) => (a.subject.pullRequest = 7), false],
+    ['a subject field less', (a) => delete a.subject.head, false],
+    ['a head of another object format', (a) => (a.subject.head = digest('d')), false],
+    ['a team confirmation', (a) => (a.mode = 'team'), true],
+  ];
+  for (const [label, change, valid] of twins) {
+    const variantText = confirmation(change);
+    if (valid) accepted(variantText, 'plan-approval', label);
+    else refused(variantText, 'plan-approval', 'invalid_document', label);
+  }
+  // Version 1 has no subject: a subject is refused there, as any field more.
+  refused(
+    variant(
+      'plan-approval',
+      (a) => (a.subject = { base: commit('c'), head: commit('d'), tree: commit('b') }),
+    ),
+    'plan-approval',
+    'invalid_document',
+  );
+});
+
 test('claim 18 at the record: a passing fresh test needs exit 0, a report and passed cases', () => {
   const cases = (total: number, passed: number, failed: number, skipped: number) => ({
     total,
@@ -788,4 +842,13 @@ test('every verify schema declares version 1 and its own kind and is published',
     assert.equal(schema.additionalProperties, false);
     assert.deepEqual(schema.required, Object.keys(schema.properties));
   }
+  // The plan approval's version 2, the confirmation, is published beside its version 1.
+  const { default: confirmationSchema } = await import(
+    '@temrax/schema/verify-plan-approval-v2.schema.json',
+    { with: { type: 'json' } }
+  );
+  assert.equal(confirmationSchema.properties.schemaVersion.const, 2);
+  assert.equal(confirmationSchema.properties.kind.const, 'plan-approval');
+  assert.equal(confirmationSchema.additionalProperties, false);
+  assert.deepEqual(confirmationSchema.required, Object.keys(confirmationSchema.properties));
 });

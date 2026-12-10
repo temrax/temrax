@@ -513,7 +513,7 @@ describe('approval store (REQ-VERIFY-006, claim 8)', () => {
           contract: s.contract,
           basePlan: s.plan,
           scaffold: scaffoldOf(s),
-          approval: { ...approvalOf(s), toyExtra: 1 } as PlanApproval,
+          approval: { ...approvalOf(s), toyExtra: 1 } as unknown as PlanApproval,
         };
       },
     },

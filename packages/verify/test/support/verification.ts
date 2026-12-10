@@ -6,7 +6,13 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { TestContext } from 'node:test';
 import type { StackResult } from '@temrax/core/evidence';
-import type { BasePlan, PlanApproval, PlanScaffold, StepBody } from '@temrax/schema/verify';
+import type {
+  BasePlan,
+  PlanApproval,
+  PlanApprovalV1,
+  PlanScaffold,
+  StepBody,
+} from '@temrax/schema/verify';
 import {
   countCases,
   inventorySteps,
@@ -69,7 +75,7 @@ export interface VerificationWorld extends ExecutionWorld {
   /** Stores an approval of the scaffold that `answer` gives at the checkout's head. */
   approveCounted(
     answer: StackResult<'inventory'>,
-    overrides?: Partial<PlanApproval>,
+    overrides?: Partial<PlanApprovalV1>,
     plan?: BasePlan,
   ): Promise<CountedApproval>;
   /** Runs one verification of the checkout's head under `approval` with a new run ID. */

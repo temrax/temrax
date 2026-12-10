@@ -38,6 +38,7 @@ import {
   type CaseCount,
   type ExecutionHost,
   type ToolCommand,
+  type PredictedMerge,
   type Verification,
 } from '@temrax/verify';
 import type { Host } from './host.ts';
@@ -58,6 +59,7 @@ import {
   verifyMarker,
 } from './verify-marker.ts';
 import { CI_SHARD, CI_SHARD_OPTIONS, ciShard } from './verify-ci-shard.ts';
+import { confirm } from './verify-confirm.ts';
 import {
   countInventory,
   obligationsOf,
@@ -80,18 +82,22 @@ const SHARED: OptionSpec = {
   '--playwright': 'value',
 };
 
+const APPROVING: OptionSpec = {
+  ...SHARED,
+  '--approver-profile': 'value',
+  '--evidence': 'list',
+  '--exclude': 'list',
+  '--growth-initial': 'value',
+  '--growth-previous': 'value',
+  '--growth-approved': 'flag',
+};
+
 /** The operations of `temrax verify` and the options each takes. */
 export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   plan: { ...SHARED },
-  approve: {
-    ...SHARED,
-    '--approver-profile': 'value',
-    '--evidence': 'list',
-    '--exclude': 'list',
-    '--growth-initial': 'value',
-    '--growth-previous': 'value',
-    '--growth-approved': 'flag',
-  },
+  approve: APPROVING,
+  // The architect's confirmation of the merge predicted for a pull request's head (stage 1b).
+  confirm: { ...APPROVING, '--head': 'value' },
   run: { ...SHARED, '--approval': 'value' },
   // The aggregate run of the window `--base`..HEAD, on the owner's assignment of exactly that window.
   aggregate: { ...SHARED, '--approval': 'value', '--assign-candidate': 'value' },
@@ -99,7 +105,7 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   // The shard job of a dispatched CI run, as the CI workflow template runs it.
   [CI_SHARD]: CI_SHARD_OPTIONS,
 };
-type Operation = 'plan' | 'approve' | 'run' | 'aggregate';
+type Operation = 'plan' | 'approve' | 'confirm' | 'run' | 'aggregate';
 
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const DIGEST = /^[0-9a-f]{64}$/u;
@@ -128,6 +134,8 @@ interface VerifyRequest {
   readonly approval: string | null;
   /** The candidate of the owner's assignment of an aggregate run; `null` for other operations. */
   readonly assigned: string | null;
+  /** The pull request head a confirmation names; `null` for other operations. */
+  readonly head: string | null;
 }
 
 function matching(options: ParsedOptions, name: string, pattern: RegExp, what: string) {
@@ -216,7 +224,7 @@ function verifyRequest(host: Host, operation: Operation, options: ParsedOptions)
     if (path !== null) tools.set(tool, { executable: path, args: [] });
   }
   let approving: Approving | null = null;
-  if (operation === 'approve') {
+  if (operation === 'approve' || operation === 'confirm') {
     const profile = requiredValue(options, '--approver-profile');
     if (!IDENTIFIER.test(profile))
       throw new CliRefusal('invalid_option', 'option --approver-profile takes an identifier');
@@ -245,8 +253,11 @@ function verifyRequest(host: Host, operation: Operation, options: ParsedOptions)
   const assigned = operation === 'aggregate' ? requiredValue(options, '--assign-candidate') : null;
   if (assigned !== null && !OBJECT_ID.test(assigned))
     throw new CliRefusal('invalid_option', 'option --assign-candidate takes a full object ID');
+  const head = operation === 'confirm' ? requiredValue(options, '--head') : null;
+  if (head !== null && !OBJECT_ID.test(head))
+    throw new CliRefusal('invalid_option', 'option --head takes a full object ID');
   const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
-  return { operation, repository, git, base, contract, tools, approving, approval, assigned };
+  return { operation, repository, git, base, contract, tools, approving, approval, assigned, head };
 }
 
 /** The scaffold of a counted plan at the checkout's head, as an approval binds it. */
@@ -339,6 +350,21 @@ function approvalOf(
   } as PlanApproval;
 }
 
+/** The confirmation: the approval of the predicted merge's scaffold, naming its subject. */
+function confirmationOf(
+  planned: PlannedChange,
+  request: VerifyRequest,
+  scaffold: PlanScaffold,
+  merge: PredictedMerge,
+): PlanApproval {
+  const { schemaVersion: _version, ...approval } = approvalOf(planned, request, scaffold);
+  return {
+    ...approval,
+    schemaVersion: 2,
+    subject: { base: merge.base, head: merge.head, tree: merge.tree },
+  };
+}
+
 function executionHost(host: Host, stateRoot: string, stateDir: string): ExecutionHost {
   const jobRoot = slotJobRoot(stateRoot, stateDir);
   return {
@@ -408,6 +434,20 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   if (name === CI_SHARD) return ciShard(host, options);
   const operation = name as Operation;
   const request = verifyRequest(host, operation, options);
+  if (operation !== 'confirm') return verifyOperation(host, request, null);
+  return confirm(host, request, verifyOperation);
+}
+
+/**
+ * One operation of a request: plan, count, approve, confirm or run. A confirmation plans the
+ * checkout of the predicted merge `merge`, which `confirm` made and removes again.
+ */
+async function verifyOperation(
+  host: Host,
+  request: VerifyRequest,
+  merge: PredictedMerge | null,
+): Promise<ExitCode> {
+  const operation = request.operation;
   const environment = stepEnvironment(host.platform, host.environment);
   if (environment === null)
     throw new CliRefusal(
@@ -509,7 +549,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
     }
     const view = planView(planned, request.contract);
 
-    if (operation === 'plan' || operation === 'approve') {
+    if (operation === 'plan' || operation === 'approve' || operation === 'confirm') {
       if (count.outcome !== 'counted') {
         host.write(
           JSON.stringify({
@@ -539,7 +579,10 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         );
         return EXIT.passed;
       }
-      const approval = approvalOf(planned, request, scaffold);
+      const approval =
+        operation === 'confirm'
+          ? confirmationOf(planned, request, scaffold, merge!)
+          : approvalOf(planned, request, scaffold);
       let digest: string;
       try {
         digest = await storeApproval(approvalStore(planned), {
@@ -557,11 +600,12 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         JSON.stringify({
           ...head,
           exit: EXIT.passed,
-          outcome: 'approved',
+          outcome: operation === 'confirm' ? 'confirmed' : 'approved',
           plan: view,
           inventory: cases,
           scaffold: approval.scaffold,
           approval: digest,
+          ...(approval.schemaVersion === 2 ? { subject: approval.subject } : {}),
           decisions: approval.decisions.map(({ group, decision, reason }) => ({
             group,
             decision,

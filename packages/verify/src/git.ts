@@ -26,6 +26,7 @@ const subcommands: ReadonlySet<string> = new Set([
   'diff-index',
   'ls-files',
   'merge-base',
+  'merge-tree',
   'rev-list',
   'diff-tree',
   'check-ref-format',
