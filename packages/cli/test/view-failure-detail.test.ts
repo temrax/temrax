@@ -66,10 +66,11 @@ test('each kind of failure is named by its own account', () => {
   );
 });
 
-test('a detail is bounded and holds no control character', () => {
-  const detail = viewFailureDetail(new Error(`first\nsecond\u0007${'x'.repeat(400)}`));
-  assert.equal(detail.length, 300);
-  assert.match(detail, /^Error: first second x+$/u);
+test('a detail is bounded widely and holds no control or format character', () => {
+  const detail = viewFailureDetail(new Error(`first\nsecond\u0007\u009b\u2066${'x'.repeat(5000)}`));
+  // Wide: `publicDetail` makes it public first and only then shortens it.
+  assert.equal(detail.length, 4096);
+  assert.match(detail, /^Error: first second {3}x+$/u);
 });
 
 /** An execution that answers with `result`, as the supervisor would. */

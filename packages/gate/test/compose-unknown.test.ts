@@ -94,18 +94,19 @@ test('a record of the head side that Git cannot read names its own step', async 
   assert.equal(answer.unknownValidity?.[0]?.step, 'head_changes');
 });
 
-test('the named cause is bounded and holds no control character', async (t) => {
+test('the named cause is bounded widely and holds no control or format character', async (t) => {
   const { input, add } = await world(t);
   await add();
   const answer = decided(
     await judgeGate({
       ...input,
       viewOf: async () => {
-        throw new Error(`line one\nline two\u0007${'x'.repeat(500)}`);
+        throw new Error(`line one\nline two\u0007\u0085\u202e${'x'.repeat(5000)}`);
       },
     }),
   );
   const detail = answer.unknownValidity?.[0]?.detail ?? '';
-  assert.equal(detail.length, 300);
-  assert.match(detail, /^line one line two x+$/u);
+  // Wide: whoever publishes the detail makes it public first and only then shortens it.
+  assert.equal(detail.length, 4096);
+  assert.match(detail, /^line one line two {3}x+$/u);
 });

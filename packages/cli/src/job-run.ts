@@ -56,11 +56,12 @@ export type JobView =
   | { readonly view: ReviewView; readonly diffSha256: string }
   | { readonly cause: string; readonly detail: string };
 
-const DETAIL_LENGTH = 300;
+// A wide bound: whoever publishes a detail (`publicDetail`) makes it public first, then shortens it.
+const DETAIL_LENGTH = 4096;
 
-/** Bounded text without control characters. */
+/** Bounded text without control or format characters. */
 function bounded(text: string): string {
-  return text.replace(/[\u0000-\u001f\u007f]/gu, ' ').slice(0, DETAIL_LENGTH);
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, DETAIL_LENGTH);
 }
 
 /** A helper failure as the step, the program's name, Node's code or the status, and its detail. */

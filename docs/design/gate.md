@@ -293,9 +293,9 @@ It reads, in this order:
 It then judges, builds and checks the record, writes it, reads the tips again and answers
 `{ status: 'decided', decision, digest, repeated, current, judgement, report, unknownValidity }`.
 `unknownValidity` names each record whose validity is unknown: its digest, its pair, the step that
-failed (`view`, `base_changes`, `head_changes`) and the failure's message, bounded to 300
-characters without control characters. It is for reports only; the judgement and the record never
-read it. A technical failure
+failed (`view`, `base_changes`, `head_changes`) and the failure's message without control or
+format characters, bounded widely at 4096 characters: whoever publishes it makes it public first
+and only then shortens it. It is for reports only; the judgement and the record never read it. A technical failure
 answers `{ status: 'refused', reason: { code, detail } }` and writes nothing:
 
 - `configuration_refused`: the base configuration cannot be read (detail: the refusal code);

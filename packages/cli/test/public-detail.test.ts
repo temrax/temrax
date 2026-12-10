@@ -73,3 +73,57 @@ test('records of unknown validity keep every field but their detail made public'
   ];
   assert.deepEqual(publicViews(views, { HOME: runnerHome }), [{ ...views[0], detail: '<HOME>/x' }]);
 });
+
+test('a value, an identifier or a token cut off at the end of the text is replaced', () => {
+  const environment = { GH_TOKEN: token, HOME: runnerHome };
+  // A bound upstream cut the value after its first five characters.
+  assert.equal(publicDetail(`failed: ${token.slice(0, 5)}`, environment), 'failed: <GH_TOKEN>');
+  const id = ['0f8fad5b', 'd9cb', '469f', 'a165', '70867728950e'].join('-');
+  assert.equal(publicDetail(`job ${id.slice(0, 16)}`, {}), 'job <id>');
+  const platformToken = ['gh', 'o_', 'A1b2'.repeat(6)].join('');
+  assert.equal(publicDetail(`with ${platformToken.slice(0, 7)}`, {}), 'with <token>');
+  // Twins: two characters of a value, and an object ID's start, stay.
+  assert.equal(
+    publicDetail(`failed: ${token.slice(0, 2)}`, environment),
+    `failed: ${token.slice(0, 2)}`,
+  );
+  assert.equal(publicDetail(`bad object ${'e'.repeat(12)}`, {}), `bad object ${'e'.repeat(12)}`);
+});
+
+test('identifiers and tokens inside names are replaced', () => {
+  const id = ['0f8fad5b', 'd9cb', '469f', 'a165', '70867728950e'].join('-');
+  const platformToken = ['gh', 'p_', 'A1b2'.repeat(6)].join('');
+  assert.equal(
+    publicDetail(`job_${id}.json and cache_${platformToken}`, {}),
+    'job_<id>.json and cache_<token>',
+  );
+  // Twin: a longer hexadecimal run is no UUID.
+  const longer = `a${id}`;
+  assert.equal(publicDetail(longer, {}), longer);
+});
+
+test('a home folder whose user name holds spaces is replaced to the next separator', () => {
+  const spaced = ['C:', 'Users', 'Some One'].join('\\');
+  const posix = ['', 'home', 'Some One'].join('/');
+  assert.equal(
+    publicDetail(`${spaced}\\repo and ${posix}/repo`, {}),
+    '<home>\\repo and <home>/repo',
+  );
+});
+
+test('C1 control, bidirectional and zero-width characters become spaces before anything else', () => {
+  const marks = String.fromCharCode(0x85, 0x9b, 0x202e, 0x200b, 0xfeff);
+  assert.equal(publicDetail(`a${marks}b`, {}), 'a     b');
+  // A control character inside a value does not hide it.
+  assert.equal(
+    publicDetail(`${runnerHome.slice(0, 3)}${String.fromCharCode(0x85)}x`, { HOME: runnerHome }),
+    `${runnerHome.slice(0, 3)} x`,
+  );
+});
+
+test('the detail is shortened only after it was made public', () => {
+  const value = 'v'.repeat(20);
+  const detail = publicDetail(`${'x'.repeat(290)}${value}`, { SECRET_VALUE: value });
+  assert.equal(detail, `${'x'.repeat(290)}<SECRET_VA`);
+  assert.ok(!detail.includes('vvv'));
+});

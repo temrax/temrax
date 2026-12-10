@@ -74,15 +74,11 @@ export class GitReadFailure extends Error {
   }
 }
 
-// The first non-empty line of the reader's error output, bounded; control characters escaped.
+// The first non-empty line of the reader's error output, bounded as the supervisor bounds its own,
+// at 4096 characters: whoever publishes it makes it public first and only then shortens it.
 function firstErrorLine(stderr: string): string {
   const line = stderr.split(/\r?\n/u).find((entry) => entry.trim() !== '') ?? '';
-  return line
-    .replace(
-      /[\u0000-\u001f\u007f]/gu,
-      (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
-    )
-    .slice(0, 200);
+  return line.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 4096);
 }
 
 /** What a reader run that gave no objects reports about itself. */

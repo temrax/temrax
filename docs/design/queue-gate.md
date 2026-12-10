@@ -831,11 +831,20 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
   own message. For a view that is the reader's account (its state, exit and Git's first error
   line), the supervisor's helper failure (step, program name, code or status, its detail) or the
   view's refusal. These places are public (the run's artifact and job summary; the local line is
-  copied into pull request texts), so before a message leaves the process every value of the
-  command's environment of at least eight characters becomes `<NAME>`, every UUID `<id>`, every
-  token of the platform's command line tool `<token>` and every home folder `<home>`. The
-  message is then at most 300 characters without a control character. It explains a
-  `validity_unknown`; the decision and its record do not change with it.
+  copied into pull request texts), so a message is made public before it leaves the process,
+  and only then shortened to 300 characters:
+  - control and format characters (C0, DEL, C1, bidirectional and zero-width marks) become spaces;
+  - every value of the command's environment of at least eight characters becomes `<NAME>`, in
+    both slash forms, and so does a start of such a value of at least three characters that ends
+    the message, where a bound upstream cut it;
+  - every UUID becomes `<id>`, also inside a name such as `job_<UUID>` and when its start ends
+    the message; every token of the platform's command line tool becomes `<token>`;
+  - every home folder becomes `<home>`, up to the next path separator, since a user's name may
+    hold spaces.
+
+  The sources bound a message only widely (4096 characters), so that nothing is cut in half before
+  it is recognised. A message explains a `validity_unknown`; the decision and its record do not
+  change with it.
 
 **The steps.** Each step's reason ends the run, except the mixed change.
 

@@ -312,10 +312,13 @@ async function receive<R extends Verdict | RoleResult>(
   return received;
 }
 
-/** An error's own message, bounded and without control characters. */
+/**
+ * An error's own message without control or format characters, bounded at 4096 characters: wide,
+ * so that whoever publishes it makes it public first and only then shortens it.
+ */
 function failureText(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
-  return text.replace(/[\u0000-\u001f\u007f]/gu, ' ').slice(0, 300);
+  return text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 4096);
 }
 
 async function commitOf(git: GitRepository, name: string, commit: string): Promise<void> {
