@@ -49,7 +49,6 @@ import {
   transportEnvironment,
   transportOf,
 } from './records-fetch.ts';
-import { publicViews } from './public-detail.ts';
 import { repositoryName } from './review-input.ts';
 import { gitExecutable, hostPath } from './settings.ts';
 
@@ -81,8 +80,6 @@ const EXITS: Readonly<Record<QueueRunAnswer['outcome'], ExitCode>> = {
 };
 
 interface Run {
-  /** The command's environment: its values never leave in a detail. */
-  readonly environment: Readonly<Record<string, string | undefined>>;
   readonly remote: string;
   readonly name: string;
   readonly base: string;
@@ -149,7 +146,6 @@ function runOf(host: Host, options: ParsedOptions): Run {
     throw error;
   }
   return {
-    environment: host.environment,
     remote,
     name: repositoryName(requiredValue(options, '--repository-name')),
     base: commitValue(options, '--base'),
@@ -295,12 +291,12 @@ function renderQueueRunReport(answer: QueueRunAnswer, run: Run): string {
     `- Contract chosen for H: ${answer.contract === null ? 'none' : shown(answer.contract)}`,
   );
   lines.push(`- Judgements: ${answer.judgements}`);
-  const views = publicViews(answer.decision?.unknownValidity ?? [], run.environment);
+  const views = answer.decision?.unknownValidity ?? [];
   if (views.length > 0) {
     lines.push('', '## Records whose validity could not be read', '');
     for (const view of views)
       lines.push(
-        `- ${shown(view.record)}, pair ${shown(view.base)}..${shown(view.head)}, ${view.step}: ${shown(view.detail)}`,
+        `- ${shown(view.record)}, pair ${shown(view.base)}..${shown(view.head)}, ${view.step}: ${view.cause}, ${view.class}${view.operation === null ? '' : `, git ${view.operation}`}${view.helper === null ? '' : `, helper ${view.helper.call} of ${view.helper.program} (code ${String(view.helper.code)}, status ${String(view.helper.status)}, signal ${String(view.helper.signal)})`}`,
       );
   }
   lines.push('', '## Reasons of the run', '');
@@ -352,7 +348,7 @@ function outputLine(answer: QueueRunAnswer, run: Run, exit: ExitCode): Record<st
           },
     reasons: answer.reasons,
     // Each record whose validity is unknown, with the step that failed and its own message.
-    views: publicViews(answer.decision?.unknownValidity ?? [], run.environment),
+    views: answer.decision?.unknownValidity ?? [],
     judgements: answer.judgements,
   };
 }

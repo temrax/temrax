@@ -826,25 +826,27 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
 
   The wrapper appends the report to the summary and keeps the folder as the run's artifact.
 
-- The line and the report name each record whose validity is unknown, as `views`: the record,
-  its pair, the step that failed (`view`, `base_changes` or `head_changes`) and the failure's
-  own message. For a view that is the reader's account (its state, exit and Git's first error
-  line), the supervisor's helper failure (step, program name, code or status, its detail) or the
-  view's refusal. These places are public (the run's artifact and job summary; the local line is
-  copied into pull request texts), so a message is made public before it leaves the process,
-  and only then shortened to 300 characters:
-  - control and format characters (C0, DEL, C1, bidirectional and zero-width marks) become spaces;
-  - every value of the command's environment of at least eight characters becomes `<NAME>`, in
-    both slash forms, and so does a start of such a value of at least three characters that ends
-    the message, where a bound upstream cut it;
-  - every UUID becomes `<id>`, also inside a name such as `job_<UUID>` and when its start ends
-    the message; every token of the platform's command line tool becomes `<token>`;
-  - every home folder becomes `<home>`, up to the next path separator, since a user's name may
-    hold spaces.
+- The line and the report name each record whose validity is unknown, as `views`, in closed
+  fields only. These places are public (the run's artifact and job summary; the local line is
+  copied into pull request texts), so no free text of a failure (a Git message, a helper's
+  output, an error message) is kept or written; a value off its list is `other`:
+  - the record, its pair, and the step that failed: `view`, `base_changes` or `head_changes`;
+  - the cause: `git_read_failed`, `end_unconfirmed`, `view_refused`, `git_failed` (a Git read
+    of the composition) or `unknown`;
+  - the class: the reader's state (`not_started`, `end_unconfirmed`, `output_unreadable`), a
+    class of Git's first error line by known patterns (`object_missing`, `bad_revision`,
+    `not_a_repository`, `permission_denied`, `timeout`, `program_missing`), `helper_failed`, a
+    reason of the view builder's refusal (`too_many_entries`, `tree_too_deep`,
+    `invalid_object_ids`, `invalid_patterns`, `objects_unreadable`, `over_size_limit`,
+    `unknown_view`, `object_invalid`), verify's refusal code, or `other`;
+  - the Git command of the reader that failed (`rev-list`, `cat-file`, `diff`), or none;
+  - the supervisor's helper failure, or none: its call, its program by file name from a fixed list
+    (`git`, `keeper`, `cc`, `node`, `python`, with `.exe` on Windows), Node's error code from a
+    fixed list (`ENOENT`, `EACCES`, `EPERM`, `ETIMEDOUT`, …), the exit status as a number and the
+    signal.
 
-  The sources bound a message only widely (4096 characters), so that nothing is cut in half before
-  it is recognised. A message explains a `validity_unknown`; the decision and its record do not
-  change with it.
+  The classifier reads the free text only in memory; the gate checks every field against its list
+  again. A view explains a `validity_unknown`; the decision and its record do not change with it.
 
 **The steps.** Each step's reason ends the run, except the mixed change.
 

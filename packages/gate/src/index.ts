@@ -14,6 +14,15 @@ export type { DecisionInputs, DecisionRecordInput, EffectLevel } from './decisio
 export { renderGateReport } from './report.ts';
 export { judgeGate } from './compose.ts';
 export { snapshotRefs } from './refs.ts';
+export { ValidityFailureError } from './validity-failure.ts';
+export type {
+  FailureCause,
+  FailureClass,
+  FailureReport,
+  GitOperation,
+  HelperFailureClass,
+  ValidityFailure,
+} from './validity-failure.ts';
 export { classifyChange } from './content.ts';
 export type { ChangeClass, ChangeKind } from './content.ts';
 export { judgeQueueRun, QueueRunSeamRefusal } from './queue-run.ts';

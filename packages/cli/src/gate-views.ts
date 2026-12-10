@@ -1,7 +1,7 @@
 // The router's view of a record's pair, as both modes of `temrax gate` judge a record's validity:
 // built from the repository's Git objects under today's release rules, with the router's job time
 // limit of the base configuration.
-import type { GateInput, PairView } from '@temrax/gate';
+import { ValidityFailureError, type GateInput, type PairView } from '@temrax/gate';
 import { releasedPaths } from '@temrax/review';
 import { routerLimits } from '@temrax/router';
 import type { BaseConfiguration, GitRepository } from '@temrax/verify';
@@ -9,19 +9,10 @@ import type { Host } from './host.ts';
 import { readJobView } from './job-run.ts';
 import type { Places } from './places.ts';
 
-/** A view that could not be built: the cause of `readJobView` and its detail. */
-export class PairViewFailure extends Error {
-  readonly reason: string;
-  readonly detail: string;
-  constructor(cause: string, detail: string) {
-    super(`${cause}: ${detail}`);
-    this.name = 'PairViewFailure';
-    this.reason = cause;
-    this.detail = detail;
-  }
-}
-
-/** The router's view of a pair under today's release rules; a cause throws `PairViewFailure`. */
+/**
+ * The router's view of a pair under today's release rules. A view that cannot be built throws
+ * `ValidityFailureError` with its failure in closed fields, which the gate names in its answer.
+ */
 export function pairViews(
   host: Host,
   places: Places,
@@ -39,7 +30,7 @@ export function pairViews(
       config,
       deadline,
     );
-    if ('cause' in read) throw new PairViewFailure(read.cause, read.detail);
+    if ('cause' in read) throw new ValidityFailureError(read.failure);
     return { sha256: read.view.sha256, paths: releasedPaths(read.view) };
   };
 }

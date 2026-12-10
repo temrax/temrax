@@ -1,6 +1,7 @@
-// `temrax gate queue-run` names why a record's validity is unknown: each such record, its pair, the
-// step that failed and the failure's own message, in the output line (`views`), in
-// `queue-run.json` and in the report; the decision stays closed and the record does not count.
+// `temrax gate queue-run` names why a record's validity is unknown, in closed fields only: each such
+// record, its pair, the step that failed, and the failure's cause, class, Git command and helper
+// failure, in the output line (`views`), in `queue-run.json` and in the report; the decision stays
+// closed and the record does not count.
 // The run's execution is the test's: it never starts the reader, so no supervisor helper starts.
 // Repositories, records and entries are invented.
 import assert from 'node:assert/strict';
@@ -35,7 +36,10 @@ test('a verdict whose view cannot be built is named with its pair, its step and 
       base: q.base,
       head: q.head,
       step: 'view',
-      detail: 'git_read_failed: reader not started',
+      cause: 'git_read_failed',
+      class: 'not_started',
+      operation: null,
+      helper: null,
     },
   ];
   assert.deepEqual(line.views, views);
@@ -48,7 +52,7 @@ test('a verdict whose view cannot be built is named with its pair, its step and 
   assert.deepEqual(JSON.parse(readFileSync(join(q.out, 'queue-run.json'), 'utf8')).views, views);
   const report = readFileSync(join(q.out, 'report.md'), 'utf8');
   assert.match(report, /^## Records whose validity could not be read$/mu);
-  assert.match(report, /view: `git_read_failed: reader not started`/u);
+  assert.match(report, /view: git_read_failed, not_started$/mu);
   const decision = JSON.parse(readFileSync(join(q.out, 'decision.json'), 'utf8'));
   assert.deepEqual(decision.inputs.verdicts, []);
   assert.ok(!('views' in decision));

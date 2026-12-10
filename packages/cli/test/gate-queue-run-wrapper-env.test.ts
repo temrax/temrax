@@ -107,7 +107,9 @@ test(
     assert.equal(views.length, 1, JSON.stringify(second));
     assert.equal(views[0].head, unreadable);
     assert.equal(views[0].step, 'view');
-    assert.match(views[0].detail, /^git_read_failed: reader exit 3: git rev-list failed/u);
+    assert.equal(views[0].cause, 'git_read_failed');
+    assert.equal(views[0].class, 'object_missing');
+    assert.equal(views[0].operation, 'rev-list');
     assert.ok(
       second.line?.decision.reasons.some(
         (reason: any) => reason.code === 'validity_unknown' && reason.role === 'review',

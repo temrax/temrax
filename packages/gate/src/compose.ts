@@ -41,6 +41,7 @@ import { surfaceImages } from './image.ts';
 import { judgeDelivery } from './judgement.ts';
 import { refCollisions, snapshotRefs } from './refs.ts';
 import { renderGateReport } from './report.ts';
+import { failureOf, type ValidityFailure } from './validity-failure.ts';
 import type {
   ContractInput,
   GateValidity,
@@ -101,19 +102,19 @@ export type GateRefusalCode =
   | 'decision_unrecordable';
 
 /**
- * A record whose validity the composition could not compute, and why: the step that failed (the
- * view of the record's pair, or the changes from its base or head to the subject's) and the
- * failure's own message, bounded. The judgement treats the record as `validity_unknown`; this
+ * A record whose validity the composition could not compute, and why, in closed fields only: the
+ * step that failed (the view of the record's pair, or the changes from its base or head to the
+ * subject's) and the failure's cause, class, Git command and helper failure (`ValidityFailure`).
+ * No free text of the failure is kept. The judgement treats the record as `validity_unknown`; this
  * only names the cause for reports.
  */
-export interface UnknownValidity {
+export interface UnknownValidity extends ValidityFailure {
   /** The record's digest. */
   readonly record: string;
   /** The record's own pair. */
   readonly base: string;
   readonly head: string;
   readonly step: 'view' | 'base_changes' | 'head_changes';
-  readonly detail: string;
 }
 
 export type GateAnswer =
@@ -299,7 +300,7 @@ async function receive<R extends Verdict | RoleResult>(
         base: binding.base,
         head: binding.head,
         step,
-        detail: failureText(error),
+        ...failureOf(error),
       });
     }
     received.push({
@@ -310,15 +311,6 @@ async function receive<R extends Verdict | RoleResult>(
     });
   }
   return received;
-}
-
-/**
- * An error's own message without control or format characters, bounded at 4096 characters: wide,
- * so that whoever publishes it makes it public first and only then shortens it.
- */
-function failureText(error: unknown): string {
-  const text = error instanceof Error ? error.message : String(error);
-  return text.replace(/[\p{Cc}\p{Cf}]/gu, ' ').slice(0, 4096);
 }
 
 async function commitOf(git: GitRepository, name: string, commit: string): Promise<void> {
