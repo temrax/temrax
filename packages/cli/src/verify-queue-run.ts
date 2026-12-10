@@ -219,6 +219,9 @@ export async function verifyQueueRun(
           outcome: answer['outcome'] ?? null,
           stage: answer['stage'] ?? null,
           reason: answer['reason'] ?? null,
+          // Where the run stopped and why its admission or execution refused, for the job's log.
+          stopped: answer['stopped'] ?? null,
+          admission: answer['admission'] ?? null,
         },
       });
     }

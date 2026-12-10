@@ -69,7 +69,8 @@ function toy(context: TestContext): Toy {
     HOME: root,
     XDG_CONFIG_HOME: join(root, 'xdg'),
     GIT_CONFIG_NOSYSTEM: '1',
-    GIT_CONFIG_GLOBAL: devNull,
+    // Git takes `NUL` on Windows, not the device path `devNull` names there.
+    GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : devNull,
     GIT_AUTHOR_NAME: 'Toy Author',
     GIT_AUTHOR_EMAIL: 'toy@example.invalid',
     GIT_AUTHOR_DATE: '2026-12-10T08:00:00Z',
