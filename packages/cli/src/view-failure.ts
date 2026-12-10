@@ -98,5 +98,8 @@ export function viewFailureOf(error: unknown, cause: ViewCause): FailureReport {
       helper: error.helper === null ? null : helperOf(error.helper),
     };
   if (error instanceof ViewRefusal) return { cause, class: refusalClass(error.message), ...none };
+  // The supervisor's fixed refusal of a confirmed end whose output did not arrive whole.
+  if (error instanceof Error && error.message === 'output-incomplete')
+    return { cause, class: 'output_incomplete', ...none };
   return { cause, class: 'other', ...none };
 }
