@@ -26,8 +26,10 @@ export function namesLauncherFailure(output: string): boolean {
 }
 
 // A folder as the client names it, in a form two names of one folder share: forward slashes, no
-// trailing slash, and a Windows drive path in lower case (its file system ignores case). A `file:`
-// URL is read as its path; anything else unreadable is null.
+// trailing slash, and a Windows drive path or a UNC path (`//host/share/…`) in lower case (their
+// file systems ignore case). A `file:` URL is read as its path, a host other than `localhost` as
+// the host of a UNC path. A name with a `.` or `..` segment is null, as is anything else
+// unreadable: such a name is never the checkout or a folder below it.
 function folderForm(folder: string): string | null {
   let path = folder;
   if (/^file:/iu.test(folder)) {
@@ -38,11 +40,13 @@ function folderForm(folder: string): string | null {
     } catch {
       return null;
     }
-    if (url.host !== '' && url.host !== 'localhost') return null;
-    if (/^\/[A-Za-z]:\//u.test(path)) path = path.slice(1);
+    if (url.host !== '' && url.host !== 'localhost') path = `//${url.host}${path}`;
+    else if (/^\/[A-Za-z]:\//u.test(path)) path = path.slice(1);
   }
   const slashed = path.replace(/\\/gu, '/').replace(/\/+$/u, '');
-  if (/^[A-Za-z]:(?:\/|$)/u.test(slashed)) return slashed.toLowerCase();
+  if (slashed.split('/').some((segment) => segment === '.' || segment === '..')) return null;
+  if (/^[A-Za-z]:(?:\/|$)/u.test(slashed) || /^\/\/[^/]+\/[^/]/u.test(slashed))
+    return slashed.toLowerCase();
   return slashed.startsWith('/') ? slashed : null;
 }
 

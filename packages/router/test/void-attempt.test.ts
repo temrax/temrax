@@ -75,6 +75,36 @@ test('the working folder: the checkout and folders below it count, siblings and 
   assert.equal(insideCheckout('file://server/work/checkout', '/work/checkout'), false);
   assert.equal(insideCheckout('work/checkout', '/work/checkout'), false);
   assert.equal(insideCheckout('file:///work/%E0%A4%A', '/work'), false);
+  // `localhost` is no host.
+  assert.equal(insideCheckout('file://localhost/work/checkout/a', '/work/checkout'), true);
+});
+
+test('dot segments: a folder that climbs out of the checkout, or names one at all, is never inside it', () => {
+  // A plain path and a backslash path keep their dot segments; the URL parser resolves them.
+  assert.equal(insideCheckout('/work/checkout/../other', '/work/checkout'), false);
+  assert.equal(insideCheckout('C:\\work\\checkout\\..\\other', 'C:\\work\\checkout'), false);
+  assert.equal(insideCheckout('file:///work/checkout/../other', '/work/checkout'), false);
+  assert.equal(insideCheckout('file:///work/checkout/%2E%2E/other', '/work/checkout'), false);
+  // A dot segment that stays inside is refused as well: the client names its folders without.
+  assert.equal(insideCheckout('/work/checkout/./sub', '/work/checkout'), false);
+  assert.equal(insideCheckout('/work/checkout/sub/../sub', '/work/checkout'), false);
+  // Twins: the same folders without dot segments; a dot inside a name is no segment.
+  assert.equal(insideCheckout('/work/checkout/sub', '/work/checkout'), true);
+  assert.equal(insideCheckout('/work/checkout/..sub/.x', '/work/checkout'), true);
+  // A checkout named with a dot segment matches nothing.
+  assert.equal(insideCheckout('/work/checkout', '/work/x/../checkout'), false);
+});
+
+test('UNC: a share checkout matches its file URL with the host, case aside; another host or share does not', () => {
+  const share = '\\\\server\\share\\checkouts\\view-1';
+  assert.equal(insideCheckout('file://server/share/checkouts/view-1', share), true);
+  assert.equal(insideCheckout('file://SERVER/Share/checkouts/VIEW-1/candidate', share), true);
+  assert.equal(insideCheckout('//server/share/checkouts/view-1/a', share), true);
+  // Twins: another host, another share, the share's root, and the path without a host.
+  assert.equal(insideCheckout('file://other/share/checkouts/view-1', share), false);
+  assert.equal(insideCheckout('file://server/else/checkouts/view-1', share), false);
+  assert.equal(insideCheckout('file://server/share', share), false);
+  assert.equal(insideCheckout('file:///share/checkouts/view-1', share), false);
 });
 
 test('the launcher failure: its line at the start of an output, or the failed call anywhere in it', () => {
