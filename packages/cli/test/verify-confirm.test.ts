@@ -117,3 +117,51 @@ test("confirm: a changed path outside the contract's scope is refused; the whole
   assert.equal(git(world, 'for-each-ref', 'refs/temrax/approvals'), '');
   // The twin with the contract's scope `repository` is the first test above.
 });
+
+test('confirmation: the stored confirmation is found for its subject and contract; another head or contract is unconfirmed', async (t) => {
+  const world = verifyWorld(t);
+  const head = headOf(world);
+  const status = (headValue: string, contract = world.contract) => [
+    'verify',
+    'confirmation',
+    '--repository',
+    world.repository,
+    '--base',
+    world.base,
+    '--head',
+    headValue,
+    '--contract',
+    contract,
+    '--git',
+    gitPath(),
+  ];
+  // Before the confirmation nothing is stored.
+  assert.equal(await run(status(head), world.host), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'confirmation_missing');
+  assert.equal(await run(confirmLine(world, head), world.host), EXIT.passed);
+  const digest = world.line().approval;
+  assert.equal(await run(status(head), world.host), EXIT.passed);
+  const found = world.line();
+  assert.equal(found.outcome, 'confirmed');
+  assert.deepEqual(found.approvals, [digest]);
+  // Claim 2, team part: a head pushed after the confirmation is not confirmed.
+  writeFileSync(join(world.repository, 'example.ts'), 'export const example = 5;\n');
+  git(
+    world,
+    '-c',
+    'user.name=Example Author',
+    '-c',
+    'user.email=author@example.invalid',
+    'commit',
+    '--quiet',
+    '-am',
+    'a later head',
+  );
+  assert.equal(await run(status(headOf(world)), world.host), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'confirmation_missing');
+  // Another contract than the confirmed one is not confirmed either.
+  const other = join(world.root, 'other-contract.json');
+  writeFileSync(other, JSON.stringify({ ...CONTRACT, package: 'EXAMPLE.2' }));
+  assert.equal(await run(status(head, other), world.host), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'confirmation_missing');
+});

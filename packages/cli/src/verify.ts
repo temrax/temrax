@@ -40,6 +40,9 @@ import {
   type ToolCommand,
   type PredictedMerge,
   type Verification,
+  baseConfiguration,
+  mergeTree,
+  storedConfirmations,
 } from '@temrax/verify';
 import type { Host } from './host.ts';
 import { parseOptions, requiredValue } from './options.ts';
@@ -92,12 +95,23 @@ const APPROVING: OptionSpec = {
   '--growth-approved': 'flag',
 };
 
+/** The read-only operation that answers whether a confirmation is stored. */
+export const CONFIRMATION = 'confirmation';
+
 /** The operations of `temrax verify` and the options each takes. */
 export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   plan: { ...SHARED },
   approve: APPROVING,
   // The architect's confirmation of the merge predicted for a pull request's head (stage 1b).
   confirm: { ...APPROVING, '--head': 'value' },
+  // Whether such a confirmation is stored, as the gate launcher asks before the enqueue.
+  [CONFIRMATION]: {
+    '--repository': 'value',
+    '--base': 'value',
+    '--head': 'value',
+    '--contract': 'value',
+    '--git': 'value',
+  },
   run: { ...SHARED, '--approval': 'value' },
   // The aggregate run of the window `--base`..HEAD, on the owner's assignment of exactly that window.
   aggregate: { ...SHARED, '--approval': 'value', '--assign-candidate': 'value' },
@@ -432,10 +446,70 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   const options = parseOptions(rest, VERIFY_OPERATIONS[name]!);
   if (isMarkerOperation(name)) return verifyMarker(host, name, options);
   if (name === CI_SHARD) return ciShard(host, options);
+  if (name === CONFIRMATION) return confirmationStatus(host, options);
   const operation = name as Operation;
   const request = verifyRequest(host, operation, options);
   if (operation !== 'confirm') return verifyOperation(host, request, null);
   return confirm(host, request, verifyOperation);
+}
+
+/**
+ * Whether a confirmation is stored for the merge of `--head` into `--base` under the contract
+ * `--contract`: a version-2 plan approval of the base's approval store that names exactly this
+ * subject and contract. It plans nothing and writes nothing; Git forms the merge's tree only.
+ */
+async function confirmationStatus(host: Host, options: ParsedOptions): Promise<ExitCode> {
+  const repository = hostPath(host, requiredValue(options, '--repository'), '--repository');
+  const base = requiredValue(options, '--base');
+  const head = requiredValue(options, '--head');
+  for (const [name, value] of [
+    ['--base', base],
+    ['--head', head],
+  ] as const)
+    if (!OBJECT_ID.test(value))
+      throw new CliRefusal('invalid_option', `option ${name} takes a full object ID`);
+  const git = gitExecutable(host, options);
+  const contract = readContract(hostPath(host, requiredValue(options, '--contract'), '--contract'));
+  const target = { repository, git };
+  const line = { command: 'verify', operation: CONFIRMATION };
+  try {
+    const configuration = await baseConfiguration(target, base);
+    const tree = await mergeTree(target, base, head);
+    if (tree === null) {
+      host.write(
+        JSON.stringify({
+          ...line,
+          exit: EXIT.domainBlocked,
+          outcome: 'unconfirmed',
+          reason: 'merge_conflict',
+          subject: { base, head, tree: null },
+        }),
+      );
+      return EXIT.domainBlocked;
+    }
+    const subject = { base, head, tree };
+    const approvals = await storedConfirmations(
+      { ...target, ref: configuration.settings.git.approvalRef },
+      subject,
+      recordDigest(contract),
+    );
+    const confirmed = approvals.length > 0;
+    host.write(
+      JSON.stringify({
+        ...line,
+        exit: confirmed ? EXIT.passed : EXIT.domainBlocked,
+        outcome: confirmed ? 'confirmed' : 'unconfirmed',
+        ...(confirmed ? {} : { reason: 'confirmation_missing' }),
+        subject,
+        approvals,
+      }),
+    );
+    return confirmed ? EXIT.passed : EXIT.domainBlocked;
+  } catch (error) {
+    if (error instanceof VerifyRefusal || error instanceof ConfigRefusal)
+      throw new CliRefusal('verify_refused', `the confirmation was not read: ${error.code}`);
+    throw error;
+  }
 }
 
 /**

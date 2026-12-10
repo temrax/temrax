@@ -76,7 +76,13 @@ export {
   type TrackedEntry,
 } from './git.ts';
 export { prefixCovers, scopeCovers } from './scope.ts';
-export { pathsOutsideScope, predictedMerge, type PredictedMerge } from './confirmation.ts';
+export {
+  mergeTree,
+  pathsOutsideScope,
+  predictedMerge,
+  storedConfirmations,
+  type PredictedMerge,
+} from './confirmation.ts';
 export {
   isGraphPath,
   maximumGraphLength,
