@@ -244,8 +244,9 @@ test('configuration version 5 states the lean review rule, the approver and the 
     config.router.assignments.map((assignment) => assignment.role),
     review.familyPolicy.map((entry) => entry.role),
   );
-  // No approver yet: nobody authorizes a narrowing or accepts a surface while all of it observes.
-  assert.deepEqual(mergeGovernanceSettings(config).approvers, []);
+  // One approver, a dedicated machine account (owner decision): it authorizes a narrowing contract
+  // revision and accepts surfaces; the architect role writes the rest.
+  assert.deepEqual(mergeGovernanceSettings(config).approvers, ['temrax-approver']);
   assert.equal(evidenceSettings(config).git.contractRef, 'refs/temrax/contracts');
 });
 

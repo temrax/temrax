@@ -203,7 +203,7 @@
     "fixLevels": ["blocker", "major"]
   },
   "mergeGovernance": {
-    "approvers": [],
+    "approvers": ["temrax-approver"],
     "verdict": {
       "effectLevel": "observing"
     },

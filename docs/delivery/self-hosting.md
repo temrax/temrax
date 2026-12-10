@@ -1073,23 +1073,24 @@ The tool of `pin-8` adds `temrax review status|run --vcs github`, `temrax gate -
 **Configuration version 5.** [`temrax.config.json`](../../temrax.config.json) is version 4
 unchanged (the router's `assignments` and `models`, which the starter reads, included) plus:
 
-| Field                                                      | Value                         | Meaning                                                                             |
-| ---------------------------------------------------------- | ----------------------------- | ----------------------------------------------------------------------------------- |
-| `operation.mode`                                           | `single-user`                 | one seat; every effect level may stay `observing`                                   |
-| `review.familyPolicy`                                      | `other-family` for every role | each role takes a reviewer of another family than every author                      |
-| `review.required`                                          | `review` on the paths below   | the configuration part of the gate's required set                                   |
-| `review.rounds`, `review.shortCheck`                       | `2`, `true`                   | one review and at most one narrow round over the fixes                              |
-| `review.fixLevels`                                         | `blocker`, `major`            | minors are listed, not fixed                                                        |
-| `mergeGovernance.approvers`                                | none (`[]`)                   | no account accepts surfaces or authorizes a narrowing contract revision yet (below) |
-| `mergeGovernance.verdict.effectLevel`, `.gate.effectLevel` | `observing`                   | the verdict and the gate record their outcome; it binds nothing                     |
-| `evidence.git.contractRef`                                 | `refs/temrax/contracts`       | the contract store ([contract heads](contract-heads.md))                            |
+| Field                                                      | Value                         | Meaning                                                                                    |
+| ---------------------------------------------------------- | ----------------------------- | ------------------------------------------------------------------------------------------ |
+| `operation.mode`                                           | `single-user`                 | one seat; every effect level may stay `observing`                                          |
+| `review.familyPolicy`                                      | `other-family` for every role | each role takes a reviewer of another family than every author                             |
+| `review.required`                                          | `review` on the paths below   | the configuration part of the gate's required set                                          |
+| `review.rounds`, `review.shortCheck`                       | `2`, `true`                   | one review and at most one narrow round over the fixes                                     |
+| `review.fixLevels`                                         | `blocker`, `major`            | minors are listed, not fixed                                                               |
+| `mergeGovernance.approvers`                                | `temrax-approver`             | the one account that accepts surfaces and authorizes a narrowing contract revision (below) |
+| `mergeGovernance.verdict.effectLevel`, `.gate.effectLevel` | `observing`                   | the verdict and the gate record their outcome; it binds nothing                            |
+| `evidence.git.contractRef`                                 | `refs/temrax/contracts`       | the contract store ([contract heads](contract-heads.md))                                   |
 
-**No approver yet.** The approver list stays empty at `pin-8`: the account form that may stand in
-the repository's contents is an owner decision of its own. With no approver, nobody can authorize a
-contract revision that narrows its predecessor, and no surface can be accepted. While review and
-gate observe, neither binds anything. Revision 1 of a package and every revision that only adds are
-authorized by the architect role. The approvers come with a later rule pull request, before the gate
-binds anything.
+**The approver.** The list names one account, `temrax-approver`: a dedicated machine account of the
+owner's (owner decision 2026-12-10), no member of the organization, whose credentials never sit
+where agents work. It is the account a narrowing contract revision names as its authorizer and the
+account that accepts surfaces. The architect writes a revision with that authorizer only on the
+owner's word; in single-user mode that stays a text rule ([contract heads](contract-heads.md),
+"Limits"). Revision 1 of a package and every revision that only adds stay authorized by the
+architect role. While review and gate observe, neither binds anything.
 
 `review.familyMode` (`cross-family`), `review.acceptNonStrict` (`false`) and `review.second` (role
 `second-review`, no tag) keep their defaults: a second review runs only when the maintainer asks for
