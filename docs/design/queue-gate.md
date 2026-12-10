@@ -704,7 +704,9 @@ run, without a sandbox ([record 0009](../architecture/adr/0009-security-and-trus
 decision 6). V has no secret, no environment, a read token and no cache that G loads. Its green
 record and receipts go into its artifact. G admits them only through the CI adapter's collection
 bound to run, attempt and Q, against the full expected set of obligations; an artifact of another
-run or attempt, and a receipt without its dispatch, are refused.
+run or attempt, a receipt without its dispatch, a step record or dispatch of another verify run
+than the green record, a step record of another class than P planned for the step, and a green
+record whose binding names another package, are refused.
 
 **The three commands** (row M7.6a). P is `temrax gate queue-plan`: it chooses the confirmation for
 H from the base's approval store, writes the read-only work tree of Q, plans the server's base plan
