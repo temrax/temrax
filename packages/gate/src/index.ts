@@ -80,3 +80,12 @@ export type {
   SurfaceImage,
   VerifyInput,
 } from './types.ts';
+export {
+  admitVerifyRun,
+  verifyArtifactName,
+  type ExpectedPlan,
+  type RunArtifact,
+  type RunContext,
+  type VerifyRunAdmission,
+  type VerifyRunRefusalCode,
+} from './verify-run.ts';

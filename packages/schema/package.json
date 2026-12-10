@@ -45,6 +45,7 @@
     "./ci": "./src/ci.ts",
     "./ci-dispatch-v1.schema.json": "./ci-dispatch-v1.schema.json",
     "./ci-shard-result-v1.schema.json": "./ci-shard-result-v1.schema.json",
+    "./ci-verify-run-v1.schema.json": "./ci-verify-run-v1.schema.json",
     "./json-text": "./src/json-text.ts",
     "./governance": "./src/governance.ts",
     "./review-verdict-v1.schema.json": "./review-verdict-v1.schema.json",
@@ -121,6 +122,7 @@
       },
       "./ci-dispatch-v1.schema.json": "./dist/ci-dispatch-v1.schema.json",
       "./ci-shard-result-v1.schema.json": "./dist/ci-shard-result-v1.schema.json",
+      "./ci-verify-run-v1.schema.json": "./dist/ci-verify-run-v1.schema.json",
       "./json-text": {
         "types": "./dist/src/json-text.d.ts",
         "default": "./dist/src/json-text.js"

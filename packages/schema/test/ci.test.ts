@@ -8,6 +8,7 @@ import {
 } from '@temrax/schema/ci';
 import dispatchSchema from '@temrax/schema/ci-dispatch-v1.schema.json' with { type: 'json' };
 import resultSchema from '@temrax/schema/ci-shard-result-v1.schema.json' with { type: 'json' };
+import verifyRunSchema from '@temrax/schema/ci-verify-run-v1.schema.json' with { type: 'json' };
 
 // Invented records; values in the form of a secret are assembled at run time.
 type Json = Record<string, any>;
@@ -38,9 +39,43 @@ const shardResult = (): Json => ({
     { step: step('3'), outcome: 'blocked', evidence: [] },
   ],
 });
+const verifyRun = (): Json => ({
+  schemaVersion: 1,
+  kind: 'ci-verify-run',
+  repository: 'toy-owner/toy-repo',
+  run: { id: '4711', attempt: 1 },
+  workflow: {
+    ref: 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main',
+    sha: hex('c', 40),
+  },
+  subject: {
+    base: hex('a', 40),
+    head: hex('b', 40),
+    group: hex('d', 40),
+    tree: hex('e', 40),
+    pullRequest: 7,
+  },
+  pin: { tag: 'pin-12', commit: hex('f', 40) },
+  plan: {
+    basePlan: step('1'),
+    serverApproval: step('2'),
+    confirmation: step('3'),
+    contract: step('4'),
+    profile: step('5'),
+  },
+  obligations: [step('6'), step('7')],
+  inventory: {
+    total: 3,
+    kinds: [{ testKind: 'unit', cases: 3 }],
+    groups: [{ group: 'toy', cases: 3 }],
+  },
+  green: step('8'),
+  records: [step('8'), step('9')],
+});
 const examples: Record<CiRecordKind, () => Json> = {
   'ci-dispatch': dispatch,
   'ci-shard-result': shardResult,
+  'ci-verify-run': verifyRun,
 };
 function refused(text: string, kind: CiRecordKind, code: string, label = text): void {
   assert.throws(
@@ -67,6 +102,8 @@ test('claim 8: each record reads; version, kind, fields and structure are read e
         'invalid_document',
       );
     const other = kind === 'ci-dispatch' ? 'ci-shard-result' : 'ci-dispatch';
+    if (kind === 'ci-verify-run')
+      refused(text, 'ci-shard-result', 'invalid_document', 'kind ' + kind);
     refused(text, other, 'invalid_document', 'kind ' + kind);
     for (const field of Object.keys(examples[kind]()))
       refused(
@@ -93,6 +130,7 @@ test('claim 8: each record reads; version, kind, fields and structure are read e
   }
   assert.equal(dispatchSchema.properties.kind.const, 'ci-dispatch');
   assert.equal(resultSchema.properties.kind.const, 'ci-shard-result');
+  assert.equal(verifyRunSchema.properties.kind.const, 'ci-verify-run');
 });
 
 test('claim 8: identifiers of the bound target are read in their fixed forms', () => {
@@ -199,4 +237,65 @@ test('claim 8: a shard result binds shard, run and evidence exactly', () => {
     variant('ci-shard-result', (record) => (record.shard = 2)),
     'ci-shard-result',
   );
+});
+
+test('claim 8: the verify run manifest reads only in its rules; each refusal beside its twin', () => {
+  // The twin: the example as it stands.
+  parseCiRecord(JSON.stringify(verifyRun()), 'ci-verify-run');
+  // A green record that no record entry carries, then its twin with the entry.
+  const unnamed = variant('ci-verify-run', (record) => (record.records = [step('9')]));
+  refused(unnamed, 'ci-verify-run', 'invalid_document', 'green outside records');
+  parseCiRecord(
+    variant('ci-verify-run', (record) => (record.green = null)),
+    'ci-verify-run',
+  );
+  for (const [label, change] of [
+    ['obligations unsorted', (record: Json) => (record.obligations = [step('7'), step('6')])],
+    ['obligations twice', (record: Json) => (record.obligations = [step('6'), step('6')])],
+    ['records unsorted', (record: Json) => (record.records = [step('9'), step('8')])],
+    ['no obligation', (record: Json) => (record.obligations = [])],
+    ['run id not decimal', (record: Json) => (record.run.id = '0x12')],
+    ['run id with a sign', (record: Json) => (record.run.id = '-4711')],
+    ['attempt zero', (record: Json) => (record.run.attempt = 0)],
+    ['attempt a string', (record: Json) => (record.run.attempt = '1')],
+    ['a 64-hex group commit', (record: Json) => (record.subject.group = hex('d', 64))],
+    ['pull request zero', (record: Json) => (record.subject.pullRequest = 0)],
+    ['pin tag of another form', (record: Json) => (record.pin.tag = 'v1.0.0')],
+    [
+      'workflow ref without its ref',
+      (record: Json) =>
+        (record.workflow.ref = 'toy-owner/toy-repo/.github/workflows/queue-gate.yml'),
+    ],
+    [
+      'workflow ref outside the workflows folder',
+      (record: Json) => (record.workflow.ref = 'toy-owner/toy-repo/queue-gate.yml@refs/heads/main'),
+    ],
+    [
+      'inventory kinds unsorted',
+      (record: Json) =>
+        (record.inventory.kinds = [
+          { testKind: 'web', cases: 1 },
+          { testKind: 'unit', cases: 2 },
+        ]),
+    ],
+    [
+      'inventory groups unsorted',
+      (record: Json) =>
+        (record.inventory.groups = [
+          { group: 'z', cases: 1 },
+          { group: 'a', cases: 2 },
+        ]),
+    ],
+    ['a plan digest too short', (record: Json) => (record.plan.contract = hex('4', 63))],
+  ] as [string, (record: Json) => void][])
+    refused(variant('ci-verify-run', change), 'ci-verify-run', 'invalid_document', label);
+  // Twins of the forms: a pin of three digits, a workflow on another branch, the next attempt.
+  for (const change of [
+    (record: Json) => (record.pin.tag = 'pin-123'),
+    (record: Json) =>
+      (record.workflow.ref =
+        'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/release/1'),
+    (record: Json) => (record.run.attempt = 2),
+  ])
+    parseCiRecord(variant('ci-verify-run', change), 'ci-verify-run');
 });
