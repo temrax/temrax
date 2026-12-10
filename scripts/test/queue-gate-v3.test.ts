@@ -20,6 +20,8 @@ import {
 import { PIN_REF, QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v3/tool.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v3/workflow.ts';
 import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v3/would-run.ts';
+import { readModule as readModuleV2 } from '../queue-gate/v2/module.ts';
+import { wouldRun as wouldRunV2 } from '../queue-gate/v2/would-run.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const own = (file: string) => {
@@ -51,7 +53,7 @@ const lineReader: ModuleReader = (text) => ({
 });
 
 const WRAPPER: Files = {
-  [REQUIRED_PATH]: own(SHADOW_PATH)!.toString('utf8'),
+  [REQUIRED_PATH]: own(REQUIRED_PATH)!.toString('utf8'),
   [SELF]: "import './helper.ts';\n",
   'scripts/queue-gate/v3/helper.ts': '// the helper\n',
 };
@@ -326,7 +328,7 @@ function runWorld(world: RunWorld) {
   const wrapper: Record<string, Buffer> = Object.fromEntries(
     V3_FILES.map((file) => [file, own(file)!]),
   );
-  wrapper[REQUIRED_PATH] = own(SHADOW_PATH)!;
+  wrapper[REQUIRED_PATH] = own(REQUIRED_PATH)!;
   const bytes = (files: Files) =>
     Object.fromEntries(Object.entries(files).map(([file, text]) => [file, Buffer.from(text)]));
   const base = { ...wrapper, ...bytes(STATE_B), 'notes.txt': Buffer.from('b') };
@@ -482,20 +484,76 @@ test("run: a partial repair and an ordinary group commit are judged by B's pin; 
 
 // ---- The wrapper's own files --------------------------------------------------------------------
 
-test('own files: the shadow has its form and starts version 3, whose graph reads whole', () => {
-  const shadow = own(SHADOW_PATH);
-  assert.ok(shadow);
-  assert.deepEqual(checkWorkflow(shadow), { reasons: [], launcher: SELF });
+test('own files: since the switch the required file starts version 3, whose graph reads whole; no shadow is left', () => {
+  const required = own(REQUIRED_PATH);
+  assert.ok(required);
+  assert.deepEqual(checkWorkflow(required), { reasons: [], launcher: SELF });
   const graph = launcherGraph(SELF, own, readModule, true);
   assert.deepEqual(graph.reasons, []);
   assert.deepEqual([...graph.files].sort(), V3_FILES);
-  // The shadow is the required file with its launcher step naming version 3, nothing else.
-  assert.equal(
-    shadow.toString('utf8'),
-    own(REQUIRED_PATH)!
-      .toString('utf8')
-      .replace('node scripts/queue-gate/v2/main.ts', `node ${SELF}`),
+  assert.equal(own(SHADOW_PATH), null);
+});
+
+// ---- The switch, with this repository's own files ------------------------------------------------
+
+const V2_FILES = V3_FILES.filter((file) => !file.endsWith('/recovery.ts')).map((file) =>
+  file.replace('/v3/', '/v2/'),
+);
+
+/**
+ * Version 2's would-run check, which judges the switch from B, over this repository's files: at S
+ * the required file starts version 2 and the shadow is today's required file; X is today's tree,
+ * the required file equal to that shadow and no shadow. `atX` changes X; `green` is the shadow's
+ * run on S.
+ */
+function switchCheck(atX: Record<string, string> = {}, green = true) {
+  const S = COMMITS.B;
+  const X = COMMITS.Q;
+  const required = own(REQUIRED_PATH)!;
+  const versionTwo = Buffer.from(
+    required.toString('utf8').replace(`node ${SELF}`, 'node scripts/queue-gate/v2/main.ts'),
   );
+  const files = Object.fromEntries(
+    [...V2_FILES, ...V3_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
+  );
+  const trees: Record<string, Record<string, Buffer>> = {
+    [S]: { ...files, [REQUIRED_PATH]: versionTwo, [SHADOW_PATH]: required },
+    [X]: {
+      ...files,
+      [REQUIRED_PATH]: required,
+      ...Object.fromEntries(
+        Object.entries(atX).map(([path, content]) => [path, Buffer.from(content)]),
+      ),
+    },
+  };
+  const pin = JSON.parse(own(PIN_PATH)!.toString('utf8')) as { tag: string; commit: string };
+  return wouldRunV2(
+    { source: S, subject: X, launcher: 'scripts/queue-gate/v2/main.ts' },
+    {
+      blob: (commit, path) => trees[commit]?.[path] ?? null,
+      readModule: readModuleV2,
+      tagCommit: (tag) => (tag === pin.tag ? pin.commit : null),
+      shadowRunGreen: (commit) => commit === S && green,
+    },
+  );
+}
+
+test('switch: version 2 admits this tree, the required file equal to the shadow at B and no shadow left', () => {
+  assert.deepEqual(switchCheck(), []);
+});
+
+test('switch: without the shadow green on B, or with a changed file of either version, version 2 refuses it', () => {
+  assert.deepEqual(switchCheck({}, false), ['required_file_changed']);
+  assert.deepEqual(
+    switchCheck({ 'scripts/queue-gate/v3/recovery.ts': '// changed\nexport {};\n' }),
+    ['required_file_changed'],
+  );
+  assert.deepEqual(switchCheck({ 'scripts/queue-gate/v2/json.ts': '// changed\nexport {};\n' }), [
+    'wrapper_changed',
+  ]);
+  assert.deepEqual(switchCheck({ [REQUIRED_PATH]: `${own(REQUIRED_PATH)!.toString('utf8')}\n` }), [
+    'required_file_changed',
+  ]);
 });
 
 test("own files: version 3 is version 2's files plus the recovery class", () => {

@@ -48,12 +48,13 @@ const WRAPPER = [
     'json',
     'main',
     'module',
+    'recovery',
     'subject',
     'tool',
     'tree',
     'workflow',
     'would-run',
-  ].map((name) => `scripts/queue-gate/v2/${name}.ts`),
+  ].map((name) => `scripts/queue-gate/v3/${name}.ts`),
 ];
 
 function git(directory: string, ...args: string[]): string {

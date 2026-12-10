@@ -39,7 +39,7 @@
           "name": "Run the queue gate wrapper",
           "shell": "bash",
           "env": { "GITHUB_TOKEN": "${{ github.token }}" },
-          "run": "node scripts/queue-gate/v2/main.ts"
+          "run": "node scripts/queue-gate/v3/main.ts"
         },
         {
           "name": "Keep the output of the queue run",

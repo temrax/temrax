@@ -473,6 +473,13 @@ const own = (file: string) => {
   }
 };
 
+/** The required file as it started version 2, before the switch to version 3 (row M7.3c2). */
+const V2_REQUIRED = Buffer.from(
+  own(REQUIRED_PATH)!
+    .toString('utf8')
+    .replace('node scripts/queue-gate/v3/main.ts', `node ${SELF}`),
+);
+
 const V2_FILES = [
   'scripts/queue-gate/v2/enforcing.ts',
   'scripts/queue-gate/v2/imports.ts',
@@ -488,20 +495,19 @@ const V2_FILES = [
 
 type Workflow = Record<string, unknown>;
 
-test('own files: the required file has its form and starts this launcher, whose graph reads whole; the shadow starts the next version', () => {
-  const required = own(REQUIRED_PATH);
-  assert.ok(required);
-  assert.deepEqual(checkWorkflow(required), { reasons: [], launcher: SELF });
+test("own files: version 2's graph still reads whole; since the switch the required file starts version 3, and no shadow is left", () => {
   const graph = launcherGraph(SELF, own, readModule, true);
   assert.deepEqual(graph.reasons, []);
   assert.deepEqual([...graph.files].sort(), V2_FILES);
-  // Version 3 comes in as the shadow (row M7.3c1); the switch makes the required file equal to it.
-  const shadow = own(SHADOW_PATH);
-  assert.ok(shadow);
-  assert.deepEqual(checkWorkflow(shadow), {
+  // Row M7.3c2 made the required file equal to version 3's shadow and removed the shadow.
+  const required = own(REQUIRED_PATH);
+  assert.ok(required);
+  assert.deepEqual(checkWorkflow(required), {
     reasons: [],
     launcher: 'scripts/queue-gate/v3/main.ts',
   });
+  assert.equal(own(SHADOW_PATH), null);
+  assert.deepEqual(checkWorkflow(V2_REQUIRED), { reasons: [], launcher: SELF });
 });
 
 test('own files: the required file reads only, holds no secret, cache or environment, and keeps the output without failing', () => {
@@ -513,7 +519,9 @@ test('own files: the required file reads only, holds no secret, cache or environ
   for (const forbidden of ['secrets.', 'actions/cache', 'environment', 'cache:'])
     assert.ok(!text.includes(forbidden), forbidden);
   const steps = job.steps as Workflow[];
-  const launcher = steps.find((step) => step.run === `node ${SELF}`)!;
+  const launcher = steps.find(
+    (step) => typeof step.run === 'string' && step.run.startsWith('node scripts/queue-gate/'),
+  )!;
   assert.deepEqual(launcher.env, { GITHUB_TOKEN: '${{ github.token }}' });
   const upload = steps.at(-1)!;
   assert.match(String(upload.uses), /^actions\/upload-artifact@[0-9a-f]{40}$/u);
@@ -645,9 +653,10 @@ function queueSources(world: QueueWorld = {}) {
     delivery: { stages: [{ component: 'queue-gate', stage: world.stage ?? 'observing' }] },
   });
   const ownFiles: Record<string, Buffer> = Object.fromEntries(
-    [REQUIRED_PATH, ...V2_FILES].map((file) => [file, own(file)!]),
+    V2_FILES.map((file) => [file, own(file)!]),
   );
-  ownFiles[SHADOW_PATH] = own(REQUIRED_PATH)!;
+  ownFiles[REQUIRED_PATH] = V2_REQUIRED;
+  ownFiles[SHADOW_PATH] = V2_REQUIRED;
   ownFiles[PIN_PATH] = Buffer.from(JSON.stringify({ schemaVersion: 1, ...PIN }));
   ownFiles[CONFIG_PATH] = Buffer.from(config);
   const changed = Object.fromEntries(
