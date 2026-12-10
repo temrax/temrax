@@ -1465,6 +1465,25 @@ names. The required run judges the class by `pin-9` as well: since row M7.3c2 it
 the wrapper's version 3. A return that also keeps later changes of those files is no member:
 `pin-10` judges it.
 
+## The launcher's confirmation check (stage 1b)
+
+Before the enqueue, after the gate's judgement, the launcher asks the pinned
+`temrax verify confirmation` whether the head's predicted merge is confirmed under the contract:
+the base tip, the expected head, their merge's tree and the contract's digest. The architect writes
+the confirmation with `temrax verify confirm` in the architect's own session; row M7.5a added both
+commands. The answer is the field `confirmation` of the launcher's line: `confirmed` with the
+approvals' digests, `missing` with the query's reason, `pin_unsupported`, or `failed` with the
+query's refusal code or none.
+
+- The check stays dormant until a pin carries row M7.5a. A pin without the query's file
+  `packages/cli/src/verify-confirm.ts` is not asked; the line says `pin_unsupported`. `pin-10` is
+  such a pin.
+- While the gate observes, no answer stops the enqueue. The check never throws: a query that cannot
+  start, answers outside its form or breaks is recorded as `failed`, and the launcher enqueues
+  exactly as without the check. A missing confirmation is a reason in the line, not a stop.
+- The publication of the confirmation with the records, and any stop on a missing one, come with
+  later rows.
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job
