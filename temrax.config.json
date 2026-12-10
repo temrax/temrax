@@ -144,6 +144,8 @@
           "packages/runner-vitest/src/",
           "packages/schema/ci-dispatch-v1.schema.json",
           "packages/schema/ci-shard-result-v1.schema.json",
+          "packages/schema/ci-verify-plan-v1.schema.json",
+          "packages/schema/ci-verify-run-v1.schema.json",
           "packages/schema/config-v1.schema.json",
           "packages/schema/config-v2.schema.json",
           "packages/schema/config-v3.schema.json",
