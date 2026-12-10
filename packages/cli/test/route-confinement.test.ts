@@ -4,7 +4,7 @@
 // probe forgets it, and that every deny path a client receives exists as it starts. No network, no
 // listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
-import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -17,6 +17,7 @@ import { codexStub } from './support/codex-stub.ts';
 import { gitPath, makeWorld } from './support/world.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 import type { World } from './support/world.ts';
+import type { Host } from '../src/host.ts';
 
 const PROMPT = 'Review the change to example.ts and answer with a verdict line.';
 const DAY = 86_400_000;
@@ -52,7 +53,7 @@ function setup(
   const stub = codexStub(join(world.root, 'codex'), { answer: 'VERDICT: APPROVE' });
   const codexHome = join(world.root, 'codex-home');
   let job = 0;
-  const route = async (extra: string[] = []) => {
+  const route = async (extra: string[] = [], host: Host = world.host) => {
     job += 1;
     const record = join(world.root, `probe-${job}.json`);
     const exit = await run(
@@ -80,7 +81,7 @@ function setup(
         codexHome,
         ...extra,
       ],
-      world.host,
+      host,
     );
     return {
       exit,
@@ -169,6 +170,50 @@ test(
     assert.deepEqual(third.record.deny, { leftOut: [], missing: [] });
     const [review] = stub.exec().slice(3);
     assert.ok(review!.denied.some((entry) => entry.path === keyFile && entry.exists));
+  },
+);
+
+// The cause of the job's result file.
+const causeOf = (world: World, job: number) =>
+  (JSON.parse(readFileSync(join(world.root, `result-${job}.json`), 'utf8')) as { cause?: string })
+    .cause;
+
+test(
+  'a key file that is a link to a missing target refuses the job before any client starts; it is never left out',
+  compiledToyOptions(),
+  async (t) => {
+    // A key file with no entry at all is left out: the first test of this file.
+    const { world, stub, route } = setup(t);
+    const keyFile = placesOf(world.home).keyFile;
+    const target = join(world.root, 'gone', 'keys.env');
+    try {
+      symlinkSync(target, keyFile, 'file');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EPERM') throw error;
+      symlinkSync(target, keyFile, 'junction');
+    }
+    const job = await route();
+    assert.equal(job.exit, EXIT.jobBlocked);
+    assert.equal(causeOf(world, 1), 'deny_path_missing');
+    assert.deepEqual(job.record.deny, { leftOut: [], missing: ['key-file'] });
+    assert.deepEqual(job.record.probes, []);
+    assert.equal(stub.exec().length, 0);
+  },
+);
+
+test(
+  'a precheck look-up that never answers ends the job at its deadline with cause deny_check_deadline',
+  compiledToyOptions(),
+  async (t) => {
+    const { world, stub, route } = setup(t, { timeoutMs: 10_000 });
+    const silent = () => new Promise<boolean>(() => undefined);
+    const begun = Date.now();
+    const job = await route([], { ...world.host, denyLookups: { entry: silent, target: silent } });
+    assert.equal(job.exit, EXIT.jobBlocked);
+    assert.equal(causeOf(world, 1), 'deny_check_deadline');
+    assert.deepEqual(job.record.probes, []);
+    assert.equal(stub.exec().length, 0);
+    assert.ok(Date.now() - begun < 60_000);
   },
 );
 
@@ -273,7 +318,11 @@ test(
       );
       assert.ok(profile.includes(`${JSON.stringify(join(codexHome, 'auth.json'))}="deny"`));
       assert.ok(!profile.includes(JSON.stringify(placesOf(world.home).keyFile)));
-      assert.deepEqual(job.record.deny, { leftOut: ['key-file'], missing: [] });
+      // The world has no key file and neither of the user's own logins: all three are left out.
+      assert.deepEqual(job.record.deny, {
+        leftOut: ['key-file', 'credential', 'credential'],
+        missing: [],
+      });
       assert.equal(readdirSync(placesOf(world.home).state).includes('qualifications'), false);
     }
   },

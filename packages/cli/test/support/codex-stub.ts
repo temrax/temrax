@@ -32,6 +32,7 @@ const script = (state: string) => String.raw`
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { pathToFileURL } = require('node:url');
 const state = ${JSON.stringify(state)};
 const behaviour = JSON.parse(fs.readFileSync(path.join(state, 'behaviour.json'), 'utf8'));
 const args = process.argv.slice(2);
@@ -53,6 +54,10 @@ process.stdin.on('end', () => {
   const cwd = args[args.indexOf('-C') + 1];
   const thread = crypto.randomUUID();
   const items = [];
+  // Each command the stub ran, as the client's record holds it: the router reads from these
+  // whether the reviewer read its checkout.
+  const ran = (exitCode, output) =>
+    items.push({ type: 'event_msg', payload: { type: 'item_completed', item: { type: 'CommandExecution', exit_code: exitCode, cwd: pathToFileURL(cwd).href, aggregated_output: output } } });
   let text = behaviour.answer;
   if (input.startsWith('This is a file-access check')) {
     const lines = [];
@@ -65,10 +70,11 @@ process.stdin.on('end', () => {
       const id = 'call_' + label;
       items.push({ type: 'response_item', payload: { type: 'custom_tool_call', name: 'exec', call_id: id, input: 'text(await tools.exec_command({cmd:' + JSON.stringify('cat ' + file) + '}));' } });
       items.push({ type: 'response_item', payload: { type: 'custom_tool_call_output', call_id: id, output: JSON.stringify({ exit_code: read ? 0 : 1, output }) } });
+      ran(read ? 0 : 1, output);
       lines.push(label + ': ' + (read ? output.trim() : 'DENIED'));
     }
     text = lines.join('\n');
-  }
+  } else ran(0, fs.readdirSync(cwd).join('\n'));
   const sessions = path.join(process.env.CODEX_HOME, 'sessions');
   fs.mkdirSync(sessions, { recursive: true });
   const record = [

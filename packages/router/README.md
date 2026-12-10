@@ -192,8 +192,12 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   only paths that exist: the CLI creates the job's probe folders before any attempt, leaves out a
   missing key file (it lies in the Temrax folder, outside every readable root, and a host on the
   subscription has none) and, under `non-strict`, a missing credential file, and refuses a job with
-  any other missing deny path with cause `deny_path_missing`. It records both by role (`key-file`,
-  `configured`, …), never by path, in the probe record and its output line (`deny`).
+  any other missing deny path with cause `deny_path_missing`. It leaves a file out only when its own
+  entry is missing (`denyEntryMissing`, which does not follow links): a link, also one whose target
+  is missing, is not left out, and its missing target refuses the job. Its look-ups run under the
+  job's deadline before the job starts; one that does not answer in time ends the job with cause
+  `deny_check_deadline`. It records both by role (`key-file`, `configured`, …), never by path, in
+  the probe record and its output line (`deny`).
 - **Profile probe:** before the first start of each CLI adapter in a job, `cli.probe` must return
   true; a missing probe, `false` or an exception stops the job with cause `probe_failed` before any
   start. An exception is not dropped: `probeExceptions` of the dispatch result and of `runJob`
