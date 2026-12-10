@@ -36,7 +36,10 @@ const COMMITTED = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:Z|[+-]\d{2}:\d{2})$/u;
 function idMatcher(pattern: string): RegExp {
   if (typeof pattern !== 'string' || pattern.length === 0 || pattern.length > 200)
     throw new TypeError('idPattern must be a pattern text of 1 to 200 characters');
-  return new RegExp(pattern, 'u');
+  // The pattern compiles on its own first: text such as `a)|(b` would balance only in the group.
+  new RegExp(pattern, 'u');
+  // One anchored group, so the engine tries every alternative against the whole word.
+  return new RegExp(`^(?:${pattern})$`, 'u');
 }
 
 /**
@@ -50,9 +53,7 @@ export function subjectDelivery(subject: string, idPattern: string): string | nu
 function deliveryOf(subject: string, matcher: RegExp): string | null {
   const space = subject.indexOf(' ');
   const word = space === -1 ? subject : subject.slice(0, space);
-  if (!IDENTIFIER.test(word)) return null;
-  const whole = matcher.exec(word);
-  return whole !== null && whole[0] === word ? word : null;
+  return IDENTIFIER.test(word) && matcher.test(word) ? word : null;
 }
 
 /**

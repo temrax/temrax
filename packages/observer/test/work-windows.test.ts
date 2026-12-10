@@ -69,6 +69,23 @@ test('a merge subject names the delivery of its first word when the pattern matc
   assert.throws(() => subjectDelivery('TOY.1 (#11)', ''), TypeError);
 });
 
+test('a pattern with alternatives matches the whole first word, whichever alternative comes first', async (t) => {
+  // The shorter alternative first matches only a prefix of the word; the whole word still counts.
+  assert.equal(subjectDelivery('TOY.1 One thing (#11)', 'TOY|TOY\\.[0-9]+'), 'TOY.1');
+  assert.equal(subjectDelivery('TOY.1 One thing (#11)', 'TOY\\.[0-9]+|TOY'), 'TOY.1');
+  assert.equal(subjectDelivery('TOY Bare (#12)', 'TOY|TOY\\.[0-9]+'), 'TOY');
+  assert.equal(subjectDelivery('TOY.1x Longer (#13)', 'TOY|TOY\\.[0-9]+'), null);
+  // A pattern that compiles only inside the anchoring group is refused.
+  assert.throws(() => subjectDelivery('TOY.1 (#11)', 'TOY)|(TOY'), SyntaxError);
+  const repo = toy(t);
+  repo.write('2026-01-01T01:00:00Z', 'one.txt', 'one\n', 'TOY.1 Alternatives (#21)');
+  const read = await readDeliveryMerges(repo.repository, {
+    main: MAIN,
+    idPattern: 'TOY|TOY\\.[0-9]+',
+  });
+  assert.deepEqual([read.merges.map((merge) => merge.delivery), read.unregistered], [['TOY.1'], 0]);
+});
+
 test('every merge naming a pull request counts: by its subject delivery, else as unregistered', async (t) => {
   const repo = toy(t);
   const at = (hour: number) => `2026-01-01T${String(hour).padStart(2, '0')}:00:00Z`;
