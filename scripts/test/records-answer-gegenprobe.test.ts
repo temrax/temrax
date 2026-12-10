@@ -1,8 +1,9 @@
 // Counter-test of the launcher's reading of the records command's answer, with an oracle written
 // from the design note alone (vcs-github, "The launcher of the own gate", step 6). The last line of
 // the output (the text after the last line end, one final line end not counted) is read exactly:
-// exit 0, `checked`, and exactly the four record refs of the pre-push hook's list in order, each
-// with an object ID or `null`, and no other field in a tip. A refusal is `records_refused` with its
+// exit 0, `checked`, and exactly the five record refs of the pre-push hook's list in order (or the
+// four besides the approvals ref, the answer of a pinned command from before that ref), each with
+// an object ID or `null`, and no other field in a tip. A refusal is `records_refused` with its
 // code in exactly two forms: exit 1 with `subcommand: records`, `outcome: refused` and a `reason`
 // whose `code` is an identifier; or exit 3 with the command line's refusal line (`command: gate`,
 // no `subcommand`, a `refusal` code). Anything else is `answer_unreadable`.
@@ -17,13 +18,18 @@ import { PUBLISHED_REFS, readRecordsAnswer, type RecordsRun } from '../pinned-ga
 
 // ---- The oracle, from the documentation alone ----
 
-/** The four record refs of the pre-push hook's list, in its order. */
+/** The five record refs of the pre-push hook's list, in its order. */
 const RECORD_REFS: readonly string[] = [
+  'refs/temrax/approvals',
   'refs/temrax/choices',
   'refs/temrax/contracts',
   'refs/temrax/results',
   'refs/temrax/verdicts',
 ];
+/** The four an earlier pinned command answers: all but the approvals ref, in the same order. */
+const EARLIER_REFS: readonly string[] = RECORD_REFS.filter(
+  (ref) => ref !== 'refs/temrax/approvals',
+);
 const COMMAND = 'gate';
 const SUBCOMMAND = 'records';
 const CHECKED = 'checked';
@@ -100,15 +106,22 @@ function isIdentifier(value: unknown): value is string {
   return typeof value === 'string' && IDENTIFIER.test(value);
 }
 
-/** Exactly the four refs in order, each `{ ref, commit }` with an object ID or null. */
+/** Exactly the five refs (or the earlier four) in order, each `{ ref, commit }` with an object ID or null. */
 function readTips(value: unknown): Answer {
-  if (!Array.isArray(value) || value.length !== RECORD_REFS.length) return UNREADABLE;
+  if (!Array.isArray(value)) return UNREADABLE;
+  const refs =
+    value.length === RECORD_REFS.length
+      ? RECORD_REFS
+      : value.length === EARLIER_REFS.length
+        ? EARLIER_REFS
+        : null;
+  if (refs === null) return UNREADABLE;
   const tips: Tip[] = [];
   for (const [index, tip] of value.entries()) {
     if (!isObject(tip)) return UNREADABLE;
     const keys = Object.keys(tip).sort();
     if (keys.length !== 2 || keys[0] !== 'commit' || keys[1] !== 'ref') return UNREADABLE;
-    const ref = RECORD_REFS[index];
+    const ref = refs[index];
     if (ref === undefined || tip['ref'] !== ref) return UNREADABLE;
     const commit = tip['commit'];
     if (commit !== null && (typeof commit !== 'string' || !OBJECT_ID.test(commit))) {
@@ -486,7 +499,33 @@ const TEXT_PAIRS: readonly Pair[] = [
   },
 ];
 
-const PAIRS: readonly Pair[] = [...EXIT_PAIRS, ...REFUSAL_PAIRS, ...TIP_PAIRS, ...TEXT_PAIRS];
+/** An earlier pin's answer: the four refs besides the approvals ref. */
+const EARLIER_TIPS = TIPS.filter((tip) => tip.ref !== 'refs/temrax/approvals');
+const EARLIER_PAIRS: readonly Pair[] = [
+  {
+    name: 'the approvals ref after the others, five tips',
+    fault: run(checkedFields([...EARLIER_TIPS, TIPS[0]]), 0),
+    twin: run(checkedFields(EARLIER_TIPS), 0),
+  },
+  {
+    name: 'four tips that leave out another ref than the approvals ref',
+    fault: run(checkedFields(TIPS.filter((tip) => tip.ref !== 'refs/temrax/results')), 0),
+    twin: run(checkedFields(EARLIER_TIPS), 0),
+  },
+  {
+    name: 'three tips',
+    fault: run(checkedFields(EARLIER_TIPS.slice(1)), 0),
+    twin: OK,
+  },
+];
+
+const PAIRS: readonly Pair[] = [
+  ...EXIT_PAIRS,
+  ...REFUSAL_PAIRS,
+  ...TIP_PAIRS,
+  ...TEXT_PAIRS,
+  ...EARLIER_PAIRS,
+];
 
 /** Lines step 6 leaves open: the real answer is reported, not judged. */
 const PROBES: readonly { readonly name: string; readonly run: RecordsRun }[] = [
@@ -515,7 +554,7 @@ function describeAnswer(answer: Answer | Observed): string {
     : String(answer.code);
 }
 
-test('the launcher lists the four record refs in the hook order', () => {
+test('the launcher lists the five record refs in the hook order', () => {
   assert.deepEqual(PUBLISHED_REFS, RECORD_REFS);
 });
 

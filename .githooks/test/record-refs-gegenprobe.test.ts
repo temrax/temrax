@@ -88,12 +88,14 @@ interface Verdict {
 }
 
 const RECORD_NAMESPACE = 'refs/temrax/';
+const APPROVALS = 'refs/temrax/approvals';
 const CHOICES = 'refs/temrax/choices';
 const CONTRACTS = 'refs/temrax/contracts';
 const RESULTS = 'refs/temrax/results';
 const VERDICTS = 'refs/temrax/verdicts';
-/** The four record refs and the exact message of each store, line end included. */
+/** The five record refs and the exact message of each store, line end included. */
 const STORE_MESSAGES: ReadonlyMap<string, string> = new Map([
+  [APPROVALS, 'temrax plan approval\n'],
   [CHOICES, 'temrax contract-choice\n'],
   [CONTRACTS, 'temrax contract revision\n'],
   [RESULTS, 'temrax role-result\n'],
@@ -1063,7 +1065,7 @@ async function assertPushAsOracle(t: TestContext, build: Build, blocked: boolean
   assert.equal(after, before, 'the remote ref should stay');
 }
 
-test('the hook lists exactly the four record refs of the guide and the store identity', () => {
+test('the hook lists exactly the five record refs of the guide and the store identity', () => {
   assert.deepEqual([...RECORD_REFS.keys()].sort(), [...STORE_MESSAGES.keys()].sort());
   assert.equal(STORE_NAME, STORE_IDENTITY.name);
   assert.equal(STORE_ADDRESS, STORE_IDENTITY.address);

@@ -1,6 +1,6 @@
 // End-to-end: the pre-push hook on the record refs (`docs/design/published-records.md`). Real
 // `git push` from a sandbox repository whose core.hooksPath is this folder; gitleaks must be on
-// PATH. Only the four record refs take a push below `refs/temrax/`, never a deletion, only fast
+// PATH. Only the five record refs take a push below `refs/temrax/`, never a deletion, only fast
 // forward, and their commits only in the store form; every record blob is scanned like any file.
 // Each refusal has its twin. Records and texts are invented.
 import assert from 'node:assert/strict';
@@ -76,11 +76,17 @@ function push(sandbox: Sandbox, remote: string, ...specs: string[]) {
   return sandbox.git(['push', '-q', remote, ...specs]);
 }
 
-test('record refs: the four listed refs take a store chain; a ref outside the list is refused', (t) => {
+test('record refs: the five listed refs take a store chain; a ref outside the list is refused', (t) => {
   const { sandbox, remote } = hookedSandbox(t);
   assert.deepEqual(
     [...RECORD_REFS.keys()],
-    ['refs/temrax/choices', 'refs/temrax/contracts', 'refs/temrax/results', 'refs/temrax/verdicts'],
+    [
+      'refs/temrax/approvals',
+      'refs/temrax/choices',
+      'refs/temrax/contracts',
+      'refs/temrax/results',
+      'refs/temrax/verdicts',
+    ],
   );
   const pushed: string[] = [];
   for (const [ref, message] of RECORD_REFS) {
@@ -93,7 +99,8 @@ test('record refs: the four listed refs take a store chain; a ref outside the li
   for (const ref of [
     'refs/temrax/acceptances',
     'refs/temrax/decisions',
-    'refs/temrax/approvals',
+    'refs/temrax/approvals/old',
+    'refs/temrax/approval',
     'refs/temrax/reports/7',
     'refs/temrax/verdicts/old',
     'refs/temrax/observation',
@@ -323,4 +330,44 @@ test('an update of a record ref checks every commit after its old tip, also one 
     'temrax verdict',
   );
   assert.equal(push(sandbox, remote, `${next}:${VERDICTS}`).status, 0);
+});
+
+test('record refs: the approval store takes its own chain; another message or identity and a deletion are refused', (t) => {
+  const { sandbox, remote } = hookedSandbox(t);
+  const APPROVALS = 'refs/temrax/approvals';
+  const approval = JSON.stringify({ kind: 'plan-approval', schemaVersion: 2, mode: 'single-user' });
+  const tree = storeTree(sandbox, [approval]);
+  // Another store's message on the approval ref.
+  const foreign = storeCommit(sandbox, tree, [], 'temrax verdict');
+  const refusedMessage = push(sandbox, remote, `${foreign}:${APPROVALS}`);
+  assert.notEqual(refusedMessage.status, 0);
+  assert.match(refusedMessage.stderr, /record-commit-form/);
+  // The store's message by another identity.
+  const person = storeCommit(sandbox, tree, [], 'temrax plan approval', {
+    GIT_AUTHOR_NAME: 'temrax-test',
+    GIT_AUTHOR_EMAIL: '1+temrax-test@users.noreply.github.com',
+    GIT_COMMITTER_NAME: 'temrax-test',
+    GIT_COMMITTER_EMAIL: '1+temrax-test@users.noreply.github.com',
+  });
+  const refusedIdentity = push(sandbox, remote, `${person}:${APPROVALS}`);
+  assert.notEqual(refusedIdentity.status, 0);
+  assert.match(refusedIdentity.stderr, /record-commit-form/);
+  // The twin: the store's message and identity, as the approval store writes it.
+  const first = storeCommit(sandbox, tree, [], 'temrax plan approval');
+  const passed = push(sandbox, remote, `${first}:${APPROVALS}`);
+  assert.equal(passed.status, 0, passed.stderr);
+  // The store grows: a second approval on top passes too.
+  const second = storeCommit(
+    sandbox,
+    storeTree(sandbox, [approval, JSON.stringify({ kind: 'plan-approval', schemaVersion: 1 })]),
+    [first],
+    'temrax plan approval',
+  );
+  const grown = push(sandbox, remote, `${second}:${APPROVALS}`);
+  assert.equal(grown.status, 0, grown.stderr);
+  // Deleting it is refused, and the remote keeps the grown tip.
+  const deleted = push(sandbox, remote, `:${APPROVALS}`);
+  assert.notEqual(deleted.status, 0);
+  assert.match(deleted.stderr, /push rule record-ref-deletion/);
+  assert.equal(sandbox.git(['rev-parse', APPROVALS], { cwd: remote }).stdout.trim(), second);
 });
