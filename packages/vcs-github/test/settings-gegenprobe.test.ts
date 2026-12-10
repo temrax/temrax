@@ -1,11 +1,12 @@
 // Counter-test of `judgeQueueSettings`, the check that the GitHub settings keep the target branch
-// behind the merge queue. The oracle below was written independently, from the rule text of the
-// check alone, not from its implementation or its own tests. Seeded readable settings, seeded
-// malformed answers and the configured settings are judged by both, and the whole reports are
-// compared. Pure: no file system, no process, no network.
+// behind the merge queue and require the gate's workflow. The oracle below was written
+// independently, from the rule text of the check alone, not from its implementation or its own
+// tests. Seeded readable settings, seeded malformed answers, named cases with their well-formed
+// twins and the configured settings are judged by both, and the whole reports are compared.
+// Pure: no file system, no process, no network.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { judgeQueueSettings, type QueueSettingsAnswers } from '../src/index.ts';
+import { GATE_WORKFLOW, judgeQueueSettings, type QueueSettingsAnswers } from '../src/index.ts';
 
 // ---------------------------------------------------------------------------------------------
 // The oracle, from the rule text.
@@ -18,12 +19,13 @@ type Finding =
   | { readonly code: 'queue_missing' }
   | { readonly code: 'direct_path'; readonly rule: DirectRule }
   | { readonly code: 'bypass' | 'bypass_unreadable'; readonly ruleset: number }
-  | { readonly code: 'required_workflow_missing' }
+  | { readonly code: 'required_workflow_exempt'; readonly ruleset: number }
   | {
       readonly code: 'required_workflow_unbound';
       readonly binding: Binding;
       readonly ruleset: number;
     }
+  | { readonly code: 'required_workflow_missing'; readonly path: string }
   | { readonly code: 'check_unbound'; readonly context: string };
 interface Workflow {
   readonly path: string;
@@ -58,9 +60,20 @@ const REPORT_KEYS = [
   'rulesets',
 ];
 
+// The gate's workflow, the default of the check's workflow argument.
+const GATE = '.github/workflows/queue-gate.yml';
+const OTHER_WORKFLOW = '.github/workflows/ci.yml';
 const ACTIONS_APP = 15368;
 const RULES_LIMIT = 100;
 const DIRECT_RULES: readonly DirectRule[] = ['pull_request', 'non_fast_forward', 'deletion'];
+// Rule types whose parameters must be an object, and rule types that must have no parameters.
+const OBJECT_PARAMETER_TYPES = [
+  'merge_queue',
+  'pull_request',
+  'required_status_checks',
+  'workflows',
+];
+const NO_PARAMETER_TYPES = ['non_fast_forward', 'deletion'];
 const HEX_DIGITS = '0123456789abcdef';
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -101,6 +114,7 @@ function expectedReport(
   answers: QueueSettingsAnswers,
   repository: string,
   target: string,
+  workflow: string,
 ): Expected {
   const unreadable = (finding: Finding): Expected => ({
     repository,
@@ -120,6 +134,7 @@ function expectedReport(
   if (!isPositiveSafeInteger(ownId))
     return unreadable({ code: 'settings_unreadable', read: 'repository' });
 
+  // First pass over the rules: the shape of every rule, before any ruleset answer is read.
   const rulesAnswer: unknown = answers.rules;
   if (!Array.isArray(rulesAnswer) || rulesAnswer.length >= RULES_LIMIT) return rulesUnreadable;
   const rules: { type: string; ruleset: number; parameters: unknown }[] = [];
@@ -128,7 +143,11 @@ function expectedReport(
     const type = entry['type'];
     const ruleset = entry['ruleset_id'];
     if (typeof type !== 'string' || !isPositiveInteger(ruleset)) return rulesUnreadable;
-    rules.push({ type, ruleset, parameters: entry['parameters'] });
+    const parameters = entry['parameters'];
+    if (OBJECT_PARAMETER_TYPES.includes(type) && !isObject(parameters)) return rulesUnreadable;
+    if (NO_PARAMETER_TYPES.includes(type) && Object.hasOwn(entry, 'parameters'))
+      return rulesUnreadable;
+    rules.push({ type, ruleset, parameters });
   }
 
   const mentioned: number[] = [];
@@ -141,11 +160,14 @@ function expectedReport(
     rulesetAnswers.set(id, answer);
   }
 
-  const workflowRules: { ruleset: number; entries: ReadWorkflow[] }[] = [];
+  const workflowRules: { ruleset: number; exempt: boolean; entries: ReadWorkflow[] }[] = [];
   const checks: Check[] = [];
   for (const rule of rules) {
+    const parameters = isObject(rule.parameters) ? rule.parameters : {};
     if (rule.type === 'workflows') {
-      const listed = isObject(rule.parameters) ? rule.parameters['workflows'] : undefined;
+      const exempt = parameters['do_not_enforce_on_create'];
+      if (typeof exempt !== 'boolean') return rulesUnreadable;
+      const listed = parameters['workflows'];
       if (!Array.isArray(listed) || listed.length === 0) return rulesUnreadable;
       const entries: ReadWorkflow[] = [];
       for (const entry of listed as unknown[]) {
@@ -158,11 +180,9 @@ function expectedReport(
         if (typeof path !== 'string' || typeof ref !== 'string') return rulesUnreadable;
         entries.push({ repositoryId, path, ref, sha: entry['sha'] });
       }
-      workflowRules.push({ ruleset: rule.ruleset, entries });
+      workflowRules.push({ ruleset: rule.ruleset, exempt, entries });
     } else if (rule.type === 'required_status_checks') {
-      const listed = isObject(rule.parameters)
-        ? rule.parameters['required_status_checks']
-        : undefined;
+      const listed = parameters['required_status_checks'];
       if (!Array.isArray(listed)) return rulesUnreadable;
       for (const entry of listed as unknown[]) {
         if (!isObject(entry)) return rulesUnreadable;
@@ -189,9 +209,9 @@ function expectedReport(
     else if (actors.length > 0 || reader !== 'never')
       problems.push({ code: 'bypass', ruleset: id });
   }
-  if (!has('workflows')) problems.push({ code: 'required_workflow_missing' });
   const workflows: Workflow[] = [];
   for (const rule of workflowRules) {
+    if (rule.exempt) problems.push({ code: 'required_workflow_exempt', ruleset: rule.ruleset });
     for (const entry of rule.entries) {
       let binding: Binding | null = null;
       if (entry.repositoryId !== ownId) binding = 'other_repository';
@@ -209,6 +229,8 @@ function expectedReport(
         });
     }
   }
+  if (!workflows.some((listed) => listed.path === workflow))
+    problems.push({ code: 'required_workflow_missing', path: workflow });
   const notes: Note[] = [];
   for (const check of checks) {
     if (check.app === null) problems.push({ code: 'check_unbound', context: check.context });
@@ -288,6 +310,9 @@ const OTHER_TYPES = [
   'Merge_Queue',
   'pull_requests',
 ];
+const WORKFLOW_PATHS = [GATE, GATE, OTHER_WORKFLOW, 'workflows/other.yaml', ''];
+// The workflow argument; undefined calls the check without it.
+const WORKFLOW_ARGUMENTS = [undefined, undefined, GATE, OTHER_WORKFLOW, 'workflows/other.yaml'];
 const CONTEXTS = ['ci-gate', 'CI / test (ubuntu-latest)', 'build', 'a', '~', ' '];
 const TAB = String.fromCharCode(9);
 const LINE_FEED = String.fromCharCode(10);
@@ -344,12 +369,7 @@ function workflowEntry(d: Dice, repositoryId: number, target: string): Record<st
     repository_id: d.chance(0.85)
       ? repositoryId
       : d.pick([repositoryId + 1, repositoryId + 7919, 1 + d.below(1000)]),
-    path: d.pick([
-      '.github/workflows/queue-gate.yml',
-      '.github/workflows/ci.yml',
-      'workflows/other.yaml',
-      '',
-    ]),
+    path: d.pick(WORKFLOW_PATHS),
     ref: d.chance(0.85)
       ? `refs/heads/${target}`
       : d.pick([
@@ -375,6 +395,7 @@ function statusCheck(d: Dice): Record<string, unknown> {
   return entry;
 }
 
+// Parameters of a rule type the check does not look into: any value, or none.
 function looseParameters(d: Dice): unknown {
   return d.pick([
     ABSENT,
@@ -385,6 +406,15 @@ function looseParameters(d: Dice): unknown {
     null,
     'parameters',
     [],
+  ]);
+}
+
+// Parameters of a merge queue or pull request rule: an object with any fields.
+function objectParameters(d: Dice): Record<string, unknown> {
+  return d.pick<Record<string, unknown>>([
+    {},
+    { merge_method: 'SQUASH', max_entries_to_build: 5, grouping_strategy: 'ALLGREEN' },
+    { required_approving_review_count: 1, dismiss_stale_reviews_on_push: false },
   ]);
 }
 
@@ -408,7 +438,7 @@ function knownRule(
   if (type === 'workflows') {
     const count = 1 + d.below(3);
     rule['parameters'] = {
-      do_not_enforce_on_create: d.chance(0.5),
+      do_not_enforce_on_create: d.chance(0.2),
       workflows: Array.from({ length: count }, () => workflowEntry(d, repositoryId, target)),
     };
   } else if (type === 'required_status_checks') {
@@ -417,7 +447,9 @@ function knownRule(
       strict_required_status_checks_policy: d.chance(0.5),
       required_status_checks: Array.from({ length: count }, () => statusCheck(d)),
     };
-  } else put(rule, 'parameters', looseParameters(d));
+  } else if (type === 'merge_queue' || type === 'pull_request')
+    rule['parameters'] = objectParameters(d);
+  // A non-fast-forward or deletion rule has no parameters key.
   return rule;
 }
 
@@ -482,6 +514,7 @@ function rulesetAnswer(d: Dice, id: number): Record<string, unknown> {
 
 interface Draft {
   readonly target: string;
+  readonly workflow: string | undefined;
   readonly repositoryId: number;
   readonly rulesetIds: readonly number[];
   repository: unknown;
@@ -494,10 +527,13 @@ interface Setting {
   readonly answers: QueueSettingsAnswers;
   readonly repository: string;
   readonly target: string;
+  // The workflow argument; undefined calls the check without it.
+  readonly workflow: string | undefined;
 }
 
 function draftSetting(d: Dice): Draft {
   const target = d.pick(TARGETS);
+  const workflow = d.pick(WORKFLOW_ARGUMENTS);
   const repositoryId = 1 + d.below(999_999_999);
   const rulesetIds: number[] = [];
   const rulesetCount = 2 + d.below(2);
@@ -535,7 +571,16 @@ function draftSetting(d: Dice): Draft {
     private: false,
     default_branch: target,
   };
-  return { target, repositoryId, rulesetIds, repository, rulesAnswer: ABSENT, rules, rulesets };
+  return {
+    target,
+    workflow,
+    repositoryId,
+    rulesetIds,
+    repository,
+    rulesAnswer: ABSENT,
+    rules,
+    rulesets,
+  };
 }
 
 function settingOf(draft: Draft): Setting {
@@ -547,6 +592,7 @@ function settingOf(draft: Draft): Setting {
     },
     repository: REPOSITORY,
     target: draft.target,
+    workflow: draft.workflow,
   };
 }
 
@@ -562,27 +608,37 @@ function mentionedIds(rules: readonly unknown[]): number[] {
 type Flavour =
   | 'repository'
   | 'rules_shape'
+  | 'parameters_shape'
   | 'rules_length'
   | 'workflows_parameters'
+  | 'workflows_exemption'
   | 'checks_parameters'
-  | 'ruleset';
+  | 'ruleset'
+  | 'shape_before_ruleset';
 const FLAVOURS: readonly Flavour[] = [
   'repository',
   'rules_shape',
+  'parameters_shape',
   'rules_length',
   'workflows_parameters',
+  'workflows_exemption',
   'checks_parameters',
   'ruleset',
+  'shape_before_ruleset',
 ];
 const READ_OF: Readonly<Record<Flavour, 'repository' | 'rules' | 'ruleset'>> = {
   repository: 'repository',
   rules_shape: 'rules',
+  parameters_shape: 'rules',
   rules_length: 'rules',
   workflows_parameters: 'rules',
+  workflows_exemption: 'rules',
   checks_parameters: 'rules',
   ruleset: 'ruleset',
+  shape_before_ruleset: 'rules',
 };
 
+// A rule entry that is not an object with a string type and a positive integer ruleset ID.
 function badRuleEntry(d: Dice, ruleset: number): unknown {
   return d.pick([
     null,
@@ -592,19 +648,29 @@ function badRuleEntry(d: Dice, ruleset: number): unknown {
     { ruleset_id: ruleset },
     { type: 7, ruleset_id: ruleset },
     { type: null, ruleset_id: ruleset },
-    { type: 'merge_queue' },
-    { type: 'merge_queue', ruleset_id: 0 },
-    { type: 'deletion', ruleset_id: -ruleset },
-    { type: 'deletion', ruleset_id: 1.5 },
-    { type: 'deletion', ruleset_id: String(ruleset) },
-    { type: 'deletion', ruleset_id: null },
+    { type: 'merge_queue', parameters: {} },
+    { type: 'merge_queue', ruleset_id: 0, parameters: {} },
+    { type: 'update', ruleset_id: -ruleset },
+    { type: 'update', ruleset_id: 1.5 },
+    { type: 'update', ruleset_id: String(ruleset) },
+    { type: 'update', ruleset_id: null },
   ]);
 }
 
-function badWorkflowParameters(d: Dice, draft: Draft): unknown {
+// A rule of a checked type whose parameters have the wrong shape.
+function badParametersEntry(d: Dice, ruleset: number): Record<string, unknown> {
+  const type = d.pick([...OBJECT_PARAMETER_TYPES, ...NO_PARAMETER_TYPES]);
+  const rule = ruleBase(d, type, ruleset);
+  if (NO_PARAMETER_TYPES.includes(type))
+    rule['parameters'] = d.pick<unknown>([{}, { enabled: true }, null, [], 'parameters', false, 0]);
+  else put(rule, 'parameters', d.pick<unknown>([ABSENT, null, [], 'parameters', 0, true]));
+  return rule;
+}
+
+function badWorkflowParameters(d: Dice, draft: Draft): Record<string, unknown> {
   const good = workflowEntry(d, draft.repositoryId, draft.target);
   const own = draft.repositoryId;
-  const path = '.github/workflows/queue-gate.yml';
+  const path = GATE;
   const ref = `refs/heads/${draft.target}`;
   const badEntry = d.pick<unknown>([
     null,
@@ -623,21 +689,31 @@ function badWorkflowParameters(d: Dice, draft: Draft): unknown {
     { repository_id: own, path, ref: null },
   ]);
   const entries = d.chance(0.5) ? [good, badEntry] : [badEntry, good];
-  return d.pick<unknown>([
-    ABSENT,
-    null,
-    {},
+  const parameters: Record<string, unknown> = { do_not_enforce_on_create: d.chance(0.5) };
+  put(
+    parameters,
     'workflows',
-    { workflows: null },
-    { workflows: 'queue-gate' },
-    { workflows: [] },
-    { workflows: {} },
-    { do_not_enforce_on_create: false, workflows: entries },
-    { workflows: entries },
-  ]);
+    d.pick<unknown>([ABSENT, null, 'queue-gate', [], {}, entries, entries, entries]),
+  );
+  return parameters;
 }
 
-function badCheckParameters(d: Dice): unknown {
+function badExemptionParameters(d: Dice, draft: Draft): Record<string, unknown> {
+  const count = 1 + d.below(2);
+  const parameters: Record<string, unknown> = {
+    workflows: Array.from({ length: count }, () =>
+      workflowEntry(d, draft.repositoryId, draft.target),
+    ),
+  };
+  put(
+    parameters,
+    'do_not_enforce_on_create',
+    d.pick<unknown>([ABSENT, null, 'false', 'true', 0, 1, [], {}]),
+  );
+  return parameters;
+}
+
+function badCheckParameters(d: Dice): Record<string, unknown> {
   const good = statusCheck(d);
   const badEntry = d.pick<unknown>([
     null,
@@ -660,17 +736,36 @@ function badCheckParameters(d: Dice): unknown {
     { context: 'ci-gate', integration_id: {} },
   ]);
   const entries = d.chance(0.5) ? [good, badEntry] : [badEntry, good];
+  const parameters: Record<string, unknown> = {
+    strict_required_status_checks_policy: d.chance(0.5),
+  };
+  put(
+    parameters,
+    'required_status_checks',
+    d.pick<unknown>([ABSENT, null, 'ci-gate', {}, entries, entries, entries]),
+  );
+  return parameters;
+}
+
+function badRulesetAnswer(d: Dice, id: number): unknown {
   return d.pick<unknown>([
     ABSENT,
     null,
+    'ruleset',
+    [],
     {},
-    'checks',
-    { required_status_checks: null },
-    { required_status_checks: 'ci-gate' },
-    { required_status_checks: {} },
-    { strict_required_status_checks_policy: true, required_status_checks: entries },
-    { required_status_checks: entries },
+    { id: String(id) },
+    { id: id + 1, bypass_actors: [], current_user_can_bypass: 'never' },
+    { id: null },
+    { name: `ruleset ${id}` },
   ]);
+}
+
+function spoilRuleset(d: Dice, draft: Draft, id: number): void {
+  if (!mentionedIds(draft.rules).includes(id)) insertAnywhere(d, draft.rules, otherRule(d, id));
+  const bad = badRulesetAnswer(d, id);
+  if (bad === ABSENT) draft.rulesets.delete(id);
+  else draft.rulesets.set(id, bad);
 }
 
 function malformedSetting(d: Dice, flavour: Flavour): { setting: Setting; victims: number[] } {
@@ -704,6 +799,9 @@ function malformedSetting(d: Dice, flavour: Flavour): { setting: Setting; victim
           insertAnywhere(d, draft.rules, badRuleEntry(d, d.pick(draft.rulesetIds)));
       }
       break;
+    case 'parameters_shape':
+      insertAnywhere(d, draft.rules, badParametersEntry(d, d.pick(draft.rulesetIds)));
+      break;
     case 'rules_length': {
       const length = d.pick([RULES_LIMIT, RULES_LIMIT + 1, RULES_LIMIT + 50]);
       while (draft.rules.length < length)
@@ -712,13 +810,19 @@ function malformedSetting(d: Dice, flavour: Flavour): { setting: Setting; victim
     }
     case 'workflows_parameters': {
       const rule = ruleBase(d, 'workflows', d.pick(draft.rulesetIds));
-      put(rule, 'parameters', badWorkflowParameters(d, draft));
+      rule['parameters'] = badWorkflowParameters(d, draft);
+      insertAnywhere(d, draft.rules, rule);
+      break;
+    }
+    case 'workflows_exemption': {
+      const rule = ruleBase(d, 'workflows', d.pick(draft.rulesetIds));
+      rule['parameters'] = badExemptionParameters(d, draft);
       insertAnywhere(d, draft.rules, rule);
       break;
     }
     case 'checks_parameters': {
       const rule = ruleBase(d, 'required_status_checks', d.pick(draft.rulesetIds));
-      put(rule, 'parameters', badCheckParameters(d));
+      rule['parameters'] = badCheckParameters(d);
       insertAnywhere(d, draft.rules, rule);
       break;
     }
@@ -726,22 +830,16 @@ function malformedSetting(d: Dice, flavour: Flavour): { setting: Setting; victim
       const count = 1 + d.below(2);
       for (const id of draft.rulesetIds.slice(0, count)) {
         victims.push(id);
-        if (!mentionedIds(draft.rules).includes(id))
-          insertAnywhere(d, draft.rules, otherRule(d, id));
-        const bad = d.pick<unknown>([
-          ABSENT,
-          null,
-          'ruleset',
-          [],
-          {},
-          { id: String(id) },
-          { id: id + 1, bypass_actors: [], current_user_can_bypass: 'never' },
-          { id: null },
-          { name: `ruleset ${id}` },
-        ]);
-        if (bad === ABSENT) draft.rulesets.delete(id);
-        else draft.rulesets.set(id, bad);
+        spoilRuleset(d, draft, id);
       }
+      break;
+    }
+    case 'shape_before_ruleset': {
+      // A shape fault and an unreadable ruleset answer: the shape is read first.
+      const id = d.pick(draft.rulesetIds);
+      spoilRuleset(d, draft, id);
+      const bad = d.chance(0.5) ? badRuleEntry(d, id) : badParametersEntry(d, id);
+      insertAnywhere(d, draft.rules, bad);
       break;
     }
   }
@@ -751,22 +849,37 @@ function malformedSetting(d: Dice, flavour: Flavour): { setting: Setting; victim
 // ---------------------------------------------------------------------------------------------
 // Comparison.
 
+function oracleOf(setting: Setting): Expected {
+  return expectedReport(
+    setting.answers,
+    setting.repository,
+    setting.target,
+    setting.workflow ?? GATE,
+  );
+}
+
 function shown(setting: Setting): string {
   return JSON.stringify({
     target: setting.target,
+    workflow: setting.workflow ?? '(default)',
     repository: setting.answers.repository,
     rules: setting.answers.rules,
     rulesets: [...setting.answers.rulesets],
   });
 }
 
-function compare(label: string, setting: Setting, expected: Expected, differences: string[]): void {
-  let actual: unknown;
+function judged(setting: Setting): unknown {
   try {
-    actual = judgeQueueSettings(setting.answers, setting.repository, setting.target);
+    return setting.workflow === undefined
+      ? judgeQueueSettings(setting.answers, setting.repository, setting.target)
+      : judgeQueueSettings(setting.answers, setting.repository, setting.target, setting.workflow);
   } catch (error) {
-    actual = { threw: String(error) };
+    return { threw: String(error) };
   }
+}
+
+function compare(label: string, setting: Setting, expected: Expected, differences: string[]): void {
+  const actual = judged(setting);
   try {
     assert.deepEqual(actual, expected);
   } catch {
@@ -803,7 +916,7 @@ test('the check judges seeded readable settings as the independent oracle does',
   const seen = new Set<string>();
   for (let seed = 1; seed <= READABLE_SEEDS; seed += 1) {
     const setting = settingOf(draftSetting(dice(seed)));
-    const expected = expectedReport(setting.answers, setting.repository, setting.target);
+    const expected = oracleOf(setting);
     // The generator makes readable settings only.
     assert.ok(
       expected.problems.every((problem) => problem.code !== 'settings_unreadable'),
@@ -814,12 +927,20 @@ test('the check judges seeded readable settings as the independent oracle does',
       if (problem.code === 'direct_path') seen.add(`direct_path:${problem.rule}`);
       else if (problem.code === 'required_workflow_unbound') seen.add(`unbound:${problem.binding}`);
       else seen.add(problem.code);
+      if (problem.code === 'required_workflow_missing' && expected.workflows.length > 0)
+        seen.add('missing beside a listed workflow');
+      if (
+        problem.code === 'required_workflow_exempt' &&
+        expected.workflows.some((workflow) => workflow.ruleset === problem.ruleset)
+      )
+        seen.add('exempt rule still listed');
     }
     for (const workflow of expected.workflows) seen.add(`pin:${workflow.pin}`);
     for (const check of expected.checks) seen.add(check.app === null ? 'check:none' : 'check:app');
     if (expected.notes.length > 0) seen.add('note');
     if (expected.rulesets.length === 3) seen.add('three rulesets');
     if ((setting.answers.rules as unknown[]).length === RULES_LIMIT - 1) seen.add('99 rules');
+    seen.add(setting.workflow === undefined ? 'workflow:default' : 'workflow:given');
     compare(`readable seed ${seed}`, setting, expected, differences);
   }
   t.diagnostic(`settings compared: ${READABLE_SEEDS}`);
@@ -831,10 +952,13 @@ test('the check judges seeded readable settings as the independent oracle does',
     'direct_path:deletion',
     'bypass',
     'bypass_unreadable',
-    'required_workflow_missing',
+    'required_workflow_exempt',
+    'exempt rule still listed',
     'unbound:other_repository',
     'unbound:other_ref',
     'unbound:commit_malformed',
+    'required_workflow_missing',
+    'missing beside a listed workflow',
     'pin:branch',
     'pin:commit',
     'check_unbound',
@@ -843,6 +967,8 @@ test('the check judges seeded readable settings as the independent oracle does',
     'note',
     'three rulesets',
     '99 rules',
+    'workflow:default',
+    'workflow:given',
   ])
     assert.ok(seen.has(tag), `the generator never made: ${tag}`);
   assertNoDifference(differences);
@@ -854,7 +980,7 @@ test('the check judges seeded malformed answers as the independent oracle does',
   for (let seed = 1; seed <= MALFORMED_SEEDS; seed += 1) {
     const flavour = FLAVOURS[seed % FLAVOURS.length] as Flavour;
     const { setting, victims } = malformedSetting(dice(seed), flavour);
-    const expected = expectedReport(setting.answers, setting.repository, setting.target);
+    const expected = oracleOf(setting);
     // The generator makes exactly the unreadable kind it was asked for.
     const [problem] = expected.problems;
     assert.equal(expected.problems.length, 1, `seed ${seed} ${flavour}`);
@@ -869,58 +995,32 @@ test('the check judges seeded malformed answers as the independent oracle does',
   assertNoDifference(differences);
 });
 
-test('the configured settings pass with no problem', () => {
-  const repositoryId = 902_114_377;
-  const organizationRuleset = 1_204_331;
-  const repositoryRuleset = 2_778_902;
+// ---------------------------------------------------------------------------------------------
+// The configured settings and named cases around them.
+
+const OWN_ID = 902_114_377;
+const ORGANIZATION_RULESET = 1_204_331;
+const REPOSITORY_RULESET = 2_778_902;
+
+interface Configured {
+  readonly repository: Record<string, unknown>;
+  readonly rules: Record<string, unknown>[];
+  readonly rulesets: Map<number, unknown>;
+}
+
+function gateEntry(): Record<string, unknown> {
+  return { repository_id: OWN_ID, path: GATE, ref: 'refs/heads/main' };
+}
+
+// One organization ruleset with the gate's workflow, one repository ruleset with the rest.
+function configured(): Configured {
   const repositoryRule = (type: string, parameters?: unknown): Record<string, unknown> => ({
     type,
     ruleset_source_type: 'Repository',
     ruleset_source: REPOSITORY,
-    ruleset_id: repositoryRuleset,
+    ruleset_id: REPOSITORY_RULESET,
     ...(parameters === undefined ? {} : { parameters }),
   });
-  const rules = [
-    repositoryRule('pull_request', {
-      required_approving_review_count: 0,
-      dismiss_stale_reviews_on_push: false,
-      require_code_owner_review: false,
-      require_last_push_approval: false,
-      required_review_thread_resolution: false,
-    }),
-    repositoryRule('non_fast_forward'),
-    repositoryRule('deletion'),
-    repositoryRule('required_status_checks', {
-      strict_required_status_checks_policy: false,
-      do_not_enforce_on_create: false,
-      required_status_checks: [{ context: 'ci-gate', integration_id: ACTIONS_APP }],
-    }),
-    repositoryRule('merge_queue', {
-      merge_method: 'SQUASH',
-      max_entries_to_build: 5,
-      max_entries_to_merge: 5,
-      min_entries_to_merge: 1,
-      min_entries_to_merge_wait_minutes: 0,
-      grouping_strategy: 'ALLGREEN',
-      check_response_timeout_minutes: 60,
-    }),
-    {
-      type: 'workflows',
-      ruleset_source_type: 'Organization',
-      ruleset_source: 'example',
-      ruleset_id: organizationRuleset,
-      parameters: {
-        do_not_enforce_on_create: false,
-        workflows: [
-          {
-            repository_id: repositoryId,
-            path: '.github/workflows/queue-gate.yml',
-            ref: 'refs/heads/main',
-          },
-        ],
-      },
-    },
-  ];
   const ruleset = (id: number, sourceType: string): Record<string, unknown> => ({
     id,
     name: `ruleset ${id}`,
@@ -930,36 +1030,268 @@ test('the configured settings pass with no problem', () => {
     bypass_actors: [],
     current_user_can_bypass: 'never',
   });
-  const setting: Setting = {
-    answers: {
-      repository: { id: repositoryId, name: 'project', full_name: REPOSITORY },
-      rules,
-      rulesets: new Map<number, unknown>([
-        [organizationRuleset, ruleset(organizationRuleset, 'Organization')],
-        [repositoryRuleset, ruleset(repositoryRuleset, 'Repository')],
-      ]),
-    },
+  return {
+    repository: { id: OWN_ID, name: 'project', full_name: REPOSITORY },
+    rules: [
+      repositoryRule('pull_request', {
+        required_approving_review_count: 0,
+        dismiss_stale_reviews_on_push: false,
+        require_code_owner_review: false,
+        require_last_push_approval: false,
+        required_review_thread_resolution: false,
+      }),
+      repositoryRule('non_fast_forward'),
+      repositoryRule('deletion'),
+      repositoryRule('required_status_checks', {
+        strict_required_status_checks_policy: false,
+        do_not_enforce_on_create: false,
+        required_status_checks: [{ context: 'ci-gate', integration_id: ACTIONS_APP }],
+      }),
+      repositoryRule('merge_queue', {
+        merge_method: 'SQUASH',
+        max_entries_to_build: 5,
+        max_entries_to_merge: 5,
+        min_entries_to_merge: 1,
+        min_entries_to_merge_wait_minutes: 0,
+        grouping_strategy: 'ALLGREEN',
+        check_response_timeout_minutes: 60,
+      }),
+      {
+        type: 'workflows',
+        ruleset_source_type: 'Organization',
+        ruleset_source: 'example',
+        ruleset_id: ORGANIZATION_RULESET,
+        parameters: { do_not_enforce_on_create: false, workflows: [gateEntry()] },
+      },
+    ],
+    rulesets: new Map<number, unknown>([
+      [ORGANIZATION_RULESET, ruleset(ORGANIZATION_RULESET, 'Organization')],
+      [REPOSITORY_RULESET, ruleset(REPOSITORY_RULESET, 'Repository')],
+    ]),
+  };
+}
+
+function settingFrom(answers: Configured, workflow?: string): Setting {
+  return {
+    answers: { repository: answers.repository, rules: answers.rules, rulesets: answers.rulesets },
     repository: REPOSITORY,
     target: 'main',
+    workflow,
   };
+}
+
+function ruleOf(answers: Configured, type: string): Record<string, unknown> {
+  const rule = answers.rules.find((candidate) => candidate['type'] === type);
+  if (rule === undefined) throw new Error(`no ${type} rule in the configured settings`);
+  return rule;
+}
+
+function gateParameters(answers: Configured): Record<string, unknown> {
+  return ruleOf(answers, 'workflows')['parameters'] as Record<string, unknown>;
+}
+
+function setParameters(answers: Configured, type: string, value: unknown): void {
+  const rule = ruleOf(answers, type);
+  if (value === ABSENT) delete rule['parameters'];
+  else rule['parameters'] = value;
+}
+
+interface NamedCase {
+  readonly name: string;
+  readonly edit: (answers: Configured) => void;
+  readonly workflow?: string;
+  // The problems by the rule text, written out by hand.
+  readonly problems: readonly Finding[];
+}
+
+const UNREADABLE_RULES: readonly Finding[] = [{ code: 'settings_unreadable', read: 'rules' }];
+const nothing = (): void => {};
+const valueName = (value: unknown): string => (value === ABSENT ? 'absent' : JSON.stringify(value));
+
+function namedCases(): NamedCase[] {
+  const cases: NamedCase[] = [
+    { name: 'the configured settings', edit: nothing, problems: [] },
+    {
+      name: 'an entry at another path only',
+      edit: (answers) => {
+        gateParameters(answers)['workflows'] = [{ ...gateEntry(), path: OTHER_WORKFLOW }];
+      },
+      problems: [{ code: 'required_workflow_missing', path: GATE }],
+    },
+    {
+      name: 'the gate path beside another path',
+      edit: (answers) => {
+        gateParameters(answers)['workflows'] = [
+          { ...gateEntry(), path: OTHER_WORKFLOW },
+          gateEntry(),
+        ];
+      },
+      problems: [],
+    },
+    {
+      name: 'the gate path only in an unbound entry',
+      edit: (answers) => {
+        gateParameters(answers)['workflows'] = [{ ...gateEntry(), ref: 'refs/heads/other' }];
+      },
+      problems: [
+        {
+          code: 'required_workflow_unbound',
+          binding: 'other_ref',
+          ruleset: ORGANIZATION_RULESET,
+        },
+        { code: 'required_workflow_missing', path: GATE },
+      ],
+    },
+    {
+      name: 'another workflow argument',
+      edit: nothing,
+      workflow: OTHER_WORKFLOW,
+      problems: [{ code: 'required_workflow_missing', path: OTHER_WORKFLOW }],
+    },
+    { name: 'the gate workflow argument given', edit: nothing, workflow: GATE, problems: [] },
+    {
+      name: 'the exemption true',
+      edit: (answers) => {
+        gateParameters(answers)['do_not_enforce_on_create'] = true;
+      },
+      problems: [{ code: 'required_workflow_exempt', ruleset: ORGANIZATION_RULESET }],
+    },
+    {
+      name: 'the exemption false',
+      edit: (answers) => {
+        gateParameters(answers)['do_not_enforce_on_create'] = false;
+      },
+      problems: [],
+    },
+    {
+      name: 'the exemption true before the entry problems of its rule',
+      edit: (answers) => {
+        const parameters = gateParameters(answers);
+        parameters['do_not_enforce_on_create'] = true;
+        parameters['workflows'] = [{ ...gateEntry(), repository_id: OWN_ID + 1 }];
+      },
+      problems: [
+        { code: 'required_workflow_exempt', ruleset: ORGANIZATION_RULESET },
+        {
+          code: 'required_workflow_unbound',
+          binding: 'other_repository',
+          ruleset: ORGANIZATION_RULESET,
+        },
+        { code: 'required_workflow_missing', path: GATE },
+      ],
+    },
+  ];
+  for (const value of [ABSENT, null, 'false', 'true', 0, 1, [], {}])
+    cases.push({
+      name: `the exemption ${valueName(value)}`,
+      edit: (answers) => {
+        const parameters = gateParameters(answers);
+        if (value === ABSENT) delete parameters['do_not_enforce_on_create'];
+        else parameters['do_not_enforce_on_create'] = value;
+      },
+      problems: UNREADABLE_RULES,
+    });
+  for (const type of OBJECT_PARAMETER_TYPES) {
+    for (const value of [ABSENT, null, [], 'parameters', 0, true])
+      cases.push({
+        name: `${type} with parameters ${valueName(value)}`,
+        edit: (answers) => setParameters(answers, type, value),
+        problems: UNREADABLE_RULES,
+      });
+    cases.push({ name: `${type} with its parameters object`, edit: nothing, problems: [] });
+  }
+  for (const type of ['merge_queue', 'pull_request'])
+    cases.push({
+      name: `${type} with an empty parameters object`,
+      edit: (answers) => setParameters(answers, type, {}),
+      problems: [],
+    });
+  for (const type of NO_PARAMETER_TYPES) {
+    for (const value of [{}, { enabled: true }, null, [], false, 0, ''])
+      cases.push({
+        name: `${type} with a parameters key, ${valueName(value)}`,
+        edit: (answers) => setParameters(answers, type, value),
+        problems: UNREADABLE_RULES,
+      });
+    cases.push({ name: `${type} without a parameters key`, edit: nothing, problems: [] });
+  }
+  for (const value of [ABSENT, null, [], 'parameters', {}])
+    cases.push({
+      name: `a rule of another type with parameters ${valueName(value)}`,
+      edit: (answers) => {
+        const rule: Record<string, unknown> = {
+          type: 'required_signatures',
+          ruleset_source_type: 'Repository',
+          ruleset_source: REPOSITORY,
+          ruleset_id: REPOSITORY_RULESET,
+        };
+        put(rule, 'parameters', value);
+        answers.rules.push(rule);
+      },
+      problems: [],
+    });
+  cases.push(
+    {
+      name: 'a shape fault beside a missing ruleset answer',
+      edit: (answers) => {
+        setParameters(answers, 'merge_queue', null);
+        answers.rulesets.delete(REPOSITORY_RULESET);
+      },
+      problems: UNREADABLE_RULES,
+    },
+    {
+      name: 'a parameters key on deletion beside a missing ruleset answer',
+      edit: (answers) => {
+        setParameters(answers, 'deletion', {});
+        answers.rulesets.delete(ORGANIZATION_RULESET);
+      },
+      problems: UNREADABLE_RULES,
+    },
+    {
+      name: 'a missing ruleset answer with well-formed rules',
+      edit: (answers) => {
+        answers.rulesets.delete(REPOSITORY_RULESET);
+      },
+      problems: [{ code: 'settings_unreadable', read: 'ruleset', ruleset: REPOSITORY_RULESET }],
+    },
+  );
+  return cases;
+}
+
+test('named cases of the gate workflow, the exemption and the rule shapes, with their twins', (t) => {
+  const differences: string[] = [];
+  const cases = namedCases();
+  for (const named of cases) {
+    const answers = configured();
+    named.edit(answers);
+    const setting = settingFrom(answers, named.workflow);
+    const expected = oracleOf(setting);
+    // The oracle agrees with the problems written out by hand from the rule text.
+    assert.deepEqual(expected.problems, named.problems, `oracle: ${named.name}`);
+    compare(named.name, setting, expected, differences);
+  }
+  t.diagnostic(`named cases compared: ${cases.length}`);
+  assertNoDifference(differences);
+});
+
+test('the configured settings pass with no problem', () => {
+  assert.equal(GATE_WORKFLOW, GATE);
   const expected: Expected = {
     repository: REPOSITORY,
     target: 'main',
     problems: [],
     workflows: [
-      {
-        path: '.github/workflows/queue-gate.yml',
-        ref: 'refs/heads/main',
-        pin: 'branch',
-        ruleset: organizationRuleset,
-      },
+      { path: GATE, ref: 'refs/heads/main', pin: 'branch', ruleset: ORGANIZATION_RULESET },
     ],
     checks: [{ context: 'ci-gate', app: ACTIONS_APP }],
     notes: [{ code: 'candidate_satisfiable', context: 'ci-gate' }],
-    rulesets: [repositoryRuleset, organizationRuleset],
+    rulesets: [REPOSITORY_RULESET, ORGANIZATION_RULESET],
   };
-  assert.deepEqual(expectedReport(setting.answers, setting.repository, setting.target), expected);
-  const actual = judgeQueueSettings(setting.answers, setting.repository, setting.target);
-  assert.deepEqual(actual, expected);
-  assert.deepEqual(Object.keys(actual), REPORT_KEYS);
+  for (const workflow of [undefined, GATE]) {
+    const setting = settingFrom(configured(), workflow);
+    assert.deepEqual(oracleOf(setting), expected);
+    const actual = judged(setting);
+    assert.deepEqual(actual, expected);
+    assert.deepEqual(Object.keys(actual as object), REPORT_KEYS);
+  }
 });
