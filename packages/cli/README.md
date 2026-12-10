@@ -182,7 +182,8 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    missing. These look-ups run under the job's deadline (one `router.timeoutMs`) before the job
    starts; one that does not answer in time blocks the job with cause `deny_check_deadline`. The probe record and the output line name both
    in `deny`, by role and never by path: `leftOut` (`key-file`, `credential`) and `missing`
-   (`repository`, `probe-folder`, `config-folder`, `configured`).
+   (`repository`, `key-file`, `probe-folder`, `config-folder`, `configured`, `credential`; a key
+   file or credential file is missing when it is a link to a missing target).
 
    **The shared native job directory.** Every native CLI job of the host, from any installation,
    runs in the one job directory `<home>/.temrax/state/slots/native`, and the supervisor refuses a

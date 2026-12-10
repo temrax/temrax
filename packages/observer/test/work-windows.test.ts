@@ -86,6 +86,25 @@ test('a pattern with alternatives matches the whole first word, whichever altern
   assert.deepEqual([read.merges.map((merge) => merge.delivery), read.unregistered], [['TOY.1'], 0]);
 });
 
+test('the pattern takes 1 to 200 characters: 200 are taken, 201 are refused, at the subject and at the reader', async (t) => {
+  // The toy pattern, then one alternative of padding up to the length.
+  const patternOf = (length: number) => {
+    const head = `${ID_PATTERN}|`;
+    return `${head}${'Z'.repeat(length - head.length)}`;
+  };
+  assert.deepEqual([patternOf(200).length, patternOf(201).length], [200, 201]);
+  assert.equal(subjectDelivery('TOY.1 One thing (#11)', patternOf(200)), 'TOY.1');
+  assert.throws(() => subjectDelivery('TOY.1 One thing (#11)', patternOf(201)), TypeError);
+  const repo = toy(t);
+  repo.write('2026-01-01T01:00:00Z', 'one.txt', 'one\n', 'TOY.1 At the bound (#21)');
+  const read = await readDeliveryMerges(repo.repository, { main: MAIN, idPattern: patternOf(200) });
+  assert.deepEqual([read.merges.map((merge) => merge.delivery), read.unregistered], [['TOY.1'], 0]);
+  await assert.rejects(
+    readDeliveryMerges(repo.repository, { main: MAIN, idPattern: patternOf(201) }),
+    TypeError,
+  );
+});
+
 test('every merge naming a pull request counts: by its subject delivery, else as unregistered', async (t) => {
   const repo = toy(t);
   const at = (hour: number) => `2026-01-01T${String(hour).padStart(2, '0')}:00:00Z`;
