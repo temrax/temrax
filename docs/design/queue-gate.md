@@ -419,6 +419,10 @@ the pull request of this note.
 
 ## The wrapper, version 1 (row M7.1)
 
+Version 1 is removed (row M7.4e): `scripts/queue-gate/v1/` no longer exists, and version 2 holds
+its own copy of the modules the two versions shared. This section stays as the record of what
+version 1 checked, which version 2 still checks.
+
 The owner chose (iii). Row M7.1 lands the required file `.github/workflows/queue-gate.yml`, in the
 accepted form, with one job `queue-gate` on `pull_request` (skipped on a draft, as in `ci.yml`) and
 `merge_group`. The job reads only (contents and actions), holds no secret and uses no cache or
@@ -465,8 +469,8 @@ only, and starts `scripts/queue-gate/v1/main.ts`, whose files import nothing out
 Version 2 starts the pinned gate. It lands as the shadow, `.github/workflows/queue-gate-shadow.yml`
 with the launcher `scripts/queue-gate/v2/`, and a second rule pull request then makes the required
 file equal to it, byte for byte ([add, run, then switch](#the-pin-and-the-way-back)). The modules it
-shares with version 1 are version 1's, byte for byte; it adds the enforcing list, the tool steps and
-the gate's start.
+shares with version 1 were version 1's, byte for byte; it adds the enforcing list, the tool steps
+and the gate's start.
 
 - **The job.** Version 1's job plus the pnpm and Node setup by pinned actions, the job permission
   to read pull requests (the queue entry names its pull request), and a last step that keeps the
@@ -506,9 +510,9 @@ the gate's start.
 - **The switch (row M7.4c).** Once a group commit's shadow run reported a decision and was green,
   the rule pull request of the switch makes the required file equal to the shadow, byte for byte,
   and removes the shadow. Version 1, the wrapper of its own queue run, admits it by part 2 of its
-  would-run check. Version 1's files stay: they are the running wrapper's files while the switch is
-  judged. From the next group on, version 2 is the required wrapper, and a later change may remove
-  version 1's files.
+  would-run check. Version 1's files stayed while the switch was judged, as the running wrapper's
+  files. From the next group on version 2 was the required wrapper, and row M7.4e removed version
+  1's files.
 - **Not in version 2.** The recovery class (row M7.3c) and the narrow `doctor` check (row M7.3d).
 
 ## Switching the required set

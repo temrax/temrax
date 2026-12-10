@@ -215,7 +215,8 @@ temrax review status --repository <bare repository> --pull-request <n>
 temrax review run --repository <bare repository> --pull-request <n>
              --repository-name <owner/name> --role <role> --authors <file>
              --prompt-file <file> --result <new file> [--answer <new file>]
-             [--operation review|role] [--first-role <role>] [--locale en|de]
+             [--probe-record <new file>] [--operation review|role] [--first-role <role>]
+             [--locale en|de]
              [--route api-first|subscription-only] [--read-confinement strict|non-strict]
              [--caller-provider <provider>] [--git <file>] [--vcs github --gh <file>]
              and the client options of `route`
@@ -255,7 +256,11 @@ for `role`; `qa` is refused `qa_not_available` as in `route`) and plan the round
 "model" }] }`; anything else is `authors_unreadable`), assigns the role, appends a fixed block that
 names the round and its required items to the prompt, and runs the job as `route` does. A finished
 job's record is written to `refs/temrax/verdicts` or `refs/temrax/results` and reported on the pull
-request in the language `--locale` names. A blocked job writes nothing, so its round stays free.
+request in the language `--locale` names. A blocked job writes no record, so its round stays free.
+`--probe-record` (a new file in an existing folder, a fully qualified path) receives the probe record
+of a job that ran, in exactly the form `route` writes, also when the job is blocked; a round
+without a job (a current record, a blocked plan or assignment) writes none. An existing file or a
+relative path refuses before any job.
 
 The answer of a record: a verdict passes when it approves and has no finding of a severity in
 `review.fixLevels`; a role result when its state is `finished`; and either only when its read
@@ -269,7 +274,8 @@ failure. The output line:
 `command`, `subcommand`, `exit`, `status` (`written`, `current`, `blocked`, `job_blocked` or
 `refused`), `role`, `operation`, `pullRequest`, the record (`kind`, `digest`, `round`), the verdict
 line, the findings and the outcome or the state, `readProfile`, `standing`, `effectLevel`,
-`reasons`, `wouldBlock`, `report`, `result` and `answer`.
+`reasons`, `wouldBlock`, `report`, `result`, `answer` and, after a job, `probeRecord` (the file, or
+null without the option).
 
 ## `temrax gate`
 

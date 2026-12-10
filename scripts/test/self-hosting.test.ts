@@ -35,7 +35,7 @@ import {
   reviewRole,
   slotStage,
 } from '../pinned-review.ts';
-import { stageOf } from '../queue-gate/v1/would-run.ts';
+import { stageOf } from '../queue-gate/v2/would-run.ts';
 
 const read = (path: string) =>
   readFileSync(fileURLToPath(new URL(`../../${path}`, import.meta.url)), 'utf8');
