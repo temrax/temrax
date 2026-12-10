@@ -797,8 +797,18 @@ function askConfirmation(
   if (has.status !== 0) return { status: 'pin_unsupported' };
   const answer = run(confirmationArguments(input, prepared), prepared.tool);
   const line = isRecord(answer.line) ? answer.line : {};
+  // An answer counts only as the query's answer to this question: its own command and operation,
+  // the exit it reports equal to the process's, and the subject's base and head the ones asked.
+  const subject = isRecord(line.subject) ? line.subject : {};
+  const bound =
+    line.command === 'verify' &&
+    line.operation === 'confirmation' &&
+    line.exit === answer.exit &&
+    subject.base === prepared.base &&
+    subject.head === input.expectedHead;
   const approvals = line.approvals;
   if (
+    bound &&
     answer.exit === 0 &&
     line.outcome === 'confirmed' &&
     Array.isArray(approvals) &&
@@ -807,6 +817,7 @@ function askConfirmation(
   )
     return { status: 'confirmed', approvals: approvals as string[] };
   if (
+    bound &&
     answer.exit === 1 &&
     line.outcome === 'unconfirmed' &&
     typeof line.reason === 'string' &&

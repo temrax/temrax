@@ -1013,18 +1013,57 @@ test(
 
 test('confirmation: the pinned query is asked with checked values; each answer is recorded and the enqueue goes on', (t) => {
   const digest = 'd'.repeat(64);
-  const answers: [GateRun, Record<string, unknown>][] = [
+  // The query's answer to the question asked: its command, operation, exit and subject.
+  const of = (
+    exit: number,
+    fields: Record<string, unknown>,
+    subject: Record<string, unknown> = {},
+  ): ((base: string) => GateRun) => {
+    return (base) => ({
+      exit,
+      line: {
+        command: 'verify',
+        operation: 'confirmation',
+        exit,
+        subject: { base, head: HEAD, tree: 'e'.repeat(40), ...subject },
+        ...fields,
+      },
+    });
+  };
+  const answers: [GateRun | ((base: string) => GateRun), Record<string, unknown>][] = [
     [
-      { exit: 0, line: { outcome: 'confirmed', approvals: [digest] } },
+      of(0, { outcome: 'confirmed', approvals: [digest] }),
       { status: 'confirmed', approvals: [digest] },
     ],
     [
-      { exit: 1, line: { outcome: 'unconfirmed', reason: 'confirmation_missing' } },
+      of(1, { outcome: 'unconfirmed', reason: 'confirmation_missing' }),
       { status: 'missing', reason: 'confirmation_missing' },
     ],
     [
-      { exit: 1, line: { outcome: 'unconfirmed', reason: 'merge_conflict' } },
+      of(1, { outcome: 'unconfirmed', reason: 'merge_conflict' }, { tree: null }),
       { status: 'missing', reason: 'merge_conflict' },
+    ],
+    // An answer to another question is no answer: another head or base, another operation, an
+    // exit the line does not repeat. Each is the twin of the first two rows.
+    [
+      of(0, { outcome: 'confirmed', approvals: [digest] }, { head: 'f'.repeat(40) }),
+      { status: 'failed', refusal: null },
+    ],
+    [
+      of(0, { outcome: 'confirmed', approvals: [digest] }, { base: 'f'.repeat(40) }),
+      { status: 'failed', refusal: null },
+    ],
+    [
+      of(1, { outcome: 'unconfirmed', reason: 'confirmation_missing', operation: 'plan' }),
+      { status: 'failed', refusal: null },
+    ],
+    [
+      of(0, { outcome: 'confirmed', approvals: [digest], exit: 1 }),
+      { status: 'failed', refusal: null },
+    ],
+    [
+      { exit: 0, line: { outcome: 'confirmed', approvals: [digest] } },
+      { status: 'failed', refusal: null },
     ],
     [
       { exit: 3, line: { refusal: 'verify_refused' } },
@@ -1053,8 +1092,9 @@ test('confirmation: the pinned query is asked with checked values; each answer i
       { status: 'failed', refusal: null },
     ],
   ];
-  for (const [answer, expected] of answers) {
+  for (const [answerOf, expected] of answers) {
     const w = world(t, config(), { confirmationCommand: true });
+    const answer = typeof answerOf === 'function' ? answerOf(w.base) : answerOf;
     const record = desk(t, [w.base]);
     const asked: (readonly string[])[] = [];
     const seams = {
