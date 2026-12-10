@@ -34,14 +34,17 @@ const context: RunContext = {
   subject: { base: B, head: H, group: Q, tree: T, pullRequest: 7 },
   pin: { tag: 'pin-12', commit: hex('e', 40) },
 };
-const plan: ExpectedPlan = {
+const derived = { scaffold: hex('8', 64), serverApproval: hex('4', 64) };
+const plan: ExpectedPlan & { readonly scaffold: string; readonly serverApproval: string } = {
   basePlan: hex('3', 64),
-  serverApproval: hex('4', 64),
   confirmation: hex('5', 64),
   contract: hex('6', 64),
   profile: hex('7', 64),
-  scaffold: hex('8', 64),
   obligations: [stepA, stepB],
+  ...derived,
+  // G rebuilds the scaffold and the server approval from V's inventory: six cases here.
+  derive: (inventory) =>
+    inventory.total === 6 ? derived : { scaffold: hex('f', 64), serverApproval: hex('e', 64) },
 };
 const binding = {
   head: Q,
@@ -359,4 +362,16 @@ test('a bound artifact without a green record is failed, not refused', () => {
   const built = build();
   built.manifest.green = null;
   assert.equal(code(artifactOf(built)), 'failed');
+});
+
+test("the scaffold and the server approval G derives from V's inventory bind the artifact", () => {
+  // V reports another case count: G derives another server approval, which V's manifest does not name.
+  const counted = build();
+  counted.manifest.inventory = {
+    total: 5,
+    kinds: [{ testKind: 'unit', cases: 5 }],
+    groups: [{ group: 'toy', cases: 5 }],
+  };
+  assert.equal(code(artifactOf(counted)), 'artifact_plan_mismatch');
+  assert.equal(code(artifactOf(build())), 'admitted');
 });

@@ -253,3 +253,4 @@ export {
   storeMessage,
   type PublishedGovernanceStore,
 } from './governance-store.ts';
+export { chooseConfirmation, serverApproval, type StoredConfirmation } from './server-plan.ts';

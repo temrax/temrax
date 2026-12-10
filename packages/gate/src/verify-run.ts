@@ -5,7 +5,12 @@
 // fixed order and the first that fails names the refusal; a refusal is a reason of G's decision.
 // Pure: G's collection lists and reads the artifacts and hands them here.
 import { createHash } from 'node:crypto';
-import { CiRecordRefusal, parseCiRecord, type CiVerifyRun } from '@temrax/schema/ci';
+import {
+  CiRecordRefusal,
+  parseCiRecord,
+  type CiCaseInventory,
+  type CiVerifyRun,
+} from '@temrax/schema/ci';
 import {
   parseVerifyRecord,
   VerifyRecordRefusal,
@@ -28,14 +33,19 @@ export interface RunContext {
 /** The plan P made for the run, as G holds it: the digests V must name and the expected set. */
 export interface ExpectedPlan {
   readonly basePlan: string;
-  readonly serverApproval: string;
   readonly confirmation: string;
   readonly contract: string;
   readonly profile: string;
-  /** The digest of the scaffold G rebuilt from P's base plan and binding with V's inventory. */
-  readonly scaffold: string;
   /** The step identities V must run, sorted. */
   readonly obligations: readonly string[];
+  /**
+   * The scaffold G rebuilds from P's base plan and binding with V's case inventory, and the server
+   * approval derived from it (`serverApproval` of `@temrax/verify`): their digests.
+   */
+  derive(inventory: CiCaseInventory): {
+    readonly scaffold: string;
+    readonly serverApproval: string;
+  };
 }
 
 /** One artifact of G's own run, as the collection read it, or `unreadable` for a broken archive. */
@@ -136,7 +146,8 @@ export function admitVerifyRun(
     if (!same(manifest.workflow, context.workflow)) refuse('artifact_foreign_workflow');
     if (!same(manifest.subject, context.subject)) refuse('artifact_subject_mismatch');
     if (!same(manifest.pin, context.pin)) refuse('artifact_pin_mismatch');
-    const { basePlan, serverApproval, confirmation, contract, profile } = plan;
+    const { basePlan, confirmation, contract, profile } = plan;
+    const { scaffold, serverApproval } = plan.derive(manifest.inventory);
     if (!same(manifest.plan, { basePlan, serverApproval, confirmation, contract, profile }))
       refuse('artifact_plan_mismatch');
     if (!same(manifest.obligations, plan.obligations)) refuse('obligations_incomplete');
@@ -164,7 +175,7 @@ export function admitVerifyRun(
     const { package: _package, ...bound } = green.binding;
     if (
       !same(bound, expectedBinding) ||
-      green.scaffold !== plan.scaffold ||
+      green.scaffold !== scaffold ||
       green.approval !== serverApproval
     )
       refuse('green_unbound');
