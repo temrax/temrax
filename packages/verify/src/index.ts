@@ -86,6 +86,16 @@ export {
   type PredictedMerge,
 } from './confirmation.ts';
 export {
+  correspondence,
+  transferConfirmation,
+  type Confirmed,
+  type Correspondence,
+  type CorrespondenceField,
+  type ServerPlan,
+  type Transfer,
+  type TransferCondition,
+} from './transfer.ts';
+export {
   isGraphPath,
   maximumGraphLength,
   reachOfTests,
