@@ -10,6 +10,7 @@ export type VerifyRefusalCode =
   | 'candidate_source'
   | 'unresolvable_source'
   | 'unsafe_git_configuration'
+  | 'tree_entry_refused'
   | 'marker_store_broken'
   | 'governance_store_broken'
   | 'invalid_marker';

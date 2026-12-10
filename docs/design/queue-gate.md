@@ -682,12 +682,29 @@ repository.
 - Internal boundary, trusted and out of scope: values between Temrax modules, such as the gate's
   answer, the adapters' answers and the subject once G has built it.
 
+**P** (stage 1b, row M7.6a) plans the server's side before V: trusted like G, with a read-only work
+tree of Q, which is candidate content. P reads Q's files but executes none of them. The work tree is
+written by `writeReadOnlyTree` of `@temrax/verify` from Git's objects, byte for byte, with Git in
+verification's own environment: no hooks, no user or system configuration, no replace objects, no
+transport; no filter, smudge, attribute, line-end conversion or LFS applies, because no Git checkout
+runs. A tree with a symbolic link, a gitlink or a path that could leave the folder refuses
+(`tree_entry_refused`) before anything is written. P runs no install and no package script, updates
+no submodule, and no module resolves out of Q's `node_modules`, which the work tree does not hold.
+The stack adapter answers `layout` and `affected` from these files alone. Counting the cases runs
+candidate code, so it happens in V.
+
 **V** (stage 1b) runs the confirmed obligations, that is candidate code, on T in the same workflow
 run, without a sandbox ([record 0009](../architecture/adr/0009-security-and-trust-boundaries.md),
 decision 6). V has no secret, no environment, a read token and no cache that G loads. Its green
 record and receipts go into its artifact. G admits them only through the CI adapter's collection
 bound to run, attempt and Q, against the full expected set of obligations; an artifact of another
-run or attempt, and a receipt without its dispatch, are refused. **The residual:** candidate code in
+run or attempt, and a receipt without its dispatch, are refused. V's manifest is the CI record
+`ci-verify-run`; G collects V's artifacts from its own run's list (`collectVerifyArtifacts`) and
+admits them with `admitVerifyRun` of `@temrax/gate`, whose refusal codes name the first binding that
+fails (artifact missing, ambiguous or unreadable; manifest unreadable; foreign run, attempt or
+workflow; subject, pin or plan mismatch; obligations incomplete; evidence, receipt or green record
+unbound). The case inventory V counts enters the scaffold and the server approval G derives, so it
+is part of the residual; everything derived from it is checked. **The residual:** candidate code in
 V can shape V's output within its job, so G trusts V's receipts only as far as V's isolation. That
 is stated wherever claim 1 is claimed.
 
