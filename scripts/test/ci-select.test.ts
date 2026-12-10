@@ -465,7 +465,7 @@ test('real tree: the settings and delivery table run the preflight and the whole
   assert.deepEqual(selection.linuxTests, [
     'packages/router/test/own-view.test.ts',
     // Named in parts, so that this file does not read as a reader of that test.
-    `${['scripts/test/queue-gate-v2', 'test'].join('.')}.ts`,
+    `${['scripts/test/queue-gate-v3', 'test'].join('.')}.ts`,
   ]);
 });
 

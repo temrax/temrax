@@ -1,4 +1,4 @@
-// The queue gate wrapper, version 2 (scripts/queue-gate/v2): the subject checks, the would-run
+// The queue gate wrapper, version 3 (scripts/queue-gate/v3): the subject checks, the would-run
 // check, the readers of its tree, tags and runs, and the run of a pull request, each case with its
 // permitted twin. Git, GitHub and Node's syntax check are replaced by invented answers, except in the
 // last tests, which read the wrapper's own files.
@@ -8,15 +8,15 @@ import path from 'node:path';
 import { test } from 'node:test';
 
 import { parseExactJson as starterJson } from '../pinned-review.ts';
-import { launcherGraph } from '../queue-gate/v2/imports.ts';
-import { parseExactJson } from '../queue-gate/v2/json.ts';
+import { launcherGraph } from '../queue-gate/v3/imports.ts';
+import { parseExactJson } from '../queue-gate/v3/json.ts';
 import {
   execute,
   shadowRunGreenOf,
   tagCommitOf,
   type WrapperSources,
-} from '../queue-gate/v2/main.ts';
-import { regularFileOf } from '../queue-gate/v2/tree.ts';
+} from '../queue-gate/v3/main.ts';
+import { regularFileOf } from '../queue-gate/v3/tree.ts';
 import {
   pullRequestSubject,
   queueSubject,
@@ -25,17 +25,17 @@ import {
   type RulesRead,
   type RunEnvironment,
   type SubjectGit,
-} from '../queue-gate/v2/subject.ts';
+} from '../queue-gate/v3/subject.ts';
 import {
   CONFIG_PATH,
   PIN_PATH,
   stageOf,
   wouldRun,
   type WouldRunSources,
-} from '../queue-gate/v2/would-run.ts';
-import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v2/workflow.ts';
+} from '../queue-gate/v3/would-run.ts';
+import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v3/workflow.ts';
 import { parseExactJson as ciJson } from '../ci/exact-json.ts';
-import { loadsAtRunTime, readModule } from '../queue-gate/v2/module.ts';
+import { loadsAtRunTime, readModule } from '../queue-gate/v3/module.ts';
 import { textModuleReader } from './support/queue-gate-text-module.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
@@ -218,8 +218,8 @@ test('rules: the workflows entries are read exactly; any other form is unreadabl
 
 // ---- Would-run -------------------------------------------------------------------------------
 
-const LAUNCHER = 'scripts/queue-gate/v2/main.ts';
-const NEXT_LAUNCHER = 'scripts/queue-gate/v3/main.ts';
+const LAUNCHER = 'scripts/queue-gate/v3/main.ts';
+const NEXT_LAUNCHER = 'scripts/queue-gate/v4/main.ts';
 const BROKEN_SYNTAX = '/* broken syntax */';
 
 type Workflow = Record<string, unknown>;
@@ -246,7 +246,7 @@ const BASE_FILES: Record<string, string> = {
   [REQUIRED_PATH]: workflow(),
   [LAUNCHER]:
     "import { a } from './a.ts';\nimport { readFileSync } from 'node:fs';\nexport const b = [a, readFileSync];\n",
-  'scripts/queue-gate/v2/a.ts': 'export const a = 1;\n',
+  'scripts/queue-gate/v3/a.ts': 'export const a = 1;\n',
   [PIN_PATH]: JSON.stringify({ schemaVersion: 1, tag: 'pin-8', commit: PIN_COMMIT }),
   [CONFIG_PATH]: JSON.stringify({
     delivery: { stages: [{ component: 'queue-gate', stage: 'observing' }] },
@@ -293,14 +293,14 @@ test('would-run: unchanged wrapper files, pin record and configuration hold', ()
 });
 
 test('would-run part 1: a changed or removed launcher file is wrapper_changed; other files are free', () => {
-  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v2/a.ts': 'export const a = 2;\n' })), [
+  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v3/a.ts': 'export const a = 2;\n' })), [
     'wrapper_changed',
   ]);
-  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v2/a.ts': null })), [
+  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v3/a.ts': null })), [
     'wrapper_changed',
     'launcher_import_unresolved',
   ]);
-  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v2/unused.ts': 'export {};\n' })), []);
+  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v3/unused.ts': 'export {};\n' })), []);
   assert.deepEqual(check(commits({}, { 'packages/x/src/y.ts': 'export {};\n' })), []);
 });
 
@@ -308,7 +308,7 @@ test('would-run part 2: the required file changes only by becoming the shadow, r
   const next = workflow(NEXT_LAUNCHER);
   const nextFiles = {
     [SHADOW_PATH]: next,
-    [NEXT_LAUNCHER]: 'export const v = 2;\n',
+    [NEXT_LAUNCHER]: 'export const v = 4;\n',
   };
   // The switch: S holds the shadow and its launcher; X makes the required file equal to it.
   const switched = commits(nextFiles, { ...nextFiles, [REQUIRED_PATH]: next });
@@ -329,7 +329,7 @@ test('would-run part 2: the required file changes only by becoming the shadow, r
       commits(nextFiles, {
         ...nextFiles,
         [REQUIRED_PATH]: next,
-        [NEXT_LAUNCHER]: 'export const v = 3;\n',
+        [NEXT_LAUNCHER]: 'export const v = 5;\n',
       }),
     ),
     ['required_file_changed'],
@@ -559,7 +559,7 @@ test('shadow run: only the newest repository-workflow run of the shadow path on 
 
 test('tree entry: only a regular file at exactly the path is read; a link, an executable or a folder is not', () => {
   const oid = '1'.repeat(40);
-  const path = 'scripts/queue-gate/v2/json.ts';
+  const path = 'scripts/queue-gate/v3/json.ts';
   assert.equal(regularFileOf(`100644 blob ${oid}\t${path}\0`, path), oid);
   for (const answer of [
     `120000 blob ${oid}\t${path}\0`,
@@ -575,7 +575,7 @@ test('tree entry: only a regular file at exactly the path is read; a link, an ex
 
 test('would-run: a launcher file turned into a link (read as no regular file) is wrapper_changed', () => {
   // The live reader answers null for anything but a regular file, whatever bytes a link holds.
-  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v2/a.ts': null })), [
+  assert.deepEqual(check(commits({}, { 'scripts/queue-gate/v3/a.ts': null })), [
     'wrapper_changed',
     'launcher_import_unresolved',
   ]);
@@ -677,16 +677,17 @@ const own = (file: string) => {
 };
 
 const OWN_FILES = [
-  'scripts/queue-gate/v2/enforcing.ts',
-  'scripts/queue-gate/v2/imports.ts',
-  'scripts/queue-gate/v2/json.ts',
-  'scripts/queue-gate/v2/main.ts',
-  'scripts/queue-gate/v2/module.ts',
-  'scripts/queue-gate/v2/subject.ts',
-  'scripts/queue-gate/v2/tool.ts',
-  'scripts/queue-gate/v2/tree.ts',
-  'scripts/queue-gate/v2/workflow.ts',
-  'scripts/queue-gate/v2/would-run.ts',
+  'scripts/queue-gate/v3/enforcing.ts',
+  'scripts/queue-gate/v3/imports.ts',
+  'scripts/queue-gate/v3/json.ts',
+  'scripts/queue-gate/v3/main.ts',
+  'scripts/queue-gate/v3/module.ts',
+  'scripts/queue-gate/v3/recovery.ts',
+  'scripts/queue-gate/v3/subject.ts',
+  'scripts/queue-gate/v3/tool.ts',
+  'scripts/queue-gate/v3/tree.ts',
+  'scripts/queue-gate/v3/workflow.ts',
+  'scripts/queue-gate/v3/would-run.ts',
 ];
 
 test('json: the wrapper and the CI scripts read JSON exactly as the starter does', () => {
@@ -712,7 +713,7 @@ test('json: the wrapper and the CI scripts read JSON exactly as the starter does
 // ---- The run as a whole ------------------------------------------------------------------------
 
 /**
- * An invented checkout for a pull request run: S holds version 2's own files and a required file
+ * An invented checkout for a pull request run: S holds version 3's own files and a required file
  * that starts it, X the same files changed as given; `main` is a third commit. Git, the event file
  * and GitHub are answered here. A pull request run starts no gate, so the program, file and folder
  * sources of a queue run are never asked.
@@ -830,7 +831,7 @@ test('run: a would-run reason on X is red even while observing; its twin is gree
   assert.equal(broken.exitCode, 1);
   assert.deepEqual(broken.outcome?.wouldRunReasons, ['config_unreadable']);
   const changedLauncher = await execute(
-    runSources({ atX: { 'scripts/queue-gate/v2/json.ts': '// changed\nexport {};\n' } }),
+    runSources({ atX: { 'scripts/queue-gate/v3/json.ts': '// changed\nexport {};\n' } }),
   );
   assert.equal(changedLauncher.exitCode, 1);
   assert.ok(changedLauncher.outcome?.wouldRunReasons.includes('wrapper_changed'));

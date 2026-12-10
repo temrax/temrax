@@ -1,10 +1,8 @@
-// Counter-test of the queue gate wrapper's subject checks and would-run check (version 2, which
-// shares both with version 1): every scenario of an oracle a separate author wrote from the design
-// note alone (scripts/test/support/queue-gate-oracle.ts) runs against the wrapper's own functions,
+// Counter-test of the queue gate wrapper's subject checks and would-run check: every scenario of
+// an independently written oracle (scripts/test/support/queue-gate-oracle.ts) runs against the wrapper,
 // and the two answers are compared as sets. Git, GitHub and the module reader are the scenario's
 // invented answers (the reader by the note's text rules, with the oracle's syntax marker); the
-// wrapper's own V8 reader is tested in queue-gate-wrapper.test.ts. The decision of version 2 has its
-// own oracle in queue-gate-v2-gegenprobe.test.ts.
+// wrapper's own V8 reader is tested in queue-gate-wrapper.test.ts.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
@@ -13,8 +11,8 @@ import {
   queueSubject,
   type RunEnvironment,
   type SubjectGit,
-} from '../queue-gate/v2/subject.ts';
-import { wouldRun, type WouldRunSources } from '../queue-gate/v2/would-run.ts';
+} from '../queue-gate/v3/subject.ts';
+import { wouldRun, type WouldRunSources } from '../queue-gate/v3/would-run.ts';
 import {
   SYNTAX_ERROR,
   expectedSubject,

@@ -106,7 +106,7 @@ test('the required file, the shadow, the wrapper, the pin record and the stage p
   const protectedFiles = [
     '.github/workflows/queue-gate.yml',
     '.github/workflows/queue-gate-shadow.yml',
-    'scripts/queue-gate/v2/main.ts',
+    'scripts/queue-gate/v3/main.ts',
     'temrax.pin.json',
     'temrax.config.json',
   ];
