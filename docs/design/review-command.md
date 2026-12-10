@@ -65,6 +65,37 @@ check, so the reviewer is never told to review only the fixes while the scope ho
 A job that does not finish writes nothing, so its round stays free for a rerun. Two runs that take
 the same round meet the writer's `round_taken`.
 
+### A reviewer that read nothing
+
+An answer whose reviewer read nothing of the change is no review, however it is worded: it never
+becomes a verdict. For the Codex CLI the router reads this from the client's own session record,
+which lists every command the client ran as a completed command item with its exit code, its
+working folder and its output. A completed attempt is void when:
+
+- **`sandbox_unavailable`:** a command that did not exit 0 (another exit code, or none reported) has
+  an output that starts with `MXC launcher:` (leading white space ignored) or contains
+  `CreateProcessSecurityEnvironment failed`: the sandbox launcher could not start it. This holds even
+  when another command exited 0. The output of a command that exited 0 is never read for these two
+  signals, because it may show files that name them. The list of signals is closed.
+- **`view_unread`:** otherwise, when no command exited 0 in the attempt's checkout or a folder below
+  it. Folders are compared as the client names them: a `file:` URL is read as its path, slashes
+  count as one form, and a Windows drive path ignores case. An attempt that ran no command, or whose
+  record lists none, is `view_unread` too.
+
+A void attempt ends the job: the result is `blocked` with the cause, its attempt is recorded with
+the outcome `invalid_response`, no verdict line is read from the answer, and the answer is not kept
+as the job's answer. No billing switch or model fallback follows. Because a blocked job writes no
+verdict record, a void attempt uses up no round: the next run plans the same round again, over the
+whole scope, never as a delta view of a round that did not happen. `sandbox_unavailable` says that a
+rerun without a fix of the host's sandbox is pointless.
+
+The check reads the attempt's own record after the model call. There is no sandboxed no-op before
+it: `codex sandbox` of Codex 0.167.1 has none of the options the inference call runs with
+(`--ignore-user-config`, `--ignore-rules`, `--strict-config`), so it would put the Codex home's own
+configuration under the profile and not run under exactly the attempt's backend and profile. The
+session-record reader is part of the audit version (now 2): a qualification remembered under
+version 1 no longer counts, and the first job afterwards probes again.
+
 A role with the policy `other-model` (such as `review.second.role`) takes its first review from the
 newest verdict of the role `--first-role` names; without the option, from the one `other-family`
 role with a verdict on the pull request. Several such roles are `first_review_ambiguous`; none leaves

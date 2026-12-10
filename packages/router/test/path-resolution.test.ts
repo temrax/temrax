@@ -14,7 +14,7 @@ import type { ProcessCommand } from '../src/providers/process.ts';
 import { wslLauncher, registerLauncher } from '../src/launchers/index.ts';
 import { codexCliProvider } from '../src/providers/codex-cli.ts';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
-import { launcher, EXECUTABLE, WORKDIR, ran, codexStream } from './support/fixtures.ts';
+import { launcher, EXECUTABLE, WORKDIR, ran, codexStream, readLast } from './support/fixtures.ts';
 import { readProfiles } from '../src/view/read-profile.ts';
 import { releaseFor } from './support/view.ts';
 import type { AttemptRequest } from '../src/types.ts';
@@ -122,7 +122,11 @@ for (const scenario of ['live', 'abort', 'deadline', 'unconfirmed'] as const) {
           if (scenario === 'unconfirmed') throw new UnconfirmedEnd();
           return path;
         },
-        modelEvidence: async () => ({ model: request.model, effort: request.effort }),
+        modelEvidence: async () => ({
+          model: request.model,
+          effort: request.effort,
+          commands: readLast(queue.commands),
+        }),
       });
       const adapter = codexCliProvider({ executable: EXECUTABLE, environment: {}, ...binding });
       if (scenario === 'unconfirmed')

@@ -32,6 +32,7 @@ import {
   EXECUTABLE,
   keys,
   ran,
+  readIn,
 } from './fixtures.ts';
 import { checkoutRoot } from './view.ts';
 
@@ -122,6 +123,8 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
     return json(response(model, [reasoning, ...readEverything(view)], { tools: definitions }));
   });
   const cliCalls: CliCall[] = [];
+  // The folder the last Codex inference call ran in: the reviewer read its checkout there.
+  let codexFolder: string | undefined;
   const launches: { channel: string; args: readonly string[] }[] = [];
   const cli = (
     channel: string,
@@ -134,6 +137,7 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
       launches.push({ channel, args: command.args });
       const inference = command.args[0] === 'exec' || command.args[0] === '--print';
       if (!inference) return login();
+      if (channel === 'codex-cli') codexFolder = command.cwd;
       const step = queue.shift();
       if (step === undefined) throw new Error(`unexpected ${channel} inference`);
       const files = snapshot(command.cwd);
@@ -170,7 +174,11 @@ export function receiver(view: ReviewView, script: ReceiverScript) {
             ? ran(codexStream('success'))
             : ran(codexStream('no-thread'), { code: 1 }),
       ),
-      modelEvidence: async () => ({ model: 'example-gpt-large', effort: 'high' }),
+      modelEvidence: async () => ({
+        model: 'example-gpt-large',
+        effort: 'high',
+        commands: readIn(codexFolder),
+      }),
     }),
     claudeCliProvider({
       billing: 'api',

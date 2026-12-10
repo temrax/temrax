@@ -108,6 +108,7 @@ test(
         model: 'fixture-model',
         effort: 'high',
         toolCalls: [],
+        commands: [],
       });
       assert.equal(await binding.modelEvidence(randomUUID()), null);
       // Interop is actually unusable, not merely absent from the environment.
@@ -244,7 +245,9 @@ test(
       "fs.writeFileSync(path.join(__dirname,'observed.json'),JSON.stringify({cwd:process.cwd(),args}));",
       "const sessions=path.join(process.env.CODEX_HOME,'sessions');fs.mkdirSync(sessions,{recursive:true});",
       'const thread=' + JSON.stringify(thread) + ';',
-      "fs.writeFileSync(path.join(sessions,thread+'.jsonl'),JSON.stringify({type:'session_meta',payload:{id:thread}})+'\n'+JSON.stringify({type:'turn_context',payload:{model,effort:'high'}}));".replace(
+      // The record holds the one command the stub ran, in its checkout: the reviewer read it.
+      "const ran={type:'event_msg',payload:{type:'item_completed',item:{type:'CommandExecution',exit_code:0,cwd:require('node:url').pathToFileURL(args[args.indexOf('-C')+1]).href,aggregated_output:''}}};",
+      "fs.writeFileSync(path.join(sessions,thread+'.jsonl'),JSON.stringify({type:'session_meta',payload:{id:thread}})+'\n'+JSON.stringify({type:'turn_context',payload:{model,effort:'high'}})+'\n'+JSON.stringify(ran));".replaceAll(
         "+'\n'+",
         "+'\\n'+",
       ),
