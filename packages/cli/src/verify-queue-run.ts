@@ -1,0 +1,246 @@
+// `temrax verify queue-run`: job V of the queue run (stage 1b, row M7.6a; the M7.6 design note,
+// sections 1 to 3). V is untrusted: it runs candidate code. From P's artifact of its own run it takes
+// the server's binding and the confirmation, counts the cases in its checkout of the group commit
+// (this runs candidate code: the stated residual), builds the scaffold, derives the server approval,
+// stores both in its own throwaway approval store, runs exactly P's obligations with the existing
+// `verify run`, and writes its artifact folder for G: the `ci-verify-run` manifest and the green
+// record, step records and dispatches under their digests. G trusts none of it unbound.
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+import type { CiCaseInventory, CiVerifyPlan, CiVerifyRun } from '@temrax/schema/ci';
+import { parseCiRecord } from '@temrax/schema/ci';
+import type { BasePlan, ContractHead, PlanApprovalV2 } from '@temrax/schema/verify';
+import { parseVerifyRecord } from '@temrax/schema/verify';
+import {
+  canonicalJson,
+  countCases,
+  environmentProfileDigest,
+  localEvidenceStore,
+  planScaffold,
+  recordDigest,
+  resolveCommit,
+  serverApproval,
+  storeApproval,
+  type GitRepository,
+  type ToolCommand,
+} from '@temrax/verify';
+import type { Host } from './host.ts';
+import { CliRefusal, EXIT, type ExitCode } from './outcome.ts';
+import { placesOf } from './places.ts';
+import {
+  countInventory,
+  PlanStopped,
+  planCandidate,
+  readBase,
+  stepEnvironment,
+  verifyPlaces,
+  type Profile,
+} from './verify-plan.ts';
+
+/** What V asks of `verify run`: the approval stored, the obligations it covers. */
+export interface QueueRunRequest {
+  readonly repository: string;
+  readonly git: string;
+  readonly base: string;
+  readonly contract: ContractHead;
+  readonly tools: ReadonlyMap<string, ToolCommand>;
+  readonly approval: string;
+}
+/** The existing `verify run` path; its answer line read back. */
+export type RunVerify = (
+  host: Host,
+  request: QueueRunRequest,
+) => Promise<{ readonly exit: ExitCode; readonly line: Record<string, unknown> | null }>;
+
+const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+
+/** P's manifest and the records its artifact carries, each under the digest of its bytes. */
+function readPlan(folder: string): { plan: CiVerifyPlan; records: Map<string, string> } {
+  let plan: CiVerifyPlan;
+  try {
+    plan = parseCiRecord(readFileSync(join(folder, 'manifest.json'), 'utf8'), 'ci-verify-plan');
+  } catch {
+    throw new CliRefusal('plan_unreadable', 'the plan artifact has no readable manifest');
+  }
+  const records = new Map<string, string>();
+  for (const name of readdirSync(join(folder, 'evidence'))) {
+    const bytes = readFileSync(join(folder, 'evidence', name));
+    if (sha256(bytes) !== name)
+      throw new CliRefusal('plan_unreadable', 'a plan record is not under its digest');
+    records.set(name, exactUtf8.decode(bytes));
+  }
+  return { plan, records };
+}
+
+/**
+ * `temrax verify queue-run`: V's whole job. `repository` is V's checkout of the group commit, `plan`
+ * P's artifact folder of the same run, `out` the folder V uploads. Answers `ran` with the green
+ * record's digest, or `failed`; either way the manifest is written, so G can bind what V did.
+ */
+export async function verifyQueueRun(
+  host: Host,
+  input: {
+    readonly repository: string;
+    readonly git: string;
+    readonly planFolder: string;
+    readonly out: string;
+    readonly tools: ReadonlyMap<string, ToolCommand>;
+  },
+  runVerify: RunVerify,
+): Promise<ExitCode> {
+  if (existsSync(input.out))
+    throw new CliRefusal('invalid_option', 'option --out names a folder that exists');
+  const { plan, records } = readPlan(input.planFolder);
+  const record = <K extends 'base-plan' | 'contract-head' | 'plan-approval'>(
+    digest: string,
+    kind: K,
+  ) => {
+    const text = records.get(digest);
+    if (text === undefined)
+      throw new CliRefusal('plan_unreadable', `the plan does not carry ${kind}`);
+    return parseVerifyRecord(text, kind);
+  };
+  const basePlan: BasePlan = record(plan.binding.basePlan, 'base-plan');
+  const contract: ContractHead = record(plan.binding.contract, 'contract-head');
+  const confirmation = record(plan.confirmation, 'plan-approval');
+  if (confirmation.schemaVersion !== 2)
+    throw new CliRefusal('plan_unreadable', 'the confirmation is no version-2 approval');
+  const target: GitRepository = { repository: input.repository, git: input.git };
+  const line = (exit: ExitCode, fields: Record<string, unknown>): ExitCode => {
+    host.write(JSON.stringify({ command: 'verify', operation: 'queue-run', exit, ...fields }));
+    return exit;
+  };
+  if ((await resolveCommit(target, 'HEAD')) !== plan.subject.group)
+    throw new CliRefusal(
+      'checkout_mismatch',
+      'the checkout is not the group commit the plan names',
+    );
+
+  const environment = stepEnvironment(host.platform, host.environment);
+  if (environment === null)
+    throw new CliRefusal(
+      'environment_ambiguous',
+      'a variable of the step environment is given twice',
+    );
+  const profile: Profile = { environment, tools: input.tools };
+  const profileDigest = environmentProfileDigest(environment, input.tools);
+  const places = verifyPlaces(placesOf(host.home).state);
+  for (const folder of [places.root, places.evidence, places.journal, places.results, places.jobs])
+    mkdirSync(folder, { recursive: true });
+
+  // The manifest, written whatever happens below: G binds what V did, or that it did not.
+  let inventory: CiCaseInventory = { total: 0, kinds: [], groups: [] };
+  let approvalDigest = '0'.repeat(64);
+  const evidence = new Map<string, Uint8Array>();
+  const write = (green: string | null) => {
+    const manifest: CiVerifyRun = {
+      schemaVersion: 1,
+      kind: 'ci-verify-run',
+      repository: plan.repository,
+      run: plan.run,
+      workflow: plan.workflow,
+      subject: plan.subject,
+      pin: plan.pin,
+      plan: {
+        basePlan: plan.binding.basePlan,
+        serverApproval: approvalDigest,
+        confirmation: plan.confirmation,
+        contract: plan.binding.contract,
+        profile: plan.binding.profile,
+      },
+      obligations: plan.obligations,
+      inventory,
+      green,
+      records: [...evidence.keys()].sort(),
+    };
+    mkdirSync(join(input.out, 'evidence'), { recursive: true });
+    writeFileSync(join(input.out, 'manifest.json'), canonicalJson(manifest), { flag: 'wx' });
+    for (const [digest, bytes] of evidence)
+      writeFileSync(join(input.out, 'evidence', digest), bytes, { flag: 'wx' });
+  };
+
+  try {
+    // Count the cases in V's checkout: this runs candidate code.
+    const planned = await planCandidate({
+      host,
+      candidate: target,
+      base: plan.subject.base,
+      contract,
+      profile,
+      profileDigest,
+      places,
+    });
+    if (recordDigest(planned.basePlan) !== plan.binding.basePlan) {
+      write(null);
+      return line(EXIT.domainBlocked, { outcome: 'failed', reason: 'plan_mismatch' });
+    }
+    const count = countCases(
+      planned.basePlan,
+      await countInventory(host, planned, profile, places),
+    );
+    if (count.outcome !== 'counted') {
+      write(null);
+      return line(EXIT.domainBlocked, { outcome: 'failed', reason: 'inventory_missing' });
+    }
+    inventory = count.inventory;
+    const scaffold = planScaffold({ binding: plan.binding, basePlan, inventory });
+    const approval: PlanApprovalV2 = serverApproval(confirmation, scaffold, {
+      head: plan.subject.head,
+      plannedAt: plan.plannedAt,
+    });
+    approvalDigest = recordDigest(approval);
+    // The throwaway approval store of V's own checkout.
+    const configuration = await readBase(target, plan.subject.base);
+    await storeApproval(
+      { ...target, ref: configuration.settings.git.approvalRef },
+      { contract, basePlan, scaffold, approval },
+    );
+    const ran = await runVerify(host, {
+      repository: input.repository,
+      git: input.git,
+      base: plan.subject.base,
+      contract,
+      tools: input.tools,
+      approval: approvalDigest,
+    });
+    const green = typeof ran.line?.['green'] === 'string' ? (ran.line['green'] as string) : null;
+    if (green === null) {
+      write(null);
+      const answer = ran.line ?? {};
+      return line(EXIT.domainBlocked, {
+        outcome: 'failed',
+        reason: 'run_not_green',
+        run: {
+          exit: ran.exit,
+          outcome: answer['outcome'] ?? null,
+          stage: answer['stage'] ?? null,
+          reason: answer['reason'] ?? null,
+        },
+      });
+    }
+    // The green record, its step records and their dispatches, from the evidence store.
+    const store = localEvidenceStore(places.evidence);
+    const take = async (digest: string) => {
+      const bytes = await store.get(digest);
+      if (bytes === null)
+        throw new CliRefusal('evidence_missing', 'a record of the run is not stored');
+      evidence.set(digest, bytes);
+      return exactUtf8.decode(bytes);
+    };
+    const greenRecord = parseVerifyRecord(await take(green), 'green-record');
+    for (const entry of greenRecord.steps) {
+      const step = parseVerifyRecord(await take(entry.record), 'step-record');
+      if (step.receipt !== null) await take(step.receipt.dispatch);
+    }
+    write(green);
+    return line(EXIT.passed, { outcome: 'ran', green, serverApproval: approvalDigest });
+  } catch (error) {
+    if (error instanceof PlanStopped) {
+      if (!existsSync(join(input.out, 'manifest.json'))) write(null);
+      return line(EXIT.domainBlocked, { outcome: 'failed', reason: error.stop });
+    }
+    throw error;
+  }
+}

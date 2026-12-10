@@ -24,6 +24,7 @@ import {
   type StepRecord,
 } from '@temrax/schema/verify';
 import {
+  canonicalJson,
   correspondence,
   planScaffold,
   recordDigest,
@@ -108,7 +109,8 @@ class Refused extends Error {
 const refuse = (code: VerifyRunRefusalCode): never => {
   throw new Refused(code);
 };
-const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+// Key order is no fact: a manifest is compared by its canonical form.
+const same = (left: unknown, right: unknown) => canonicalJson(left) === canonicalJson(right);
 const sha256 = (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
 const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 

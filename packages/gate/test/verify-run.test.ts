@@ -4,6 +4,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
+import { canonicalJson } from '@temrax/verify';
 import {
   admitVerifyRun,
   verifyArtifactName,
@@ -184,6 +185,19 @@ test('the bound artifact of the run is admitted with its green record and step r
   const answer = admit(artifactOf(build()));
   assert.equal(answer.status, 'admitted');
   assert.equal(answer.status === 'admitted' && answer.steps.length, 2);
+  // V writes its manifest in canonical form, keys sorted: key order is no fact G compares.
+  const built = build();
+  const canonical = artifactOf(built);
+  assert.equal(
+    code({
+      ...canonical,
+      content: {
+        ...(canonical.content as Json),
+        manifest: canonicalJson(built.manifest),
+      } as RunArtifact['content'],
+    }),
+    'admitted',
+  );
   // Artifacts of other names in the same run (the earlier attempt's, G's own) are not read.
   assert.equal(
     code(

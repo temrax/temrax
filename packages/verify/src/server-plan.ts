@@ -2,7 +2,13 @@
 // confirmation P uses for a pull request head, and the server's own approval for the group commit
 // that V runs under. Both are pure: P reads the published approvals and asks Git for ancestry, and
 // G derives the same approval from P's plan and V's case inventory to compare it with V's.
-import type { BasePlan, PlanApprovalV2, PlanBinding, PlanScaffold } from '@temrax/schema/verify';
+import type {
+  BasePlan,
+  CaseGrowth,
+  PlanApprovalV2,
+  PlanBinding,
+  PlanScaffold,
+} from '@temrax/schema/verify';
 import { recordDigest } from './canonical.ts';
 import { planScaffold } from './plan.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -51,8 +57,8 @@ export function chooseConfirmation(
 
 /**
  * The server's own approval of `scaffold` (its plan for the group commit, with V's case inventory)
- * under the confirmation `confirmed`: a version-2 plan approval in team mode by the confirmation's
- * approver, with its decisions and growth decision, its subject the run's base, pull request head and
+ * under the confirmation `confirmed`: a version-2 plan approval in the confirmation's mode (the base's
+ * own operation mode) by its approver, with its decisions and growth decision, its subject the run's base, pull request head and
  * tree, and `approvedAt` the time P planned. It is an artifact record, never stored (decision 4);
  * the same inputs give the same record, so G can derive it and compare its digest with V's.
  */
@@ -64,15 +70,26 @@ export function serverApproval(
   const groups = scaffold.groups.map((group) => group.group).sort();
   const decided = confirmed.decisions.map((decision) => decision.group).sort();
   if (JSON.stringify(groups) !== JSON.stringify(decided)) throw new VerifyRefusal('invalid_plan');
+  const own = recordDigest(scaffold);
+  // The confirmed scaffold, on the server, is the server's own: a growth basis that named it names
+  // the server scaffold, so the first run of the server scaffold sets its basis, as for any first
+  // run. Bases from the run's history come with row M7.6b.
+  const mapped = <T extends string | null>(digest: T): T =>
+    (digest === confirmed.scaffold ? own : digest) as T;
+  const growth: CaseGrowth = {
+    ...confirmed.growth,
+    initial: mapped(confirmed.growth.initial),
+    previous: mapped(confirmed.growth.previous),
+  };
   return {
     schemaVersion: 2,
     kind: 'plan-approval',
     binding: scaffold.binding,
-    scaffold: recordDigest(scaffold),
-    mode: 'team',
+    scaffold: own,
+    mode: confirmed.mode,
     approver: confirmed.approver,
     decisions: confirmed.decisions,
-    growth: confirmed.growth,
+    growth,
     approvedAt: run.plannedAt,
     subject: { base: scaffold.binding.base, head: run.head, tree: scaffold.binding.tree },
   };

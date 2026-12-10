@@ -99,7 +99,7 @@ test('choose: another head or another contract is never chosen; nothing stored i
   assert.equal(choose([stored('1'.repeat(64), B, '2026-12-10T10:00:00Z')]), '1'.repeat(64));
 });
 
-test('server approval: a version-2 team approval of the server scaffold, the same for the same inputs', async (t) => {
+test('server approval: a version-2 approval of the server scaffold in the confirmation mode, the same for the same inputs', async (t) => {
   const world = await toyWorld(t);
   const confirmed: PlanApprovalV2 = {
     ...approvalOf(world.scaffold, { mode: 'team' }),
@@ -114,6 +114,25 @@ test('server approval: a version-2 team approval of the server scaffold, the sam
   assert.equal(recordDigest(serverApproval(confirmed, world.scaffold, run)), recordDigest(first));
   assert.equal(first.scaffold, recordDigest(world.scaffold));
   assert.deepEqual(first.decisions, confirmed.decisions);
+  // The mode is the confirmation's: the base's own operation mode, never a fixed one.
+  assert.equal(first.mode, 'team');
+  assert.equal(
+    serverApproval({ ...confirmed, mode: 'single-user' }, world.scaffold, run).mode,
+    'single-user',
+  );
+  // A growth basis that named the confirmed scaffold names the server scaffold; any other stays.
+  const hostScaffold = 'c'.repeat(64);
+  const based = serverApproval(
+    {
+      ...confirmed,
+      scaffold: hostScaffold,
+      growth: { ...confirmed.growth, initial: hostScaffold, previous: 'd'.repeat(64) },
+    },
+    world.scaffold,
+    run,
+  );
+  assert.equal(based.growth.initial, recordDigest(world.scaffold));
+  assert.equal(based.growth.previous, 'd'.repeat(64));
   // Another inventory (V counted other cases): another scaffold, another approval.
   const other = planScaffold({
     binding: world.scaffold.binding,

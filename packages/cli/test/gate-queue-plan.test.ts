@@ -5,9 +5,10 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import { judgeVerifyRun, verifyArtifactName } from '@temrax/gate';
 import { parseCiRecord } from '@temrax/schema/ci';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -113,4 +114,91 @@ test('queue-plan: no confirmation plans nothing; the confirmed head plans the gr
     );
   // The folder exists now: a second plan into it is refused.
   assert.equal(await run(planLine(world, head, group, out), world.host), EXIT.refused);
+});
+
+test('queue run: P plans, V runs in its own checkout of the group commit, G judges V verified', async (t) => {
+  const world = verifyWorld(t);
+  const head = git(world, 'rev-parse', 'HEAD');
+  const { group } = groupCommit(world, head);
+  git(world, 'update-ref', 'refs/heads/toy-group', group);
+  const confirm = ['verify', 'confirm', ...world.shared(), '--head', head, ...APPROVE];
+  assert.equal(await run(confirm, world.host), EXIT.passed);
+  // P.
+  const planFolder = join(world.root, 'plan');
+  assert.equal(await run(planLine(world, head, group, planFolder), world.host), EXIT.passed);
+  // V, in a throwaway clone at the group commit.
+  const checkout = join(world.root, 'v');
+  execFileSync(gitPath(), ['clone', '--quiet', '--no-local', world.repository, checkout]);
+  execFileSync(gitPath(), ['-C', checkout, 'checkout', '--quiet', '--detach', group]);
+  const vOut = join(world.root, 'v-artifact');
+  const vRun = (repository: string, plan: string, out: string) => [
+    'verify',
+    'queue-run',
+    '--repository',
+    repository,
+    '--plan',
+    plan,
+    '--out',
+    out,
+    '--git',
+    gitPath(),
+  ];
+  // Twins before the run: a checkout that is not the group commit; a plan record not under its digest.
+  assert.equal(
+    await run(vRun(world.repository, planFolder, join(world.root, 'v-wrong')), world.host),
+    EXIT.refused,
+  );
+  assert.equal(world.line().refusal, 'checkout_mismatch');
+  const tampered = join(world.root, 'plan-tampered');
+  cpSync(planFolder, tampered, { recursive: true });
+  const someRecord = readdirSync(join(tampered, 'evidence'))[0]!;
+  writeFileSync(join(tampered, 'evidence', someRecord), '{}');
+  assert.equal(
+    await run(vRun(checkout, tampered, join(world.root, 'v-tampered')), world.host),
+    EXIT.refused,
+  );
+  assert.equal(world.line().refusal, 'plan_unreadable');
+  assert.equal(
+    await run(vRun(checkout, planFolder, vOut), world.host),
+    EXIT.passed,
+    JSON.stringify(world.line()),
+  );
+  assert.equal(world.line().outcome, 'ran');
+  // G: P's plan and its records, V's artifact as the collection hands it over.
+  const plan = parseCiRecord(
+    readFileSync(join(planFolder, 'manifest.json'), 'utf8'),
+    'ci-verify-plan',
+  );
+  const records = new Map(
+    readdirSync(join(planFolder, 'evidence')).map((name) => [
+      name,
+      readFileSync(join(planFolder, 'evidence', name), 'utf8'),
+    ]),
+  );
+  const artifact = {
+    name: verifyArtifactName(1),
+    content: {
+      manifest: readFileSync(join(vOut, 'manifest.json'), 'utf8'),
+      files: new Map(
+        readdirSync(join(vOut, 'evidence')).map((name) => [
+          name,
+          new Uint8Array(readFileSync(join(vOut, 'evidence', name))),
+        ]),
+      ),
+    },
+  };
+  const context = {
+    repository: plan.repository,
+    run: plan.run,
+    workflow: plan.workflow,
+    subject: plan.subject,
+    pin: plan.pin,
+  };
+  const judged = judgeVerifyRun(context, plan, records, [artifact]);
+  assert.equal(judged.status, 'verified', JSON.stringify(judged));
+  // Its twin: the same artifact judged for another attempt of the run is missing.
+  assert.deepEqual(
+    judgeVerifyRun({ ...context, run: { ...context.run, attempt: 2 } }, plan, records, [artifact]),
+    { status: 'refused', code: 'artifact_missing' },
+  );
 });
