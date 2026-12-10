@@ -157,7 +157,11 @@ shadow; after the raise it is a failure of `main-audit`.
   decision the same record and digest, which is the comparison the shadow makes.
 
 **The confirmation (stage 1b)** is made before the enqueue, for the launcher's predicted base B',
-head H and tree T', and never for a commit ID: the predicted merge commit is never Q.
+head H and tree T', and never for a commit ID: the predicted merge commit is never Q. Row M7.5a
+builds it as a version-2 plan approval with that subject, written by the architect's
+`temrax verify confirm` and asked by the launcher through `temrax verify confirmation`
+([verify contracts](verify-contracts.md)). The correspondence rule below was chosen for it; its
+register wording comes with row M7.5b, together with REQ-VERIFY-020 as decision D-7 reads it.
 
 - **Same tree, other commit** (B equals B', T equals T'). The confirmation binds the complete
   digest of the predicted scaffold, a `plan-scaffold` record of version 1 unchanged: its binding

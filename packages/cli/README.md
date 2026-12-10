@@ -510,6 +510,12 @@ temrax verify plan    --repository <dir> --base <commit> --contract <file> [tool
 temrax verify approve --repository <dir> --base <commit> --contract <file> [tools]
                       --approver-profile <id> --evidence <path>:<line>... [--exclude <group>]...
                       [--growth-initial <digest>] [--growth-previous <digest>] [--growth-approved]
+temrax verify confirm --repository <dir> --base <commit> --head <commit> --contract <file>
+                      [tools] --approver-profile <id> --evidence <path>:<line>...
+                      [--exclude <group>]... [--growth-initial <digest>]
+                      [--growth-previous <digest>] [--growth-approved]
+temrax verify confirmation --repository <dir> --base <commit> --head <commit> --contract <file>
+                      [--git <file>]
 temrax verify run     --repository <dir> --base <commit> --contract <file> [tools]
                       --approval <digest>
 temrax verify aggregate --repository <dir> --base <commit> --contract <file> [tools]
@@ -529,6 +535,26 @@ contract head file: a regular file of at most 64 KiB of UTF-8, read with the rec
 qualified paths, never looked up on the search path; Git defaults to its usual place, `node` to the
 Node that runs the CLI, and `python` and `playwright` are absent unless given. `--evidence`,
 `--exclude` are list options.
+
+**The confirmation (stage 1b, REQ-VERIFY-024).** `confirm` is the architect's, run in the architect's
+own session. `--repository` is the records repository and holds both commits; `--head` is the pull
+request's head.
+
+- It forms the merge of the head into the base, as the queue would: `merge_conflict` when they do
+  not merge cleanly.
+- It refuses any changed path outside the contract's scope (`contract_scope`), before anything runs.
+- It then plans and counts a detached worktree of that merge, which it removes again. It stores a
+  version-2 plan approval under the base's approval ref, as `approve` stores version 1: the
+  architect role with `--approver-profile` as its model profile, and the subject (base, head and the
+  merge's tree). The binding names the merge commit, whose parents are the base and the head.
+
+`confirmation` plans and writes nothing. It answers whether such an approval is stored for exactly
+this base, head, the merge's tree and the contract:
+
+- exit 0, `confirmed`, with the approvals' digests;
+- exit 1, `unconfirmed`, with `confirmation_missing` or `merge_conflict`.
+
+The gate launcher asks it before the enqueue.
 
 Every rule comes from `temrax.config.json` at the base, read through Git (claim 11): the stack
 adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect
