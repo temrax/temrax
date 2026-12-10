@@ -3,13 +3,16 @@
 // subject; a conflict, a path outside the contract's scope and an invalid head are refused before
 // anything is stored, each with its twin. No network, no port; every name and value is invented.
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
+import type { ContractHead } from '@temrax/schema/verify';
 import { readApproval } from '@temrax/verify';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
+import { confirm } from '../src/verify-confirm.ts';
 import { APPROVE, CONTRACT, verifyWorld, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
@@ -164,4 +167,196 @@ test('confirmation: the stored confirmation is found for its subject and contrac
   writeFileSync(other, JSON.stringify({ ...CONTRACT, package: 'EXAMPLE.2' }));
   assert.equal(await run(status(head, other), world.host), EXIT.domainBlocked);
   assert.equal(world.line().reason, 'confirmation_missing');
+});
+
+// ---- Round 1 of the review: replace objects, the repository's configuration and attributes, the
+// read-only query, a damaged store and a locked worktree ------------------------------------------
+
+const author = ['-c', 'user.name=Example Author', '-c', 'user.email=author@example.invalid'];
+
+/** A branch off the base that sets the example's value; its head. */
+function branchOff(world: VerifyWorld, name: string, value: string): string {
+  git(world, 'checkout', '--quiet', '-b', name, world.base);
+  writeFileSync(join(world.repository, 'example.ts'), `export const example = ${value};\n`);
+  git(world, ...author, 'commit', '--quiet', '-am', name);
+  return headOf(world);
+}
+
+const request = (world: VerifyWorld, head: string) => ({
+  repository: world.repository,
+  git: gitPath(),
+  base: world.base,
+  head,
+  contract: CONTRACT as unknown as ContractHead,
+});
+
+const worktreeCount = (world: VerifyWorld) =>
+  git(world, 'worktree', 'list', '--porcelain')
+    .split('\n')
+    .filter((entry) => entry.startsWith('worktree ')).length;
+
+test('confirm: a replace object does not change what the worktree of the merge holds', async (t) => {
+  const world = verifyWorld(t);
+  const head = headOf(world);
+  const blob = git(world, 'rev-parse', `${head}:example.ts`);
+  const real = git(world, 'cat-file', 'blob', blob);
+  const other = execFileSync(gitPath(), ['-C', world.repository, 'hash-object', '-w', '--stdin'], {
+    input: 'export const replaced = 1;\n',
+    encoding: 'utf8',
+  }).trim();
+  git(world, 'replace', blob, other);
+  // The twin: without isolation Git reads the replacement.
+  assert.equal(git(world, 'cat-file', 'blob', blob), 'export const replaced = 1;');
+  let seen = '';
+  const exit = await confirm(world.host, request(world, head), async (_host, checkout) => {
+    seen = readFileSync(join(checkout.repository, 'example.ts'), 'utf8').trim();
+    return EXIT.passed;
+  });
+  assert.equal(exit, EXIT.passed);
+  assert.equal(seen, real);
+  assert.equal(worktreeCount(world), 1);
+});
+
+test('confirm: a worktree a counted step locked is removed with its registration', async (t) => {
+  const world = verifyWorld(t);
+  const head = headOf(world);
+  let folder = '';
+  const exit = await confirm(world.host, request(world, head), async (_host, checkout) => {
+    folder = checkout.repository;
+    execFileSync(gitPath(), ['-C', folder, 'worktree', 'lock', '--reason', 'example', folder]);
+    return EXIT.passed;
+  });
+  assert.equal(exit, EXIT.passed);
+  assert.ok(folder !== '' && !existsSync(folder));
+  assert.equal(worktreeCount(world), 1);
+  // The unlocked twin is the first test of this file.
+});
+
+test("confirm and confirmation: the repository's own merge settings never decide the merge", async (t) => {
+  const world = verifyWorld(t);
+  const one = branchOff(world, 'one', '3');
+  const two = branchOff(world, 'two', '4');
+  const confirmOne = () => {
+    const line = confirmLine(world, two);
+    line[line.indexOf('--base') + 1] = one;
+    return line;
+  };
+  // Attributes of the repository's own folder: Git itself would merge the conflict as a union.
+  const attributes = join(world.repository, '.git', 'info', 'attributes');
+  mkdirSync(join(world.repository, '.git', 'info'), { recursive: true });
+  writeFileSync(attributes, '* merge=union\n');
+  assert.equal(
+    spawnSync(gitPath(), ['-C', world.repository, 'merge-tree', '--write-tree', one, two]).status,
+    0,
+  );
+  assert.equal(await run(confirmOne(), world.host), EXIT.refused);
+  assert.equal(world.line().refusal, 'merge_conflict');
+  rmSync(attributes);
+  // A merge setting in the repository's configuration is refused before the merge is formed.
+  git(world, 'config', 'merge.default', 'union');
+  assert.equal(await run(confirmOne(), world.host), EXIT.refused);
+  const refused = world.line();
+  assert.equal(refused.refusal, 'verify_refused');
+  assert.match(refused.message, /unsafe_git_configuration/u);
+  const query = [
+    'verify',
+    'confirmation',
+    '--repository',
+    world.repository,
+    '--base',
+    one,
+    '--head',
+    two,
+    '--contract',
+    world.contract,
+    '--git',
+    gitPath(),
+  ];
+  assert.equal(await run(query, world.host), EXIT.refused);
+  assert.match(world.line().message, /unsafe_git_configuration/u);
+  // The twin without the setting: the conflict is a conflict.
+  git(world, 'config', '--unset', 'merge.default');
+  assert.equal(await run(query, world.host), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'merge_conflict');
+  assert.equal(git(world, 'for-each-ref', 'refs/temrax/approvals'), '');
+});
+
+test('confirmation: the query writes no object into the repository, for a clean merge or a conflict', async (t) => {
+  const world = verifyWorld(t);
+  const one = branchOff(world, 'one', '3');
+  const two = branchOff(world, 'two', '4');
+  const clean = headOf(world);
+  const objects = () => git(world, 'count-objects', '-v');
+  const query = (base: string, head: string) => [
+    'verify',
+    'confirmation',
+    '--repository',
+    world.repository,
+    '--base',
+    base,
+    '--head',
+    head,
+    '--contract',
+    world.contract,
+    '--git',
+    gitPath(),
+  ];
+  const before = objects();
+  assert.equal(await run(query(world.base, clean), world.host), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'confirmation_missing');
+  assert.equal(await run(query(one, two), world.host), EXIT.domainBlocked);
+  assert.equal(world.line().reason, 'merge_conflict');
+  assert.equal(objects(), before);
+  // The twin: Git's own merge in the repository writes objects, and the count sees them.
+  spawnSync(gitPath(), ['-C', world.repository, 'merge-tree', '--write-tree', one, two]);
+  assert.notEqual(objects(), before);
+});
+
+test('confirmation: a store with a record the reader refuses is refused, never read past', async (t) => {
+  const world = verifyWorld(t);
+  const head = headOf(world);
+  assert.equal(await run(confirmLine(world, head), world.host), EXIT.passed);
+  const query = [
+    'verify',
+    'confirmation',
+    '--repository',
+    world.repository,
+    '--base',
+    world.base,
+    '--head',
+    head,
+    '--contract',
+    world.contract,
+    '--git',
+    gitPath(),
+  ];
+  // The twin: the store as `confirm` wrote it answers confirmed.
+  assert.equal(await run(query, world.host), EXIT.passed);
+  const ref = 'refs/temrax/approvals';
+  const tip = git(world, 'rev-parse', ref);
+  for (const text of [
+    '{"kind":"plan-approval","schemaVersion":1}',
+    '{"kind":"plan-approval","schemaVersion":3}',
+    '{"kind":"marker","schemaVersion":1}',
+    '{',
+    'null',
+  ]) {
+    const name = createHash('sha256').update(text).digest('hex');
+    const blob = execFileSync(
+      gitPath(),
+      ['-C', world.repository, 'hash-object', '-w', '--no-filters', '--stdin'],
+      { input: text, encoding: 'utf8' },
+    ).trim();
+    const tree = execFileSync(gitPath(), ['-C', world.repository, 'mktree'], {
+      input: `${git(world, 'ls-tree', tip)}\n100644 blob ${blob}\t${name}\n`,
+      encoding: 'utf8',
+    }).trim();
+    git(world, 'update-ref', ref, git(world, ...author, 'commit-tree', tree, '-p', tip, '-m', 'x'));
+    assert.equal(await run(query, world.host), EXIT.refused, text);
+    const line = world.line();
+    assert.equal(line.refusal, 'verify_refused', text);
+    assert.match(line.message, /forged_record|approval_store_broken/u, text);
+    git(world, 'update-ref', ref, tip);
+  }
+  assert.equal(await run(query, world.host), EXIT.passed);
 });

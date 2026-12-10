@@ -52,7 +52,12 @@ const identity = {
   GIT_COMMITTER_EMAIL: 'verify@temrax.invalid',
 };
 
-function environment(): NodeJS.ProcessEnv {
+/**
+ * The environment every Git of verification runs in: no inherited `GIT_` variable, no user or system
+ * configuration, no replace objects, grafts, lazy fetch or transport, literal pathspecs, the fixed
+ * identity. The CLI's worktree commands run in it too.
+ */
+export function gitEnvironment(): NodeJS.ProcessEnv {
   const inherited = Object.fromEntries(
     Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
   );
@@ -72,6 +77,24 @@ function environment(): NodeJS.ProcessEnv {
     ...identity,
   };
 }
+
+/** The settings every Git of verification is started with, before its subcommand. */
+export const gitSettings: readonly string[] = [
+  '-c',
+  'protocol.allow=never',
+  '-c',
+  `core.hooksPath=${noHooksPath}`,
+  '-c',
+  'core.fsmonitor=false',
+  // Names compare with their case on every file system: a name whose case differs from the
+  // tree is another, untracked file (on a file system without case this fails closed).
+  '-c',
+  'core.ignorecase=false',
+  // Commits are read from their objects, never from a commit-graph file that could name
+  // other parents.
+  '-c',
+  'core.commitGraph=false',
+];
 
 export interface GitAnswer {
   readonly code: number;
@@ -95,26 +118,11 @@ export function runGit(
   return new Promise((resolve, reject) => {
     const child = execFile(
       target.git,
-      [
-        '-c',
-        'protocol.allow=never',
-        '-c',
-        `core.hooksPath=${noHooksPath}`,
-        '-c',
-        'core.fsmonitor=false',
-        // Names compare with their case on every file system: a name whose case differs from the
-        // tree is another, untracked file (on a file system without case this fails closed).
-        '-c',
-        'core.ignorecase=false',
-        // Commits are read from their objects, never from a commit-graph file that could name
-        // other parents.
-        '-c',
-        'core.commitGraph=false',
-        ...args,
-      ],
+      [...gitSettings, ...args],
       {
         cwd: target.repository,
-        env: index === undefined ? environment() : { ...environment(), GIT_INDEX_FILE: index },
+        env:
+          index === undefined ? gitEnvironment() : { ...gitEnvironment(), GIT_INDEX_FILE: index },
         windowsHide: true,
         encoding: 'buffer',
         maxBuffer: 256 * 1024 * 1024,

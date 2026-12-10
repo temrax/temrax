@@ -5,11 +5,12 @@
 // it removes afterwards. The command runs in the architect's session, never the implementer's: the
 // launcher only checks and publishes what it stored.
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { isAbsolute, join } from 'node:path';
 import type { ContractHead } from '@temrax/schema/verify';
 import {
+  gitEnvironment,
+  gitSettings,
   pathsOutsideScope,
   predictedMerge,
   VerifyRefusal,
@@ -28,30 +29,24 @@ export interface ConfirmRequest {
   readonly contract: ContractHead;
 }
 
-// A hooks folder that never exists (below this module's own file): the worktree checkout starts no
-// hook of the repository.
-const noHooks = join(fileURLToPath(import.meta.url), 'no-hooks');
-
 /** At most this many paths outside the scope are named in the refusal. */
 const NAMED_PATHS = 20;
 
-/** Git in `repository` with its configuration and hooks isolated; the exit code and output. */
+/**
+ * Git in `repository` as verification runs it (no user or system configuration, hooks, replace
+ * objects, grafts or transport; `@temrax/verify`'s environment and settings); the exit code and
+ * output.
+ */
 function git(
   executable: string,
   repository: string,
   args: readonly string[],
 ): Promise<{ code: number; stdout: string }> {
-  const environment: NodeJS.ProcessEnv = {};
-  for (const [name, value] of Object.entries(process.env))
-    if (!/^GIT_/iu.test(name)) environment[name] = value;
-  environment.GIT_CONFIG_NOSYSTEM = '1';
-  environment.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
-  environment.GIT_TERMINAL_PROMPT = '0';
   return new Promise((resolve) => {
     execFile(
       executable,
-      ['-C', repository, '-c', `core.hooksPath=${noHooks}`, ...args],
-      { env: environment, windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
+      ['-C', repository, ...gitSettings, ...args],
+      { env: gitEnvironment(), windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 },
       (error, stdout) =>
         resolve({
           code: error === null ? 0 : typeof error.code === 'number' ? error.code : -1,
@@ -100,20 +95,53 @@ export async function confirm<R extends ConfirmRequest>(
     folder,
     merge.commit,
   ]);
-  if (added.code !== 0)
+  if (added.code !== 0) {
+    rmSync(folder, { recursive: true, force: true });
+    await git(request.git, request.repository, ['worktree', 'prune']);
     throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not made');
+  }
+  const admin = adminFolder(folder);
   try {
     return await run(host, { ...request, repository: folder }, merge);
   } finally {
-    const removed = await git(request.git, request.repository, [
-      'worktree',
-      'remove',
-      '--force',
-      folder,
-    ]);
-    if (removed.code !== 0) {
-      rmSync(folder, { recursive: true, force: true });
-      await git(request.git, request.repository, ['worktree', 'prune']);
-    }
+    if (!(await removeWorktree(request.git, request.repository, folder, admin)))
+      // eslint-disable-next-line no-unsafe-finally
+      throw new CliRefusal('git_failed', 'the worktree of the predicted merge was not removed');
   }
+}
+
+/** The worktree's administrative folder in the repository, as its `.git` file names it. */
+function adminFolder(folder: string): string | null {
+  try {
+    const named = /^gitdir: (.+?)\r?\n?$/u.exec(readFileSync(join(folder, '.git'), 'utf8'));
+    return named !== null && isAbsolute(named[1]!) ? named[1]! : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Removes the worktree and its registration, a locked one too: Git's own removal first (twice
+ * `--force` removes a locked worktree), else the folder, the lock and a prune. True only when
+ * neither the folder nor its administrative folder in the repository is left.
+ */
+async function removeWorktree(
+  executable: string,
+  repository: string,
+  folder: string,
+  admin: string | null,
+): Promise<boolean> {
+  const removed = await git(executable, repository, [
+    'worktree',
+    'remove',
+    '--force',
+    '--force',
+    folder,
+  ]);
+  if (removed.code !== 0 || existsSync(folder) || (admin !== null && existsSync(admin))) {
+    rmSync(folder, { recursive: true, force: true });
+    await git(executable, repository, ['worktree', 'unlock', folder]);
+    await git(executable, repository, ['worktree', 'prune']);
+  }
+  return admin !== null && !existsSync(folder) && !existsSync(admin);
 }

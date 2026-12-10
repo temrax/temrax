@@ -3,16 +3,28 @@
 // request, before the enqueue, in a version-2 plan approval that names the request's subject. This
 // module forms that merge and judges the change against the contract's scope; the command plans,
 // counts and stores as `approve` does.
-import type { ContractHead, PlanSubject } from '@temrax/schema/verify';
-import { readApproval, type ApprovalStore } from './approval-store.ts';
+import { mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type {
+  ContractHead,
+  PlanSubject,
+  VerifyRecordKind,
+  VerifyRecords,
+} from '@temrax/schema/verify';
+import { type ApprovalStore } from './approval-store.ts';
+import { readCanonicalRecord } from './canonical.ts';
 import { checkStoreRef, readStoreBlob, readStoreEntries, readStoreTip } from './digest-store.ts';
 import {
   changedPaths,
+  commonDirectory,
   decodeText,
   gitText,
+  objectContent,
   objectIdPattern,
   resolveCommit,
   runGit,
+  untrustedConfigurationKeys,
   type GitRepository,
 } from './git.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -33,31 +45,119 @@ const broken = 'approval_store_broken';
 
 const MESSAGE = new TextEncoder().encode('temrax predicted merge\n');
 
+/** The kinds of record an approval store holds (`storeApproval`). */
+const STORE_KINDS: ReadonlySet<string> = new Set<VerifyRecordKind>([
+  'contract-head',
+  'base-plan',
+  'plan-scaffold',
+  'plan-approval',
+]);
+
 /**
- * Forms the predicted merge in `target`: the tree `git merge-tree --write-tree` gives for the base
- * and the head, and a commit of it with the fixed identity of this module. `null` when the two do
- * not merge cleanly: a conflict has no tree to confirm.
+ * Checks what a merge is formed from: the repository's own configuration holds no key that starts a
+ * program or moves a path (checked before Git reads anything else of it), and both IDs name commits.
+ */
+async function checkSources(target: GitRepository, base: string, head: string) {
+  if (!objectIdPattern.test(base) || !objectIdPattern.test(head))
+    throw new VerifyRefusal('unresolvable_source');
+  if ((await untrustedConfigurationKeys(target)).length > 0)
+    throw new VerifyRefusal('unsafe_git_configuration');
+  // Both must be commits of the repository: Git's merge answers a missing object like a conflict.
+  if ((await resolveCommit(target, base)) !== base || (await resolveCommit(target, head)) !== head)
+    throw new VerifyRefusal('unresolvable_source');
+}
+
+/**
+ * A scratch repository of this module below the system's temporary folder: bare, with the object
+ * format of `target`, reading `target`'s objects through its alternates and writing its own. It
+ * holds no configuration, attributes, refs or replace objects of `target`, so a merge formed in it is
+ * Git's own merge of the two commits and writes nothing into `target`.
+ */
+async function scratchRepository(target: GitRepository): Promise<string> {
+  const objects = join(await commonDirectory(target), 'objects');
+  const format = (await gitText(target, ['rev-parse', '--show-object-format'])).trim();
+  if (format !== 'sha1' && format !== 'sha256') throw new VerifyRefusal('git_failed');
+  const folder = await mkdtemp(join(tmpdir(), 'temrax-merge-'));
+  await mkdir(join(folder, 'refs'));
+  await mkdir(join(folder, 'objects', 'info'), { recursive: true });
+  await writeFile(join(folder, 'HEAD'), 'ref: refs/heads/none\n');
+  await writeFile(
+    join(folder, 'config'),
+    format === 'sha256'
+      ? '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n'
+      : '[core]\n\trepositoryformatversion = 0\n\tbare = true\n',
+  );
+  await writeFile(join(folder, 'objects', 'info', 'alternates'), `${objects}\n`);
+  return folder;
+}
+
+/** The tree of the merge in `scratch`, or `null` for a conflict. */
+async function scratchMerge(scratch: GitRepository, base: string, head: string) {
+  const merged = await runGit(scratch, ['merge-tree', '--write-tree', '--no-messages', base, head]);
+  if (merged.code === 1) return null;
+  if (merged.code !== 0) throw new VerifyRefusal('git_failed');
+  const tree = decodeText(merged.stdout).split('\n')[0]!.trim();
+  if (!objectIdPattern.test(tree)) throw new VerifyRefusal('git_failed');
+  return tree;
+}
+
+/** The objects `scratch` wrote itself: its loose objects (a pack it should never write refuses). */
+async function ownObjects(scratch: string): Promise<string[]> {
+  const objects = join(scratch, 'objects');
+  const found: string[] = [];
+  for (const entry of await readdir(objects, { withFileTypes: true })) {
+    if (entry.name === 'info') continue;
+    if (!entry.isDirectory() || !/^[0-9a-f]{2}$/u.test(entry.name))
+      throw new VerifyRefusal('git_failed');
+    for (const file of await readdir(join(objects, entry.name))) {
+      const object = entry.name + file;
+      if (!objectIdPattern.test(object)) throw new VerifyRefusal('git_failed');
+      found.push(object);
+    }
+  }
+  return found.sort();
+}
+
+/**
+ * Forms the predicted merge: the tree `git merge-tree --write-tree` gives for the base and the head
+ * in a scratch repository, and a commit of it with the fixed identity of this module, whose objects
+ * are then written into `target` (only here, and only for a clean merge). `null` when the two do not
+ * merge cleanly: a conflict has no tree to confirm, and nothing is written into `target`.
  */
 export async function predictedMerge(
   target: GitRepository,
   base: string,
   head: string,
 ): Promise<PredictedMerge | null> {
-  if (!objectIdPattern.test(base) || !objectIdPattern.test(head))
-    throw new VerifyRefusal('unresolvable_source');
-  // Both must be commits of the repository: Git's merge answers a missing object like a conflict.
-  if ((await resolveCommit(target, base)) !== base || (await resolveCommit(target, head)) !== head)
-    throw new VerifyRefusal('unresolvable_source');
-  const merged = await runGit(target, ['merge-tree', '--write-tree', '--no-messages', base, head]);
-  if (merged.code === 1) return null;
-  if (merged.code !== 0) throw new VerifyRefusal('git_failed');
-  const tree = decodeText(merged.stdout).split('\n')[0]!.trim();
-  if (!objectIdPattern.test(tree)) throw new VerifyRefusal('git_failed');
-  const commit = (
-    await gitText(target, ['commit-tree', tree, '-p', base, '-p', head], MESSAGE)
-  ).trim();
-  if (!objectIdPattern.test(commit)) throw new VerifyRefusal('git_failed');
-  return { base, head, tree, commit };
+  await checkSources(target, base, head);
+  const folder = await scratchRepository(target);
+  try {
+    const scratch = { repository: folder, git: target.git };
+    const tree = await scratchMerge(scratch, base, head);
+    if (tree === null) return null;
+    const commit = (
+      await gitText(scratch, ['commit-tree', tree, '-p', base, '-p', head], MESSAGE)
+    ).trim();
+    if (!objectIdPattern.test(commit)) throw new VerifyRefusal('git_failed');
+    // Each object the merge made is written into the repository by its type and bytes, and must
+    // come out under the same name.
+    for (const object of await ownObjects(folder)) {
+      const content = await objectContent(scratch, object);
+      if (content === null || !['blob', 'tree', 'commit'].includes(content.type))
+        throw new VerifyRefusal('git_failed');
+      const written = (
+        await gitText(
+          target,
+          ['hash-object', '-w', '--no-filters', '-t', content.type, '--stdin'],
+          content.bytes,
+        )
+      ).trim();
+      if (written !== object) throw new VerifyRefusal('git_failed');
+    }
+    return { base, head, tree, commit };
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 /** The changed paths of the merge that lie outside the contract's scope, sorted. */
@@ -72,29 +172,43 @@ export async function pathsOutsideScope(
 
 /**
  * The tree of the merge of `head` into `base`, without a commit: `null` for a conflict. Both must
- * be commits of the repository.
+ * be commits of the repository. It is formed in a scratch repository and writes nothing into
+ * `target`.
  */
 export async function mergeTree(
   target: GitRepository,
   base: string,
   head: string,
 ): Promise<string | null> {
-  if (!objectIdPattern.test(base) || !objectIdPattern.test(head))
-    throw new VerifyRefusal('unresolvable_source');
-  if ((await resolveCommit(target, base)) !== base || (await resolveCommit(target, head)) !== head)
-    throw new VerifyRefusal('unresolvable_source');
-  const merged = await runGit(target, ['merge-tree', '--write-tree', '--no-messages', base, head]);
-  if (merged.code === 1) return null;
-  if (merged.code !== 0) throw new VerifyRefusal('git_failed');
-  const tree = decodeText(merged.stdout).split('\n')[0]!.trim();
-  if (!objectIdPattern.test(tree)) throw new VerifyRefusal('git_failed');
-  return tree;
+  await checkSources(target, base, head);
+  const folder = await scratchRepository(target);
+  try {
+    return await scratchMerge({ repository: folder, git: target.git }, base, head);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
+}
+
+/** The kind a stored text names; a text that is no JSON object naming a kind of the store refuses. */
+function storedKind(text: string): VerifyRecordKind {
+  let shape: unknown;
+  try {
+    shape = JSON.parse(text);
+  } catch {
+    throw new VerifyRefusal('forged_record');
+  }
+  const kind =
+    typeof shape === 'object' && shape !== null && !Array.isArray(shape)
+      ? (shape as { kind?: unknown }).kind
+      : undefined;
+  if (typeof kind !== 'string' || !STORE_KINDS.has(kind)) throw new VerifyRefusal('forged_record');
+  return kind as VerifyRecordKind;
 }
 
 /**
  * The digests of the stored confirmations of `subject` under `contract` (the contract head's
  * digest), sorted: version-2 plan approvals whose subject is exactly this base, head and tree.
- * Every stored record is read exactly; a record the store's readers refuse refuses.
+ * Every stored record is read exactly; a record the store's readers refuse refuses (`forged_record`).
  */
 export async function storedConfirmations(
   store: ApprovalStore,
@@ -107,14 +221,19 @@ export async function storedConfirmations(
   const found: string[] = [];
   for (const [digest, blob] of await readStoreEntries(store, tip, broken)) {
     const text = decodeText(await readStoreBlob(store, digest, blob));
-    // Only an approval of version 2 can confirm; other records are skipped by their kind, and a
-    // candidate is then read exactly.
-    const shape: unknown = JSON.parse(text);
-    const { kind, schemaVersion } = shape as { kind?: unknown; schemaVersion?: unknown };
-    if (kind !== 'plan-approval' || schemaVersion !== 2) continue;
-    const approval = await readApproval(store, digest);
+    // Every stored record is read exactly as the record of its kind, whatever its version: a
+    // record the reader refuses refuses the whole lookup, never a quiet skip.
+    const kind = storedKind(text);
+    let record;
+    try {
+      record = readCanonicalRecord(text, kind);
+    } catch (error) {
+      if (error instanceof VerifyRefusal) throw new VerifyRefusal('forged_record');
+      throw error;
+    }
+    if (kind !== 'plan-approval') continue;
+    const approval = record as VerifyRecords['plan-approval'];
     if (
-      approval !== null &&
       approval.schemaVersion === 2 &&
       approval.subject.base === subject.base &&
       approval.subject.head === subject.head &&

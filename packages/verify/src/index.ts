@@ -72,6 +72,8 @@ export {
   treeOf,
   treePaths,
   untrustedConfigurationKeys,
+  gitEnvironment,
+  gitSettings,
   type GitRepository,
   type TrackedEntry,
 } from './git.ts';
