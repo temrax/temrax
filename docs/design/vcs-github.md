@@ -296,7 +296,8 @@ the target branch, or with a malformed commit; and a required status check that 
 any job or status that posts its name satisfies. A required status check bound to an app, such as
 `ci-gate` to GitHub Actions, is no error: every such check comes from the candidate's own
 workflows and protects nothing, so the protection comes from the required workflow, which runs
-`main`'s file. A rule of another type only adds a restriction and is passed over. An answer the
+`main`'s file. The check lists each required status check bound to GitHub Actions as a note,
+`candidate_satisfiable`, so that nobody counts such a check as protection. A rule of another type only adds a restriction and is passed over. An answer the
 check cannot read, a full page of rules or a ruleset that does not match its ID is
 `settings_unreadable`, and then nothing else is judged.
 

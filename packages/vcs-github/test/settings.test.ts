@@ -51,6 +51,8 @@ test('the configured settings pass: one queue, no bypass, no direct path, a boun
       },
     ],
     checks: [{ context: 'ci-gate', app: 15368 }],
+    // Information, not an error: the candidate's own workflows can satisfy it.
+    notes: [{ code: 'candidate_satisfiable', context: 'ci-gate' }],
     rulesets: [ORG_RULESET, REPO_RULESET],
   });
   // Read only: exactly the four GETs, nothing else.
@@ -151,7 +153,21 @@ test('a required status check that names no app is an error; its twin bound to a
   const report = await judged({ [PATHS.rules]: ok(rulesAnswer(undefined, rules)) });
   assert.deepEqual(report.problems, [{ code: 'check_unbound', context: 'ci-gate' }]);
   assert.deepEqual(report.checks, [{ context: 'ci-gate', app: null }]);
+  assert.deepEqual(report.notes, []);
   assert.deepEqual(codes(await judged()), []);
+  // Bound to another app: no error and no note; bound to GitHub Actions: a note only.
+  const other = statusChecksRule();
+  other.parameters.required_status_checks = [{ context: 'ci-gate', integration_id: 15369 }];
+  const elsewhere = await judged({
+    [PATHS.rules]: ok(
+      rulesAnswer(
+        undefined,
+        repositoryRules().map((rule) => (rule.type === 'required_status_checks' ? other : rule)),
+      ),
+    ),
+  });
+  assert.deepEqual([codes(elsewhere), elsewhere.notes], [[], []]);
+  assert.deepEqual((await judged()).notes, [{ code: 'candidate_satisfiable', context: 'ci-gate' }]);
 });
 
 test('an answer the check cannot read is settings_unreadable, and nothing else is judged', async () => {

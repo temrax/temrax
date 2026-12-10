@@ -26,11 +26,13 @@ export {
   type StaleReason,
 } from './queue.ts';
 export {
+  ACTIONS_APP,
   judgeQueueSettings,
   QUEUE_SETTINGS_PROBLEMS,
   readQueueSettings,
   type QueueSettingsAnswers,
   type QueueSettingsFinding,
+  type QueueSettingsNote,
   type QueueSettingsOptions,
   type QueueSettingsProblem,
   type QueueSettingsReport,

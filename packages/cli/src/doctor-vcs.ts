@@ -84,6 +84,7 @@ export async function vcsSettingsCheck(
     problems: report.problems,
     workflows: report.workflows,
     checks: report.checks,
+    notes: report.notes,
     rulesets: report.rulesets,
   };
   const [first] = report.problems;

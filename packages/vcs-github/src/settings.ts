@@ -58,6 +58,19 @@ export interface QueueSettingsFinding {
   readonly context?: string;
 }
 
+/** The GitHub Actions app, the source of every workflow's checks, the candidate's own included. */
+export const ACTIONS_APP = 15368;
+
+/**
+ * Information, never an error: a required status check bound to the GitHub Actions app, which the
+ * candidate's own workflows can satisfy, since they run under the same app. It protects nothing;
+ * the protection comes only from the required workflow.
+ */
+export interface QueueSettingsNote {
+  readonly code: 'candidate_satisfiable';
+  readonly context: string;
+}
+
 /** A required workflow as the rules of the target branch name it. */
 export interface RequiredWorkflow {
   readonly path: string;
@@ -74,6 +87,7 @@ export interface QueueSettingsReport {
   readonly problems: readonly QueueSettingsFinding[];
   readonly workflows: readonly RequiredWorkflow[];
   readonly checks: readonly { readonly context: string; readonly app: number | null }[];
+  readonly notes: readonly QueueSettingsNote[];
   readonly rulesets: readonly number[];
 }
 
@@ -159,7 +173,7 @@ export function judgeQueueSettings(
   repository: string,
   target: string,
 ): QueueSettingsReport {
-  const empty = { repository, target, workflows: [], checks: [], rulesets: [] };
+  const empty = { repository, target, workflows: [], checks: [], notes: [], rulesets: [] };
   const unreadable = (read: 'repository' | 'rules' | 'ruleset', ruleset?: number) => ({
     ...empty,
     problems: [{ code: 'settings_unreadable' as const, read, ...(ruleset ? { ruleset } : {}) }],
@@ -228,6 +242,7 @@ export function judgeQueueSettings(
   }
 
   const checks: { context: string; app: number | null }[] = [];
+  const notes: QueueSettingsNote[] = [];
   for (const rule of of('required_status_checks')) {
     const required = isObject(rule.parameters) ? rule.parameters.required_status_checks : undefined;
     if (!Array.isArray(required)) return unreadable('rules');
@@ -238,8 +253,10 @@ export function judgeQueueSettings(
       if (app !== null && !isId(app)) return unreadable('rules');
       checks.push({ context: entry.context, app });
       if (app === null) problems.push({ code: 'check_unbound', context: entry.context });
+      else if (app === ACTIONS_APP)
+        notes.push({ code: 'candidate_satisfiable', context: entry.context });
     }
   }
 
-  return { repository, target, problems, workflows, checks, rulesets: ids };
+  return { repository, target, problems, workflows, checks, notes, rulesets: ids };
 }

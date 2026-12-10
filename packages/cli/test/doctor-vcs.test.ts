@@ -75,6 +75,7 @@ test('the configured settings pass the check, read with GETs through the given g
       },
     ],
     checks: [{ context: 'ci-gate', app: 15368 }],
+    notes: [{ code: 'candidate_satisfiable', context: 'ci-gate' }],
     rulesets: [ORG_RULESET, REPO_RULESET],
   });
   assert.deepEqual(asked, [GH]);
