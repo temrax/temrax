@@ -697,7 +697,10 @@ runs. A tree with a symbolic link, a gitlink or a path that could leave the fold
 (`tree_entry_refused`) before anything is written. P runs no install and no package script, updates
 no submodule, and no module resolves out of Q's `node_modules`, which the work tree does not hold.
 The stack adapter answers `layout` and `affected` from these files alone. Counting the cases runs
-candidate code, so it happens in V.
+candidate code, so it happens in V. **Known limit** (row M7.6n lifts it): the adapter finds a check's compiler
+launcher only in `node_modules`, which P's work tree never holds, and P never installs, not even
+without scripts (pnpm runs a `.pnpmfile.cjs` of Q). So P cannot plan a base configuration with such
+checks: it answers `unplanned` with `adapter_refused`, V does not run, and verify stays missing.
 
 **V** (stage 1b) runs the confirmed obligations, that is candidate code, on T in the same workflow
 run, without a sandbox ([record 0009](../architecture/adr/0009-security-and-trust-boundaries.md),

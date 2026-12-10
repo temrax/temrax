@@ -20,6 +20,8 @@ import { APPROVE, verifyWorld, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
 
 const REPOSITORY = 'toy-owner/toy-repo';
+/** The stop P answers for a check whose launcher only node_modules holds (row M7.6n lifts it). */
+const LIMIT_REASON = 'adapter_refused';
 const WORKFLOW_REF = 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main';
 
 const git = (world: VerifyWorld, ...args: string[]) =>
@@ -315,4 +317,99 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   // Its twin: a plan digest that is not P's binds no V.
   await run(gLine('f'.repeat(64), join(world.root, 'g-twin')), host);
   assert.deepEqual(world.line().verify, { status: 'refused', code: 'plan_missing' });
+});
+
+let indexCount = 0;
+/** A commit on `parent` with `files` added or replaced, written through a scratch index. */
+function commitOnto(world: VerifyWorld, parent: string, files: Record<string, string>): string {
+  const index = join(world.root, `index-${parent.slice(0, 7)}-${(indexCount += 1)}`);
+  const env = { ...process.env, GIT_INDEX_FILE: index };
+  const run = (args: string[], input?: string) =>
+    execFileSync(gitPath(), ['-C', world.repository, ...args], {
+      encoding: 'utf8',
+      env,
+      ...(input === undefined ? {} : { input }),
+    }).trim();
+  run(['read-tree', parent]);
+  for (const [path, text] of Object.entries(files)) {
+    const blob = run(['hash-object', '-w', '--stdin'], text);
+    run(['update-index', '--add', '--cacheinfo', `100644,${blob},${path}`]);
+  }
+  const tree = run(['write-tree']);
+  return run([
+    '-c',
+    'user.name=Toy Base',
+    '-c',
+    'user.email=base@example.invalid',
+    'commit-tree',
+    tree,
+    '-p',
+    parent,
+    '-m',
+    'Toy base with checks',
+  ]);
+}
+
+test('known limit: a base whose checks need a launcher from node_modules plans nothing in P, so verify stays missing', async (t) => {
+  const world = verifyWorld(t);
+  const head = git(world, 'rev-parse', 'HEAD');
+  const confirm = ['verify', 'confirm', ...world.shared(), '--head', head, ...APPROVE];
+  assert.equal(await run(confirm, world.host), EXIT.passed);
+  // The twin: a base without such checks plans (the confirmed base, the correspondence path).
+  const { group } = groupCommit(world, head);
+  const planned = join(world.root, 'plan-without-checks');
+  assert.equal(await run(planLine(world, head, group, planned), world.host), EXIT.passed);
+  assert.equal(world.line().outcome, 'planned');
+  // The base moves on: its configuration asks for the type check, whose compiler launcher the
+  // adapter finds only in node_modules. P installs nothing, so its read-only tree holds none.
+  const withChecks = {
+    'temrax.config.json': JSON.stringify({
+      schemaVersion: 4,
+      evidence: { stack: { adapter: 'node', checks: ['typecheck'] } },
+    }),
+    'tsconfig.json': JSON.stringify({ compilerOptions: { strict: true, noEmit: true } }),
+    'src/a.ts': 'export const a = 1;\n',
+  };
+  const planOn = async (files: Record<string, string>, name: string) => {
+    const moved = commitOnto(world, world.base, files);
+    const tree = git(world, 'merge-tree', '--write-tree', moved, head).split('\n')[0]!;
+    const movedGroup = git(
+      world,
+      '-c',
+      'user.name=Toy Queue',
+      '-c',
+      'user.email=queue@example.invalid',
+      'commit-tree',
+      tree,
+      '-p',
+      moved,
+      '-m',
+      'Toy group on the moved base',
+    );
+    const out = join(world.root, name);
+    const line = planLine(world, head, movedGroup, out);
+    line[line.indexOf('--base') + 1] = moved;
+    assert.equal(await run(line, world.host), EXIT.domainBlocked, JSON.stringify(world.line()));
+    return { answer: world.line(), out };
+  };
+  const limited = await planOn(withChecks, 'plan-with-checks');
+  assert.equal(limited.answer.outcome, 'unplanned');
+  assert.equal(limited.answer.reason, LIMIT_REASON, JSON.stringify(limited.answer));
+  // Nothing is written, so V does not run and G finds no plan: verify stays missing.
+  assert.equal(existsSync(limited.out), false);
+  // Its twin: the same base with the compiler's launcher in the tree itself gets past the adapter;
+  // P then stops on the moved configuration, as any transfer does.
+  const launcher = await planOn(
+    {
+      ...withChecks,
+      'node_modules/typescript/package.json': JSON.stringify({
+        name: 'typescript',
+        version: '5.0.0',
+        bin: { tsc: './bin/tsc' },
+      }),
+      'node_modules/typescript/bin/tsc': '#!/usr/bin/env node\n',
+    },
+    'plan-with-launcher',
+  );
+  assert.equal(launcher.answer.reason, 'configuration_changed', JSON.stringify(launcher.answer));
 });
