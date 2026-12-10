@@ -432,6 +432,7 @@ test('no force switch exists', () => {
   // The package exports these functions and the code and kind lists; none of them skips a check.
   assert.deepEqual(Object.keys(gate).sort(), [
     'QueueRunSeamRefusal',
+    'ValidityFailureError',
     'checkGrowth',
     'checkPublishedRecords',
     'classifyChange',

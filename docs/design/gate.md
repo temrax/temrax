@@ -291,7 +291,12 @@ It reads, in this order:
 8. The images at the merge commit of every surface of the authorized contract head.
 
 It then judges, builds and checks the record, writes it, reads the tips again and answers
-`{ status: 'decided', decision, digest, repeated, current, judgement, report }`. A technical failure
+`{ status: 'decided', decision, digest, repeated, current, judgement, report, unknownValidity }`.
+`unknownValidity` names each record whose validity is unknown, in closed fields only: its digest,
+its pair, the step that failed (`view`, `base_changes`, `head_changes`), and the failure's cause,
+class, Git command and helper failure, each a value of a fixed list or `other`
+([queue gate](queue-gate.md), "The queue run of `temrax gate`"). No message of the failure is kept.
+It is for reports only; the judgement and the record never read it. A technical failure
 answers `{ status: 'refused', reason: { code, detail } }` and writes nothing:
 
 - `configuration_refused`: the base configuration cannot be read (detail: the refusal code);

@@ -230,6 +230,8 @@ type Decided = Extract<GateAnswer, { status: 'decided' }>;
 function decisionSummary(answer: Decided) {
   const { decision } = answer;
   return {
+    // Each record whose validity is unknown, with the step that failed and its own message.
+    views: answer.unknownValidity ?? [],
     decision: decision.decision,
     effectLevel: decision.effectLevel,
     digest: answer.digest,

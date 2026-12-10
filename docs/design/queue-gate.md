@@ -826,6 +826,28 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
 
   The wrapper appends the report to the summary and keeps the folder as the run's artifact.
 
+- The line and the report name each record whose validity is unknown, as `views`, in closed
+  fields only. These places are public (the run's artifact and job summary; the local line is
+  copied into pull request texts), so no free text of a failure (a Git message, a helper's
+  output, an error message) is kept or written; a value off its list is `other`:
+  - the record, its pair, and the step that failed: `view`, `base_changes` or `head_changes`;
+  - the cause: `git_read_failed`, `end_unconfirmed`, `view_refused`, `git_failed` (a Git read
+    of the composition) or `unknown`;
+  - the class: the reader's state (`not_started`, `end_unconfirmed`, `output_unreadable`), a
+    class of Git's first error line by known patterns (`object_missing`, `bad_revision`,
+    `not_a_repository`, `permission_denied`, `timeout`, `program_missing`), `helper_failed`, a
+    reason of the view builder's refusal (`too_many_entries`, `tree_too_deep`,
+    `invalid_object_ids`, `invalid_patterns`, `objects_unreadable`, `over_size_limit`,
+    `unknown_view`, `object_invalid`), verify's refusal code, or `other`;
+  - the Git command of the reader that failed (`rev-list`, `cat-file`, `diff`), or none;
+  - the supervisor's helper failure, or none: its call, its program by file name from a fixed list
+    (`git`, `keeper`, `cc`, `node`, `python`, with `.exe` on Windows), Node's error code from a
+    fixed list (`ENOENT`, `EACCES`, `EPERM`, `ETIMEDOUT`, …), the exit status as a number and the
+    signal.
+
+  The classifier reads the free text only in memory; the gate checks every field against its list
+  again. A view explains a `validity_unknown`; the decision and its record do not change with it.
+
 **The steps.** Each step's reason ends the run, except the mixed change.
 
 1. Q is fetched with its history, and Q and B are commits with Q's only parent B

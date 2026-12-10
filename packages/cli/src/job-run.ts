@@ -31,6 +31,7 @@ import type {
 } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { ReadProfile } from '@temrax/schema/governance';
+import type { FailureReport } from '@temrax/gate';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
 import { readGitObjects } from './git-objects.ts';
 import type { Host } from './host.ts';
@@ -42,6 +43,7 @@ import { codexQualificationAnswer, qualifiedProbe } from './qualification.ts';
 import type { JobProbeEntry, PartsSource } from './qualification.ts';
 import { cliBaseEnvironment, jobAdapters, launcherPaths, linuxEnvironment } from './providers.ts';
 import type { ClientSettings } from './providers.ts';
+import { viewFailureOf, type ViewCause } from './view-failure.ts';
 
 /** The commits of one job and where they are read from. */
 export interface JobCommits {
@@ -52,10 +54,11 @@ export interface JobCommits {
 }
 
 export type JobView =
-  { readonly view: ReviewView; readonly diffSha256: string } | { readonly cause: string };
+  | { readonly view: ReviewView; readonly diffSha256: string }
+  | { readonly cause: ViewCause; readonly failure: FailureReport };
 
-// Reads both commits through the supervisor and builds the view. A failure is a cause; nothing has
-// been sent.
+// Reads both commits through the supervisor and builds the view. A failure is a cause with its
+// failure in closed fields (`viewFailureOf`); nothing has been sent.
 export async function readJobView(
   host: Host,
   places: Places,
@@ -78,7 +81,8 @@ export async function readJobView(
       deadline,
     });
   } catch (error) {
-    return { cause: error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed' };
+    const cause = error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed';
+    return { cause, failure: viewFailureOf(error, cause) };
   }
   try {
     const view = await buildView({
@@ -88,8 +92,8 @@ export async function readJobView(
       security: config.security,
     });
     return { view, diffSha256: read.diffSha256 };
-  } catch {
-    return { cause: 'view_refused' };
+  } catch (error) {
+    return { cause: 'view_refused', failure: viewFailureOf(error, 'view_refused') };
   }
 }
 

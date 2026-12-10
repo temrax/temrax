@@ -41,6 +41,7 @@ import { surfaceImages } from './image.ts';
 import { judgeDelivery } from './judgement.ts';
 import { refCollisions, snapshotRefs } from './refs.ts';
 import { renderGateReport } from './report.ts';
+import { failureOf, type ValidityFailure } from './validity-failure.ts';
 import type {
   ContractInput,
   GateValidity,
@@ -100,6 +101,22 @@ export type GateRefusalCode =
   | 'git_failed'
   | 'decision_unrecordable';
 
+/**
+ * A record whose validity the composition could not compute, and why, in closed fields only: the
+ * step that failed (the view of the record's pair, or the changes from its base or head to the
+ * subject's) and the failure's cause, class, Git command and helper failure (`ValidityFailure`).
+ * No free text of the failure is kept. The judgement treats the record as `validity_unknown`; this
+ * only names the cause for reports.
+ */
+export interface UnknownValidity extends ValidityFailure {
+  /** The record's digest. */
+  readonly record: string;
+  /** The record's own pair. */
+  readonly base: string;
+  readonly head: string;
+  readonly step: 'view' | 'base_changes' | 'head_changes';
+}
+
 export type GateAnswer =
   | {
       readonly status: 'decided';
@@ -111,6 +128,8 @@ export type GateAnswer =
       readonly current: boolean;
       readonly judgement: Judgement;
       readonly report: string;
+      /** Each record whose validity is unknown, with why; the composition always names them. */
+      readonly unknownValidity?: readonly UnknownValidity[];
     }
   | {
       readonly status: 'refused';
@@ -238,6 +257,7 @@ async function receive<R extends Verdict | RoleResult>(
   config: EffectiveConfig,
   stored: readonly { readonly digest: string; readonly record: R }[],
   views: Map<string, Promise<PairView>>,
+  unknown: UnknownValidity[],
 ): Promise<Received<R>[]> {
   const { git, subject } = input;
   const settings = reviewSettings(config);
@@ -257,9 +277,12 @@ async function receive<R extends Verdict | RoleResult>(
     const { record } = entry;
     const { binding } = record;
     let validity: GateValidity;
+    let step: UnknownValidity['step'] = 'view';
     try {
       const view = await viewOf(binding.base, binding.head);
+      step = 'base_changes';
       const baseChanges = await changedPaths(git, binding.base, subject.base);
+      step = 'head_changes';
       const headChanges = await changedPaths(git, binding.head, subject.head);
       validity = verdictValidity(record, {
         head: subject.head,
@@ -268,9 +291,17 @@ async function receive<R extends Verdict | RoleResult>(
         baseChanges,
         headChanges,
       });
-    } catch {
-      // The view of the record's pair or a Git read failed: unknown, which blocks.
+    } catch (error) {
+      // The view of the record's pair or a Git read failed: unknown, which blocks. The cause is
+      // kept for the report, never for the judgement.
       validity = { status: 'unknown' };
+      unknown.push({
+        record: entry.digest,
+        base: binding.base,
+        head: binding.head,
+        step,
+        ...failureOf(error),
+      });
     }
     received.push({
       digest: entry.digest,
@@ -330,8 +361,9 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     (entry) => entry.record.repository === subject.repository,
   );
   const views = new Map<string, Promise<PairView>>();
-  const verdicts = await receive<Verdict>(input, config, reviews.verdicts, views);
-  const results = await receive<RoleResult>(input, config, reviews.results, views);
+  const unknownValidity: UnknownValidity[] = [];
+  const verdicts = await receive<Verdict>(input, config, reviews.verdicts, views, unknownValidity);
+  const results = await receive<RoleResult>(input, config, reviews.results, views, unknownValidity);
 
   const usable =
     contract.authorized && contract.head !== null && contract.head.schemaVersion === 2
@@ -400,5 +432,6 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
     current,
     judgement,
     report: renderGateReport(decision, added.digest),
+    unknownValidity,
   };
 }
