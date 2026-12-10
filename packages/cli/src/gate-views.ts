@@ -9,7 +9,19 @@ import type { Host } from './host.ts';
 import { readJobView } from './job-run.ts';
 import type { Places } from './places.ts';
 
-/** The router's view of a pair under today's release rules; a cause throws. */
+/** A view that could not be built: the cause of `readJobView` and its detail. */
+export class PairViewFailure extends Error {
+  readonly reason: string;
+  readonly detail: string;
+  constructor(cause: string, detail: string) {
+    super(`${cause}: ${detail}`);
+    this.name = 'PairViewFailure';
+    this.reason = cause;
+    this.detail = detail;
+  }
+}
+
+/** The router's view of a pair under today's release rules; a cause throws `PairViewFailure`. */
 export function pairViews(
   host: Host,
   places: Places,
@@ -27,7 +39,7 @@ export function pairViews(
       config,
       deadline,
     );
-    if ('cause' in read) throw new Error(read.cause);
+    if ('cause' in read) throw new PairViewFailure(read.cause, read.detail);
     return { sha256: read.view.sha256, paths: releasedPaths(read.view) };
   };
 }

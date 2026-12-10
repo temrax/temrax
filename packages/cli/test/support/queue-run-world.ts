@@ -9,10 +9,15 @@ import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import type { TestContext } from 'node:test';
 import { writeContractChoice } from '@temrax/gate';
-import { baseConfiguration, storeContract } from '@temrax/verify';
+import { baseConfiguration, gitGovernanceStore, storeContract } from '@temrax/verify';
 import { placesOf } from '../../src/places.ts';
 import type { Host } from '../../src/host.ts';
-import { contractHead, projectText } from '../../../gate/test/support/world.ts';
+import {
+  contractHead,
+  projectText,
+  verdict,
+  type VerdictOptions,
+} from '../../../gate/test/support/world.ts';
 import { entry, queueAnswer, queuePlatform } from '../../../vcs-github/test/support/queue-world.ts';
 import { ok, type Answer } from '../../../vcs-github/test/support/world.ts';
 import { gitPath, makeWorld } from './world.ts';
@@ -109,10 +114,22 @@ export async function queueWorld(t: TestContext) {
     contract,
     out,
     current,
-    hostWith(read: (count: number) => Answer) {
+    hostWith(read: (count: number) => Answer, execution?: Host['execution']) {
       const github = queuePlatform(read);
-      const host: Host = { ...world.host, github: () => github.runner };
+      const host: Host = {
+        ...world.host,
+        github: () => github.runner,
+        ...(execution === undefined ? {} : { execution }),
+      };
       return { host, github };
+    },
+    /** A verdict on (B, H) unless the options name another pair, published in the remote. */
+    async addVerdict(fields: VerdictOptions = {}): Promise<string> {
+      return (
+        await gitGovernanceStore(records, 'verdict').add(
+          verdict({ repository: NAME, pullRequest: PULL, base, head, ...fields }),
+        )
+      ).digest;
     },
     args(fields: Readonly<Record<string, string>> = {}, extra: readonly string[] = []): string[] {
       const values: Record<string, string> = {

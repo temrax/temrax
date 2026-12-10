@@ -291,6 +291,14 @@ function renderQueueRunReport(answer: QueueRunAnswer, run: Run): string {
     `- Contract chosen for H: ${answer.contract === null ? 'none' : shown(answer.contract)}`,
   );
   lines.push(`- Judgements: ${answer.judgements}`);
+  const views = answer.decision?.unknownValidity ?? [];
+  if (views.length > 0) {
+    lines.push('', '## Records whose validity could not be read', '');
+    for (const view of views)
+      lines.push(
+        `- ${shown(view.record)}, pair ${shown(view.base)}..${shown(view.head)}, ${view.step}: ${shown(view.detail)}`,
+      );
+  }
   lines.push('', '## Reasons of the run', '');
   if (answer.reasons.length === 0) lines.push('None.');
   for (const reason of answer.reasons)
@@ -339,6 +347,8 @@ function outputLine(answer: QueueRunAnswer, run: Run, exit: ExitCode): Record<st
             required: decision.record.required,
           },
     reasons: answer.reasons,
+    // Each record whose validity is unknown, with the step that failed and its own message.
+    views: answer.decision?.unknownValidity ?? [],
     judgements: answer.judgements,
   };
 }

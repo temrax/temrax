@@ -16,7 +16,7 @@ import {
   VerifyRefusal,
   type GitRepository,
 } from '@temrax/verify';
-import { judgeGate, type GateAnswer, type GateInput } from './compose.ts';
+import { judgeGate, type GateAnswer, type GateInput, type UnknownValidity } from './compose.ts';
 import { classifyChange, type ChangeClass } from './content.ts';
 import {
   checkPublishedRecords,
@@ -101,6 +101,8 @@ export interface QueueRunDecision {
   readonly record: GateDecision;
   readonly digest: string;
   readonly report: string;
+  /** The records whose validity is unknown, with why: the views and Git reads that failed. */
+  readonly unknownValidity: readonly UnknownValidity[];
 }
 
 export interface QueueRunAnswer {
@@ -423,7 +425,12 @@ async function judge(
     });
     if (answer.status === 'refused')
       stop('gate_refused', { code: answer.reason.code, detail: answer.reason.detail });
-    state.decision = { record: answer.decision, digest: answer.digest, report: answer.report };
+    state.decision = {
+      record: answer.decision,
+      digest: answer.digest,
+      report: answer.report,
+      unknownValidity: answer.unknownValidity ?? [],
+    };
     let remote: readonly PublishedTip[];
     try {
       remote = await input.listRecords(refs);

@@ -31,8 +31,9 @@ import type {
 } from '@temrax/router';
 import type { Result } from '@temrax/schema';
 import type { ReadProfile } from '@temrax/schema/governance';
-import { UnconfirmedEnd } from '@temrax/supervisor/execution';
-import { readGitObjects } from './git-objects.ts';
+import { HelperFailure, UnconfirmedEnd } from '@temrax/supervisor/execution';
+import type { HelperFailureRecord } from '@temrax/supervisor/execution';
+import { GitReadFailure, readGitObjects } from './git-objects.ts';
 import type { Host } from './host.ts';
 import { cliCredentials, configuredKeyNames } from './keys.ts';
 import type { Places } from './places.ts';
@@ -52,10 +53,44 @@ export interface JobCommits {
 }
 
 export type JobView =
-  { readonly view: ReviewView; readonly diffSha256: string } | { readonly cause: string };
+  | { readonly view: ReviewView; readonly diffSha256: string }
+  | { readonly cause: string; readonly detail: string };
 
-// Reads both commits through the supervisor and builds the view. A failure is a cause; nothing has
-// been sent.
+const DETAIL_LENGTH = 300;
+
+/** Bounded text without control characters. */
+function bounded(text: string): string {
+  return text.replace(/[\u0000-\u001f\u007f]/gu, ' ').slice(0, DETAIL_LENGTH);
+}
+
+/** A helper failure as the step, the program's name, Node's code or the status, and its detail. */
+function helperText(record: HelperFailureRecord): string {
+  const { cause } = record;
+  const program = cause.executable.split(/[\\/]/u).at(-1) ?? '';
+  const how = [
+    cause.code === null ? null : `code ${cause.code}`,
+    cause.status === null ? null : `status ${cause.status}`,
+    cause.signal === null ? null : `signal ${cause.signal}`,
+  ].filter((part) => part !== null);
+  return `${record.outcome} at ${cause.call} of ${program}${how.length === 0 ? '' : ` (${how.join(', ')})`}${cause.detail === null ? '' : `: ${cause.detail}`}`;
+}
+
+/**
+ * What made reading the pair or building its view fail, as a short text for reports: the reader's
+ * own account, the supervisor's helper failure, or the error's name and message. It holds no
+ * environment value: the reader runs without one, and a helper failure names its program by name.
+ */
+export function viewFailureDetail(error: unknown): string {
+  if (error instanceof GitReadFailure) return bounded(error.detail);
+  if (error instanceof HelperFailure) return bounded(helperText(error.record));
+  if (error instanceof UnconfirmedEnd)
+    return bounded(error.helper === null ? 'end unconfirmed' : helperText(error.helper));
+  if (error instanceof Error) return bounded(`${error.name}: ${error.message}`);
+  return 'unknown';
+}
+
+// Reads both commits through the supervisor and builds the view. A failure is a cause with its
+// detail; nothing has been sent.
 export async function readJobView(
   host: Host,
   places: Places,
@@ -78,7 +113,10 @@ export async function readJobView(
       deadline,
     });
   } catch (error) {
-    return { cause: error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed' };
+    return {
+      cause: error instanceof UnconfirmedEnd ? 'end_unconfirmed' : 'git_read_failed',
+      detail: viewFailureDetail(error),
+    };
   }
   try {
     const view = await buildView({
@@ -88,8 +126,8 @@ export async function readJobView(
       security: config.security,
     });
     return { view, diffSha256: read.diffSha256 };
-  } catch {
-    return { cause: 'view_refused' };
+  } catch (error) {
+    return { cause: 'view_refused', detail: viewFailureDetail(error) };
   }
 }
 

@@ -19,7 +19,11 @@ const READER = [
   'if (process.env.SystemRoot) env.SystemRoot = process.env.SystemRoot;',
   'const run = (args, input) => {',
   "  const result = spawnSync(git, ['-C', repository, ...args], { input, env, maxBuffer: 1 << 30, windowsHide: true });",
-  "  if (result.status !== 0) { process.stderr.write('git ' + args[0] + ' failed\\n'); process.exit(3); }",
+  // Git's own first error line, or Node's code when Git did not start, names the failure.
+  '  if (result.status !== 0) {',
+  "    const why = result.error ? String(result.error.code) : (String(result.stderr || '').split('\\n').find((line) => line.trim() !== '') || '');",
+  "    process.stderr.write('git ' + args[0] + ' failed' + (why ? ': ' + why : '') + '\\n'); process.exit(3);",
+  '  }',
   '  return result.stdout;',
   '};',
   "const ids = run(['rev-list', '--objects', '--no-object-names', '--no-walk', '--end-of-options', base, candidate]).toString('latin1').split('\\n').filter(Boolean);",
@@ -60,10 +64,38 @@ export interface GitReadInput {
 }
 
 export class GitReadFailure extends Error {
-  constructor() {
+  /** What failed, as a short text for reports: the reader's state, exit and first error line. */
+  readonly detail: string;
+
+  constructor(detail = 'unknown') {
     super('git-read-failed');
     this.name = 'GitReadFailure';
+    this.detail = detail;
   }
+}
+
+// The first non-empty line of the reader's error output, bounded; control characters escaped.
+function firstErrorLine(stderr: string): string {
+  const line = stderr.split(/\r?\n/u).find((entry) => entry.trim() !== '') ?? '';
+  return line
+    .replace(
+      /[\u0000-\u001f\u007f]/gu,
+      (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`,
+    )
+    .slice(0, 200);
+}
+
+/** What a reader run that gave no objects reports about itself. */
+function readerFailure(result: {
+  readonly started: boolean;
+  readonly confirmedEnd: boolean;
+  readonly code: number | null;
+  readonly stderr: string;
+}): GitReadFailure {
+  if (!result.started) return new GitReadFailure('reader not started');
+  if (!result.confirmedEnd) return new GitReadFailure('reader end unconfirmed');
+  const line = firstErrorLine(result.stderr);
+  return new GitReadFailure(`reader exit ${String(result.code)}${line === '' ? '' : `: ${line}`}`);
 }
 
 function decode(stdout: string): { objects: [string, string, string][]; diff: string } {
@@ -81,7 +113,7 @@ function decode(stdout: string): { objects: [string, string, string][]; diff: st
         entry.every((part: unknown) => typeof part === 'string'),
     )
   )
-    throw new GitReadFailure();
+    throw new GitReadFailure('reader output unreadable');
   return { objects: shape.objects as [string, string, string][], diff: shape.diff };
 }
 
@@ -97,12 +129,12 @@ export async function readGitObjects(input: GitReadInput): Promise<GitRead> {
     deadline: input.deadline,
     signal: input.signal,
   });
-  if (!result.started || !result.confirmedEnd || result.code !== 0) throw new GitReadFailure();
+  if (!result.started || !result.confirmedEnd || result.code !== 0) throw readerFailure(result);
   let decoded: ReturnType<typeof decode>;
   try {
     decoded = decode(result.stdout);
   } catch {
-    throw new GitReadFailure();
+    throw new GitReadFailure('reader output unreadable');
   }
   const store = new Map<string, GitObject>();
   for (const [id, type, content] of decoded.objects)

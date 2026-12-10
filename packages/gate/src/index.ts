@@ -44,6 +44,7 @@ export type {
 } from './published.ts';
 export type {
   GateAnswer,
+  UnknownValidity,
   GateInput,
   GateRefusalCode,
   GateSubject,
