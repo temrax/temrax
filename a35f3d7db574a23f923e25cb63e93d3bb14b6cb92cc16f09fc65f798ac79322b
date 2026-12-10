@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.D2","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":["packages/cli/README.md","packages/cli/test/","packages/observer/test/"],"surfaces":[]}
