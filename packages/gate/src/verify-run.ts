@@ -21,6 +21,7 @@ import {
   type PlanApprovalV2,
   type PlanBinding,
   type PlanScaffold,
+  type StepClass,
   type StepRecord,
 } from '@temrax/schema/verify';
 import {
@@ -51,8 +52,12 @@ export interface ExpectedPlan {
   readonly confirmation: string;
   readonly contract: string;
   readonly profile: string;
+  /** The package the server binding names. */
+  readonly package: string;
   /** The step identities V must run, sorted. */
   readonly obligations: readonly string[];
+  /** The class each obligation has in P's base plan. */
+  readonly classes: ReadonlyMap<string, StepClass>;
   /**
    * The scaffold G rebuilds from P's base plan and binding with V's case inventory, and the server
    * approval derived from it (`serverApproval` of `@temrax/verify`): their digests.
@@ -180,17 +185,17 @@ export function admitVerifyRun(
       refuse('evidence_unbound');
     if (manifest.green === null) return { status: 'failed', manifest };
     const green = recordOf(files, manifest.green, 'green-record', 'green_unbound');
-    const expectedBinding: Omit<PlanBinding, 'package'> = {
+    const expectedBinding: PlanBinding = {
       head: context.subject.group,
       tree: context.subject.tree,
       base: context.subject.base,
+      package: plan.package,
       contract,
       profile,
       basePlan,
     };
-    const { package: _package, ...bound } = green.binding;
     if (
-      !same(bound, expectedBinding) ||
+      !same(green.binding, expectedBinding) ||
       green.scaffold !== scaffold ||
       green.approval !== serverApproval
     )
@@ -202,13 +207,16 @@ export function admitVerifyRun(
       )
     )
       refuse('obligations_incomplete');
-    // Each step's record is fresh, passed, and its receipt names a dispatch of that step under the
+    // Each step's record is of the green record's verify run, of the class P planned for the step,
+    // fresh and passed, and its receipt names a dispatch of that step in the same run under the
     // green record's binding and the server approval.
     const steps: StepRecord[] = [];
     for (const entry of green.steps) {
       const step = recordOf(files, entry.record, 'step-record', 'receipt_unbound');
       if (
         step.step !== entry.step ||
+        step.run !== green.run ||
+        step.class !== plan.classes.get(entry.step) ||
         step.outcome !== 'passed' ||
         step.origin !== 'fresh' ||
         step.receipt === null
@@ -222,6 +230,7 @@ export function admitVerifyRun(
       );
       if (
         dispatch.step !== entry.step ||
+        dispatch.run !== green.run ||
         dispatch.attempt !== step.attempt ||
         !same(dispatch.binding, green.binding) ||
         dispatch.approval !== serverApproval
@@ -313,7 +322,9 @@ export function judgeVerifyRun(
     confirmation: plan.confirmation,
     contract: binding.contract,
     profile: binding.profile,
+    package: binding.package,
     obligations: plan.obligations,
+    classes: new Map(basePlan.steps.map((step) => [step.id, step.class])),
     derive(inventory) {
       try {
         const scaffold = planScaffold({ binding, basePlan, inventory });

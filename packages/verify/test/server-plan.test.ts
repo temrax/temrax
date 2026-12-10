@@ -74,6 +74,21 @@ test('choose: of several ancestors the newest; ties by digest; never a base that
     ]),
     '2'.repeat(64),
   );
+  // Times compare as instants: a fraction of a second later is newer, however it is written.
+  assert.equal(
+    choose([
+      stored('1'.repeat(64), OLD, '2026-12-10T12:00:00Z'),
+      stored('2'.repeat(64), OLD, '2026-12-10T12:00:00.900Z'),
+    ]),
+    '2'.repeat(64),
+  );
+  assert.equal(
+    choose([
+      stored('1'.repeat(64), OLD, '2026-12-10T12:00:00.9Z'),
+      stored('2'.repeat(64), OLD, '2026-12-10T12:00:00.10Z'),
+    ]),
+    '1'.repeat(64),
+  );
   // A newer confirmation for a base that is not an ancestor of B is never used.
   assert.equal(
     choose([

@@ -575,7 +575,9 @@ function expectedPlan(w: World, asked: CiCaseInventory[] = []): ExpectedPlan {
     confirmation: w.plan.confirmation,
     contract: w.binding.contract,
     profile: w.binding.profile,
+    package: w.binding.package,
     obligations: w.plan.obligations,
+    classes: new Map(w.serverPlan.steps.map((step) => [step.id, step.class])),
     derive(inventory) {
       asked.push(inventory);
       const derived = derive(w, inventory);
@@ -1013,26 +1015,21 @@ const cases: readonly Case[] = [
     codes: ['green_unbound', 'receipt_unbound'],
   },
   {
-    // DISAGREEMENT (minor, no gap in protection): the implementation admits a green record whose
-    // `run` is not the run of its step records and dispatches. A green record names the steps that
-    // passed in its own run, and the local authority (`checkGreenRecord`) takes only receipts of
-    // that run; but V could as well write a consistent set, so refusing adds consistency, not
-    // protection (the residual of "Trust boundaries of G and V").
+    // Found by this counter-test as a disagreement and rated major in review round 1: a green
+    // record names the steps that passed in its own run, so step records and dispatches of another
+    // verify run are refused (fixed).
     name: 'a green record of another verify run than its step records',
     options: { green: (green) => ({ ...green, run: sha('another verify run').slice(0, 32) }) },
     codes: ['green_unbound', 'receipt_unbound'],
-    todo: 'the implementation admits it; see the comment',
   },
   {
-    // DISAGREEMENT (minor, no gap in protection): as above, a receipt naming a dispatch of another
-    // verify run is admitted; the digest binds the dispatch, the run IDs inside are V's own.
+    // As above: a receipt naming a dispatch of another verify run is refused (fixed).
     name: 'a dispatch of another verify run than its step record',
     options: {
       dispatch: (dispatch, index) =>
         index === 0 ? { ...dispatch, run: sha('another verify run').slice(0, 32) } : dispatch,
     },
     codes: ['receipt_unbound'],
-    todo: 'the implementation admits it; see the comment',
   },
   {
     name: 'a manifest naming a step record as its green record',

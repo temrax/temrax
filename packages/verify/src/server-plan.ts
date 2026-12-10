@@ -19,6 +19,15 @@ import {
   type TransferCondition,
 } from './transfer.ts';
 
+/**
+ * An approval time (whole seconds, one to nine fraction digits, `Z`) as a key whose text order is
+ * the order of the instants: the seconds, then the fraction filled to nine digits. Compared as
+ * written, `12:00:00Z` would sort after `12:00:00.900Z`.
+ */
+function instantKey(at: string): string {
+  return at.slice(0, 19) + (/\.([0-9]+)Z$/u.exec(at)?.[1] ?? '').padEnd(9, '0');
+}
+
 /** A stored confirmation with its digest. */
 export interface StoredConfirmation {
   readonly digest: string;
@@ -42,15 +51,14 @@ export function chooseConfirmation(
       ({ approval }) =>
         approval.subject.head === wanted.head && approval.binding.contract === wanted.contract,
     )
-    .sort((left, right) =>
-      left.approval.approvedAt !== right.approval.approvedAt
-        ? left.approval.approvedAt < right.approval.approvedAt
-          ? 1
-          : -1
-        : left.digest < right.digest
-          ? -1
-          : 1,
-    );
+    .sort((left, right) => {
+      const [early, late] = [
+        instantKey(left.approval.approvedAt),
+        instantKey(right.approval.approvedAt),
+      ];
+      if (early !== late) return early < late ? 1 : -1;
+      return left.digest < right.digest ? -1 : 1;
+    });
   const same = ofHead.find(({ approval }) => approval.subject.base === wanted.base);
   if (same !== undefined) return same;
   return (

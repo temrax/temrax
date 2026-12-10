@@ -110,7 +110,10 @@ function artifactFor(
     files.set(sha256(text), text);
     return sha256(text);
   };
+  // Each step record has the class the step has in the server's base plan.
+  const classOf = new Map(world.plan.steps.map((step) => [step.id, step.class]));
   const steps = plan.obligations.map((step, sequence) => {
+    const test = classOf.get(step) === 'test';
     const dispatch = add({
       schemaVersion: 1,
       kind: 'dispatch',
@@ -129,7 +132,7 @@ function artifactFor(
       kind: 'step-record',
       run: '9'.repeat(32),
       step,
-      class: 'test',
+      class: classOf.get(step),
       attempt: 1,
       outcome: 'passed',
       origin: 'fresh',
@@ -137,8 +140,8 @@ function artifactFor(
         dispatch,
         endedAt: '2026-12-10T20:02:00Z',
         exit: 0,
-        report: 'd'.repeat(64),
-        cases: { total: 3, passed: 3, failed: 0, skipped: 0 },
+        report: test ? 'd'.repeat(64) : null,
+        cases: test ? { total: 3, passed: 3, failed: 0, skipped: 0 } : null,
         outputs: null,
       },
       original: null,

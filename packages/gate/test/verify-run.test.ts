@@ -41,7 +41,12 @@ const plan: ExpectedPlan & { readonly scaffold: string; readonly serverApproval:
   confirmation: hex('5', 64),
   contract: hex('6', 64),
   profile: hex('7', 64),
+  package: 'TOY-1',
   obligations: [stepA, stepB],
+  classes: new Map([
+    [stepA, 'test'],
+    [stepB, 'test'],
+  ]),
   ...derived,
   // G rebuilds the scaffold and the server approval from V's inventory: six cases here.
   derive: (inventory) =>
@@ -51,7 +56,7 @@ const binding = {
   head: Q,
   tree: T,
   base: B,
-  package: 'TOY-1',
+  package: plan.package,
   contract: plan.contract,
   profile: plan.profile,
   basePlan: plan.basePlan,
@@ -344,6 +349,43 @@ test('receipt_unbound: each step record is fresh and passed, its receipt names i
     code(artifactOf(build({ dispatch: (step) => dispatch(step, { approval: hex('f', 64) }) }))),
     'receipt_unbound',
   );
+  // A step record or a dispatch of another verify run than the green record's.
+  assert.equal(
+    code(
+      artifactOf(
+        build({ step: (step, digest) => stepRecord(step, digest, { run: hex('8', 32) }) }),
+      ),
+    ),
+    'receipt_unbound',
+  );
+  assert.equal(
+    code(artifactOf(build({ dispatch: (step) => dispatch(step, { run: hex('8', 32) }) }))),
+    'receipt_unbound',
+  );
+  // A step of another class than P planned: a test relabelled as a build without report or cases.
+  assert.equal(
+    code(
+      artifactOf(
+        build({
+          step: (step, digest) =>
+            step === stepA
+              ? stepRecord(step, digest, {
+                  class: 'build',
+                  receipt: {
+                    dispatch: digest,
+                    endedAt: '2026-12-10T20:01:00Z',
+                    exit: 0,
+                    report: null,
+                    cases: null,
+                    outputs: null,
+                  },
+                })
+              : stepRecord(step, digest),
+        }),
+      ),
+    ),
+    'receipt_unbound',
+  );
   // A step record that reuses an earlier result has no receipt of this run.
   const reused = build({
     step: (step) =>
@@ -365,6 +407,7 @@ test('green_unbound: the green record names Q, T, B, the plan and the server app
     ],
     ['another tree', (green: Json) => ({ ...green, binding: { ...binding, tree: hex('f', 40) } })],
     ['another scaffold', (green: Json) => ({ ...green, scaffold: hex('f', 64) })],
+    ['another package', (green: Json) => ({ ...green, binding: { ...binding, package: 'TOY-2' } })],
     ['another approval', (green: Json) => ({ ...green, approval: plan.confirmation })],
     ['no green record form', (green: Json) => ({ ...green, kind: 'marker' })],
   ] as [string, (green: Json) => Json][])
