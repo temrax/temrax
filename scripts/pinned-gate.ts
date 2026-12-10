@@ -211,8 +211,10 @@ export function recoverySources(git: string, repository: string): RecoverySource
       const entry = gitAnswer(git, repository, ['ls-tree', '-z', treeish, '--', path]);
       if (entry === null)
         throw new LauncherRefusal('git_failed', `the tree of ${treeish} could not be read`);
+      if (entry.length === 0) return null;
+      // An executable, a link, a folder or a submodule at the path is no regular file.
       const object = regularFileOf(entry.toString('utf8'), path);
-      if (object === null) return null;
+      if (object === null) return 'other';
       const content = gitAnswer(git, repository, ['cat-file', 'blob', object]);
       if (content === null) throw new LauncherRefusal('git_failed', `${path} could not be read`);
       return content;

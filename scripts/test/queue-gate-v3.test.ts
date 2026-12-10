@@ -41,6 +41,9 @@ const configText = (marker: string) =>
 
 type Files = Record<string, string>;
 
+/** An entry that is no regular file at its path: an executable, a link, a folder. */
+const OTHER = '<an entry that is no regular file>';
+
 /** A module reader for the invented launcher files: `import './x.ts';` lines, nothing else. */
 const lineReader: ModuleReader = (text) => ({
   parses: true,
@@ -94,6 +97,7 @@ function sourcesOf(world: History, trees: Record<string, Files>): RecoverySource
       const files = world.commits[treeish]?.files ?? trees[treeish];
       if (files === undefined) throw new Error(`no tree ${treeish}`);
       const text = files[file];
+      if (text === OTHER) return 'other';
       return text === undefined ? null : Buffer.from(text);
     },
     readModule: lineReader,
@@ -195,6 +199,34 @@ test('class: a file absent in the state before and in the group commit counts as
   assert.equal(judge(repair, world).kind, 'preceding');
   // The twin: the group commit keeps the file the raise added.
   assert.equal(judge({ ...before, 'notes.txt': 'repair' }, world).kind, 'base');
+});
+
+test('class: an entry that is no regular file equals nothing, not even absence', () => {
+  const before = { ...STATE_A };
+  delete before['scripts/checked-gh.ts'];
+  const world = history(STATE_B, before);
+  const returning = (file: string | undefined) => (files: Files) => {
+    const next: Files = { ...files, ...before, 'notes.txt': 'repair' };
+    if (file === undefined) delete next['scripts/checked-gh.ts'];
+    else next['scripts/checked-gh.ts'] = file;
+    return next;
+  };
+  // P holds nothing at the path: an executable or a link there keeps arbitrary bytes, no member.
+  const kept = judge(returning(OTHER), world);
+  assert.equal(kept.kind, 'base');
+  if (kept.kind === 'base') assert.ok(kept.reasons.includes('launcher_not_preceding'));
+  // The twin: nothing at the path, as at P, is a member.
+  assert.equal(judge(returning(undefined), world).kind, 'preceding');
+  // Another entry at both is not equal either.
+  const both = history(STATE_B, { ...STATE_A, 'scripts/checked-gh.ts': OTHER });
+  assert.equal(judge({ ...REPAIR, 'scripts/checked-gh.ts': OTHER }, both).kind, 'base');
+  // The base's required file as another entry: its wrapper does not read whole.
+  const linked = history();
+  for (const commit of ['R', 'P', 'C', 'D', 'B'])
+    (linked.commits[commit]!.files as Files)[REQUIRED_PATH] = OTHER;
+  const answer = judge(REPAIR, linked);
+  assert.equal(answer.kind, 'base');
+  if (answer.kind === 'base') assert.ok(answer.reasons.includes('wrapper_unreadable'));
 });
 
 test('class: without a good state before there is no preceding pin, and the base pin judges', () => {

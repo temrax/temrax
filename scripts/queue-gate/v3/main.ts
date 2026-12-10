@@ -43,7 +43,7 @@ import { ENFORCING } from './enforcing.ts';
 import { launcherGraph } from './imports.ts';
 import { exactJsonOf, isRecord, parseExactJson, utf8 } from './json.ts';
 import { readModule } from './module.ts';
-import { judgeOf, type Judge } from './recovery.ts';
+import { judgeOf, type Entry, type Judge } from './recovery.ts';
 import {
   mergeGroupOf,
   pullRequestBaseOf,
@@ -410,6 +410,14 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     if (content.status !== 0) throw new Error(`git cat-file failed for ${path}`);
     return content.stdout;
   };
+  /** What a path holds at a commit, for the recovery class: only true absence is null. */
+  const entry = (commit: string, path: string): Entry => {
+    const listed = sources.git(['ls-tree', '-z', commit, '--', path]);
+    if (listed.status !== 0) throw new Error(`git ls-tree failed for ${commit}`);
+    const text = listed.stdout.toString('utf8');
+    if (text === '') return null;
+    return regularFileOf(text, path) === null ? 'other' : blob(commit, path);
+  };
   const tagCommit = (tag: string): string | null | 'unreadable' => {
     const result = sources.git(['ls-remote', 'origin', `refs/tags/${tag}`, `refs/tags/${tag}^{}`]);
     return result.status === 0 ? tagCommitOf(result.stdout.toString('utf8'), tag) : 'unreadable';
@@ -507,7 +515,7 @@ async function judge(sources: WrapperSources): Promise<{ lines: string[]; outcom
     const group = mergeGroupOf(event);
     judgeAnswer = judgeOf(group.baseSha, run.sha, {
       firstParent: (commit) => subjectGit.parents(commit)[0] ?? null,
-      blob,
+      blob: entry,
       readModule: sources.readModule,
     });
     const pinRecord =

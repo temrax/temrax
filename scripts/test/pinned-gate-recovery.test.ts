@@ -114,7 +114,12 @@ interface World {
   readonly P: string;
   readonly C: string;
   readonly B: string;
-  readonly heads: { readonly repair: string; readonly partial: string; readonly ordinary: string };
+  readonly heads: {
+    readonly repair: string;
+    readonly partial: string;
+    readonly ordinary: string;
+    readonly executable: string;
+  };
   input(fields?: Partial<LauncherInput>): LauncherInput;
 }
 
@@ -123,7 +128,11 @@ interface World {
  * launcher file), C (pin-2, configuration b, the launcher files of this checkout), B (a note), and
  * three heads on B. `precedingTag` and `baseTag` say whether origin holds pin-1 and pin-2.
  */
-function world(t: TestContext, tags: { precedingTag: boolean; baseTag: boolean }): World {
+function world(
+  t: TestContext,
+  tags: { precedingTag: boolean; baseTag: boolean },
+  options: { readonly olderMissing?: boolean } = {},
+): World {
   const root = mkdtempSync(join(tmpdir(), 'pinned-gate-recovery-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const remote = join(root, 'remote.git');
@@ -142,16 +151,19 @@ function world(t: TestContext, tags: { precedingTag: boolean; baseTag: boolean }
   const pinned2 = git(source, 'rev-parse', 'HEAD');
   const state = (pin: string, commit: string, marker: string, older: boolean) => {
     for (const [path, bytes] of OWN) write(source, path, bytes);
-    if (older) write(source, 'scripts/checked-gh.ts', OLDER);
+    if (older && options.olderMissing === true)
+      rmSync(join(source, 'scripts/checked-gh.ts'), { force: true });
+    else if (older) write(source, 'scripts/checked-gh.ts', OLDER);
     write(source, PIN_PATH, pinRecord(pin, commit));
     write(source, CONFIG_PATH, config(marker));
   };
   state('pin-1', pinned1, 'a', true);
-  git(source, 'add', '.');
+  git(source, 'add', '-A');
   git(source, 'commit', '-q', '-m', 'P');
   const P = git(source, 'rev-parse', 'HEAD');
   state('pin-2', pinned2, 'b', false);
-  git(source, 'commit', '-q', '-am', 'C: raise to pin 2');
+  git(source, 'add', '-A');
+  git(source, 'commit', '-q', '-m', 'C: raise to pin 2');
   const C = git(source, 'rev-parse', 'HEAD');
   write(source, 'notes.txt', 'base\n');
   git(source, 'commit', '-q', '-am', 'B');
@@ -159,7 +171,9 @@ function world(t: TestContext, tags: { precedingTag: boolean; baseTag: boolean }
   const head = (name: string, change: () => void) => {
     git(source, 'checkout', '-q', '-b', name, B);
     change();
-    git(source, 'commit', '-q', '-am', name);
+    git(source, 'add', '-A');
+    if (name === 'executable') git(source, 'update-index', '--chmod=+x', 'scripts/checked-gh.ts');
+    git(source, 'commit', '-q', '-m', name);
     const commit = git(source, 'rev-parse', 'HEAD');
     git(source, 'checkout', '-q', 'main');
     return commit;
@@ -168,6 +182,10 @@ function world(t: TestContext, tags: { precedingTag: boolean; baseTag: boolean }
     repair: head('repair', () => state('pin-1', pinned1, 'a', true)),
     partial: head('partial', () => write(source, PIN_PATH, pinRecord('pin-1', pinned1))),
     ordinary: head('ordinary', () => write(source, 'notes.txt', 'ordinary\n')),
+    executable: head('executable', () => {
+      state('pin-1', pinned1, 'a', true);
+      write(source, 'scripts/checked-gh.ts', '// arbitrary launcher bytes\n');
+    }),
   };
   git(source, 'tag', '-a', 'pin-1', '-m', 'first pin', pinned1);
   git(source, 'tag', '-a', 'pin-2', '-m', 'second pin', pinned2);
@@ -181,6 +199,7 @@ function world(t: TestContext, tags: { precedingTag: boolean; baseTag: boolean }
     'repair',
     'partial',
     'ordinary',
+    'executable',
     'refs/tags/pin-1',
     'refs/tags/pin-2',
   );
@@ -291,4 +310,18 @@ test('launcher: a partial repair, an ordinary head and a head the records do not
     ),
     'pin_unknown/tag_missing_remote',
   );
+});
+
+test('launcher: where the state before held no launcher file, an executable one with other bytes is no member', (t) => {
+  const w = world(t, { precedingTag: true, baseTag: true }, { olderMissing: true });
+  const executable = prepare(
+    w.input({ expectedHead: w.heads.executable, precedingTool: w.precedingTool }),
+    stateOf(w),
+    OWN,
+  );
+  assert.equal(executable.recovery, null);
+  assert.equal(executable.pin.tag, 'pin-2');
+  // The twin: nothing at the path, as in the state before, is a member.
+  const repair = prepare(w.input({ precedingTool: w.precedingTool }), stateOf(w), OWN);
+  assert.equal(repair.recovery?.tag, 'pin-1');
 });

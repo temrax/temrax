@@ -41,15 +41,18 @@ export type RecoveryReason =
   | 'required_file_changed'
   | 'wrapper_changed';
 
+/**
+ * What a path holds at a commit or tree: the bytes of a regular file (mode 100644), null when
+ * nothing is there, or `other` for any other entry (an executable, a link, a folder, a submodule).
+ */
+export type Entry = Uint8Array | null | 'other';
+
 /** What the class reads; tests replace every part. */
 export interface RecoverySources {
   /** The commit's first parent, or null for a commit without parents. */
   firstParent(commit: string): string | null;
-  /**
-   * The bytes of a regular file at a commit or tree, or null when there is no such file or
-   * something else is at the path.
-   */
-  blob(treeish: string, path: string): Uint8Array | null;
+  /** What the path holds at a commit or tree; only true absence is null. */
+  blob(treeish: string, path: string): Entry;
   /** The module reader of the wrapper's launcher files. */
   readonly readModule: ModuleReader;
 }
@@ -69,11 +72,18 @@ export type Judge =
   | { readonly kind: 'preceding'; readonly preceding: Preceding }
   | { readonly kind: 'base'; readonly reasons: readonly RecoveryReason[] };
 
-/** Whether a file is the same at two places: the same bytes, or absent at both. */
-function same(a: Uint8Array | null, b: Uint8Array | null): boolean {
+/**
+ * Whether a path holds the same at two places: a regular file with the same bytes, or nothing at
+ * both. Any other entry equals nothing, itself included: the class never rests on one.
+ */
+function same(a: Entry, b: Entry): boolean {
+  if (a === 'other' || b === 'other') return false;
   if (a === null || b === null) return a === b;
   return Buffer.compare(a, b) === 0;
 }
+
+/** A regular file's bytes, or null for anything else: the form the module graph reads. */
+const regular = (entry: Entry): Uint8Array | null => (entry === 'other' ? null : entry);
 
 /**
  * The preceding state of `base`: the newest of its first parents (itself included) whose pin
@@ -82,7 +92,7 @@ function same(a: Uint8Array | null, b: Uint8Array | null): boolean {
  */
 export function precedingOf(base: string, sources: RecoverySources): Preceding | null {
   const current = sources.blob(base, PIN_PATH);
-  const own = pinOf(exactJsonOf(current));
+  const own = pinOf(exactJsonOf(regular(current)));
   let commit = base;
   let record = current;
   for (let step = 0; step < HISTORY_LIMIT; step++) {
@@ -90,7 +100,7 @@ export function precedingOf(base: string, sources: RecoverySources): Preceding |
     if (parent === null) return null;
     const before = sources.blob(parent, PIN_PATH);
     if (!same(record, before)) {
-      const pin = pinOf(exactJsonOf(before));
+      const pin = pinOf(exactJsonOf(regular(before)));
       if (pin === undefined) return null;
       if (own !== undefined && own.tag === pin.tag && own.commit === pin.commit) return null;
       return { changed: commit, state: parent, pin };
@@ -125,9 +135,12 @@ export function judgeOf(base: string, subject: string | null, sources: RecoveryS
 
   // The wrapper: the launcher B's required file starts, read whole at B, and its files unchanged.
   const required = atBase(REQUIRED_PATH);
-  const launcher = required === null ? undefined : checkWorkflow(required).launcher;
+  const requiredBytes = regular(required);
+  const launcher = requiredBytes === null ? undefined : checkWorkflow(requiredBytes).launcher;
   const graph =
-    launcher === undefined ? undefined : launcherGraph(launcher, atBase, sources.readModule, false);
+    launcher === undefined
+      ? undefined
+      : launcherGraph(launcher, (path) => regular(atBase(path)), sources.readModule, false);
   if (graph === undefined || graph.reasons.length > 0) reasons.add('wrapper_unreadable');
   if (!same(atSubject(REQUIRED_PATH), required)) reasons.add('required_file_changed');
   if (graph !== undefined && graph.files.some((path) => !same(atSubject(path), atBase(path))))
