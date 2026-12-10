@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.L","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":[".github/pull_request_template.md","AGENTS.md","docs/delivery/","docs/glossary.md","packages/cli/","packages/observer/","scripts/test/"],"surfaces":[]}
