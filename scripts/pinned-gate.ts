@@ -761,9 +761,37 @@ export function confirmationArguments(input: LauncherInput, prepared: Prepared):
   ];
 }
 
-/** Runs the pinned confirmation query: its exit and its last output line, read as JSON. */
+/**
+ * The confirmation query's answer line, read exactly: the value of the last line only when that
+ * line is the canonical JSON text of its value, as the CLI writes it (no duplicate key, no number
+ * that a reader rounds, no other spelling); else `{ unreadable: true }`, and `null` for no line.
+ */
+export function readConfirmationLine(stdout: string): unknown {
+  const last =
+    stdout
+      .replace(/\r?\n$/u, '')
+      .split('\n')
+      .at(-1) ?? '';
+  if (last === '') return null;
+  try {
+    const value: unknown = JSON.parse(last);
+    return JSON.stringify(value) === last ? value : { unreadable: true };
+  } catch {
+    return { unreadable: true };
+  }
+}
+
+/** Runs the pinned confirmation query: its exit and its last output line, read exactly. */
 export function runPinnedConfirmation(argv: readonly string[], tool: string): GateRun {
-  return runPinnedGate(argv, tool);
+  const run = spawnSync(process.execPath, argv, {
+    cwd: tool,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (run.error) return { exit: null, line: { error: 'the query could not be started' } };
+  return { exit: run.status, line: readConfirmationLine(run.stdout ?? '') };
 }
 
 /**
@@ -791,7 +819,9 @@ function askConfirmation(
 ): ConfirmationCheck {
   // Whether the pin's commit holds the query's file: Git lists the path, or nothing when the pin
   // has no such file (no error output either); any failure of Git is `failed`.
+  // Replace objects are off: only the pin's own commit and tree answer.
   const has = gitRun({ ...input, repository: prepared.tool }, [
+    '--no-replace-objects',
     '--literal-pathspecs',
     'ls-tree',
     '--name-only',

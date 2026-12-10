@@ -23,6 +23,7 @@ import { ENQUEUE_MUTATION, type MergingAccount } from '../checked-gh.ts';
 import {
   checkConfirmation,
   CONFIRMATION_COMMAND_PATH,
+  readConfirmationLine,
   launch,
   LAUNCHER_FILES,
   LauncherRefusal,
@@ -1217,5 +1218,89 @@ test('confirmation: the pin is read at its commit; a pin commit the tool cannot 
     ),
     { status: 'pin_unsupported' },
   );
+  assert.equal(asked, 1);
+});
+
+test('confirmation: the answer line is read exactly; a duplicate key or a rounded number is unreadable', () => {
+  const canonical = JSON.stringify({
+    command: 'verify',
+    operation: 'confirmation',
+    exit: 0,
+    outcome: 'confirmed',
+    approvals: ['d'.repeat(64)],
+  });
+  // The twin: the line as the CLI writes it, after other output, with its line end.
+  assert.deepEqual(readConfirmationLine(`a warning\n${canonical}\n`), JSON.parse(canonical));
+  for (const line of [
+    canonical.replace('"exit":0', '"exit":1e-400'),
+    canonical.replace('"exit":0', '"exit":0.0'),
+    canonical.replace('"exit":0', '"exit":1,"exit":0'),
+    canonical.replace('"outcome":"confirmed"', '"outcome":"unconfirmed","outcome":"confirmed"'),
+    canonical.replace('{', '{ '),
+    canonical.replace('"confirmed"', '"\\u0063onfirmed"'),
+    '{',
+  ])
+    assert.deepEqual(readConfirmationLine(`${line}\n`), { unreadable: true }, line);
+  assert.equal(readConfirmationLine(''), null);
+});
+
+test('confirmation: a replace ref in the tool clone does not change what the pin holds', (t) => {
+  const answer: GateRun = { exit: 1, line: null };
+  let asked = 0;
+  const run = () => {
+    asked += 1;
+    return answer;
+  };
+  const prepared = (w: World) => ({
+    base: w.base,
+    pin: { tag: 'pin-1', commit: w.pinned },
+    tool: realTool(w),
+    recovery: null,
+  });
+  const tool = (w: World, ...args: string[]) =>
+    spawnSync(GIT, ['-C', realTool(w), ...args], { encoding: 'utf8' }).stdout.trim();
+  const replacement = (w: World, tree: string) =>
+    tool(
+      w,
+      '-c',
+      'user.name=Example',
+      '-c',
+      'user.email=example@example.invalid',
+      'commit-tree',
+      tree,
+      '-m',
+      'replacement',
+    );
+  // A pin with the query, replaced by a commit of the empty tree: still asked.
+  const withQuery = world(t, config(), { confirmationCommand: true });
+  const empty = tool(withQuery, 'mktree');
+  tool(withQuery, 'replace', withQuery.pinned, replacement(withQuery, empty));
+  assert.equal(tool(withQuery, 'ls-tree', '--name-only', withQuery.pinned), '');
+  assert.deepEqual(checkConfirmation(withQuery.input(), prepared(withQuery), run), {
+    status: 'failed',
+    refusal: null,
+  });
+  assert.equal(asked, 1);
+  // A pin without the query, replaced by a commit whose tree holds it: still dormant.
+  const without = world(t);
+  const blob = spawnSync(GIT, ['-C', realTool(without), 'hash-object', '-w', '--stdin'], {
+    input: 'export {};\n',
+    encoding: 'utf8',
+  }).stdout.trim();
+  const tree = spawnSync(GIT, ['-C', realTool(without), 'mktree'], {
+    input: `100644 blob ${blob}\tverify-confirm.ts\n`,
+    encoding: 'utf8',
+  }).stdout.trim();
+  const nest = (name: string, inner: string) =>
+    spawnSync(GIT, ['-C', realTool(without), 'mktree'], {
+      input: `040000 tree ${inner}\t${name}\n`,
+      encoding: 'utf8',
+    }).stdout.trim();
+  const root = nest('packages', nest('cli', nest('src', tree)));
+  tool(without, 'replace', without.pinned, replacement(without, root));
+  assert.notEqual(tool(without, 'ls-tree', '-r', '--name-only', without.pinned), '');
+  assert.deepEqual(checkConfirmation(without.input(), prepared(without), run), {
+    status: 'pin_unsupported',
+  });
   assert.equal(asked, 1);
 });
