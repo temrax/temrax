@@ -14,7 +14,8 @@ export const OPERATIONS: readonly Operation[] = ['review', 'qa', 'role'];
 export const ROUTES: readonly Route[] = ['api-first', 'subscription-only'];
 
 // What one attempt ended with. The first eight are the attempt outcomes of the result schema;
-// the last four end an attempt for a reason that is never a provider's unavailability.
+// the last six end an attempt for a reason that is never a provider's unavailability. The last two
+// void a completed answer whose reviewer read nothing (`providers/void-attempt.ts`).
 export const OUTCOMES = [
   'completed',
   'unavailable',
@@ -28,6 +29,8 @@ export const OUTCOMES = [
   'rate_limited',
   'content_rejected',
   'model_mismatch',
+  'view_unread',
+  'sandbox_unavailable',
 ] as const;
 export type Outcome = (typeof OUTCOMES)[number];
 
@@ -116,6 +119,14 @@ export interface ToolCall {
   readonly exitCode: number | null;
   readonly output: string;
   readonly reason?: AuditReason;
+}
+
+// One command a client ran, as its session record holds it: the exit code (null when none was
+// reported), the working folder as the client names it (null when none) and the output.
+export interface CommandRun {
+  readonly exitCode: number | null;
+  readonly cwd: string | null;
+  readonly output: string;
 }
 
 // The read confinement of a CLI adapter that reads a checkout: the allow-list sandbox of the bound

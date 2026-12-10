@@ -7,7 +7,7 @@ export type CommandPlatform = 'windows' | 'posix';
 // The version of this audit and of the session-record reader around it. A remembered qualification
 // of the `strict` read confinement holds only for the version it was made under, so raise it with
 // every change of what counts as an audited command (a test pins both files by hash).
-export const AUDIT_VERSION = 1;
+export const AUDIT_VERSION = 2;
 
 // The audit of one Codex command call: the exact forms of a code-mode script that runs one
 // command inside the client's sandbox, and the exact arguments of a direct command call. A call

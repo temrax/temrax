@@ -16,6 +16,7 @@ import {
   claudeStatus,
   claudeStream,
   codexStream,
+  readIn,
   supervisedFixture,
 } from './support/fixtures.ts';
 
@@ -129,7 +130,11 @@ test('stub Codex CLI on the subscription: no key variable reaches the process', 
       CODEX_API_KEY: 'inherited',
     },
     launch: supervisedFixture(launch(dir)),
-    modelEvidence: async () => ({ model: 'example-gpt-large', effort: 'high' }),
+    modelEvidence: async () => ({
+      model: 'example-gpt-large',
+      effort: 'high',
+      commands: readIn(dir),
+    }),
   });
   const result = await adapter.attempt({
     operation: 'review',
