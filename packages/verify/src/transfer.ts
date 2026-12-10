@@ -118,7 +118,9 @@ function groupIds(scaffold: PlanScaffold): string {
  * base moved). A moved selection rule or stack adapter, read from the base plans' configuration
  * digest and adapter, is `configuration_changed`; otherwise the first condition that does not hold
  * is named, in the order: no group excluded, the same groups, the same members per group, the same
- * fixed obligations, the same contract, the same environment profile.
+ * fixed obligations, the same contract, the same environment profile. The confirmation decides what
+ * is selected, not how a step runs: a non-fixed step whose command changed but whose members are
+ * the same transfers (a command moved by a selection rule or the adapter is `configuration_changed`).
  */
 export function transferConfirmation(confirmed: Confirmed, server: ServerPlan): Transfer {
   checkConfirmed(confirmed);

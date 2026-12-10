@@ -105,7 +105,9 @@ with row M7.6.
   6. `profile_changed`: the same environment profile digest.
 
   With nothing excluded every group runs, so a base move with test impact can deselect nothing; the
-  case inventory may differ, and growth is checked after the run.
+  case inventory may differ, and growth is checked after the run. The confirmation decides what is
+  selected, not how a step runs: a non-fixed step whose command changed but whose members are the
+  same transfers; a command moved by a selection rule or the adapter is `configuration_changed`.
 
 ## Configuration version 4
 
