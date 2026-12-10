@@ -27,6 +27,7 @@ export {
 } from './queue.ts';
 export {
   ACTIONS_APP,
+  GATE_WORKFLOW,
   judgeQueueSettings,
   QUEUE_SETTINGS_PROBLEMS,
   readQueueSettings,

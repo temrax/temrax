@@ -291,14 +291,20 @@ them.
 
 The errors: no merge queue rule; a missing `pull_request`, `non_fast_forward` or `deletion`
 rule, each a direct path; a bypass actor, or a reader who may bypass; bypass actors the reader
-cannot see; no `workflows` rule; a required workflow of another repository, of another ref than
-the target branch, or with a malformed commit; and a required status check that names no app, which
-any job or status that posts its name satisfies. A required status check bound to an app, such as
-`ci-gate` to GitHub Actions, is no error: every such check comes from the candidate's own
-workflows and protects nothing, so the protection comes from the required workflow, which runs
-`main`'s file. The check lists each required status check bound to GitHub Actions as a note,
-`candidate_satisfiable`, so that nobody counts such a check as protection. A rule of another type only adds a restriction and is passed over. An answer the
-check cannot read, a full page of rules or a ruleset that does not match its ID is
+cannot see; a `workflows` rule that exempts the creation of the target branch
+(`do_not_enforce_on_create`, `required_workflow_exempt`); a required workflow of another
+repository, of another ref than the target branch, or with a malformed commit; no bound required
+workflow at the gate's path (`.github/workflows/queue-gate.yml` unless the caller names another;
+another required workflow does not stand in for it); and a required status check that names no
+app, which any job or status that posts its name satisfies. A required status check bound to an
+app, such as `ci-gate` to GitHub Actions, is no error: every such check comes from the
+candidate's own workflows and protects nothing, so the protection comes from the required
+workflow, which runs `main`'s file. The check lists each required status check bound to GitHub
+Actions as a note, `candidate_satisfiable`, so that nobody counts such a check as protection. A
+rule of a type the check judges must have the shape the API gives it (parameters for a merge
+queue, pull request, status check or workflows rule; none for a non-fast-forward or deletion rule),
+or the answer is unreadable; a rule of another type only adds a restriction and is passed over. An
+answer the check cannot read, a full page of rules or a ruleset that does not match its ID is
 `settings_unreadable`, and then nothing else is judged.
 
 ## Trust boundaries

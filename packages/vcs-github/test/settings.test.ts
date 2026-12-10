@@ -109,7 +109,9 @@ test('a bypass actor, or a reader who may bypass, is an error; unreadable bypass
 
 test('no required workflow is an error; its twin with the workflows rule passes', async () => {
   const report = await judged({ [PATHS.rules]: ok(rulesAnswer([])) });
-  assert.deepEqual(report.problems, [{ code: 'required_workflow_missing' }]);
+  assert.deepEqual(report.problems, [
+    { code: 'required_workflow_missing', path: '.github/workflows/queue-gate.yml' },
+  ]);
   assert.deepEqual(report.workflows, []);
   // Its ruleset is not among the rules of the branch, so it is not read.
   assert.deepEqual(report.rulesets, [REPO_RULESET]);
@@ -131,7 +133,11 @@ test('a required workflow not bound to its source is an error; a commit pin of t
     const report = await judged({ [PATHS.rules]: ok(rulesAnswer([entry(fields)])) });
     assert.deepEqual(
       report.problems,
-      [{ code: 'required_workflow_unbound', binding, ruleset: ORG_RULESET }],
+      // The sole entry is not bound, so the gate's workflow is missing as well.
+      [
+        { code: 'required_workflow_unbound', binding, ruleset: ORG_RULESET },
+        { code: 'required_workflow_missing', path: '.github/workflows/queue-gate.yml' },
+      ],
       binding,
     );
     assert.deepEqual(report.workflows, []);
@@ -239,4 +245,89 @@ test('a call that does not complete throws; several problems are all reported in
     'bypass',
     'required_workflow_missing',
   ]);
+});
+
+test('another required workflow does not stand in for the gate: its path alone is an error, beside the gate it passes', async () => {
+  const at = (...paths: string[]) => {
+    const rule = workflowsRule();
+    rule.parameters.workflows = paths.map((path) => ({ ...rule.parameters.workflows[0], path }));
+    return rule;
+  };
+  const other = await judged({ [PATHS.rules]: ok(rulesAnswer([at('.github/workflows/ci.yml')])) });
+  assert.deepEqual(other.problems, [
+    { code: 'required_workflow_missing', path: '.github/workflows/queue-gate.yml' },
+  ]);
+  assert.deepEqual(
+    other.workflows.map((entry) => entry.path),
+    ['.github/workflows/ci.yml'],
+  );
+  const both = await judged({
+    [PATHS.rules]: ok(
+      rulesAnswer([at('.github/workflows/ci.yml', '.github/workflows/queue-gate.yml')]),
+    ),
+  });
+  assert.deepEqual(codes(both), []);
+  // The gate's path is an option of the read.
+  const answers = configured();
+  answers.set(PATHS.rules, ok(rulesAnswer([at('.github/workflows/gate.yml')])));
+  const named = await readQueueSettings({
+    repository: 'temrax/temrax',
+    workflow: '.github/workflows/gate.yml',
+    runner: fakeGh(answers).runner,
+  });
+  assert.deepEqual(codes(named), []);
+});
+
+test('a workflows rule that exempts the creation of the branch is an error; its twin passes; another value is unreadable', async () => {
+  const exempting = (value: unknown) => {
+    const rule = workflowsRule() as Record<string, unknown> & {
+      parameters: Record<string, unknown>;
+    };
+    rule.parameters.do_not_enforce_on_create = value;
+    return rule;
+  };
+  const exempt = await judged({ [PATHS.rules]: ok(rulesAnswer([exempting(true)])) });
+  assert.deepEqual(exempt.problems, [{ code: 'required_workflow_exempt', ruleset: ORG_RULESET }]);
+  assert.deepEqual(codes(await judged({ [PATHS.rules]: ok(rulesAnswer([exempting(false)])) })), []);
+  for (const value of ['true', 1, null, undefined])
+    assert.deepEqual(
+      (await judged({ [PATHS.rules]: ok(rulesAnswer([exempting(value)])) })).problems,
+      [{ code: 'settings_unreadable', read: 'rules' }],
+      String(value),
+    );
+});
+
+test('a judged rule in another shape is unreadable, never a pass; each well-formed twin passes', async () => {
+  const shaped = (type: string, change: (rule: Record<string, unknown>) => void) =>
+    repositoryRules().map((rule) => {
+      if (rule.type !== type) return rule;
+      const copy: Record<string, unknown> = { ...rule };
+      change(copy);
+      return copy;
+    });
+  for (const [type, change] of [
+    ['merge_queue', (rule: Record<string, unknown>) => delete rule.parameters],
+    ['merge_queue', (rule: Record<string, unknown>) => (rule.parameters = null)],
+    ['pull_request', (rule: Record<string, unknown>) => (rule.parameters = 'squash')],
+    ['required_status_checks', (rule: Record<string, unknown>) => delete rule.parameters],
+    ['non_fast_forward', (rule: Record<string, unknown>) => (rule.parameters = {})],
+    ['deletion', (rule: Record<string, unknown>) => (rule.parameters = null)],
+  ] as const) {
+    const report = await judged({
+      [PATHS.rules]: ok(rulesAnswer(undefined, shaped(type, change))),
+    });
+    assert.deepEqual(report.problems, [{ code: 'settings_unreadable', read: 'rules' }], type);
+  }
+  const workflows = workflowsRule() as Record<string, unknown>;
+  delete workflows.parameters;
+  assert.deepEqual((await judged({ [PATHS.rules]: ok(rulesAnswer([workflows])) })).problems, [
+    { code: 'settings_unreadable', read: 'rules' },
+  ]);
+  // A rule of a type the check does not judge keeps any shape.
+  const other = await judged({
+    [PATHS.rules]: ok(
+      rulesAnswer(undefined, [...repositoryRules(), { type: 'update', parameters: 1 }]),
+    ),
+  });
+  assert.deepEqual(codes(other), []);
 });

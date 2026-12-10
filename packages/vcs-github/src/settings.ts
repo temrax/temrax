@@ -17,8 +17,13 @@ export interface QueueSettingsOptions {
   readonly host?: string;
   /** The branch pull requests merge into; `main` when absent. */
   readonly target?: string;
+  /** The gate's required workflow; `GATE_WORKFLOW` when absent. */
+  readonly workflow?: string;
   readonly runner: GitHubRunner;
 }
+
+/** The path of the gate's required workflow, the file the rules must require from the target branch. */
+export const GATE_WORKFLOW = '.github/workflows/queue-gate.yml';
 
 /** Each problem is an error of the check; the configured settings have none. */
 export const QUEUE_SETTINGS_PROBLEMS = [
@@ -33,8 +38,11 @@ export const QUEUE_SETTINGS_PROBLEMS = [
   'bypass',
   // A ruleset that applies to the target branch does not show its bypass actors to the reader.
   'bypass_unreadable',
-  // No active `workflows` rule requires a workflow on the target branch.
+  // No active `workflows` rule requires the gate's workflow, bound to its source, on the target
+  // branch.
   'required_workflow_missing',
+  // A `workflows` rule exempts the creation of the target branch (`do_not_enforce_on_create`).
+  'required_workflow_exempt',
   // A required workflow is not bound to its source: another repository, another ref than the
   // target branch, or a malformed commit pin.
   'required_workflow_unbound',
@@ -54,6 +62,8 @@ export interface QueueSettingsFinding {
   readonly ruleset?: number;
   /** Why a required workflow is not bound. */
   readonly binding?: 'other_repository' | 'other_ref' | 'commit_malformed';
+  /** The path of the gate's workflow that no bound entry requires. */
+  readonly path?: string;
   /** The context of an unbound required status check. */
   readonly context?: string;
 }
@@ -104,6 +114,9 @@ const COMMIT = /^[0-9a-f]{40}$/u;
 // A check context as the check's report shows it: printable, without line breaks.
 const CONTEXT = /^[\x20-\x7e]{1,255}$/u;
 const BLOCKING_RULES = ['pull_request', 'non_fast_forward', 'deletion'] as const;
+// The rule types the check judges with their parameters, and those the API gives without any.
+const WITH_PARAMETERS = ['merge_queue', 'pull_request', 'required_status_checks', 'workflows'];
+const WITHOUT_PARAMETERS = ['non_fast_forward', 'deletion'];
 
 type Json = Record<string, unknown>;
 const isObject = (value: unknown): value is Json =>
@@ -150,7 +163,12 @@ export async function readQueueSettings(
   const rulesets = new Map<number, unknown>();
   for (const id of rulesetIds(rules))
     rulesets.set(id, await get(options.runner, host, `${base}/rulesets/${id}`));
-  return judgeQueueSettings({ repository, rules, rulesets }, `${owner}/${name}`, target);
+  return judgeQueueSettings(
+    { repository, rules, rulesets },
+    `${owner}/${name}`,
+    target,
+    options.workflow,
+  );
 }
 
 // The rulesets the rules of the target branch come from, in order of first mention.
@@ -164,14 +182,16 @@ function rulesetIds(rules: unknown): number[] {
 }
 
 /**
- * Judges the answers. Each rule is read in the fields the check uses; a rule of a type the check does
- * not know only adds a restriction and is passed over. Any answer the check cannot read is
- * `settings_unreadable`, and then nothing else is judged.
+ * Judges the answers. A rule of a type the check judges must have the shape the API gives it, or the
+ * answer is unreadable; a rule of a type the check does not know only adds a restriction and is
+ * passed over. Any answer the check cannot read is `settings_unreadable`, and then nothing else is
+ * judged.
  */
 export function judgeQueueSettings(
   answers: QueueSettingsAnswers,
   repository: string,
   target: string,
+  workflow: string = GATE_WORKFLOW,
 ): QueueSettingsReport {
   const unreadable = (read: 'repository' | 'rules' | 'ruleset', ruleset?: number) => ({
     repository,
@@ -187,9 +207,14 @@ export function judgeQueueSettings(
   const repositoryId = answers.repository.id;
   const rules = answers.rules;
   if (!Array.isArray(rules) || rules.length >= RULES_PAGE) return unreadable('rules');
-  for (const rule of rules)
+  for (const rule of rules) {
     if (!isObject(rule) || typeof rule.type !== 'string' || !isId(rule.ruleset_id))
       return unreadable('rules');
+    if (WITH_PARAMETERS.includes(rule.type) && !isObject(rule.parameters))
+      return unreadable('rules');
+    if (WITHOUT_PARAMETERS.includes(rule.type) && Object.hasOwn(rule, 'parameters'))
+      return unreadable('rules');
+  }
   const typed = rules as readonly Json[];
   const ids = rulesetIds(typed);
   for (const id of ids) {
@@ -214,11 +239,16 @@ export function judgeQueueSettings(
   }
 
   const workflows: RequiredWorkflow[] = [];
-  const workflowRules = of('workflows');
-  if (workflowRules.length === 0) problems.push({ code: 'required_workflow_missing' });
-  for (const rule of workflowRules) {
-    const entries = isObject(rule.parameters) ? rule.parameters.workflows : undefined;
+  for (const rule of of('workflows')) {
+    const parameters = rule.parameters as Json;
+    const entries = parameters.workflows;
     if (!Array.isArray(entries) || entries.length === 0) return unreadable('rules');
+    // An exemption on creation lets a newly created target branch take changes without the
+    // required workflow.
+    const exempt = parameters.do_not_enforce_on_create;
+    if (typeof exempt !== 'boolean') return unreadable('rules');
+    if (exempt)
+      problems.push({ code: 'required_workflow_exempt', ruleset: rule.ruleset_id as number });
     for (const entry of entries) {
       if (
         !isObject(entry) ||
@@ -244,11 +274,15 @@ export function judgeQueueSettings(
         });
     }
   }
+  // The gate's own workflow must be among the bound entries; another required workflow does not
+  // stand in for it.
+  if (!workflows.some((entry) => entry.path === workflow))
+    problems.push({ code: 'required_workflow_missing', path: workflow });
 
   const checks: { context: string; app: number | null }[] = [];
   const notes: QueueSettingsNote[] = [];
   for (const rule of of('required_status_checks')) {
-    const required = isObject(rule.parameters) ? rule.parameters.required_status_checks : undefined;
+    const required = (rule.parameters as Json).required_status_checks;
     if (!Array.isArray(required)) return unreadable('rules');
     for (const entry of required) {
       if (!isObject(entry) || typeof entry.context !== 'string' || !CONTEXT.test(entry.context))
