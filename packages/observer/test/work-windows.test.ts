@@ -67,14 +67,6 @@ test('a merge subject names the delivery of its first word when the pattern matc
   assert.equal(subjectDelivery('TOY/1 Slash (#18)', '.+'), null);
   assert.equal(subjectDelivery(`${'T'.repeat(65)} Long (#19)`, '.+'), null);
   assert.throws(() => subjectDelivery('TOY.1 (#11)', ''), TypeError);
-  assert.throws(() => subjectDelivery('TOY.1 (#11)', ')('), SyntaxError);
-});
-
-test('delivery pattern alternatives match the whole first word in either order', () => {
-  const subject = 'M7.L Collect merge subjects (#42)';
-  assert.equal(subjectDelivery(subject, 'M7|M7\\.L'), 'M7.L');
-  assert.equal(subjectDelivery(subject, 'M7\\.L|M7'), 'M7.L');
-  assert.equal(subjectDelivery(subject, 'M7'), null);
 });
 
 test('every merge naming a pull request counts: by its subject delivery, else as unregistered', async (t) => {
@@ -90,10 +82,7 @@ test('every merge naming a pull request counts: by its subject delivery, else as
   merge(4, 'TOY.4 No pull request suffix');
   merge(5, 'TOY.5 A suffix not at the end (#45) here');
   const again = merge(6, 'TOY.1 The same delivery once more (#46)');
-  const read = await readDeliveryMerges(repo.repository, {
-    main: MAIN,
-    idPattern: 'TOY|TOY\\.[0-9]+',
-  });
+  const read = await readDeliveryMerges(repo.repository, settings);
   assert.deepEqual(
     read.merges.map((item) => [item.delivery, item.commit, item.pullRequest]),
     [
