@@ -42,6 +42,13 @@ const read = (path: string) =>
 
 /** The queue gate's shadow: it exists only while a new wrapper version is added and not switched. */
 const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
+/**
+ * Paths review.required names before the pull request that adds them lands: a rule pull request
+ * names a new protected file first (row M7.5p names the confirmation's schema, which row M7.5a
+ * adds). Each is named and must not exist yet, so the pull request that adds the file also empties
+ * this list.
+ */
+const PENDING_PATHS: readonly string[] = ['packages/schema/verify-plan-approval-v2.schema.json'];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
@@ -288,11 +295,18 @@ test("review.required covers every shipped package's code and the enforcing tool
     QUEUE_GATE_SHADOW,
   ])
     assert.ok(paths.includes(path), path);
-  // Every named path exists but the shadow, which exists only between the pull request that adds
-  // a new wrapper version and the one that switches to it; no prefix reaches a test folder or the
-  // docs.
+  // A pending path is named and does not exist yet: once it exists the test fails until the list
+  // drops it, so the list cannot outlive the file it waits for.
+  for (const path of PENDING_PATHS) {
+    assert.ok(paths.includes(path), path);
+    assert.ok(!existsSync(join(root, path)), path);
+  }
+  // Every named path exists but the pending ones and the shadow, which exists only between the pull
+  // request that adds a new wrapper version and the one that switches to it; no prefix reaches a
+  // test folder or the docs.
   for (const path of paths) {
-    if (path !== QUEUE_GATE_SHADOW) assert.ok(existsSync(join(root, path)), path);
+    if (path !== QUEUE_GATE_SHADOW && !PENDING_PATHS.includes(path))
+      assert.ok(existsSync(join(root, path)), path);
     const parts = path.split('/');
     assert.ok(!parts.includes('test') && parts[0] !== 'docs', path);
   }
