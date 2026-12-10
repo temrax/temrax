@@ -80,19 +80,31 @@ head are its parents. Beyond version 1's rules:
 the base's approval store. `temrax verify confirmation` answers whether one is stored for a subject
 and a contract digest; the gate launcher asks it before the enqueue (row M7.5c).
 
+**The confirmation binds the selection; the server binds its own environment** (owner decision
+2026-12-10, variant C, REQ-VERIFY-020 and REQ-VERIFY-024 as amended). A confirmation made on the
+architect's host names that host's environment profile and counts the cases there; neither carries
+over. The server's plan, its approval and its green record name the server's own profile, and V's
+run checks its environment against that binding before each dispatch, as every run does.
+
 **The server's reading of a confirmation** (`@temrax/verify`, row M7.5b2). Two pure functions take
 a confirmation as stored (the version-2 approval with the scaffold and base plan it names) and the
 server's plan for the group commit (its scaffold and the base plan that scaffold names). Records that
 do not belong together (an approval that does not name the scaffold or base plan given with it, or a
 scaffold whose binding differs from the approval's; a server scaffold that does not name its base
-plan) refuse with `invalid_plan`. Neither reads Git or a store; the queue run's use of them comes
-with row M7.6.
+plan) refuse with `invalid_plan`. Neither reads Git or a store; the queue run applies them twice,
+in P before V and in G after it (row M7.6a, below).
 
 - `correspondence(confirmed, server, head)` (REQ-VERIFY-024): `corresponds` when the server's binding
   names the confirmed subject's base and tree, `head` is the subject's pull request head, and the
-  server's scaffold equals the confirmed scaffold in every field but `binding.head`, the merge
-  commit it names. Otherwise `differs` with the first field that does not hold, in this order:
-  `base`, `tree`, `head`, `scaffold`.
+  selection is the same: the server's scaffold equals the confirmed scaffold in every field but the
+  merge commit its binding names, the environment profile and the case inventory. So the binding's
+  base, tree, package, contract and base plan, and the groups with their steps, fixed flags and
+  members are equal; the decisions are the confirmation's own, which the server approval carries
+  unchanged. The base plan is compared whole: it is computed from Git's objects and the
+  configuration at the base alone, and its commands name tools and repository-relative folders,
+  never a tool path or a host value, so the same base and tree give the same base plan on every
+  platform. Otherwise `differs` with the first field that does not hold, in this order: `base`,
+  `tree`, `head`, `selection`.
 - `transferConfirmation(confirmed, server)` (REQ-VERIFY-020, decision D-7), for another tree:
   `configuration_changed` when the base plans name another configuration digest or another stack
   adapter (name or version), checked first; else `transfers` when every condition below holds, and
@@ -101,13 +113,42 @@ with row M7.6.
   2. `groups_changed`: the same group identities;
   3. `members_changed`: the same members in each group;
   4. `fixed_changed`: the same fixed obligations, the identities of the base plans' fixed steps;
-  5. `contract_changed`: the same contract head digest;
-  6. `profile_changed`: the same environment profile digest.
+  5. `contract_changed`: the same contract head digest.
 
+  The environment profile is no condition: the server binds its own.
   With nothing excluded every group runs, so a base move with test impact can deselect nothing; the
   case inventory may differ, and growth is checked after the run. The confirmation decides what is
   selected, not how a step runs: a non-fixed step whose command changed but whose members are the
   same transfers; a command moved by a selection rule or the adapter is `configuration_changed`.
+
+**The server plan in the queue run** (`@temrax/verify`, row M7.6a;
+[queue gate](queue-gate.md), "Trust boundaries of G and V"). Pure functions but the first:
+
+- `writeReadOnlyTree(target, commit, folder)` writes the regular files of a commit's tree from Git's
+  objects into a new folder, byte for byte, with Git in verification's environment; no checkout
+  runs, so no filter, smudge, attribute, line-end conversion or LFS applies. A symbolic link, a
+  gitlink or a path that could leave the folder refuses (`tree_entry_refused`), and so does a folder
+  that exists with anything in it (`folder_not_empty`), before anything is written.
+- `chooseConfirmation(stored, { base, head, contract }, isAncestor)`: of the version-2 approvals
+  for the pull request head and contract, the one whose subject base is the run's base B; else the
+  newest whose base is an ancestor of B, ties by digest; never one whose base is no ancestor.
+- `planServerRun(confirmed, { binding, basePlan })`: P's decision before V. `run` with the path
+  (`correspondence` when the server's binding names the confirmed base and tree, else `transfer`),
+  the groups and the obligations: the confirmed groups that run on the correspondence path, every
+  group on the transfer path. On the confirmed tree the correspondence test decides before V: another
+  selection or pull request head is `confirmation_stale` (`selection_changed`, `head_changed`); a
+  transfer condition that does not hold is
+  `confirmation_stale` with it, before any case is counted; a moved rule is
+  `configuration_changed`.
+- `serverApproval(confirmed, scaffold, { head, plannedAt })`: the approval V runs under, derived
+  and never stored by a person: a version-2 approval of the server scaffold with the confirmation's
+  mode, approver, decisions and growth decision, approved at `plannedAt`. Its subject is the
+  server's: the base and tree of the server's binding and the pull request head `head`, since a
+  version-2 approval's binding names its subject's base and tree. A confirmation for another head
+  is then stale in the correspondence test (`head`). A growth basis
+  that named the confirmed scaffold names the server scaffold. V derives it from the scaffold of the
+  cases it counted; G derives it again from P's plan and V's case inventory and compares the
+  digests. Decisions for other groups than the scaffold's refuse with `invalid_plan`.
 
 ## Configuration version 4
 

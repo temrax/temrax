@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CI record: Verify plan of the queue run, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "ci-verify-plan" },
+    "repository": { "$ref": "#/$defs/repository" },
+    "run": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" },
+        "attempt": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      },
+      "required": ["id", "attempt"],
+      "additionalProperties": false
+    },
+    "workflow": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/\\.github/workflows/[A-Za-z0-9._-]{1,100}\\.ya?ml@refs/heads/[A-Za-z0-9._/-]{1,200}$"
+        },
+        "sha": { "$ref": "#/$defs/commit" }
+      },
+      "required": ["ref", "sha"],
+      "additionalProperties": false
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "base": { "$ref": "#/$defs/commit" },
+        "head": { "$ref": "#/$defs/commit" },
+        "group": { "$ref": "#/$defs/commit" },
+        "tree": { "$ref": "#/$defs/commit" },
+        "pullRequest": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      },
+      "required": ["base", "head", "group", "tree", "pullRequest"],
+      "additionalProperties": false
+    },
+    "pin": {
+      "type": "object",
+      "properties": {
+        "tag": { "type": "string", "pattern": "^pin-[1-9][0-9]{0,8}$" },
+        "commit": { "$ref": "#/$defs/commit" }
+      },
+      "required": ["tag", "commit"],
+      "additionalProperties": false
+    },
+    "plannedAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\\.[0-9]{1,3})?Z$"
+    },
+    "binding": {
+      "type": "object",
+      "properties": {
+        "head": { "$ref": "#/$defs/commit" },
+        "tree": { "$ref": "#/$defs/commit" },
+        "base": { "$ref": "#/$defs/commit" },
+        "package": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$" },
+        "contract": { "$ref": "#/$defs/digest" },
+        "profile": { "$ref": "#/$defs/digest" },
+        "basePlan": { "$ref": "#/$defs/digest" }
+      },
+      "required": ["head", "tree", "base", "package", "contract", "profile", "basePlan"],
+      "additionalProperties": false
+    },
+    "confirmation": { "$ref": "#/$defs/digest" },
+    "path": { "enum": ["correspondence", "transfer"] },
+    "groups": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._@/-]{0,199}$" }
+    },
+    "obligations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/digest" }
+    },
+    "records": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "items": { "$ref": "#/$defs/digest" }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "repository",
+    "run",
+    "workflow",
+    "subject",
+    "pin",
+    "plannedAt",
+    "binding",
+    "confirmation",
+    "path",
+    "groups",
+    "obligations",
+    "records"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.\\.?$)[A-Za-z0-9._-]{1,100}$"
+    },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

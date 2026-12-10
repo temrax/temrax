@@ -8,15 +8,24 @@
 import { execFile } from 'node:child_process';
 import { lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import { ghCommand } from '@temrax/ci-github-actions';
+import {
+  actionsApi,
+  collectPlanArtifacts,
+  collectVerifyArtifacts,
+  ghCommand,
+} from '@temrax/ci-github-actions';
+import { CiRefusal } from '@temrax/core/ci';
 import { AdapterRefusal } from '@temrax/core/vcs';
 import {
   judgeQueueRun,
+  judgeServerVerify,
   QueueRunSeamRefusal,
   recordTipsOf,
   type EntryRead,
   type GateInput,
   type QueueRunAnswer,
+  type QueueRunInput,
+  type RunContext,
 } from '@temrax/gate';
 import { canonicalGovernanceText } from '@temrax/schema/governance';
 import {
@@ -64,9 +73,19 @@ export const GATE_QUEUE_RUN_OPTIONS = {
   '--out': 'value',
   '--gh': 'value',
   '--git': 'value',
+  // Stage 1b: the digest of P's manifest (P's job output), the workflow and the pin of the run.
+  // Without `--plan-digest` the run planned no V and verify stays missing.
+  '--plan-digest': 'value',
+  '--workflow-ref': 'value',
+  '--workflow-sha': 'value',
+  '--pin-tag': 'value',
+  '--pin-commit': 'value',
 } as const;
 
 const COMMIT = /^[0-9a-f]{40}$/u;
+const DIGEST = /^[0-9a-f]{64}$/u;
+const WORKFLOW_REF = /^[A-Za-z0-9._/@-]{1,512}$/u;
+const PIN_TAG = /^pin-[1-9][0-9]{0,5}$/u;
 const COUNT = /^[1-9][0-9]{0,15}$/u;
 const PREFIX = /^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*\/?$/u;
 const MAX_PREFIXES = 64;
@@ -90,6 +109,12 @@ interface Run {
   readonly out: string;
   readonly gh: string;
   readonly git: string;
+  /** What G needs to judge V (stage 1b); `null` when the run planned no V. */
+  readonly verify: {
+    readonly planDigest: string;
+    readonly workflow: { readonly ref: string; readonly sha: string };
+    readonly pin: { readonly tag: string; readonly commit: string };
+  } | null;
 }
 
 function commitValue(options: ParsedOptions, name: string): string {
@@ -136,6 +161,35 @@ function outFolder(host: Host, options: ParsedOptions): string {
   return out;
 }
 
+function matchingValue(options: ParsedOptions, name: string, pattern: RegExp, what: string) {
+  const value = requiredValue(options, name);
+  if (!pattern.test(value)) throw new CliRefusal('invalid_option', `option ${name} takes ${what}`);
+  return value;
+}
+
+/** The options of G's judgement of V: all of them with `--plan-digest`, none without it. */
+function verifyOf(options: ParsedOptions): Run['verify'] {
+  const named = ['--workflow-ref', '--workflow-sha', '--pin-tag', '--pin-commit'].filter(
+    (name) => options.value(name) !== undefined,
+  );
+  if (options.value('--plan-digest') === undefined) {
+    if (named.length > 0)
+      throw new CliRefusal('invalid_option', `option ${named[0]} needs --plan-digest`);
+    return null;
+  }
+  return {
+    planDigest: matchingValue(options, '--plan-digest', DIGEST, 'a SHA-256 digest'),
+    workflow: {
+      ref: matchingValue(options, '--workflow-ref', WORKFLOW_REF, 'a workflow ref'),
+      sha: commitValue(options, '--workflow-sha'),
+    },
+    pin: {
+      tag: matchingValue(options, '--pin-tag', PIN_TAG, 'a pin tag'),
+      commit: commitValue(options, '--pin-commit'),
+    },
+  };
+}
+
 function runOf(host: Host, options: ParsedOptions): Run {
   const remote = requiredValue(options, '--remote');
   try {
@@ -156,6 +210,44 @@ function runOf(host: Host, options: ParsedOptions): Run {
     out: outFolder(host, options),
     gh: hostPath(host, requiredValue(options, '--gh'), '--gh'),
     git: gitExecutable(host, options),
+    verify: verifyOf(options),
+  };
+}
+
+/**
+ * G's judgement of V from the artifacts of its own run: P's plan, bound by the digest of its
+ * manifest, and V's artifact of this attempt. A listing or download the platform refuses reads as
+ * an unreadable artifact: verify stays missing.
+ */
+function serverVerify(
+  run: Run,
+  verify: NonNullable<Run['verify']>,
+  runner: Parameters<typeof actionsApi>[1],
+): NonNullable<QueueRunInput['serverVerify']> {
+  return async (subject) => {
+    const api = actionsApi(run.name, runner);
+    const target = { id: String(run.id), head: run.group };
+    const context: RunContext = {
+      repository: run.name,
+      run: { id: String(run.id), attempt: run.attempt },
+      workflow: verify.workflow,
+      subject: {
+        base: run.base,
+        head: subject.head,
+        group: run.group,
+        tree: subject.tree,
+        pullRequest: subject.pullRequest,
+      },
+      pin: verify.pin,
+    };
+    try {
+      const plans = await collectPlanArtifacts(api, target);
+      const artifacts = await collectVerifyArtifacts(api, target);
+      return judgeServerVerify(context, verify.planDigest, plans, artifacts);
+    } catch (error) {
+      if (error instanceof CiRefusal) return { status: 'refused', code: 'artifact_unreadable' };
+      throw error;
+    }
   };
 }
 
@@ -259,6 +351,15 @@ function lazyViews(
 
 const shown = (value: unknown) => `\`${String(value)}\``;
 
+function verifyText(verify: QueueRunAnswer['verify']): string {
+  if (verify === null) return 'not planned';
+  if (verify.status === 'verified') return `verified, green record ${shown(verify.green)}`;
+  if (verify.status === 'refused') return `refused: ${shown(verify.code)}`;
+  if (verify.status === 'confirmation_stale')
+    return `the confirmation does not hold: ${shown(verify.detail)}`;
+  return 'failed: no green record';
+}
+
 function entryText(read: EntryRead | null): string {
   if (read === null) return 'not read';
   if (read.outcome === 'current')
@@ -290,6 +391,7 @@ function renderQueueRunReport(answer: QueueRunAnswer, run: Run): string {
   lines.push(
     `- Contract chosen for H: ${answer.contract === null ? 'none' : shown(answer.contract)}`,
   );
+  lines.push(`- Verify in the run: ${verifyText(answer.verify)}`);
   lines.push(`- Judgements: ${answer.judgements}`);
   const views = answer.decision?.unknownValidity ?? [];
   if (views.length > 0) {
@@ -346,6 +448,7 @@ function outputLine(answer: QueueRunAnswer, run: Run, exit: ExitCode): Record<st
             disclosures: decision.record.disclosures,
             required: decision.record.required,
           },
+    verify: answer.verify,
     reasons: answer.reasons,
     // Each record whose validity is unknown, with the step that failed and its own message.
     views: answer.decision?.unknownValidity ?? [],
@@ -365,10 +468,8 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
   try {
     const git = await ownRepository(run, folder);
     const home = join(folder, 'home');
-    const queue = githubQueue({
-      repository: run.name,
-      runner: host.github?.(run.gh) ?? ghCommand({ program: run.gh }),
-    });
+    const runner = host.github?.(run.gh) ?? ghCommand({ program: run.gh });
+    const queue = githubQueue({ repository: run.name, runner });
     const answer = await judgeQueueRun({
       git,
       repository: run.name,
@@ -387,6 +488,7 @@ export async function gateQueueRun(argv: readonly string[], host: Host): Promise
         }),
       listRecords: (refs) => seam(() => listRemoteTips(git, run.remote, refs)),
       viewOf: lazyViews(host, places, git, run.base),
+      ...(run.verify === null ? {} : { serverVerify: serverVerify(run, run.verify, runner) }),
     });
     const exit = EXITS[answer.outcome];
     const line = JSON.stringify(outputLine(answer, run, exit));

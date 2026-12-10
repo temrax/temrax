@@ -45,14 +45,11 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
 /**
  * Paths review.required names before the pull request that adds them lands: a rule pull request
  * names a new protected file first (row M7.5p named the confirmation's schema, which row M7.5a
- * added; row M7.6p names the two manifests of the queue run's verify jobs, which row M7.6a2 adds).
+ * added; row M7.6p named the two manifests of the queue run's verify jobs, which row M7.6a2 added).
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
-const PENDING_PATHS: readonly string[] = [
-  'packages/schema/ci-verify-plan-v1.schema.json',
-  'packages/schema/ci-verify-run-v1.schema.json',
-];
+const PENDING_PATHS: readonly string[] = [];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));

@@ -166,6 +166,17 @@ export interface PlanInput {
   readonly profile: Profile;
   readonly profileDigest: string;
   readonly places: VerifyPlaces;
+  /**
+   * The commit to plan; the checkout's `HEAD` when absent. The queue run's P plans the group commit
+   * in the records repository, whose `HEAD` is something else.
+   */
+  readonly head?: string;
+  /**
+   * The folder the stack adapter reads, when it is not the candidate's work tree: P's read-only work
+   * tree of the group commit (`writeReadOnlyTree`), which is no Git work tree. Git facts are still
+   * read from `candidate`.
+   */
+  readonly checkout?: string;
 }
 
 const refusals = [VerifyRefusal, ConfigRefusal];
@@ -263,12 +274,15 @@ export async function planCandidate(input: PlanInput): Promise<PlannedChange> {
   const { candidate, base, host } = input;
   const configuration = await checkedBase(candidate, base);
   await checkBoundContract(candidate, configuration, input.contract);
-  const head = await resolveCommit(candidate, 'HEAD');
-  if (head === null) throw new PlanStopped('head_unresolved');
+  const head = await resolveCommit(candidate, input.head ?? 'HEAD');
+  if (head === null || (input.head !== undefined && head !== input.head))
+    throw new PlanStopped('head_unresolved');
   const settings = configuration.settings;
   const checks = [...(settings.stack.checks ?? [])];
   const tree = await treeOf(candidate, head);
-  const adapter = installedAdapter(host, candidate, configuration, tree, input);
+  const reader =
+    input.checkout === undefined ? candidate : { ...candidate, repository: input.checkout };
+  const adapter = installedAdapter(host, reader, configuration, tree, input);
   const planned = await planChange({
     adapter,
     base,

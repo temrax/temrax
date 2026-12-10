@@ -29,3 +29,10 @@ export {
   type ServiceContainer,
   type WorkflowVariables,
 } from './template.ts';
+export {
+  collectPlanArtifacts,
+  collectVerifyArtifacts,
+  planArtifactPrefix,
+  verifyArtifactPrefix,
+  type CollectedArtifact,
+} from './run-artifacts.ts';

@@ -433,6 +433,7 @@ test('no force switch exists', () => {
   assert.deepEqual(Object.keys(gate).sort(), [
     'QueueRunSeamRefusal',
     'ValidityFailureError',
+    'admitVerifyRun',
     'checkGrowth',
     'checkPublishedRecords',
     'classifyChange',
@@ -444,6 +445,9 @@ test('no force switch exists', () => {
     'judgeDelivery',
     'judgeGate',
     'judgeQueueRun',
+    'judgeServerVerify',
+    'judgeVerifyRun',
+    'planArtifactName',
     'publishedKinds',
     'publishedRefs',
     'reasonCodes',
@@ -451,6 +455,8 @@ test('no force switch exists', () => {
     'renderGateReport',
     'snapshotRefs',
     'surfaceImages',
+    'verifyArtifactName',
+    'verifyInputOf',
     'writeAcceptance',
     'writeContractChoice',
   ]);

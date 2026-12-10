@@ -89,6 +89,11 @@ export interface GateInput {
   readonly green: string | null;
   /** The sources of verify's recheck; `null` only without a green record, as in a queue run. */
   readonly verification: RecheckSources | null;
+  /**
+   * The queue run's verify input from G's judgement of V (`verifyInputOf`), in place of a green
+   * record and its recheck (stage 1b); absent everywhere else.
+   */
+  readonly verified?: VerifyInput | null;
   /** The router's view of a pair, built under today's release rules; throws when it cannot. */
   viewOf(pair: { readonly base: string; readonly head: string }): Promise<PairView>;
 }
@@ -344,7 +349,10 @@ async function judgeAndWrite(input: GateInput): Promise<GateAnswer> {
   const contract: ContractInput = await reading('verify_refused', () =>
     deliveryContract(git, config, input.contract),
   );
-  const verify = await readVerify(input, configuration.settings.git.approvalRef);
+  const verify =
+    input.verified !== undefined
+      ? input.verified
+      : await readVerify(input, configuration.settings.git.approvalRef);
   const { changed, tree, headTree } = await reading('git_failed', async () => {
     await commitOf(git, 'head', subject.head);
     await commitOf(git, 'merge', subject.merge);

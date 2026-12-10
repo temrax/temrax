@@ -63,6 +63,7 @@ import {
 } from './verify-marker.ts';
 import { CI_SHARD, CI_SHARD_OPTIONS, ciShard } from './verify-ci-shard.ts';
 import { confirm } from './verify-confirm.ts';
+import { verifyQueueRun } from './verify-queue-run.ts';
 import {
   countInventory,
   obligationsOf,
@@ -98,6 +99,16 @@ const APPROVING: OptionSpec = {
 /** The read-only operation that answers whether a confirmation is stored. */
 export const CONFIRMATION = 'confirmation';
 
+/** A run attempt: a positive whole number. */
+function attemptOf(value: string): number {
+  if (!/^[1-9][0-9]{0,8}$/u.test(value))
+    throw new CliRefusal('invalid_option', 'option --attempt takes a positive whole number');
+  return Number(value);
+}
+
+/** Job V of the queue run (stage 1b, row M7.6a). */
+export const QUEUE_RUN = 'queue-run';
+
 /** The operations of `temrax verify` and the options each takes. */
 export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
   plan: { ...SHARED },
@@ -113,6 +124,15 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--git': 'value',
   },
   run: { ...SHARED, '--approval': 'value' },
+  // Job V of the queue run: P's plan artifact in, V's artifact out (stage 1b).
+  [QUEUE_RUN]: {
+    '--repository': 'value',
+    '--plan': 'value',
+    '--out': 'value',
+    '--attempt': 'value',
+    '--git': 'value',
+    '--node': 'value',
+  },
   // The aggregate run of the window `--base`..HEAD, on the owner's assignment of exactly that window.
   aggregate: { ...SHARED, '--approval': 'value', '--assign-candidate': 'value' },
   ...MARKER_OPERATIONS,
@@ -447,6 +467,54 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
   if (isMarkerOperation(name)) return verifyMarker(host, name, options);
   if (name === CI_SHARD) return ciShard(host, options);
   if (name === CONFIRMATION) return confirmationStatus(host, options);
+  if (name === QUEUE_RUN) {
+    const node = toolPath(host, options, '--node') ?? host.node;
+    const tools = new Map<string, ToolCommand>([['node', { executable: node, args: [] }]]);
+    return verifyQueueRun(
+      host,
+      {
+        repository: hostPath(host, requiredValue(options, '--repository'), '--repository'),
+        git: gitExecutable(host, options),
+        planFolder: hostPath(host, requiredValue(options, '--plan'), '--plan'),
+        out: hostPath(host, requiredValue(options, '--out'), '--out'),
+        attempt: attemptOf(requiredValue(options, '--attempt')),
+        tools,
+      },
+      async (runHost, request) => {
+        let last: string | null = null;
+        const capturing: Host = {
+          ...runHost,
+          write(text: string) {
+            last = text;
+            runHost.write(text);
+          },
+        };
+        const exit = await verifyOperation(
+          capturing,
+          {
+            operation: 'run',
+            repository: request.repository,
+            git: request.git,
+            base: request.base,
+            contract: request.contract,
+            tools: request.tools,
+            approving: null,
+            approval: request.approval,
+            assigned: null,
+            head: null,
+          },
+          null,
+        );
+        let parsed: Record<string, unknown> | null = null;
+        try {
+          parsed = last === null ? null : (JSON.parse(last) as Record<string, unknown>);
+        } catch {
+          parsed = null;
+        }
+        return { exit, line: parsed };
+      },
+    );
+  }
   const operation = name as Operation;
   const request = verifyRequest(host, operation, options);
   if (operation !== 'confirm') return verifyOperation(host, request, null);

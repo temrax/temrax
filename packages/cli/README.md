@@ -303,6 +303,10 @@ temrax gate accept --repository <bare repository> --repository-name <owner/name>
             [--vcs github --gh <file>]
 temrax gate records --repository <records repository> --repository-name <owner/name>
             --pull-request <n> --base <commit> --head <commit> --contract <file> [--git <file>]
+temrax gate queue-plan --repository <records repository> --repository-name <owner/name>
+            --pull-request <n> --base <B> --head <H> --group <Q> --contract <file>
+            --run-id <id> --attempt <n> --workflow-ref <ref> --workflow-sha <commit>
+            --pin-tag <pin-n> --pin-commit <commit> --out <folder> [--git <file>] [--node <file>]
 ```
 
 The merge path of single-user mode ([design note](../../docs/design/gate-command.md)).
@@ -337,6 +341,15 @@ ref with its tip and pushes nothing; the caller publishes exactly those tips. A 
 contract store does not hold, another contract for a head that has a choice, and every refusal of
 the check exit 1 with `outcome: refused` and the `reason` (`code`, `ref`, `detail`); 0 is `checked`
 with `choice`, `tips` and `counts`; 3 a refusal of the command line, the base or the head.
+
+`gate queue-plan` is job P of the merge queue run in stage 1b, and `gate queue-run` with its stage
+1b options job G ([design note](../../docs/design/queue-gate.md), "Trust boundaries of G and V").
+P chooses the architect's confirmation for `--head` from the approval store at `--base`, plans
+the group commit `--group` from a read-only work tree of it, executing none of its files, and
+writes `--out`, which must not exist: `manifest.json` (`ci-verify-plan`) and the records it
+carries as `evidence/<sha256>`. Exit 0 is `planned` with the path, the confirmation, the number of
+obligations and `manifest`, the digest of the manifest's bytes; exit 1 is `unplanned` with the
+reason, and nothing is written.
 
 `gate accept` runs only at a terminal. It shows the head, its tree, the contract and the images of
 the named surfaces, and the approver types the account. The record is written only for an account
@@ -524,6 +537,8 @@ temrax verify recheck --repository <dir> --base <commit> --green <digest> [--git
 temrax verify aggregate-status  --repository <dir> --base <commit> [--git <file>]
 temrax verify aggregate-release --repository <dir> --base <commit> --run <run> [--git <file>]
 temrax verify --ci-shard --ci-out <folder name> [--git <file>]
+temrax verify queue-run --repository <dir> --plan <folder> --out <folder> --attempt <n>
+                      [--git <file>] [--node <file>]
 tools: [--git <file>] [--node <file>] [--python <file>] [--playwright <file>]
 ```
 
@@ -559,6 +574,15 @@ approval is stored for exactly this base, head, the merge's tree and the contrac
 
 A store with a record the reader refuses, or a commit that does not resolve, is a refusal
 (`verify_refused`), never `confirmation_missing`. It is the question the gate launcher asks before the enqueue, from a later row on.
+
+**The queue run's V (stage 1b).** `queue-run` is job V of the merge queue run. `--repository` is
+its checkout of the group commit (`checkout_mismatch` otherwise), `--plan` P's artifact folder of
+the same run (`plan_unreadable` for a manifest or record that does not read, or a record not under
+its digest), `--attempt` V's own attempt of the run. It counts the cases, builds the scaffold,
+derives the server approval, stores both in the checkout's approval store, runs P's obligations as
+`run` does, and writes `--out`: `manifest.json` (`ci-verify-run`) and the green record, step
+records and dispatches as `evidence/<sha256>`. Exit 0 is `ran` with the green record's digest;
+exit 1 is `failed` with the reason, and the manifest names no green record.
 
 Every rule comes from `temrax.config.json` at the base, read through Git (claim 11): the stack
 adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect

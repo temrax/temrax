@@ -1,0 +1,134 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CI record: Verify run manifest, version 1",
+  "type": "object",
+  "properties": {
+    "schemaVersion": { "const": 1 },
+    "kind": { "const": "ci-verify-run" },
+    "repository": { "$ref": "#/$defs/repository" },
+    "run": {
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "pattern": "^[1-9][0-9]{0,15}$" },
+        "attempt": { "type": "integer", "minimum": 1, "maximum": 1000 }
+      },
+      "required": ["id", "attempt"],
+      "additionalProperties": false
+    },
+    "workflow": {
+      "type": "object",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9-]{1,39}/[A-Za-z0-9._-]{1,100}/\\.github/workflows/[A-Za-z0-9._-]{1,100}\\.ya?ml@refs/heads/[A-Za-z0-9._/-]{1,200}$"
+        },
+        "sha": { "$ref": "#/$defs/commit" }
+      },
+      "required": ["ref", "sha"],
+      "additionalProperties": false
+    },
+    "subject": {
+      "type": "object",
+      "properties": {
+        "base": { "$ref": "#/$defs/commit" },
+        "head": { "$ref": "#/$defs/commit" },
+        "group": { "$ref": "#/$defs/commit" },
+        "tree": { "$ref": "#/$defs/commit" },
+        "pullRequest": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+      },
+      "required": ["base", "head", "group", "tree", "pullRequest"],
+      "additionalProperties": false
+    },
+    "pin": {
+      "type": "object",
+      "properties": {
+        "tag": { "type": "string", "pattern": "^pin-[1-9][0-9]{0,8}$" },
+        "commit": { "$ref": "#/$defs/commit" }
+      },
+      "required": ["tag", "commit"],
+      "additionalProperties": false
+    },
+    "plan": {
+      "type": "object",
+      "properties": {
+        "basePlan": { "$ref": "#/$defs/digest" },
+        "serverApproval": { "$ref": "#/$defs/digest" },
+        "confirmation": { "$ref": "#/$defs/digest" },
+        "contract": { "$ref": "#/$defs/digest" },
+        "profile": { "$ref": "#/$defs/digest" }
+      },
+      "required": ["basePlan", "serverApproval", "confirmation", "contract", "profile"],
+      "additionalProperties": false
+    },
+    "obligations": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": { "$ref": "#/$defs/digest" }
+    },
+    "inventory": {
+      "type": "object",
+      "properties": {
+        "total": { "$ref": "#/$defs/count" },
+        "kinds": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "properties": {
+              "testKind": { "type": "string", "pattern": "^[a-z][a-z0-9-]{0,63}$" },
+              "cases": { "$ref": "#/$defs/count" }
+            },
+            "required": ["testKind", "cases"],
+            "additionalProperties": false
+          }
+        },
+        "groups": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "object",
+            "properties": {
+              "group": { "type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._@/-]{0,199}$" },
+              "cases": { "$ref": "#/$defs/count" }
+            },
+            "required": ["group", "cases"],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": ["total", "kinds", "groups"],
+      "additionalProperties": false
+    },
+    "green": { "oneOf": [{ "$ref": "#/$defs/digest" }, { "type": "null" }] },
+    "records": {
+      "type": "array",
+      "maxItems": 16384,
+      "items": { "$ref": "#/$defs/digest" }
+    }
+  },
+  "required": [
+    "schemaVersion",
+    "kind",
+    "repository",
+    "run",
+    "workflow",
+    "subject",
+    "pin",
+    "plan",
+    "obligations",
+    "inventory",
+    "green",
+    "records"
+  ],
+  "additionalProperties": false,
+  "$defs": {
+    "repository": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9]|-(?=[A-Za-z0-9])){0,38}/(?!\\.\\.?$)[A-Za-z0-9._-]{1,100}$"
+    },
+    "commit": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+    "digest": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "count": { "type": "integer", "minimum": 0, "maximum": 9007199254740991 }
+  }
+}

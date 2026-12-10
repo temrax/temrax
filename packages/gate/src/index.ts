@@ -33,6 +33,7 @@ export type {
   QueueRunInput,
   QueueRunReason,
   QueueRunReasonCode,
+  ServerVerifyView,
 } from './queue-run.ts';
 export {
   checkGrowth,
@@ -80,3 +81,18 @@ export type {
   SurfaceImage,
   VerifyInput,
 } from './types.ts';
+export {
+  admitVerifyRun,
+  judgeServerVerify,
+  judgeVerifyRun,
+  planArtifactName,
+  verifyArtifactName,
+  verifyInputOf,
+  type ExpectedPlan,
+  type PlanRecords,
+  type RunArtifact,
+  type RunContext,
+  type VerifyRunAdmission,
+  type VerifyRunJudgement,
+  type VerifyRunRefusalCode,
+} from './verify-run.ts';
