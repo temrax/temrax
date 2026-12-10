@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.D","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":["docs/delivery/self-hosting.md","docs/design/queue-gate.md"],"surfaces":[]}
