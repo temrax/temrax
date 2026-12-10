@@ -8,12 +8,19 @@ import { createHash } from 'node:crypto';
 import { cpSync, existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
-import { judgeVerifyRun, verifyArtifactName } from '@temrax/gate';
 import { parseCiRecord } from '@temrax/schema/ci';
+import { gitGovernanceStore } from '@temrax/verify';
 import { run } from '../src/cli.ts';
+import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
+import { writeZip } from '../../ci-github-actions/test/support/zip.ts';
+import { entry, queueAnswer, queuePlatform } from '../../vcs-github/test/support/queue-world.ts';
+import { ok } from '../../vcs-github/test/support/world.ts';
 import { APPROVE, verifyWorld, type VerifyWorld } from './support/verify.ts';
 import { gitPath } from './support/world.ts';
+
+const REPOSITORY = 'toy-owner/toy-repo';
+const WORKFLOW_REF = 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main';
 
 const git = (world: VerifyWorld, ...args: string[]) =>
   execFileSync(gitPath(), ['-C', world.repository, ...args], { encoding: 'utf8' }).trim();
@@ -44,7 +51,7 @@ function planLine(world: VerifyWorld, head: string, group: string, out: string):
     '--repository',
     world.repository,
     '--repository-name',
-    'toy-owner/toy-repo',
+    REPOSITORY,
     '--pull-request',
     '7',
     '--base',
@@ -60,7 +67,7 @@ function planLine(world: VerifyWorld, head: string, group: string, out: string):
     '--attempt',
     '1',
     '--workflow-ref',
-    'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main',
+    WORKFLOW_REF,
     '--workflow-sha',
     world.base,
     '--pin-tag',
@@ -126,6 +133,7 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   // P.
   const planFolder = join(world.root, 'plan');
   assert.equal(await run(planLine(world, head, group, planFolder), world.host), EXIT.passed);
+  const planDigest = world.line().manifest as string;
   // V, in a throwaway clone at the group commit.
   const checkout = join(world.root, 'v');
   execFileSync(gitPath(), ['clone', '--quiet', '--no-local', world.repository, checkout]);
@@ -140,6 +148,8 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
     plan,
     '--out',
     out,
+    '--attempt',
+    '1',
     '--git',
     gitPath(),
   ];
@@ -164,41 +174,121 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
     JSON.stringify(world.line()),
   );
   assert.equal(world.line().outcome, 'ran');
-  // G: P's plan and its records, V's artifact as the collection hands it over.
+  const green = world.line().green as string;
+  // G, through the queue-run command: the toy repository is the remote; GitHub answers the queue
+  // read and the run's artifact list with recorded answers, P's and V's folders as their archives.
+  git(world, 'update-ref', `refs/heads/gh-readonly-queue/main/pr-7-${world.base}`, group);
+  const records = { repository: world.repository, git: gitPath() };
   const plan = parseCiRecord(
     readFileSync(join(planFolder, 'manifest.json'), 'utf8'),
     'ci-verify-plan',
   );
-  const records = new Map(
-    readdirSync(join(planFolder, 'evidence')).map((name) => [
-      name,
-      readFileSync(join(planFolder, 'evidence', name), 'utf8'),
-    ]),
-  );
-  const artifact = {
-    name: verifyArtifactName(1),
-    content: {
-      manifest: readFileSync(join(vOut, 'manifest.json'), 'utf8'),
-      files: new Map(
-        readdirSync(join(vOut, 'evidence')).map((name) => [
-          name,
-          new Uint8Array(readFileSync(join(vOut, 'evidence', name))),
-        ]),
+  // The operator's choice of the contract for H. The toy contract is a version-1 head, which the
+  // published contract store does not take: the choice goes into its store directly, and the gate
+  // reports the contract as unknown. Only the verify part of the decision is judged here.
+  await gitGovernanceStore(records, 'contract-choice').add({
+    schemaVersion: 1,
+    kind: 'contract-choice',
+    repository: REPOSITORY,
+    pullRequest: 7,
+    head,
+    contract: plan.binding.contract,
+  });
+  const zipOf = (folder: string) =>
+    writeZip([
+      { name: 'manifest.json', bytes: new Uint8Array(readFileSync(join(folder, 'manifest.json'))) },
+      ...readdirSync(join(folder, 'evidence')).map((name) => ({
+        name: `evidence/${name}`,
+        bytes: new Uint8Array(readFileSync(join(folder, 'evidence', name))),
+      })),
+    ]);
+  const archives: Record<string, Uint8Array> = { '11': zipOf(planFolder), '12': zipOf(vOut) };
+  const listed = (name: string, id: string) => ({
+    id: Number(id),
+    name,
+    size_in_bytes: archives[id]!.length,
+    expired: false,
+    workflow_run: { id: 4711, head_sha: group },
+  });
+  const listing = JSON.stringify({
+    total_count: 2,
+    artifacts: [listed('temrax-plan-1', '11'), listed('temrax-verify-1', '12')],
+  });
+  const queue = queuePlatform(() =>
+    ok(
+      queueAnswer(
+        [
+          entry({
+            group: { commit: group, parents: [world.base] },
+            base: world.base,
+            pull: { number: 7, head },
+          }),
+        ],
+        world.base,
       ),
-    },
-  };
-  const context = {
-    repository: plan.repository,
-    run: plan.run,
-    workflow: plan.workflow,
-    subject: plan.subject,
-    pin: plan.pin,
-  };
-  const judged = judgeVerifyRun(context, plan, records, [artifact]);
-  assert.equal(judged.status, 'verified', JSON.stringify(judged));
-  // Its twin: the same artifact judged for another attempt of the run is missing.
-  assert.deepEqual(
-    judgeVerifyRun({ ...context, run: { ...context.run, attempt: 2 } }, plan, records, [artifact]),
-    { status: 'refused', code: 'artifact_missing' },
+    ),
   );
+  const requests: string[] = [];
+  const host: Host = {
+    ...world.host,
+    github: () => ({
+      run: async (args, input, limit) => {
+        const path = args.at(-1)!;
+        if (path.endsWith('/actions/runs/4711/artifacts?per_page=100')) {
+          requests.push('list');
+          return { exit: 0, stdout: new TextEncoder().encode(listing) };
+        }
+        const zip = /\/actions\/artifacts\/([0-9]+)\/zip$/u.exec(path);
+        if (zip !== null) {
+          requests.push(`archive ${zip[1]}`);
+          return { exit: 0, stdout: archives[zip[1]!]! };
+        }
+        return queue.runner.run(args, input, limit);
+      },
+    }),
+  };
+  const gLine = (digest: string, out: string) => [
+    'gate',
+    'queue-run',
+    '--remote',
+    world.repository,
+    '--repository-name',
+    REPOSITORY,
+    '--base',
+    world.base,
+    '--group',
+    group,
+    '--run',
+    '4711',
+    '--attempt',
+    '1',
+    '--out',
+    out,
+    '--gh',
+    join(world.root, 'gh-stand-in'),
+    '--git',
+    gitPath(),
+    '--enforcing',
+    'scripts/ci/',
+    '--plan-digest',
+    digest,
+    '--workflow-ref',
+    WORKFLOW_REF,
+    '--workflow-sha',
+    world.base,
+    '--pin-tag',
+    'pin-12',
+    '--pin-commit',
+    world.base,
+  ];
+  // The toy project's configuration is of version 4, so the gate's records check stops the run
+  // before a decision (`configuration_unsupported`); G's judgement of V comes first and is
+  // reported. How the decision counts it is the gate's queue run test (stage 1b).
+  await run(gLine(planDigest, join(world.root, 'g')), host);
+  const judged = world.line();
+  assert.deepEqual(judged.verify, { status: 'verified', green }, JSON.stringify(judged));
+  assert.deepEqual(requests, ['list', 'archive 11', 'list', 'archive 12']);
+  // Its twin: a plan digest that is not P's binds no V.
+  await run(gLine('f'.repeat(64), join(world.root, 'g-twin')), host);
+  assert.deepEqual(world.line().verify, { status: 'refused', code: 'plan_missing' });
 });

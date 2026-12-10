@@ -99,6 +99,13 @@ const APPROVING: OptionSpec = {
 /** The read-only operation that answers whether a confirmation is stored. */
 export const CONFIRMATION = 'confirmation';
 
+/** A run attempt: a positive whole number. */
+function attemptOf(value: string): number {
+  if (!/^[1-9][0-9]{0,8}$/u.test(value))
+    throw new CliRefusal('invalid_option', 'option --attempt takes a positive whole number');
+  return Number(value);
+}
+
 /** Job V of the queue run (stage 1b, row M7.6a). */
 export const QUEUE_RUN = 'queue-run';
 
@@ -122,6 +129,7 @@ export const VERIFY_OPERATIONS: Readonly<Record<string, OptionSpec>> = {
     '--repository': 'value',
     '--plan': 'value',
     '--out': 'value',
+    '--attempt': 'value',
     '--git': 'value',
     '--node': 'value',
   },
@@ -469,6 +477,7 @@ export async function verify(argv: readonly string[], host: Host): Promise<ExitC
         git: gitExecutable(host, options),
         planFolder: hostPath(host, requiredValue(options, '--plan'), '--plan'),
         out: hostPath(host, requiredValue(options, '--out'), '--out'),
+        attempt: attemptOf(requiredValue(options, '--attempt')),
         tools,
       },
       async (runHost, request) => {

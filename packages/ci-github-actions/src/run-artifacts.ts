@@ -10,6 +10,8 @@ import type { ActionsApi } from './github.ts';
 
 /** The name prefix of V's artifacts; the attempt follows (`temrax-verify-<attempt>`). */
 export const verifyArtifactPrefix = 'temrax-verify-';
+/** The name prefix of P's plan artifacts; the attempt follows (`temrax-plan-<attempt>`). */
+export const planArtifactPrefix = 'temrax-plan-';
 
 /** One artifact of V, as the gate's admission takes it. */
 export interface CollectedArtifact {
@@ -53,14 +55,34 @@ function contentOf(bytes: Uint8Array): CollectedArtifact['content'] {
  * prefix, each with its content or `unreadable`. A listing that refuses throws; the caller turns
  * that into its own refusal.
  */
-export async function collectVerifyArtifacts(
+export function collectVerifyArtifacts(
   api: ActionsApi,
   run: { readonly id: string; readonly head: string },
+): Promise<CollectedArtifact[]> {
+  return collectRunArtifacts(api, run, verifyArtifactPrefix);
+}
+
+/**
+ * The artifacts of run `run` whose names start with P's prefix, by the same rules. G binds the one
+ * it takes by the digest of its manifest, which P's job output names: V can upload an artifact of
+ * that prefix in the same run, but not one with P's manifest and other records.
+ */
+export function collectPlanArtifacts(
+  api: ActionsApi,
+  run: { readonly id: string; readonly head: string },
+): Promise<CollectedArtifact[]> {
+  return collectRunArtifacts(api, run, planArtifactPrefix);
+}
+
+async function collectRunArtifacts(
+  api: ActionsApi,
+  run: { readonly id: string; readonly head: string },
+  prefix: string,
 ): Promise<CollectedArtifact[]> {
   const listed = await api.runArtifacts(run.id);
   const collected: CollectedArtifact[] = [];
   for (const artifact of listed) {
-    if (!artifact.name.startsWith(verifyArtifactPrefix)) continue;
+    if (!artifact.name.startsWith(prefix)) continue;
     if (artifact.run !== run.id || artifact.head !== run.head || artifact.expired) {
       collected.push({ name: artifact.name, content: 'unreadable' });
       continue;

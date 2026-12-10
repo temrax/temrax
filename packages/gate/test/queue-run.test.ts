@@ -23,6 +23,7 @@ import {
   type PublishedTip,
   type QueueRunAnswer,
   type QueueRunInput,
+  type VerifyRunJudgement,
 } from '../src/index.ts';
 import { testGit } from '../../supervisor/test/support/real-git.ts';
 import { gateRepository, type GateRepository } from './support/repository.ts';
@@ -554,4 +555,51 @@ test('a base configuration that cannot be read reports nothing', async (t) => {
   const answer = await world.run({ base: broken, group } as Partial<QueueRunInput>);
   assert.equal(answer.outcome, 'void');
   assert.equal(answer.reasons[0]!.code, 'configuration_refused');
+});
+
+test('stage 1b: G’s judgement of V gives the run its verify input; a failed V leaves verify_missing', async (t) => {
+  const world = await queueWorld(t);
+  await bothReviews(world);
+  const green = 'd'.repeat(64);
+  const asked: unknown[] = [];
+  const verified = (mode: 'observing' | 'required'): VerifyRunJudgement =>
+    ({
+      status: 'verified',
+      digest: green,
+      green: { mode, binding: { contract: world.contract } },
+      steps: [],
+      serverApproval: {},
+    }) as unknown as VerifyRunJudgement;
+  const answer = await world.run({
+    serverVerify: async (subject) => {
+      asked.push(subject);
+      return verified('required');
+    },
+  });
+  // The seam is asked once, for the bound subject.
+  assert.deepEqual(asked, [
+    {
+      pullRequest: PULL,
+      head: world.head,
+      tree: world.repository.run('rev-parse', `${world.group}^{tree}`),
+    },
+  ]);
+  assert.deepEqual(answer.verify, { status: 'verified', green });
+  assert.deepEqual(decisionCodes(answer), []);
+  assert.equal(answer.decision!.record.inputs.verify, green);
+  // An observing V counts as observing, as a local green record does.
+  const observing = await world.run({ serverVerify: async () => verified('observing') });
+  assert.deepEqual(decisionCodes(observing), [['verify_observing', null]]);
+  // Its twins: a failed, a refused and a stale judgement give verify_missing and name the cause.
+  for (const judgement of [
+    { status: 'failed' },
+    { status: 'refused', code: 'plan_missing' },
+    { status: 'confirmation_stale', detail: 'tree' },
+  ] as const) {
+    const failed = await world.run({ serverVerify: async () => judgement });
+    assert.deepEqual(decisionCodes(failed), [['verify_missing', null]]);
+    assert.deepEqual(failed.verify, judgement);
+  }
+  // Without the seam (no V planned) the run reports no judgement of V.
+  assert.equal((await world.run()).verify, null);
 });

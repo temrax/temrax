@@ -33,6 +33,7 @@ import {
   VerifyRefusal,
   type Confirmed,
 } from '@temrax/verify';
+import type { VerifyInput } from './types.ts';
 
 /** What G knows of its own run before it reads V's artifact. */
 export interface RunContext {
@@ -241,13 +242,18 @@ export type PlanRecords = ReadonlyMap<string, string>;
 export type VerifyRunJudgement =
   | {
       readonly status: 'verified';
+      /** The green record's digest, as V's manifest names it and its file is stored. */
+      readonly digest: string;
       readonly green: GreenRecord;
       readonly steps: readonly StepRecord[];
       /** The server approval G derived and V ran under. */
       readonly serverApproval: PlanApprovalV2;
     }
   | { readonly status: 'failed' }
-  | { readonly status: 'refused'; readonly code: VerifyRunRefusalCode | 'plan_unreadable' }
+  | {
+      readonly status: 'refused';
+      readonly code: VerifyRunRefusalCode | 'plan_missing' | 'plan_unreadable' | 'plan_foreign';
+    }
   | {
       readonly status: 'confirmation_stale';
       readonly detail: string;
@@ -343,8 +349,80 @@ export function judgeVerifyRun(
   }
   return {
     status: 'verified',
+    digest: admission.manifest.green!,
     green: admission.green,
     steps: admission.steps,
     serverApproval: approval,
+  };
+}
+
+/** The name of P's plan artifact for one attempt of the run. */
+export const planArtifactName = (attempt: number) => `temrax-plan-${attempt}`;
+
+/**
+ * G's judgement of V in the queue run, from the artifacts of G's own run. P's plan is the artifact
+ * whose manifest bytes have the digest `planDigest`, which P's job output names: V can upload an
+ * artifact under P's prefix in the same run, but not P's manifest with other records, since the
+ * manifest names each record by the digest of its bytes. Every artifact with that manifest must
+ * carry exactly those records; a plan of another run or subject is foreign. Then `judgeVerifyRun`.
+ */
+export function judgeServerVerify(
+  context: RunContext,
+  planDigest: string,
+  plans: readonly RunArtifact[],
+  artifacts: readonly RunArtifact[],
+): VerifyRunJudgement {
+  const refused = (code: 'plan_missing' | 'plan_unreadable' | 'plan_foreign') =>
+    ({ status: 'refused', code }) as const;
+  const encoder = new TextEncoder();
+  let chosen: { plan: CiVerifyPlan; records: Map<string, string> } | null = null;
+  for (const artifact of plans) {
+    const { content } = artifact;
+    if (content === 'unreadable' || sha256(encoder.encode(content.manifest)) !== planDigest)
+      continue;
+    let plan: CiVerifyPlan;
+    try {
+      plan = parseCiRecord(content.manifest, 'ci-verify-plan');
+    } catch (error) {
+      if (error instanceof CiRecordRefusal) return refused('plan_unreadable');
+      throw error;
+    }
+    if (!same([...content.files.keys()].sort(), plan.records)) return refused('plan_unreadable');
+    const records = new Map<string, string>();
+    for (const [digest, bytes] of content.files) {
+      if (sha256(bytes) !== digest) return refused('plan_unreadable');
+      try {
+        records.set(digest, exactUtf8.decode(bytes));
+      } catch {
+        return refused('plan_unreadable');
+      }
+    }
+    chosen ??= { plan, records };
+  }
+  if (chosen === null) return refused('plan_missing');
+  const { plan, records } = chosen;
+  if (
+    plan.repository !== context.repository ||
+    plan.run.id !== context.run.id ||
+    !same(plan.workflow, context.workflow) ||
+    !same(plan.subject, context.subject) ||
+    !same(plan.pin, context.pin)
+  )
+    return refused('plan_foreign');
+  return judgeVerifyRun(context, plan, records, artifacts);
+}
+
+/**
+ * The gate's verify input from G's judgement of V: V's green record when it is verified, with the
+ * judgement in place of the recheck (G bound it to Q, T, B, the plan and the server approval);
+ * `null` otherwise, which the gate judges as `verify_missing`.
+ */
+export function verifyInputOf(judgement: VerifyRunJudgement): VerifyInput | null {
+  if (judgement.status !== 'verified') return null;
+  return {
+    digest: judgement.digest,
+    mode: judgement.green.mode,
+    contract: judgement.green.binding.contract,
+    recheck: { outcome: 'holds' },
   };
 }

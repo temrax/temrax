@@ -24,6 +24,8 @@ import {
   type PublishedAnswer,
   type PublishedTip,
 } from './published.ts';
+import type { VerifyInput } from './types.ts';
+import { verifyInputOf, type VerifyRunJudgement } from './verify-run.ts';
 
 /** How often the records are fetched and judged before the run gives up on moving tips. */
 export const QUEUE_JUDGEMENTS = 3;
@@ -72,6 +74,30 @@ export interface QueueRunInput {
   /** The tips of `refs` at the remote now; refuses with a seam refusal. */
   listRecords(refs: readonly string[]): Promise<readonly PublishedTip[]>;
   viewOf: GateInput['viewOf'];
+  /**
+   * G's judgement of V for the bound subject (stage 1b, `judgeServerVerify`): absent when the run
+   * planned no V (P found no confirmation that holds), so verify stays missing. Never throws.
+   */
+  serverVerify?(subject: {
+    readonly pullRequest: number;
+    readonly head: string;
+    readonly tree: string;
+  }): Promise<VerifyRunJudgement>;
+}
+
+/** G's judgement of V, as the answer reports it. */
+export type ServerVerifyView =
+  | { readonly status: 'verified'; readonly green: string }
+  | { readonly status: 'failed' }
+  | { readonly status: 'refused'; readonly code: string }
+  | { readonly status: 'confirmation_stale'; readonly detail: string };
+
+function serverVerifyView(judgement: VerifyRunJudgement): ServerVerifyView {
+  if (judgement.status === 'verified') return { status: 'verified', green: judgement.digest };
+  if (judgement.status === 'refused') return { status: 'refused', code: judgement.code };
+  if (judgement.status === 'confirmation_stale')
+    return { status: 'confirmation_stale', detail: judgement.detail };
+  return { status: 'failed' };
 }
 
 export type QueueRunReasonCode =
@@ -126,6 +152,8 @@ export interface QueueRunAnswer {
   /** The contract digest the operator chose for H. */
   readonly contract: string | null;
   readonly decision: QueueRunDecision | null;
+  /** G's judgement of V; `null` when the run planned no V or stopped before it. */
+  readonly verify: ServerVerifyView | null;
   /** In the order of the run's steps. */
   readonly reasons: readonly QueueRunReason[];
   readonly judgements: number;
@@ -221,6 +249,8 @@ export async function queueRunWith(
     records: null as QueueRunAnswer['records'],
     contract: null as string | null,
     decision: null as QueueRunDecision | null,
+    verify: null as ServerVerifyView | null,
+    verified: undefined as VerifyInput | null | undefined,
     judgements: 0,
   };
   const stop = (code: QueueRunReasonCode, detail: Record<string, unknown> = {}): never => {
@@ -240,6 +270,15 @@ export async function queueRunWith(
         code: 'mixed_rule_change',
         detail: { rule: state.content.rule, product: state.content.product },
       });
+    if (input.serverVerify !== undefined) {
+      const judged = await input.serverVerify({
+        pullRequest: state.pullRequest!,
+        head: state.head!,
+        tree: state.tree.group!,
+      });
+      state.verify = serverVerifyView(judged);
+      state.verified = verifyInputOf(judged);
+    }
     await judge(input, reads, config, state, stop);
     await readAgain(input, state, stop);
   } catch (error) {
@@ -267,6 +306,7 @@ export async function queueRunWith(
     records: state.records,
     contract: state.contract,
     decision: state.decision,
+    verify: state.verify,
     reasons,
     judgements: state.judgements,
   };
@@ -281,6 +321,8 @@ type State = {
   records: QueueRunAnswer['records'];
   contract: string | null;
   decision: QueueRunDecision | null;
+  verify: ServerVerifyView | null;
+  verified: VerifyInput | null | undefined;
   judgements: number;
 };
 type StopFn = (code: QueueRunReasonCode, detail?: Record<string, unknown>) => never;
@@ -421,6 +463,7 @@ async function judge(
       contract: state.contract,
       green: null,
       verification: null,
+      ...(state.verified === undefined ? {} : { verified: state.verified }),
       viewOf: input.viewOf,
     });
     if (answer.status === 'refused')

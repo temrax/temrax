@@ -5,7 +5,12 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import test from 'node:test';
 import { CiRefusal } from '@temrax/core/ci';
-import { collectVerifyArtifacts, type ActionsApi, type RunArtifact } from '../src/index.ts';
+import {
+  collectPlanArtifacts,
+  collectVerifyArtifacts,
+  type ActionsApi,
+  type RunArtifact,
+} from '../src/index.ts';
 import { writeZip } from './support/zip.ts';
 
 const Q = 'c'.repeat(40);
@@ -112,5 +117,25 @@ test('every attempt’s V artifact is handed on; the admission picks its own att
   assert.deepEqual(
     collected.map((entry) => entry.name),
     ['temrax-verify-1', 'temrax-verify-2'],
+  );
+});
+
+test('P’s plan artifacts are collected by their own prefix, by the same rules; V’s are not', async () => {
+  const fake = api(
+    [
+      artifact('1', 'temrax-verify-1'),
+      artifact('2', 'temrax-plan-1'),
+      artifact('3', 'temrax-plan-2', { run: '4712' }),
+    ],
+    { '1': goodArchive(), '2': goodArchive() },
+  );
+  const collected = await collectPlanArtifacts(fake, { id: RUN, head: Q });
+  assert.deepEqual(fake.calls, [`list ${RUN}`, 'archive 2']);
+  assert.deepEqual(
+    collected.map((entry) => [entry.name, entry.content === 'unreadable']),
+    [
+      ['temrax-plan-1', false],
+      ['temrax-plan-2', true],
+    ],
   );
 });

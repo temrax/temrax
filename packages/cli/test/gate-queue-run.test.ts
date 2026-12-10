@@ -17,6 +17,8 @@ import { ok } from '../../vcs-github/test/support/world.ts';
 import { git, PULL, queueWorld } from './support/queue-run-world.ts';
 
 test('no option of gate queue-run answers for a check: there is no force switch', () => {
+  // The stage 1b options name P's plan, the workflow and the pin; a wrong one binds no V, so
+  // verify stays missing.
   assert.deepEqual(Object.keys(GATE_QUEUE_RUN_OPTIONS).sort(), [
     '--attempt',
     '--base',
@@ -25,10 +27,39 @@ test('no option of gate queue-run answers for a check: there is no force switch'
     '--git',
     '--group',
     '--out',
+    '--pin-commit',
+    '--pin-tag',
+    '--plan-digest',
     '--remote',
     '--repository-name',
     '--run',
+    '--workflow-ref',
+    '--workflow-sha',
   ]);
+});
+
+test('the options of G’s judgement of V come all together, each in its form', async (t) => {
+  const q = await queueWorld(t);
+  const { host } = q.hostWith(() => q.current());
+  const stage1b = {
+    '--plan-digest': 'a'.repeat(64),
+    '--workflow-ref': 'example-org/example-repo/.github/workflows/queue-gate.yml@refs/heads/main',
+    '--workflow-sha': q.base,
+    '--pin-tag': 'pin-12',
+    '--pin-commit': q.base,
+  };
+  for (const fields of [
+    { '--workflow-ref': stage1b['--workflow-ref'] },
+    { ...stage1b, '--plan-digest': 'not-a-digest' },
+    { ...stage1b, '--pin-tag': 'v12' },
+    { ...stage1b, '--workflow-sha': 'abc' },
+  ]) {
+    assert.equal(await run(q.args(fields), host), EXIT.refused, JSON.stringify(fields));
+    assert.equal(q.last().refusal, 'invalid_option');
+  }
+  const { '--pin-commit': _left, ...partial } = stage1b;
+  assert.equal(await run(q.args(partial), host), EXIT.refused);
+  assert.equal(q.runsLeft().length, 0);
 });
 
 test('a current group is judged from the fetched records: one line, its file, the report and the decision', async (t) => {

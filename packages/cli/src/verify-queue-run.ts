@@ -86,6 +86,8 @@ export async function verifyQueueRun(
     readonly git: string;
     readonly planFolder: string;
     readonly out: string;
+    /** V's own attempt of the run; P may have run in an earlier one. */
+    readonly attempt: number;
     readonly tools: ReadonlyMap<string, ToolCommand>;
   },
   runVerify: RunVerify,
@@ -139,7 +141,7 @@ export async function verifyQueueRun(
       schemaVersion: 1,
       kind: 'ci-verify-run',
       repository: plan.repository,
-      run: plan.run,
+      run: { id: plan.run.id, attempt: input.attempt },
       workflow: plan.workflow,
       subject: plan.subject,
       pin: plan.pin,

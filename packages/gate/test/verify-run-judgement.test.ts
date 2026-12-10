@@ -8,6 +8,7 @@ import type { TestContext } from 'node:test';
 import type { CiVerifyPlan } from '@temrax/schema/ci';
 import type { CaseInventory, PlanApprovalV2 } from '@temrax/schema/verify';
 import {
+  canonicalJson,
   canonicalText,
   planBinding,
   planScaffold,
@@ -16,8 +17,11 @@ import {
   serverApproval,
 } from '@temrax/verify';
 import {
+  judgeServerVerify,
   judgeVerifyRun,
+  planArtifactName,
   verifyArtifactName,
+  verifyInputOf,
   type RunArtifact,
   type RunContext,
 } from '../src/index.ts';
@@ -241,4 +245,103 @@ test('judge: a plan that claims the transfer path for an excluding confirmation 
     artifactFor({ ...setup, plan: claimed }, setup.world.inventory),
   ]);
   assert.deepEqual(answer, { status: 'confirmation_stale', detail: 'group_excluded' });
+});
+
+/** P's plan artifact as P writes it: the canonical manifest and the records under their digests. */
+function planArtifactOf(
+  setup: Awaited<ReturnType<typeof runWorld>>,
+  name = planArtifactName(1),
+  plan: CiVerifyPlan = setup.plan,
+): { artifact: RunArtifact; digest: string } {
+  const manifest = canonicalJson(plan);
+  const files = new Map(
+    [...setup.records].map(([digest, text]) => [digest, new TextEncoder().encode(text)]),
+  );
+  return { artifact: { name, content: { manifest, files } }, digest: sha256(manifest) };
+}
+
+test('server verify: P’s artifact is the one whose manifest P’s job output names', async (t) => {
+  const setup = await runWorld(t);
+  const v = artifactFor(setup, setup.world.inventory);
+  const { artifact, digest } = planArtifactOf(setup);
+  const answer = judgeServerVerify(setup.context, digest, [artifact], [v]);
+  assert.equal(answer.status, 'verified', JSON.stringify(answer));
+  // V uploads P's manifest under another name of P's prefix, with a record changed: refused,
+  // never judged from the changed record.
+  const forged = planArtifactOf(setup, planArtifactName(2)).artifact;
+  const content = forged.content as { manifest: string; files: Map<string, Uint8Array> };
+  const changed = new Map(content.files);
+  changed.set(setup.plan.confirmation, new TextEncoder().encode('{}'));
+  assert.deepEqual(
+    judgeServerVerify(
+      setup.context,
+      digest,
+      [artifact, { name: forged.name, content: { ...content, files: changed } }],
+      [v],
+    ),
+    { status: 'refused', code: 'plan_unreadable' },
+  );
+  // A plan with another manifest, however named, is not P's; nothing matches: missing.
+  assert.deepEqual(judgeServerVerify(setup.context, 'f'.repeat(64), [artifact], [v]), {
+    status: 'refused',
+    code: 'plan_missing',
+  });
+  assert.deepEqual(
+    judgeServerVerify(setup.context, digest, [{ name: artifact.name, content: 'unreadable' }], [v]),
+    { status: 'refused', code: 'plan_missing' },
+  );
+  // P's plan of another subject is foreign to the run, even under the named digest.
+  const other = planArtifactOf(setup, planArtifactName(1), {
+    ...setup.plan,
+    subject: { ...setup.plan.subject, pullRequest: 8 },
+  });
+  assert.deepEqual(judgeServerVerify(setup.context, other.digest, [other.artifact], [v]), {
+    status: 'refused',
+    code: 'plan_foreign',
+  });
+  // P ran in an earlier attempt (a rerun of the failed jobs): its plan still binds V's attempt.
+  const rerun = { ...setup.context, run: { ...setup.context.run, attempt: 2 } };
+  const v2 = artifactFor(setup, setup.world.inventory);
+  const manifest2 = JSON.parse((v2.content as { manifest: string }).manifest);
+  manifest2.run = rerun.run;
+  assert.equal(
+    judgeServerVerify(
+      rerun,
+      digest,
+      [artifact],
+      [
+        {
+          name: verifyArtifactName(2),
+          content: {
+            ...(v2.content as { files: ReadonlyMap<string, Uint8Array> }),
+            manifest: JSON.stringify(manifest2),
+          },
+        },
+      ],
+    ).status,
+    'verified',
+  );
+});
+
+test('server verify: only a verified judgement gives the gate a verify input', async (t) => {
+  const setup = await runWorld(t);
+  const { artifact, digest } = planArtifactOf(setup);
+  const verified = judgeServerVerify(
+    setup.context,
+    digest,
+    [artifact],
+    [artifactFor(setup, setup.world.inventory)],
+  );
+  const input = verifyInputOf(verified);
+  assert.ok(input !== null && verified.status === 'verified');
+  assert.equal(input.digest, verified.digest);
+  assert.equal(input.contract, setup.binding.contract);
+  assert.deepEqual(input.recheck, { outcome: 'holds' });
+  // Its twins: a failed, a refused and a stale judgement give none (`verify_missing`).
+  for (const judgement of [
+    { status: 'failed' },
+    { status: 'refused', code: 'plan_missing' },
+    { status: 'confirmation_stale', detail: 'tree' },
+  ] as const)
+    assert.equal(verifyInputOf(judgement), null);
 });

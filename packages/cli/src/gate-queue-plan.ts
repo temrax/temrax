@@ -5,6 +5,7 @@
 // configuration, decides the path and the obligations, and writes P's artifact folder for V:
 // `manifest.json` (`ci-verify-plan`) and the records it carries as `evidence/<sha256>`. Without a
 // confirmation that can hold it writes nothing and answers why.
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { CiVerifyPlan } from '@temrax/schema/ci';
@@ -253,6 +254,8 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
       writeFileSync(join(out, 'evidence', digest), record, { flag: 'wx' });
     return line(EXIT.passed, {
       outcome: 'planned',
+      // The digest of the manifest's bytes: P's job output, by which G binds P's artifact.
+      manifest: createHash('sha256').update(text, 'utf8').digest('hex'),
       path: decided.path,
       confirmation: chosen.digest,
       obligations: decided.obligations.length,

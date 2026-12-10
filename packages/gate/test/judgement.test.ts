@@ -445,7 +445,9 @@ test('no force switch exists', () => {
     'judgeDelivery',
     'judgeGate',
     'judgeQueueRun',
+    'judgeServerVerify',
     'judgeVerifyRun',
+    'planArtifactName',
     'publishedKinds',
     'publishedRefs',
     'reasonCodes',
@@ -454,6 +456,7 @@ test('no force switch exists', () => {
     'snapshotRefs',
     'surfaceImages',
     'verifyArtifactName',
+    'verifyInputOf',
     'writeAcceptance',
     'writeContractChoice',
   ]);
