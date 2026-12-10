@@ -1,6 +1,7 @@
-// The oracle of the queue gate wrapper, version 1, for the counter-test. It is written from the
-// exact decision tables of the M7.1 design note alone (subject in queue mode and in pull request
-// mode, would-run parts 1 to 3, pin, decision) and does not read the wrapper. Where the note's
+// The oracle of the queue gate wrapper's subject checks and would-run check, for the counter-test.
+// It is written from the exact decision tables of the M7.1 design note alone (subject in queue mode
+// and in pull request mode, would-run parts 1 to 3) and does not read the wrapper. The pin and
+// decision tables of version 1 went with that version. Where the note's
 // text leaves room, the chosen reading is marked "Reading:" next to the code or the scenario that
 // depends on it.
 
@@ -57,22 +58,6 @@ export interface WouldRunScenario {
   readonly tag: string | null | 'unreadable';
   /** Whether the shadow's repository-workflow run on merge_group with head S succeeded. */
   readonly shadowRunGreen: boolean;
-}
-
-export interface PinScenario {
-  readonly name: string;
-  /** The pin record's text at S, or null when absent. */
-  readonly pinRecord: string | null;
-  /** What origin's tag names (as above). */
-  readonly tag: string | null | 'unreadable';
-}
-
-export interface DecisionScenario {
-  readonly name: string;
-  readonly stage: 'observing' | 'required';
-  readonly subject: readonly string[];
-  readonly pin: readonly string[];
-  readonly wouldRun: readonly string[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -661,27 +646,6 @@ export function expectedWouldRun(scenario: WouldRunScenario): readonly string[] 
   for (const reason of configReasons(fileAt(subject, CONFIG_PATH))) reasons.add(reason);
 
   return [...reasons];
-}
-
-// ---------------------------------------------------------------------------------------------
-// Pin and decision
-// ---------------------------------------------------------------------------------------------
-
-export function expectedPin(scenario: PinScenario): readonly string[] {
-  const commit = readPinRecord(scenario.pinRecord);
-  return [commit !== null && scenario.tag === commit ? 'pin_unsupported' : 'pin_unknown'];
-}
-
-export function expectedDecision(scenario: DecisionScenario): {
-  readonly decision: 'would-pass' | 'would-block';
-  readonly red: boolean;
-} {
-  const anyReason =
-    scenario.subject.length > 0 || scenario.pin.length > 0 || scenario.wouldRun.length > 0;
-  return {
-    decision: anyReason ? 'would-block' : 'would-pass',
-    red: scenario.wouldRun.length > 0 || (scenario.stage === 'required' && anyReason),
-  };
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1592,103 +1556,7 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
 ];
 
 // ---------------------------------------------------------------------------------------------
-// Pin scenarios
-// ---------------------------------------------------------------------------------------------
-
-function pinCase(
-  name: string,
-  pinRecord: string | null,
-  tag: string | null | 'unreadable' = PIN_COMMIT,
-): PinScenario {
-  return { name, pinRecord, tag };
-}
-
-export const pinScenarios: readonly PinScenario[] = [
-  pinCase('pin_unsupported: record in form, tag names its commit', PIN),
-  pinCase('pin_unknown: record absent', null),
-  pinCase('pin_unknown: record not JSON', PIN_NOT_JSON),
-  pinCase('pin_unknown: duplicate key', PIN_DUPLICATE_KEY),
-  pinCase('pin_unknown: extra key', PIN_EXTRA_KEY),
-  pinCase('pin_unknown: schemaVersion 2', PIN_SCHEMA_2),
-  pinCase('pin_unknown: tag pin-0', PIN_TAG_ZERO),
-  pinCase('pin_unknown: seven-digit tag', PIN_TAG_SEVEN_DIGITS),
-  pinCase('pin_unsupported: twin, six-digit tag', PIN_TAG_SIX_DIGITS),
-  pinCase('pin_unknown: upper-case commit', PIN_UPPER_CASE_COMMIT),
-  pinCase('pin_unknown: tag answer unreadable', PIN, 'unreadable'),
-  pinCase('pin_unknown: no tag at origin', PIN, null),
-  pinCase('pin_unknown: tag names another commit', PIN, OTHER_COMMIT),
-];
-
-// ---------------------------------------------------------------------------------------------
-// Decision scenarios
-// ---------------------------------------------------------------------------------------------
-
-function decisionCase(
-  name: string,
-  stage: 'observing' | 'required',
-  subject: readonly string[],
-  pin: readonly string[],
-  wouldRun: readonly string[],
-): DecisionScenario {
-  return { name, stage, subject, pin, wouldRun };
-}
-
-export const decisionScenarios: readonly DecisionScenario[] = [
-  decisionCase('decision observing: twin, no reason passes', 'observing', [], [], []),
-  decisionCase(
-    'decision observing: subject reason blocks, not red',
-    'observing',
-    ['subject_head'],
-    [],
-    [],
-  ),
-  decisionCase(
-    'decision observing: pin_unsupported blocks, not red',
-    'observing',
-    [],
-    ['pin_unsupported'],
-    [],
-  ),
-  decisionCase(
-    'decision observing: would-run reason is red',
-    'observing',
-    [],
-    [],
-    ['wrapper_changed'],
-  ),
-  decisionCase(
-    'decision observing: reasons of every table, red',
-    'observing',
-    ['source_unbound'],
-    ['pin_unknown'],
-    ['config_unreadable'],
-  ),
-  decisionCase('decision required: twin, no reason passes', 'required', [], [], []),
-  decisionCase(
-    'decision required: pin_unsupported is red',
-    'required',
-    [],
-    ['pin_unsupported'],
-    [],
-  ),
-  decisionCase(
-    'decision required: subject reason is red',
-    'required',
-    ['rules_unreadable'],
-    [],
-    [],
-  ),
-  decisionCase(
-    'decision required: would-run reason is red',
-    'required',
-    [],
-    [],
-    ['wrapper_changed'],
-  ),
-];
-
-// ---------------------------------------------------------------------------------------------
-// Self-check: every scenario name is unique across the four lists.
+// Self-check: every scenario name is unique across the lists.
 // ---------------------------------------------------------------------------------------------
 
 {
@@ -1696,8 +1564,6 @@ export const decisionScenarios: readonly DecisionScenario[] = [
   const lists: readonly (readonly { readonly name: string }[])[] = [
     subjectScenarios,
     wouldRunScenarios,
-    pinScenarios,
-    decisionScenarios,
   ];
   for (const list of lists) {
     for (const { name } of list) {
