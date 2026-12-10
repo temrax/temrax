@@ -228,9 +228,8 @@ This **would-run check** has three parts, and none of them executes Q's code ins
 
    The first version follows the same pattern: under (iii) its final path is its own shadow until
    the owner adds the entry ([Observing in stage 1a](#observing-in-stage-1a)). A change of the
-   wrapper costs two rule pull requests. Version 1 (row M7.1) starts no gate; the version that
-   starts the pinned gate is version 2, with rows M7.3b and M7.4, and it comes through the shadow:
-   two rule pull requests.
+   wrapper costs two rule pull requests. Version 1 (row M7.1) started no gate. Version 2 introduced
+   the pinned gate with rows M7.3b and M7.4 and came through the shadow in two rule pull requests.
 
 3. **Static checks** on Q, also in the pull request stage:
    - the required file and the shadow: present, in the one accepted form (the line
@@ -446,9 +445,8 @@ the pull request of this note.
 
 ## The wrapper, version 1 (row M7.1)
 
-Version 1 is removed (row M7.4e): `scripts/queue-gate/v1/` no longer exists, and version 2 holds
-its own copy of the modules the two versions shared. This section stays as the record of what
-version 1 checked, which version 2 still checks.
+Row M7.4e removed `scripts/queue-gate/v1/`. Version 2 had its own copy of the shared modules.
+This section records version 1's checks, which version 3 still runs.
 
 The owner chose (iii). Row M7.1 lands the required file `.github/workflows/queue-gate.yml`, in the
 accepted form, with one job `queue-gate` on `pull_request` (skipped on a draft, as in `ci.yml`) and
@@ -493,11 +491,11 @@ only, and starts `scripts/queue-gate/v1/main.ts`, whose files import nothing out
 
 ## The wrapper, version 2 (row M7.4)
 
-Version 2 starts the pinned gate. It lands as the shadow, `.github/workflows/queue-gate-shadow.yml`
-with the launcher `scripts/queue-gate/v2/`, and a second rule pull request then makes the required
-file equal to it, byte for byte ([add, run, then switch](#the-pin-and-the-way-back)). The modules it
-shares with version 1 were version 1's, byte for byte; it adds the enforcing list, the tool steps
-and the gate's start.
+Version 2 introduced the pinned gate. It landed as the shadow, `.github/workflows/queue-gate-shadow.yml`,
+with the launcher `scripts/queue-gate/v2/`. A second rule pull request then made the required file
+equal to it, byte for byte ([add, run, then switch](#the-pin-and-the-way-back)). The shared modules
+matched version 1 byte for byte. Version 2 added the enforcing list, the tool steps and the gate's
+start.
 
 - **The job.** Version 1's job plus the pnpm and Node setup by pinned actions, the job permission
   to read pull requests (the queue entry names its pull request), and a last step that keeps the
@@ -547,9 +545,9 @@ and the gate's start.
 It came in the same way: first as the shadow, whose files are new paths, so the running version
 2 admitted it by part 1 of its would-run check. Then row M7.3c2 made the required file equal to the
 shadow, byte for byte, and removed the shadow; version 2, the wrapper of that change's own queue
-run, admits the switch by part 2, since the shadow's run on B reported a decision and was green.
-From the next group on version 3 is the required wrapper. Version 2's files stay while the switch is
-judged, as the running wrapper's files, and until a later row removes them.
+run, admitted the switch by part 2, since the shadow's run on B reported a decision and was green.
+Version 3 became the required wrapper from the next group onward. Version 2's files remained in
+place while the switch was judged. M7.W removed them after the switch.
 
 ## Switching the required set
 
@@ -834,7 +832,8 @@ defence in depth; the protection of the merge path is the protected check.
 
 ## The queue run of `temrax gate`
 
-Row M7.3b builds the command that the wrapper's version 2 starts from the pinned tool (row M7.4).
+Row M7.3b builds the command that the wrapper first started from the pinned tool in version 2
+(row M7.4).
 Once that version uses it, it is frozen.
 
 ```text

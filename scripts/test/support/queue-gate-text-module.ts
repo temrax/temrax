@@ -1,7 +1,7 @@
 // A module reader for the queue gate wrapper's decision tables in tests: it reads imports by the
 // text rules of the design note's tables instead of V8, and calls a text unparsable when it holds
-// the given marker. The wrapper's own reader (scripts/queue-gate/v2/module.ts) is tested apart.
-import type { ModuleRead, ModuleReader } from '../../queue-gate/v2/imports.ts';
+// the given marker. The wrapper's own reader (scripts/queue-gate/v3/module.ts) is tested apart.
+import type { ModuleRead, ModuleReader } from '../../queue-gate/v3/imports.ts';
 
 // A static import or re-export ending in its module specifier, and a bare import.
 const FROM_DECLARATION = /^(?:import|export)\s[^;]*?\sfrom\s+'([^'\n]+)';$/gmu;

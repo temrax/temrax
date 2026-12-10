@@ -894,14 +894,14 @@ const ACTION_SHA = hex('9e');
 const PIN_COMMIT = hex('a7');
 const OTHER_COMMIT = hex('5c');
 
-const V1_MAIN = 'scripts/queue-gate/v1/main.ts';
-const V1_REPORT = 'scripts/queue-gate/v1/report.ts';
-const V1_NOTES = 'scripts/queue-gate/v1/notes.ts';
-const V1_LATE = 'scripts/queue-gate/v1/late.ts';
-const V1_TYPES = 'scripts/queue-gate/v1/run_info-types.ts';
-const V1_EXTRA = 'scripts/queue-gate/v1/extra.ts';
-const V2_MAIN = 'scripts/queue-gate/v2/main.ts';
-const V2_REPORT = 'scripts/queue-gate/v2/report.ts';
+const V3_MAIN = 'scripts/queue-gate/v3/main.ts';
+const V3_REPORT = 'scripts/queue-gate/v3/report.ts';
+const V3_NOTES = 'scripts/queue-gate/v3/notes.ts';
+const V3_LATE = 'scripts/queue-gate/v3/late.ts';
+const V3_TYPES = 'scripts/queue-gate/v3/run_info-types.ts';
+const V3_EXTRA = 'scripts/queue-gate/v3/extra.ts';
+const V4_MAIN = 'scripts/queue-gate/v4/main.ts';
+const V4_REPORT = 'scripts/queue-gate/v4/report.ts';
 const V12_MAIN = 'scripts/queue-gate/v12/main.ts';
 const V12_REPORT = 'scripts/queue-gate/v12/report.ts';
 
@@ -923,10 +923,10 @@ function reportText(label: string): string {
   );
 }
 
-const MAIN_V1 = entryText('v1');
-const REPORT_V1 = reportText('queue-gate v1');
-const MAIN_V2 = entryText('v2');
-const REPORT_V2 = reportText('queue-gate v2');
+const MAIN_V3 = entryText('v3');
+const REPORT_V3 = reportText('queue-gate v3');
+const MAIN_V4 = entryText('v4');
+const REPORT_V4 = reportText('queue-gate v4');
 const MAIN_V12 = entryText('v12');
 const REPORT_V12 = reportText('queue-gate v12');
 
@@ -949,7 +949,7 @@ function gateJob(fields: Fields = {}): Record<string, Json> {
     'runs-on': 'ubuntu-24.04',
     permissions: { contents: 'read', actions: 'read' },
     'timeout-minutes': 10,
-    steps: [CHECKOUT_STEP, launcherStep('1')],
+    steps: [CHECKOUT_STEP, launcherStep('3')],
     ...fields,
   };
 }
@@ -980,8 +980,8 @@ function withCrlfAfterComment(text: string): string {
   return '# prettier-ignore\r\n' + text.slice(WORKFLOW_PREFIX.length);
 }
 
-const REQUIRED_V1 = workflowText(workflowDoc());
-const SHADOW_V2 = requiredWithGateJob({ steps: [CHECKOUT_STEP, launcherStep('2')] });
+const REQUIRED_V3 = workflowText(workflowDoc());
+const SHADOW_V4 = requiredWithGateJob({ steps: [CHECKOUT_STEP, launcherStep('4')] });
 
 const PREPARE_JOB: Fields = { 'runs-on': 'ubuntu-24.04', steps: [{ run: 'echo prepared' }] };
 
@@ -1009,11 +1009,11 @@ const CONFIG = jsonText({
 });
 
 const BASE_FILES: Files = {
-  [REQUIRED_PATH]: REQUIRED_V1,
-  [V1_MAIN]: MAIN_V1,
-  [V1_REPORT]: REPORT_V1,
+  [REQUIRED_PATH]: REQUIRED_V3,
+  [V3_MAIN]: MAIN_V3,
+  [V3_REPORT]: REPORT_V3,
   // In the launcher folder, but outside the entry's import graph.
-  [V1_NOTES]: moduleText("export const NOTES = 'not imported';"),
+  [V3_NOTES]: moduleText("export const NOTES = 'not imported';"),
   [PIN_PATH]: PIN,
   [CONFIG_PATH]: CONFIG,
   'README.md': '# Temrax\n',
@@ -1030,7 +1030,7 @@ function atBoth(name: string, change: Files, extra: Extra = {}): WouldRunScenari
   const files: Files = { ...BASE_FILES, ...change };
   return {
     name,
-    launcher: V1_MAIN,
+    launcher: V3_MAIN,
     source: files,
     subject: files,
     tag: PIN_COMMIT,
@@ -1043,7 +1043,7 @@ function atBoth(name: string, change: Files, extra: Extra = {}): WouldRunScenari
 function apart(name: string, atS: Files, atX: Files, extra: Extra = {}): WouldRunScenario {
   return {
     name,
-    launcher: V1_MAIN,
+    launcher: V3_MAIN,
     source: { ...BASE_FILES, ...atS },
     subject: { ...BASE_FILES, ...atX },
     tag: PIN_COMMIT,
@@ -1052,13 +1052,13 @@ function apart(name: string, atS: Files, atX: Files, extra: Extra = {}): WouldRu
   };
 }
 
-// The switch: S holds the shadow (launcher v2) next to the required file (launcher v1); X holds
+// The switch: S holds the shadow (launcher v4) next to the required file (launcher v3); X holds
 // the shadow's bytes as the required file and no shadow; the launcher files are unchanged.
-const SWITCH_AT_S: Files = { [SHADOW_PATH]: SHADOW_V2, [V2_MAIN]: MAIN_V2, [V2_REPORT]: REPORT_V2 };
+const SWITCH_AT_S: Files = { [SHADOW_PATH]: SHADOW_V4, [V4_MAIN]: MAIN_V4, [V4_REPORT]: REPORT_V4 };
 const SWITCH_AT_X: Files = {
-  [REQUIRED_PATH]: SHADOW_V2,
-  [V2_MAIN]: MAIN_V2,
-  [V2_REPORT]: REPORT_V2,
+  [REQUIRED_PATH]: SHADOW_V4,
+  [V4_MAIN]: MAIN_V4,
+  [V4_REPORT]: REPORT_V4,
 };
 
 function switchCase(name: string, atS: Files, atX: Files, green = true): WouldRunScenario {
@@ -1072,14 +1072,14 @@ function switchCase(name: string, atS: Files, atX: Files, green = true): WouldRu
   );
 }
 
-const SHADOW_V2_TWO_LAUNCHERS = requiredWithGateJob({
-  steps: [CHECKOUT_STEP, launcherStep('2'), launcherStep('2')],
+const SHADOW_V4_TWO_LAUNCHERS = requiredWithGateJob({
+  steps: [CHECKOUT_STEP, launcherStep('4'), launcherStep('4')],
 });
-const SHADOW_V2_UNREADABLE = withCrlfAfterComment(SHADOW_V2);
-const MAIN_V2_UNRESOLVED = entryText('v2', "import { missing } from './missing.ts';");
+const SHADOW_V4_UNREADABLE = withCrlfAfterComment(SHADOW_V4);
+const MAIN_V4_UNRESOLVED = entryText('v4', "import { missing } from './missing.ts';");
 
-const MAIN_V1_SYNTAX = entryText('v1', SYNTAX_ERROR);
-const MAIN_V1_RICH = moduleText(
+const MAIN_V3_SYNTAX = entryText('v3', SYNTAX_ERROR);
+const MAIN_V3_RICH = moduleText(
   "import 'node:process';",
   'import {',
   '  formatLine,',
@@ -1092,9 +1092,9 @@ const MAIN_V1_RICH = moduleText(
   'const info: RunInfo = { id: 1 };',
   'console.log(formatLine(formatTitle(String(info.id))));',
 );
-const REPORT_V1_RICH = moduleText(
+const REPORT_V3_RICH = moduleText(
   'export function formatLine(text: string): string {',
-  "  return '[queue-gate v1] ' + text;",
+  "  return '[queue-gate v3] ' + text;",
   '}',
   '',
   'export function formatTitle(text: string): string {',
@@ -1102,23 +1102,23 @@ const REPORT_V1_RICH = moduleText(
   '}',
 );
 const RICH_FILES: Files = {
-  [V1_MAIN]: MAIN_V1_RICH,
-  [V1_REPORT]: REPORT_V1_RICH,
-  [V1_TYPES]: moduleText('export interface RunInfo {', '  readonly id: number;', '}'),
-  [V1_EXTRA]: moduleText("export const EXTRA = 'extra';"),
+  [V3_MAIN]: MAIN_V3_RICH,
+  [V3_REPORT]: REPORT_V3_RICH,
+  [V3_TYPES]: moduleText('export interface RunInfo {', '  readonly id: number;', '}'),
+  [V3_EXTRA]: moduleText("export const EXTRA = 'extra';"),
 };
-const MAIN_V1_CYCLE = moduleText(
+const MAIN_V3_CYCLE = moduleText(
   "import { env } from 'node:process';",
   "import { formatLine } from './report.ts';",
   '',
   'export type Label = string;',
-  "console.log(formatLine('v1 ' + String(env['GITHUB_SHA'])));",
+  "console.log(formatLine('v3 ' + String(env['GITHUB_SHA'])));",
 );
-const REPORT_V1_CYCLE = moduleText(
+const REPORT_V3_CYCLE = moduleText(
   "import type { Label } from './main.ts';",
   '',
   'export function formatLine(text: Label): string {',
-  "  return '[queue-gate v1] ' + text;",
+  "  return '[queue-gate v3] ' + text;",
   '}',
 );
 
@@ -1134,7 +1134,7 @@ const REQUIRED_YAML =
     '    runs-on: ubuntu-24.04',
     '    steps:',
     '      - uses: actions/checkout@' + ACTION_SHA,
-    '      - run: node scripts/queue-gate/v1/main.ts',
+    '      - run: node scripts/queue-gate/v3/main.ts',
   );
 
 // ---------------------------------------------------------------------------------------------
@@ -1147,33 +1147,33 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
   atBoth('minimal setup (twin of the single-file part 3 refusals)', {}),
 
   // Part 1.
-  apart('part 1 wrapper_changed: refused, entry changed', {}, { [V1_MAIN]: entryText('v1.1') }),
+  apart('part 1 wrapper_changed: refused, entry changed', {}, { [V3_MAIN]: entryText('v3.1') }),
   apart(
     'part 1 wrapper_changed: refused, sibling changed',
     {},
-    { [V1_REPORT]: reportText('queue-gate v1.1') },
+    { [V3_REPORT]: reportText('queue-gate v3.1') },
   ),
   // The sibling's absence at X also leaves part 3's graph at X unresolved.
-  apart('part 1 wrapper_changed: refused, sibling removed', {}, { [V1_REPORT]: null }),
+  apart('part 1 wrapper_changed: refused, sibling removed', {}, { [V3_REPORT]: null }),
   apart(
     'part 1 wrapper_changed: twin, files outside the graph changed',
     {},
-    { 'README.md': '# Temrax, changed\n', [V1_NOTES]: moduleText("export const NOTES = 'new';") },
+    { 'README.md': '# Temrax, changed\n', [V3_NOTES]: moduleText("export const NOTES = 'new';") },
   ),
   // Part 1 follows the entry's imports at S although the entry fails the syntax predicate; part 3
   // sees the unchanged entry's syntax at X.
   apart(
     'part 1 wrapper_changed: graph at S without the syntax predicate',
-    { [V1_MAIN]: MAIN_V1_SYNTAX },
-    { [V1_MAIN]: MAIN_V1_SYNTAX, [V1_REPORT]: reportText('queue-gate v1.1') },
+    { [V3_MAIN]: MAIN_V3_SYNTAX },
+    { [V3_MAIN]: MAIN_V3_SYNTAX, [V3_REPORT]: reportText('queue-gate v3.1') },
   ),
   // Only the graph's files present at S are compared; X adds the file S lacks.
   apart(
     'part 1: a graph file absent at S is not compared',
-    { [V1_MAIN]: entryText('v1', "import { LATE } from './late.ts';") },
+    { [V3_MAIN]: entryText('v3', "import { LATE } from './late.ts';") },
     {
-      [V1_MAIN]: entryText('v1', "import { LATE } from './late.ts';"),
-      [V1_LATE]: moduleText("export const LATE = 'late';"),
+      [V3_MAIN]: entryText('v3', "import { LATE } from './late.ts';"),
+      [V3_LATE]: moduleText("export const LATE = 'late';"),
     },
   ),
 
@@ -1187,7 +1187,7 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
       [REQUIRED_PATH]: workflowText(
         workflowDoc({
           name: 'queue-gate next',
-          jobs: { 'queue-gate': gateJob({ steps: [CHECKOUT_STEP, launcherStep('2')] }) },
+          jobs: { 'queue-gate': gateJob({ steps: [CHECKOUT_STEP, launcherStep('4')] }) },
         }),
       ),
     },
@@ -1195,26 +1195,26 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
   // The same bytes are the required file at X, so part 3 finds them unreadable too.
   switchCase(
     'part 2 switch: refused, shadow at S unreadable',
-    { [SHADOW_PATH]: SHADOW_V2_UNREADABLE },
-    { [REQUIRED_PATH]: SHADOW_V2_UNREADABLE },
+    { [SHADOW_PATH]: SHADOW_V4_UNREADABLE },
+    { [REQUIRED_PATH]: SHADOW_V4_UNREADABLE },
   ),
   switchCase(
     'part 2 switch: refused, shadow at S with two launcher steps',
-    { [SHADOW_PATH]: SHADOW_V2_TWO_LAUNCHERS },
-    { [REQUIRED_PATH]: SHADOW_V2_TWO_LAUNCHERS },
+    { [SHADOW_PATH]: SHADOW_V4_TWO_LAUNCHERS },
+    { [REQUIRED_PATH]: SHADOW_V4_TWO_LAUNCHERS },
   ),
   switchCase(
     'part 2 switch: refused, shadow graph at S unresolved',
-    { [V2_MAIN]: MAIN_V2_UNRESOLVED },
-    { [V2_MAIN]: MAIN_V2_UNRESOLVED },
+    { [V4_MAIN]: MAIN_V4_UNRESOLVED },
+    { [V4_MAIN]: MAIN_V4_UNRESOLVED },
   ),
   switchCase(
     'part 2 switch: refused, a shadow launcher file changed from S to X',
     {},
-    { [V2_REPORT]: reportText('queue-gate v2.1') },
+    { [V4_REPORT]: reportText('queue-gate v4.1') },
   ),
   switchCase('part 2 switch: refused, shadow run not green', {}, {}, false),
-  switchCase('part 2 switch: twin, shadow kept at X', {}, { [SHADOW_PATH]: SHADOW_V2 }),
+  switchCase('part 2 switch: twin, shadow kept at X', {}, { [SHADOW_PATH]: SHADOW_V4 }),
   apart(
     'part 2 required_file_changed: refused, arbitrary change',
     {},
@@ -1230,21 +1230,21 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
   atBoth('workflow_unreadable: refused, YAML text', { [REQUIRED_PATH]: REQUIRED_YAML }),
   atBoth('workflow_unreadable: refused, duplicate key', {
     [REQUIRED_PATH]: replaceOnce(
-      REQUIRED_V1,
+      REQUIRED_V3,
       '"runs-on": "ubuntu-24.04"',
       '"runs-on": "ubuntu-24.04", "runs-on": "ubuntu-24.04"',
     ),
   }),
   atBoth('workflow_unreadable: refused, CRLF after the comment line', {
-    [REQUIRED_PATH]: withCrlfAfterComment(REQUIRED_V1),
+    [REQUIRED_PATH]: withCrlfAfterComment(REQUIRED_V3),
   }),
   // Reading: a byte order mark comes before the comment line, so the file does not begin with it.
   atBoth('workflow_unreadable: refused, byte order mark', {
-    [REQUIRED_PATH]: String.fromCharCode(0xfeff) + REQUIRED_V1,
+    [REQUIRED_PATH]: String.fromCharCode(0xfeff) + REQUIRED_V3,
   }),
   atBoth('workflow_unreadable: refused, __proto__ key', {
     [REQUIRED_PATH]: replaceOnce(
-      REQUIRED_V1,
+      REQUIRED_V3,
       '"name": "queue-gate"',
       '"__proto__": {}, "name": "queue-gate"',
     ),
@@ -1252,14 +1252,14 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
   // Reading: the forbidden keys are forbidden at any depth.
   atBoth('workflow_unreadable: refused, constructor key in a job', {
     [REQUIRED_PATH]: replaceOnce(
-      REQUIRED_V1,
+      REQUIRED_V3,
       '"timeout-minutes": 10',
       '"timeout-minutes": 10, "constructor": "x"',
     ),
   }),
   atBoth('workflow_unreadable: refused, prototype key in a job permission', {
     [REQUIRED_PATH]: replaceOnce(
-      REQUIRED_V1,
+      REQUIRED_V3,
       '"actions": "read"',
       '"actions": "read", "prototype": "read"',
     ),
@@ -1267,7 +1267,7 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
   // Twin: the minimal setup's "timeout-minutes": 10.
   atBoth('workflow_unreadable: refused, inexact number', {
     [REQUIRED_PATH]: replaceOnce(
-      REQUIRED_V1,
+      REQUIRED_V3,
       '"timeout-minutes": 10',
       '"timeout-minutes": 9007199254740993',
     ),
@@ -1328,7 +1328,7 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
   }),
   atBoth('workflow_jobs: refused, a step is not an object', {
     [REQUIRED_PATH]: requiredWithGateJob({
-      steps: [CHECKOUT_STEP, 'echo ready', launcherStep('1')],
+      steps: [CHECKOUT_STEP, 'echo ready', launcherStep('3')],
     }),
   }),
 
@@ -1367,17 +1367,17 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
 
   atBoth('workflow_action_unpinned: refused, tag', {
     [REQUIRED_PATH]: requiredWithGateJob({
-      steps: [{ uses: 'actions/checkout@v6' }, launcherStep('1')],
+      steps: [{ uses: 'actions/checkout@v6' }, launcherStep('3')],
     }),
   }),
   atBoth('workflow_action_unpinned: refused, upper-case commit', {
     [REQUIRED_PATH]: requiredWithGateJob({
-      steps: [{ uses: 'actions/checkout@' + ACTION_SHA.toUpperCase() }, launcherStep('1')],
+      steps: [{ uses: 'actions/checkout@' + ACTION_SHA.toUpperCase() }, launcherStep('3')],
     }),
   }),
   atBoth('workflow_action_unpinned: refused, local action', {
     [REQUIRED_PATH]: requiredWithGateJob({
-      steps: [CHECKOUT_STEP, { uses: './.github/actions/setup' }, launcherStep('1')],
+      steps: [CHECKOUT_STEP, { uses: './.github/actions/setup' }, launcherStep('3')],
     }),
   }),
   atBoth('workflow_action_unpinned: twin, action in a sub path', {
@@ -1385,19 +1385,19 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
       steps: [
         CHECKOUT_STEP,
         { uses: 'github/codeql-action/init@' + ACTION_SHA },
-        launcherStep('1'),
+        launcherStep('3'),
       ],
     }),
   }),
 
   atBoth('workflow_launcher: refused, no launcher step', {
     [REQUIRED_PATH]: requiredWithGateJob({
-      steps: [CHECKOUT_STEP, { run: 'node scripts/queue-gate/v1/start.ts' }],
+      steps: [CHECKOUT_STEP, { run: 'node scripts/queue-gate/v3/start.ts' }],
     }),
   }),
   atBoth('workflow_launcher: refused, two launcher steps in one job', {
     [REQUIRED_PATH]: requiredWithGateJob({
-      steps: [CHECKOUT_STEP, launcherStep('1'), launcherStep('1')],
+      steps: [CHECKOUT_STEP, launcherStep('3'), launcherStep('3')],
     }),
   }),
   atBoth('workflow_launcher: refused, launcher steps in two jobs', {
@@ -1408,7 +1408,7 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
   }),
   atBoth('workflow_launcher: refused, trailing newline in run', {
     [REQUIRED_PATH]: requiredWithGateJob({
-      steps: [CHECKOUT_STEP, { run: 'node scripts/queue-gate/v1/main.ts\n' }],
+      steps: [CHECKOUT_STEP, { run: 'node scripts/queue-gate/v3/main.ts\n' }],
     }),
   }),
   atBoth(
@@ -1422,77 +1422,77 @@ export const wouldRunScenarios: readonly WouldRunScenario[] = [
   ),
 
   // Part 3: the launcher graph at X.
-  atBoth('launcher_syntax: refused, entry', { [V1_MAIN]: MAIN_V1_SYNTAX }),
+  atBoth('launcher_syntax: refused, entry', { [V3_MAIN]: MAIN_V3_SYNTAX }),
   atBoth('launcher_syntax: refused, sibling', {
-    [V1_REPORT]: REPORT_V1 + SYNTAX_ERROR + '\n',
+    [V3_REPORT]: REPORT_V3 + SYNTAX_ERROR + '\n',
   }),
   atBoth('launcher_import_unresolved: refused, sibling missing', {
-    [V1_MAIN]: entryText('v1', "import { missing } from './missing.ts';"),
+    [V3_MAIN]: entryText('v3', "import { missing } from './missing.ts';"),
   }),
   atBoth('launcher_import_form: refused, package import', {
-    [V1_MAIN]: entryText('v1', "import { valid } from 'semver';"),
+    [V3_MAIN]: entryText('v3', "import { valid } from 'semver';"),
   }),
   atBoth('launcher_import_form: refused, parent-folder import', {
-    [V1_MAIN]: entryText('v1', "import { shared } from '../shared.ts';"),
+    [V3_MAIN]: entryText('v3', "import { shared } from '../shared.ts';"),
     'scripts/queue-gate/shared.ts': moduleText("export const shared = 'shared';"),
   }),
   atBoth('launcher_import_form: refused, nested-folder import', {
-    [V1_MAIN]: entryText('v1', "import { util } from './lib/util.ts';"),
-    'scripts/queue-gate/v1/lib/util.ts': moduleText("export const util = 'util';"),
+    [V3_MAIN]: entryText('v3', "import { util } from './lib/util.ts';"),
+    'scripts/queue-gate/v3/lib/util.ts': moduleText("export const util = 'util';"),
   }),
   atBoth('launcher_import_form: refused, dynamic import', {
-    [V1_MAIN]: entryText('v1', "const later = await import('./report.ts');"),
+    [V3_MAIN]: entryText('v3', "const later = await import('./report.ts');"),
   }),
   atBoth('launcher_import_form: refused, require call', {
-    [V1_MAIN]: entryText('v1', "const fs = require('node:fs');"),
+    [V3_MAIN]: entryText('v3', "const fs = require('node:fs');"),
   }),
   atBoth('launcher_import_form: refused, require call with a space', {
-    [V1_MAIN]: entryText('v1', "const os = require ('node:os');"),
+    [V3_MAIN]: entryText('v3', "const os = require ('node:os');"),
   }),
   atBoth('launcher_import_form: refused, createRequire', {
-    [V1_MAIN]: entryText(
-      'v1',
+    [V3_MAIN]: entryText(
+      'v3',
       "import { createRequire } from 'node:module';",
       'export const load = createRequire(import.meta.url);',
     ),
   }),
   atBoth('launcher_import_form: refused, import line with double quotes', {
-    [V1_MAIN]: entryText('v1', 'import { formatLine as line } from "./report.ts";'),
+    [V3_MAIN]: entryText('v3', 'import { formatLine as line } from "./report.ts";'),
   }),
   atBoth('launcher_import_form: refused, comment after the closing semicolon', {
-    [V1_MAIN]: entryText('v1', "import { formatLine as again } from './report.ts'; // again"),
+    [V3_MAIN]: entryText('v3', "import { formatLine as again } from './report.ts'; // again"),
   }),
   atBoth('launcher graph: twin, multi-line, type-only, bare node: import and re-exports', {
     ...RICH_FILES,
   }),
   atBoth('launcher graph: refused, type-only import target missing', {
     ...RICH_FILES,
-    [V1_TYPES]: null,
+    [V3_TYPES]: null,
   }),
   atBoth('launcher graph: twin, import cycle', {
-    [V1_MAIN]: MAIN_V1_CYCLE,
-    [V1_REPORT]: REPORT_V1_CYCLE,
+    [V3_MAIN]: MAIN_V3_CYCLE,
+    [V3_REPORT]: REPORT_V3_CYCLE,
   }),
 
   // Part 3: the shadow at X.
   atBoth('shadow at X: twin, good shadow', {
-    [SHADOW_PATH]: SHADOW_V2,
-    [V2_MAIN]: MAIN_V2,
-    [V2_REPORT]: REPORT_V2,
+    [SHADOW_PATH]: SHADOW_V4,
+    [V4_MAIN]: MAIN_V4,
+    [V4_REPORT]: REPORT_V4,
   }),
   atBoth('shadow at X: refused, launcher entry missing', {
-    [SHADOW_PATH]: SHADOW_V2,
-    [V2_REPORT]: REPORT_V2,
+    [SHADOW_PATH]: SHADOW_V4,
+    [V4_REPORT]: REPORT_V4,
   }),
   atBoth('shadow at X: refused, merge_group trigger missing', {
     [SHADOW_PATH]: workflowText(
       workflowDoc({
         on: { pull_request: {} },
-        jobs: { 'queue-gate': gateJob({ steps: [CHECKOUT_STEP, launcherStep('2')] }) },
+        jobs: { 'queue-gate': gateJob({ steps: [CHECKOUT_STEP, launcherStep('4')] }) },
       }),
     ),
-    [V2_MAIN]: MAIN_V2,
-    [V2_REPORT]: REPORT_V2,
+    [V4_MAIN]: MAIN_V4,
+    [V4_REPORT]: REPORT_V4,
   }),
 
   // Part 3: the pin record and the tag answer.

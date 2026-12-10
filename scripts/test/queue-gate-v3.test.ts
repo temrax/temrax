@@ -7,9 +7,12 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 
+import { queueProblem } from '../ci/queue-rules.ts';
 import { LAUNCHER_FILES } from '../pinned-gate.ts';
+import { ENFORCING } from '../queue-gate/v3/enforcing.ts';
 import { launcherGraph, type ModuleReader } from '../queue-gate/v3/imports.ts';
-import { execute, placesOf, SELF, type WrapperSources } from '../queue-gate/v3/main.ts';
+import { parseExactJson } from '../queue-gate/v3/json.ts';
+import { execute, placesOf, roleOf, SELF, type WrapperSources } from '../queue-gate/v3/main.ts';
 import { readModule } from '../queue-gate/v3/module.ts';
 import {
   judgeOf,
@@ -17,11 +20,10 @@ import {
   precedingOf,
   type RecoverySources,
 } from '../queue-gate/v3/recovery.ts';
+import { queueSubject, workflowEntries } from '../queue-gate/v3/subject.ts';
 import { PIN_REF, QUEUE_COMMAND_PATH, type ProcessAnswer } from '../queue-gate/v3/tool.ts';
 import { checkWorkflow, REQUIRED_PATH, SHADOW_PATH } from '../queue-gate/v3/workflow.ts';
-import { CONFIG_PATH, PIN_PATH } from '../queue-gate/v3/would-run.ts';
-import { readModule as readModuleV2 } from '../queue-gate/v2/module.ts';
-import { wouldRun as wouldRunV2 } from '../queue-gate/v2/would-run.ts';
+import { CONFIG_PATH, PIN_PATH, wouldRun } from '../queue-gate/v3/would-run.ts';
 
 const ROOT = path.resolve(import.meta.dirname, '..', '..');
 const own = (file: string) => {
@@ -494,79 +496,185 @@ test('own files: since the switch the required file starts version 3, whose grap
   assert.equal(own(SHADOW_PATH), null);
 });
 
+type Workflow = Record<string, unknown>;
+
+test('own files: the required file reads only, holds no secret, cache or environment, and keeps the output without failing', () => {
+  const text = own(REQUIRED_PATH)!.toString('utf8');
+  const document = parseExactJson(text.slice('# prettier-ignore\n'.length)) as Workflow;
+  assert.deepEqual(document.permissions, {});
+  const job = (document.jobs as Record<string, Workflow>)['queue-gate']!;
+  assert.deepEqual(job.permissions, { contents: 'read', actions: 'read', 'pull-requests': 'read' });
+  for (const forbidden of ['secrets.', 'actions/cache', 'environment', 'cache:'])
+    assert.ok(!text.includes(forbidden), forbidden);
+  const steps = job.steps as Workflow[];
+  const launcher = steps.find(
+    (step) => typeof step.run === 'string' && step.run.startsWith('node scripts/queue-gate/'),
+  )!;
+  assert.deepEqual(launcher.env, { GITHUB_TOKEN: '${{ github.token }}' });
+  const upload = steps.at(-1)!;
+  assert.match(String(upload.uses), /^actions\/upload-artifact@[0-9a-f]{40}$/u);
+  assert.equal(upload['continue-on-error'], true);
+  assert.equal(upload.if, "${{ !cancelled() && github.event_name == 'merge_group' }}");
+  assert.equal((upload.with as Workflow).path, '${{ runner.temp }}/queue-gate');
+  assert.equal(placesOf('/runner/temp').artifact, '/runner/temp/queue-gate');
+});
+
+test("own files: the enforcing list is the design note's", () => {
+  assert.deepEqual(ENFORCING, [
+    '.github/workflows/',
+    '.githooks/',
+    'scripts/ci/',
+    'scripts/pinned-review.ts',
+    'scripts/pinned-gate.ts',
+    'scripts/checked-gh.ts',
+    'scripts/queue-gate/',
+    'scripts/contract-head.ts',
+    'scripts/gh-guard.ts',
+  ]);
+  const note = own('docs/design/queue-gate.md')!.toString('utf8');
+  for (const prefix of ENFORCING)
+    assert.ok(note.includes(`\`${prefix.replace(/\/$/u, '')}`), prefix);
+});
+
+// ---- The ruleset entry, as the settings record holds it ----------------------------------------
+
+/** The rules of `main` as the record states them: the repository's ruleset, then the organization's. */
+function recordedRules(change: (entry: Record<string, unknown>) => void = () => {}) {
+  const settings = parseExactJson(own('.github/repository-settings.json')!.toString('utf8')) as {
+    rulesets: { name: string; rules: Record<string, unknown>[] }[];
+    organization_rulesets: { name: string; rules: Record<string, unknown>[] }[];
+  };
+  const main = settings.rulesets.find((ruleset) => ruleset.name === 'main')!;
+  const gate = settings.organization_rulesets.find(
+    (ruleset) => ruleset.name === 'temrax-queue-gate',
+  )!;
+  const workflows = structuredClone(gate.rules.find((rule) => rule.type === 'workflows')!) as {
+    parameters: { workflows: Record<string, unknown>[] };
+  };
+  change(workflows.parameters.workflows[0]!);
+  return {
+    entry: workflows.parameters.workflows[0]!,
+    rules: [
+      ...main.rules.map((rule) => ({ ...rule, ruleset_source_type: 'Repository' })),
+      { ...workflows, ruleset_source_type: 'Organization' },
+    ],
+  };
+}
+
+test('read-back: the recorded entry is S1 for admission and audit, and binds the queue run of the required file', () => {
+  const { entry, rules } = recordedRules();
+  // The branch pin: the entry names the required path on main and no commit.
+  assert.deepEqual(Object.keys(entry).sort(), ['path', 'ref', 'repository_id']);
+  assert.equal(entry.path, REQUIRED_PATH);
+  assert.equal(entry.ref, 'refs/heads/main');
+  const { B, Q } = COMMITS;
+  const repositoryId = entry.repository_id as number;
+  for (const stage of ['observing', 'required'] as const)
+    for (const use of ['admission', 'audit'] as const)
+      assert.equal(queueProblem(rules, { repositoryId, stage, use }), undefined, `${stage} ${use}`);
+  assert.deepEqual(workflowEntries(rules), {
+    kind: 'read',
+    entries: [{ repositoryId, path: REQUIRED_PATH, ref: 'refs/heads/main', sha: null }],
+  });
+  const run = {
+    eventName: 'merge_group',
+    repository: 'temrax/temrax',
+    repositoryId: String(repositoryId),
+    workflowRef: `temrax/temrax/${REQUIRED_PATH}@refs/heads/main`,
+    workflowSha: B,
+    sha: Q,
+  };
+  const git = { parents: () => [B], isAncestor: () => true, mainTip: B };
+  const group = { baseRef: 'refs/heads/main', baseSha: B, headSha: Q };
+  assert.deepEqual(queueSubject(run, group, workflowEntries(rules), git), []);
+  // The shadow, a repository workflow from the group commit at the group branch, matches neither the
+  // entry's path and ref nor its commit; it is never bound, and its role does not count it.
+  const shadow = {
+    ...run,
+    workflowRef: `temrax/temrax/${SHADOW_PATH}@refs/heads/gh-readonly-queue/main/pr-7-${B}`,
+    workflowSha: Q,
+  };
+  assert.deepEqual(queueSubject(shadow, group, workflowEntries(rules), git), [
+    'source_ref',
+    'source_sha',
+  ]);
+  assert.equal(roleOf(shadow.workflowRef, shadow.repository), 'shadow');
+});
+
+test('read-back: the same entry with a commit of another form is unreadable to both readers; its twin above reads', () => {
+  for (const sha of ['', 'short', 1]) {
+    const { entry, rules } = recordedRules((entry) => void (entry.sha = sha));
+    assert.deepEqual(workflowEntries(rules), { kind: 'unreadable' }, String(sha));
+    assert.notEqual(
+      queueProblem(rules, {
+        repositoryId: entry.repository_id as number,
+        stage: 'observing',
+        use: 'audit',
+      }),
+      undefined,
+      String(sha),
+    );
+  }
+});
+
 // ---- The switch, with this repository's own files ------------------------------------------------
 
-const V2_FILES = V3_FILES.filter((file) => !file.endsWith('/recovery.ts')).map((file) =>
-  file.replace('/v3/', '/v2/'),
-);
+const NEXT_LAUNCHER = 'scripts/queue-gate/v4/main.ts';
+const NEXT_RECOVERY = 'scripts/queue-gate/v4/recovery.ts';
 
 /**
- * Version 2's would-run check, which judges the switch from B, over this repository's files: at S
- * the required file starts version 2 and the shadow is today's required file; X is today's tree,
- * the required file equal to that shadow and no shadow. `atX` changes X; `green` is the shadow's
- * run on S.
+ * At S, the required workflow uses the real wrapper and the shadow uses a stand-in for a future
+ * wrapper. At X, the shadow's bytes become the required workflow and the shadow is removed.
  */
 function switchCheck(atX: Record<string, string> = {}, green = true) {
   const S = COMMITS.B;
   const X = COMMITS.Q;
   const required = own(REQUIRED_PATH)!;
-  const versionTwo = Buffer.from(
-    required.toString('utf8').replace(`node ${SELF}`, 'node scripts/queue-gate/v2/main.ts'),
+  const shadow = Buffer.from(
+    required.toString('utf8').replace(`node ${SELF}`, `node ${NEXT_LAUNCHER}`),
   );
   const files = Object.fromEntries(
-    [...V2_FILES, ...V3_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
+    [...V3_FILES, PIN_PATH, CONFIG_PATH].map((file) => [file, own(file)!]),
   );
+  files[NEXT_LAUNCHER] = Buffer.from("import './recovery.ts';\n");
+  files[NEXT_RECOVERY] = Buffer.from('export {};\n');
   const trees: Record<string, Record<string, Buffer>> = {
-    [S]: { ...files, [REQUIRED_PATH]: versionTwo, [SHADOW_PATH]: required },
+    [S]: { ...files, [REQUIRED_PATH]: required, [SHADOW_PATH]: shadow },
     [X]: {
       ...files,
-      [REQUIRED_PATH]: required,
+      [REQUIRED_PATH]: shadow,
       ...Object.fromEntries(
         Object.entries(atX).map(([path, content]) => [path, Buffer.from(content)]),
       ),
     },
   };
   const pin = JSON.parse(own(PIN_PATH)!.toString('utf8')) as { tag: string; commit: string };
-  return wouldRunV2(
-    { source: S, subject: X, launcher: 'scripts/queue-gate/v2/main.ts' },
+  return wouldRun(
+    { source: S, subject: X, launcher: SELF },
     {
       blob: (commit, path) => trees[commit]?.[path] ?? null,
-      readModule: readModuleV2,
+      readModule,
       tagCommit: (tag) => (tag === pin.tag ? pin.commit : null),
       shadowRunGreen: (commit) => commit === S && green,
     },
   );
 }
 
-test('switch: version 2 admits this tree, the required file equal to the shadow at B and no shadow left', () => {
+test('switch: the required wrapper admits the switch to its green shadow with the shadow removed', () => {
   assert.deepEqual(switchCheck(), []);
 });
 
-test('switch: without the shadow green on B, or with a changed file of either version, version 2 refuses it', () => {
+test('switch: the required wrapper refuses an unproven shadow or a changed launcher file', () => {
   assert.deepEqual(switchCheck({}, false), ['required_file_changed']);
-  assert.deepEqual(
-    switchCheck({ 'scripts/queue-gate/v3/recovery.ts': '// changed\nexport {};\n' }),
-    ['required_file_changed'],
-  );
-  assert.deepEqual(switchCheck({ 'scripts/queue-gate/v2/json.ts': '// changed\nexport {};\n' }), [
+  assert.deepEqual(switchCheck({ [NEXT_RECOVERY]: '// changed\nexport {};\n' }), [
+    'required_file_changed',
+  ]);
+  assert.deepEqual(switchCheck({ 'scripts/queue-gate/v3/json.ts': '// changed\nexport {};\n' }), [
     'wrapper_changed',
   ]);
   assert.deepEqual(switchCheck({ [REQUIRED_PATH]: `${own(REQUIRED_PATH)!.toString('utf8')}\n` }), [
     'required_file_changed',
   ]);
-});
-
-test("own files: version 3 is version 2's files plus the recovery class", () => {
-  for (const file of V3_FILES) {
-    const name = file.slice('scripts/queue-gate/v3/'.length);
-    if (name === 'main.ts' || name === 'recovery.ts') continue;
-    const v2 = own(`scripts/queue-gate/v2/${name}`)!.toString('utf8');
-    const v3 = own(file)!.toString('utf8');
-    // json.ts names no version in its first line; every other line is version 2's.
-    if (name === 'json.ts')
-      assert.equal(v3.split('\n').slice(1).join('\n'), v2.split('\n').slice(1).join('\n'));
-    else assert.equal(v3, v2, name);
-  }
 });
 
 test("own files: the class's local launcher files are the files the launcher checks against its base", () => {
