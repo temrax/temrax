@@ -175,6 +175,30 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   );
   assert.equal(world.line().outcome, 'ran');
   const green = world.line().green as string;
+  // Its twin: V in another environment than the one P's binding names. The server binds its own
+  // profile, one for P and V: V's run checks it before any dispatch, blocks, and its manifest
+  // names no green record.
+  const elsewhere = join(world.root, 'v-elsewhere');
+  execFileSync(gitPath(), ['clone', '--quiet', '--no-local', world.repository, elsewhere]);
+  execFileSync(gitPath(), ['-C', elsewhere, 'checkout', '--quiet', '--detach', group]);
+  const otherHost: Host = {
+    ...world.host,
+    environment: {
+      ...world.host.environment,
+      ...(world.host.platform === 'win32' ? { OS: 'Toy_Other' } : { LANG: 'toy-other' }),
+    },
+  };
+  const elsewhereOut = join(world.root, 'v-elsewhere-artifact');
+  assert.equal(
+    await run(vRun(elsewhere, planFolder, elsewhereOut), otherHost),
+    EXIT.domainBlocked,
+    JSON.stringify(world.line()),
+  );
+  assert.equal(world.line().outcome, 'failed');
+  assert.equal(
+    parseCiRecord(readFileSync(join(elsewhereOut, 'manifest.json'), 'utf8'), 'ci-verify-run').green,
+    null,
+  );
   // G, through the queue-run command: the toy repository is the remote; GitHub answers the queue
   // read and the run's artifact list with recorded answers, P's and V's folders as their archives.
   git(world, 'update-ref', `refs/heads/gh-readonly-queue/main/pr-7-${world.base}`, group);

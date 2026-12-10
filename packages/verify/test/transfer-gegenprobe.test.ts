@@ -7,6 +7,10 @@
 // table, and rows REQ-VERIFY-020 and REQ-VERIFY-024 of docs/requirements/verify.md. No expectation
 // was taken from the implementation or from its own tests. For the moved base, Git's own
 // `merge-tree --write-tree` forms the trees, an oracle independent of the package.
+//
+// Row M7.6a follows the owner's decision of 2026-12-10 (variant C, the register rows as amended):
+// the confirmation binds the selection and the server its own environment, so the case inventory
+// and the environment profile are no longer compared, and the field is named `selection`.
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import type {
@@ -431,14 +435,14 @@ const belongingCases: readonly BelongingCase[] = [
     name: 'twin: a server scaffold that names its own base plan with other changed paths',
     confirmed: () => confirmedOf(),
     server: () => serverOf({ head: S, changed: wider }),
-    correspondence: { outcome: 'differs', field: 'scaffold' },
+    correspondence: { outcome: 'differs', field: 'selection' },
     transfer: { outcome: 'transfers' },
   },
   {
     name: 'twin: a server scaffold that names its own base plan with another configuration',
     confirmed: () => confirmedOf(),
     server: () => serverOf({ head: S, configuration: otherConfiguration }),
-    correspondence: { outcome: 'differs', field: 'scaffold' },
+    correspondence: { outcome: 'differs', field: 'selection' },
     transfer: { outcome: 'configuration_changed' },
   },
   {
@@ -464,7 +468,7 @@ for (const belonging of belongingCases) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Claim 2: `correspondence` and the order base, tree, head, scaffold.
+// Claim 2: `correspondence` and the order base, tree, head, selection.
 // ---------------------------------------------------------------------------------------------
 
 interface CorrespondenceCase {
@@ -476,7 +480,7 @@ interface CorrespondenceCase {
 }
 
 const corresponds: Correspondence = { outcome: 'corresponds' };
-const differs = (field: 'base' | 'tree' | 'head' | 'scaffold'): Correspondence => ({
+const differs = (field: 'base' | 'tree' | 'head' | 'selection'): Correspondence => ({
   outcome: 'differs',
   field,
 });
@@ -492,67 +496,73 @@ const correspondenceCases: readonly CorrespondenceCase[] = [
     server: { head: M },
     expected: corresponds,
   },
-  // Any other difference of the scaffold is `scaffold`.
-  { name: 'another inventory is scaffold', server: { cases: 4 }, expected: differs('scaffold') },
+  // The server binds its own case inventory and environment profile: they still correspond.
+  { name: 'another inventory corresponds', server: { cases: 4 }, expected: corresponds },
   {
-    name: 'another group is scaffold',
-    server: { groups: extraGroup },
-    expected: differs('scaffold'),
-  },
-  {
-    name: 'a renamed group is scaffold',
-    server: { groups: renamedBeta },
-    expected: differs('scaffold'),
-  },
-  {
-    name: 'a dropped group is scaffold',
-    server: { groups: droppedBeta },
-    expected: differs('scaffold'),
-  },
-  {
-    name: 'another member of a group is scaffold',
-    server: { groups: widerBeta },
-    expected: differs('scaffold'),
-  },
-  {
-    name: 'a step made fixed is scaffold',
-    server: { groups: fixedAlpha },
-    expected: differs('scaffold'),
-  },
-  {
-    name: 'a non-fixed step with another command is scaffold',
-    server: { groups: changedBetaCommand },
-    expected: differs('scaffold'),
-  },
-  {
-    name: 'another contract head is scaffold',
-    server: { contract: otherContract },
-    expected: differs('scaffold'),
-  },
-  {
-    name: 'another package is scaffold',
-    server: { contract: toyContract({ package: 'TOY-2' }) },
-    expected: differs('scaffold'),
-  },
-  {
-    name: 'another environment profile is scaffold',
+    name: 'another environment profile corresponds',
     server: { profile: otherProfile },
-    expected: differs('scaffold'),
+    expected: corresponds,
   },
   {
-    name: 'another base plan digest (other changed paths) is scaffold',
+    name: 'another inventory and profile with the confirming merge commit corresponds',
+    server: { head: M, cases: 6, profile: otherProfile },
+    expected: corresponds,
+  },
+  // Any other difference of the scaffold is `selection`.
+  {
+    name: 'another group is selection',
+    server: { groups: extraGroup },
+    expected: differs('selection'),
+  },
+  {
+    name: 'a renamed group is selection',
+    server: { groups: renamedBeta },
+    expected: differs('selection'),
+  },
+  {
+    name: 'a dropped group is selection',
+    server: { groups: droppedBeta },
+    expected: differs('selection'),
+  },
+  {
+    name: 'another member of a group is selection',
+    server: { groups: widerBeta },
+    expected: differs('selection'),
+  },
+  {
+    name: 'a step made fixed is selection',
+    server: { groups: fixedAlpha },
+    expected: differs('selection'),
+  },
+  {
+    name: 'a non-fixed step with another command is selection',
+    server: { groups: changedBetaCommand },
+    expected: differs('selection'),
+  },
+  {
+    name: 'another contract head is selection',
+    server: { contract: otherContract },
+    expected: differs('selection'),
+  },
+  {
+    name: 'another package is selection',
+    server: { contract: toyContract({ package: 'TOY-2' }) },
+    expected: differs('selection'),
+  },
+  {
+    name: 'another base plan digest (other changed paths) is selection',
     server: { changed: wider },
-    expected: differs('scaffold'),
+    expected: differs('selection'),
   },
   {
-    name: 'another base plan digest (another configuration) is scaffold',
+    name: 'another base plan digest (another configuration) is selection',
     server: { configuration: otherConfiguration },
-    expected: differs('scaffold'),
+    expected: differs('selection'),
   },
   {
-    name: 'another base plan digest (a relabelled fixed step) is scaffold',
+    name: 'another base plan digest (a relabelled fixed step) is selection',
     server: { groups: relabelledBuild },
-    expected: differs('scaffold'),
+    expected: differs('selection'),
   },
   // The head given must be the subject's pull request head.
   {
@@ -576,21 +586,21 @@ const correspondenceCases: readonly CorrespondenceCase[] = [
     server: { tree: H },
     expected: differs('tree'),
   },
-  // The first field that does not hold, in the order base, tree, head, scaffold.
+  // The first field that does not hold, in the order base, tree, head, selection.
   {
-    name: 'base, tree, head and scaffold failing is base',
-    server: { base: B2, tree: T2, profile: otherProfile },
+    name: 'base, tree, head and selection failing is base',
+    server: { base: B2, tree: T2, groups: extraGroup },
     head: X,
     expected: differs('base'),
   },
   {
-    name: 'tree, head and scaffold failing is tree',
-    server: { tree: T2, profile: otherProfile },
+    name: 'tree, head and selection failing is tree',
+    server: { tree: T2, groups: extraGroup },
     head: X,
     expected: differs('tree'),
   },
   {
-    name: 'head and scaffold failing is head',
+    name: 'head and selection failing is head',
     server: { profile: otherProfile, groups: extraGroup },
     head: X,
     expected: differs('head'),
@@ -645,7 +655,7 @@ test('claim 2: excluded groups in the confirmation do not matter to the correspo
 });
 
 // ---------------------------------------------------------------------------------------------
-// Claim 3: `transferConfirmation`, the configuration first, then six conditions in order.
+// Claim 3: `transferConfirmation`, the configuration first, then five conditions in order.
 // ---------------------------------------------------------------------------------------------
 
 interface TransferCase {
@@ -661,12 +671,7 @@ const transfers: Transfer = { outcome: 'transfers' };
 const configurationChanged: Transfer = { outcome: 'configuration_changed' };
 const stale = (
   condition:
-    | 'group_excluded'
-    | 'groups_changed'
-    | 'members_changed'
-    | 'fixed_changed'
-    | 'contract_changed'
-    | 'profile_changed',
+    'group_excluded' | 'groups_changed' | 'members_changed' | 'fixed_changed' | 'contract_changed',
 ): Transfer => ({ outcome: 'confirmation_stale', condition });
 const excludeBeta: Readonly<Record<string, Choice>> = { 'toy-beta': 'exclude' };
 
@@ -788,9 +793,9 @@ const transferCases: readonly TransferCase[] = [
     expected: stale('contract_changed'),
   },
   {
-    name: 'another environment profile is profile_changed',
+    name: 'another environment profile transfers: the server binds its own',
     server: { ...moved, profile: otherProfile },
-    expected: stale('profile_changed'),
+    expected: transfers,
   },
   // Pairs: the first condition in the contract's order is named.
   {

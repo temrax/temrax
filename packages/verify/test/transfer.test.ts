@@ -121,15 +121,25 @@ test('correspondence: the same base, tree and head correspond when only the merg
     { outcome: 'differs', field: 'head' },
   );
   for (const options of [
-    { cases: 4 },
-    { profile: 'f'.repeat(64) },
     { contractPackage: 'TOY-2' },
     { groups: toyGroups().slice(0, 2) },
     { adapterVersion: 2 },
   ] satisfies ServerOptions[])
     assert.deepEqual(
       correspondence(confirmed, serverPlan(world, { head: groupCommit, ...options }), world.head),
-      { outcome: 'differs', field: 'scaffold' },
+      { outcome: 'differs', field: 'selection' },
+      JSON.stringify(options),
+    );
+  // The confirmation binds the selection, the server its own environment (variant C): another
+  // case inventory or another environment profile still corresponds.
+  for (const options of [
+    { cases: 4 },
+    { profile: 'f'.repeat(64) },
+    { cases: 4, profile: 'f'.repeat(64) },
+  ] satisfies ServerOptions[])
+    assert.deepEqual(
+      correspondence(confirmed, serverPlan(world, { head: groupCommit, ...options }), world.head),
+      { outcome: 'corresponds' },
       JSON.stringify(options),
     );
 });
@@ -240,7 +250,7 @@ test('transfer: a removed or added group, and a changed fixed obligation, do not
   assert.deepEqual(transferConfirmation(confirmed, serverPlan(world)), { outcome: 'transfers' });
 });
 
-test('transfer: another contract or another profile does not transfer; the twin transfers', async (t) => {
+test('transfer: another contract does not transfer; another profile or inventory transfers', async (t) => {
   const world = await toyWorld(t);
   const confirmed = confirmationOf(world);
   assert.deepEqual(
@@ -250,12 +260,10 @@ test('transfer: another contract or another profile does not transfer; the twin 
       condition: 'contract_changed',
     },
   );
+  // The server binds its own environment profile (variant C): no condition of the transfer.
   assert.deepEqual(
     transferConfirmation(confirmed, serverPlan(world, { profile: 'f'.repeat(64) })),
-    {
-      outcome: 'confirmation_stale',
-      condition: 'profile_changed',
-    },
+    { outcome: 'transfers' },
   );
   assert.deepEqual(transferConfirmation(confirmed, serverPlan(world, { cases: 4 })), {
     outcome: 'transfers',

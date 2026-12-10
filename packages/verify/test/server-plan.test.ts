@@ -181,6 +181,8 @@ async function planWorld(t: import('node:test').TestContext) {
       tree?: string;
       groups?: readonly AdapterGroup[];
       configuration?: string;
+      profile?: string;
+      head?: string;
     } = {},
   ) => {
     const plan = basePlan({
@@ -199,10 +201,10 @@ async function planWorld(t: import('node:test').TestContext) {
       tree: options.tree ?? world.scaffold.binding.tree,
       base: options.base ?? world.scaffold.binding.base,
       contract: world.contract,
-      profile: world.scaffold.binding.profile,
+      profile: options.profile ?? world.scaffold.binding.profile,
       basePlan: plan,
     });
-    return { binding, basePlan: plan };
+    return { binding, basePlan: plan, head: options.head ?? world.head };
   };
   return { world, confirmedOf, server };
 }
@@ -214,8 +216,8 @@ const stepsOfGroups = (plan: import('@temrax/schema/verify').BasePlan, groups: r
     ),
   ].sort();
 
-test('plan: the confirmed base and tree run the confirmed groups; another base plan is stale before V', async (t) => {
-  const { confirmedOf, server } = await planWorld(t);
+test('plan: the confirmed base and tree run the confirmed groups; another selection or head is stale before V', async (t) => {
+  const { world, confirmedOf, server } = await planWorld(t);
   const same = server();
   const excluded = planServerRun(confirmedOf({ 'toy-beta': 'exclude' }), same);
   assert.deepEqual(excluded, {
@@ -230,8 +232,18 @@ test('plan: the confirmed base and tree run the confirmed groups; another base p
   });
   assert.deepEqual(planServerRun(confirmedOf(), more), {
     outcome: 'confirmation_stale',
-    reason: 'scaffold_changed',
+    reason: 'selection_changed',
   });
+  // Another pull request head on the same base and tree is not the confirmed one.
+  assert.deepEqual(planServerRun(confirmedOf(), server({ head: world.base })), {
+    outcome: 'confirmation_stale',
+    reason: 'head_changed',
+  });
+  // The server binds its own environment profile (variant C): the selection still corresponds.
+  assert.deepEqual(
+    planServerRun(confirmedOf({ 'toy-beta': 'exclude' }), server({ profile: 'f'.repeat(64) })),
+    excluded,
+  );
 });
 
 test('plan: a moved base transfers and runs every group; an excluded group or a moved rule does not', async (t) => {
@@ -248,6 +260,14 @@ test('plan: a moved base transfers and runs every group; an excluded group or a 
     outcome: 'confirmation_stale',
     reason: 'group_excluded',
   });
+  // Another environment profile is no condition of the transfer (variant C).
+  assert.deepEqual(
+    planServerRun(
+      confirmedOf(),
+      server({ base: world.ancestor, tree: 'e'.repeat(40), profile: 'f'.repeat(64) }),
+    ),
+    transfer,
+  );
   assert.deepEqual(
     planServerRun(
       confirmedOf(),

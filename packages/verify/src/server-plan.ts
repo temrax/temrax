@@ -12,7 +12,12 @@ import type {
 import { recordDigest } from './canonical.ts';
 import { planScaffold } from './plan.ts';
 import { VerifyRefusal } from './refusal.ts';
-import { transferConfirmation, type Confirmed, type TransferCondition } from './transfer.ts';
+import {
+  correspondence,
+  transferConfirmation,
+  type Confirmed,
+  type TransferCondition,
+} from './transfer.ts';
 
 /** A stored confirmation with its digest. */
 export interface StoredConfirmation {
@@ -108,20 +113,21 @@ export type ServerRun =
     }
   | {
       readonly outcome: 'confirmation_stale';
-      readonly reason: TransferCondition | 'scaffold_changed';
+      readonly reason: TransferCondition | 'selection_changed' | 'head_changed';
     }
   | { readonly outcome: 'configuration_changed' };
 
 /**
- * P's decision for the group commit (the M7.6 design note, section 2): with the confirmed subject's
- * base and tree, V runs the groups the confirmation runs, and a server base plan other than the
- * confirmed one is stale before V runs (the scaffolds could not correspond); with another tree the
- * D-7 transfer test decides before V, on a scaffold with no cases counted (it compares none), and
- * V runs every group. G repeats both after V, with V's inventory.
+ * P's decision for the group commit (the M7.6 design note, section 2), on a scaffold with no cases
+ * counted (V counts them; neither test compares cases): with the confirmed subject's base and tree,
+ * the correspondence test decides before V, and V runs the groups the confirmation runs; another
+ * selection or pull request head is stale (`selection_changed`, `head_changed`). With another tree
+ * the D-7 transfer test decides before V, and V runs every group. G repeats both after V, with V's
+ * inventory. `head` is the pull request head H.
  */
 export function planServerRun(
   confirmed: Confirmed,
-  server: { readonly binding: PlanBinding; readonly basePlan: BasePlan },
+  server: { readonly binding: PlanBinding; readonly basePlan: BasePlan; readonly head: string },
 ): ServerRun {
   const { approval } = confirmed;
   const sameTree =
@@ -134,25 +140,29 @@ export function planServerRun(
           .flatMap((group) => group.steps),
       ),
     ].sort();
-  if (sameTree) {
-    if (recordDigest(server.basePlan) !== recordDigest(confirmed.basePlan))
-      return { outcome: 'confirmation_stale', reason: 'scaffold_changed' };
-    const groups = approval.decisions
-      .filter((decision) => decision.decision === 'run')
-      .map((decision) => decision.group)
-      .sort();
-    return { outcome: 'run', path: 'correspondence', groups, obligations: stepsOf(groups) };
-  }
   const scaffold = planScaffold({
     binding: server.binding,
     basePlan: server.basePlan,
-    // No cases counted yet (V counts them): zero per group, which the transfer test never compares.
+    // No cases counted yet (V counts them): zero per group, which neither test compares.
     inventory: {
       total: 0,
       kinds: [],
       groups: server.basePlan.groups.map((group) => ({ group: group.group, cases: 0 })),
     },
   });
+  if (sameTree) {
+    const answer = correspondence(confirmed, { scaffold, basePlan: server.basePlan }, server.head);
+    if (answer.outcome === 'differs')
+      return {
+        outcome: 'confirmation_stale',
+        reason: answer.field === 'head' ? 'head_changed' : 'selection_changed',
+      };
+    const groups = approval.decisions
+      .filter((decision) => decision.decision === 'run')
+      .map((decision) => decision.group)
+      .sort();
+    return { outcome: 'run', path: 'correspondence', groups, obligations: stepsOf(groups) };
+  }
   const transfer = transferConfirmation(confirmed, { scaffold, basePlan: server.basePlan });
   if (transfer.outcome === 'configuration_changed') return transfer;
   if (transfer.outcome === 'confirmation_stale')

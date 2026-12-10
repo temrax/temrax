@@ -57,7 +57,7 @@ async function runWorld(t: TestContext, excluded: readonly string[] = []) {
     profile: toyProfile,
     basePlan: world.plan,
   });
-  const decided = planServerRun(confirmed, { binding, basePlan: world.plan });
+  const decided = planServerRun(confirmed, { binding, basePlan: world.plan, head: world.head });
   assert.equal(decided.outcome, 'run');
   const run = decided as Extract<typeof decided, { outcome: 'run' }>;
   const records = new Map<string, string>();

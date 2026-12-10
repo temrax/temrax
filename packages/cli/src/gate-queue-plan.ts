@@ -203,7 +203,7 @@ export async function gateQueuePlan(argv: readonly string[], host: Host): Promis
         scaffold: confirmedScaffold as never,
         basePlan: confirmedBasePlan as never,
       },
-      { binding, basePlan: planned.basePlan },
+      { binding, basePlan: planned.basePlan, head },
     );
     if (decided.outcome !== 'run')
       return line(EXIT.domainBlocked, {

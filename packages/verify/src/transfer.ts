@@ -3,12 +3,14 @@
 // predicted merge carries over to the scaffold the server plans for the group commit. Two pure
 // functions over records that their readers have already read exactly; neither reads Git or a store.
 //
-// - `correspondence`: the same base and tree as the confirmed subject, and the server's scaffold
-//   equal to the confirmed one in every field but `binding.head` (the merge commit it names).
+// The confirmation binds the selection, and the server binds its own environment (owner decision
+// 2026-12-10, variant C): neither function compares an environment profile or a case inventory.
+//
+// - `correspondence`: the same base and tree as the confirmed subject, and the same selection.
 // - `transferConfirmation` (decision D-7): another tree, because the base moved. The confirmation
-//   transfers only when it excludes no group and the groups, their members, the fixed obligations,
-//   the contract and the environment profile are the same; a moved selection rule or stack adapter
-//   is `configuration_changed`.
+//   transfers only when it excludes no group and the groups, their members, the fixed obligations
+//   and the contract are the same; a moved selection rule or stack adapter is
+//   `configuration_changed`.
 import type { BasePlan, PlanApprovalV2, PlanScaffold, PlanSubject } from '@temrax/schema/verify';
 import { canonicalJson, recordDigest } from './canonical.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -28,12 +30,7 @@ export interface ServerPlan {
 
 /** The first condition of D-7 that does not hold, in the order of the design note. */
 export type TransferCondition =
-  | 'group_excluded'
-  | 'groups_changed'
-  | 'members_changed'
-  | 'fixed_changed'
-  | 'contract_changed'
-  | 'profile_changed';
+  'group_excluded' | 'groups_changed' | 'members_changed' | 'fixed_changed' | 'contract_changed';
 
 export type Transfer =
   | { readonly outcome: 'transfers' }
@@ -41,7 +38,7 @@ export type Transfer =
   | { readonly outcome: 'configuration_changed' };
 
 /** Why the server's scaffold does not correspond, in the order checked. */
-export type CorrespondenceField = 'base' | 'tree' | 'head' | 'scaffold';
+export type CorrespondenceField = 'base' | 'tree' | 'head' | 'selection';
 
 export type Correspondence =
   | { readonly outcome: 'corresponds' }
@@ -64,15 +61,30 @@ function checkServer(server: ServerPlan): void {
     throw new VerifyRefusal('invalid_plan');
 }
 
-/** The scaffold with its merge commit left out, as canonical text: what correspondence compares. */
-function withoutHead(scaffold: PlanScaffold): string {
-  return canonicalJson({ ...scaffold, binding: { ...scaffold.binding, head: '' } });
+/**
+ * The selection a scaffold makes, as canonical text: what correspondence compares. The scaffold
+ * without the merge commit its binding names, the environment profile and the case inventory; so
+ * the base, tree, package, contract and base plan of the binding, and the groups with their steps,
+ * fixed flags and members. The base plan stays whole: it is computed from Git's objects and the
+ * configuration at the base alone, its commands name tools and repository-relative folders and no
+ * tool path or host value, so the same base and tree give the same base plan on every platform.
+ */
+function selectionOf(scaffold: PlanScaffold): string {
+  const { head: _head, profile: _profile, ...binding } = scaffold.binding;
+  return canonicalJson({
+    schemaVersion: scaffold.schemaVersion,
+    kind: scaffold.kind,
+    binding,
+    groups: scaffold.groups,
+  });
 }
 
 /**
  * Whether the server's scaffold for the group commit corresponds to the confirmed one: the server
- * plans the confirmed base and tree for the same pull request head (`head`), and its scaffold
- * differs from the confirmed scaffold only in the merge commit its binding names.
+ * plans the confirmed base and tree for the same pull request head (`head`), with the same
+ * selection (`selectionOf`). The decisions are the confirmation's own, which the server approval
+ * carries unchanged (`serverApproval`), so with the same groups they are equal too. The merge
+ * commit, the environment profile and the case inventory may differ: the server binds its own.
  */
 export function correspondence(
   confirmed: Confirmed,
@@ -86,8 +98,8 @@ export function correspondence(
   if (binding.base !== subject.base) return { outcome: 'differs', field: 'base' };
   if (binding.tree !== subject.tree) return { outcome: 'differs', field: 'tree' };
   if (head !== subject.head) return { outcome: 'differs', field: 'head' };
-  if (withoutHead(server.scaffold) !== withoutHead(confirmed.scaffold))
-    return { outcome: 'differs', field: 'scaffold' };
+  if (selectionOf(server.scaffold) !== selectionOf(confirmed.scaffold))
+    return { outcome: 'differs', field: 'selection' };
   return { outcome: 'corresponds' };
 }
 
@@ -118,8 +130,8 @@ function groupIds(scaffold: PlanScaffold): string {
  * base moved). A moved selection rule or stack adapter, read from the base plans' configuration
  * digest and adapter, is `configuration_changed`; otherwise the first condition that does not hold
  * is named, in the order: no group excluded, the same groups, the same members per group, the same
- * fixed obligations, the same contract, the same environment profile. The confirmation decides what
- * is selected, not how a step runs: a non-fixed step whose command changed but whose members are
+ * fixed obligations, the same contract. The server binds its own environment profile, which is no
+ * condition. The confirmation decides what is selected, not how a step runs: a non-fixed step whose command changed but whose members are
  * the same transfers (a command moved by a selection rule or the adapter is `configuration_changed`).
  */
 export function transferConfirmation(confirmed: Confirmed, server: ServerPlan): Transfer {
@@ -143,7 +155,5 @@ export function transferConfirmation(confirmed: Confirmed, server: ServerPlan): 
   if (fixedSteps(server.basePlan) !== fixedSteps(confirmed.basePlan)) return stale('fixed_changed');
   if (server.scaffold.binding.contract !== confirmed.scaffold.binding.contract)
     return stale('contract_changed');
-  if (server.scaffold.binding.profile !== confirmed.scaffold.binding.profile)
-    return stale('profile_changed');
   return { outcome: 'transfers' };
 }
