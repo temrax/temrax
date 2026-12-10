@@ -79,6 +79,19 @@ test('each state of the reader that gave no objects', () => {
     });
 });
 
+test("the supervisor's incomplete output is named; its twin, another error, is other", () => {
+  const twin = (message: string) =>
+    closed(viewFailureOf(new Error(message), 'git_read_failed')).class;
+  assert.deepEqual(closed(viewFailureOf(new Error('output-incomplete'), 'git_read_failed')), {
+    cause: 'git_read_failed',
+    class: 'output_incomplete',
+    operation: null,
+    helper: null,
+  });
+  assert.equal(twin('output-incomplete: more'), 'other');
+  assert.equal(twin('supervisor-execution-failed'), 'other');
+});
+
 const compileFailure: HelperFailureRecord = {
   outcome: 'helper_start_failed',
   cause: {

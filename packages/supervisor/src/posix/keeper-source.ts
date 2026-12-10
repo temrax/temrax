@@ -136,40 +136,71 @@ static void workload(int output[2], int errors[2], int gate[2], const char *cwd,
     execv(command[0], command);
     _exit(127);
 }
-struct drain { int reader, destination, eof, incomplete; unsigned long long lost; };
-static void drain_turn(struct drain *pipe) {
-    for (int turn = 0; turn < 16 && !pipe->eof; turn++) {
-        char bytes[32768];
-        ssize_t count = read(pipe->reader, bytes, sizeof bytes);
-        if (count > 0) {
-            ssize_t saved = 0;
-            while (!pipe->incomplete && saved < count) {
-                ssize_t written = write(pipe->destination, bytes + saved, (size_t)(count - saved));
-                if (written < 0 && errno == EINTR) continue;
-                if (written <= 0) pipe->incomplete = 1;
-                else saved += written;
-            }
-            pipe->lost += (unsigned long long)(count - saved);
-        } else if (count == 0) pipe->eof = 1;
-        else if (errno == EAGAIN) break;
+// One workload stream: the bytes read from it and not yet taken by its destination are held.
+struct drain {
+    int reader, destination, eof, incomplete;
+    unsigned long long lost;
+    char held[32768];
+    size_t start, length;
+};
+// Hands the held bytes to the destination. A full destination (EAGAIN) keeps them while the keeper
+// is patient and answers 1: the keeper then reads no more from this stream, so the workload waits
+// too (back-pressure). Any other failed write, or a full destination after a stop or the deadline,
+// marks the stream incomplete and counts the bytes as lost.
+static int deliver(struct drain *pipe, int patient) {
+    while (pipe->length > 0 && !pipe->incomplete) {
+        ssize_t written = write(pipe->destination, pipe->held + pipe->start, pipe->length);
+        if (written > 0) {
+            pipe->start += (size_t)written;
+            pipe->length -= (size_t)written;
+        } else if (written < 0 && errno == EINTR) continue;
+        else if (written < 0 && errno == EAGAIN && patient) return 1;
+        else pipe->incomplete = 1;
+    }
+    pipe->lost += (unsigned long long)pipe->length;
+    pipe->start = pipe->length = 0;
+    return 0;
+}
+static void drain_turn(struct drain *pipe, int patient) {
+    for (int turn = 0; turn < 16; turn++) {
+        if (deliver(pipe, patient) || pipe->eof) return;
+        ssize_t count = read(pipe->reader, pipe->held, sizeof pipe->held);
+        if (count > 0) pipe->length = (size_t)count;
+        else if (count == 0) pipe->eof = 1;
+        else if (errno == EAGAIN) return;
         else if (errno != EINTR) { publish("read-error", token); fail(); }
     }
+    deliver(pipe, patient);
+}
+static int draining(const struct drain pipes[2]) {
+    return !pipes[0].eof || !pipes[1].eof || pipes[0].length || pipes[1].length;
 }
 static void supervise(pid_t root, unsigned long long ticks, int reader, int errors, long long deadline) {
     int log = streaming ? STDOUT_FILENO : open("output", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
-    struct drain pipes[2] = {{reader, log, 0, log < 0, 0}, {errors, STDERR_FILENO, 0, 0, 0}};
-    int empty = 0, root_exit = 125, root_reaped = 0;
+    static struct drain pipes[2];
+    pipes[0].reader = reader; pipes[0].destination = log; pipes[0].incomplete = log < 0;
+    pipes[1].reader = errors; pipes[1].destination = STDERR_FILENO;
+    int empty = 0, root_exit = 125, root_reaped = 0, patient = 1;
     for (int i = 0; i < 2; i++) {
         checked(fcntl(pipes[i].reader, F_SETFL, O_NONBLOCK) == 0);
-        // A lost/stalled consumer must not prevent cancellation and confirmed end.
+        // A lost/stalled consumer must not prevent cancellation and confirmed end: the keeper
+        // never blocks on a write, and waits for a full consumer only until a stop or the deadline.
         if (streaming) checked(fcntl(pipes[i].destination, F_SETFL, O_NONBLOCK) == 0);
     }
-    while (!empty || !pipes[0].eof || !pipes[1].eof) {
-        if (stopping() || milliseconds() >= deadline) kill_children();
+    while (!empty || draining(pipes)) {
+        if (stopping() || milliseconds() >= deadline) { kill_children(); patient = 0; }
         empty = reap_children(root, &root_exit, &root_reaped);
-        for (int i = 0; i < 2; i++) drain_turn(&pipes[i]);
-        if (!empty || !pipes[0].eof || !pipes[1].eof) {
-            struct timespec pause = {0, 10000000}; nanosleep(&pause, NULL);
+        for (int i = 0; i < 2; i++) drain_turn(&pipes[i], patient);
+        if (!empty || draining(pipes)) {
+            // Wait at most 10 ms for a held stream's destination to take bytes or for a stream to
+            // bring bytes; then stop, deadline and the tree are checked again.
+            struct pollfd waits[2];
+            nfds_t count = 0;
+            for (int i = 0; i < 2; i++) {
+                if (pipes[i].length) waits[count++] = (struct pollfd){pipes[i].destination, POLLOUT, 0};
+                else if (!pipes[i].eof) waits[count++] = (struct pollfd){pipes[i].reader, POLLIN, 0};
+            }
+            if (poll(waits, count, 10) < 0) checked(errno == EINTR);
         }
     }
     if (!streaming && log >= 0) {

@@ -141,6 +141,28 @@ test('a failure off every list, or of another kind, is named by list values only
   );
 });
 
+test("an output the supervisor confirmed incomplete keeps its own class on the gate's list", async (t) => {
+  const { input, add } = await world(t);
+  await add();
+  const answer = decided(
+    await judgeGate({
+      ...input,
+      viewOf: async () => {
+        throw new ValidityFailureError({
+          cause: 'git_read_failed',
+          class: 'output_incomplete',
+          operation: null,
+          helper: null,
+        });
+      },
+    }),
+  );
+  assert.deepEqual(
+    answer.unknownValidity?.map((view) => [view.step, view.cause, view.class, view.operation]),
+    [['view', 'git_read_failed', 'output_incomplete', null]],
+  );
+});
+
 test("a record whose base Git cannot read names the step of its changes and verify's code", async (t) => {
   const { input, add } = await world(t);
   const unknownBase = 'f'.repeat(40);

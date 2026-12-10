@@ -19,6 +19,8 @@ export const failureClasses = Object.freeze([
   'not_started',
   'end_unconfirmed',
   'output_unreadable',
+  // The supervisor confirmed the reader's end but not all of its output.
+  'output_incomplete',
   // Git's first error line.
   'object_missing',
   'bad_revision',

@@ -160,6 +160,17 @@ and the fixed `UnconfirmedEnd` error. A streaming execution accepts explicit `en
 and UTF-8 `input`, returns separate stdout/stderr, and waits for the platform's
 confirmed-end evidence. A deadline or abort requests tree cancellation first.
 Output is bounded to 32 MiB; overflow cancels the tree and refuses incomplete output.
+
+On Linux the keeper passes stdout and stderr on separately, each under back-pressure. It never
+blocks on a write: bytes the caller has not taken yet stay held in the keeper, which then reads no
+more of that stream, so the workload waits on its own write until the caller reads on. However
+slowly the caller reads, the output of a job that ends by itself arrives whole, byte for byte, and
+its end is confirmed only after the last byte was passed on. The keeper stops waiting for a caller
+only after a stop request (a cancel, an abort) or at the deadline. From then on whatever the caller
+does not take at once is dropped and counted in the receipt's lost bytes, and the end is confirmed
+with the output `incomplete`; a caller that is gone (its end of a stream closed) is treated the
+same at any time. An end confirmed with incomplete output refuses with the error
+`output-incomplete`, never as a complete result.
 Callers list credential values in `sensitiveValues`, including credentials with arbitrary
 environment names or embedded in input. These and recognized credential environment
 variables are redacted after joining output chunks; the CLI provider supplies its key explicitly. No streaming

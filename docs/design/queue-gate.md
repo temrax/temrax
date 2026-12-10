@@ -833,7 +833,8 @@ temrax gate queue-run --remote <url> --repository-name <owner/name> --base <B> -
   - the record, its pair, and the step that failed: `view`, `base_changes` or `head_changes`;
   - the cause: `git_read_failed`, `end_unconfirmed`, `view_refused`, `git_failed` (a Git read
     of the composition) or `unknown`;
-  - the class: the reader's state (`not_started`, `end_unconfirmed`, `output_unreadable`), a
+  - the class: the reader's state (`not_started`, `end_unconfirmed`, `output_unreadable`),
+    `output_incomplete` (the supervisor confirmed the reader's end but not its whole output), a
     class of Git's first error line by known patterns (`object_missing`, `bad_revision`,
     `not_a_repository`, `permission_denied`, `timeout`, `program_missing`), `helper_failed`, a
     reason of the view builder's refusal (`too_many_entries`, `tree_too_deep`,
