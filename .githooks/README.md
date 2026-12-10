@@ -34,9 +34,9 @@ The gate in the merge queue run judges from records published below `refs/temrax
 ([published records](../docs/design/published-records.md)); `lib/record-refs.ts` lists them. For a
 push to a ref below `refs/temrax/` the pre-push hook adds:
 
-- only the four record refs take an update: `refs/temrax/choices`, `refs/temrax/contracts`,
-  `refs/temrax/results` and `refs/temrax/verdicts`; any other ref there is refused
-  (`record-ref-unlisted`), reports, acceptances and decisions included;
+- only the five record refs take an update: `refs/temrax/approvals`, `refs/temrax/choices`,
+  `refs/temrax/contracts`, `refs/temrax/results` and `refs/temrax/verdicts`; any other ref there
+  is refused (`record-ref-unlisted`), reports, acceptances and decisions included;
 - a record ref is never deleted (`record-ref-deletion`): the stores only grow; the rules for every
   ref still hold, so only a fast-forward update passes;
 - a record ref takes a commit only; a ref to a blob, a tree or a tag is refused
@@ -44,8 +44,8 @@ push to a ref below `refs/temrax/` the pre-push hook adds:
 - every commit a record ref's update brings is in its store's form, in place of the `noreply` rule:
   a tree of regular blobs (mode `100644`), each named by the SHA-256 of its own bytes, at most one
   parent, author and committer exactly `Temrax verify <verify@temrax.invalid>`, and exactly the
-  store's message (`temrax contract-choice`, `temrax contract revision`, `temrax role-result`,
-  `temrax verdict`) with its line end and nothing else (`record-commit-form`). The commits checked
+  store's message (`temrax plan approval`, `temrax contract-choice`, `temrax contract revision`,
+  `temrax role-result`, `temrax verdict`) with its line end and nothing else (`record-commit-form`). The commits checked
   are those the update adds to the record ref: its whole chain for a new record ref, every commit
   after its old tip for an update, each also when the destination already holds it under another
   ref. The chain is followed by the parents the raw commits name, down to the old tip or to a
