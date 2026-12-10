@@ -554,7 +554,8 @@ this base, head, the merge's tree and the contract:
 - exit 0, `confirmed`, with the approvals' digests;
 - exit 1, `unconfirmed`, with `confirmation_missing` or `merge_conflict`.
 
-It is the question the gate launcher asks before the enqueue, from a later row on.
+A store with a record the reader refuses, or a commit that does not resolve, is a refusal
+(`verify_refused`), never `confirmation_missing`. It is the question the gate launcher asks before the enqueue, from a later row on.
 
 Every rule comes from `temrax.config.json` at the base, read through Git (claim 11): the stack
 adapter, the check kinds `evidence.stack.checks` it is started with, the unknown policy, the effect
