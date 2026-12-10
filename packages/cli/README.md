@@ -541,15 +541,18 @@ own session. `--repository` is the records repository and holds both commits; `-
 request's head.
 
 - It forms the merge of the head into the base, as the queue would: `merge_conflict` when they do
-  not merge cleanly.
+  not merge cleanly. Git's own merge forms it in a scratch repository that reads the repository's
+  objects, so the repository's configuration, attributes and replace objects play no part; its
+  configuration is checked first (`unsafe_git_configuration`, as for a plan). Only a clean merge
+  writes its objects into the repository.
 - It refuses any changed path outside the contract's scope (`contract_scope`), before anything runs.
 - It then plans and counts a detached worktree of that merge, which it removes again. It stores a
   version-2 plan approval under the base's approval ref, as `approve` stores version 1: the
   architect role with `--approver-profile` as its model profile, and the subject (base, head and the
   merge's tree). The binding names the merge commit, whose parents are the base and the head.
 
-`confirmation` plans and writes nothing. It answers whether such an approval is stored for exactly
-this base, head, the merge's tree and the contract:
+`confirmation` plans and writes nothing, the merge's objects included. It answers whether such an
+approval is stored for exactly this base, head, the merge's tree and the contract:
 
 - exit 0, `confirmed`, with the approvals' digests;
 - exit 1, `unconfirmed`, with `confirmation_missing` or `merge_conflict`.
