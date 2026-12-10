@@ -5,6 +5,7 @@
 // read exactly against their versioned schemas.
 import dispatchV1 from '../ci-dispatch-v1.schema.json' with { type: 'json' };
 import shardResultV1 from '../ci-shard-result-v1.schema.json' with { type: 'json' };
+import verifyPlanV1 from '../ci-verify-plan-v1.schema.json' with { type: 'json' };
 import verifyRunV1 from '../ci-verify-run-v1.schema.json' with { type: 'json' };
 import { compileResultSchema, isRecord } from './schema.ts';
 import { decodeJsonText, readSchemaVersion } from './json-text.ts';
@@ -91,10 +92,42 @@ export interface CiVerifyRun {
   /** SHA-256 of every record file the artifact carries, sorted, each once. */
   readonly records: readonly string[];
 }
+/**
+ * What job P of a queue run hands job V, as `manifest.json` of P's artifact: the run, workflow,
+ * subject and pin, P's planning time, the server's binding for the group commit, the confirmation it
+ * uses, the path (the confirmed tree, or a transfer to another), the groups and obligations V runs,
+ * and the records the artifact carries (the base plan, the contract head, the confirmation and the
+ * scaffold and base plan it names).
+ */
+export interface CiVerifyPlan {
+  readonly schemaVersion: 1;
+  readonly kind: 'ci-verify-plan';
+  readonly repository: string;
+  readonly run: { readonly id: string; readonly attempt: number };
+  readonly workflow: { readonly ref: string; readonly sha: string };
+  readonly subject: CiVerifyRun['subject'];
+  readonly pin: { readonly tag: string; readonly commit: string };
+  readonly plannedAt: string;
+  readonly binding: {
+    readonly head: string;
+    readonly tree: string;
+    readonly base: string;
+    readonly package: string;
+    readonly contract: string;
+    readonly profile: string;
+    readonly basePlan: string;
+  };
+  readonly confirmation: string;
+  readonly path: 'correspondence' | 'transfer';
+  readonly groups: readonly string[];
+  readonly obligations: readonly string[];
+  readonly records: readonly string[];
+}
 export interface CiRecords {
   readonly 'ci-dispatch': CiDispatchRecord;
   readonly 'ci-shard-result': CiShardResult;
   readonly 'ci-verify-run': CiVerifyRun;
+  readonly 'ci-verify-plan': CiVerifyPlan;
 }
 export type CiRecordKind = keyof CiRecords;
 export type CiRecordRefusalCode =
@@ -115,6 +148,7 @@ const schemas = new Map<CiRecordKind, Check>([
   ['ci-dispatch', compileResultSchema(dispatchV1)],
   ['ci-shard-result', compileResultSchema(shardResultV1)],
   ['ci-verify-run', compileResultSchema(verifyRunV1)],
+  ['ci-verify-plan', compileResultSchema(verifyPlanV1)],
 ]);
 /**
  * Size limits on the UTF-8 bytes. A dispatch travels as a workflow input, and GitHub refuses
@@ -124,6 +158,7 @@ export const ciRecordLimits: Readonly<Record<CiRecordKind, number>> = Object.fre
   'ci-dispatch': 60_000,
   'ci-shard-result': 1024 * 1024,
   'ci-verify-run': 4 * 1024 * 1024,
+  'ci-verify-plan': 1024 * 1024,
 });
 const refuse = (code: CiRecordRefusalCode) => new CiRecordRefusal(code);
 
@@ -161,6 +196,21 @@ function checkVerifyRun(record: CiVerifyRun): void {
   invalidUnless(record.green === null || record.records.includes(record.green));
 }
 
+function checkVerifyPlan(record: CiVerifyPlan): void {
+  invalidUnless(Number.isSafeInteger(Number(record.run.id)));
+  invalidUnless(ascending(record.groups) && ascending(record.obligations));
+  invalidUnless(ascending(record.records));
+  // The server's binding is the run's subject: the group commit, its tree and the base.
+  invalidUnless(
+    record.binding.head === record.subject.group &&
+      record.binding.tree === record.subject.tree &&
+      record.binding.base === record.subject.base,
+  );
+  // The base plan, the contract head and the confirmation travel in the artifact.
+  for (const digest of [record.binding.basePlan, record.binding.contract, record.confirmation])
+    invalidUnless(record.records.includes(digest));
+}
+
 /**
  * Reads one CI record of the named kind exactly: size, JSON syntax, duplicate and reserved keys,
  * fixed secret shapes, the exact `schemaVersion` token, `kind`, the closed structure, then the
@@ -178,6 +228,7 @@ export function parseCiRecord<K extends CiRecordKind>(text: string, kind: K): Ci
   const record: CiRecords[K] = JSON.parse(text);
   if (kind === 'ci-dispatch') checkDispatch(record as CiDispatchRecord);
   else if (kind === 'ci-shard-result') checkShardResult(record as CiShardResult);
-  else checkVerifyRun(record as CiVerifyRun);
+  else if (kind === 'ci-verify-run') checkVerifyRun(record as CiVerifyRun);
+  else checkVerifyPlan(record as CiVerifyPlan);
   return record;
 }

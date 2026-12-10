@@ -72,10 +72,44 @@ const verifyRun = (): Json => ({
   green: step('8'),
   records: [step('8'), step('9')],
 });
+const verifyPlan = (): Json => ({
+  schemaVersion: 1,
+  kind: 'ci-verify-plan',
+  repository: 'toy-owner/toy-repo',
+  run: { id: '4711', attempt: 1 },
+  workflow: {
+    ref: 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main',
+    sha: hex('c', 40),
+  },
+  subject: {
+    base: hex('a', 40),
+    head: hex('b', 40),
+    group: hex('d', 40),
+    tree: hex('e', 40),
+    pullRequest: 7,
+  },
+  pin: { tag: 'pin-12', commit: hex('f', 40) },
+  plannedAt: '2026-12-10T20:00:00Z',
+  binding: {
+    head: hex('d', 40),
+    tree: hex('e', 40),
+    base: hex('a', 40),
+    package: 'TOY-1',
+    contract: step('4'),
+    profile: step('5'),
+    basePlan: step('1'),
+  },
+  confirmation: step('3'),
+  path: 'correspondence',
+  groups: ['toy-alpha', 'toy-build'],
+  obligations: [step('6'), step('7')],
+  records: [step('1'), step('3'), step('4')],
+});
 const examples: Record<CiRecordKind, () => Json> = {
   'ci-dispatch': dispatch,
   'ci-shard-result': shardResult,
   'ci-verify-run': verifyRun,
+  'ci-verify-plan': verifyPlan,
 };
 function refused(text: string, kind: CiRecordKind, code: string, label = text): void {
   assert.throws(
@@ -102,7 +136,7 @@ test('claim 8: each record reads; version, kind, fields and structure are read e
         'invalid_document',
       );
     const other = kind === 'ci-dispatch' ? 'ci-shard-result' : 'ci-dispatch';
-    if (kind === 'ci-verify-run')
+    if (kind === 'ci-verify-run' || kind === 'ci-verify-plan')
       refused(text, 'ci-shard-result', 'invalid_document', 'kind ' + kind);
     refused(text, other, 'invalid_document', 'kind ' + kind);
     for (const field of Object.keys(examples[kind]()))
@@ -298,4 +332,41 @@ test('claim 8: the verify run manifest reads only in its rules; each refusal bes
     (record: Json) => (record.run.attempt = 2),
   ])
     parseCiRecord(variant('ci-verify-run', change), 'ci-verify-run');
+});
+
+test('claim 8: the verify plan reads only in its rules; each refusal beside its twin', () => {
+  parseCiRecord(JSON.stringify(verifyPlan()), 'ci-verify-plan');
+  for (const [label, change] of [
+    [
+      'binding head other than the group commit',
+      (record: Json) => (record.binding.head = hex('b', 40)),
+    ],
+    [
+      'binding tree other than the subject tree',
+      (record: Json) => (record.binding.tree = hex('a', 40)),
+    ],
+    [
+      'binding base other than the subject base',
+      (record: Json) => (record.binding.base = hex('d', 40)),
+    ],
+    ['the base plan not carried', (record: Json) => (record.records = [step('3'), step('4')])],
+    ['the contract head not carried', (record: Json) => (record.records = [step('1'), step('3')])],
+    ['the confirmation not carried', (record: Json) => (record.records = [step('1'), step('4')])],
+    ['groups unsorted', (record: Json) => (record.groups = ['toy-build', 'toy-alpha'])],
+    ['obligations twice', (record: Json) => (record.obligations = [step('6'), step('6')])],
+    ['another path', (record: Json) => (record.path = 'reuse')],
+    [
+      'a planning time in another form',
+      (record: Json) => (record.plannedAt = '2026-12-10 20:00:00'),
+    ],
+    ['no group', (record: Json) => (record.groups = [])],
+  ] as [string, (record: Json) => void][])
+    refused(variant('ci-verify-plan', change), 'ci-verify-plan', 'invalid_document', label);
+  // Twins: the transfer path, more records carried, a time with milliseconds.
+  for (const change of [
+    (record: Json) => (record.path = 'transfer'),
+    (record: Json) => (record.records = [step('1'), step('2'), step('3'), step('4')]),
+    (record: Json) => (record.plannedAt = '2026-12-10T20:00:00.250Z'),
+  ])
+    parseCiRecord(variant('ci-verify-plan', change), 'ci-verify-plan');
 });
