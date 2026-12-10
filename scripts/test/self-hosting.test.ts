@@ -44,9 +44,10 @@ const read = (path: string) =>
 const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
 /**
  * Paths review.required names before the pull request that adds them lands: a rule pull request
- * names a new protected file first (row M7.5p names the confirmation's schema, which row M7.5a
- * adds). Each is named and must not exist yet, so the pull request that adds the file also empties
- * this list.
+ * names a new protected file first (row M7.5p named the confirmation's schema, which row M7.5a
+ * added; row M7.6p named the two manifests of the queue run's verify jobs, which row M7.6a2 added).
+ * Each is named and must not exist yet, so the pull request that adds the file also empties this
+ * list.
  */
 const PENDING_PATHS: readonly string[] = [];
 

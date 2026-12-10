@@ -71,9 +71,8 @@ three; only the whole suite gets five parts per Node line. Everything else of th
 
 When a run owes the Windows package tests, `plan` balances the test files over at most sixteen
 parts by their measured times (`scripts/ci/windows-parts.ts`): long files go to different parts, a
-file without a measurement weighs 30 seconds, and the part count is the smallest that still
-shortens the run: while one long file bounds the run, more parts add jobs and no speed, so the
-count stays below the limit (twelve on the weights of 2026-12-10). Each part first proves on its checkout that every package test file is in exactly one part,
+file without a measurement weighs 30 seconds, and the part count is the smallest whose predicted
+end is within five percent of the fastest plan (sixteen on the weights of 2026-12-10). Each part first proves on its checkout that every package test file is in exactly one part,
 then runs its files three at a time (`--test-concurrency=3`): the balance models exactly that value
 (`TEST_CONCURRENCY`), so prediction and run agree.
 
