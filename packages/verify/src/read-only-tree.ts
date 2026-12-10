@@ -7,7 +7,7 @@
 // symbolic link could point out of the tree, a gitlink names another repository. No install, no
 // package script and no submodule update ever runs, and nothing outside the tracked files exists,
 // so no module resolves out of Q's `node_modules`.
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { blobContents, gitText, objectIdPattern, type GitRepository } from './git.ts';
 import { VerifyRefusal } from './refusal.ts';
@@ -16,9 +16,10 @@ import { VerifyRefusal } from './refusal.ts';
 const unsafeSegment = /^(?:\.|\.\.|\.git)$|[\\:*?"<>|]|[. ]$/iu;
 
 /**
- * Writes the regular files of `commit`'s tree below `folder` (which must not exist yet or be empty)
- * and answers how many it wrote. A symbolic link, a gitlink or a path that could leave the folder
- * refuses with `tree_entry_refused`, before anything is written.
+ * Writes the regular files of `commit`'s tree below `folder` and answers how many it wrote. The
+ * folder must not exist yet or be empty, so the stack adapter reads Q's files alone: anything else
+ * refuses with `folder_not_empty`. A symbolic link, a gitlink or a path that could leave the folder
+ * refuses with `tree_entry_refused`. Both refuse before anything is written.
  */
 export async function writeReadOnlyTree(
   target: GitRepository,
@@ -26,6 +27,15 @@ export async function writeReadOnlyTree(
   folder: string,
 ): Promise<number> {
   if (!objectIdPattern.test(commit)) throw new VerifyRefusal('unresolvable_source');
+  let present: string[] = [];
+  try {
+    present = await readdir(folder);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOTDIR') throw new VerifyRefusal('folder_not_empty');
+    if (code !== 'ENOENT') throw error;
+  }
+  if (present.length > 0) throw new VerifyRefusal('folder_not_empty');
   const listing = await gitText(target, ['ls-tree', '-r', '-z', '--full-tree', commit]);
   const files: { readonly path: string; readonly blob: string; readonly mode: string }[] = [];
   for (const entry of listing.split('\0')) {

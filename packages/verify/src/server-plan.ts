@@ -62,9 +62,9 @@ export function chooseConfirmation(
 
 /**
  * The server's own approval of `scaffold` (its plan for the group commit, with V's case inventory)
- * under the confirmation `confirmed`: a version-2 plan approval in the confirmation's mode (the base's
- * own operation mode) by its approver, with its decisions and growth decision, its subject the run's base, pull request head and
- * tree, and `approvedAt` the time P planned. It is an artifact record, never stored (decision 4);
+ * under the confirmation `confirmed`: a version-2 plan approval in the confirmation's mode (the
+ * base's own operation mode) by its approver, with its decisions and growth decision, its subject
+ * the server's base and tree with the pull request head, and `approvedAt` the time P planned. It is an artifact record, never stored (decision 4);
  * the same inputs give the same record, so G can derive it and compare its digest with V's.
  */
 export function serverApproval(

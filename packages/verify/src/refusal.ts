@@ -11,6 +11,7 @@ export type VerifyRefusalCode =
   | 'unresolvable_source'
   | 'unsafe_git_configuration'
   | 'tree_entry_refused'
+  | 'folder_not_empty'
   | 'marker_store_broken'
   | 'governance_store_broken'
   | 'invalid_marker';

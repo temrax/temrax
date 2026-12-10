@@ -127,8 +127,8 @@ in P before V and in G after it (row M7.6a, below).
 - `writeReadOnlyTree(target, commit, folder)` writes the regular files of a commit's tree from Git's
   objects into a new folder, byte for byte, with Git in verification's environment; no checkout
   runs, so no filter, smudge, attribute, line-end conversion or LFS applies. A symbolic link, a
-  gitlink or a path that could leave the folder refuses (`tree_entry_refused`) before anything is
-  written.
+  gitlink or a path that could leave the folder refuses (`tree_entry_refused`), and so does a folder
+  that exists with anything in it (`folder_not_empty`), before anything is written.
 - `chooseConfirmation(stored, { base, head, contract }, isAncestor)`: of the version-2 approvals
   for the pull request head and contract, the one whose subject base is the run's base B; else the
   newest whose base is an ancestor of B, ties by digest; never one whose base is no ancestor.
@@ -142,7 +142,10 @@ in P before V and in G after it (row M7.6a, below).
   `configuration_changed`.
 - `serverApproval(confirmed, scaffold, { head, plannedAt })`: the approval V runs under, derived
   and never stored by a person: a version-2 approval of the server scaffold with the confirmation's
-  mode, approver, subject, decisions and growth decision, approved at `plannedAt`. A growth basis
+  mode, approver, decisions and growth decision, approved at `plannedAt`. Its subject is the
+  server's: the base and tree of the server's binding and the pull request head `head`, since a
+  version-2 approval's binding names its subject's base and tree. A confirmation for another head
+  is then stale in the correspondence test (`head`). A growth basis
   that named the confirmed scaffold names the server scaffold. V derives it from the scaffold of the
   cases it counted; G derives it again from P's plan and V's case inventory and compares the
   digests. Decisions for other groups than the scaffold's refuse with `invalid_plan`.

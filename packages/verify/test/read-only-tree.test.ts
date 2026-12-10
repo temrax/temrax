@@ -3,7 +3,16 @@
 // before anything is written; a filter driver that Q's attributes name never runs. Each beside its
 // twin. Every name and value is invented.
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -98,4 +107,29 @@ test('a filter driver Q names in its attributes never runs, and no line end is c
   assert.equal(readFileSync(join(folder, 'notes.txt'), 'utf8'), 'one\ntwo\n');
   assert.equal(existsSync(marker), false);
   assert.ok(readdirSync(folder).includes('.gitattributes'));
+});
+
+test('the folder is new or empty: one with anything in it refuses before any write', async (t) => {
+  const toy = toyRepository(t, toyFiles());
+  const commit = toy.run('rev-parse', 'HEAD');
+  // An existing empty folder takes Q's files.
+  const empty = folderOf(t);
+  mkdirSync(empty);
+  assert.equal(await writeReadOnlyTree(toy, commit, empty), Object.keys(toyFiles()).length);
+  // Its twin: a folder with a file in it refuses, and holds only that file afterwards.
+  const used = folderOf(t);
+  mkdirSync(used);
+  writeFileSync(join(used, 'present.txt'), 'present\n');
+  await assert.rejects(
+    writeReadOnlyTree(toy, commit, used),
+    (error: unknown) => error instanceof VerifyRefusal && error.code === 'folder_not_empty',
+  );
+  assert.deepEqual(readdirSync(used), ['present.txt']);
+  // A file where the folder should be refuses too.
+  const file = folderOf(t);
+  writeFileSync(file, 'a file\n');
+  await assert.rejects(
+    writeReadOnlyTree(toy, commit, file),
+    (error: unknown) => error instanceof VerifyRefusal && error.code === 'folder_not_empty',
+  );
 });
