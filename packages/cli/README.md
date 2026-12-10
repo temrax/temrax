@@ -176,7 +176,10 @@ temrax route --repository <dir> --base <commit> --candidate <commit> --role <rol
    that may start the Codex CLI under `strict`, every deny path must exist as the job starts, as the
    Codex adapter requires: a missing key file is left out (it lies in the Temrax folder, outside
    every readable root), and any other missing deny path, a configured one included, blocks the job
-   with cause `deny_path_missing` before any call. The probe record and the output line name both
+   with cause `deny_path_missing` before any call. A key file or credential file is left out only
+   when its own entry is missing; a link to a missing target is not left out and blocks the job as
+   missing. These look-ups run under the job's deadline (one `router.timeoutMs`) before the job
+   starts; one that does not answer in time blocks the job with cause `deny_check_deadline`. The probe record and the output line name both
    in `deny`, by role and never by path: `leftOut` (`key-file`, `credential`) and `missing`
    (`repository`, `probe-folder`, `config-folder`, `configured`).
 

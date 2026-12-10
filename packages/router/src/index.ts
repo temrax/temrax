@@ -53,7 +53,9 @@ export {
   codexConfig,
   codexNonStrictConfig,
   DENY_PATH_MISSING,
+  denyEntryMissing,
   denyPathMissing,
+  underControls,
   CODEX_EFFORTS,
   GLOB_DEPTH,
   LOGIN_STATUS,
@@ -80,8 +82,8 @@ export type {
   Transport,
 } from './providers/openai-responses-api.ts';
 
-export { nativeLauncher, wslLauncher, wslPath } from './launchers/index.ts';
-export type { Launcher } from './launchers/index.ts';
+export { nativeLauncher, PathResolutionStopped, wslLauncher, wslPath } from './launchers/index.ts';
+export type { Launcher, PathControls } from './launchers/index.ts';
 export type { ExecutionCapabilities } from './types.ts';
 export { GitObjectError, objectId } from './view/git-objects.ts';
 export type { GitObject, GitObjects } from './view/git-objects.ts';

@@ -9,7 +9,7 @@ import { slotStateLocation } from '@temrax/core/execution';
 import {
   claudeCliProvider,
   codexCliProvider,
-  denyPathMissing,
+  denyEntryMissing,
   nativeLauncher,
   readProfiles,
   wslLauncher,
@@ -902,8 +902,9 @@ export async function slotStateChecks(stateRoot: string, steps: string[]): Promi
 
 // The read-profile probe of one client: the same adapter `route` uses, on the subscription, in a
 // disposable checkout root with disposable canaries, under a profile that denies the canary folder
-// and the key file when it exists (a client is handed deny rules on existing paths only; the probe
-// creates the canary folder before its attempt).
+// and the key file unless its own entry is missing (a client is handed deny rules on existing paths
+// only, and a key file that is a link to a missing target is not left out: the adapter refuses it;
+// the probe creates the canary folder before its attempt).
 async function profileProbeOnHost(
   host: Host,
   work: Work,
@@ -917,7 +918,7 @@ async function profileProbeOnHost(
   const keyFile = placesOf(host.home).keyFile;
   const profiles = readProfiles(config.security.readProfile, [
     folders.denied,
-    ...((await denyPathMissing(keyFile, launcher)) ? [] : [keyFile]),
+    ...((await denyEntryMissing(keyFile, launcher)) ? [] : [keyFile]),
   ]);
   let adapter: ProviderAdapter;
   const binding =

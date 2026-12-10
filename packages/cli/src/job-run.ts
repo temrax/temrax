@@ -9,7 +9,9 @@ import { bundledCatalog } from '@temrax/pricing';
 import {
   bindRequest,
   buildView,
+  denyEntryMissing,
   denyPathMissing,
+  PathResolutionStopped,
   PROBE_MESSAGE_LIMIT,
   ProviderRegistry,
   redactor,
@@ -18,6 +20,7 @@ import {
   routerLimits,
   runJob,
   Secret,
+  underControls,
 } from '@temrax/router';
 import type {
   Binding,
@@ -25,6 +28,7 @@ import type {
   JobResult,
   Launcher,
   ModelProfile,
+  PathControls,
   ProbeException,
   ProviderAdapter,
   ResultHead,
@@ -177,18 +181,57 @@ export interface JobRun {
   readonly readProfile: ReadProfile;
 }
 
-// Splits named deny paths into those that exist and the roles of those the host shows missing,
-// as the Codex adapter judges a deny path.
-async function splitDeny(
-  named: readonly (readonly [string, DenyRole])[],
-  location: 'native' | 'wsl',
-): Promise<{ readonly kept: string[]; readonly missing: DenyRole[] }> {
+/** One deny path as the job judges it before any attempt, with its role. */
+export interface NamedDeny {
+  readonly path: string;
+  readonly role: DenyRole;
+  /** Whether the job may leave it out when it names nothing at all (the key file, credentials). */
+  readonly omissible: boolean;
+}
+
+/** The two look-ups of the precheck, each answering whether the host shows the path missing. */
+export interface DenyLookups {
+  /** The path with links followed, as the Codex adapter judges it. */
+  readonly target: (path: string) => Promise<boolean>;
+  /** The path's own entry: a link, also one whose target is missing, is present. */
+  readonly entry: (path: string) => Promise<boolean>;
+}
+
+/** The look-ups of the host for a launcher. */
+export function hostDenyLookups(location: 'native' | 'wsl'): DenyLookups {
+  return {
+    target: (path) => denyPathMissing(path, location),
+    entry: (path) => denyEntryMissing(path, location),
+  };
+}
+
+// Judges the named deny paths before any attempt, each look-up under the job's controls. An
+// omissible path is left out only when its own entry is missing; a link, also a dangling one,
+// counts as present, so a key file that is a link to a missing target is not left out but refuses
+// the job. Any other path whose target is missing refuses the job (`missing`). A look-up that the
+// controls stop throws `PathResolutionStopped`.
+export async function checkDeny(
+  named: readonly NamedDeny[],
+  controls: PathControls,
+  lookups: DenyLookups,
+): Promise<{
+  readonly kept: string[];
+  readonly leftOut: DenyRole[];
+  readonly missing: DenyRole[];
+}> {
   const kept: string[] = [];
+  const leftOut: DenyRole[] = [];
   const missing: DenyRole[] = [];
-  for (const [path, role] of named)
-    if (await denyPathMissing(path, location)) missing.push(role);
+  for (const { path, role, omissible } of named)
+    if (omissible && (await underControls(controls, () => lookups.entry(path)))) leftOut.push(role);
+    else if (await underControls(controls, () => lookups.target(path))) missing.push(role);
     else kept.push(path);
-  return { kept, missing };
+  return { kept, leftOut, missing };
+}
+
+// The cause of a job whose precheck its controls stopped.
+export function denyCheckCause(error: PathResolutionStopped): string {
+  return `deny_check_${error.reason}`;
 }
 
 export interface JobRunInput {
@@ -239,17 +282,34 @@ export async function runBoundJob(
   if (bound.result) return { result: bound.result, text: null, job: null, ...strict };
   // A Codex client is handed deny rules on existing paths only; the adapter refuses an attempt
   // with a missing one. Under `non-strict` the credential files are a best effort: a missing one is
-  // left out here.
-  const location = settings.launcher;
-  const credentialsSplit =
-    codexJob.confinement.kind === 'non-strict'
-      ? await splitDeny(
-          codexJob.confinement.credentials.map(
-            (path) => [path, path === places.keyFile ? 'key-file' : 'credential'] as const,
-          ),
-          location,
-        )
-      : null;
+  // left out here. The precheck runs under the job's deadline (one job timeout of its
+  // configuration), before `runJob` starts its own clock; the CLI job has no abort signal.
+  const lookups = host.denyLookups ?? hostDenyLookups(settings.launcher);
+  const precheck = (): PathControls => ({ deadline: Date.now() + limits.limits.jobTimeoutMs });
+  const stopped = (error: unknown): JobRun => {
+    if (!(error instanceof PathResolutionStopped)) throw error;
+    return {
+      result: refusedResult(head, bound.binding!, denyCheckCause(error)),
+      text: null,
+      job: null,
+      ...strict,
+    };
+  };
+  let credentialsSplit: Awaited<ReturnType<typeof checkDeny>> | null = null;
+  if (codexJob.confinement.kind === 'non-strict')
+    try {
+      credentialsSplit = await checkDeny(
+        codexJob.confinement.credentials.map((path) => ({
+          path,
+          role: path === places.keyFile ? 'key-file' : 'credential',
+          omissible: true,
+        })),
+        precheck(),
+        lookups,
+      );
+    } catch (error) {
+      return stopped(error);
+    }
   const codexConfinement: CodexConfinement =
     credentialsSplit === null
       ? codexJob.confinement
@@ -293,30 +353,40 @@ export async function runBoundJob(
     // of the job, also of one that starts on a remembered qualification without the probe.
     mkdirSync(folders.denied);
     mkdirSync(folders.outside);
-    const named: (readonly [string, DenyRole])[] = [
-      [input.commits.repository, 'repository'],
-      [places.keyFile, 'key-file'],
-      [folders.denied, 'probe-folder'],
-      ...(input.configDir === null ? [] : [[input.configDir, 'config-folder'] as const]),
+    const named: NamedDeny[] = [
+      { path: input.commits.repository, role: 'repository', omissible: false },
+      { path: places.keyFile, role: 'key-file', omissible: true },
+      { path: folders.denied, role: 'probe-folder', omissible: false },
+      ...(input.configDir === null
+        ? []
+        : [{ path: input.configDir, role: 'config-folder' as const, omissible: false }]),
     ];
     // Under `strict`, for a job that may start the Codex CLI: a missing key file is left out (it
     // lies in the Temrax folder, outside every readable root, and a host on the subscription has
     // none); any other missing deny path, configured ones included, refuses the job.
     const codex = adapters.some((adapter) => adapter.id === 'codex-cli');
-    const checked =
-      codex && codexConfinement.kind === 'strict'
-        ? await splitDeny(
-            [
-              ...named,
-              ...config.security.readProfile.denyPaths.map((path) => [path, 'configured'] as const),
-            ],
-            location,
-          )
-        : null;
-    const leftOut = checked?.missing.filter((role) => role === 'key-file') ?? [];
+    let checked: Awaited<ReturnType<typeof checkDeny>> | null = null;
+    if (codex && codexConfinement.kind === 'strict')
+      try {
+        checked = await checkDeny(
+          [
+            ...named,
+            ...config.security.readProfile.denyPaths.map((path) => ({
+              path,
+              role: 'configured' as const,
+              omissible: false,
+            })),
+          ],
+          precheck(),
+          lookups,
+        );
+      } catch (error) {
+        return stopped(error);
+      }
+    const leftOut = checked?.leftOut ?? [];
     const deny: DenyEvidence = {
-      leftOut: [...leftOut, ...(credentialsSplit?.missing ?? [])],
-      missing: checked?.missing.filter((role) => role !== 'key-file') ?? [],
+      leftOut: [...leftOut, ...(credentialsSplit?.leftOut ?? [])],
+      missing: [...(checked?.missing ?? []), ...(credentialsSplit?.missing ?? [])],
     };
     if (deny.missing.length > 0)
       return {
@@ -327,8 +397,8 @@ export async function runBoundJob(
         deny,
       };
     const hostDeny = named
-      .filter(([, role]) => !(role === 'key-file' && leftOut.length > 0))
-      .map(([path]) => path);
+      .filter(({ role }) => !(role === 'key-file' && leftOut.includes('key-file')))
+      .map(({ path }) => path);
     const job = await runJob(
       {
         job: head.job,
