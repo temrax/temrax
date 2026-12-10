@@ -163,7 +163,7 @@ any more: going back to direct merges is a change of `ci.yml` and of the ruleset
 
 Since 2026-12-09 the organisation ruleset also requires the workflow
 `.github/workflows/queue-gate.yml` from `main` for this repository, besides `ci-gate`. It runs the
-queue gate's wrapper (`scripts/queue-gate/v2/`), which judges each merge-group commit with the
+queue gate's wrapper (`scripts/queue-gate/v3/`), which judges each merge-group commit with the
 pinned gate while the stage is `observing`, so it turns red only when the wrapper itself fails or
 its would-run check names a reason. [`docs/design/queue-gate.md`](../design/queue-gate.md) holds
 the design and the way back for a broken wrapper.
