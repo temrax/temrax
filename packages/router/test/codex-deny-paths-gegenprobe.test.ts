@@ -38,6 +38,7 @@ import {
   launcher,
   openaiPrimary,
   ran,
+  readLast,
   WORKDIR,
 } from './support/fixtures.ts';
 import { context, job } from './support/jobs.ts';
@@ -327,7 +328,11 @@ function codexAdapter(queue: ProcessOutcome[], confinement?: CodexConfinement) {
     executable: EXECUTABLE,
     environment: { PATH: '/usr/bin' },
     launch: h.launch,
-    modelEvidence: async () => ({ model: openaiPrimary.model, effort: openaiPrimary.effort }),
+    modelEvidence: async () => ({
+      model: openaiPrimary.model,
+      effort: openaiPrimary.effort,
+      commands: readLast(h.commands),
+    }),
     ...(confinement ? { confinement } : {}),
   });
   return { adapter, commands: h.commands };
@@ -578,7 +583,11 @@ test('Gegenprobe, deny paths, job API: a missing host deny path blocks the job b
       executable: EXECUTABLE,
       environment: { PATH: '/usr/bin' },
       launch: h.launch,
-      modelEvidence: async () => ({ model: openaiPrimary.model, effort: openaiPrimary.effort }),
+      modelEvidence: async () => ({
+        model: openaiPrimary.model,
+        effort: openaiPrimary.effort,
+        commands: readLast(h.commands),
+      }),
     });
     const probed: ReadProfiles[] = [];
     const probe: ProfileProbe = async ({ profiles }) => {

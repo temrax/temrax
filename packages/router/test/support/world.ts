@@ -26,6 +26,7 @@ import {
   keys,
   launcher,
   ran,
+  readIn,
   supervisedFixture,
   WORKDIR,
 } from './fixtures.ts';
@@ -63,9 +64,12 @@ export function world(script: WorldScript) {
   });
   const interleave = (runs: ProcessOutcome[], status: unknown) =>
     runs.flatMap((run) => [ran(JSON.stringify(status)), run]);
+  // The folder the last Codex inference call ran in: the reviewer read its checkout there.
+  let codexFolder: string | undefined;
   const hooked = (channel: string, launch: ReturnType<typeof launcher>['launch']) =>
     supervisedFixture(async (command) => {
       if (['exec', '--print'].includes(command.args[0] ?? '')) script.onInference?.(channel);
+      if (channel === 'codex-cli' && command.args[0] === 'exec') codexFolder = command.cwd;
       return launch(command);
     });
   const codex = launcher(
@@ -93,7 +97,8 @@ export function world(script: WorldScript) {
       executable: EXECUTABLE,
       environment: base,
       launch: hooked('codex-cli', codex.launch),
-      modelEvidence: async () => evidence.codex,
+      modelEvidence: async () =>
+        evidence.codex === null ? null : { ...evidence.codex, commands: readIn(codexFolder) },
     }),
     simulated(
       claudeCliProvider({

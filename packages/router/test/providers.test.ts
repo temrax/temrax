@@ -45,6 +45,7 @@ import {
   lines,
   OPENAI_KEY,
   ran,
+  readIn,
   SESSION,
   THREAD,
   WORKDIR,
@@ -288,7 +289,11 @@ test('claude-cli: wrong options and argument forms are refused before any launch
 
 const codex = (
   answers: ReturnType<typeof ran>[],
-  evidence: ModelEvidence | null = { model: 'example-gpt-large', effort: 'high' },
+  evidence: ModelEvidence | null = {
+    model: 'example-gpt-large',
+    effort: 'high',
+    commands: readIn(WORKDIR),
+  },
 ) => {
   const h = launcher(answers);
   const asked: string[] = [];
@@ -350,7 +355,11 @@ test('codex-cli: the non-strict confinement runs the read-only profile with the 
     executable: EXECUTABLE,
     environment: { PATH: '/usr/bin' },
     launch: h.launch,
-    modelEvidence: async () => ({ model: 'example-gpt-large', effort: 'high' }),
+    modelEvidence: async () => ({
+      model: 'example-gpt-large',
+      effort: 'high',
+      commands: readIn(WORKDIR),
+    }),
     confinement: { kind: 'non-strict', credentials },
   });
   const result = await adapter.attempt(request({ model: 'example-gpt-large' }));
@@ -465,6 +474,7 @@ test('codex-cli: a completed attempt reports the tool calls of its session recor
     model: 'example-gpt-large',
     effort: 'high',
     toolCalls: calls,
+    commands: readIn(WORKDIR),
   });
   const result = await h.adapter.attempt(request({ model: 'example-gpt-large' }));
   assert.equal(result.outcome, 'completed');
