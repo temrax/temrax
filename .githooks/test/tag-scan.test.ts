@@ -4,6 +4,8 @@
 // commit. Real `git push` from a sandbox whose core.hooksPath is this folder, against a bare remote;
 // gitleaks must be on PATH. Secret-shaped values are made at run time, so this file holds none.
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 
@@ -298,6 +300,64 @@ test('a configured name with a trailing space is not the name Git writes: it is 
     at('tagger name of tag', spaced, PRIVATE_HIT),
   );
   output(w.sandbox, ['config', 'user.name', PRIVATE_WORD]);
+  assertPassed(w, push(w, 'exact'), 'refs/tags/exact');
+});
+
+/** A tag object written from raw bytes, which need not be UTF-8, on a local ref of its own. */
+function rawTagBytes(w: World, localName: string, raw: Buffer): string {
+  const result = spawnSync('git', ['hash-object', '-t', 'tag', '-w', '--literally', '--stdin'], {
+    cwd: w.sandbox.repository,
+    env: w.sandbox.env,
+    input: raw,
+    windowsHide: true,
+  });
+  assert.equal(result.status, 0, String(result.stderr));
+  const id = result.stdout.toString('utf8').trim();
+  output(w.sandbox, ['update-ref', `refs/tags/${localName}`, id]);
+  return id;
+}
+
+/** Sets user.name to raw bytes, which need not be UTF-8: a later entry wins. */
+function configureNameBytes(w: World, name: Buffer): void {
+  const file = path.join(w.sandbox.repository, '.git', 'config');
+  appendFileSync(file, Buffer.concat([Buffer.from('[user]\n\tname = '), name, Buffer.from('\n')]));
+}
+
+test('a name that is not exact UTF-8 names no own identity, in the configuration or the tag', (t) => {
+  const w = world(t);
+  const word = Buffer.from(PRIVATE_WORD);
+  const invalid = Buffer.from([0xff]);
+  const replacement = '\u{fffd}';
+  const head = `object ${w.base}\ntype commit\ntag v1\n`;
+  // The stored name ends in a byte that is no UTF-8; the tagger name ends in the replacement
+  // character a lossy decoding would make of it.
+  configureNameBytes(w, Buffer.concat([word, invalid]));
+  const stored = rawTag(
+    w,
+    'stored',
+    `${head}${tagger(`${PRIVATE_WORD}${replacement}`)}\n\nRelease one\n`,
+  );
+  const storedResult = push(w, 'stored');
+  // The other way round: the stored name ends in the replacement character, the tag object in
+  // the byte.
+  output(w.sandbox, ['config', '--replace-all', 'user.name', `${PRIVATE_WORD}${replacement}`]);
+  const inTag = rawTagBytes(
+    w,
+    'in-tag',
+    Buffer.concat([
+      Buffer.from(`${head}tagger `),
+      word,
+      invalid,
+      Buffer.from(` <${OWN_ADDRESS}> ${FIXED_TIME}\n\nRelease one\n`),
+    ]),
+  );
+  const inTagResult = push(w, 'in-tag');
+  // Twin: the exact name passes.
+  output(w.sandbox, ['config', '--replace-all', 'user.name', PRIVATE_WORD]);
+  rawTag(w, 'exact', `${head}${tagger(PRIVATE_WORD)}\n\nRelease one\n`);
+
+  assertBlocked(w, storedResult, 'refs/tags/stored', at('tagger name of tag', stored, PRIVATE_HIT));
+  assertBlocked(w, inTagResult, 'refs/tags/in-tag', at('tagger name of tag', inTag, PRIVATE_HIT));
   assertPassed(w, push(w, 'exact'), 'refs/tags/exact');
 });
 

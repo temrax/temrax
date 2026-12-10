@@ -55,17 +55,31 @@ export function gitSucceeds(args: readonly string[], cwd?: string): boolean {
   return runProcess('git', args, undefined, cwd).status === 0;
 }
 
+const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+/** The bytes as text when they are exact UTF-8, else undefined; nothing is replaced. */
+export function exactText(bytes: Uint8Array): string | undefined {
+  try {
+    return exactUtf8.decode(bytes);
+  } catch {
+    return undefined;
+  }
+}
+
 /**
- * Reads one Git config value exactly as stored, spaces included, only its terminator removed;
- * undefined when the key is not set.
+ * Reads one Git config value exactly as stored, spaces included, only its terminator removed.
+ * Undefined when the key is not set, and also when the stored bytes are not exact UTF-8: a text
+ * decoded with replacements is not the stored value, so it can be equal to nothing.
  */
 export function gitConfigExactValue(key: string, cwd?: string): string | undefined {
   const result = runProcess('git', ['config', '--get', '--null', key], undefined, cwd);
   if (result.status === 1) return undefined;
   if (result.status !== 0) throw new HookBlocked(`git config failed (exit ${result.status})`);
-  const text = result.stdout.toString('utf8');
-  if (!text.endsWith('\0')) throw new HookBlocked('git config answered out of its form');
-  return text.slice(0, -1);
+  const bytes = result.stdout;
+  if (bytes.length === 0 || bytes[bytes.length - 1] !== 0) {
+    throw new HookBlocked('git config answered out of its form');
+  }
+  return exactText(bytes.subarray(0, -1));
 }
 
 /** Reads one Git config value; undefined when the key is not set. */

@@ -4,7 +4,8 @@
 // objects in a sandbox, pushes them to a bare remote below the sandbox root and compares the
 // hook's exit status and its findings with the oracle's verdict.
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { describe, test, type TestContext } from 'node:test';
 import {
@@ -53,7 +54,16 @@ interface PushPlan {
   /** Whether the destination already holds the pushed object, and so the commit. */
   readonly destinationHolds: boolean;
   /** The sandbox's configured `user.name` and `user.email`. */
-  readonly own: Identity;
+  readonly own: OwnIdentity;
+}
+
+/**
+ * The configured identity. README: a stored name that is not exact UTF-8 names no own identity,
+ * so its name is undefined and equals no tagger name.
+ */
+interface OwnIdentity {
+  readonly name: string | undefined;
+  readonly email: string;
 }
 
 interface Verdict {
@@ -157,7 +167,7 @@ function headersHold(fields: readonly Field[], namedType: string): boolean {
 }
 
 /** Adds the findings of one tag object that Git can follow. */
-function judgeTag(tag: TagSpec, where: string, own: Identity, hits: Set<string>): void {
+function judgeTag(tag: TagSpec, where: string, own: OwnIdentity, hits: Set<string>): void {
   const fields = fieldsOf(tag);
   const add = (rules: readonly string[], place: string): void => {
     for (const rule of rules) hits.add(`${rule} | ${place} | ${where}`);
@@ -334,15 +344,27 @@ function openWorld(t: TestContext): World {
   return world;
 }
 
-/** The configured name exactly as stored (README: "exactly equal to `user.name`"), not trimmed. */
-function configuredName(world: World): string {
-  const result = world.sandbox.git(['config', '--get', '--null', 'user.name']);
+/**
+ * The configured name exactly as stored (README: "exactly equal to `user.name` as stored"), not
+ * trimmed; undefined when the stored bytes are not exact UTF-8.
+ */
+function configuredName(world: World): string | undefined {
+  const result = spawnSync('git', ['config', '--get', '--null', 'user.name'], {
+    cwd: world.sandbox.repository,
+    env: world.sandbox.env,
+    windowsHide: true,
+  });
   assert.equal(result.status, 0, 'user.name is set');
-  assert.ok(result.stdout.endsWith('\0'), 'git config answers with its terminator');
-  return result.stdout.slice(0, -1);
+  const bytes = result.stdout;
+  assert.equal(bytes[bytes.length - 1], 0, 'git config answers with its terminator');
+  try {
+    return new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes.subarray(0, -1));
+  } catch {
+    return undefined;
+  }
 }
 
-function configured(world: World): Identity {
+function configured(world: World): OwnIdentity {
   return {
     name: configuredName(world),
     email: must(world, ['config', 'user.email']),
@@ -502,6 +524,8 @@ interface Case {
   readonly commitMessage?: string;
   /** Overrides the sandbox's `user.name` and `user.email` after the commit is made. */
   readonly own?: Identity;
+  /** Raw bytes appended to the configuration as `user.name` after `own`; need not be UTF-8. */
+  readonly ownNameBytes?: Uint8Array;
   /** Push the top object to a branch (with --dry-run: the remote itself refuses a non-commit). */
   readonly toBranch?: boolean;
   /** The destination fetches the top object under another tag name before the push. */
@@ -518,6 +542,11 @@ function check(t: TestContext, testCase: Case): void {
   if (testCase.own !== undefined) {
     must(world, ['config', 'user.name', testCase.own.name]);
     must(world, ['config', 'user.email', testCase.own.email]);
+  }
+  if (testCase.ownNameBytes !== undefined) {
+    const file = path.join(world.sandbox.repository, '.git', 'config');
+    const entry = [Buffer.from('[user]\n\tname = '), testCase.ownNameBytes, Buffer.from('\n')];
+    appendFileSync(file, Buffer.concat(entry));
   }
   const ids = writeChain(world, testCase.chain, commit);
   const top = ids[0] ?? commit;
@@ -681,6 +710,20 @@ describe('own identity of the tagger', () => {
     // Git trims the space when it writes the tagger; the stored name keeps it.
     const own = { name: `${OWN_PRIVATE.name} `, email: OWN_PRIVATE.email };
     check(t, { chain: [rawTag({ tagger: taggerLine(OWN_PRIVATE) })], own });
+  });
+  test('a stored name that is not exact UTF-8 names no own identity', (t) => {
+    // The stored name ends in a byte that is no UTF-8; the tagger name ends in the replacement
+    // character a lossy decoding would make of it.
+    const tagger = { name: `${OWN_PRIVATE.name}\u{fffd}`, email: OWN_PRIVATE.email };
+    check(t, {
+      chain: [rawTag({ tagger: taggerLine(tagger) })],
+      own: OWN_PRIVATE,
+      ownNameBytes: Buffer.concat([Buffer.from(OWN_PRIVATE.name), Buffer.from([0xff])]),
+    });
+  });
+  test('twin: the stored name in exact UTF-8 with the replacement character names itself', (t) => {
+    const own = { name: `${OWN_PRIVATE.name}\u{fffd}`, email: OWN_PRIVATE.email };
+    check(t, { chain: [rawTag({ tagger: taggerLine(own) })], own });
   });
   test('a name that equals user.name only without case is another name', (t) => {
     const tagger = { name: `${PRIVATE_WORD} Tester`, email: OWN_PRIVATE.email };

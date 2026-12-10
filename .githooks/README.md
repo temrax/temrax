@@ -91,10 +91,12 @@ and in addition to the commits the push brings, which are checked as before:
 - the tagger's address and name, each against the search list and gitleaks. As for a commit's
   author, the own configured address (`user.email`, compared without case) is scanned with the
   general rules and gitleaks only. The tagger name of the own configured identity, the name exactly
-  equal to `user.name` as stored (not trimmed: a configured name with a space Git trims when it
-  writes the tagger is another name) with the own address, is identity metadata in the same way: the general
-  rules and gitleaks only. Any other name, also the own name with another address, gets the whole
-  list.
+  equal to `user.name` as stored with the own address, is identity metadata in the same way: the
+  general rules and gitleaks only. The comparison is exact: the stored value is not trimmed (a
+  configured name with a space Git trims when it writes the tagger is another name), and a stored
+  name or a tag object that is not exact UTF-8 names no own identity, because a text decoded with
+  replacements is not its bytes. Any other name, also the own name with another address, gets the
+  whole list.
 
 The rule for every ref above comes first: a pushed tag object that Git cannot follow down to a
 commit, among them one whose first headers are out of order or whose `type` header names another

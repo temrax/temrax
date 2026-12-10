@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { GitleaksBatch, scanCommitsWithGitleaks, scanStagedWithGitleaks } from './gitleaks.ts';
 import {
   HookBlocked,
+  exactText,
   gitBytes,
   gitConfigExactValue,
   gitConfigValue,
@@ -282,9 +283,15 @@ class IdentityCheck implements CommitCheck {
    * `noreply` rule; a missing tagger or a line not in Git's form fails it, and such a line is
    * scanned whole. Address and name are scanned apart. The name of the own configured identity
    * (the configured `user.name` with the own address) is metadata like the own address: the
-   * private rules skip it; every other name gets the whole list.
+   * private rules skip it; every other name gets the whole list. Only a tag object that is exact
+   * UTF-8 (`exact`) can name the own identity: a name decoded with replacements is not its bytes.
    */
-  checkTagger(line: string | undefined, label: string, gitleaks: GitleaksBatch): Finding[] {
+  checkTagger(
+    line: string | undefined,
+    label: string,
+    gitleaks: GitleaksBatch,
+    exact: boolean,
+  ): Finding[] {
     const place = `tagger of tag ${label}`;
     if (line === undefined) return [noreplyFinding(place)];
     const parts = TAGGER_LINE.exec(line);
@@ -296,7 +303,7 @@ class IdentityCheck implements CommitCheck {
     const findings = isAllowedAddress(address) ? [] : [noreplyFinding(place)];
     findings.push(...this.scanAddress(address, `tagger address of tag ${label}`, gitleaks));
     const namePlace = `tagger name of tag ${label}`;
-    const ownIdentity = this.isOwnAddress(address) && name === this.ownName;
+    const ownIdentity = exact && this.isOwnAddress(address) && name === this.ownName;
     findings.push(...scanText(ownIdentity ? this.generalOnly : this.searchList, name, namePlace));
     gitleaks.add(name, namePlace);
     return findings;
@@ -323,13 +330,18 @@ interface TagObject {
   readonly otherHeaders: readonly string[];
   /** Everything after the headers, a signature included. */
   readonly message: string;
+  /** Whether the raw object is exact UTF-8, so that its text is its bytes. */
+  readonly exactUtf8: boolean;
 }
 
 const TAG_HEADERS = /^object (\S+)\ntype (\S+)\ntag ([^\n]*)(?:\n|$)/;
 
 /** Reads a tag object; one whose first three headers are not in Git's form blocks. */
 function readTagObject(objectId: string): TagObject {
-  const raw = gitText(['cat-file', 'tag', objectId]);
+  const bytes = gitBytes(['cat-file', 'tag', objectId]);
+  const exact = exactText(bytes);
+  // Scanned as Git's text output is everywhere else: invalid bytes read as replacements.
+  const raw = exact ?? bytes.toString('utf8');
   const end = raw.indexOf('\n\n');
   const head = end < 0 ? raw : raw.slice(0, end + 1);
   const parts = TAG_HEADERS.exec(head);
@@ -344,6 +356,7 @@ function readTagObject(objectId: string): TagObject {
     tagger,
     otherHeaders: rest,
     message: end < 0 ? '' : raw.slice(end + 2),
+    exactUtf8: exact !== undefined,
   };
 }
 
@@ -374,7 +387,7 @@ function checkTagChain(searchList: SearchList, tagId: string): Finding[] {
       findings.push(...scanText(searchList, text, place));
       gitleaks.add(text, place);
     }
-    findings.push(...identity.checkTagger(tag.tagger, label, gitleaks));
+    findings.push(...identity.checkTagger(tag.tagger, label, gitleaks, tag.exactUtf8));
     const targetType = objectType(tag.target);
     if (targetType !== tag.targetType) throw new HookBlocked('tag object names another type');
     if (targetType !== 'tag') break;
