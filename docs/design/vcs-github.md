@@ -239,15 +239,16 @@ is passed through.
    - the pinned `temrax gate records` runs with an argument list the launcher builds (repository,
      its name, the pull request, the base of step 1, the expected head, the contract, Git); the last
      line of its output (the text after the last line end, one final line end not counted) is read
-     exactly: exit 0, `checked`, and exactly the four record refs of the pre-push hook's list in
-     order, each with an object ID or `null`, and no other field in a tip. A refusal of the command
+     exactly: exit 0, `checked`, and exactly the five record refs of the pre-push hook's list in
+     order, or the four besides `refs/temrax/approvals` in the same order (the answer of a pinned
+     command from before that ref), each with an object ID or `null`, and no other field in a tip. A refusal of the command
      is `records_refused` with its code, in exactly two forms: exit 1 with `subcommand: records`,
      `outcome: refused` and a `reason` whose `code` is an identifier; or exit 3 with the command
      line's refusal line (`command: gate`, no `subcommand`, a `refusal` code). Anything else, a
      refusal without a readable code or with another exit included, is `answer_unreadable`;
    - every answered tip must be a commit itself, never a tag that would peel to one
      (`tip_not_commit`);
-   - `origin`'s tips of the four refs are listed by exact name; a remote tip the local tip did not
+   - `origin`'s tips of the published refs are listed by exact name; a remote tip the local tip did not
      grow from, or a remote store beside an empty local one, is `remote_diverged`;
    - the tips `origin` does not hold yet are pushed by commit, all or none
      (`git push --atomic --no-follow-tags`, each as `<commit>^{commit}:<ref>`, a source no local ref

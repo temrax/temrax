@@ -597,7 +597,7 @@ function hooked(w: World, hookExit = 0): string {
 }
 
 /** A store commit on `ref` of the records repository, on its tip. */
-function storeCommit(w: World, ref: string, text: string): string {
+function storeCommit(w: World, ref: string, text: string, message = 'temrax verdict'): string {
   const blob = spawnSync(GIT, ['-C', w.records, 'hash-object', '-w', '--stdin'], {
     input: text,
     env: environment(),
@@ -614,7 +614,7 @@ function storeCommit(w: World, ref: string, text: string): string {
   } catch {
     parent = [];
   }
-  const commit = git(w.records, 'commit-tree', tree, ...parent, '-m', 'temrax verdict');
+  const commit = git(w.records, 'commit-tree', tree, ...parent, '-m', message);
   git(w.records, 'update-ref', ref, commit);
   return commit;
 }
@@ -1303,4 +1303,35 @@ test('confirmation: a replace ref in the tool clone does not change what the pin
     status: 'pin_unsupported',
   });
   assert.equal(asked, 1);
+});
+
+test('records: an answer that lists the approvals ref publishes its tip too; the four-ref answer above is an earlier pin', (t) => {
+  const w = world(t, config(), { recordsCommand: true });
+  const log = hooked(w);
+  const approval = storeCommit(w, 'refs/temrax/approvals', 'approval 1', 'temrax plan approval');
+  const verdict = storeCommit(w, 'refs/temrax/verdicts', 'round 1');
+  const five = ['refs/temrax/approvals', ...PUBLISHED].map((ref) => {
+    try {
+      return { ref, commit: git(w.records, 'rev-parse', '--verify', '--quiet', ref) };
+    } catch {
+      return { ref, commit: null };
+    }
+  });
+  const { record, seams } = recordsDesk(t, w, [() => recordsAnswer(five)]);
+  assert.equal(launch(w.input(), searchList(t), seams, OWN), 0);
+  assert.equal(
+    remoteRecords(w),
+    [`refs/temrax/approvals ${approval}`, `refs/temrax/verdicts ${verdict}`].join('\n'),
+  );
+  const seen = readFileSync(log, 'utf8')
+    .trim()
+    .split('\n')
+    .map((line) => line.split(' ')[2]);
+  assert.deepEqual(seen.sort(), ['refs/temrax/approvals', 'refs/temrax/verdicts']);
+  assert.deepEqual(record.lines[0]?.records, {
+    status: 'published',
+    tips: five,
+    pushed: ['refs/temrax/approvals', 'refs/temrax/verdicts'],
+  });
+  assert.equal(enqueues(record).length, 1);
 });

@@ -15,12 +15,13 @@ Exactly these refs are published, each as a whole store: one commit chain whose 
 per record, named by the SHA-256 of its canonical bytes ([governance records](governance-records.md),
 "Where the records live").
 
-| Ref                                                             | Holds                                                      | Read by                     |
-| --------------------------------------------------------------- | ---------------------------------------------------------- | --------------------------- |
-| `refs/temrax/verdicts`                                          | `verdict` version 1                                        | `parseGovernanceRecord`     |
-| `refs/temrax/results`                                           | `role-result` version 1                                    | `parseGovernanceRecord`     |
-| `refs/temrax/choices`                                           | `contract-choice` version 1 (below)                        | `parseGovernanceRecord`     |
-| the base's `evidence.git.contractRef` (`refs/temrax/contracts`) | `contract-head` version 2, every revision of every package | the contract store's reader |
+| Ref                                                             | Holds                                                                                                  | Read by                     |
+| --------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ | --------------------------- |
+| `refs/temrax/verdicts`                                          | `verdict` version 1                                                                                    | `parseGovernanceRecord`     |
+| `refs/temrax/results`                                           | `role-result` version 1                                                                                | `parseGovernanceRecord`     |
+| `refs/temrax/choices`                                           | `contract-choice` version 1 (below)                                                                    | `parseGovernanceRecord`     |
+| the base's `evidence.git.contractRef` (`refs/temrax/contracts`) | `contract-head` version 2, every revision of every package                                             | the contract store's reader |
+| `refs/temrax/approvals` (`evidence.git.approvalRef`'s default)  | `plan-approval` versions 1 and 2, with the `contract-head`, `base-plan` and `plan-scaffold` each names | the approval store's reader |
 
 Every record is published whole, with its `schemaVersion` and `kind`. Its exact reader is the field
 allow-list: a record holds every field its schema lists and no other, so the server can check
@@ -29,15 +30,15 @@ The list needs configuration version 5, which names the contract store; a config
 collides with a governance ref refuses (`ref_collision`), as it does for every writer.
 
 **Never published:** the acceptances (the approver account form is open until stage 1b), the gate
-decisions (they stay local, [gate](gate.md), "No older approval over a newer block"), the approval
-store (plan approvals come with the confirmation of stage 1b), the review reports below
+decisions (they stay local, [gate](gate.md), "No older approval over a newer block"), the review reports below
 `refs/temrax/reports/` (they hold finding text), the evidence and marker stores, the journals and
 the observation namespace.
 
 **The commit form.** Every commit of a published chain has a tree, at most one parent (so the
 history is one chain), the stores' fixed identity `Temrax verify <verify@temrax.invalid>` as author
 and committer, and exactly the store's message and its line end: `temrax verdict`,
-`temrax role-result`, `temrax contract-choice` or `temrax contract revision`. No other header (a
+`temrax role-result`, `temrax contract-choice`, `temrax contract revision` or
+`temrax plan approval`. No other header (a
 signature, an encoding) and no other text. Each tree entry is a blob named by a digest. So a
 published chain holds its records and nothing else; what a fetch reaches besides the records is the
 write time of each commit, which is disclosed.
@@ -109,7 +110,16 @@ The command the launcher runs from the pinned tool before the enqueue
 the head and runs the projection check. It answers `checked` with every published ref and its tip,
 or the refusal; it never pushes. The launcher publishes exactly the answered tips, by commit and not
 by ref name, through the repository's pre-push hook. A pin without the command (`pin-8`) publishes
-nothing; the first pin with it is `pin-9`. The hook checks every record blob against the search
+nothing; the first pin with it is `pin-9`.
+
+**The approval store (stage 1b).** It is published so that the run can read the architect's
+confirmation of a pull request's predicted merge ([verify contracts](verify-contracts.md), "The plan
+approval, version 2"). Row M7.5b1 lists it for the hook and the launcher. A pinned records command
+that predates it answers the other four refs in the same order; the launcher publishes those and
+leaves the approval store for a pin whose command answers it too (row M7.5b2). The run's reading of
+it comes with row M7.6.
+
+The hook checks every record blob against the search
 list; its one exemption is the router job ID of a verdict or role result (`job.id`, a UUID Temrax
 makes), which is no session or thread identifier ([hooks](../../.githooks/README.md), "Record
 refs").

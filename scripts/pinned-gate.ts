@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 
 import { requireGitleaks } from '../.githooks/lib/gitleaks.ts';
 import { HookBlocked } from '../.githooks/lib/process.ts';
-import { RECORD_REFS } from '../.githooks/lib/record-refs.ts';
+import { APPROVALS_REF, RECORD_REFS } from '../.githooks/lib/record-refs.ts';
 import { printable } from '../.githooks/lib/report.ts';
 import { loadSearchListFromGit, type SearchList } from '../.githooks/lib/search-list.ts';
 
@@ -435,6 +435,14 @@ export function runPinnedGate(argv: readonly string[], tool: string): GateRun {
 export const RECORDS_COMMAND_PATH = 'packages/cli/src/gate-records.ts';
 /** The published record refs, sorted, as the pre-push hook lists them. */
 export const PUBLISHED_REFS: readonly string[] = [...RECORD_REFS.keys()].sort();
+/**
+ * The published refs a pinned records command answers that predates the approvals ref's
+ * publication: all but that ref. Such an answer publishes those four, and the approvals ref waits
+ * for a pin whose records command answers it too.
+ */
+export const EARLIER_PUBLISHED_REFS: readonly string[] = PUBLISHED_REFS.filter(
+  (ref) => ref !== APPROVALS_REF,
+);
 const OBJECT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u;
 const REASON_CODE = /^[a-z][a-z0-9_]{0,63}$/u;
 
@@ -547,19 +555,21 @@ export function readRecordsAnswer(run: RecordsRun): readonly RecordTip[] {
     throw new PublishRefusal('records_refused', code);
   }
   const tips = answer.tips;
-  if (
-    answer.outcome !== 'checked' ||
-    answer.exit !== 0 ||
-    run.exit !== 0 ||
-    !Array.isArray(tips) ||
-    tips.length !== PUBLISHED_REFS.length
-  )
+  if (answer.outcome !== 'checked' || answer.exit !== 0 || run.exit !== 0 || !Array.isArray(tips))
     throw new PublishRefusal('answer_unreadable');
+  // Every published ref in order, or the four of a pinned command before the approvals ref.
+  const refs =
+    tips.length === PUBLISHED_REFS.length
+      ? PUBLISHED_REFS
+      : tips.length === EARLIER_PUBLISHED_REFS.length
+        ? EARLIER_PUBLISHED_REFS
+        : null;
+  if (refs === null) throw new PublishRefusal('answer_unreadable');
   return tips.map((tip: unknown, index) => {
     if (
       !isRecord(tip) ||
       Object.keys(tip).sort().join(',') !== 'commit,ref' ||
-      tip.ref !== PUBLISHED_REFS[index] ||
+      tip.ref !== refs[index] ||
       !(tip.commit === null || (typeof tip.commit === 'string' && OBJECT_ID.test(tip.commit)))
     )
       throw new PublishRefusal('answer_unreadable');
