@@ -1465,6 +1465,73 @@ names. The required run judges the class by `pin-9` as well: since row M7.3c2 it
 the wrapper's version 3. A return that also keeps later changes of those files is no member:
 `pin-10` judges it.
 
+## Raising the pin to `pin-11`
+
+`pin-11` names `fc7774e`, the commit of `main` that merged the launcher's confirmation check
+([pull request 188](https://github.com/temrax/temrax/pull/188)). Its merge group run passed. Beyond
+`pin-10` the pinned tool holds:
+
+- a deny path left out of a Codex attempt only when its own entry is missing
+  ([pull request 178](https://github.com/temrax/temrax/pull/178));
+- a reviewer that read nothing gives no verdict: a completed Codex attempt whose session shows no
+  command that read the checkout (`view_unread`), or the sandbox launcher's failure
+  (`sandbox_unavailable`), ends the job blocked without a verdict and without using a round
+  ([pull request 180](https://github.com/temrax/temrax/pull/180), with the CLI's Codex stub of
+  [pull request 179](https://github.com/temrax/temrax/pull/179));
+- the `deny.missing` roles in the CLI's description and the narrow doctor check of the GitHub
+  settings ([pull requests 183](https://github.com/temrax/temrax/pull/183) and
+  [181](https://github.com/temrax/temrax/pull/181));
+- the recovery class as far as it reads the pinned tool
+  ([pull request 182](https://github.com/temrax/temrax/pull/182));
+- the confirmation of stage 1b: `temrax verify confirm` and the read-only query
+  `temrax verify confirmation` ([pull request 187](https://github.com/temrax/temrax/pull/187)).
+
+`pin-10` (`fffd65d`) stays the last good revision before it. The configuration stays version 5, and
+review, gate and the queue gate stay `observing`. The verdict and decision records keep their
+versions.
+
+**What changes with it.**
+
+- **The launcher's confirmation check wakes.** The launcher asks the pinned query only when the
+  pin's commit holds it ([the check](#the-launchers-confirmation-check-stage-1b)). With `pin-10` it
+  answered `pin_unsupported`; with `pin-11` it answers `missing` (`confirmation_missing` or
+  `merge_conflict`) until the architect confirms a head, then `confirmed`. While the gate observes,
+  the answer is a reason in the launcher's line and stops nothing.
+- **Reviews re-qualify once.** The Codex provider's audit version is 2 from `pin-11` on, so the first
+  review job through `pin-11` runs one qualification probe before it reviews; later jobs keep that
+  qualification. A review whose session shows that the reviewer read nothing is no verdict.
+- **The tool.** Reviews and submits on a base that names `pin-11` use the `pin-11` clone. A review
+  or submit whose base still names `pin-10` keeps the `pin-10` clone.
+
+**The tag before the pull request is ready**, as for `pin-10`: the annotated tag `pin-11` is pushed
+on `fc7774e` before this pull request is marked ready, and `git ls-remote` shows
+`refs/tags/pin-11^{}` at that commit.
+
+**The clone.** `pin-11` gets a tool clone of its own by the unchanged procedure of
+[the pin](#the-pin): a detached clone at `fc7774e`, `pnpm install --frozen-lockfile` and, on
+Windows, `node scripts/keeper-runtime.ts install`.
+
+### The way back to `pin-10`
+
+Returning to `pin-10` is one rule pull request that sets the pin record back to `pin-10`
+(`fffd65d`). The configuration and the stage records stay: the loader of `pin-10` reads them. After
+the return:
+
+- the launcher's confirmation check sleeps again (`pin_unsupported`), and the pinned tool has no
+  `temrax verify confirm` or `temrax verify confirmation`; version-2 approvals written meanwhile stay
+  in the approval store, and `pin-10` reads one only when asked for it by its digest, and then
+  refuses it;
+- a Codex review whose reviewer read nothing gives a verdict again, and the Codex provider's audit
+  version returns to 1, with the qualification `pin-10` remembered for it;
+- the records written meanwhile stay readable, since `pin-11` writes the versions `pin-10` reads.
+
+The return is reviewed through `pin-11`, the pin of its base, and submitted through the launcher,
+whose gate only observes. A return that sets only the pin record back belongs to the recovery class
+when the configuration and the launcher's three files are unchanged since this raise: submit it
+with `--preceding-tool` naming the `pin-10` clone, which stays on the host for this, and `pin-10`
+judges it in the launcher and in the required run. When the launcher refuses, the owner adds it to
+the merge queue on the platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
+
 ## The launcher's confirmation check (stage 1b)
 
 Before the enqueue, after the gate's judgement, the launcher asks the pinned
