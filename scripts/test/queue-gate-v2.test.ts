@@ -488,14 +488,20 @@ const V2_FILES = [
 
 type Workflow = Record<string, unknown>;
 
-test('own files: the required file has its form and starts this launcher, whose graph reads whole; no shadow is left', () => {
+test('own files: the required file has its form and starts this launcher, whose graph reads whole; the shadow starts the next version', () => {
   const required = own(REQUIRED_PATH);
   assert.ok(required);
   assert.deepEqual(checkWorkflow(required), { reasons: [], launcher: SELF });
   const graph = launcherGraph(SELF, own, readModule, true);
   assert.deepEqual(graph.reasons, []);
   assert.deepEqual([...graph.files].sort(), V2_FILES);
-  assert.equal(own(SHADOW_PATH), null);
+  // Version 3 comes in as the shadow (row M7.3c1); the switch makes the required file equal to it.
+  const shadow = own(SHADOW_PATH);
+  assert.ok(shadow);
+  assert.deepEqual(checkWorkflow(shadow), {
+    reasons: [],
+    launcher: 'scripts/queue-gate/v3/main.ts',
+  });
 });
 
 test('own files: the required file reads only, holds no secret, cache or environment, and keeps the output without failing', () => {

@@ -262,6 +262,7 @@ test('the launcher answers every oracle scenario as the note says', (t) => {
       contract: join(root, 'contract.json'),
       green: 'c'.repeat(64),
       tool,
+      precedingTool: null,
       git: GIT,
       gh: join(root, 'gh-stand-in'),
     };

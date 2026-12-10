@@ -1453,6 +1453,17 @@ The return is reviewed through `pin-10`, the pin of its base, and submitted thro
 whose gate only observes. When the launcher refuses, the owner adds it to the merge queue on the
 platform, as for `pin-8` ([when the gate blocks its own repair](#the-way-back)).
 
+**The recovery class** (row M7.3c1,
+[the queue gate](../design/queue-gate.md#binding-to-the-active-rule-entry)). Some returns belong to
+the class: they set the pin record, the configuration and the launcher's three files back to their
+bytes before the raise to `pin-10`, and change nothing of the queue gate's wrapper. The launcher
+judges such a return with `pin-9`'s gate before the enqueue, even when `pin-10` can no longer be
+checked on the host. Submit it with `--preceding-tool` naming the `pin-9` clone, which stays on the
+host for this. The launcher takes the clone only when it stands at the pin that `main`'s history
+names. The required run judges the class by `pin-9` as well once its required file runs the wrapper's
+version 3 (row M7.3c2). A return that also keeps later changes of those files is no member: `pin-10`
+judges it.
+
 ## Fallback while the router was observing
 
 From `pin-1` to `pin-2`, while the router was `observing`, a refusal of the starter, a blocked job

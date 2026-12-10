@@ -175,6 +175,7 @@ function world(
       contract: join(root, 'contract.json'),
       green: GREEN,
       tool,
+      precedingTool: null,
       git: GIT,
       gh: join(root, 'gh-stand-in'),
       ...fields,

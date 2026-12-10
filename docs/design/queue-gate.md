@@ -327,29 +327,52 @@ pull request.
 
 **The way back with a working wrapper and a broken gate** (stage 1b, REQ-GATE-015). The wrapper
 reads the pin at its own commit, so without more it would judge the repair with the broken pin. So
-the wrapper and the launcher know one **recovery class**, chosen from `main`'s own history, never
-from the candidate's word:
+the wrapper (from version 3) and the launcher know one **recovery class**. The class chooses the
+judge from `main`'s own history and byte equality alone, never from the candidate's word (a title,
+a label, a branch name), and judges nothing itself: the chosen pin's gate judges the whole change
+with its own rules, so a mixed change is blocked by that judge once the gate is required.
 
-- **The preceding state.** Walking B's first parents, the wrapper finds the commit where B's pin
-  record took effect. Its parent holds the preceding state: the pin record, the configuration and
-  the local launcher files (`scripts/pinned-gate.ts` and its imports) in force before.
-- **The recovery class.** A group commit is in the recovery class when three things hold: it is a
-  rule pull request; its pin record, configuration and local launcher files equal that preceding
-  state byte for byte; and its required file and the wrapper's files are unchanged from B. The
-  class returns `main` to a state it held before and judges no new content; the wrapper itself
-  works, or this way back does not apply.
-- **In the run.** For a group commit of the recovery class, G runs the gate of the preceding pin,
-  from its own tool checkout at that tag, under the same identity, the required run. It reads the
-  configuration at Q, which equals a configuration `main` held before. For any other group commit
-  it runs the gate of B's pin, as always.
-- **Before the enqueue.** The launcher applies the same class: for such a head it runs the
-  preliminary judgement with the preceding pin's tool clone, which stays on the host, instead of
-  refusing `pin_unknown` or `pin_unsupported` for B's pin. For any other head it refuses as today.
+- **The preceding state.** Walking B's first parents from B itself, C is the newest commit whose pin
+  record differs from its first parent's, byte for byte. That parent P holds the preceding state:
+  the pin record, the configuration and the local launcher files in force before. The local
+  launcher files are the three the launcher checks against its base: `scripts/pinned-gate.ts`,
+  `scripts/pinned-review.ts` and `scripts/checked-gh.ts`. There is no preceding state when the
+  walk reaches a commit without parents, or when P's pin record names no pin or the same pin as B's.
+- **The recovery class.** A group commit X is in the class when two things hold. First, its pin
+  record, configuration and local launcher files equal P's, byte for byte; a file absent at both
+  counts as equal. Second, its required file and the wrapper's files equal B's. The wrapper's files
+  are the launcher B's required file starts and every file of its import graph, read whole at B.
+  Before the enqueue, X is the merge of the head into B. The class returns `main` to a state it held
+  before and judges no new content; the wrapper itself works, or this way back does not apply.
+  Whether X is a rule pull request is for the judge to find: the preceding pin's gate refuses
+  `mixed_rule_change` as it does for any other group commit.
+- **In the run.** For X in the class the wrapper takes the preceding pin and checks that its tag
+  names its commit at `origin` (else `pin_unknown`). It then runs that pin's
+  `temrax gate queue-run` from its own tool checkout, under the same identity, as the required run.
+  The summary and the outcome name it (`recovery`: the pin, C and P). The gate reads the
+  configuration at Q, which equals P's. For any other group commit the wrapper runs the gate of B's
+  pin, as always, and the summary names the first condition of the class that failed.
+- **Before the enqueue.** The launcher applies the same class to the merge of the head into B in
+  the records repository. A head the repository does not hold, or one that does not merge cleanly,
+  is no member. The launcher derives the preceding pin itself and runs the preliminary judgement from
+  the clone that `--preceding-tool` names. That clone must stand at the preceding pin with its tag,
+  as the pin check requires of every tool clone. The option names a place, never which pin. A head
+  of the class refuses `preceding_tool_missing` without the option. Any other head is judged with
+  B's pin, as today, and the option is not used.
 - **Precondition.** Both pins have the full check: the raise needs the first two pins that carry it.
-  Without a good preceding pin, merges stay blocked
-  ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md), decision 6).
+  Without a good preceding pin the merge stays blocked: there is no preceding state, or its tag is
+  unknown at `origin` ([record 0016](../architecture/adr/0016-self-hosting-and-stages.md),
+  decision 6).
 
-Row M7.3c builds the class and proves the multi-file repair pair (with and without a good pin).
+**What is live and what waits.** Row M7.3c1 brings version 3 in as the shadow, together with the
+launcher's class. The shadow's runs on real group commits show that version 3 runs, and its class
+reads B's history as the required run will. The required run judges by the class once row M7.3c2
+makes the required file version 3. Neither of today's pins (`pin-9` and `pin-10`) carries the full
+check of stage 1b. So the class can return only to a pin whose gate observes, and it protects nothing
+yet: what it builds is the mechanics, proved with stand-in pins.
+
+Row M7.3c1 proves the multi-file repair pair, with and without a good preceding pin, and a twin for
+every condition of the class.
 
 ## The pull request stage
 
@@ -513,7 +536,14 @@ and the gate's start.
   would-run check. Version 1's files stayed while the switch was judged, as the running wrapper's
   files. From the next group on version 2 was the required wrapper, and row M7.4e removed version
   1's files.
-- **Not in version 2.** The recovery class (row M7.3c) and the narrow `doctor` check (row M7.3d).
+- **Not in version 2.** The recovery class and the narrow `doctor` check (row M7.3d).
+
+**Version 3** (`scripts/queue-gate/v3/`, row M7.3c1) is version 2's files plus the recovery class
+(`recovery.ts`, [the way back with a working wrapper and a broken gate](#binding-to-the-active-rule-entry)).
+It comes in the same way: first as the shadow, whose files are new paths, so the running version
+2 admits it by part 1 of its would-run check. Then row M7.3c2 switches the required file to it and
+removes the shadow, and version 2 admits that switch by part 2. Version 2's files stay until a later
+row removes them.
 
 ## Switching the required set
 

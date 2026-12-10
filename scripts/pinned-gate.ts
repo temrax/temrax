@@ -31,6 +31,9 @@ import {
   StarterRefusal,
   type Pin,
 } from './pinned-review.ts';
+import { readModule } from './queue-gate/v3/module.ts';
+import { judgeOf, type Judge, type RecoverySources } from './queue-gate/v3/recovery.ts';
+import { regularFileOf } from './queue-gate/v3/tree.ts';
 
 // The launcher of Temrax's own gate: submits a pull request into the merge queue through the gate
 // of the tool checkout at the pin (record 0016, decisions 4 and 8). Pin record, stage plan and
@@ -43,8 +46,17 @@ import {
 // and checks the stores, and the launcher pushes exactly the tips it answered, through the
 // repository's pre-push hook. A pin without that command publishes nothing.
 //
+// The recovery class (`docs/design/queue-gate.md`, "The way back with a working wrapper and a
+// broken gate"): a head whose merge with the base returns the pin record, the configuration and
+// these launcher files to the state before the base's pin, with the queue gate's wrapper unchanged,
+// is judged by the preceding pin, as the queue run judges it. The launcher derives that pin from
+// `main`'s first parents itself and runs the gate from the clone `--preceding-tool` names, which
+// must stand at that pin with its tag; the option names a place, never which pin. For any other head
+// the option is not used.
+//
 //   node scripts/pinned-gate.ts --pull-request <n> --expected-head <commit> --repository <dir>
-//        --contract <file> --green <digest> --tool <dir> [--git <file>] [--gh <file>]
+//        --contract <file> --green <digest> --tool <dir> [--preceding-tool <dir>] [--git <file>]
+//        [--gh <file>]
 //
 // The launcher builds the gate's argument list itself; nothing the caller supplies is passed
 // through. Exit codes: 3 refused before any write; otherwise the exit of the submit (0 enqueued or
@@ -65,6 +77,7 @@ const OPTIONS = {
   '--contract': 'value',
   '--green': 'value',
   '--tool': 'value',
+  '--preceding-tool': 'value',
   '--git': 'value',
   '--gh': 'value',
 } as const;
@@ -92,6 +105,8 @@ export interface LauncherInput {
   readonly contract: string;
   readonly green: string;
   readonly tool: string;
+  /** The clone of the preceding pin, used only for a head of the recovery class. */
+  readonly precedingTool: string | null;
   readonly git: string;
   readonly gh: string;
 }
@@ -137,16 +152,104 @@ export function parseOptions(
     contract: path('--contract'),
     green: required('--green', DIGEST),
     tool: path('--tool'),
+    precedingTool: values.has('--preceding-tool') ? path('--preceding-tool') : null,
     git: path('--git', windows ? 'C:\\Program Files\\Git\\cmd\\git.exe' : '/usr/bin/git'),
     gh: path('--gh', windows ? 'C:\\Program Files\\GitHub CLI\\gh.exe' : '/usr/bin/gh'),
   };
 }
 
-/** What the launcher checked before any write: the base, its pin and the tool checkout. */
+/** What the launcher checked before any write: the base, the judging pin and its tool checkout. */
 export interface Prepared {
   readonly base: string;
   readonly pin: Pin;
   readonly tool: string;
+  /** The preceding pin's place in `main`'s history when the recovery class chose it; else null. */
+  readonly recovery: Recovery | null;
+}
+
+/** The preceding pin that judges a head of the recovery class. */
+export interface Recovery {
+  readonly tag: string;
+  readonly commit: string;
+  /** Where the base's pin record took effect. */
+  readonly changed: string;
+  /** The state before it. */
+  readonly state: string;
+}
+
+/** Git's standard output in `directory`, with its configuration isolated; null when Git fails. */
+function gitAnswer(git: string, directory: string, args: readonly string[]): Buffer | null {
+  const environment: NodeJS.ProcessEnv = {};
+  for (const [name, value] of Object.entries(process.env))
+    if (!/^GIT_/iu.test(name)) environment[name] = value;
+  environment.GIT_CONFIG_NOSYSTEM = '1';
+  environment.GIT_CONFIG_GLOBAL = process.platform === 'win32' ? 'NUL' : '/dev/null';
+  environment.GIT_NO_REPLACE_OBJECTS = '1';
+  environment.GIT_TERMINAL_PROMPT = '0';
+  const result = spawnSync(git, ['-C', directory, ...args], {
+    env: environment,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    maxBuffer: 64 * 1024 * 1024,
+    windowsHide: true,
+  });
+  return result.error || result.status !== 0 ? null : result.stdout;
+}
+
+/**
+ * The records repository's history and files for the recovery class. A failed read of a commit or
+ * tree that exists refuses: the class is never chosen from what could not be read.
+ */
+export function recoverySources(git: string, repository: string): RecoverySources {
+  return {
+    firstParent: (commit) => {
+      const answer = gitAnswer(git, repository, ['rev-list', '--parents', '-n', '1', commit]);
+      if (answer === null)
+        throw new LauncherRefusal('git_failed', `the parents of ${commit} could not be read`);
+      return answer.toString('utf8').trim().split(' ')[1] ?? null;
+    },
+    blob: (treeish, path) => {
+      const entry = gitAnswer(git, repository, ['ls-tree', '-z', treeish, '--', path]);
+      if (entry === null)
+        throw new LauncherRefusal('git_failed', `the tree of ${treeish} could not be read`);
+      if (entry.length === 0) return null;
+      // An executable, a link, a folder or a submodule at the path is no regular file.
+      const object = regularFileOf(entry.toString('utf8'), path);
+      if (object === null) return 'other';
+      const content = gitAnswer(git, repository, ['cat-file', 'blob', object]);
+      if (content === null) throw new LauncherRefusal('git_failed', `${path} could not be read`);
+      return content;
+    },
+    readModule,
+  };
+}
+
+/**
+ * The tree of the merge of `head` into `base` in the records repository, as the queue would form it;
+ * null when the head is not a commit there or the two do not merge cleanly. Git writes the tree's
+ * objects into the repository's object store, where nothing refers to them.
+ */
+export function mergeTreeOf(
+  git: string,
+  repository: string,
+  base: string,
+  head: string,
+): string | null {
+  if (resolveCommit(git, repository, head) !== head) return null;
+  const answer = gitAnswer(git, repository, [
+    'merge-tree',
+    '--write-tree',
+    '--no-messages',
+    base,
+    head,
+  ]);
+  const tree = answer?.toString('utf8').split('\n')[0]?.trim() ?? '';
+  return COMMIT.test(tree) ? tree : null;
+}
+
+/** The judge of a head: the recovery class over the merge of the head into the base. */
+export function judgeHead(input: LauncherInput, base: string): Judge {
+  const subject = mergeTreeOf(input.git, input.repository, base, input.expectedHead);
+  return judgeOf(base, subject, recoverySources(input.git, input.repository));
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -224,11 +327,26 @@ export function prepare(
         `${path} differs from its copy at the base`,
       );
   }
+  // The judge: the preceding pin for a head of the recovery class, else the base's pin.
+  const judge = judgeHead(input, base);
   let pin: Pin;
   let tool: string;
+  let recovery: Recovery | null = null;
   try {
-    pin = parsePin(jsonAtBase(git, repository, base, PIN_PATH));
-    tool = realDirectory(input.tool, 'tool_missing');
+    if (judge.kind === 'preceding') {
+      if (input.precedingTool === null)
+        throw new LauncherRefusal(
+          'preceding_tool_missing',
+          'the head returns main to the state before its pin: the preceding pin judges it, and --preceding-tool names its clone',
+        );
+      const { pin: preceding, changed, state } = judge.preceding;
+      pin = preceding;
+      tool = realDirectory(input.precedingTool, 'tool_missing');
+      recovery = { tag: preceding.tag, commit: preceding.commit, changed, state };
+    } else {
+      pin = parsePin(jsonAtBase(git, repository, base, PIN_PATH));
+      tool = realDirectory(input.tool, 'tool_missing');
+    }
     checkPinnedTool(git, tool, pin, platform);
   } catch (error) {
     if (!(error instanceof StarterRefusal)) throw error;
@@ -240,15 +358,17 @@ export function prepare(
       'tool_inside_repository',
       'the tool checkout must be a separate folder',
     );
+  // The configuration of the judging state: the base's, or for the recovery class the preceding
+  // state's, which the head returns to.
   let config: unknown;
   try {
-    config = jsonAtBase(git, repository, base, CONFIG_PATH);
+    config = jsonAtBase(git, repository, recovery === null ? base : recovery.state, CONFIG_PATH);
   } catch (error) {
     if (!(error instanceof StarterRefusal)) throw error;
     throw new LauncherRefusal('config_unreadable', error.message, error.code);
   }
   checkGateStage(config);
-  return { base, pin, tool };
+  return { base, pin, tool, recovery };
 }
 
 /** The argument list of the pinned `temrax gate`, built here from checked values only. */
@@ -640,7 +760,11 @@ export function launch(
   let gate: GateRun | null = null;
   let records: Publication | null = null;
   const argv = gateArguments(input, prepared, target.repository);
-  const record = { pin: prepared.pin, base: prepared.base };
+  const record = {
+    pin: prepared.pin,
+    base: prepared.base,
+    ...(prepared.recovery === null ? {} : { recovery: prepared.recovery }),
+  };
   let submit: number;
   try {
     submit = submitToQueue(
