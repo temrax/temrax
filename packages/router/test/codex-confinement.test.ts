@@ -88,9 +88,9 @@ test('the audit version is raised with every change of the audit: both sources a
       evidence: digest('../src/launchers/evidence.ts'),
     },
     {
-      version: 1,
-      audit: 'f12fcc1f743f900122af5e6f83a9b937e6e64ee8d839cfb6c73abf53dfc6c57b',
-      evidence: 'c8ff9d58414d240d966d15faabef3f68bc01b254b96707e1e5bff7ad374098ec',
+      version: 2,
+      audit: '52dfb91fd531c7bec7636d20f14f0d51d679617d54e2d3dd5cd0bbfd8b60c7ca',
+      evidence: 'ab08c7721b2d8c151e53158b422ff4daa19e5fd4720492c680579fd309a04b44',
     },
   );
 });

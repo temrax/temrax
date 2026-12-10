@@ -26,6 +26,7 @@ import {
   launcher,
   openaiPrimary,
   ran,
+  readLast,
   WORKDIR,
 } from './support/fixtures.ts';
 import { context, job } from './support/jobs.ts';
@@ -58,7 +59,7 @@ function attempt(
     executable: EXECUTABLE,
     environment: {},
     launch: h.launch,
-    modelEvidence: async () => ({ model: MODEL, effort: EFFORT }),
+    modelEvidence: async () => ({ model: MODEL, effort: EFFORT, commands: readLast(h.commands) }),
     ...(confinement === undefined ? {} : { confinement }),
   });
   const release = releaseFor(WORKDIR);
@@ -190,7 +191,7 @@ async function codexJob(hostDeny: readonly string[]) {
     executable: EXECUTABLE,
     environment: {},
     launch: h.launch,
-    modelEvidence: async () => ({ model: MODEL, effort: EFFORT }),
+    modelEvidence: async () => ({ model: MODEL, effort: EFFORT, commands: readLast(h.commands) }),
   });
   const probed: (readonly string[])[] = [];
   const answer = await runJob(

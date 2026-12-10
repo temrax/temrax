@@ -10,12 +10,14 @@ import { count, MODEL_PATTERN, report } from '../types.ts';
 import type {
   AttemptReport,
   AttemptRequest,
+  CommandRun,
   ProviderAdapter,
   ReadConfinementSpec,
   ToolCall,
 } from '../types.ts';
 import { childEnvironment, field, jsonLines, text } from './process.ts';
 import type { ProcessLauncher, ProcessOutcome } from './process.ts';
+import { VOID_DETAIL, voidAttempt } from './void-attempt.ts';
 
 export const CODEX_EFFORTS: readonly string[] = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const PROFILE = 'temrax_review';
@@ -55,11 +57,12 @@ export const TOOLS_OFF: readonly string[] = [
 const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/u;
 
 // What the session record of a finished thread says about the model and effort that answered,
-// and every tool call of the thread with its output.
+// every tool call of the thread with its output, and every command the client ran.
 export interface ModelEvidence {
   readonly model: string | null;
   readonly effort: string | null;
   readonly toolCalls?: readonly ToolCall[];
+  readonly commands?: readonly CommandRun[];
 }
 
 export interface CodexCliOptions {
@@ -415,12 +418,27 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       (evidence.effort !== null && evidence.effort !== request.effort);
     // The tool calls come from the session record: the event stream leaves out a command that a
     // deny rule refused.
-    return {
-      ...classified,
-      outcome: mismatch ? 'model_mismatch' : 'completed',
-      evidencedModel: evidence?.model ?? null,
-      ...(evidence?.toolCalls === undefined ? {} : { toolCalls: evidence.toolCalls }),
-    };
+    const toolCalls = evidence?.toolCalls === undefined ? {} : { toolCalls: evidence.toolCalls };
+    if (mismatch)
+      return {
+        ...classified,
+        outcome: 'model_mismatch',
+        evidencedModel: evidence?.model ?? null,
+        ...toolCalls,
+      };
+    // An answer whose reviewer read nothing in the checkout is no review: it ends the job blocked
+    // and writes no verdict, so it uses up no round.
+    const voided = voidAttempt(evidence.commands, checkout);
+    if (voided !== null)
+      return {
+        ...classified,
+        outcome: voided,
+        text: null,
+        detail: VOID_DETAIL[voided],
+        evidencedModel: evidence.model,
+        ...toolCalls,
+      };
+    return { ...classified, outcome: 'completed', evidencedModel: evidence.model, ...toolCalls };
   };
   return {
     execution: {

@@ -108,6 +108,7 @@ test(
         model: 'fixture-model',
         effort: 'high',
         toolCalls: [],
+        commands: [],
       });
       assert.equal(await binding.modelEvidence(randomUUID()), null);
       // Interop is actually unusable, not merely absent from the environment.

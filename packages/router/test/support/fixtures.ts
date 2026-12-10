@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { parseCatalog } from '@temrax/pricing';
 import type { ProcessCommand, ProcessOutcome, ProcessLauncher } from '../../src/index.ts';
 import type { ModelProfile } from '../../src/index.ts';
+import type { CommandRun } from '../../src/types.ts';
 
 export const OPENAI_KEY_NAME = 'TEMRAX_EXAMPLE_OPENAI_KEY';
 export const ANTHROPIC_KEY_NAME = 'TEMRAX_EXAMPLE_ANTHROPIC_KEY';
@@ -105,6 +106,16 @@ export function fixtureCodexProvider(options: CodexCliOptions) {
   if (binding) registerLauncher({ ...binding, modelEvidence: options.modelEvidence });
   return codexCliProvider(options);
 }
+
+// The commands of a reviewer that read its checkout: one that exited 0 in `cwd`, the folder the
+// inference call ran in. Without it a completed Codex attempt is void (`view_unread`).
+export const readIn = (cwd: string | undefined): CommandRun[] => [
+  { exitCode: 0, cwd: cwd ?? null, output: '' },
+];
+
+// The same for the last command a fixture launcher was given.
+export const readLast = (commands: readonly ProcessCommand[]): CommandRun[] =>
+  readIn(commands.at(-1)?.cwd);
 
 // A launcher that answers each command from a queue and records what it was given.
 export function launcher(answers: ProcessOutcome[]) {

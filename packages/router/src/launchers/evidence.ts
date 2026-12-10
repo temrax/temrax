@@ -2,7 +2,7 @@ import { lstat, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { decodeNativePath } from '@temrax/core';
 import type { ModelEvidence } from '../providers/codex-cli.ts';
-import type { ToolCall } from '../types.ts';
+import type { CommandRun, ToolCall } from '../types.ts';
 import { auditCommandArguments, auditScript, hasEscalationArgument } from './script-audit.ts';
 import type { CommandAudit, CommandPlatform } from './script-audit.ts';
 export const THREAD = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
@@ -106,6 +106,27 @@ export function sessionToolCalls(events: readonly Event[], platform: CommandPlat
   return calls;
 }
 
+// Every command the client ran, from the record's completed command items: its exit code, the
+// working folder it ran in and its output. A call of the model may run several commands (a script),
+// and the record holds each of them as an item of its own, whatever the model printed of it.
+export function sessionCommands(events: readonly Event[]): CommandRun[] {
+  const runs: CommandRun[] = [];
+  for (const { type, payload } of events) {
+    if (type !== 'event_msg' || payload?.type !== 'item_completed') continue;
+    const item = payload.item;
+    if (item === null || typeof item !== 'object') continue;
+    const fields = item as Record<string, unknown>;
+    if (fields.type !== 'CommandExecution') continue;
+    const code = fields.exit_code;
+    runs.push({
+      exitCode: typeof code === 'number' && Number.isSafeInteger(code) ? code : null,
+      cwd: typeof fields.cwd === 'string' ? fields.cwd : null,
+      output: typeof fields.aggregated_output === 'string' ? fields.aggregated_output : '',
+    });
+  }
+  return runs;
+}
+
 export function sessionEvidence(
   thread: string,
   records: readonly string[],
@@ -129,7 +150,12 @@ export function sessionEvidence(
     const model = [...models][0],
       effort = [...efforts][0];
     return typeof model === 'string' && (effort === null || typeof effort === 'string')
-      ? { model, effort, toolCalls: sessionToolCalls(events, platform) }
+      ? {
+          model,
+          effort,
+          toolCalls: sessionToolCalls(events, platform),
+          commands: sessionCommands(events),
+        }
       : null;
   } catch {
     return null;

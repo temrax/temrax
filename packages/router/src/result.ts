@@ -11,7 +11,7 @@ type SchemaAttempt = Result['attempts'][number];
 type SchemaOutcome = SchemaAttempt['outcome'];
 type Channel = SchemaAttempt['channel'];
 
-// The attempt outcome of the result schema for each router outcome. The four outcomes the schema
+// The attempt outcome of the result schema for each router outcome. The six outcomes the schema
 // lacks are stops, never switch reasons, so they are always the last attempt; the result's cause
 // keeps their exact name.
 export const SCHEMA_OUTCOME: Readonly<Record<Outcome, SchemaOutcome>> = {
@@ -27,6 +27,8 @@ export const SCHEMA_OUTCOME: Readonly<Record<Outcome, SchemaOutcome>> = {
   rate_limited: 'limit_exceeded',
   content_rejected: 'model_refused',
   model_mismatch: 'invalid_response',
+  view_unread: 'invalid_response',
+  sandbox_unavailable: 'invalid_response',
 };
 
 const CHANNELS: readonly Channel[] = ['openai-agents-api', 'codex-cli', 'claude-cli'];
