@@ -274,10 +274,14 @@ test('no configured filter, hook, attribute file or line-end setting runs or app
     readFileSync(join(control, 'filtered.txt')),
     readFileSync(join(out, 'filtered.txt')),
   );
-  assert.notDeepEqual(
-    readFileSync(join(control, 'README.md')),
-    readFileSync(join(out, 'README.md')),
-  );
+  // The line-end control holds where the smudge driver keeps carriage returns. On Windows, Git
+  // runs it through the MSYS sed of Git for Windows, which drops the carriage returns that the
+  // checkout's conversion wrote before it, so a checkout's bytes equal the blob's there too.
+  if (process.platform !== 'win32')
+    assert.notDeepEqual(
+      readFileSync(join(control, 'README.md')),
+      readFileSync(join(out, 'README.md')),
+    );
 });
 
 test('replace objects do not apply: the commit and its blobs are read as stored', async (t) => {
