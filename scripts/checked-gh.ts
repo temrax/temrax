@@ -540,7 +540,54 @@ function field(record: unknown, key: string): unknown {
     : undefined;
 }
 
-/** Reads the GraphQL answer exactly; anything else blocks the submit. */
+/** Where the submit query selects the configuration file at the tip of the base branch. */
+const CONFIG_FIELD_PATH: readonly string[] = [
+  'repository',
+  'pullRequest',
+  'baseRef',
+  'target',
+  'file',
+];
+
+/**
+ * Whether the `errors` of a submit answer are exactly GitHub's answer to a base without the
+ * configuration file: one entry, of type `NOT_FOUND`, at the path of the file field the query
+ * selects. Any other list, an entry more included, is not.
+ */
+function configurationMissing(errors: unknown): boolean {
+  if (!Array.isArray(errors) || errors.length !== 1) return false;
+  const path = field(errors[0], 'path');
+  return (
+    field(errors[0], 'type') === 'NOT_FOUND' &&
+    Array.isArray(path) &&
+    path.length === CONFIG_FIELD_PATH.length &&
+    path.every((part, index) => part === CONFIG_FIELD_PATH[index])
+  );
+}
+
+/**
+ * The submit answer that `gh` gave with its exit `status`. `gh` exits 1 on any answer with
+ * `errors` and still prints it; the one such answer read on is a base without configuration, which
+ * `readSubmitAnswer` then reads whole. Every other failure blocks.
+ */
+export function submitStateText(status: number, stdout: string): string {
+  if (status === 0) return stdout;
+  if (status === 1) {
+    let value: unknown;
+    try {
+      value = parseExactJson(stdout);
+    } catch {
+      value = undefined;
+    }
+    if (configurationMissing(field(value, 'errors'))) return stdout;
+  }
+  throw new HookBlocked('pull request state unknown (gh failed)');
+}
+
+/**
+ * Reads the GraphQL answer exactly; anything else blocks the submit. An answer with `errors` is
+ * read only when they say that the base has no configuration file, and its data says so too.
+ */
 export function readSubmitAnswer(answer: string): SubmitState {
   let value: unknown;
   try {
@@ -548,7 +595,9 @@ export function readSubmitAnswer(answer: string): SubmitState {
   } catch {
     throw new HookBlocked('pull request state unknown (unexpected GraphQL answer)');
   }
-  if (field(value, 'errors') !== undefined)
+  const errors = field(value, 'errors');
+  const missing = errors !== undefined && configurationMissing(errors);
+  if (errors !== undefined && !missing)
     throw new HookBlocked('pull request state unknown (GraphQL errors)');
   const pullRequest = field(field(field(value, 'data'), 'repository'), 'pullRequest');
   const id = field(pullRequest, 'id');
@@ -584,7 +633,9 @@ export function readSubmitAnswer(answer: string): SubmitState {
         !ENTRY_ID.test(entryId) ||
         Object.keys(entry as object).join() !== 'id')) ||
     (baseRef !== null && (typeof baseTip !== 'string' || !COMMIT.test(baseTip))) ||
-    (file !== null && (typeof baseConfig !== 'string' || field(blob, 'isTruncated') !== false))
+    (file !== null && (typeof baseConfig !== 'string' || field(blob, 'isTruncated') !== false)) ||
+    // The missing file is a base tip whose file is `null`, nothing else.
+    (missing && (baseRef === null || file !== null))
   )
     throw new HookBlocked('pull request state unknown (unexpected GraphQL answer)');
   return {
@@ -1237,22 +1288,20 @@ function renderMarkdown(text: string, target: Target): string {
 
 function readSubmitState(number: string, target: Target): string {
   const [owner = '', name = ''] = target.repository.split('/');
-  return readGh(
-    [
-      'api',
-      'graphql',
-      `--hostname=${target.host}`,
-      '-f',
-      `query=${SUBMIT_QUERY}`,
-      '-f',
-      `owner=${owner}`,
-      '-f',
-      `name=${name}`,
-      '-F',
-      `number=${number}`,
-    ],
-    'pull request state',
-  );
+  const answer = runGhForAnswer([
+    'api',
+    'graphql',
+    `--hostname=${target.host}`,
+    '-f',
+    `query=${SUBMIT_QUERY}`,
+    '-f',
+    `owner=${owner}`,
+    '-f',
+    `name=${name}`,
+    '-F',
+    `number=${number}`,
+  ]);
+  return submitStateText(answer.status, answer.stdout);
 }
 
 function readAdmissionRuns(head: string, target: Target): string {
