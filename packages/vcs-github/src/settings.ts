@@ -173,10 +173,14 @@ export function judgeQueueSettings(
   repository: string,
   target: string,
 ): QueueSettingsReport {
-  const empty = { repository, target, workflows: [], checks: [], notes: [], rulesets: [] };
   const unreadable = (read: 'repository' | 'rules' | 'ruleset', ruleset?: number) => ({
-    ...empty,
+    repository,
+    target,
     problems: [{ code: 'settings_unreadable' as const, read, ...(ruleset ? { ruleset } : {}) }],
+    workflows: [],
+    checks: [],
+    notes: [],
+    rulesets: [],
   });
   if (!isObject(answers.repository) || !isId(answers.repository.id))
     return unreadable('repository');
