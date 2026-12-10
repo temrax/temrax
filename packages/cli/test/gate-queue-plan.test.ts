@@ -24,6 +24,28 @@ const REPOSITORY = 'toy-owner/toy-repo';
 const LIMIT_REASON = 'adapter_refused';
 const WORKFLOW_REF = 'toy-owner/toy-repo/.github/workflows/queue-gate.yml@refs/heads/main';
 
+/**
+ * Git without system or global configuration, for V's clones. With the user's configuration Git for
+ * Windows converts line ends on checkout (`core.autocrlf`), and verify, which takes the working
+ * tree byte for byte, refuses the clone as dirty (`dirty_tree`, run reason `stale_plan`).
+ */
+const plainGit = {
+  ...Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => !key.toUpperCase().startsWith('GIT_')),
+  ),
+  GIT_CONFIG_NOSYSTEM: '1',
+  GIT_CONFIG_GLOBAL: process.platform === 'win32' ? 'NUL' : '/dev/null',
+};
+/** V's own clone of the toy repository at the group commit. */
+function cloneAt(world: VerifyWorld, folder: string, commit: string): void {
+  execFileSync(gitPath(), ['clone', '--quiet', '--no-local', world.repository, folder], {
+    env: plainGit,
+  });
+  execFileSync(gitPath(), ['-C', folder, 'checkout', '--quiet', '--detach', commit], {
+    env: plainGit,
+  });
+}
+
 const git = (world: VerifyWorld, ...args: string[]) =>
   execFileSync(gitPath(), ['-C', world.repository, ...args], { encoding: 'utf8' }).trim();
 
@@ -138,8 +160,7 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   const planDigest = world.line().manifest as string;
   // V, in a throwaway clone at the group commit.
   const checkout = join(world.root, 'v');
-  execFileSync(gitPath(), ['clone', '--quiet', '--no-local', world.repository, checkout]);
-  execFileSync(gitPath(), ['-C', checkout, 'checkout', '--quiet', '--detach', group]);
+  cloneAt(world, checkout, group);
   const vOut = join(world.root, 'v-artifact');
   const vRun = (repository: string, plan: string, out: string) => [
     'verify',
@@ -181,8 +202,7 @@ test('queue run: P plans, V runs in its own checkout of the group commit, G judg
   // profile, one for P and V: V's run checks it before any dispatch, blocks, and its manifest
   // names no green record.
   const elsewhere = join(world.root, 'v-elsewhere');
-  execFileSync(gitPath(), ['clone', '--quiet', '--no-local', world.repository, elsewhere]);
-  execFileSync(gitPath(), ['-C', elsewhere, 'checkout', '--quiet', '--detach', group]);
+  cloneAt(world, elsewhere, group);
   const otherHost: Host = {
     ...world.host,
     environment: {
