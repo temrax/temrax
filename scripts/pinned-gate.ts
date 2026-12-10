@@ -58,6 +58,12 @@ import { regularFileOf } from './queue-gate/v3/tree.ts';
 //        --contract <file> --green <digest> --tool <dir> [--preceding-tool <dir>] [--git <file>]
 //        [--gh <file>]
 //
+// The confirmation (stage 1b, REQ-VERIFY-024): the architect confirms the merge predicted for the
+// head with `temrax verify confirm` in the architect's own session; the launcher only asks the pinned
+// `temrax verify confirmation` whether one is stored for the base tip, the expected head, their
+// merge's tree and the contract, and records the answer. While the gate observes, a missing
+// confirmation is a reason in the line and stops nothing.
+//
 // The launcher builds the gate's argument list itself; nothing the caller supplies is passed
 // through. Exit codes: 3 refused before any write; otherwise the exit of the submit (0 enqueued or
 // nothing to change, 1 a text or account hit the search list, 2 refused or blocked).
@@ -726,8 +732,150 @@ export function publishRecords(
   }
 }
 
+/** The pinned tool's file that holds `temrax verify confirmation`; a pin without it answers none. */
+export const CONFIRMATION_COMMAND_PATH = 'packages/cli/src/verify-confirm.ts';
+
+/** What the pinned `temrax verify confirmation` answered for the head, or why it did not answer. */
+export type ConfirmationCheck =
+  | { readonly status: 'confirmed'; readonly approvals: readonly string[] }
+  | { readonly status: 'missing'; readonly reason: string }
+  | { readonly status: 'pin_unsupported' }
+  | { readonly status: 'failed'; readonly refusal: string | null };
+
+/** The argument list of the pinned `temrax verify confirmation`, built here from checked values. */
+export function confirmationArguments(input: LauncherInput, prepared: Prepared): string[] {
+  return [
+    join(prepared.tool, 'packages', 'cli', 'src', 'main.ts'),
+    'verify',
+    'confirmation',
+    '--repository',
+    input.repository,
+    '--base',
+    prepared.base,
+    '--head',
+    input.expectedHead,
+    '--contract',
+    input.contract,
+    '--git',
+    input.git,
+  ];
+}
+
+/**
+ * The confirmation query's answer line, read exactly: the value of the last line only when that
+ * line is the canonical JSON text of its value, as the CLI writes it (no duplicate key, no number
+ * that a reader rounds, no other spelling); else `{ unreadable: true }`, and `null` for no line.
+ */
+export function readConfirmationLine(stdout: string): unknown {
+  const last =
+    stdout
+      .replace(/\r?\n$/u, '')
+      .split('\n')
+      .at(-1) ?? '';
+  if (last === '') return null;
+  try {
+    const value: unknown = JSON.parse(last);
+    return JSON.stringify(value) === last ? value : { unreadable: true };
+  } catch {
+    return { unreadable: true };
+  }
+}
+
+/** Runs the pinned confirmation query: its exit and its last output line, read exactly. */
+export function runPinnedConfirmation(argv: readonly string[], tool: string): GateRun {
+  const run = spawnSync(process.execPath, argv, {
+    cwd: tool,
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'inherit'],
+    windowsHide: true,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  if (run.error) return { exit: null, line: { error: 'the query could not be started' } };
+  return { exit: run.status, line: readConfirmationLine(run.stdout ?? '') };
+}
+
+/**
+ * Asks the pinned tool whether the head's predicted merge is confirmed. Never throws: while the gate
+ * observes, what it answers is a reason in the launcher's line and never stops the enqueue; a pin
+ * without the query leaves the check dormant (`pin_unsupported`), and any failure is recorded as
+ * `failed`.
+ */
+export function checkConfirmation(
+  input: LauncherInput,
+  prepared: Prepared,
+  run: (argv: readonly string[], tool: string) => GateRun,
+): ConfirmationCheck {
+  try {
+    return askConfirmation(input, prepared, run);
+  } catch {
+    return { status: 'failed', refusal: null };
+  }
+}
+
+function askConfirmation(
+  input: LauncherInput,
+  prepared: Prepared,
+  run: (argv: readonly string[], tool: string) => GateRun,
+): ConfirmationCheck {
+  // Whether the pin's commit holds the query's file: Git lists the path, or nothing when the pin
+  // has no such file (no error output either); any failure of Git is `failed`.
+  // Replace objects are off: only the pin's own commit and tree answer.
+  const has = gitRun({ ...input, repository: prepared.tool }, [
+    '--no-replace-objects',
+    '--literal-pathspecs',
+    'ls-tree',
+    '--name-only',
+    prepared.pin.commit,
+    '--',
+    CONFIRMATION_COMMAND_PATH,
+  ]);
+  if (has.status !== 0) return { status: 'failed', refusal: null };
+  const listed = has.stdout.replace(/\n$/u, '');
+  if (listed === '') return { status: 'pin_unsupported' };
+  if (listed !== CONFIRMATION_COMMAND_PATH) return { status: 'failed', refusal: null };
+  const answer = run(confirmationArguments(input, prepared), prepared.tool);
+  const line = isRecord(answer.line) ? answer.line : {};
+  // An answer counts only as the query's answer to this question: its own command and operation,
+  // the exit it reports equal to the process's, and the subject's base and head the ones asked.
+  const subject = isRecord(line.subject) ? line.subject : {};
+  const bound =
+    line.command === 'verify' &&
+    line.operation === 'confirmation' &&
+    line.exit === answer.exit &&
+    subject.base === prepared.base &&
+    subject.head === input.expectedHead;
+  const approvals = line.approvals;
+  if (
+    bound &&
+    answer.exit === 0 &&
+    line.outcome === 'confirmed' &&
+    Array.isArray(approvals) &&
+    approvals.length > 0 &&
+    approvals.every((digest) => typeof digest === 'string' && DIGEST.test(digest))
+  )
+    return { status: 'confirmed', approvals: approvals as string[] };
+  if (
+    bound &&
+    answer.exit === 1 &&
+    line.outcome === 'unconfirmed' &&
+    typeof line.reason === 'string' &&
+    REASON_CODE.test(line.reason)
+  )
+    return { status: 'missing', reason: line.reason };
+  // A refusal is the query's when the line is `verify`'s and repeats the process's exit (the CLI's
+  // refusal line names no operation and no input value).
+  const refused =
+    line.command === 'verify' &&
+    line.exit === answer.exit &&
+    typeof line.refusal === 'string' &&
+    REASON_CODE.test(line.refusal);
+  return { status: 'failed', refusal: refused ? (line.refusal as string) : null };
+}
+
 export interface LauncherSeams extends GhSeams {
   runGate(argv: readonly string[], tool: string): GateRun;
+  /** Runs the pinned confirmation query; the pinned tool's by default. */
+  runConfirmation?(argv: readonly string[], tool: string): GateRun;
   /** Runs the pinned records command; the pinned tool's by default. */
   runRecords?(argv: readonly string[], tool: string): RecordsRun;
   /** Writes the launcher's one output line. */
@@ -758,6 +906,7 @@ export function launch(
     return 3;
   }
   let gate: GateRun | null = null;
+  let confirmation: ConfirmationCheck | null = null;
   let records: Publication | null = null;
   const argv = gateArguments(input, prepared, target.repository);
   const record = {
@@ -776,6 +925,11 @@ export function launch(
         base: prepared.base,
         run: () => {
           gate = seams.runGate(argv, prepared.tool);
+          confirmation = checkConfirmation(
+            input,
+            prepared,
+            seams.runConfirmation ?? runPinnedConfirmation,
+          );
           records = publishRecords(
             input,
             prepared,
@@ -791,12 +945,13 @@ export function launch(
       launcher: 'submit_refused',
       ...record,
       gate,
+      confirmation,
       records,
       message: printable(error.message),
     });
     return 2;
   }
-  seams.line({ launcher: 'submitted', ...record, gate, records, submit });
+  seams.line({ launcher: 'submitted', ...record, gate, confirmation, records, submit });
   return submit;
 }
 

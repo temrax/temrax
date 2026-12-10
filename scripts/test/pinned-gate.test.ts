@@ -21,6 +21,9 @@ import { fileURLToPath } from 'node:url';
 import { realGitBehind } from '../../packages/supervisor/test/support/real-git.ts';
 import { ENQUEUE_MUTATION, type MergingAccount } from '../checked-gh.ts';
 import {
+  checkConfirmation,
+  CONFIRMATION_COMMAND_PATH,
+  readConfirmationLine,
   launch,
   LAUNCHER_FILES,
   LauncherRefusal,
@@ -125,7 +128,7 @@ interface World {
 function world(
   t: TestContext,
   baseConfig = config(),
-  options: { readonly recordsCommand?: boolean } = {},
+  options: { readonly recordsCommand?: boolean; readonly confirmationCommand?: boolean } = {},
 ): World {
   const root = mkdtempSync(join(tmpdir(), 'pinned-gate-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -137,6 +140,8 @@ function world(
   write(source, 'notes.txt', 'pinned state\n');
   if (options.recordsCommand === true)
     write(source, RECORDS_COMMAND_PATH, '// the records command of the invented pin\n');
+  if (options.confirmationCommand === true)
+    write(source, CONFIRMATION_COMMAND_PATH, '// the confirmation query of the invented pin\n');
   write(source, '.gitignore', 'packages/keeper-win32-x64/runtime/\n');
   git(source, 'add', '.');
   git(source, 'commit', '-q', '-m', 'pinned');
@@ -346,7 +351,8 @@ test('a known pin: the pinned gate runs after today checks, then the expected he
       pin: { tag: 'pin-1', commit: w.pinned },
       base: w.base,
       gate: { exit: 0, line: { outcome: 'observed' } },
-      // The invented pin has no records command: nothing is published.
+      // The invented pin has no confirmation query and no records command.
+      confirmation: { status: 'pin_unsupported' },
       records: { status: 'pin_unsupported' },
       submit: 0,
     },
@@ -1004,3 +1010,297 @@ test(
     assert.equal(remoteRecords(w), '');
   },
 );
+
+// ---- The confirmation, asked of the pinned tool before the enqueue ---------------------------------
+
+test('confirmation: the pinned query is asked with checked values; each answer is recorded and the enqueue goes on', (t) => {
+  const digest = 'd'.repeat(64);
+  // The query's answer to the question asked: its command, operation, exit and subject.
+  const of = (
+    exit: number,
+    fields: Record<string, unknown>,
+    subject: Record<string, unknown> = {},
+  ): ((base: string) => GateRun) => {
+    return (base) => ({
+      exit,
+      line: {
+        command: 'verify',
+        operation: 'confirmation',
+        exit,
+        subject: { base, head: HEAD, tree: 'e'.repeat(40), ...subject },
+        ...fields,
+      },
+    });
+  };
+  const answers: [GateRun | ((base: string) => GateRun), Record<string, unknown>][] = [
+    [
+      of(0, { outcome: 'confirmed', approvals: [digest] }),
+      { status: 'confirmed', approvals: [digest] },
+    ],
+    [
+      of(1, { outcome: 'unconfirmed', reason: 'confirmation_missing' }),
+      { status: 'missing', reason: 'confirmation_missing' },
+    ],
+    [
+      of(1, { outcome: 'unconfirmed', reason: 'merge_conflict' }, { tree: null }),
+      { status: 'missing', reason: 'merge_conflict' },
+    ],
+    // An answer to another question is no answer: another head or base, another operation, an
+    // exit the line does not repeat. Each is the twin of the first two rows.
+    [
+      of(0, { outcome: 'confirmed', approvals: [digest] }, { head: 'f'.repeat(40) }),
+      { status: 'failed', refusal: null },
+    ],
+    [
+      of(0, { outcome: 'confirmed', approvals: [digest] }, { base: 'f'.repeat(40) }),
+      { status: 'failed', refusal: null },
+    ],
+    [
+      of(1, { outcome: 'unconfirmed', reason: 'confirmation_missing', operation: 'plan' }),
+      { status: 'failed', refusal: null },
+    ],
+    [
+      of(0, { outcome: 'confirmed', approvals: [digest], exit: 1 }),
+      { status: 'failed', refusal: null },
+    ],
+    [
+      { exit: 0, line: { outcome: 'confirmed', approvals: [digest] } },
+      { status: 'failed', refusal: null },
+    ],
+    [
+      { exit: 3, line: { command: 'verify', exit: 3, refusal: 'verify_refused', message: 'x' } },
+      { status: 'failed', refusal: 'verify_refused' },
+    ],
+    // A refusal that is not the query's own line keeps no code: another command, another exit.
+    [
+      { exit: 3, line: { command: 'gate', exit: 3, refusal: 'verify_refused' } },
+      { status: 'failed', refusal: null },
+    ],
+    [
+      { exit: 3, line: { command: 'verify', exit: 1, refusal: 'verify_refused' } },
+      { status: 'failed', refusal: null },
+    ],
+    // An answer outside its form is no confirmation.
+    [
+      { exit: 0, line: { outcome: 'confirmed', approvals: ['short'] } },
+      { status: 'failed', refusal: null },
+    ],
+    [
+      { exit: 0, line: { outcome: 'confirmed', approvals: [] } },
+      { status: 'failed', refusal: null },
+    ],
+    [
+      { exit: null, line: { error: 'the gate could not be started' } },
+      { status: 'failed', refusal: null },
+    ],
+    // A reason or refusal outside the code form is not carried into the line.
+    [
+      { exit: 1, line: { outcome: 'unconfirmed', reason: 'Not A Code' } },
+      { status: 'failed', refusal: null },
+    ],
+    [
+      { exit: 3, line: { refusal: 'x'.repeat(65) } },
+      { status: 'failed', refusal: null },
+    ],
+  ];
+  for (const [answerOf, expected] of answers) {
+    const w = world(t, config(), { confirmationCommand: true });
+    const answer = typeof answerOf === 'function' ? answerOf(w.base) : answerOf;
+    const record = desk(t, [w.base]);
+    const asked: (readonly string[])[] = [];
+    const seams = {
+      ...record.seams,
+      runConfirmation: (argv: readonly string[]) => {
+        asked.push(argv);
+        return answer;
+      },
+    };
+    assert.equal(launch(w.input(), searchList(t), seams, OWN), 0, JSON.stringify(answer));
+    assert.deepEqual(record.lines[0]?.confirmation, expected, JSON.stringify(answer));
+    assert.equal(enqueues(record).length, 1);
+    assert.deepEqual(asked, [
+      [
+        join(realTool(w), 'packages', 'cli', 'src', 'main.ts'),
+        'verify',
+        'confirmation',
+        '--repository',
+        w.records,
+        '--base',
+        w.base,
+        '--head',
+        HEAD,
+        '--contract',
+        join(w.root, 'contract.json'),
+        '--git',
+        GIT,
+      ],
+    ]);
+  }
+});
+
+test('confirmation: a pin without the query is not asked; the twin above with the query is', (t) => {
+  const w = world(t);
+  const record = desk(t, [w.base]);
+  let asked = 0;
+  const seams = {
+    ...record.seams,
+    runConfirmation: () => {
+      asked += 1;
+      return { exit: 0, line: {} };
+    },
+  };
+  assert.equal(launch(w.input(), searchList(t), seams, OWN), 0);
+  assert.equal(asked, 0);
+  assert.deepEqual(record.lines[0]?.confirmation, { status: 'pin_unsupported' });
+});
+
+test('confirmation: a query that throws is recorded as failed; the enqueue goes on while the gate observes', (t) => {
+  const w = world(t, config(), { confirmationCommand: true });
+  const record = desk(t, [w.base]);
+  const seams = {
+    ...record.seams,
+    runConfirmation: (): GateRun => {
+      throw new Error('the query broke');
+    },
+  };
+  assert.equal(launch(w.input(), searchList(t), seams, OWN), 0);
+  assert.deepEqual(record.lines[0]?.confirmation, { status: 'failed', refusal: null });
+  assert.equal(record.lines[0]?.launcher, 'submitted');
+  assert.equal(enqueues(record).length, 1);
+});
+
+test('confirmation: the pin is read at its commit; a pin commit the tool cannot read is failed, the twin is asked', (t) => {
+  const w = world(t, config(), { confirmationCommand: true });
+  const input = w.input();
+  const answer: GateRun = { exit: 1, line: null };
+  let asked = 0;
+  const run = () => {
+    asked += 1;
+    return answer;
+  };
+  const prepared = (commit: string) => ({
+    base: w.base,
+    pin: { tag: 'pin-1', commit },
+    tool: realTool(w),
+    recovery: null,
+  });
+  // The twin: the pin's own commit holds the query's file, so the query is asked.
+  assert.deepEqual(checkConfirmation(input, prepared(w.pinned), run), {
+    status: 'failed',
+    refusal: null,
+  });
+  assert.equal(asked, 1);
+  // A commit the tool clone does not hold: Git fails, the check is failed and nothing is asked.
+  assert.deepEqual(checkConfirmation(input, prepared('f'.repeat(40)), run), {
+    status: 'failed',
+    refusal: null,
+  });
+  assert.equal(asked, 1);
+  // A pin commit without the file: dormant, and Git writes no error for it.
+  const bare = world(t);
+  const quiet = spawnSync(
+    GIT,
+    ['-C', realTool(bare), 'ls-tree', '--name-only', bare.pinned, '--', CONFIRMATION_COMMAND_PATH],
+    { encoding: 'utf8' },
+  );
+  assert.equal(quiet.status, 0);
+  assert.equal(quiet.stdout + quiet.stderr, '');
+  assert.deepEqual(
+    checkConfirmation(
+      bare.input(),
+      {
+        base: bare.base,
+        pin: { tag: 'pin-1', commit: bare.pinned },
+        tool: realTool(bare),
+        recovery: null,
+      },
+      run,
+    ),
+    { status: 'pin_unsupported' },
+  );
+  assert.equal(asked, 1);
+});
+
+test('confirmation: the answer line is read exactly; a duplicate key or a rounded number is unreadable', () => {
+  const canonical = JSON.stringify({
+    command: 'verify',
+    operation: 'confirmation',
+    exit: 0,
+    outcome: 'confirmed',
+    approvals: ['d'.repeat(64)],
+  });
+  // The twin: the line as the CLI writes it, after other output, with its line end.
+  assert.deepEqual(readConfirmationLine(`a warning\n${canonical}\n`), JSON.parse(canonical));
+  for (const line of [
+    canonical.replace('"exit":0', '"exit":1e-400'),
+    canonical.replace('"exit":0', '"exit":0.0'),
+    canonical.replace('"exit":0', '"exit":1,"exit":0'),
+    canonical.replace('"outcome":"confirmed"', '"outcome":"unconfirmed","outcome":"confirmed"'),
+    canonical.replace('{', '{ '),
+    canonical.replace('"confirmed"', '"\\u0063onfirmed"'),
+    '{',
+  ])
+    assert.deepEqual(readConfirmationLine(`${line}\n`), { unreadable: true }, line);
+  assert.equal(readConfirmationLine(''), null);
+});
+
+test('confirmation: a replace ref in the tool clone does not change what the pin holds', (t) => {
+  const answer: GateRun = { exit: 1, line: null };
+  let asked = 0;
+  const run = () => {
+    asked += 1;
+    return answer;
+  };
+  const prepared = (w: World) => ({
+    base: w.base,
+    pin: { tag: 'pin-1', commit: w.pinned },
+    tool: realTool(w),
+    recovery: null,
+  });
+  const tool = (w: World, ...args: string[]) =>
+    spawnSync(GIT, ['-C', realTool(w), ...args], { encoding: 'utf8' }).stdout.trim();
+  const replacement = (w: World, tree: string) =>
+    tool(
+      w,
+      '-c',
+      'user.name=Example',
+      '-c',
+      'user.email=example@example.invalid',
+      'commit-tree',
+      tree,
+      '-m',
+      'replacement',
+    );
+  // A pin with the query, replaced by a commit of the empty tree: still asked.
+  const withQuery = world(t, config(), { confirmationCommand: true });
+  const empty = tool(withQuery, 'mktree');
+  tool(withQuery, 'replace', withQuery.pinned, replacement(withQuery, empty));
+  assert.equal(tool(withQuery, 'ls-tree', '--name-only', withQuery.pinned), '');
+  assert.deepEqual(checkConfirmation(withQuery.input(), prepared(withQuery), run), {
+    status: 'failed',
+    refusal: null,
+  });
+  assert.equal(asked, 1);
+  // A pin without the query, replaced by a commit whose tree holds it: still dormant.
+  const without = world(t);
+  const blob = spawnSync(GIT, ['-C', realTool(without), 'hash-object', '-w', '--stdin'], {
+    input: 'export {};\n',
+    encoding: 'utf8',
+  }).stdout.trim();
+  const tree = spawnSync(GIT, ['-C', realTool(without), 'mktree'], {
+    input: `100644 blob ${blob}\tverify-confirm.ts\n`,
+    encoding: 'utf8',
+  }).stdout.trim();
+  const nest = (name: string, inner: string) =>
+    spawnSync(GIT, ['-C', realTool(without), 'mktree'], {
+      input: `040000 tree ${inner}\t${name}\n`,
+      encoding: 'utf8',
+    }).stdout.trim();
+  const root = nest('packages', nest('cli', nest('src', tree)));
+  tool(without, 'replace', without.pinned, replacement(without, root));
+  assert.notEqual(tool(without, 'ls-tree', '-r', '--name-only', without.pinned), '');
+  assert.deepEqual(checkConfirmation(without.input(), prepared(without), run), {
+    status: 'pin_unsupported',
+  });
+  assert.equal(asked, 1);
+});
