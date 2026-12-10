@@ -365,6 +365,18 @@ const PAIRS: readonly Pair[] = [
     twin: record((c) => [item('item_completed', 'CommandExecution', 0, c)]),
   },
   {
+    name: 'a record: a later command exited 0 outside the checkout, after one that failed in it',
+    forms: BOTH,
+    fault: record((c) => [
+      item('item_completed', 'CommandExecution', 1, c, 'Access is denied.\n'),
+      item('item_completed', 'CommandExecution', 0, `${c}-2`),
+    ]),
+    twin: record((c) => [
+      item('item_completed', 'CommandExecution', 1, c, 'Access is denied.\n'),
+      item('item_completed', 'CommandExecution', 0, below(c, 'src')),
+    ]),
+  },
+  {
     name: 'a record: a launcher failure without an exit code beside a read',
     forms: BOTH,
     fault: record((c) => [
@@ -480,10 +492,8 @@ for (const pair of PAIRS) {
         test(`${pair.name} [${form}] ${label}: the reader lists the completed command items`, () => {
           const read = sessionEvidence(THREAD, [recordText(side.build(fixed))], form);
           assert.ok(read);
-          assert.deepEqual(
-            (read.commands ?? []).map(({ exitCode, output }) => ({ exitCode, output })),
-            runsOf(side.build(fixed)).map(({ exitCode, output }) => ({ exitCode, output })),
-          );
+          // The whole triple of each run, its own working folder included.
+          assert.deepEqual(read.commands ?? [], runsOf(side.build(fixed)));
         });
       // The adapter takes only a checkout the host reads as absolute: a drive path is none on POSIX.
       if (isAbsolute(fixed))
