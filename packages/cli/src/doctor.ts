@@ -42,6 +42,7 @@ import {
   verifyDoctorRequest,
 } from './doctor-verify.ts';
 import { roleListCheck } from './doctor-review.ts';
+import { VCS_DOCTOR_OPTIONS, vcsDoctorRequest, vcsSettingsCheck } from './doctor-vcs.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import { probeAdapter, probeFolders } from './probe.ts';
 import type { ProbeResult } from './probe.ts';
@@ -73,6 +74,7 @@ export const DOCTOR_OPTIONS = {
   '--probe-profiles': 'flag',
   '--config-dir': 'value',
   ...VERIFY_DOCTOR_OPTIONS,
+  ...VCS_DOCTOR_OPTIONS,
 } as const;
 
 export type CheckStatus = 'passed' | 'blocked' | 'not_run';
@@ -453,6 +455,7 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
     throw new CliRefusal('missing_option', '--probe-profiles needs a client model and effort');
   const git = options.value('--git');
   const verifyRequest = verifyDoctorRequest(host, options);
+  const vcsRequest = vcsDoctorRequest(host, options);
   const places = placesOf(host.home);
   const checks: Check[] = [];
   const steps: string[] = [];
@@ -559,6 +562,10 @@ export async function doctor(argv: readonly string[], host: Host): Promise<ExitC
           steps,
         )),
       );
+
+    // The repository's GitHub settings, read only, when asked: the queue as the only path into the
+    // target branch and the required workflow bound to its source.
+    if (vcsRequest !== null) checks.push(await vcsSettingsCheck(host, vcsRequest));
 
     // The read-profile probe of each client, under its launcher, in disposable folders.
     const clients: string[] = [];

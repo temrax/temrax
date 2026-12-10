@@ -270,6 +270,36 @@ submit's: 0 enqueued, or nothing to change (merged, or queued at the expected he
 1 the merging account's name hits the search list; 2 any other refusal of step 4, nothing enqueued
 and no gate run; the exit of the failed call when marking ready or enqueuing fails.
 
+## The settings check of `temrax doctor`
+
+`readQueueSettings` is the narrow `doctor` check of claim 12 (REQ-VCS-005 and REQ-TEAM-003 in part).
+It reads, read only, the settings that decide whether the merge queue is the only path into the
+target branch and whether the required workflow is bound to its source, and `temrax doctor --vcs
+github` reports each problem as an error. Every call is a GET through `gh api`; nothing is
+changed. It reads three things:
+
+- the repository (`/repos/<owner>/<name>`), for its ID;
+- the active rules of the target branch (`/repos/<owner>/<name>/rules/branches/<target>`), the
+  organization's included, each with the ruleset it comes from;
+- each of those rulesets in the repository's view (`/repos/<owner>/<name>/rulesets/<id>`), for its
+  bypass actors and whether the reader may bypass it.
+
+The organization's own ruleset API (`/orgs/<org>/rulesets`) needs the `admin:org` scope of a
+classic token and answers 404 without it; the repository's view needs no organization scope and
+shows the organization's rulesets that apply, with their bypass actors to a reader who may see
+them.
+
+The errors: no merge queue rule; a missing `pull_request`, `non_fast_forward` or `deletion`
+rule, each a direct path; a bypass actor, or a reader who may bypass; bypass actors the reader
+cannot see; no `workflows` rule; a required workflow of another repository, of another ref than
+the target branch, or with a malformed commit; and a required status check that names no app, which
+any job or status that posts its name satisfies. A required status check bound to an app, such as
+`ci-gate` to GitHub Actions, is no error: every such check comes from the candidate's own
+workflows and protects nothing, so the protection comes from the required workflow, which runs
+`main`'s file. A rule of another type only adds a restriction and is passed over. An answer the
+check cannot read, a full page of rules or a ruleset that does not match its ID is
+`settings_unreadable`, and then nothing else is judged.
+
 ## Trust boundaries
 
 External, read exactly: GitHub's answers (GraphQL and REST text), the arguments, files (the pin

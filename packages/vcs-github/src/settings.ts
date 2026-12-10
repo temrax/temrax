@@ -1,0 +1,245 @@
+// The settings of a GitHub repository that decide whether its merge queue is the only path into the
+// target branch and whether its required workflow is bound to its source (REQ-VCS-005 and
+// REQ-TEAM-003 in part, claim 12, the narrow `doctor` check). Read only: every call is a GET through
+// `gh api`, and nothing is changed. It reads the repository's view of the rules that apply to the
+// target branch, the organization's included, and of each ruleset they come from; the
+// organization's own ruleset API needs the `admin:org` scope and is not used.
+// `docs/design/vcs-github.md` is the note.
+import { decodeJsonText } from '@temrax/schema/json-text';
+import { ANSWER_LIMIT } from './answers.ts';
+import { platformTarget, PlatformUnavailable } from './github.ts';
+import type { GitHubRunner } from './github.ts';
+
+export interface QueueSettingsOptions {
+  /** The repository at the platform, `owner/name`. */
+  readonly repository: string;
+  /** The platform host; `github.com` when absent. */
+  readonly host?: string;
+  /** The branch pull requests merge into; `main` when absent. */
+  readonly target?: string;
+  readonly runner: GitHubRunner;
+}
+
+/** Each problem is an error of the check; the configured settings have none. */
+export const QUEUE_SETTINGS_PROBLEMS = [
+  // A read failed or its answer is not what the API gives.
+  'settings_unreadable',
+  // No active merge queue rule on the target branch.
+  'queue_missing',
+  // The target branch can change outside the queue: a pull request, non-fast-forward or deletion
+  // rule is missing.
+  'direct_path',
+  // A ruleset that applies to the target branch names a bypass actor, or the reader may bypass it.
+  'bypass',
+  // A ruleset that applies to the target branch does not show its bypass actors to the reader.
+  'bypass_unreadable',
+  // No active `workflows` rule requires a workflow on the target branch.
+  'required_workflow_missing',
+  // A required workflow is not bound to its source: another repository, another ref than the
+  // target branch, or a malformed commit pin.
+  'required_workflow_unbound',
+  // A required status check names no app, so any job or status that posts its name satisfies it.
+  'check_unbound',
+] as const;
+export type QueueSettingsProblem = (typeof QUEUE_SETTINGS_PROBLEMS)[number];
+
+/** One problem with what it concerns, in closed fields. */
+export interface QueueSettingsFinding {
+  readonly code: QueueSettingsProblem;
+  /** The read that failed: `repository`, `rules` or `ruleset`. */
+  readonly read?: 'repository' | 'rules' | 'ruleset';
+  /** The missing rule type of a direct path. */
+  readonly rule?: 'pull_request' | 'non_fast_forward' | 'deletion';
+  /** The ruleset a finding concerns. */
+  readonly ruleset?: number;
+  /** Why a required workflow is not bound. */
+  readonly binding?: 'other_repository' | 'other_ref' | 'commit_malformed';
+  /** The context of an unbound required status check. */
+  readonly context?: string;
+}
+
+/** A required workflow as the rules of the target branch name it. */
+export interface RequiredWorkflow {
+  readonly path: string;
+  readonly ref: string;
+  /** `branch` without a commit (the file at the ref's tip), `commit` with one. */
+  readonly pin: 'branch' | 'commit';
+  readonly ruleset: number;
+}
+
+/** What the check found: its problems (none when the settings pass) and the bindings it read. */
+export interface QueueSettingsReport {
+  readonly repository: string;
+  readonly target: string;
+  readonly problems: readonly QueueSettingsFinding[];
+  readonly workflows: readonly RequiredWorkflow[];
+  readonly checks: readonly { readonly context: string; readonly app: number | null }[];
+  readonly rulesets: readonly number[];
+}
+
+/** The answers the check judges, as the API gave them; `null` for a read that failed. */
+export interface QueueSettingsAnswers {
+  readonly repository: unknown;
+  readonly rules: unknown;
+  readonly rulesets: ReadonlyMap<number, unknown>;
+}
+
+// At most this many rules are read; a full page could hide more, which is unreadable.
+const RULES_PAGE = 100;
+const COMMIT = /^[0-9a-f]{40}$/u;
+// A check context as the check's report shows it: printable, without line breaks.
+const CONTEXT = /^[\x20-\x7e]{1,255}$/u;
+const BLOCKING_RULES = ['pull_request', 'non_fast_forward', 'deletion'] as const;
+
+type Json = Record<string, unknown>;
+const isObject = (value: unknown): value is Json =>
+  typeof value === 'object' && value !== null && !Array.isArray(value);
+const isId = (value: unknown): value is number =>
+  Number.isSafeInteger(value) && (value as number) > 0;
+
+class Unreadable extends Error {}
+
+// The decoded answer of one GET, or `null` when the call failed or its answer is no JSON document
+// the shared reader accepts (no duplicated or reserved keys, exact numbers).
+async function get(runner: GitHubRunner, host: string, path: string): Promise<unknown> {
+  const answer = await runner.run(
+    ['api', '--hostname', host, '-X', 'GET', path],
+    null,
+    ANSWER_LIMIT,
+  );
+  if (answer.exit === null) throw new PlatformUnavailable('the GitHub call did not complete');
+  if (answer.exit !== 0) return null;
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(answer.stdout);
+    decodeJsonText(text, ANSWER_LIMIT, () => new Unreadable());
+    return JSON.parse(text, (_key, value: unknown, context?: { readonly source?: string }) => {
+      if (typeof value === 'number' && String(value) !== context?.source) throw new Unreadable();
+      return value;
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Reads the settings, read only, and judges them. A call that did not complete throws. */
+export async function readQueueSettings(
+  options: QueueSettingsOptions,
+): Promise<QueueSettingsReport> {
+  const { owner, name, host, target } = platformTarget(options);
+  const base = `/repos/${owner}/${name}`;
+  const repository = await get(options.runner, host, base);
+  const rules = await get(
+    options.runner,
+    host,
+    `${base}/rules/branches/${encodeURIComponent(target)}?per_page=${RULES_PAGE}`,
+  );
+  const rulesets = new Map<number, unknown>();
+  for (const id of rulesetIds(rules))
+    rulesets.set(id, await get(options.runner, host, `${base}/rulesets/${id}`));
+  return judgeQueueSettings({ repository, rules, rulesets }, `${owner}/${name}`, target);
+}
+
+// The rulesets the rules of the target branch come from, in order of first mention.
+function rulesetIds(rules: unknown): number[] {
+  if (!Array.isArray(rules)) return [];
+  const ids: number[] = [];
+  for (const rule of rules)
+    if (isObject(rule) && isId(rule.ruleset_id) && !ids.includes(rule.ruleset_id))
+      ids.push(rule.ruleset_id);
+  return ids;
+}
+
+/**
+ * Judges the answers. Each rule is read in the fields the check uses; a rule of a type the check does
+ * not know only adds a restriction and is passed over. Any answer the check cannot read is
+ * `settings_unreadable`, and then nothing else is judged.
+ */
+export function judgeQueueSettings(
+  answers: QueueSettingsAnswers,
+  repository: string,
+  target: string,
+): QueueSettingsReport {
+  const empty = { repository, target, workflows: [], checks: [], rulesets: [] };
+  const unreadable = (read: 'repository' | 'rules' | 'ruleset', ruleset?: number) => ({
+    ...empty,
+    problems: [{ code: 'settings_unreadable' as const, read, ...(ruleset ? { ruleset } : {}) }],
+  });
+  if (!isObject(answers.repository) || !isId(answers.repository.id))
+    return unreadable('repository');
+  const repositoryId = answers.repository.id;
+  const rules = answers.rules;
+  if (!Array.isArray(rules) || rules.length >= RULES_PAGE) return unreadable('rules');
+  for (const rule of rules)
+    if (!isObject(rule) || typeof rule.type !== 'string' || !isId(rule.ruleset_id))
+      return unreadable('rules');
+  const typed = rules as readonly Json[];
+  const ids = rulesetIds(typed);
+  for (const id of ids) {
+    const ruleset = answers.rulesets.get(id);
+    if (!isObject(ruleset) || ruleset.id !== id) return unreadable('ruleset', id);
+  }
+
+  const problems: QueueSettingsFinding[] = [];
+  const of = (type: string) => typed.filter((rule) => rule.type === type);
+  if (of('merge_queue').length === 0) problems.push({ code: 'queue_missing' });
+  for (const rule of BLOCKING_RULES)
+    if (of(rule).length === 0) problems.push({ code: 'direct_path', rule });
+
+  for (const id of ids) {
+    const ruleset = answers.rulesets.get(id) as Json;
+    const actors = ruleset.bypass_actors;
+    const reader = ruleset.current_user_can_bypass;
+    if (!Array.isArray(actors) || typeof reader !== 'string')
+      problems.push({ code: 'bypass_unreadable', ruleset: id });
+    else if (actors.length > 0 || reader !== 'never')
+      problems.push({ code: 'bypass', ruleset: id });
+  }
+
+  const workflows: RequiredWorkflow[] = [];
+  const workflowRules = of('workflows');
+  if (workflowRules.length === 0) problems.push({ code: 'required_workflow_missing' });
+  for (const rule of workflowRules) {
+    const entries = isObject(rule.parameters) ? rule.parameters.workflows : undefined;
+    if (!Array.isArray(entries) || entries.length === 0) return unreadable('rules');
+    for (const entry of entries) {
+      if (
+        !isObject(entry) ||
+        !isId(entry.repository_id) ||
+        typeof entry.path !== 'string' ||
+        typeof entry.ref !== 'string'
+      )
+        return unreadable('rules');
+      const sha = entry.sha ?? null;
+      const ruleset = rule.ruleset_id as number;
+      if (entry.repository_id !== repositoryId)
+        problems.push({ code: 'required_workflow_unbound', binding: 'other_repository', ruleset });
+      else if (entry.ref !== `refs/heads/${target}`)
+        problems.push({ code: 'required_workflow_unbound', binding: 'other_ref', ruleset });
+      else if (sha !== null && (typeof sha !== 'string' || !COMMIT.test(sha)))
+        problems.push({ code: 'required_workflow_unbound', binding: 'commit_malformed', ruleset });
+      else
+        workflows.push({
+          path: entry.path,
+          ref: entry.ref,
+          pin: sha === null ? 'branch' : 'commit',
+          ruleset,
+        });
+    }
+  }
+
+  const checks: { context: string; app: number | null }[] = [];
+  for (const rule of of('required_status_checks')) {
+    const required = isObject(rule.parameters) ? rule.parameters.required_status_checks : undefined;
+    if (!Array.isArray(required)) return unreadable('rules');
+    for (const entry of required) {
+      if (!isObject(entry) || typeof entry.context !== 'string' || !CONTEXT.test(entry.context))
+        return unreadable('rules');
+      const app = entry.integration_id ?? null;
+      if (app !== null && !isId(app)) return unreadable('rules');
+      checks.push({ context: entry.context, app });
+      if (app === null) problems.push({ code: 'check_unbound', context: entry.context });
+    }
+  }
+
+  return { repository, target, problems, workflows, checks, rulesets: ids };
+}
