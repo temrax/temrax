@@ -1,6 +1,7 @@
 import { isSupervised } from '@temrax/supervisor/execution';
 import { launcherBinding, checkPathControls, PathResolutionStopped } from '../launchers/index.ts';
 import { createHash } from 'node:crypto';
+import { stat } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { AUDIT_VERSION } from '../launchers/script-audit.ts';
 import type { Usage } from '@temrax/pricing';
@@ -72,6 +73,32 @@ export interface CodexCliOptions {
 }
 
 export type CodexConfinement = ReadConfinementSpec;
+
+const WINDOWS_DRIVE = /^[A-Za-z]:[\\/]/u;
+const WINDOWS_UNC = /^[\\/]{2}[^\\/]/u;
+
+// Whether the host shows that a deny path names nothing, so that its rule is left out of the
+// client's profile. Only a path the host and the client read alike counts (absolute in the host's
+// own form; for the WSL launcher a Windows drive path), and only a "no such file or folder" answer.
+// Every other path and every other answer keeps its rule.
+export async function denyPathMissing(
+  path: string,
+  location: 'native' | 'wsl',
+  platform: NodeJS.Platform = process.platform,
+): Promise<boolean> {
+  const hostForm =
+    platform === 'win32'
+      ? WINDOWS_DRIVE.test(path) || (location === 'native' && WINDOWS_UNC.test(path))
+      : location === 'native' && path.startsWith('/');
+  if (!hostForm) return false;
+  try {
+    await stat(path);
+    return false;
+  } catch (error) {
+    const code = (error as { readonly code?: unknown } | null)?.code;
+    return code === 'ENOENT' || code === 'ENOTDIR';
+  }
+}
 
 // One TOML inline table; a JSON string is a TOML basic string.
 const inline = (entries: readonly (readonly [string, string])[]) =>
@@ -292,11 +319,22 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       checkPathControls(request);
       return resolved;
     };
+    // A deny rule of the confinement in use reaches the client only when its path exists as the
+    // attempt starts. On a missing path the Windows process-isolation backend of 0.167.1 creates
+    // the missing parents, and on some Windows builds it then refuses every command, so the
+    // reviewer would read nothing. A missing path holds nothing to read, and under `strict` the
+    // allow-list refuses it should it appear later. The rules left out go with the attempt's report.
+    const leftOut: string[] = [];
+    const named = async (path: string, rules: string[]) => {
+      if (await denyPathMissing(path, binding.location)) leftOut.push(path);
+      else rules.push(await resolve(path));
+    };
+    const reported = (attempted: AttemptReport): AttemptReport =>
+      leftOut.length === 0 ? attempted : { ...attempted, denyLeftOut: [...leftOut] };
     try {
       checkout = await resolve(hostCheckout);
-      for (const path of profile.deny) deny.push(await resolve(path));
-      if (confinement.kind === 'non-strict')
-        for (const path of confinement.credentials) credentials.push(await resolve(path));
+      if (confinement.kind === 'strict') for (const path of profile.deny) await named(path, deny);
+      else for (const path of confinement.credentials) await named(path, credentials);
     } catch (error) {
       if (!(error instanceof PathResolutionStopped)) throw error;
       return report(error.reason === 'aborted' ? 'interrupted' : 'limit_exceeded', {
@@ -313,13 +351,15 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       deadline: request.deadline,
     });
     if (!login.started)
-      return report('invalid_response', { detail: 'the Codex CLI did not start' });
+      return reported(report('invalid_response', { detail: 'the Codex CLI did not start' }));
     // Only the exit code decides; neither stream is read (0.167.1 prints the status to stderr,
     // and the text may show part of a key).
     if (login.code !== 0)
-      return report('authentication_failed', {
-        detail: 'the Codex CLI is not logged in with the subscription; no inference started',
-      });
+      return reported(
+        report('authentication_failed', {
+          detail: 'the Codex CLI is not logged in with the subscription; no inference started',
+        }),
+      );
     const run = await options.launch({
       ...common,
       args: codexArgs(
@@ -335,7 +375,7 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       deadline: request.deadline,
     });
     const { report: classified, thread } = classifyCodex(run);
-    if (thread === null) return classified;
+    if (thread === null) return reported(classified);
     const evidence = await options.modelEvidence(thread);
     const mismatch =
       evidence === null ||
@@ -343,12 +383,12 @@ export function codexCliProvider(options: CodexCliOptions): ProviderAdapter {
       (evidence.effort !== null && evidence.effort !== request.effort);
     // The tool calls come from the session record: the event stream leaves out a command that a
     // deny rule refused.
-    return {
+    return reported({
       ...classified,
       outcome: mismatch ? 'model_mismatch' : 'completed',
       evidencedModel: evidence?.model ?? null,
       ...(evidence?.toolCalls === undefined ? {} : { toolCalls: evidence.toolCalls }),
-    };
+    });
   };
   return {
     execution: {

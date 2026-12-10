@@ -180,6 +180,20 @@ Every attempt of a job, on every route, billing switch and fallback, gets the sa
   hooks, browsers, computer use, sub-agents, memories, and the image tools, whose viewer reads a
   file in the client's own process); Codex 0.167.1 still offers its
   agent-collaboration tools, and a call to one fails the profile probe.
+- **Deny paths exist when an attempt starts:** the Codex adapter hands its client a deny rule only
+  for a path that exists as the attempt starts (the `strict` deny paths and the `non-strict`
+  credential files alike). On a missing path the process-isolation backend of Codex 0.167.1
+  creates the missing parents, and on some Windows builds its sandbox then refuses every command,
+  so the reviewer reads nothing. A missing path is left out rather than refused: it holds nothing
+  to read, and under `strict` the allow-list still refuses it should it appear during the attempt,
+  as the probe's outside canary, which no rule names, shows; under `non-strict` the credential list
+  is a best effort anyway. A path counts as missing only when the host answers that no such file or
+  folder exists, and only for a path the host and the client read alike; any other path keeps its
+  rule. Each attempt reports what it left out (`AttemptReport.denyLeftOut`), dispatch and `runJob`
+  hand it on (`denyLeftOut`), and the CLI records it by role (`key-file`, `probe-folder`, …), never
+  by path, in the probe record and its output line. So a host without a key file still reviews, and
+  the CLI creates its probe folders before any attempt, so a job that starts on a remembered
+  qualification denies an existing canary folder too.
 - **Profile probe:** before the first start of each CLI adapter in a job, `cli.probe` must return
   true; a missing probe, `false` or an exception stops the job with cause `probe_failed` before any
   start. An exception is not dropped: `probeExceptions` of the dispatch result and of `runJob`

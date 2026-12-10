@@ -11,6 +11,7 @@ export { dispatch, PROBE_MESSAGE_LIMIT } from './dispatch.ts';
 export type {
   AttemptRecord,
   CliRelease,
+  DenyLeftOut,
   DispatchContext,
   DispatchRequest,
   DispatchResult,

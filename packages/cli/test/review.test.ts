@@ -485,6 +485,7 @@ test(
       'readConfinement',
       'probes',
       'probeExceptions',
+      'denyLeftOut',
     ]);
     assert.equal(record.schemaVersion, 1);
     assert.equal(record.readConfinement, 'strict');

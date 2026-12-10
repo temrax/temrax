@@ -1,6 +1,9 @@
 // The three shipped adapters against stub CLIs and a stub transport. Several cases carry over the
 // source billing module's cases (named "source:").
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import {
   claudeCliProvider,
@@ -335,9 +338,13 @@ test('codex-cli: direct launcher, subscription login, no key variable, own argum
   assert.ok(!args.includes('-s') && !args.includes('--sandbox'));
 });
 
-test('codex-cli: the non-strict confinement runs the read-only profile with the named credentials denied', async () => {
+test('codex-cli: the non-strict confinement runs the read-only profile with the named credentials denied', async (t) => {
+  // Credential files that exist, as the client is handed only those (codex-deny-paths.test.ts).
+  const root = mkdtempSync(join(tmpdir(), 'temrax-codex-credentials-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const credentials = [join(root, 'keys.env'), join(root, 'auth.json')];
+  for (const file of credentials) writeFileSync(file, 'invented\n');
   const h = launcher([ran('Logged in using ChatGPT'), ran(codexStream('success'))]);
-  const credentials = ['/srv/example/keys.env', '/srv/example/codex/auth.json'];
   const adapter = codexCliProvider({
     executable: EXECUTABLE,
     environment: { PATH: '/usr/bin' },
@@ -347,6 +354,7 @@ test('codex-cli: the non-strict confinement runs the read-only profile with the 
   });
   const result = await adapter.attempt(request({ model: 'example-gpt-large' }));
   assert.equal(result.outcome, 'completed');
+  assert.equal(result.denyLeftOut, undefined);
   assert.deepEqual(
     h.commands[1]!.args,
     codexArgs(WORKDIR, 'example-gpt-large', 'high', codexNonStrictConfig(credentials)),

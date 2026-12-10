@@ -2,6 +2,9 @@ import '../../supervisor/test/support/helper-store.ts';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import childProcess from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { syncBuiltinESMExports } from 'node:module';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -75,7 +78,10 @@ for (const stop of ['abort', 'deadline'] as const) {
 for (const scenario of ['live', 'abort', 'deadline', 'unconfirmed'] as const) {
   test(
     'path resolution preserves job controls and stops before another path: ' + scenario,
-    async () => {
+    async (t) => {
+      // A deny path that exists: the client is handed only those (codex-deny-paths.test.ts).
+      const denied = mkdtempSync(join(tmpdir(), 'temrax-path-resolution-'));
+      t.after(() => rmSync(denied, { recursive: true, force: true }));
       const abort = new AbortController();
       const request: AttemptRequest = {
         operation: 'review',
@@ -96,7 +102,7 @@ for (const scenario of ['live', 'abort', 'deadline', 'unconfirmed'] as const) {
             ...release.profiles,
             codex: {
               ...release.profiles.codex!,
-              deny: [WORKDIR + '/private'],
+              deny: [denied],
             },
           },
         },

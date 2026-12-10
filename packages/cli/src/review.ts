@@ -722,10 +722,13 @@ async function run(argv: readonly string[], host: Host): Promise<ExitCode> {
     job,
     codexJobSettings(config, host.home, places, settings).confinement.kind,
   );
+  // The job's files, and the deny rules its attempts left out by role: the output line is the only
+  // place for them when no probe record is asked for.
   const files = {
     result: request.resultFile,
     answer: answerWritten ? request.answerFile : null,
     probeRecord,
+    denyLeftOut: job.denyLeftOut,
   };
   if (job.result.status === 'blocked' || job.job === null || bound.bound === undefined)
     return out(EXIT.jobBlocked, {

@@ -1,10 +1,11 @@
 // `temrax route` with the Codex CLI under both read confinements, end to end on the native launcher:
 // a real Git repository, the real supervisor and an invented Codex CLI. Which confinement and
-// deny list reach the client, when the probe runs, how long a pass is remembered, and that a
-// failed probe forgets it. No network, no listening port; every file below the test's own folder.
+// deny list reach the client, when the probe runs, how long a pass is remembered, that a failed
+// probe forgets it, and that every deny path a client receives exists as it starts. No network, no
+// listening port; every file below the test's own folder.
 import assert from 'node:assert/strict';
-import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import test from 'node:test';
 import { run } from '../src/cli.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -79,6 +80,7 @@ function setup(t: test.TestContext, router: Record<string, unknown> = {}) {
       record: JSON.parse(readFileSync(record, 'utf8')) as {
         readConfinement: string;
         probes: { qualification: string | null; passed: boolean }[];
+        denyLeftOut: { channel: string; billing: string; roles: string[] }[];
       },
     };
   };
@@ -118,6 +120,48 @@ test(
       ['remembered'],
     );
     assert.equal(stub.exec().length, 3);
+  },
+);
+
+// The job's probe folder `b`: a folder named `b` in a folder `probe-…` below the checkouts.
+const probeFolder = (world: World, path: string) =>
+  basename(path) === 'b' &&
+  basename(dirname(path)).startsWith('probe-') &&
+  dirname(dirname(path)) === placesOf(world.home).checkouts;
+
+test(
+  'every deny path a Codex attempt receives exists as it starts, on a remembered qualification too; a missing one is left out and recorded by its role',
+  compiledToyOptions(),
+  async (t) => {
+    const { world, stub, route } = setup(t);
+    const keyFile = placesOf(world.home).keyFile;
+    // The world has no key file: the probe, the first review and a review on the remembered pass.
+    const first = await route();
+    const second = await route();
+    assert.deepEqual(
+      [first, second].map((job) => job.record.probes.map((entry) => entry.qualification)),
+      [['qualified'], ['remembered']],
+    );
+    const calls = stub.exec();
+    assert.equal(calls.length, 3);
+    for (const call of calls) {
+      // The client is handed rules on existing paths only, the job's probe folder among them: the
+      // probe keeps its denied canary folder, and a review that starts without a probe has it too.
+      assert.ok(call.denied.length > 0);
+      for (const entry of call.denied) assert.equal(entry.exists, true, entry.path);
+      assert.equal(call.denied.filter((entry) => probeFolder(world, entry.path)).length, 1);
+      assert.ok(call.denied.some((entry) => entry.path === world.repository));
+      assert.ok(!call.denied.some((entry) => entry.path === keyFile));
+    }
+    const leftOut = [{ channel: 'codex-cli', billing: 'subscription', roles: ['key-file'] }];
+    assert.deepEqual(first.record.denyLeftOut, leftOut);
+    assert.deepEqual(second.record.denyLeftOut, leftOut);
+    // The twin: with a key file the rule on it reaches the client and nothing is left out.
+    writeFileSync(keyFile, '');
+    const third = await route();
+    assert.deepEqual(third.record.denyLeftOut, []);
+    const [review] = stub.exec().slice(3);
+    assert.ok(review!.denied.some((entry) => entry.path === keyFile && entry.exists));
   },
 );
 
@@ -176,6 +220,9 @@ test(
       [{}, ['--read-confinement', 'non-strict']],
     ] as const) {
       const { world, stub, codexHome, route } = setup(t, router);
+      // The Codex login exists, the key file does not: only the login is denied.
+      mkdirSync(codexHome, { recursive: true });
+      writeFileSync(join(codexHome, 'auth.json'), '{}\n');
       const job = await route([...extra]);
       assert.equal(job.exit, EXIT.passed);
       assert.equal(job.record.readConfinement, 'non-strict');
@@ -186,8 +233,11 @@ test(
         profile,
         /^permissions\.temrax_read_only=\{network=\{enabled=false\},filesystem=\{":root"="read",/u,
       );
-      for (const denied of [placesOf(world.home).keyFile, join(codexHome, 'auth.json')])
-        assert.ok(profile.includes(`${JSON.stringify(denied)}="deny"`), denied);
+      assert.ok(profile.includes(`${JSON.stringify(join(codexHome, 'auth.json'))}="deny"`));
+      assert.ok(!profile.includes(JSON.stringify(placesOf(world.home).keyFile)));
+      assert.deepEqual(job.record.denyLeftOut, [
+        { channel: 'codex-cli', billing: 'subscription', roles: ['key-file'] },
+      ]);
       assert.equal(readdirSync(placesOf(world.home).state).includes('qualifications'), false);
     }
   },

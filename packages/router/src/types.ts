@@ -85,6 +85,11 @@ export interface AttemptReport {
   // The tool calls of a completed attempt, as the client's own session record holds them; only from an
   // adapter that declares `toolTrace`. Read by the profile probe; never written to a result.
   readonly toolCalls?: readonly ToolCall[];
+  // The host deny paths of the read confinement that did not exist when the attempt started and
+  // so were left out of the client's sandbox profile, in profile order; only from an adapter that
+  // hands deny paths to a sandbox (the Codex CLI), and only when it left one out. Read by dispatch;
+  // never written to a result.
+  readonly denyLeftOut?: readonly string[];
   // True when the adapter stopped the attempt because its spend limit would be passed.
   readonly budgetReached?: boolean;
   // Under a spend limit, what the attempt spent by the adapter's own account in US dollars: each

@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import type { PathFileSystem } from '@temrax/core';
 import type { Result } from '@temrax/schema';
 import { dispatch } from './dispatch.ts';
-import type { DispatchContext, DispatchResult, ProbeException, Switch } from './dispatch.ts';
+import type {
+  DenyLeftOut,
+  DispatchContext,
+  DispatchResult,
+  ProbeException,
+  Switch,
+} from './dispatch.ts';
 import { checkLimits } from './limits.ts';
 import type { LimitCause, RouterLimits } from './limits.ts';
 import { checkQaTargets, fileWorkspaceGuard } from './qa.ts';
@@ -53,6 +59,10 @@ export interface JobResult {
   // the request, the chain a caller checks the used profile with. result.json version 1 has no place
   // for them; empty when no attempt ran.
   readonly switches: readonly Switch[];
+  // The attempts whose client received fewer deny rules than the read confinement names, because
+  // those paths did not exist when it started (host paths; result.json version 1 has no place for
+  // them). Absent when no attempt left a rule out.
+  readonly denyLeftOut?: readonly DenyLeftOut[];
 }
 
 // Halts keep the partial state of a writing job; every other failed end restores it.
@@ -200,5 +210,6 @@ export async function runJob(request: JobRequest, context: JobContext): Promise<
     workspace,
     probeExceptions: dispatched.probeExceptions,
     switches: dispatched.switches,
+    ...(dispatched.denyLeftOut.length === 0 ? {} : { denyLeftOut: dispatched.denyLeftOut }),
   };
 }

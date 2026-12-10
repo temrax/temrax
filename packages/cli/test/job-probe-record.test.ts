@@ -14,6 +14,7 @@ import {
   scrubHome,
   writeJobProbeRecord,
 } from '../src/route.ts';
+import { denyLeftOutRoles } from '../src/job-run.ts';
 
 const KEY = ['invented', 'route', 'key', 'value', '0042'].join('-');
 // Invented home folders, built at run time from their parts.
@@ -80,7 +81,11 @@ const ENTRY: JobProbeEntry = {
   gap: { reason: 'version_call_failed', message: 'UnconfirmedEnd: end-unconfirmed' },
 };
 
-test('the job probe record keeps the probe record and adds the probes that threw, in order', () => {
+const LEFT_OUT = [
+  { channel: 'codex-cli', billing: 'subscription' as const, roles: ['key-file' as const] },
+];
+
+test('the job probe record keeps the probe record and adds the probes that threw and the deny rules left out, in order', () => {
   const thrown = [
     {
       kind: 'probe_exception' as const,
@@ -89,7 +94,7 @@ test('the job probe record keeps the probe record and adds the probes that threw
       message: 'UnconfirmedEnd: end-unconfirmed',
     },
   ];
-  const record = JSON.parse(jobProbeRecordText([ENTRY], 'strict', thrown)) as Record<
+  const record = JSON.parse(jobProbeRecordText([ENTRY], 'strict', thrown, LEFT_OUT)) as Record<
     string,
     unknown
   >;
@@ -98,18 +103,21 @@ test('the job probe record keeps the probe record and adds the probes that threw
     'readConfinement',
     'probes',
     'probeExceptions',
+    'denyLeftOut',
   ]);
-  const { probeExceptions, ...rest } = record;
+  const { probeExceptions, denyLeftOut, ...rest } = record;
   assert.deepEqual(rest, JSON.parse(probeRecordText([ENTRY], 'strict')));
   assert.deepEqual(probeExceptions, thrown);
+  assert.deepEqual(denyLeftOut, LEFT_OUT);
   assert.deepEqual((record.probes as JobProbeEntry[])[0]!.gap, ENTRY.gap);
-  assert.deepEqual(JSON.parse(jobProbeRecordText([], 'non-strict', [])), {
+  assert.deepEqual(JSON.parse(jobProbeRecordText([], 'non-strict', [], [])), {
     schemaVersion: 1,
     readConfinement: 'non-strict',
     probes: [],
     probeExceptions: [],
+    denyLeftOut: [],
   });
-  assert.ok(jobProbeRecordText([], 'strict', []).endsWith('}\n'));
+  assert.ok(jobProbeRecordText([], 'strict', [], []).endsWith('}\n'));
 });
 
 test('the probe record writer of route and review run writes the job record to a new file only', (t) => {
@@ -125,23 +133,81 @@ test('the probe record writer of route and review run writes the job record to a
   ];
   // Every part of the job reaches the file: the read confinement as given, the probes and the
   // probes that threw, with their messages as the job recorded them.
-  for (const [confinement, probes, exceptions] of [
-    ['non-strict', [ENTRY], thrown],
-    ['strict', [], []],
+  for (const [confinement, probes, exceptions, leftOut] of [
+    ['non-strict', [ENTRY], thrown, LEFT_OUT],
+    ['strict', [], [], []],
   ] as const) {
     const file = join(root, `record-${confinement}.json`);
-    writeJobProbeRecord(file, { probes, probeExceptions: exceptions }, confinement);
-    assert.equal(readFileSync(file, 'utf8'), jobProbeRecordText(probes, confinement, exceptions));
+    writeJobProbeRecord(
+      file,
+      { probes, probeExceptions: exceptions, denyLeftOut: leftOut },
+      confinement,
+    );
+    assert.equal(
+      readFileSync(file, 'utf8'),
+      jobProbeRecordText(probes, confinement, exceptions, leftOut),
+    );
     const record = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     assert.equal(record.readConfinement, confinement);
     assert.deepEqual(record.probeExceptions, exceptions);
+    assert.deepEqual(record.denyLeftOut, leftOut);
   }
   // A file that exists by the time of the write is never replaced: the write throws.
   const taken = join(root, 'taken.json');
   writeFileSync(taken, 'another writer\n');
   assert.throws(
-    () => writeJobProbeRecord(taken, { probes: [ENTRY], probeExceptions: thrown }, 'strict'),
+    () =>
+      writeJobProbeRecord(
+        taken,
+        { probes: [ENTRY], probeExceptions: thrown, denyLeftOut: [] },
+        'strict',
+      ),
     (error: NodeJS.ErrnoException) => error.code === 'EEXIST',
   );
   assert.equal(readFileSync(taken, 'utf8'), 'another writer\n');
+});
+
+test('a left-out deny path is recorded by its role in the job, never by its path', () => {
+  const sep = process.platform === 'win32' ? '\\' : '/';
+  const at = (...parts: string[]) => [sep === '\\' ? 'C:' : '', 'job', ...parts].join(sep);
+  const named = [
+    [at('repository'), 'repository'],
+    [at('keys.env'), 'key-file'],
+    [at('probe-x', 'b'), 'probe-folder'],
+    [at('config'), 'config-folder'],
+    // The key file again as a credential file: its first role holds.
+    [at('keys.env'), 'credential'],
+    [at('auth.json'), 'credential'],
+    [at('configured'), 'configured'],
+  ] as const;
+  const entries = denyLeftOutRoles(
+    [
+      {
+        channel: 'codex-cli',
+        billing: 'subscription',
+        // As the read profile writes a path: without a trailing separator.
+        paths: [at('keys.env'), at('probe-x', 'b'), at('configured'), at('unnamed')],
+      },
+      { channel: 'codex-cli', billing: 'subscription', paths: [at('auth.json')] },
+    ],
+    [...named, [`${at('config')}${sep}`, 'configured']],
+  );
+  assert.deepEqual(entries, [
+    {
+      channel: 'codex-cli',
+      billing: 'subscription',
+      roles: ['key-file', 'probe-folder', 'configured', 'other'],
+    },
+    { channel: 'codex-cli', billing: 'subscription', roles: ['credential'] },
+  ]);
+  assert.ok(!JSON.stringify(entries).includes('job'));
+  assert.deepEqual(denyLeftOutRoles([], named), []);
+  // A configured path written with a trailing separator is the same path.
+  assert.deepEqual(
+    denyLeftOutRoles(
+      [{ channel: 'codex-cli', billing: 'subscription', paths: [at('extra')] }],
+      [[`${at('extra')}${sep}${sep}`, 'configured']],
+    )[0]!.roles,
+    ['configured'],
+  );
 });
