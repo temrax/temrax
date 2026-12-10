@@ -16,6 +16,7 @@ import {
 } from '@temrax/schema/governance';
 import { resolveConfig } from '@temrax/core/config';
 import {
+  approvalStoreMessage,
   canonicalText,
   checkContract,
   contractStoreMessage,
@@ -53,6 +54,7 @@ const repositoryName = subject.repository;
 const contracts = 'refs/temrax/contracts';
 const config = configOf();
 const allowList = [
+  'refs/temrax/approvals',
   'refs/temrax/choices',
   'refs/temrax/contracts',
   'refs/temrax/results',
@@ -132,6 +134,10 @@ async function world(t: TestContext) {
     contract,
   });
   assert.equal(chosen.status, 'written');
+  // The approval store in its store form: a record of a kind it holds.
+  plantInStoreForm(repository, 'refs/temrax/approvals', approvalStoreMessage, [
+    canonicalText(contractHead()),
+  ]);
   return { repository, pair, verdicts, results, contract };
 }
 
@@ -151,11 +157,12 @@ function tipsOf(answer: PublishedAnswer): readonly PublishedTip[] {
   return answer.status === 'checked' ? answer.tips : [];
 }
 
-test('the allow-list is the three governance refs and the contract store, sorted', () => {
+test('the allow-list is the three governance refs, the contract store and the approval store, sorted', () => {
   assert.deepEqual(publishedKinds, ['verdict', 'role-result', 'contract-choice']);
   assert.deepEqual(
     publishedRefs(config).map((entry) => [entry.ref, entry.holds]),
     [
+      ['refs/temrax/approvals', 'plan-approval'],
       ['refs/temrax/choices', 'contract-choice'],
       ['refs/temrax/contracts', 'contract-head'],
       ['refs/temrax/results', 'role-result'],
@@ -196,8 +203,8 @@ test('a configuration before version 5 or with a colliding ref publishes nothing
 
 test('the projection answers exactly the listed refs; a ref outside the list is never answered', async (t) => {
   const { repository, contract } = await world(t);
-  // Refs outside the list, with content: a report tree, the observation root, the approvals and
-  // the decisions and acceptances stores.
+  // Refs outside the list, with content: a report tree, the observation root, a ref beside the
+  // approval store, and the decisions and acceptances stores.
   const report = git(
     repository,
     ['mktree'],
@@ -205,7 +212,7 @@ test('the projection answers exactly the listed refs; a ref outside the list is 
   );
   repository.run('update-ref', 'refs/temrax/reports/7', report);
   repository.run('update-ref', 'refs/temrax/observation', repository.head);
-  repository.run('update-ref', 'refs/temrax/approvals', repository.head);
+  repository.run('update-ref', 'refs/temrax/approvals-old', repository.head);
   repository.run('update-ref', governanceRefs['gate-decision'], repository.head);
   repository.run('update-ref', governanceRefs.acceptance, repository.head);
   const answer = await check(repository);
@@ -528,4 +535,30 @@ test('a Git failure while a store is read is git_failed, named by its ref', asyn
   const objects = repository.run('rev-parse', '--git-path', 'objects');
   rmSync(join(repository.git.repository, objects, tree.slice(0, 2), tree.slice(2)));
   refusedWith(await check(repository), 'git_failed', governanceRefs['role-result']);
+});
+
+test('the approval store is published whole: another message or a record of another kind refuses it; its twin reads', async (t) => {
+  const { repository } = await world(t);
+  // The twin: the store as written, in its form, with a record of a kind it holds.
+  const answer = await check(repository);
+  assert.equal(answer.status, 'checked', JSON.stringify(answer));
+  assert.equal(answer.status === 'checked' && answer.counts['refs/temrax/approvals'], 1);
+  // A commit with another store's message on the approval store.
+  const foreign = gateRepository(t);
+  await storeContract({ ...foreign.git, ref: contracts }, contractHead(), ['Owner-One']);
+  plantInStoreForm(foreign, 'refs/temrax/approvals', 'temrax verdict', [
+    canonicalText(contractHead()),
+  ]);
+  refusedWith(await check(foreign), 'store_refused', 'refs/temrax/approvals');
+  // A record of a kind the approval store does not hold, in its store form.
+  const other = gateRepository(t);
+  await storeContract({ ...other.git, ref: contracts }, contractHead(), ['Owner-One']);
+  const text = canonicalGovernanceText(verdict({ base: other.base, head: other.head }));
+  plantInStoreForm(other, 'refs/temrax/approvals', approvalStoreMessage, [text]);
+  const refused = await check(other);
+  refusedWith(refused, 'store_refused', 'refs/temrax/approvals');
+  assert.equal(
+    refused.status === 'refused' && refused.reason.detail['reason'],
+    'record_unreadable',
+  );
 });

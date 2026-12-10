@@ -29,6 +29,11 @@ export {
   storeApproval,
   type ApprovalRecords,
   type ApprovalStore,
+  approvalStoreKinds,
+  approvalStoreMessage,
+  readPublishedApprovals,
+  type PublishedApprovalRecord,
+  type PublishedApprovals,
 } from './approval-store.ts';
 export {
   authorizedContract,

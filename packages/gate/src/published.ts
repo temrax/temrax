@@ -1,8 +1,8 @@
 // The published records (`docs/design/published-records.md`): the stores a run of the gate in the
 // merge queue judges from, never the local decision. The projection is an allow-list of whole
-// stores: the verdicts, the role results, the contract choices and the contract store of the base's
-// configuration, each with every record its exact reader takes and a chain in the store form that
-// only grew. The same check runs before the stores are published and after a run fetched them.
+// stores: the verdicts, the role results, the contract choices, the contract store and the approval
+// store of the base's configuration, each with every record its exact reader takes and a chain in
+// the store form that only grew. The same check runs before the stores are published and after a run fetched them.
 import type { EffectiveConfig } from '@temrax/core/config';
 import { mergeGovernanceSettings } from '@temrax/core/config';
 import { evidenceSettings } from '@temrax/core/evidence';
@@ -13,6 +13,7 @@ import {
   gitGovernanceStore,
   isAncestor,
   PublishedStoreRefusal,
+  readPublishedApprovals,
   readPublishedContracts,
   readPublishedGovernanceStore,
   refTips,
@@ -30,7 +31,7 @@ type PublishedKind = (typeof publishedKinds)[number];
 /** One published ref and what its store holds. */
 export interface PublishedRef {
   readonly ref: string;
-  readonly holds: PublishedKind | 'contract-head';
+  readonly holds: PublishedKind | 'contract-head' | 'plan-approval';
 }
 
 /** The tip of one published ref, `null` while its store is empty. */
@@ -84,13 +85,13 @@ const byRef = (left: { readonly ref: string }, right: { readonly ref: string }) 
   left.ref < right.ref ? -1 : left.ref > right.ref ? 1 : 0;
 
 /**
- * The allow-list of the base's configuration: the three governance refs and its contract store,
- * sorted by ref. Every other ref (acceptances, decisions, approvals, reports, evidence, markers,
- * the observation namespace) is never published. A configuration before version 5 has no contract
+ * The allow-list of the base's configuration: the three governance refs, its contract store and
+ * its approval store (stage 1b's confirmations), sorted by ref. Every other ref (acceptances,
+ * decisions, reports, evidence, markers, the observation namespace) is never published. A configuration before version 5 has no contract
  * store and refuses, as does a configured ref that collides with a governance ref.
  */
 export function publishedRefs(config: EffectiveConfig): readonly PublishedRef[] {
-  const { contractRef } = evidenceSettings(config).git;
+  const { contractRef, approvalRef } = evidenceSettings(config).git;
   if (config.schemaVersion !== 5 || contractRef === undefined)
     throw new Refused('configuration_unsupported', null, { schemaVersion: config.schemaVersion });
   const kinds = refCollisions(config);
@@ -98,6 +99,7 @@ export function publishedRefs(config: EffectiveConfig): readonly PublishedRef[] 
   const refs: PublishedRef[] = [
     ...publishedKinds.map((kind) => ({ ref: governanceRefs[kind], holds: kind })),
     { ref: contractRef, holds: 'contract-head' as const },
+    { ref: approvalRef, holds: 'plan-approval' as const },
   ];
   return refs.sort(byRef);
 }
@@ -199,6 +201,15 @@ async function checkContractStore(
   return { tip: store.tip, count: store.revisions.length };
 }
 
+/** The approval store: whole, in the store form, only grown, every record read exactly. */
+async function checkApprovalStore(
+  git: GitRepository,
+  ref: string,
+): Promise<{ readonly tip: string | null; readonly count: number }> {
+  const store = await reading(ref, () => readPublishedApprovals({ ...git, ref }));
+  return { tip: store.tip, count: store.records.length };
+}
+
 /**
  * Checks the projection in `git` for `repository` under the base's configuration: every published
  * store whole, in the store form, only grown, every record read exactly and of this repository, at
@@ -222,7 +233,9 @@ export async function checkPublishedRecords(
       const checked =
         holds === 'contract-head'
           ? await checkContractStore(git, ref, approvers)
-          : await checkGovernanceStore(git, ref, holds, repository);
+          : holds === 'plan-approval'
+            ? await checkApprovalStore(git, ref)
+            : await checkGovernanceStore(git, ref, holds, repository);
       tips.push({ ref, commit: checked.tip });
       counts[ref] = checked.count;
     }
