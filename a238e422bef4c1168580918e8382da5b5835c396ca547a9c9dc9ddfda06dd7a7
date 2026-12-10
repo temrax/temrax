@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M7.T3","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":["docs/delivery/merge-queue.md","scripts/ci/windows-times.json"],"surfaces":[]}
