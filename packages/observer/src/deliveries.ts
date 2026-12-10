@@ -44,7 +44,10 @@ function idMatcher(pattern: string): RegExp {
  * word is an event identifier and the pattern matches it whole. Anything else names none.
  */
 export function subjectDelivery(subject: string, idPattern: string): string | null {
-  const matcher = idMatcher(idPattern);
+  return deliveryOf(subject, idMatcher(idPattern));
+}
+
+function deliveryOf(subject: string, matcher: RegExp): string | null {
   const space = subject.indexOf(' ');
   const word = space === -1 ? subject : subject.slice(0, space);
   if (!IDENTIFIER.test(word)) return null;
@@ -68,7 +71,7 @@ export async function readDeliveryMerges(
     !refName.test(settings.main)
   )
     throw new TypeError('main must be a branch ref');
-  idMatcher(settings.idPattern);
+  const matcher = idMatcher(settings.idPattern);
   const merges: DeliveryMerge[] = [];
   let unregistered = 0;
   for (const line of (await firstParentLog(repository, settings.main)).split('\n')) {
@@ -85,7 +88,7 @@ export async function readDeliveryMerges(
     if (number === undefined || !COMMIT.test(commit) || !COMMIT.test(tree)) continue;
     // Git writes the committer time in strict ISO 8601 with an offset; anything else is no time.
     if (!COMMITTED.test(committed) || !Number.isFinite(Date.parse(committed))) continue;
-    const delivery = subjectDelivery(subject, settings.idPattern);
+    const delivery = deliveryOf(subject, matcher);
     if (delivery === null) unregistered += 1;
     else
       merges.push({
