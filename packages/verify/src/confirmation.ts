@@ -68,27 +68,35 @@ async function checkSources(target: GitRepository, base: string, head: string) {
 }
 
 /**
- * A scratch repository of this module below the system's temporary folder: bare, with the object
- * format of `target`, reading `target`'s objects through its alternates and writing its own. It
- * holds no configuration, attributes, refs or replace objects of `target`, so a merge formed in it is
- * Git's own merge of the two commits and writes nothing into `target`.
+ * Runs `use` in a scratch repository of this module below the system's temporary folder: bare, with
+ * the object format of `target`, reading `target`'s objects through its alternates and writing its
+ * own. It holds no configuration, attributes, refs or replace objects of `target`, so a merge formed
+ * in it is Git's own merge of the two commits and writes nothing into `target`. The folder is removed
+ * on every path, a failure while it is built included.
  */
-async function scratchRepository(target: GitRepository): Promise<string> {
+async function inScratch<T>(
+  target: GitRepository,
+  use: (scratch: GitRepository, folder: string) => Promise<T>,
+): Promise<T> {
   const objects = join(await commonDirectory(target), 'objects');
   const format = (await gitText(target, ['rev-parse', '--show-object-format'])).trim();
   if (format !== 'sha1' && format !== 'sha256') throw new VerifyRefusal('git_failed');
   const folder = await mkdtemp(join(tmpdir(), 'temrax-merge-'));
-  await mkdir(join(folder, 'refs'));
-  await mkdir(join(folder, 'objects', 'info'), { recursive: true });
-  await writeFile(join(folder, 'HEAD'), 'ref: refs/heads/none\n');
-  await writeFile(
-    join(folder, 'config'),
-    format === 'sha256'
-      ? '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n'
-      : '[core]\n\trepositoryformatversion = 0\n\tbare = true\n',
-  );
-  await writeFile(join(folder, 'objects', 'info', 'alternates'), `${objects}\n`);
-  return folder;
+  try {
+    await mkdir(join(folder, 'refs'));
+    await mkdir(join(folder, 'objects', 'info'), { recursive: true });
+    await writeFile(join(folder, 'HEAD'), 'ref: refs/heads/none\n');
+    await writeFile(
+      join(folder, 'config'),
+      format === 'sha256'
+        ? '[core]\n\trepositoryformatversion = 1\n\tbare = true\n[extensions]\n\tobjectformat = sha256\n'
+        : '[core]\n\trepositoryformatversion = 0\n\tbare = true\n',
+    );
+    await writeFile(join(folder, 'objects', 'info', 'alternates'), `${objects}\n`);
+    return await use({ repository: folder, git: target.git }, folder);
+  } finally {
+    await rm(folder, { recursive: true, force: true });
+  }
 }
 
 /** The tree of the merge in `scratch`, or `null` for a conflict. */
@@ -130,9 +138,7 @@ export async function predictedMerge(
   head: string,
 ): Promise<PredictedMerge | null> {
   await checkSources(target, base, head);
-  const folder = await scratchRepository(target);
-  try {
-    const scratch = { repository: folder, git: target.git };
+  return inScratch(target, async (scratch, folder) => {
     const tree = await scratchMerge(scratch, base, head);
     if (tree === null) return null;
     const commit = (
@@ -155,9 +161,7 @@ export async function predictedMerge(
       if (written !== object) throw new VerifyRefusal('git_failed');
     }
     return { base, head, tree, commit };
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
+  });
 }
 
 /** The changed paths of the merge that lie outside the contract's scope, sorted. */
@@ -181,12 +185,7 @@ export async function mergeTree(
   head: string,
 ): Promise<string | null> {
   await checkSources(target, base, head);
-  const folder = await scratchRepository(target);
-  try {
-    return await scratchMerge({ repository: folder, git: target.git }, base, head);
-  } finally {
-    await rm(folder, { recursive: true, force: true });
-  }
+  return inScratch(target, (scratch) => scratchMerge(scratch, base, head));
 }
 
 /** The kind a stored text names; a text that is no JSON object naming a kind of the store refuses. */
