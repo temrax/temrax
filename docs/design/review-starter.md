@@ -67,8 +67,8 @@ The starter builds the argument list itself:
   falls back to route.
 - `--check` on the review path runs the pinned `temrax review status` with the same target after the
   slot: pin, configuration, the platform's read and the record store are proven without a model call.
-- The probe record of `route` (`probe-record.json`) has no counterpart on the review path yet:
-  `--probe-record` for `review run` is a follow-up.
+- The probe record of `route` (`probe-record.json`): `review run` takes `--probe-record` in the
+  same form. The starter passes it only with a pin whose CLI has the option.
 
 The CLI side ([review command](review-command.md#githubs-adapter)): `temrax review status|run` take
 `--vcs github` and `--gh` as `temrax gate` does, and review the pair (merge base of the base tip and

@@ -1,11 +1,19 @@
 // The probe record `route` writes: the probe record of every job, with each probe that threw
 // recorded after the probes, with its message.
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import { probeRecordText } from '../src/probe.ts';
 import type { JobProbeEntry } from '../src/qualification.ts';
 import { PROBE_MESSAGE_LIMIT } from '@temrax/router';
-import { jobProbeRecordText, recordedMessage, scrubHome } from '../src/route.ts';
+import {
+  jobProbeRecordText,
+  recordedMessage,
+  scrubHome,
+  writeJobProbeRecord,
+} from '../src/route.ts';
 
 const KEY = ['invented', 'route', 'key', 'value', '0042'].join('-');
 // Invented home folders, built at run time from their parts.
@@ -102,4 +110,38 @@ test('the job probe record keeps the probe record and adds the probes that threw
     probeExceptions: [],
   });
   assert.ok(jobProbeRecordText([], 'strict', []).endsWith('}\n'));
+});
+
+test('the probe record writer of route and review run writes the job record to a new file only', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'temrax-job-probe-record-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const thrown = [
+    {
+      kind: 'probe_exception' as const,
+      adapter: 'claude-cli',
+      billing: 'subscription' as const,
+      message: 'Error: [REDACTED] in ~/y',
+    },
+  ];
+  // Every part of the job reaches the file: the read confinement as given, the probes and the
+  // probes that threw, with their messages as the job recorded them.
+  for (const [confinement, probes, exceptions] of [
+    ['non-strict', [ENTRY], thrown],
+    ['strict', [], []],
+  ] as const) {
+    const file = join(root, `record-${confinement}.json`);
+    writeJobProbeRecord(file, { probes, probeExceptions: exceptions }, confinement);
+    assert.equal(readFileSync(file, 'utf8'), jobProbeRecordText(probes, confinement, exceptions));
+    const record = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
+    assert.equal(record.readConfinement, confinement);
+    assert.deepEqual(record.probeExceptions, exceptions);
+  }
+  // A file that exists by the time of the write is never replaced: the write throws.
+  const taken = join(root, 'taken.json');
+  writeFileSync(taken, 'another writer\n');
+  assert.throws(
+    () => writeJobProbeRecord(taken, { probes: [ENTRY], probeExceptions: thrown }, 'strict'),
+    (error: NodeJS.ErrnoException) => error.code === 'EEXIST',
+  );
+  assert.equal(readFileSync(taken, 'utf8'), 'another writer\n');
 });
