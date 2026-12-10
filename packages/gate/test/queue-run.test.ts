@@ -208,7 +208,13 @@ test('a current group is judged from the published records: B, H and Q bound, on
   assert.deepEqual(answer.content, { kind: 'product', rule: [], product: ['src/a.ts'] });
   assert.deepEqual(
     answer.records!.tips.map((tip) => tip.ref),
-    ['refs/temrax/choices', CONTRACTS, 'refs/temrax/results', 'refs/temrax/verdicts'],
+    [
+      'refs/temrax/approvals',
+      'refs/temrax/choices',
+      CONTRACTS,
+      'refs/temrax/results',
+      'refs/temrax/verdicts',
+    ],
   );
   assert.deepEqual(world.calls, {
     entry: 0,

@@ -116,8 +116,13 @@ nothing; the first pin with it is `pin-9`.
 confirmation of a pull request's predicted merge ([verify contracts](verify-contracts.md), "The plan
 approval, version 2"). Row M7.5b1 lists it for the hook and the launcher. A pinned records command
 that predates it answers the other four refs in the same order; the launcher publishes those and
-leaves the approval store for a pin whose command answers it too (row M7.5b2). The run's reading of
-it comes with row M7.6.
+leaves the approval store for a pin whose command answers it too. Row M7.5b2 puts it in the
+projection: the base's `evidence.git.approvalRef` is in the allow-list, and `readPublishedApprovals` of
+`@temrax/verify` reads it as published: the store form with the message `temrax plan approval`, a
+history that only grew, and every entry a canonical record of a kind the store holds (base plan,
+contract head, plan approval, plan scaffold), named by its digest; anything else refuses the whole
+store. So `temrax gate records` answers it, and a run fetches and checks it, from the first pin
+that carries row M7.5b2. The run's use of the confirmation comes with row M7.6.
 
 The hook checks every record blob against the search
 list; its one exemption is the router job ID of a verdict or role result (`job.id`, a UUID Temrax

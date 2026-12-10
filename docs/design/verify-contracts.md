@@ -78,9 +78,36 @@ head are its parents. Beyond version 1's rules:
 
 `temrax verify confirm` writes it in the architect's own session, never in the implementer's, into
 the base's approval store. `temrax verify confirmation` answers whether one is stored for a subject
-and a contract digest, for the gate launcher to ask before the enqueue (a later row). Which server scaffold such a
-confirmation covers in the queue run (the correspondence rule) and when it carries over to a moved
-base (REQ-VERIFY-020 as decision D-7 reads it) come with rows M7.5b and M7.6.
+and a contract digest; the gate launcher asks it before the enqueue (row M7.5c).
+
+**The server's reading of a confirmation** (`@temrax/verify`, row M7.5b2). Two pure functions take
+a confirmation as stored (the version-2 approval with the scaffold and base plan it names) and the
+server's plan for the group commit (its scaffold and the base plan that scaffold names). Records that
+do not belong together (an approval that does not name the scaffold or base plan given with it, or a
+scaffold whose binding differs from the approval's; a server scaffold that does not name its base
+plan) refuse with `invalid_plan`. Neither reads Git or a store; the queue run's use of them comes
+with row M7.6.
+
+- `correspondence(confirmed, server, head)` (REQ-VERIFY-024): `corresponds` when the server's binding
+  names the confirmed subject's base and tree, `head` is the subject's pull request head, and the
+  server's scaffold equals the confirmed scaffold in every field but `binding.head`, the merge
+  commit it names. Otherwise `differs` with the first field that does not hold, in this order:
+  `base`, `tree`, `head`, `scaffold`.
+- `transferConfirmation(confirmed, server)` (REQ-VERIFY-020, decision D-7), for another tree:
+  `configuration_changed` when the base plans name another configuration digest or another stack
+  adapter (name or version), checked first; else `transfers` when every condition below holds, and
+  otherwise `confirmation_stale` with the first that does not:
+  1. `group_excluded`: the confirmation's decisions are all `run`;
+  2. `groups_changed`: the same group identities;
+  3. `members_changed`: the same members in each group;
+  4. `fixed_changed`: the same fixed obligations, the identities of the base plans' fixed steps;
+  5. `contract_changed`: the same contract head digest;
+  6. `profile_changed`: the same environment profile digest.
+
+  With nothing excluded every group runs, so a base move with test impact can deselect nothing; the
+  case inventory may differ, and growth is checked after the run. The confirmation decides what is
+  selected, not how a step runs: a non-fixed step whose command changed but whose members are the
+  same transfers; a command moved by a selection rule or the adapter is `configuration_changed`.
 
 ## Configuration version 4
 

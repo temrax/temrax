@@ -29,6 +29,11 @@ export {
   storeApproval,
   type ApprovalRecords,
   type ApprovalStore,
+  approvalStoreKinds,
+  approvalStoreMessage,
+  readPublishedApprovals,
+  type PublishedApprovalRecord,
+  type PublishedApprovals,
 } from './approval-store.ts';
 export {
   authorizedContract,
@@ -85,6 +90,16 @@ export {
   storedConfirmations,
   type PredictedMerge,
 } from './confirmation.ts';
+export {
+  correspondence,
+  transferConfirmation,
+  type Confirmed,
+  type Correspondence,
+  type CorrespondenceField,
+  type ServerPlan,
+  type Transfer,
+  type TransferCondition,
+} from './transfer.ts';
 export {
   isGraphPath,
   maximumGraphLength,

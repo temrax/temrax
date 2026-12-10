@@ -53,7 +53,7 @@ const refs = {
   acceptances: 'refs/temrax/acceptances',
 } as const;
 
-type StoreKind = 'verdict' | 'role-result' | 'contract-choice' | 'contract-head';
+type StoreKind = 'verdict' | 'role-result' | 'contract-choice' | 'contract-head' | 'plan-approval';
 
 /** Each store's exact message and its line end. */
 const messages: Readonly<Record<StoreKind, string>> = {
@@ -61,15 +61,17 @@ const messages: Readonly<Record<StoreKind, string>> = {
   'role-result': 'temrax role-result\n',
   'contract-choice': 'temrax contract-choice\n',
   'contract-head': 'temrax contract revision\n',
+  'plan-approval': 'temrax plan approval\n',
 };
 
-/** The allow-list: three fixed refs and the configuration's contract ref. */
+/** The allow-list: three fixed refs, the configuration's contract ref and its approval ref. */
 function listed(contractRef: string): readonly (readonly [string, StoreKind])[] {
   return [
     [refs.verdicts, 'verdict'],
     [refs.results, 'role-result'],
     [refs.choices, 'contract-choice'],
     [contractRef, 'contract-head'],
+    ['refs/temrax/approvals', 'plan-approval'],
   ];
 }
 
@@ -219,6 +221,8 @@ function governanceRecordOf(label: string): GovernanceValue {
       return acceptance();
     case 'contract-head':
       throw new Error(`${label} is a contract head`);
+    case 'plan-approval':
+      throw new Error(`${label} is a plan approval`);
   }
 }
 
@@ -360,7 +364,8 @@ function oracle(state: State, realized: ReadonlyMap<string, string>): Expected {
   }
   // Across the records: repository, one choice per head, the contract chains.
   for (const [ref, kind] of listed(contractRef)) {
-    if (kind === 'contract-head') continue;
+    // Contract heads and the approval store's records name no repository.
+    if (kind === 'contract-head' || kind === 'plan-approval') continue;
     const foreign = (held.get(ref) ?? []).some(
       (record) => (record.repository ?? subject.repository) !== subject.repository,
     );
@@ -798,7 +803,7 @@ const matrix: readonly State[] = [
       'refs/heads/refs/temrax/verdicts': store(hand(['vF'], { identity: 'other-author' })),
     },
     setup: (repository) =>
-      plantRecords(repository, 'refs/temrax/approvals', [canonicalText(contractHead())]),
+      plantRecords(repository, 'refs/temrax/approvals-old', [canonicalText(contractHead())]),
   },
   {
     name: 'refs whose names end like listed refs hold store-form content: every tip is null',
