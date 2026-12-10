@@ -9,7 +9,7 @@ import type { TestContext } from 'node:test';
 import type { ContractHeadV2 } from '@temrax/schema/verify';
 import { createLocalVcs } from '@temrax/vcs-local';
 import type { LocalVcs } from '@temrax/vcs-local';
-import { canonicalText, sha256, storeContract } from '@temrax/verify';
+import { approvalStoreMessage, canonicalText, sha256, storeContract } from '@temrax/verify';
 import { run } from '../../src/cli.ts';
 import type { Host } from '../../src/host.ts';
 import { contractHead, projectText, screens } from '../../../gate/test/support/world.ts';
@@ -110,7 +110,16 @@ function writeFiles(root: string, files: Readonly<Record<string, string>>): void
 }
 
 /** Adds canonical record texts to a digest store by hand, in its form, on the ref's tip. */
-export function plantRecords(bare: string, ref: string, texts: readonly string[]): void {
+/**
+ * Adds texts to a store by hand. With `message`, in the store form: the stores' identity and that
+ * message (the approval store is published and checked in that form); without, a plain commit.
+ */
+export function plantRecords(
+  bare: string,
+  ref: string,
+  texts: readonly string[],
+  message: string | null = null,
+): void {
   const entries = texts.map(
     (text) => `100644 blob ${git(bare, ['hash-object', '-w', '--stdin'], text)}\t${sha256(text)}`,
   );
@@ -122,13 +131,26 @@ export function plantRecords(bare: string, ref: string, texts: readonly string[]
   }
   const kept = parent === null ? [] : git(bare, ['ls-tree', parent]).split('\n').filter(Boolean);
   const tree = git(bare, ['mktree'], [...new Set([...kept, ...entries])].join('\n') + '\n');
-  const commit = git(bare, [
+  const args = [
     'commit-tree',
     tree,
     ...(parent === null ? [] : ['-p', parent]),
     '-m',
-    'plant',
-  ]);
+    message ?? 'plant',
+  ];
+  const commit =
+    message === null
+      ? git(bare, args)
+      : execFileSync(gitPath(), ['-C', bare, ...args], {
+          encoding: 'utf8',
+          env: {
+            ...GIT_ENV,
+            GIT_AUTHOR_NAME: 'Temrax verify',
+            GIT_AUTHOR_EMAIL: 'verify@temrax.invalid',
+            GIT_COMMITTER_NAME: 'Temrax verify',
+            GIT_COMMITTER_EMAIL: 'verify@temrax.invalid',
+          },
+        }).trim();
   git(bare, ['update-ref', ref, commit]);
 }
 
@@ -168,7 +190,12 @@ export async function gateWorld(
     contractHeadRecord,
     [APPROVER],
   );
-  plantRecords(bare, 'refs/temrax/approvals', [canonicalText(contractHeadRecord)]);
+  plantRecords(
+    bare,
+    'refs/temrax/approvals',
+    [canonicalText(contractHeadRecord)],
+    approvalStoreMessage,
+  );
   const contractFile = join(world.root, 'contract-head.json');
   writeFileSync(contractFile, canonicalText(contractHeadRecord));
 

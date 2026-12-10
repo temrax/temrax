@@ -96,7 +96,11 @@ test('a ref outside the list is never fetched, also one whose name ends like a l
   const local = git(run.repository, ['for-each-ref', '--format=%(refname)']).split('\n');
   for (const ref of ['refs/temrax/acceptances', 'refs/temrax/reports/7', 'refs/tags/v0.0.1'])
     assert.ok(!local.includes(ref), ref);
-  assert.deepEqual(local.filter(Boolean).sort(), ['refs/temrax/choices', 'refs/temrax/contracts']);
+  assert.deepEqual(local.filter(Boolean).sort(), [
+    'refs/temrax/approvals',
+    'refs/temrax/choices',
+    'refs/temrax/contracts',
+  ]);
 });
 
 test('a run repository that holds a published ref already, or an unusable remote, refuses', async (t) => {

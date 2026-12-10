@@ -17,6 +17,7 @@ import type { GateWorld } from './support/gate-world.ts';
 import { gitPath } from './support/world.ts';
 
 const PUBLISHED = [
+  'refs/temrax/approvals',
   'refs/temrax/choices',
   'refs/temrax/contracts',
   'refs/temrax/results',
@@ -88,6 +89,7 @@ test('the choice is written and every published ref answered with its tip; again
   );
   for (const tip of first.tips) assert.equal(tip.commit, world.tip(tip.ref), tip.ref);
   assert.deepEqual(first.counts, {
+    'refs/temrax/approvals': 1,
     'refs/temrax/choices': 1,
     'refs/temrax/contracts': 1,
     'refs/temrax/results': 0,
