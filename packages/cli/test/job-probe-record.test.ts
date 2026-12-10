@@ -80,7 +80,10 @@ const ENTRY: JobProbeEntry = {
   gap: { reason: 'version_call_failed', message: 'UnconfirmedEnd: end-unconfirmed' },
 };
 
-test('the job probe record keeps the probe record and adds the probes that threw, in order', () => {
+const DENY = { leftOut: ['key-file' as const], missing: [] };
+const NONE = { leftOut: [], missing: [] };
+
+test('the job probe record keeps the probe record and adds the probes that threw and the deny paths that did not exist, in order', () => {
   const thrown = [
     {
       kind: 'probe_exception' as const,
@@ -89,7 +92,7 @@ test('the job probe record keeps the probe record and adds the probes that threw
       message: 'UnconfirmedEnd: end-unconfirmed',
     },
   ];
-  const record = JSON.parse(jobProbeRecordText([ENTRY], 'strict', thrown)) as Record<
+  const record = JSON.parse(jobProbeRecordText([ENTRY], 'strict', thrown, DENY)) as Record<
     string,
     unknown
   >;
@@ -98,18 +101,21 @@ test('the job probe record keeps the probe record and adds the probes that threw
     'readConfinement',
     'probes',
     'probeExceptions',
+    'deny',
   ]);
-  const { probeExceptions, ...rest } = record;
+  const { probeExceptions, deny, ...rest } = record;
   assert.deepEqual(rest, JSON.parse(probeRecordText([ENTRY], 'strict')));
   assert.deepEqual(probeExceptions, thrown);
+  assert.deepEqual(deny, DENY);
   assert.deepEqual((record.probes as JobProbeEntry[])[0]!.gap, ENTRY.gap);
-  assert.deepEqual(JSON.parse(jobProbeRecordText([], 'non-strict', [])), {
+  assert.deepEqual(JSON.parse(jobProbeRecordText([], 'non-strict', [], NONE)), {
     schemaVersion: 1,
     readConfinement: 'non-strict',
     probes: [],
     probeExceptions: [],
+    deny: NONE,
   });
-  assert.ok(jobProbeRecordText([], 'strict', []).endsWith('}\n'));
+  assert.ok(jobProbeRecordText([], 'strict', [], NONE).endsWith('}\n'));
 });
 
 test('the probe record writer of route and review run writes the job record to a new file only', (t) => {
@@ -125,22 +131,31 @@ test('the probe record writer of route and review run writes the job record to a
   ];
   // Every part of the job reaches the file: the read confinement as given, the probes and the
   // probes that threw, with their messages as the job recorded them.
-  for (const [confinement, probes, exceptions] of [
-    ['non-strict', [ENTRY], thrown],
-    ['strict', [], []],
+  for (const [confinement, probes, exceptions, deny] of [
+    ['non-strict', [ENTRY], thrown, DENY],
+    ['strict', [], [], NONE],
   ] as const) {
     const file = join(root, `record-${confinement}.json`);
-    writeJobProbeRecord(file, { probes, probeExceptions: exceptions }, confinement);
-    assert.equal(readFileSync(file, 'utf8'), jobProbeRecordText(probes, confinement, exceptions));
+    writeJobProbeRecord(file, { probes, probeExceptions: exceptions, deny }, confinement);
+    assert.equal(
+      readFileSync(file, 'utf8'),
+      jobProbeRecordText(probes, confinement, exceptions, deny),
+    );
     const record = JSON.parse(readFileSync(file, 'utf8')) as Record<string, unknown>;
     assert.equal(record.readConfinement, confinement);
     assert.deepEqual(record.probeExceptions, exceptions);
+    assert.deepEqual(record.deny, deny);
   }
   // A file that exists by the time of the write is never replaced: the write throws.
   const taken = join(root, 'taken.json');
   writeFileSync(taken, 'another writer\n');
   assert.throws(
-    () => writeJobProbeRecord(taken, { probes: [ENTRY], probeExceptions: thrown }, 'strict'),
+    () =>
+      writeJobProbeRecord(
+        taken,
+        { probes: [ENTRY], probeExceptions: thrown, deny: NONE },
+        'strict',
+      ),
     (error: NodeJS.ErrnoException) => error.code === 'EEXIST',
   );
   assert.equal(readFileSync(taken, 'utf8'), 'another writer\n');

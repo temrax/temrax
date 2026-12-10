@@ -2,7 +2,9 @@
 // `exec` run. For the profile probe it records one code-mode command per file in a session record
 // under its Codex home, as a confined client would (the canaries refused) or, in `leaky` mode, one
 // that reads them. Its calls and behaviour live in a folder of their own, so its installation
-// folder stays the same from call to call. Started like the Claude stub (stub-cli.ts).
+// folder stays the same from call to call. Each call also records every host path its permission
+// profile denies and whether that path existed as the call started. Started like the Claude stub
+// (stub-cli.ts).
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { compileStarter } from './stub-cli.ts';
@@ -15,6 +17,8 @@ export interface CodexStubBehaviour {
 export interface CodexStubCall {
   readonly args: string[];
   readonly input: string;
+  // The host paths the call's permission profile denies (no name patterns), in profile order.
+  readonly denied: { readonly path: string; readonly exists: boolean }[];
 }
 
 export interface CodexStub {
@@ -35,7 +39,12 @@ let input = '';
 process.stdin.setEncoding('utf8');
 process.stdin.on('data', (chunk) => (input += chunk));
 process.stdin.on('end', () => {
-  fs.appendFileSync(path.join(state, 'calls.jsonl'), JSON.stringify({ args, input }) + '\n');
+  const permission = args.find((arg) => arg.startsWith('permissions.'));
+  const denied = (permission === undefined ? [] : [...permission.matchAll(/"((?:[^"\\]|\\.)*)"="deny"/g)])
+    .map((match) => JSON.parse('"' + match[1] + '"'))
+    .filter((name) => !name.startsWith('**/'))
+    .map((name) => ({ path: name, exists: fs.existsSync(name) }));
+  fs.appendFileSync(path.join(state, 'calls.jsonl'), JSON.stringify({ args, input, denied }) + '\n');
   if (args[0] === '--version') return process.stdout.write('codex-cli 0.0.1-stub\n');
   if (args[0] === 'login') return;
   if (args[0] !== 'exec') return void (process.exitCode = 2);
