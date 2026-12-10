@@ -82,10 +82,13 @@ export type {
 } from './types.ts';
 export {
   admitVerifyRun,
+  judgeVerifyRun,
   verifyArtifactName,
   type ExpectedPlan,
+  type PlanRecords,
   type RunArtifact,
   type RunContext,
   type VerifyRunAdmission,
+  type VerifyRunJudgement,
   type VerifyRunRefusalCode,
 } from './verify-run.ts';

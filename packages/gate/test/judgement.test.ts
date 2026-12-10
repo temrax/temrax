@@ -445,6 +445,7 @@ test('no force switch exists', () => {
     'judgeDelivery',
     'judgeGate',
     'judgeQueueRun',
+    'judgeVerifyRun',
     'publishedKinds',
     'publishedRefs',
     'reasonCodes',

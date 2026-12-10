@@ -9,16 +9,29 @@ import {
   CiRecordRefusal,
   parseCiRecord,
   type CiCaseInventory,
+  type CiVerifyPlan,
   type CiVerifyRun,
 } from '@temrax/schema/ci';
 import {
   parseVerifyRecord,
   VerifyRecordRefusal,
+  type BasePlan,
   type Dispatch,
   type GreenRecord,
+  type PlanApprovalV2,
   type PlanBinding,
+  type PlanScaffold,
   type StepRecord,
 } from '@temrax/schema/verify';
+import {
+  correspondence,
+  planScaffold,
+  recordDigest,
+  serverApproval,
+  transferConfirmation,
+  VerifyRefusal,
+  type Confirmed,
+} from '@temrax/verify';
 
 /** What G knows of its own run before it reads V's artifact. */
 export interface RunContext {
@@ -218,4 +231,118 @@ export function admitVerifyRun(
     if (error instanceof Refused) return { status: 'refused', code: error.code };
     throw error;
   }
+}
+
+/** The records P's artifact carries, by digest, as their texts. */
+export type PlanRecords = ReadonlyMap<string, string>;
+
+export type VerifyRunJudgement =
+  | {
+      readonly status: 'verified';
+      readonly green: GreenRecord;
+      readonly steps: readonly StepRecord[];
+      /** The server approval G derived and V ran under. */
+      readonly serverApproval: PlanApprovalV2;
+    }
+  | { readonly status: 'failed' }
+  | { readonly status: 'refused'; readonly code: VerifyRunRefusalCode | 'plan_unreadable' }
+  | {
+      readonly status: 'confirmation_stale';
+      readonly detail: string;
+    };
+
+/** A record P's artifact carries, read by its exact reader; `plan_unreadable` otherwise. */
+function planRecord<K extends 'base-plan' | 'plan-approval' | 'plan-scaffold'>(
+  records: PlanRecords,
+  digest: string,
+  kind: K,
+) {
+  const text = records.get(digest);
+  if (text === undefined) throw new PlanUnreadable();
+  try {
+    return parseVerifyRecord(text, kind);
+  } catch (error) {
+    if (error instanceof VerifyRecordRefusal) throw new PlanUnreadable();
+    throw error;
+  }
+}
+class PlanUnreadable extends Error {}
+
+/**
+ * G's judgement of V in the queue run: P's plan and the records it carries, V's artifacts of G's own
+ * run, and the confirmation applied once more with V's inventory. The scaffold and the server
+ * approval are derived from P's plan and V's inventory (V counts the cases: the stated residual);
+ * V's artifact is admitted only bound to them; then the confirmation must still correspond (the
+ * confirmed tree) or transfer (another tree) with the scaffold as V's inventory makes it.
+ */
+export function judgeVerifyRun(
+  context: RunContext,
+  plan: CiVerifyPlan,
+  records: PlanRecords,
+  artifacts: readonly RunArtifact[],
+): VerifyRunJudgement {
+  let basePlan: BasePlan;
+  let confirmation: PlanApprovalV2;
+  let confirmed: Confirmed;
+  try {
+    basePlan = planRecord(records, plan.binding.basePlan, 'base-plan');
+    const approval = planRecord(records, plan.confirmation, 'plan-approval');
+    if (approval.schemaVersion !== 2) throw new PlanUnreadable();
+    confirmation = approval;
+    confirmed = {
+      approval,
+      scaffold: planRecord(records, approval.scaffold, 'plan-scaffold'),
+      basePlan: planRecord(records, approval.binding.basePlan, 'base-plan'),
+    };
+  } catch (error) {
+    if (error instanceof PlanUnreadable) return { status: 'refused', code: 'plan_unreadable' };
+    throw error;
+  }
+  const binding: PlanBinding = plan.binding;
+  let derived: { scaffold: PlanScaffold; approval: PlanApprovalV2 } | null = null;
+  const expected: ExpectedPlan = {
+    basePlan: binding.basePlan,
+    confirmation: plan.confirmation,
+    contract: binding.contract,
+    profile: binding.profile,
+    obligations: plan.obligations,
+    derive(inventory) {
+      try {
+        const scaffold = planScaffold({ binding, basePlan, inventory });
+        const approval = serverApproval(confirmation, scaffold, {
+          head: context.subject.head,
+          plannedAt: plan.plannedAt,
+        });
+        derived = { scaffold, approval };
+        return { scaffold: recordDigest(scaffold), serverApproval: recordDigest(approval) };
+      } catch (error) {
+        if (!(error instanceof VerifyRefusal)) throw error;
+        // An inventory that makes no scaffold binds nothing V could name.
+        return { scaffold: '', serverApproval: '' };
+      }
+    },
+  };
+  const admission = admitVerifyRun(context, expected, artifacts);
+  if (admission.status === 'refused') return admission;
+  if (admission.status === 'failed') return { status: 'failed' };
+  const { scaffold, approval } = derived!;
+  const server = { scaffold, basePlan };
+  if (plan.path === 'correspondence') {
+    const answer = correspondence(confirmed, server, context.subject.head);
+    if (answer.outcome !== 'corresponds')
+      return { status: 'confirmation_stale', detail: answer.field };
+  } else {
+    const answer = transferConfirmation(confirmed, server);
+    if (answer.outcome !== 'transfers')
+      return {
+        status: 'confirmation_stale',
+        detail: answer.outcome === 'configuration_changed' ? answer.outcome : answer.condition,
+      };
+  }
+  return {
+    status: 'verified',
+    green: admission.green,
+    steps: admission.steps,
+    serverApproval: approval,
+  };
 }
