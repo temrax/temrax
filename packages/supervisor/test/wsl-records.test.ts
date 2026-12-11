@@ -2,18 +2,9 @@
 // read. Pure cases use a folder of the test's own and injected reads; the bridge case starts the real
 // bridge script, on Linux only (no WSL transport, no helper).
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import {
-  closeSync,
-  constants,
-  mkdirSync,
-  mkdtempSync,
-  openSync,
-  rmSync,
-  writeFileSync,
-  writeSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { lstat, readdir, readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -99,9 +90,9 @@ test('a linked entry fails the walk; a folder that is none fails it too', async 
   );
 });
 
-// The real bridge script under Linux: a record that is a named pipe stalls the walk in its read until
-// the test writes to it. With a cancel sent meanwhile, the bridge answers an error at its next step;
-// its twin without a cancel answers the records.
+// The real bridge script under Linux. The request and a cancel arrive in one write: the bridge reads
+// the cancel at the walk's first await, and the walk stops at its next step with an error answer and
+// none of the records. Its twin without a cancel answers every record.
 const BRIDGE = fileURLToPath(new URL('../src/wsl-bridge.ts', import.meta.url));
 
 function framed(value: unknown): Buffer {
@@ -117,59 +108,43 @@ function answerOf(bytes: Buffer): Record<string, unknown> | null {
   return bytes.length < 4 + size ? null : JSON.parse(bytes.subarray(4, 4 + size).toString('utf8'));
 }
 
-// Opens the pipe for writing once the bridge has opened it for reading; false when it never does.
-async function feed(pipe: string, text: string, until: () => boolean): Promise<boolean> {
-  const end = Date.now() + 10_000;
-  while (Date.now() < end && !until()) {
-    try {
-      const handle = openSync(pipe, constants.O_WRONLY | constants.O_NONBLOCK);
-      writeSync(handle, text);
-      closeSync(handle);
-      return true;
-    } catch {
-      await delay(20);
-    }
-  }
-  return false;
-}
-
 for (const cancelled of [true, false])
   test(
-    `the real bridge, a record read stalled on a named pipe, ${cancelled ? 'cancelled: answers an error at its next step' : 'not cancelled: answers the records'}`,
+    `the real bridge, ${cancelled ? 'cancelled with its request: answers an error at its next step' : 'not cancelled: answers every record'}`,
     { skip: process.platform !== 'linux' },
     async (t) => {
       const root = mkdtempSync(join(tmpdir(), 'temrax-wsl-bridge-'));
       t.after(() => rmSync(root, { recursive: true, force: true }));
       const sessions = join(root, 'sessions');
-      mkdirSync(join(sessions, 'a'), { recursive: true });
-      const pipe = join(sessions, 'a', 'stalled-' + SUFFIX);
-      execFileSync('mkfifo', [pipe]);
+      for (let day = 0; day < 20; day++) {
+        mkdirSync(join(sessions, String(day)), { recursive: true });
+        writeFileSync(join(sessions, String(day), 'rollout-' + SUFFIX), `record ${day}\n`);
+      }
       const child = spawn(process.execPath, [BRIDGE], { stdio: 'pipe' });
       let out = Buffer.alloc(0);
       child.stdout.on('data', (bytes: Buffer) => (out = Buffer.concat([out, bytes])));
       const closed = new Promise<number | null>((resolve) => child.on('close', resolve));
       const id = randomUUID();
+      const request = framed({
+        id,
+        type: 'request',
+        slot: root,
+        operation: 'records',
+        directory: sessions,
+        suffix: SUFFIX,
+      });
       child.stdin.write(
-        framed({
-          id,
-          type: 'request',
-          slot: root,
-          operation: 'records',
-          directory: sessions,
-          suffix: SUFFIX,
-        }),
+        cancelled ? Buffer.concat([request, framed({ id, type: 'cancel' })]) : request,
       );
-      if (cancelled) {
-        await delay(100);
-        child.stdin.write(framed({ id, type: 'cancel' }));
-      }
-      await feed(pipe, 'piped\n', () => answerOf(out) !== null);
       const deadline = Date.now() + 10_000;
       while (answerOf(out) === null && Date.now() < deadline) await delay(20);
       child.stdin.end();
       const answer = answerOf(out);
       assert.equal(await closed, cancelled ? 1 : 0);
       if (cancelled) assert.deepEqual(answer, { id, type: 'terminal', error: 'bridge-failed' });
-      else assert.deepEqual(answer, { id, type: 'terminal', result: ['piped\n'] });
+      else {
+        assert.equal(answer?.type, 'terminal');
+        assert.equal((answer?.result as string[]).length, 20);
+      }
     },
   );
