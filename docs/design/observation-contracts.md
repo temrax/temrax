@@ -135,6 +135,213 @@ replay the journal without the source files. Check a recorded decision pair and 
 a missing queue entry, and a bound green run with approvals before merge alongside its observing
 twin. A source that throws must leave the other measurements and the measured operation intact.
 
+### What M2.O5 needs from event schema version 2
+
+The unit of comparison is a landed pull request. A `merge` identifies the landing, a queue
+`gate_decision` links it to the reviewed head, and a local `gate_decision` completes the pair.
+The journal holds both inputs so a later report can repeat the comparison.
+
+#### Field conventions
+
+These are the fields the record adapters emit. All objects are closed. Every field listed below
+is required unless marked optional. A nullable field is present even when its value is `null`.
+Alternatives in backticks are literal strings except for numbers, booleans and JSON `null`.
+A missing required fact without a nullable representation gives a `gap`. Zero is a measured
+count only. Version 1 entries retain their original shape and meaning. A reader treats facts
+absent from that version as unknown and never rewrites the entry.
+
+Reuse the [version 1 definitions](../../packages/schema/observer-event-v1.schema.json) for
+`identifier`, `key`, `model`, `version`, `timestamp`, `digest`, `commit`, `count` and
+`positiveCount`. Counts are safe integers starting at zero and positive counts start at one.
+A digest is 64 lowercase hex digits. Git object IDs use `commit`, with the same width for
+base, head, group and tree in a binding. In this section `hash` means SHA-256 of UTF-8 text,
+in lowercase hex. Use the exact, validated repository name in `hash("repository\n" + name)`
+for `repository` throughout. No path, URL or raw repository name enters an event.
+
+| Envelope field    | Type and meaning                                                                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schemaVersion`   | Integer `2`                                                                                                                                        |
+| `kind`, `payload` | One of the seven kind strings below and the corresponding object                                                                                   |
+| `eventId`         | Digest using the stable source identity above                                                                                                      |
+| `occurredAt`      | UTC timestamp from the record, otherwise `null`                                                                                                    |
+| `observedAt`      | UTC timestamp supplied by the collector                                                                                                            |
+| `stream`          | `operational` or `evaluation`                                                                                                                      |
+| `source`          | Object with `adapter` (key), `adapterVersion` (positiveCount), `formatVersion` (version or `null`) and `clientVersion` (`null` for these adapters) |
+| `context`         | Object from the table below                                                                                                                        |
+
+Only a gap may carry `formatVersion: null`, when the format is unknown or cannot be represented.
+Use `"1"` for each numbered format read here, `"recorded-1"` for the earlier verify reading,
+`"queue-run-1"` for the exact unnumbered queue output paired with decision format `"1"`, and
+`"git-1"` for the merge facts. A refused explicit version goes on its gap when representable.
+It never falls back to an unnumbered reading. No version participates in event identity.
+
+| Kind                           | Source adapter                    | Context fields                                                                              |
+| ------------------------------ | --------------------------------- | ------------------------------------------------------------------------------------------- |
+| `review_outcome`               | `review-verdict` or `role-result` | `delivery`, `role`                                                                          |
+| `verification_outcome`         | `verify-result`                   | `delivery`, `client` fixed to `verify`                                                      |
+| `verification_step`            | `verify-step`                     | `delivery`, `client` fixed to `verify`                                                      |
+| `gate_decision`, `gate_reason` | `gate-local` or `gate-queue`      | `delivery`, plus `run` for queue only                                                       |
+| `merge`                        | `git-merge`                       | `delivery`                                                                                  |
+| `gap`                          | Adapter of the failed reading     | `delivery`, `role`, `client` and `run` each optional, only where known from validated input |
+
+`delivery` is an identifier, `role` the assignment key, `client` a key and `run` a digest.
+The queue run pseudonym is `hash("queue-run\n" + repository + "\n" + id)` with the positive
+run ID in decimal. The verification run is already in its payload. These adapters omit `cut`
+and `session`. An unresolved delivery never gets a placeholder. The context table applies to
+these adapters only, so existing router and earlier verification readings remain readable.
+
+#### `review_outcome` (changed)
+
+| Payload field | Type and meaning                                                                                                        |
+| ------------- | ----------------------------------------------------------------------------------------------------------------------- |
+| `operation`   | `review`, `qa` or `role`                                                                                                |
+| `status`      | Job status `finished` or `blocked`                                                                                      |
+| `verdict`     | `approve`, `request_changes` or `null`                                                                                  |
+| `findings`    | Object of counts `blocker`, `major` and `minor`, or `null`                                                              |
+| `result`      | Digest of the router result bytes, from `job.result`                                                                    |
+| `record`      | Canonical verdict or role-result digest, or `null`                                                                      |
+| `binding`     | Object with `repository` (digest), `pullRequest` (positiveCount), `base` and `head` (Git object IDs), or `null`         |
+| `round`       | Assignment round (positiveCount) or `null`                                                                              |
+| `profile`     | Used profile object with `id`, `provider`, `family` and `effort` (keys), and `model` (observer model string), or `null` |
+| `roleState`   | `finished`, `owner_needed`, `blocked` or `null`                                                                         |
+
+Only a finished review has a verdict and findings, and it requires both. All other combinations
+require both fields to be `null`. Both governance sources require `status: finished` and
+non-null `record`, `binding`, `round` and `profile`. A role result requires `qa` or `role` and its exact
+`roleState`, even when that state is `blocked`. A verdict requires `review` and `roleState: null`.
+The nullable additions let a router-only reading state what it lacks. Apply the observer's model
+grammar even though the governance reader accepts a wider string. A refused value gives a gap.
+Neither governance record supplies a time. Link by `result` to count a job's findings once.
+
+#### `verification_outcome` (changed) and `verification_step` (new)
+
+| Outcome payload field | Type and meaning                                                              |
+| --------------------- | ----------------------------------------------------------------------------- |
+| `run`                 | Digest `hash("verify-run\n" + result.run)`, preserving the existing pseudonym |
+| `candidate`           | Git object ID of the verified commit, Q for a queue verification              |
+| `status`              | `passed`, `failed` or `blocked`                                               |
+| `complete`            | Boolean from `plan.bound`                                                     |
+| `gateValid`           | Boolean or `null` for an unknown or observing gate                            |
+| `mode`                | `required`, `observing` or `null` when unreported                             |
+| `base`, `tree`        | Each a Git object ID or `null` when unreported                                |
+
+A live result requires non-null `mode`, `base` and `tree` and supplies `timing.endedAt` as
+`occurredAt`.
+In this projection `observing` requires `gateValid: null`, as emitted by the writer. An
+inconsistent pair gives an `invalid_record` gap. Only `true` can satisfy the default predicate.
+The older `recorded-1` format keeps its existing status and completeness mapping, uses
+`base_sha` and `tree` where present and has no mode or end time. A reread keeps the original
+outcome ID. When the journal already holds the version 1 reading, its missing fields stay
+unknown under the collector's first-reading rule. The step link works with either version.
+
+A green record can name 4,096 steps. Write one event per validated step record, keeping the
+outcome independent of which evidence files have arrived. The link is `delivery`, `run` and
+`candidate` in the same stream. Check `hash(stepRecord.run)` against the live result's `run`
+before applying the observer pseudonym. A missing step leaves a gap and never creates a run.
+
+| Step payload field | Type and meaning                                          |
+| ------------------ | --------------------------------------------------------- |
+| `run`, `candidate` | Same digest and Git object ID as the outcome              |
+| `step`, `record`   | Step ID and step-record digest, both digests              |
+| `class`            | `build`, `static` or `test`                               |
+| `attempt`          | Integer `1` or `2`                                        |
+| `origin`           | `fresh` or `reused`                                       |
+| `outcome`          | `passed` or `failed`, always `passed` for reuse           |
+| `original`         | Original record digest for reuse, `null` for a fresh step |
+
+Use the fresh receipt's `endedAt` as `occurredAt`. A reused step has no receipt time of its own.
+Only passed steps can belong to a green record. A step without a proven run binding gives a gap.
+
+#### `gate_decision` and `gate_reason` (both new)
+
+| Decision payload field | Type and meaning                                                                                                   |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `origin`               | `local` for `gate-local` or `queue` for `gate-queue`                                                               |
+| `subject`              | Object with `repository` (digest), `pullRequest` (positiveCount), `base` B, `head` H and `tree` T (Git object IDs) |
+| `group`                | Queue commit Q (Git object ID), `null` locally                                                                     |
+| `attempt`              | Queue run attempt (positiveCount), `null` locally                                                                  |
+| `digest`               | `governanceRecordDigest` of the complete validated decision                                                        |
+| `effectLevel`          | `observing` or `required`                                                                                          |
+| `decision`             | `would-merge` or `would-block` when observing, `merge` or `block` when required                                    |
+| `reasonCount`          | Integer 0–1,024, zero exactly for `merge` and `would-merge`                                                        |
+
+Queue events require Q, `context.run` and `attempt` together after the two entry checks above.
+Include Q, run pseudonym and attempt in the queue event's place within the source, so reruns
+remain distinguishable even with identical decisions. For local decisions all three facts are
+inapplicable. The digest covers the [canonical record](governance-records.md), including all
+inputs and reasons. The queue wrapper contributes no bytes to it. Neither gate event has an
+occurrence time.
+
+The reader limits each line to 65,536 UTF-16 code units. A decision with 1,024 reasons can
+exceed that limit. Emit one `gate_reason` per reason, with the parent's source and context.
+Use the parent event ID and position to identify the child, keeping even identical decisions
+from different origins apart.
+
+| Reason payload field | Type and meaning                                                |
+| -------------------- | --------------------------------------------------------------- |
+| `decisionId`         | Parent `gate_decision` event ID (digest)                        |
+| `position`           | Integer 1–1,024 in the decision's ordered reasons               |
+| `code`               | One of the gate codes below                                     |
+| `role`, `surface`    | Each a key or `null` as recorded                                |
+| `record`             | Digest of the record the reason concerns, or `null` as recorded |
+
+The closed set of `code` values follows the [gate](gate.md) at this revision.
+It contains `acceptance_missing`, `acceptance_stale`, `acceptance_unlisted`, `assignment_missing`,
+`binding_mismatch`, `changes_requested`, `content_omitted`, `contract_unauthorized`,
+`contract_unknown`, `family_ineligible`, `first_review_missing`, `gate_unconfigured`,
+`image_changed`, `kinds_mixed`, `non_strict_review`, `record_stale`, `result_blocked`,
+`result_owner_needed`, `role_unconfigured`, `round_conflict`, `state_unknown`,
+`validity_unknown`, `verify_contract_mismatch`, `verify_missing`, `verify_observing` and
+`verify_stale`. An unrecognized code gives an `invalid_record` gap and leaves the decision
+incomplete. Never store diagnostic text as a code.
+
+#### `merge` (changed) and `gap` (unchanged)
+
+| Merge payload field | Type and meaning                                                       |
+| ------------------- | ---------------------------------------------------------------------- |
+| `delivery`          | Identifier equal to `context.delivery`                                 |
+| `commit`            | Landed Git commit ID, Q for a queue landing                            |
+| `repository`        | Repository digest or `null` when the collector lacks its verified name |
+| `pullRequest`       | Landed pull request number (positiveCount)                             |
+| `base`              | First parent's Git commit ID or `null` if unknown                      |
+| `tree`              | Landed Git tree ID                                                     |
+
+Use the merge's committer time as `occurredAt`. The collector supplies the repository identity
+for the main line independently of the decisions being paired. The reviewed head comes from
+the queue entry. A missing queue partner does not suppress a known landing.
+
+The `gap` payload keeps the version 1 fields. These sources use `dimension` (`source` or
+`attribution`), `reason` (`invalid_record`, `unknown_format_version` or `missing_source`) and
+`records` (positiveCount of affected records). Use `attribution` only with `missing_source` for
+an unresolved link. Use `occurredAt: null` without a trusted time. An absent partner makes
+the comparison unknown even if no gap was recorded.
+
+#### Replaying the comparison
+
+1. Read one stream of the validated journal. Deduplicate identical readings by event ID and
+   exclude conflicting readings. Reassemble each decision by `decisionId`. Require the same
+   adapter and context as the parent and exactly one child at each position from 1 through
+   `reasonCount`, with no extras. Require unique tuples ordered by `code`, `role`, `surface`
+   and `record`, nulls first. Missing or inconsistent children leave the pair unknown.
+2. For each `merge`, select the queue decision for the same delivery, repository, pull request,
+   B, T and `group = commit`. Take H from this decision. Select the local decision for the same
+   delivery and exact `subject`, including H. A moved base, different head or different group
+   cannot fill a missing side.
+3. Within each side, collapse repetitions that agree on subject, digest, decision, effect level
+   and ordered reason tuples. Run, attempt and event IDs identify observations. Keep them out
+   of the comparison. A missing binding, absent side, conflicting subject for Q or multiple
+   distinct candidates on either side gives `unknown`. Never choose by journal order or by
+   which digest would match.
+4. For one complete pair, equal canonical digests give `equal` and unequal digests give
+   `different`. Equal digests with different decisions, effect levels or ordered reason tuples
+   indicate invalid evidence and give `unknown`. Compare the full digests even when a stage's
+   separate reason count omits particular codes. For a delivery with several landings, report
+   `unknown` if any pair is unresolved, otherwise `different` if any pair differs and `equal`
+   if all agree. With no landing the result is `unknown`.
+
+This is a derived measurement. It needs no artifact, Git query or additional event at replay
+time and has no effect on the delivery predicate.
+
 ## Configuration version 2 and what the pinned router reads
 
 `config-v2.schema.json` equals version 1 with `schemaVersion: 2` and one opened section,
