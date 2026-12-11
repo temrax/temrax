@@ -20,9 +20,28 @@ export type {
   Switch,
   WorkspaceGuard,
 } from './dispatch.ts';
+export {
+  coversSubscription,
+  inspectPersonalHost,
+  isCiEnvironment,
+  PERSONAL_HOST_FILE,
+  personalHostBinding,
+  personalHostLocation,
+  personalHostRecord,
+  processPlace,
+  readPersonalHost,
+} from './host.ts';
+export type {
+  PersonalHostAllowance,
+  PersonalHostLocation,
+  PersonalHostPlace,
+  PersonalHostReading,
+  PersonalHostRecord,
+  PersonalHostRefusal,
+} from './host.ts';
 export { RouterRefusal } from './refusal.ts';
 export type { RouterRefusalCode } from './refusal.ts';
-export { ProviderRegistry } from './registry.ts';
+export { PROVIDER_ID, ProviderRegistry } from './registry.ts';
 export { Secret, redactor } from './secret.ts';
 export type { Redactor } from './secret.ts';
 export { AUDIT_REASONS, OPERATIONS, OUTCOMES, PROBE_DIAGNOSTIC, ROUTES } from './types.ts';

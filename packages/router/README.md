@@ -259,9 +259,10 @@ profile of the same provider.
 
 1. **Billing rule.** A model of the caller's own provider runs `subscription-only`; a model of
    another provider takes the configured route (`api-first` by default; `billingRoute`).
-2. **Before any call** the job is refused (`RouterRefusal`) when a fallback profile crosses the
-   provider, the price catalog names another provider for a model, the provider has no adapter for
-   the operation on the route, a writing job has no workspace guard, or, on `api-first`, the key of
+2. **Before any call** the job is refused (`RouterRefusal`) when the route is `subscription-only`
+   and the host's allowance does not cover the provider (see Personal host), a fallback profile
+   crosses the provider, the price catalog names another provider for a model, the provider has no
+   adapter for the operation on the route, a writing job has no workspace guard, or, on `api-first`, the key of
    any profile is missing. A missing key names the key, never a value, and never switches to the
    subscription. `subscription-only` never reads a key and never runs an API adapter.
 3. **After each attempt** (`decide`): `completed` finishes; on `api-first` an API attempt switches
@@ -277,6 +278,31 @@ profile of the same provider.
 Every attempt records its profile, adapter, billing, model, outcome, the model the provider
 evidenced, usage in the neutral form of `@temrax/pricing` and the catalog cost (`attemptCost`).
 A completed answer from another model than the requested one is `model_mismatch`.
+
+## Personal host
+
+Subscription routes stay personal: a subscription login belongs to one person on one machine, and a
+server uses only the API route. `readPersonalHost(place)` reads the host's personal-host mark and
+returns an allowance naming the providers whose subscription the operator allowed there, or
+`null`. Only the router makes an allowance; an object of the same shape covers nothing
+(`coversSubscription`). In a CI run (`isCiEnvironment`: `CI` set to anything but empty, `0` or
+`false`, or `GITHUB_ACTIONS`, `GITLAB_CI`, `BUILDKITE`, `JENKINS_URL` or `TF_BUILD` present) there
+is no allowance, mark or not.
+
+- `claudeCliProvider` with billing `subscription` and `codexCliProvider` take it as `personalHost`
+  and refuse construction (`RouterRefusal` `subscription_not_personal`) without one that covers
+  their provider.
+- The dispatch context takes it as `personalHost`. An effective `subscription-only` route of a
+  provider it does not cover is refused before any call (`subscription_not_personal`); under
+  `api-first` a subscription adapter of such a provider is not available, whoever registered it, so
+  no billing switch goes to it.
+
+The mark is one record, `personal-host.json`, in the local, non-roaming application data folder
+under `Temrax\host` on Windows and in `~/.temrax/state/host` elsewhere. It is read exactly: version
+1, kind `personal-host`, a digest of the host name and the user name, the provider ids in the
+registry's form and the time it was written; a regular file, not a link, in real folders at that
+place, and on POSIX the user's own and writable by no other user. `personalHostRecord` builds it;
+the `temrax` CLI writes it with `temrax host mark-personal --subscription <ids>`.
 
 ## Keys
 

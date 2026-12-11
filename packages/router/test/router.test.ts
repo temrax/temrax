@@ -19,6 +19,7 @@ import {
 } from '../src/index.ts';
 import type { AttemptRequest, DispatchRequest, Outcome, ProviderAdapter } from '../src/index.ts';
 import { catalog, config, OPENAI_KEY, OPENAI_KEY_NAME, profile } from './support/fixtures.ts';
+import { personalHost } from './support/personal-host.ts';
 import { bound } from './support/view.ts';
 
 // ---- Billing rule and decision ----
@@ -145,6 +146,8 @@ test('a stub provider registers and runs without a change to the router', async 
       credentials: environmentCredentials({ TEMRAX_EXAMPLE_STUB_KEY: 'invented-stub-key-value' }),
       config,
       catalog,
+      // The mark names the stub's provider id like any other: no provider is named in the router.
+      personalHost: personalHost(['stub']),
     },
   );
   assert.equal(result.status, 'finished');
@@ -429,6 +432,7 @@ test('the router starts no process and opens no socket; only the declared packag
     'node:crypto',
     'node:fs',
     'node:fs/promises',
+    'node:os',
     '@temrax/core',
     '@temrax/supervisor/execution',
     'node:path',
@@ -439,6 +443,7 @@ test('the router starts no process and opens no socket; only the declared packag
     '@temrax/pricing',
     '@temrax/schema',
     '@temrax/schema/config',
+    '@temrax/schema/json-text',
   ]);
   for (const file of files) {
     const text = readFileSync(new URL(`file://${file}`), 'utf8');

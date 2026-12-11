@@ -1,4 +1,5 @@
 import '../../supervisor/test/support/helper-store.ts';
+import { personalHost } from './support/personal-host.ts';
 import { bound } from './support/view.ts';
 import { routerJob } from './support/supervised-job.ts';
 import assert from 'node:assert/strict';
@@ -266,6 +267,7 @@ test('native model evidence follows the bound Codex home and refuses wrong ident
     assert.throws(
       () =>
         codexCliProvider({
+          personalHost: personalHost(),
           executable: process.execPath,
 
           environment: {},
@@ -327,6 +329,7 @@ test('writing admission refuses an unconfirmed adapter and admits its confirmed 
     credentials: { read: () => undefined },
     config,
     catalog,
+    personalHost: personalHost(),
   });
   await assert.rejects(dispatch(request, context(false)), /confirmed end/);
   assert.equal(calls, 0);
@@ -337,6 +340,7 @@ test('writing admission refuses an unconfirmed adapter and admits its confirmed 
     () =>
       claudeCliProvider({
         billing: 'subscription',
+        personalHost: personalHost(),
         executable: EXECUTABLE,
 
         environment: {},
@@ -424,6 +428,7 @@ test('raw supervisor handles cannot bypass the provider launcher or evidence bin
   assert.throws(
     () =>
       codexCliProvider({
+        personalHost: personalHost(),
         executable: EXECUTABLE,
 
         environment: {},
@@ -444,6 +449,7 @@ test('raw supervisor handles cannot bypass the provider launcher or evidence bin
     () =>
       claudeCliProvider({
         billing: 'subscription',
+        personalHost: personalHost(),
         executable: EXECUTABLE,
 
         environment: {},
@@ -501,6 +507,7 @@ for (const unconfirmed of [true, false]) {
         config,
         catalog,
         cli: { checkoutRoot, probe: async () => allow },
+        personalHost: personalHost(),
       };
       try {
         assert.equal((await dispatch(request, context)).cause, 'probe_failed');

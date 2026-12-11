@@ -9,6 +9,7 @@ import {
 import type {
   CredentialSource,
   DispatchRequest,
+  PersonalHostAllowance,
   DispatchResult,
   ProcessOutcome,
   ProfileProbe,
@@ -16,6 +17,7 @@ import type {
   ProviderAdapter,
 } from '../../src/index.ts';
 import { transport } from './openai.ts';
+import { personalHost } from './personal-host.ts';
 import { bound, checkoutRoot } from './view.ts';
 import {
   fixtureCodexProvider as codexCliProvider,
@@ -44,6 +46,9 @@ export interface WorldScript {
   readonly onInference?: (channel: string) => void;
   // The profile probe; every probe passes unless a test gives another.
   readonly probe?: ProfileProbe;
+  // The host's allowance dispatch is given; a host marked for both providers unless a test gives
+  // another. The adapters are built on a marked host either way, as a caller may register them.
+  readonly personalHost?: PersonalHostAllowance | null;
 }
 
 // A dispatch request of the billing and fallback tests: the prompt is bound to the standard view.
@@ -116,6 +121,7 @@ export function world(script: WorldScript) {
         environment: base,
         launch: hooked('claude-cli/subscription', claudeSubscription.launch),
         maxBudgetUsd: 5,
+        personalHost: personalHost(),
       }),
     ),
   ]);
@@ -141,6 +147,7 @@ export function world(script: WorldScript) {
       config,
       catalog,
       cli,
+      personalHost: script.personalHost === undefined ? personalHost() : script.personalHost,
       ...(clock ? { clock } : {}),
     });
   return {
