@@ -23,6 +23,7 @@ export {
   type RunStatus,
   type WorkflowRun,
 } from './github.ts';
+export { readPullTimeline, readPullRunTimes, type PullTarget } from './pull-facts.ts';
 export {
   artifactFolder,
   renderWorkflow,
