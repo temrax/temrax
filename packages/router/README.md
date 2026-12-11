@@ -25,6 +25,9 @@ import {
   buildView,
   environmentCredentials,
   ProviderRegistry,
+  providerDataOf,
+  releasedSecurity,
+  releaseFor,
   responsesApiProvider,
   routerLimits,
   runJob,
@@ -40,11 +43,15 @@ declare const candidate: string;
 declare const diffSha256: string; // digest of the original diff the caller keeps as evidence
 
 const config = await loadConfig({ source: { kind: 'installation', directory: process.cwd() } });
-const view = await buildView({ objects, base, candidate, security: config.security });
-const prompt = 'Review the change. End with VERDICT: APPROVE or VERDICT: REQUEST_CHANGES.';
-const bound = bindRequest(view, { operation: 'review', prompt });
 const profile = config.models.find((model) => model.id === 'reviewer');
 if (profile === undefined) throw new Error('No model profile named reviewer');
+// The project's data release decides whether the provider may receive a review and what it gets.
+const release = releaseFor(providerDataOf(config.security), profile.provider, 'review');
+if (!release.released) throw new Error(`The data release refuses: ${release.refusal}`);
+const security = releasedSecurity(config.security, release.release);
+const view = await buildView({ objects, base, candidate, security });
+const prompt = 'Review the change. End with VERDICT: APPROVE or VERDICT: REQUEST_CHANGES.';
+const bound = bindRequest(view, { operation: 'review', prompt });
 
 const { result, text } = await runJob(
   {
@@ -73,8 +80,10 @@ console.log(result.status, text);
 - **Configuration.** `temrax.config.json` in the project folder, checked against
   `@temrax/schema/config-v1.schema.json` (the reference for every field). The router reads
   `router.route`, `router.timeoutMs` and `router.maxBudgetUsd`, the model profiles in `models[]`,
-  `credentials.names` and `security`. [An example](../../docs/examples/temrax.config.json) holds
-  every section.
+  `credentials.names` and `security`, with the project's data release
+  `security.providerData` (configuration version 6): without it the router sends nothing (see
+  [Project data release](#project-data-release)). [An example](../../docs/examples/temrax.config.json)
+  holds every section.
 - **Keys.** The process environment or a key file holds the key under its configured `TEMRAX_`
   name (see [Keys](#keys)). A missing key stops the job before any call; it never switches billing.
 - **What leaves the host.** Only the view's released files, its change list, the diffs of released
@@ -93,6 +102,27 @@ Nothing leaves the host without a view. `buildView({ objects, base, candidate, s
 the review view of a commit pair from Git objects only: `objects.read(id)` returns an object's type
 and content, and the router refuses any object whose content does not hash to its id (SHA-1 or
 SHA-256, by the id's length). The caller binds `objects` to Git; the router reads no working tree.
+
+### Project data release
+
+`security.providerData` names, per provider, the operations whose requests it may receive, the
+commit sides whose files it may receive, whether attachments may go to it, and exclusions of its
+own ([configuration version 6](../../docs/design/config-v6-provider-data.md)). `dispatch` and
+`runJob` check it before any call, for every profile of the job, so no probe, attempt, billing
+switch or model fallback reaches a provider it does not release; a refusal is a `RouterRefusal`
+with nothing sent:
+
+- `provider_data_missing`: no release (a configuration of versions 1 to 5, or version 6 without
+  `providerData`);
+- `provider_data_unreleased`: a profile's provider, or the job's operation for it, is not released;
+- `attachments_unreleased`: the request carries attachments the provider may not receive;
+- `view_unbound`: the view was not built under the job provider's release rules.
+
+`releaseFor(providerDataOf(security), provider, operation)` is the same predicate, and
+`releasedSecurity(security, release)` gives the rules the job's view is built under: the global
+rules with the provider's own exclusions on top and only its released sides. A side left out
+withholds every file of that side (`excluded`); a release of both sides without exclusions of
+its own gives the global rules and the same view.
 
 ### Release rules
 
