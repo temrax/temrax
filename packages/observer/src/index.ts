@@ -1,3 +1,4 @@
+export { isOperationSpan, OPERATION_SOURCE } from './operation.ts';
 export {
   filterEvent,
   filterStored,

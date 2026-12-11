@@ -1,0 +1,43 @@
+[
+  {
+    "kind": "intervention",
+    "args": "--delivery TOY.1 --class correction --count 2",
+    "invalid": "--delivery TOY.1 --class invented --count 2",
+    "context": { "delivery": "TOY.1" },
+    "payload": { "class": "correction", "count": 2 }
+  },
+  {
+    "kind": "amendment",
+    "args": "--cut plan-3 --subject late_question --class avoidable",
+    "invalid": "--cut plan-3 --subject late_question --class correction",
+    "context": { "cut": "plan-3" },
+    "payload": { "cut": "plan-3", "subject": "late_question", "class": "avoidable" }
+  },
+  {
+    "kind": "delivery_cut",
+    "args": "--delivery TOY.1 --cut plan-3",
+    "invalid": "--delivery TOY.1 --cut plan-3 --no-spec",
+    "context": { "delivery": "TOY.1", "cut": "plan-3" },
+    "payload": { "delivery": "TOY.1", "link": "cut", "cut": "plan-3" }
+  },
+  {
+    "kind": "spec_run",
+    "args": "--cut plan-3 --run draft-1 --edge start",
+    "invalid": "--cut plan-3 --run draft-1 --edge pause",
+    "context": { "cut": "plan-3", "run": "draft-1" },
+    "payload": { "cut": "plan-3", "edge": "start" }
+  },
+  {
+    "kind": "time_span",
+    "args": "--cut plan-3 --delivery TOY.1 --phase planning --role architect --span p1 --edge start",
+    "invalid": "--cut plan-3 --delivery TOY.1 --phase planning --span p1 --edge start",
+    "context": { "delivery": "TOY.1", "cut": "plan-3", "role": "architect" },
+    "payload": {
+      "span": "p1",
+      "edge": "start",
+      "phase": "planning",
+      "activity": "work",
+      "waitReason": null
+    }
+  }
+]
