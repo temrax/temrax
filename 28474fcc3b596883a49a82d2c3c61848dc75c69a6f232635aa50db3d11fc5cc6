@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M1.A0","previous":null,"protective":true,"revision":1,"risks":["data-release"],"schemaVersion":2,"scope":["docs/architecture/adr/0006-standalone-router.md","docs/design/","docs/glossary.md","docs/requirements/sec.md","packages/cli/","packages/router/"],"surfaces":[]}
