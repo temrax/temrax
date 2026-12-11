@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { posix, win32 } from 'node:path';
 import { ConfigRefusal, loadConfig } from '@temrax/core/config';
-import type { EffectiveConfig, ReadConfinement } from '@temrax/core/config';
+import type { ConfigSource, ReadConfinement } from '@temrax/core/config';
 import { readPersonalHost, ROUTES, routerLimits, writeResultFile } from '@temrax/router';
 import type { JobResult, ModelProfile, ProbeException, ResultHead, Route } from '@temrax/router';
 import type { Result } from '@temrax/schema';
@@ -10,7 +10,7 @@ import type { JobRecordProbe, RouterJobRecord } from '@temrax/schema/router-job-
 import { personalHostPlace } from './host.ts';
 import type { Host } from './host.ts';
 import { bindJobRequest, codexJobSettings, readJobView, runBoundJob } from './job-run.ts';
-import type { DenyEvidence } from './job-run.ts';
+import type { DenyEvidence, JobConfig } from './job-run.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
 import { CliRefusal, EXIT } from './outcome.ts';
@@ -18,6 +18,7 @@ import type { ExitCode } from './outcome.ts';
 import { jobRecord, jobRecordPath, resultDigest, writeJobRecord } from './job-record.ts';
 import { createPrivateFolder, placesOf } from './places.ts';
 import type { JobProbeEntry } from './qualification.ts';
+import { routeJobConfig } from './route-release.ts';
 import { CLIENT_OPTIONS, clientSettings, gitExecutable, hostPath } from './settings.ts';
 
 // The job helpers moved to the shared job runner; their names stay importable from here.
@@ -166,34 +167,47 @@ function overrideText(request: RouteRequest): string | undefined {
   });
 }
 
-// The configuration from the installation folder, or from the base commit of the repository;
-// never from the candidate or the working tree. A route given on the command line is the per-run
-// layer.
-async function routeConfig(request: RouteRequest): Promise<EffectiveConfig> {
+// With installation settings the base supplies only the release. A rejected document cannot
+// authorize a send, even if it contains what looks like a release.
+async function releaseSource(source: Extract<ConfigSource, { kind: 'base' }>) {
   try {
-    return await loadConfig({
-      source:
-        request.configDir !== null
-          ? { kind: 'installation', directory: request.configDir }
-          : {
-              kind: 'base',
-              repository: request.repository,
-              commit: request.base,
-              gitExecutable: request.git,
-            },
-      override: overrideText(request),
-    });
+    return await loadConfig({ source });
   } catch (error) {
-    if (error instanceof ConfigRefusal)
-      throw new CliRefusal(
-        'config_refused',
-        `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
-      );
+    if (error instanceof ConfigRefusal) return null;
     throw error;
   }
 }
 
-function assignedProfiles(config: EffectiveConfig, role: string): ModelProfile[] {
+async function routeConfig(request: RouteRequest): Promise<JobConfig> {
+  const base = {
+    kind: 'base',
+    repository: request.repository,
+    commit: request.base,
+    gitExecutable: request.git,
+  } as const;
+  const override = overrideText(request);
+  try {
+    if (request.configDir === null) return await loadConfig({ source: base, override });
+    const installation = await loadConfig({
+      source: { kind: 'installation', directory: request.configDir },
+      override,
+    });
+    return routeJobConfig(installation, await releaseSource(base));
+  } catch (error) {
+    if (!(error instanceof ConfigRefusal)) throw error;
+    if (request.configDir === null && error.code === 'source_unavailable')
+      throw new CliRefusal(
+        'provider_data_missing',
+        'the base configuration is unavailable and cannot release project data',
+      );
+    throw new CliRefusal(
+      'config_refused',
+      `the configuration was refused: ${error.code}${error.layer ? ` (${error.layer})` : ''}`,
+    );
+  }
+}
+
+function assignedProfiles(config: JobConfig, role: string): ModelProfile[] {
   const assignment = config.router.assignments.find((entry) => entry.role === role);
   if (!assignment)
     throw new CliRefusal('role_unassigned', `the configuration assigns no profiles to ${role}`);
