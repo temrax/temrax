@@ -123,7 +123,7 @@ test('a Claude transcript carries no prompt, answer, tool content, path, branch 
   const record = recordOf(text);
   for (const lines of [
     readTelemetryRecord(claudeTranscriptSource, record, telemetry),
-    claudeTranscriptSource.decode(record, '2.1.334', telemetry),
+    claudeTranscriptSource.decode(record, telemetry, () => {}),
   ])
     assertNoContent(lines, [
       session,
@@ -149,7 +149,7 @@ test('a Codex rollout carries no message, path or raw thread id', () => {
   const record = recordOf(text);
   for (const lines of [
     readTelemetryRecord(codexRolloutSource, record, telemetry),
-    codexRolloutSource.decode(record, '0.171.0-alpha.13.2', telemetry),
+    codexRolloutSource.decode(record, telemetry, () => {}),
   ])
     assertNoContent(lines, [
       thread,

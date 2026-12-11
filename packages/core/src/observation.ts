@@ -24,20 +24,44 @@ export interface TelemetryContext {
   readonly context: EventContext;
 }
 /**
- * A versioned telemetry adapter (REQ-OBS-005, REQ-CORE-011). The caller first asks for the format
- * version and compares it exactly with `formatVersions`; only a listed version is decoded. An
- * unobservable or unlisted version, a throwing decoder and every line `parseObserverEvent`
- * refuses become a `gap` event, never a zero and never a block.
+ * A telemetry adapter (REQ-OBS-005, REQ-CORE-011). A throwing decoder and every line
+ * `parseObserverEvent` refuses become a `gap` event, never a zero and never a block. It reads
+ * one of two ways:
+ * - `versioned`, a record format Temrax writes and versions itself: the caller first asks for the
+ *   format version and compares it exactly with `formatVersions`; only a listed version is decoded,
+ *   and an unobservable or unlisted one is an `unknown_format_version` gap;
+ * - `structure`, a client's own format (REQ-OBS-018): no version is listed or compared. The
+ *   adapter reads each line by a closed reading of its members, and a line outside it is a counted
+ *   `invalid_record` gap. The client version is an attribute only: each event carries the version
+ *   of the line that wrote it in `source.formatVersion`.
  */
-export interface TelemetrySource {
+export type TelemetrySource = VersionedTelemetrySource | StructureTelemetrySource;
+
+interface TelemetrySourceBase {
   /** Fixed English identifier, for example `router-result`. */
   readonly adapter: string;
   readonly adapterVersion: number;
+}
+export interface VersionedTelemetrySource extends TelemetrySourceBase {
+  readonly reading: 'versioned';
   /** Exact external format versions this adapter decodes; no ranges, no normalisation. */
   readonly formatVersions: readonly string[];
   observeVersion(record: TelemetryRecord): string | null;
   /** Returns observer events of schema version 1 as JSON text, one line per event. */
   decode(record: TelemetryRecord, formatVersion: string, context: TelemetryContext): string[];
+}
+/**
+ * Where a structure reading reports each line it judged: the names of the members that put the
+ * line outside the reading, never values; an empty list for a line inside it.
+ */
+export type OutsideReading = (members: readonly string[]) => void;
+export interface StructureTelemetrySource extends TelemetrySourceBase {
+  readonly reading: 'structure';
+  /**
+   * Returns observer events of schema version 1 as JSON text, one line per event, and calls
+   * `outside` once for every line the reading judged.
+   */
+  decode(record: TelemetryRecord, context: TelemetryContext, outside: OutsideReading): string[];
 }
 /**
  * A replaceable storage destination of the append-only journal (REQ-OBS-002, REQ-OBS-007, record

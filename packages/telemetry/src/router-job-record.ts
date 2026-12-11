@@ -1,4 +1,8 @@
-import type { TelemetryContext, TelemetryRecord, TelemetrySource } from '@temrax/core/observation';
+import type {
+  TelemetryContext,
+  TelemetryRecord,
+  VersionedTelemetrySource,
+} from '@temrax/core/observation';
 import type { UsagePayload } from '@temrax/schema/observer-event';
 import {
   parseRouterJobRecord,
@@ -130,9 +134,10 @@ function decodeJobRecord(
  * equivalent. No event for a probe outcome, a billing switch or a model fallback: those stay in the
  * record. A record of version 1 (never schema'd) is an unknown version, a gap.
  */
-export const routerJobRecordSource: TelemetrySource = Object.freeze({
+export const routerJobRecordSource: VersionedTelemetrySource = Object.freeze({
   adapter,
   adapterVersion,
+  reading: 'versioned',
   formatVersions: Object.freeze(['2']),
   observeVersion: (record: TelemetryRecord) =>
     schemaVersionOf(readJsonObject(record, maximumRecordBytes)),
