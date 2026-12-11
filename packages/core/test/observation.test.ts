@@ -20,18 +20,20 @@ function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
     (layer === undefined || error.layer === layer);
 }
 
-test("T4: this repository's own configuration is version 5 and keeps its router part under the route override", () => {
+test("T4: this repository's own configuration is version 5 or later and keeps its router part under the route override", () => {
   const text = read('../../../temrax.config.json');
-  assert.equal(parseConfig(text).schemaVersion, 5);
+  // Version 5 or later: the file moves on (version 6 with the data release), the sections stay.
+  const version = parseConfig(text).schemaVersion;
+  assert.ok(version >= 5, `version ${version}`);
   const effective = resolveConfig({ project: text });
-  assert.equal(effective.schemaVersion, 5);
+  assert.equal(effective.schemaVersion, version);
   // The pinned router reads the base's file with the CLI's version-1 route override; the router
   // part it gets is the file's own.
   const routed = resolveConfig({
     project: text,
     override: json({ schemaVersion: 1, router: { route: 'api-first' } }),
   });
-  assert.equal(routed.schemaVersion, 5);
+  assert.equal(routed.schemaVersion, version);
   assert.deepEqual(routed.router, JSON.parse(text).router);
   assert.deepEqual(routed.models, JSON.parse(text).models);
   // Own use: free text off, the interim predicate.

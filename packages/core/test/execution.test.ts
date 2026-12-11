@@ -31,11 +31,13 @@ function isRefusal(code: string, layer?: string): (error: unknown) => boolean {
     (layer === undefined || error.layer === layer);
 }
 
-test("T3: this repository's own configuration keeps the review slots of version 3 under version 5", () => {
+test("T3: this repository's own configuration keeps the review slots of version 3 under version 5 or later", () => {
   const text = read('../../../temrax.config.json');
-  assert.equal(parseConfig(text).schemaVersion, 5);
+  // Version 5 or later: the file moves on (version 6 with the data release), the sections stay.
+  const version = parseConfig(text).schemaVersion;
+  assert.ok(version >= 5, `version ${version}`);
   const effective = resolveConfig({ project: text });
-  assert.equal(effective.schemaVersion, 5);
+  assert.equal(effective.schemaVersion, version);
   assert.deepEqual(effective.router, JSON.parse(text).router);
   // One load slot for pinned reviews in a state folder of their own; everything else the defaults.
   assert.deepEqual(executionSettings(effective), {
