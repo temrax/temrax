@@ -55,7 +55,9 @@ export type PersonalHostRefusal =
   | 'malformed'
   | 'version'
   | 'kind'
-  | 'binding';
+  | 'binding'
+  // A folder on the way or the record itself was replaced while the record was looked up or read.
+  | 'changed';
 
 export type PersonalHostReading =
   // A CI run: no allowance, mark or not; the record is not read.
@@ -189,9 +191,13 @@ export function personalHostRecord(
   };
 }
 
-type Checked = { readonly ok: true } | { readonly ok: false; readonly reason: PersonalHostRefusal };
+type Refused = { readonly ok: false; readonly reason: PersonalHostRefusal };
+type Checked = { readonly ok: true } | Refused;
 const passed: Checked = { ok: true };
-const refused = (reason: PersonalHostRefusal): Checked => ({ ok: false, reason });
+const refused = (reason: PersonalHostRefusal): Refused => ({ ok: false, reason });
+
+// An entry's identity on its volume: the same identity before and after a read is the same entry.
+const identityOf = (stats: BigIntStats): string => `${stats.dev}:${stats.ino}`;
 
 // On POSIX the entry is the user's own and no other user may write it. On Windows an access list
 // is not checked: a stated limit of the mark.
@@ -203,8 +209,15 @@ function checkOwnership(stats: BigIntStats, platform: NodeJS.Platform): Checked 
   return passed;
 }
 
-// Each folder on the way to the record is a real folder, not a link.
-function checkFolders(location: PersonalHostLocation, platform: NodeJS.Platform): Checked | null {
+type FoldersChecked = { readonly ok: true; readonly identities: string } | Refused;
+
+// Each folder on the way to the record is a real folder, not a link; their identities, in order.
+// Null when a folder does not exist.
+function checkFolders(
+  location: PersonalHostLocation,
+  platform: NodeJS.Platform,
+): FoldersChecked | null {
+  const identities: string[] = [];
   for (const folder of location.folders) {
     let stats: BigIntStats;
     try {
@@ -217,14 +230,15 @@ function checkFolders(location: PersonalHostLocation, platform: NodeJS.Platform)
     if (!stats.isDirectory()) return refused('folder');
     const owned = checkOwnership(stats, platform);
     if (!owned.ok) return owned;
+    identities.push(identityOf(stats));
   }
-  return passed;
+  return { ok: true, identities: identities.join('/') };
 }
 
 type ReadText =
   | { readonly state: 'missing' }
   | { readonly state: 'refused'; readonly reason: PersonalHostRefusal }
-  | { readonly state: 'read'; readonly text: string };
+  | { readonly state: 'read'; readonly text: string; readonly identity: string };
 
 // The record's text: a regular file, not a link, the same file that was opened, at most the
 // record limit, in UTF-8.
@@ -263,6 +277,7 @@ function readRecordText(file: string, platform: NodeJS.Platform): ReadText {
       return {
         state: 'read',
         text: new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, length)),
+        identity: identityOf(opened),
       };
     } catch {
       return { state: 'refused', reason: 'malformed' };
@@ -320,9 +335,27 @@ function parseRecord(text: string): PersonalHostRecord {
   };
 }
 
+// Whether the folders and the record are still the entries that were checked and read: a folder
+// replaced by a link, or by another folder, while the record was looked up or read is caught here.
+function unchangedSince(
+  location: PersonalHostLocation,
+  platform: NodeJS.Platform,
+  folders: string,
+  record: string,
+): boolean {
+  const again = checkFolders(location, platform);
+  if (again === null || !again.ok || again.identities !== folders) return false;
+  try {
+    const entry = lstatSync(location.file, { bigint: true });
+    return !entry.isSymbolicLink() && entry.isFile() && identityOf(entry) === record;
+  } catch {
+    return false;
+  }
+}
+
 // The state of the mark at the place. The CI predicate comes first: in a CI run nothing is read.
-// A missing, unreadable, malformed or differently bound record, a link and a folder that is not a
-// real folder at the expected place are no mark.
+// A missing, unreadable, malformed or differently bound record, a link, a folder that is not a
+// real folder at the expected place, and a place that changed while it was read are no mark.
 export function inspectPersonalHost(
   place: PersonalHostPlace = processPlace(),
 ): PersonalHostReading {
@@ -336,6 +369,8 @@ export function inspectPersonalHost(
   const read = readRecordText(file, place.platform);
   if (read.state === 'missing') return { state: 'missing', file };
   if (read.state === 'refused') return { state: 'refused', file, reason: read.reason };
+  if (!unchangedSince(location, place.platform, folders.identities, read.identity))
+    return { state: 'refused', file, reason: 'changed' };
   let record: PersonalHostRecord;
   try {
     record = parseRecord(read.text);

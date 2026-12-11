@@ -3,6 +3,8 @@
 // refusal and its permitted twin, differing in one condition. Every name, model and key is
 // invented.
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -21,6 +23,7 @@ import {
   runJob,
 } from '../src/index.ts';
 import type {
+  AttemptRequest,
   DispatchRequest,
   ModelProfile,
   PersonalHostAllowance,
@@ -31,11 +34,14 @@ import type {
 import { report } from '../src/types.ts';
 import {
   catalog,
+  claudeStatus,
   config,
   EXECUTABLE,
   fixtureCodexProvider,
   launcher,
   profile,
+  ran,
+  WORKDIR,
 } from './support/fixtures.ts';
 import { answer, context, ended, job, scripted } from './support/jobs.ts';
 import type { Script } from './support/jobs.ts';
@@ -46,7 +52,16 @@ import {
   personalHost,
   writeMark,
 } from './support/personal-host.ts';
-import { bound } from './support/view.ts';
+import { bound, releaseFor } from './support/view.ts';
+
+const attemptRequest = (): AttemptRequest => ({
+  operation: 'review',
+  model: 'example-claude-large',
+  effort: 'high',
+  prompt: 'Review the change.',
+  credential: null,
+  release: releaseFor(WORKDIR),
+});
 
 const notPersonal = (error: unknown) =>
   error instanceof RouterRefusal && error.code === 'subscription_not_personal';
@@ -516,4 +531,75 @@ test('a mark with an id outside the id form is malformed: no allowance at all', 
   const place = freshPlace();
   writeMark(place, JSON.stringify(record({ subscription: ['openai', 'google'] })));
   assert.equal(coversSubscription(readPersonalHost(place), 'google'), true);
+});
+
+// ---- Round 1 of the review: the options and the place cannot change under the router ----
+
+test('a Claude adapter built for API billing stays API-billed when the caller changes its options', async () => {
+  const options = {
+    billing: 'api' as 'api' | 'subscription',
+    executable: EXECUTABLE,
+    environment: {},
+    launch: launcher([]).launch,
+    maxBudgetUsd: 1,
+    personalHost: null,
+  };
+  const recorded = launcher([]);
+  options.launch = recorded.launch;
+  const adapter = claudeCliProvider(options);
+  options.billing = 'subscription';
+  const answer = await adapter.attempt(attemptRequest());
+  assert.equal(answer.outcome, 'authentication_failed');
+  assert.deepEqual(recorded.commands, []);
+  assert.equal(adapter.billing, 'api');
+  // Twin: an adapter built for the subscription on a host that allows it starts the client's
+  // authentication check for the same request.
+  const allowed = launcher([ran(JSON.stringify(claudeStatus.subscription)), ran('')]);
+  const subscription = claudeCliProvider({
+    ...options,
+    billing: 'subscription',
+    launch: allowed.launch,
+    personalHost: personalHost(['anthropic']),
+  });
+  await subscription.attempt(attemptRequest());
+  assert.ok(allowed.commands[0]?.args.includes('auth'));
+});
+
+test('a folder replaced by a link while the record is looked up is no mark', (t) => {
+  const elsewhere = markedPlace();
+  const place = freshPlace();
+  const location = personalHostLocation(place)!;
+  const host = location.folders.at(-1)!;
+  mkdirSync(host, { recursive: true, mode: 0o700 });
+  // The CommonJS face of the module, whose functions the ESM bindings follow after a sync.
+  const writable = fs as { lstatSync: typeof fs.lstatSync };
+  const original = fs.lstatSync;
+  let swapped = false;
+  // Between the folder check and the record's look-up, the checked empty folder becomes a link to
+  // a folder that holds a valid record.
+  writable.lstatSync = ((path: fs.PathLike, ...rest: unknown[]) => {
+    if (!swapped && String(path) === location.file) {
+      swapped = true;
+      rmSync(host, { recursive: true });
+      symlinkSync(
+        join(personalHostLocation(elsewhere)!.file, '..'),
+        host,
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+    }
+    return (original as (...args: unknown[]) => unknown)(path, ...rest);
+  }) as typeof fs.lstatSync;
+  syncBuiltinESMExports();
+  t.after(() => {
+    writable.lstatSync = original;
+    syncBuiltinESMExports();
+  });
+  assert.equal(reading(place), 'refused:changed');
+  assert.ok(swapped);
+  writable.lstatSync = original;
+  syncBuiltinESMExports();
+  // Twin: the same place with its own valid record and nothing replaced.
+  rmSync(host, { recursive: true });
+  writeMark(place, markText());
+  assert.equal(reading(place), 'marked');
 });

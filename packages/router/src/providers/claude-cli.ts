@@ -316,7 +316,13 @@ export function claudeDiagnostic(
 // The Claude CLI under one billing: API billing on the configured key, or the subscription.
 // Before any inference `auth status` must show exactly that billing; otherwise nothing runs.
 // Every report carries the early-rejection statement and the diagnostic of the attempt.
-export function claudeCliProvider(options: ClaudeCliOptions): ProviderAdapter {
+export function claudeCliProvider(given: ClaudeCliOptions): ProviderAdapter {
+  // The options as they were at construction: the checks below and every attempt read this copy,
+  // so a caller that changes its own object afterwards (its billing, above all) changes nothing.
+  const options: ClaudeCliOptions = Object.freeze({
+    ...given,
+    environment: Object.freeze({ ...given.environment }),
+  });
   const invalid = (reason: string) => new TypeError(`claude-cli: ${reason}`);
   if (options.billing !== 'api' && options.billing !== 'subscription') throw invalid('billing');
   if (options.billing === 'subscription' && !coversSubscription(options.personalHost, PROVIDER))

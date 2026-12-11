@@ -43,16 +43,57 @@ function markLocation(host: Host): PersonalHostLocation {
   return location;
 }
 
-// Writes the record under a temporary name in its folder, then renames it into place.
-function writeRecord(file: string, text: string): void {
+const identityOf = (path: string): string => {
+  const stats = lstatSync(path, { bigint: true });
+  return `${stats.dev}:${stats.ino}:${stats.isSymbolicLink() ? 'link' : stats.isFile() ? 'file' : 'other'}`;
+};
+
+// The folders on the way to the mark, each a real folder and not a link, by identity; null when
+// one does not exist. A link or another entry refuses: nothing is written or removed through it.
+function realFolders(location: PersonalHostLocation): string | null {
+  const identities: string[] = [];
+  for (const folder of location.folders) {
+    let stats;
+    try {
+      stats = lstatSync(folder);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+      throw error;
+    }
+    if (stats.isSymbolicLink() || !stats.isDirectory())
+      throw new CliRefusal(
+        'mark_place_refused',
+        'a folder on the way to the mark is a link or no folder; nothing was written or removed',
+      );
+    identities.push(identityOf(folder));
+  }
+  return identities.join('/');
+}
+
+// Writes the record under a temporary name in its folder, then renames it into place; the
+// identity of the file it wrote.
+function writeRecord(file: string, text: string): string {
   const temporary = join(dirname(file), `.personal-host.${randomBytes(6).toString('hex')}.tmp`);
   try {
     writeFileSync(temporary, text, { flag: 'wx', mode: 0o600 });
+    const written = identityOf(temporary);
     renameSync(temporary, file);
+    return written;
   } catch {
     throw new CliRefusal('mark_unwritable', 'the mark could not be written at its place');
   } finally {
     rmSync(temporary, { force: true });
+  }
+}
+
+// Removes the record this command wrote, and nothing else: only while the folders are the ones it
+// checked and the entry at the place is still its own file.
+function removeWritten(location: PersonalHostLocation, folders: string, written: string): void {
+  try {
+    if (realFolders(location) === folders && identityOf(location.file) === written)
+      unlinkSync(location.file);
+  } catch {
+    // Left in place: the reader refuses it, and doctor names it.
   }
 }
 
@@ -65,8 +106,11 @@ async function markPersonal(argv: readonly string[], host: Host): Promise<ExitCo
     throw new CliRefusal('host_in_ci', 'a CI run is never a personal host; no mark was written');
   const location = markLocation(host);
   createPrivateFolder(dirname(location.file), host.platform, host.environment);
+  const folders = realFolders(location);
+  if (folders === null)
+    throw new CliRefusal('mark_unwritable', 'the folders of the mark could not be created');
   const record = personalHostRecord(subscription, host.now?.() ?? new Date());
-  writeRecord(location.file, `${JSON.stringify(record, null, 2)}\n`);
+  const written = writeRecord(location.file, `${JSON.stringify(record, null, 2)}\n`);
   const read = inspectPersonalHost(personalHostPlace(host));
   if (
     read.state === 'marked' &&
@@ -85,7 +129,7 @@ async function markPersonal(argv: readonly string[], host: Host): Promise<ExitCo
     );
     return EXIT.passed;
   }
-  rmSync(location.file, { force: true });
+  removeWritten(location, folders, written);
   host.write(
     JSON.stringify({
       command: 'host',
@@ -99,24 +143,26 @@ async function markPersonal(argv: readonly string[], host: Host): Promise<ExitCo
   return EXIT.domainBlocked;
 }
 
-// Removes the mark: the record's own entry, also a link, never what a link points to. A host
-// without a mark stays unmarked.
+// Removes the mark: the record's own entry, also a link, never what a link points to, and never
+// through a folder that is a link. A host without a mark stays unmarked.
 async function unmark(argv: readonly string[], host: Host): Promise<ExitCode> {
   parseOptions(argv, {});
-  const { file } = markLocation(host);
+  const location = markLocation(host);
+  const { file } = location;
   let removed = false;
-  try {
-    if (lstatSync(file).isDirectory())
-      throw new CliRefusal(
-        'mark_not_file',
-        'the place of the mark holds a folder; nothing removed',
-      );
-    unlinkSync(file);
-    removed = true;
-  } catch (error) {
-    if (error instanceof CliRefusal) throw error;
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-  }
+  if (realFolders(location) !== null)
+    try {
+      if (lstatSync(file).isDirectory())
+        throw new CliRefusal(
+          'mark_not_file',
+          'the place of the mark holds a folder; nothing removed',
+        );
+      unlinkSync(file);
+      removed = true;
+    } catch (error) {
+      if (error instanceof CliRefusal) throw error;
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
   host.write(
     JSON.stringify({
       command: 'host',

@@ -2,7 +2,8 @@
 // register on a host with and without the personal-host mark (REQ-SEC-006). No client starts here;
 // every file lies below the test's own folder.
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
+import { dirname } from 'node:path';
 import test from 'node:test';
 import {
   coversSubscription,
@@ -189,4 +190,29 @@ test('a job registers a subscription adapter only for a provider the allowance c
     'openai-agents-api/api',
     'claude-cli/api',
   ]);
+});
+
+test('mark-personal and unmark refuse a folder that is a link, and leave its target untouched', async (t) => {
+  const elsewhere = makeWorld(t);
+  const target = personalHostLocation(personalHostPlace(elsewhere.host))!;
+  const before = readFileSync(target.file, 'utf8');
+  const world = makeWorld(t, { personal: null });
+  const location = personalHostLocation(personalHostPlace(world.host))!;
+  const host = location.folders.at(-1)!;
+  mkdirSync(dirname(host), { recursive: true, mode: 0o700 });
+  symlinkSync(dirname(target.file), host, process.platform === 'win32' ? 'junction' : 'dir');
+  assert.equal(
+    await run(['host', 'mark-personal', '--subscription', 'google'], world.host),
+    EXIT.refused,
+  );
+  assert.equal(lastLine(world).refusal, 'mark_place_refused');
+  assert.equal(await run(['host', 'unmark'], world.host), EXIT.refused);
+  assert.equal(lastLine(world).refusal, 'mark_place_refused');
+  assert.equal(readFileSync(target.file, 'utf8'), before);
+  // Twin: the same host with a real folder there marks and unmarks.
+  rmSync(host, { recursive: true });
+  assert.equal(await run(['host', 'mark-personal', '--subscription', 'google'], world.host), 0);
+  assert.equal(await run(['host', 'unmark'], world.host), EXIT.passed);
+  assert.equal(lastLine(world).removed, true);
+  assert.equal(readFileSync(target.file, 'utf8'), before);
 });
