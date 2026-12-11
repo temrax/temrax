@@ -54,9 +54,10 @@ P, whose read-only tree of the group commit holds none and which installs nothin
   `optionalDependencies`, with a registry version (`7.0.2`, with peers `9.39.1(jiti@2.6.1)`); the
   `packages` section holds that package's entry once, with `resolution: {integrity: <SRI>}`. The
   identity is the importer, the package, the version, the integrity and the launcher's `bin` name
-  (`tsc`, `prettier`, `eslint`). An alias (`npm:`), a `link:`, `file:` or `workspace:` version,
-  another resolution form, a missing or other lockfile (npm, Yarn, another version), or anything
-  outside the subset is `launcher_unknown`, never an empty plan (REQ-VERIFY-003): the required check
+  (`tsc`, `prettier`, `eslint`). An alias to another package (a version that names a package,
+  `typescript@5.9.3`; an `npm:` alias of the same name installs that very package and reads as it),
+  a `link:`, `file:` or `workspace:` version, another resolution form, a missing or other lockfile
+  (npm, Yarn, another version), or anything outside the subset is `launcher_unknown`, never an empty plan (REQ-VERIFY-003): the required check
   cannot be planned, `describe` is `unavailable`, and the plan blocks. A tool the importer does not
   declare keeps its reason (`compiler_unavailable`, `format_tool_unavailable`,
   `lint_tool_unavailable`).

@@ -52,7 +52,9 @@ class Gap extends Error {
 }
 
 const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
-const plainKey = /^[A-Za-z0-9._/+-][A-Za-z0-9._/@+()-]*$/u;
+// A plain key as pnpm writes it: also a package key with a colon (`vendored@file:vendor/vendored`,
+// a Git or URL key), never a space, and no flow or block indicator in front.
+const plainKey = /^(?![-?:,[\]{}#&*!|>'"%@`])[^\s'"]+(?<!:)$/u;
 const quotedKey = /^'((?:[^']|'')+)'$/u;
 // A plain value: no indicator in front, no comment, no `: ` inside and no blank at either end.
 const plainValue = /^(?![-?:,[\]{}#&*!|>'"%@`\s])(?:(?!: | #)[^\t\r\n])*(?<![\s:])$/u;
@@ -100,8 +102,16 @@ function linesOf(text: string): Line[] {
       lines.push({ number, indent, key: '-', value: body.slice(2) });
       return;
     }
-    // The key ends at the first `:` that a quoted key does not hold.
-    const end = body.startsWith("'") ? body.indexOf("':", 1) + 1 : body.indexOf(':');
+    // A quoted key ends at its closing quote; a plain one, as YAML reads it, at the first `: ` or at
+    // the colon that ends the line, so a colon inside it (`name@file:folder`) stays in the key.
+    const separator = body.indexOf(': ');
+    const end = body.startsWith("'")
+      ? body.indexOf("':", 1) + 1
+      : separator >= 0
+        ? separator
+        : body.endsWith(':')
+          ? body.length - 1
+          : -1;
     if (end <= 0 || body[end] !== ':') throw new Gap('syntax', number);
     const key = keyOf(body.slice(0, end), number);
     const rest = body.slice(end + 1);
