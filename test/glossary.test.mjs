@@ -203,6 +203,8 @@ const identifiers = [
   'REQUEST_CHANGES',
   'would_merge',
   'would_block',
+  'evidence_pending',
+  'stopped',
   'passed',
   'failed',
   'blocker',
