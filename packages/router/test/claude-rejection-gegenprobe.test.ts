@@ -8,6 +8,13 @@
 //     synthetic assistant error messages, and the final `result`; anything else makes it `false`;
 //   - usage on the result is absent or zero (valid counters, all zero, cache counters included).
 //
+// The usage rule (M1.A1d, after capture V1): the counters the usage reader knows (input, output, the
+// cache reads and writes, and the two write tiers below `cache_creation`) must be counts when present,
+// and `cache_creation` an object. Every other numeric leaf, at any depth, is a counter and must be a
+// whole number of zero or more; zero only when all counters are zero. Other strings, null and
+// booleans are labels and carry no evidence of work, except a string made only of decimal digits,
+// which is a count written as text and makes the usage invalid.
+//
 // The real adapter runs against a fixture launcher: no process, no network.
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -40,6 +47,21 @@ const RESULT = (usage?: unknown) => ({
   ...(usage === undefined ? {} : { usage }),
 });
 const ZERO = { input_tokens: 0, output_tokens: 0 };
+// The usage field of capture V1 (the client's billing rejection before inference), with neutral
+// label values: nine counters at zero, three string labels and a null.
+const V1_USAGE = {
+  input_tokens: 0,
+  output_tokens: 0,
+  cache_creation_input_tokens: 0,
+  cache_read_input_tokens: 0,
+  output_tokens_details: { thinking_tokens: 0 },
+  server_tool_use: { web_search_requests: 0, web_fetch_requests: 0 },
+  cache_creation: { ephemeral_1h_input_tokens: 0, ephemeral_5m_input_tokens: 0 },
+  service_tier: 'example-tier',
+  inference_geo: 'example-region',
+  speed: 'example-speed',
+  fallback_credit: null,
+};
 
 interface Row {
   readonly name: string;
@@ -125,13 +147,13 @@ const ROWS: readonly Row[] = [
   },
   // Round 1: every counter the usage field carries must be valid, not only the token counters.
   {
-    name: 'zero tokens and a nested counter that is no count',
+    name: 'zero tokens and a nested label that is no digit string',
     events: [
       SYSTEM,
       SYNTHETIC('billing_error'),
       RESULT({ ...ZERO, server_tool_use: { web_search_requests: 'unreadable' } }),
     ],
-    expected: false,
+    expected: true,
   },
   {
     name: 'zero tokens and a negative nested counter',
@@ -161,9 +183,117 @@ const ROWS: readonly Row[] = [
     expected: false,
   },
   {
-    name: 'zero tokens and a top-level value that is no count',
+    name: 'zero tokens and a boolean label',
     events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, iterations: true })],
+    expected: true,
+  },
+  // M1.A1d: the shape of capture V1, with neutral label values.
+  {
+    name: 'the V1 shape: nine zero counters, three string labels and a null',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT(V1_USAGE)],
+    expected: true,
+  },
+  {
+    name: 'the V1 shape with one nested counter above zero',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...V1_USAGE, server_tool_use: { web_search_requests: 1, web_fetch_requests: 0 } }),
+    ],
     expected: false,
+  },
+  {
+    name: 'zero tokens and a label made only of decimal digits',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, speed: '12' })],
+    expected: false,
+  },
+  {
+    name: 'zero tokens and a nested digit string',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, server_tool_use: { web_search_requests: '0' } }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'zero tokens and a label of letters',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, speed: 'standard' })],
+    expected: true,
+  },
+  {
+    name: 'zero tokens and a top-level fraction',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, fallback_credit: 0.5 })],
+    expected: false,
+  },
+  {
+    name: 'zero tokens and a null label alone',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, fallback_credit: null })],
+    expected: true,
+  },
+  {
+    name: 'zero tokens and the same field as a count above zero',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, fallback_credit: 3 })],
+    expected: false,
+  },
+  // The counters the reader knows are never labels.
+  {
+    name: 'a known cache counter as a string of letters',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, cache_read_input_tokens: 'unreadable' }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'a known cache counter as null',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, cache_creation_input_tokens: null }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'twin: both known cache counters at zero',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 }),
+    ],
+    expected: true,
+  },
+  {
+    name: 'the write tiers as a string',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, cache_creation: 'unreadable' })],
+    expected: false,
+  },
+  {
+    name: 'the write tiers as null',
+    events: [SYSTEM, SYNTHETIC('billing_error'), RESULT({ ...ZERO, cache_creation: null })],
+    expected: false,
+  },
+  {
+    name: 'a known write tier as a boolean',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({ ...ZERO, cache_creation: { ephemeral_5m_input_tokens: false } }),
+    ],
+    expected: false,
+  },
+  {
+    name: 'twin: the write tiers at zero beside a label',
+    events: [
+      SYSTEM,
+      SYNTHETIC('billing_error'),
+      RESULT({
+        ...ZERO,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 0, tier: 'x' },
+      }),
+    ],
+    expected: true,
   },
   {
     name: 'zero tokens, zero nested counters and the service tier name',
