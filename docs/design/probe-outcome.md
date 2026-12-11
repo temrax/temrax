@@ -36,6 +36,13 @@ Every report of the Claude adapter carries two in-memory fields; neither is writ
   absent or zero. The event check is an allow-list: `system` events, the client's own synthetic
   assistant error messages (model `<synthetic>`, a structured error code, text content only), and
   one final `result`. Anything else, an unlisted kind included, makes it `false`.
+- The usage is zero when every counter is a count and all are zero, cache counters included. The
+  counters the usage reader knows (input, output, cache reads and writes, and the two write tiers
+  below `cache_creation`) must be counts when present, and `cache_creation` an object. Every other
+  numeric leaf at any depth is a counter too. Other strings, null and booleans are labels (the
+  client sends a service tier, a region, a speed and an absent credit beside the counters) and
+  carry no evidence of work; a string made only of decimal digits is a count written as text and
+  makes the usage invalid (M1.A1d, after capture V1).
 - `diagnostic` holds closed values only (`PROBE_DIAGNOSTIC`): `authentication`, `run`, `exit`,
   `errorCode`, `progress`, `usage`. An error code outside the list is `other`, which never
   establishes a billing reason. No text, path, session id or token of the client is copied.
