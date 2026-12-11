@@ -1,0 +1,1 @@
+{"authorizer":{"profile":null,"role":"architect"},"criteria":[],"kind":"contract-head","package":"M2.O13","previous":null,"protective":false,"revision":1,"risks":[],"schemaVersion":2,"scope":["docs/design/","docs/glossary.md","packages/cli/test/","packages/observer/"],"surfaces":[]}
