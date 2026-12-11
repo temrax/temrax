@@ -35,6 +35,7 @@ import {
 } from '@temrax/schema/router-job-record';
 import { createHash } from 'node:crypto';
 import {
+  attemptBillingsOf,
   attributeUsage,
   claudeTranscriptSource,
   codexRolloutSource,
@@ -43,9 +44,11 @@ import {
   routerJobRecordSource,
   routerProbeGateSource,
   routerResultSource,
+  routerResultSourceFor,
   TelemetryRecordRefusal,
   verifyResultSource,
 } from '@temrax/telemetry';
+import type { AttemptBilling } from '@temrax/telemetry';
 import type { Host } from './host.ts';
 import { choice, parseOptions, requiredValue } from './options.ts';
 import type { ParsedOptions } from './options.ts';
@@ -604,8 +607,14 @@ function readJobRecordFiles(request: ObserveRequest, collected: Collected): JobR
 }
 
 /** The result digests that a readable job record names: their inferred probe-gate gap is not read. */
-function coveredResults(files: readonly JobRecordFile[]): ReadonlySet<string> {
-  return new Set(files.flatMap(({ job }) => (job?.result == null ? [] : [job.result])));
+// The results whose job record is read, each with its attempts' billing as the record keeps them
+// (null for a record without attempts).
+function coveredResults(
+  files: readonly JobRecordFile[],
+): ReadonlyMap<string, readonly AttemptBilling[] | null> {
+  return new Map(
+    files.flatMap(({ job }) => (job?.result == null ? [] : [[job.result, attemptBillingsOf(job)]])),
+  );
 }
 
 // Job records go with their result: journaled with the delivery the result was journaled with, or
@@ -639,7 +648,10 @@ function readJobRecords(
 // Router results: a result of another format is one gap of the result source; its probe gates are
 // not known. A result whose job record is read has its probe calls there, so its probe gates are not
 // inferred again.
-const routerResults = (request: ObserveRequest, covered: ReadonlySet<string>): ResultKind => ({
+const routerResults = (
+  request: ObserveRequest,
+  covered: ReadonlyMap<string, readonly AttemptBilling[] | null>,
+): ResultKind => ({
   roots: request.routerResults,
   file: RESULT_FILE,
   bytes: RESULT_BYTES,
@@ -653,11 +665,12 @@ const routerResults = (request: ObserveRequest, covered: ReadonlySet<string>): R
       throw error;
     }
   },
+  // With its job record, each attempt's events carry the billing the record keeps.
   sources: (readable, digest) =>
     !readable
       ? [routerResultSource]
       : covered.has(digest)
-        ? [routerResultSource]
+        ? [routerResultSourceFor(covered.get(digest) ?? null)]
         : [routerResultSource, routerProbeGateSource],
 });
 

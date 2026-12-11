@@ -7,6 +7,7 @@ import {
   type RouterJobRecord,
 } from '@temrax/schema/router-job-record';
 import { eventLine, gapLine, type RecordFrame } from './event-line.ts';
+import type { AttemptBilling } from './router-result.ts';
 import { readJsonObject, schemaVersionOf, sha256, TelemetryRecordRefusal } from './record.ts';
 
 const adapter = 'router-job-record';
@@ -76,6 +77,16 @@ function probeLines(frame: RecordFrame, probe: JobRecordProbe, index: number): s
       }),
     );
   return lines;
+}
+
+/**
+ * Each attempt's channel and billing as the record keeps them, which the result's own events cannot
+ * know (result version 1 records the requested route only); null for a record without attempts.
+ */
+export function attemptBillingsOf(job: RouterJobRecord): readonly AttemptBilling[] | null {
+  return job.attempts === undefined
+    ? null
+    : job.attempts.map(({ channel, billing }) => ({ channel, billing }));
 }
 
 /**
