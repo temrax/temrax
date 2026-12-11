@@ -9,6 +9,9 @@
     "kind": {
       "const": "router-job-record"
     },
+    "job": {
+      "$ref": "#/$defs/identifier"
+    },
     "result": {
       "anyOf": [
         {
@@ -67,6 +70,7 @@
   "required": [
     "schemaVersion",
     "kind",
+    "job",
     "result",
     "readConfinement",
     "probes",

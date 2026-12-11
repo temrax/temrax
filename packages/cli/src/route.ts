@@ -242,6 +242,7 @@ function summary(
 // the result. `route` and `review run` share it, so both give one form. It answers the file, or null
 // when the record could not be written; the job's result and exit stay as they are (claim 7).
 export function writeJobRecordOf(
+  jobId: string,
   resultFile: string,
   resultText: string,
   named: string | null,
@@ -254,6 +255,7 @@ export function writeJobRecordOf(
 ): { readonly file: string | null; readonly record: RouterJobRecord } {
   // Each field by name: a caller may hand over its whole job run, whose own `result` is no digest.
   const record = jobRecord({
+    job: jobId,
     result: resultDigest(resultText),
     readConfinement,
     probes: job.probes,
@@ -321,6 +323,7 @@ export async function route(argv: readonly string[], host: Host): Promise<ExitCo
     answerWritten = true;
   }
   const written = writeJobRecordOf(
+    result.job,
     request.resultFile,
     resultText,
     request.probeRecordFile,

@@ -28,6 +28,7 @@ const PROBE = {
 const RECORD = {
   schemaVersion: 2,
   kind: 'router-job-record',
+  job: 'example-job-1',
   result: 'e'.repeat(64),
   readConfinement: 'strict',
   probes: [PROBE],
@@ -101,6 +102,7 @@ test('version 1, the probe record written before the record had a schema, is an 
 test('each invalid twin is refused: a field the schema does not know, a wrong kind or value, an open text', () => {
   const twins: readonly unknown[] = [
     { ...RECORD, kind: 'probe-record' },
+    { ...RECORD, job: 'an example job' },
     { ...RECORD, result: 'E'.repeat(64) },
     { ...RECORD, readConfinement: 'loose' },
     { ...RECORD, extra: 1 },

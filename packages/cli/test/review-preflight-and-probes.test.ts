@@ -41,6 +41,7 @@ test(
 
 interface ProbeRecord {
   readonly schemaVersion: number;
+  readonly job: string;
   readonly result: string | null;
   readonly readConfinement: string;
   readonly probes: readonly {
@@ -90,6 +91,7 @@ test(
     assert.deepEqual(Object.keys(record), [
       'schemaVersion',
       'kind',
+      'job',
       'result',
       'readConfinement',
       'probes',
@@ -244,8 +246,9 @@ test(
         EXIT.passed,
         confinement,
       );
-      const { result: routeResult, ...route } = probeRecordOf(fromRoute);
-      const { result: reviewResult, ...review } = probeRecordOf(fromReview);
+      const { result: routeResult, job: routeJob, ...route } = probeRecordOf(fromRoute);
+      const { result: reviewResult, job: reviewJob, ...review } = probeRecordOf(fromReview);
+      assert.notEqual(reviewJob, routeJob);
       assert.deepEqual(Object.keys(review), Object.keys(route));
       assert.deepEqual(review, route);
       // Each names its own job's result.

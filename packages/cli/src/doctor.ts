@@ -1019,7 +1019,8 @@ function writeDoctorJobRecord(
   probes: readonly JobProbeEntry[],
   keyFileLeftOut: boolean,
 ): string | null {
-  const folder = join(state, 'job-records', `doctor-${randomUUID()}`);
+  const job = randomUUID();
+  const folder = join(state, 'job-records', `doctor-${job}`);
   try {
     mkdirSync(folder, { recursive: true });
   } catch {
@@ -1027,6 +1028,7 @@ function writeDoctorJobRecord(
   }
   const file = join(folder, JOB_RECORD_FILE);
   const record = jobRecord({
+    job,
     result: null,
     readConfinement: 'strict',
     probes,

@@ -506,7 +506,8 @@ async function probeRun(
     trace,
     outcome,
     diagnostic: closedDiagnostic(report.diagnostic),
-    call: { usage: report.usage },
+    // A report that says no model call started records none.
+    call: report.modelCall === false ? null : { usage: report.usage },
   };
 }
 

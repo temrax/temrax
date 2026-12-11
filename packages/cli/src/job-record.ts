@@ -85,6 +85,8 @@ export function recordProbe(entry: JobProbeEntry): JobRecordProbe {
 }
 
 export interface JobRecordInput {
+  // The job's id (its result's `job`), or one drawn for `doctor`'s run.
+  readonly job: string;
   // The digest of the job's result file, or null for probes without one (`doctor`).
   readonly result: string | null;
   readonly readConfinement: ReadConfinement;
@@ -98,6 +100,7 @@ export function jobRecord(input: JobRecordInput): RouterJobRecord {
   return {
     schemaVersion: 2,
     kind: 'router-job-record',
+    job: input.job,
     result: input.result,
     readConfinement: input.readConfinement,
     probes: input.probes.map(recordProbe),

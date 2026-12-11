@@ -145,6 +145,7 @@ test('diagnostic: a completed run, another error code, an unknown code and an un
 test('diagnostic: an attempt that never reached the run names the authentication check only', async () => {
   const mismatch = await attempt([ran(JSON.stringify(claudeStatus.subscription))]);
   assert.equal(mismatch.launches, 1);
+  assert.equal(mismatch.reported.modelCall, false);
   assert.equal(mismatch.reported.rejectedBeforeInference, false);
   assert.deepEqual(mismatch.reported.diagnostic, { authentication: 'mismatch', ...NOT_RUN });
   const before = [
@@ -155,6 +156,7 @@ test('diagnostic: an attempt that never reached the run names the authentication
     await attempt([ran('', { aborted: true, code: null })]),
   ];
   for (const { reported } of before) {
+    assert.equal(reported.modelCall, false);
     assert.equal(reported.rejectedBeforeInference, false);
     assert.deepEqual(reported.diagnostic, { authentication: 'not_run', ...NOT_RUN });
   }
@@ -215,4 +217,12 @@ test('usage forms: absent, zero, positive, invalid, unknown', () => {
     { input_tokens: 0, output_tokens: 0, speed: 'fast' },
   ])
     assert.equal(usageForm(result(invalid)), 'invalid', JSON.stringify(invalid));
+});
+
+test('a report says whether a model call started: the run that started, yes; one that did not start, no', async () => {
+  assert.equal((await attempt([status, ran(CLEAN, { code: 1 })])).reported.modelCall, true);
+  assert.equal(
+    (await attempt([status, ran('', { started: false, code: null })])).reported.modelCall,
+    false,
+  );
 });

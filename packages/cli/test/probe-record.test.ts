@@ -25,6 +25,7 @@ import { jobRecord, jobRecordText } from '../src/job-record.ts';
 const recordText = (entries: readonly ProbeEntry[]) =>
   jobRecordText(
     jobRecord({
+      job: 'example-job-1',
       result: null,
       readConfinement: 'strict',
       probes: entries,
@@ -319,6 +320,7 @@ test('the job record names the read profile and each probe, and holds no path or
   assert.deepEqual(Object.keys(record), [
     'schemaVersion',
     'kind',
+    'job',
     'result',
     'readConfinement',
     'probes',

@@ -26,6 +26,7 @@ import { jobRecord, jobRecordText } from '../src/job-record.ts';
 const recordText = (entries: readonly ProbeEntry[]) =>
   jobRecordText(
     jobRecord({
+      job: 'example-job-1',
       result: null,
       readConfinement: 'strict',
       probes: entries,
@@ -319,4 +320,30 @@ test('A1-5: a probe that throws writes its failed entry, keeps the checkout of a
     );
     assert.equal(readdirSync(checkouts).length, kind === 'unconfirmed' ? 1 : 0, kind);
   }
+});
+
+test('a probe whose adapter started no model call records no call; its twin with the run records the call', async (t) => {
+  // An effort the Claude CLI does not take: the adapter refuses before any launch.
+  const refused = launcher([]);
+  const adapter = claudeCliProvider({
+    billing: 'api',
+    executable: EXECUTABLE,
+    environment: { PATH: '/usr/bin' },
+    launch: refused.launch,
+    maxBudgetUsd: 1,
+  });
+  const { input, profiles } = probeInput(folder(t), adapter, {
+    profiles: [{ ...anthropicPrimary, effort: 'unknown-effort' }],
+  });
+  const entries: ProbeEntry[] = [];
+  await profileProbe(input, (entry) => entries.push(entry))({
+    adapter: 'claude-cli',
+    billing: 'api',
+    profiles,
+  });
+  assert.equal(refused.commands.length, 0);
+  assert.equal(entries[0]!.call, null);
+  // Twin: the clean rejection ran: a call whose usage the client did not report.
+  const ran = await probeClaude(t, CLEAN);
+  assert.deepEqual(ran.entries[0]!.call, { usage: null });
 });

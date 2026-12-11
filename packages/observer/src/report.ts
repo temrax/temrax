@@ -27,6 +27,7 @@ import type {
   DeliveryAnalysis,
   SharedPart,
 } from './analysis.ts';
+import { supersededProbeGates } from './analysis.ts';
 import type { CollectStatus } from './collector.ts';
 import { namespaceFolder, streamLayout } from './layout.ts';
 import { readJournalLines, readReportInput } from './report-input.ts';
@@ -382,7 +383,9 @@ function readEvents(lines: readonly string[]): ObserverEvent[] {
       if (!(error instanceof ObserverEventRefusal)) throw error;
     }
   }
-  return [...events.values()];
+  // A probe-gate gap a job record replaced is no gap any more.
+  const superseded = supersededProbeGates([...events.values()]);
+  return [...events.values()].filter((event) => !superseded.has(event.eventId));
 }
 
 /** Builds the report of one stream from its analysis; amounts stay `null` where unknown. */

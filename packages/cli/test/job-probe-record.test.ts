@@ -94,6 +94,7 @@ const ENTRY: JobProbeEntry = {
 const DENY = { leftOut: ['key-file' as const], missing: [] };
 const NONE = { leftOut: [], missing: [] };
 const DIGEST = 'a'.repeat(64);
+const JOB = 'example-job-1';
 const THROWN = [
   {
     kind: 'probe_exception' as const,
@@ -105,6 +106,7 @@ const THROWN = [
 
 test('the job record is version 2 of its own kind, names its result, and its schema reader takes it', () => {
   const record = jobRecord({
+    job: JOB,
     result: DIGEST,
     readConfinement: 'strict',
     probes: [ENTRY],
@@ -115,6 +117,7 @@ test('the job record is version 2 of its own kind, names its result, and its sch
   assert.deepEqual(Object.keys(JSON.parse(text)), [
     'schemaVersion',
     'kind',
+    'job',
     'result',
     'readConfinement',
     'probes',
@@ -132,6 +135,7 @@ test('the job record is version 2 of its own kind, names its result, and its sch
   const bare = parseRouterJobRecord(
     jobRecordText(
       jobRecord({
+        job: JOB,
         result: null,
         readConfinement: 'non-strict',
         probes: [],
@@ -197,6 +201,7 @@ test('the job record goes beside the result unless --probe-record names a file, 
   assert.equal(jobRecordPath(result, null), join(root, 'job-record.json'));
   assert.equal(jobRecordPath(result, join(root, 'named.json')), join(root, 'named.json'));
   const record = jobRecord({
+    job: JOB,
     result: resultDigest('{}\n'),
     readConfinement: 'strict',
     probes: [ENTRY],

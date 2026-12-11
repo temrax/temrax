@@ -619,6 +619,7 @@ function writeProbeRecord(
   readConfinement: ReadConfinement,
 ): string | null {
   return writeJobRecordOf(
+    job.result.job,
     request.resultFile,
     resultText,
     request.probeRecordFile,

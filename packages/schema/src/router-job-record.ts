@@ -77,6 +77,9 @@ export interface JobRecordSide {
 export interface RouterJobRecord {
   readonly schemaVersion: 2;
   readonly kind: 'router-job-record';
+  // The router job's id, as its result names it; `doctor` draws one per run. It makes every record
+  // distinct, so two jobs that recorded the same probes never share their events.
+  readonly job: string;
   // The SHA-256 of the job's `result.json` bytes, or null for probes without a result (`doctor`).
   readonly result: string | null;
   readonly readConfinement: 'strict' | 'non-strict';

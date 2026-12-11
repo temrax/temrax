@@ -293,6 +293,37 @@ interface RouterAttempt {
   readonly operation: 'review' | 'qa' | 'role';
 }
 
+// A job record holds at most this many probes; its probe calls take the places `probe-0` onward.
+const MAXIMUM_PROBES = 64;
+const routerProbeGateId = (digest: string) =>
+  adapterEventId('router-probe-gate', digest, 'gap', 'probe-gate');
+
+/**
+ * The inferred probe-gate gaps a job record has replaced: for each result whose job record gave
+ * events (under the result's digest), the gap `router-probe-gate` inferred for that result. Whether
+ * the record or the result was collected first, the probe calls count once.
+ */
+export function supersededProbeGates(events: readonly ObserverEvent[]): ReadonlySet<string> {
+  const ids = new Set(events.map((event) => event.eventId));
+  const superseded = new Set<string>();
+  for (const outcome of events) {
+    if (outcome.kind !== 'review_outcome' || outcome.source.adapter !== ROUTER) continue;
+    const digest = outcome.payload.result;
+    const recorded = Array.from({ length: MAXIMUM_PROBES }, (_, index) => `probe-${index}`).some(
+      (place) =>
+        [
+          adapterEventId(JOB_RECORD, digest, 'usage', place),
+          adapterEventId(JOB_RECORD, digest, 'gap', `${place}-usage`),
+          adapterEventId(JOB_RECORD, digest, 'cost', `${place}-api-equivalent`),
+          adapterEventId(JOB_RECORD, digest, 'cost', `${place}-amount-paid`),
+          adapterEventId(JOB_RECORD, digest, 'gap', `${place}-cost`),
+        ].some((id) => ids.has(id)),
+    );
+    if (recorded) superseded.add(routerProbeGateId(digest));
+  }
+  return superseded;
+}
+
 // Router calls by their usage event id, paired with the recorded API-equivalent amount through the
 // adapters' event ids: one review outcome per result names the result's digest, under which the
 // result's attempts (`attempt-<n>`) and its job record's probe calls (`probe-<n>`) are found. A
@@ -317,7 +348,12 @@ function routerAttempts(events: readonly ObserverEvent[]): ReadonlyMap<string, R
           id('cost', `${place}-amount-paid`),
           id('gap', `${place}-cost`),
         ].some((known) => byId.has(known));
-        if (usage === undefined && cost === undefined && !known) break;
+        // Attempts are numbered without holes; a probe without a call (a remembered qualification)
+        // leaves its place empty, so the probe places are scanned to the record's limit.
+        if (usage === undefined && cost === undefined && !known) {
+          if (prefix === 'attempt' || index >= MAXIMUM_PROBES - 1) break;
+          continue;
+        }
         if (usage?.kind !== 'usage') continue;
         attempts.set(usage.eventId, {
           usage,
@@ -472,7 +508,10 @@ function spansOf(events: readonly Of<'time_span'>[]) {
  * unattributed and stays beside both cost figures.
  */
 export function analyze(input: AnalysisInput): Analysis {
-  const { events, refused, duplicates, conflicting } = readEvents(input.journalLines);
+  const read = readEvents(input.journalLines);
+  const { refused, duplicates, conflicting } = read;
+  const replacedGates = supersededProbeGates(read.events);
+  const events = read.events.filter((event) => !replacedGates.has(event.eventId));
   const units = attributedUnits(input.attribution);
   const facts = readList(
     input.deliveries,

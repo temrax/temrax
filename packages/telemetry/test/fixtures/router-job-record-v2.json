@@ -1,6 +1,7 @@
 {
   "schemaVersion": 2,
   "kind": "router-job-record",
+  "job": "example-job-1",
   "result": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
   "readConfinement": "strict",
   "probes": [

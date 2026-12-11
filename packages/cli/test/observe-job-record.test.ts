@@ -4,7 +4,7 @@
 // gaps and leave the inferred gap in place; a record whose result is not handed over waits; a
 // record without a result (doctor) is journaled without a delivery.
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -71,6 +71,7 @@ const jobRecord = (result: string | null, probes: readonly object[] = [PROBE]) =
   `${JSON.stringify({
     schemaVersion: 2,
     kind: 'router-job-record',
+    job: randomUUID(),
     result,
     readConfinement: 'strict',
     probes,
@@ -180,4 +181,26 @@ test('a job record whose result is not handed over waits; one without a result (
   assert.deepEqual(gapsOf(report, 'router-probe-gate'), [
     ['probe_gate_cost', 'router-probe-gate', 'cost/missing_cost', 1],
   ]);
+});
+
+test('a result observed before its job record: the later record still replaces the inferred probe-gate gap', async (t) => {
+  const world = makeWorld(t);
+  const project = observed(world, V2);
+  // First run: the result alone; its probe gate is inferred and journaled.
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const first = reportOf(project.repository, last(world));
+  assert.deepEqual(gapsOf(first, 'router-probe-gate'), [
+    ['probe_gate_cost', 'router-probe-gate', 'cost/missing_cost', 1],
+  ]);
+  assert.equal(first.deliveries[0]!.cost.valued, 3);
+  // Second run: the job record arrives; the journal keeps the gap, the report no longer counts it.
+  put(
+    join(project.runs, 'approve'),
+    'job-record.json',
+    jobRecord(digestOf(join(project.runs, 'approve', 'result.json'))),
+  );
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  const second = reportOf(project.repository, last(world));
+  assert.deepEqual(gapsOf(second, 'router-probe-gate'), []);
+  assert.equal(second.deliveries[0]!.cost.valued, 4);
 });

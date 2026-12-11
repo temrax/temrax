@@ -269,3 +269,14 @@ test('claim 20: free text a record keeps (a probe exception, a key gap message) 
   assert.ok(lines.length > 0);
   for (const line of lines) for (const canary of canaries) assert.ok(!line.includes(canary));
 });
+
+test('two runs without a result that recorded the same probes keep distinct events: each record names its job', () => {
+  const record = fixtureObject(V2);
+  const first = { ...record, result: null, job: 'example-job-2' };
+  const second = { ...first, job: 'example-job-3' };
+  const ids = (value: object) => eventsOf(read(value)).map((event) => event.eventId);
+  assert.equal(ids(first).length, ids(second).length);
+  assert.ok(ids(first).every((id) => !ids(second).includes(id)));
+  // Twin: the same record read again keeps its ids.
+  assert.deepEqual(ids(first), ids({ ...first }));
+});
