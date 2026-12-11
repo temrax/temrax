@@ -50,7 +50,10 @@ function originalPayload(event: ObserverEvent) {
 }
 
 /** Preserve the original canonical form for existing disclosure IDs. */
-export function comparableContent(event: ObserverEvent, version = event.schemaVersion): string {
+export function comparableContent(
+  event: ObserverEvent,
+  version: ObserverEvent['schemaVersion'] = event.schemaVersion,
+): string {
   return canonical({
     ...event,
     schemaVersion: null,
