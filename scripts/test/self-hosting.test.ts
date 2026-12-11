@@ -47,11 +47,12 @@ const QUEUE_GATE_SHADOW = '.github/workflows/queue-gate-shadow.yml';
  * names a new protected file first (row M7.5p named the confirmation's schema, which row M7.5a
  * added; row M7.6p named the two manifests of the queue run's verify jobs, which row M7.6a2 added;
  * row M7.6bp named the queue run's history index and its artifact manifest, which row M7.6b added;
- * row M1.A1cp named the router job record's schema, which row M1.A1c2 added).
+ * row M1.A1cp named the router job record's schema, which row M1.A1c2 added; row M1.S1p names the
+ * configuration schema of version 6, which row M1.S1a adds).
  * Each is named and must not exist yet, so the pull request that adds the file also empties this
  * list.
  */
-const PENDING_PATHS: readonly string[] = [];
+const PENDING_PATHS: readonly string[] = ['packages/schema/config-v6.schema.json'];
 
 test('the pin record names a pin tag outside the release tags and a full commit', () => {
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
