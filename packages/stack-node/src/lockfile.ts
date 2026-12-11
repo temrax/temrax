@@ -56,8 +56,9 @@ const exactUtf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 // a Git or URL key), never a space, and no flow or block indicator in front.
 const plainKey = /^(?![-?:,[\]{}#&*!|>'"%@`])[^\s'"]+(?<!:)$/u;
 const quotedKey = /^'((?:[^']|'')+)'$/u;
-// A plain value: no indicator in front, no comment, no `: ` inside and no blank at either end.
-const plainValue = /^(?![-?:,[\]{}#&*!|>'"%@`\s])(?:(?!: | #)[^\t\r\n])*(?<![\s:])$/u;
+// A plain value: not empty (YAML reads `key: ` as null), no indicator in front, no comment, no `: `
+// inside and no blank at either end.
+const plainValue = /^(?![-?:,[\]{}#&*!|>'"%@`\s])(?:(?!: | #)[^\t\r\n])+(?<![\s:])$/u;
 const quotedValue = /^'((?:[^'\r\n]|'')*)'$/u;
 const integrity = /^sha(?:256|384|512)-[A-Za-z0-9+/]+={0,2}$/u;
 const dependencyKinds = new Set(['dependencies', 'devDependencies', 'optionalDependencies']);

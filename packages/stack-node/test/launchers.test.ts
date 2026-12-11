@@ -331,6 +331,10 @@ test('the run binds a planned tool only to the installed package the plan names;
 test('review round 1: a specifier outside the form, a bin string, another importer record bind nothing', (t) => {
   // A specifier outside the value form makes the lockfile unknown; its twins read.
   const base = written();
+  // Review round 2: an empty plain value, which YAML reads as null; its twin, an empty quoted one.
+  assert.equal(gap(base.replace('specifier: 7.0.2', 'specifier: ')), 'syntax');
+  assert.equal(gap(base.replace('version: 7.0.2', 'version: ')), 'syntax');
+  assert.equal(gap(base.replace('specifier: 7.0.2', "specifier: ''")), 'read');
   for (const value of ['*missing', '{ a: b }', '[7.0.2]', '&anchor 7.0.2'])
     assert.equal(gap(base.replace('specifier: 7.0.2', `specifier: ${value}`)), 'syntax', value);
   for (const value of ['^7.0.2', "'>=7.0.0 <8.0.0'", "'catalog:'"])
