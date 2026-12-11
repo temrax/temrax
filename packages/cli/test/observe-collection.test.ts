@@ -348,7 +348,13 @@ test('a project folder that is a file system root reads the records below it', a
   removeWorktree(project);
   const root = parse(world.root).root;
   assert.equal(await run(args(project, ['--project-folder', root]), world.host), EXIT.passed);
-  assert.equal(reportOf(project.repository, last(world)).run!.sources[0]!.read, 1);
+  // Every record below the root is the project's: the removed worktree's, and on a POSIX host also
+  // the other fixture's, which records a folder below `/`. Without the root as project folder none.
+  const report = reportOf(project.repository, last(world));
+  assert.ok(report.run!.sources[0]!.read >= 1);
+  assert.ok(report.figures.unattributed.valued >= 2);
+  assert.equal(await run(args(project), world.host), EXIT.passed);
+  assert.equal(reportOf(project.repository, last(world)).run!.sources[0]!.read, 0);
 });
 
 test('the previous collection advances when a run appends nothing; a busy run counts its inbox', async (t) => {
