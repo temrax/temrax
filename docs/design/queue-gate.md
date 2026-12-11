@@ -726,7 +726,9 @@ base and builds the half of steps 1 to 3 that is not the command's
   in its steps, line and exits, with the two additions below that apply in both stages. The stage
   check of the `gate` record (`gate_required_unsupported`, `gate_not_observing`) stays in both
   paths: under a required queue gate the local gate is preliminary and decides nothing locally, so
-  its own record stays `observing`.
+  its own record stays `observing`. The raise keeps it there and sets only the `queue-gate` record
+  to `required` ([record 0011](../architecture/adr/0011-operating-modes-and-gate.md), decision 4: the
+  local check is a preliminary check where the server's check binds).
 - **The pin check under `required`.** After today's pin check (`pin_unknown`), the judging pin's
   commit must hold `packages/gate/src/preliminary.ts`, the file row M7.7a2 added together with
   `temrax gate --preliminary`, as a regular file. The launcher asks Git for the path at the pinned
@@ -738,15 +740,23 @@ base and builds the half of steps 1 to 3 that is not the command's
   the pinned `temrax gate --preliminary --vcs github` runs with an argument list the launcher
   builds: the same as the plain gate's without `--green`. The plain gate never runs under
   `required`. The last line of its output counts only as the canonical JSON text of its value, as
-  the CLI writes it, and only as the answer to this question: `command: gate`, `mode: preliminary`,
-  the exit it names equal to the process's, and the pull request, base, head and `queueGate:
-required` the ones the launcher asked about. Exit 0 with `state: evidence_pending` goes on. Every
-  other answer stops: the launcher's line is `launcher: stopped` with `stop: {step: preliminary,
-exit, state, reasons, pending, refusal}` copied from the answer (an answer that does not bind is
-  `answer_unreadable`), nothing is published and nothing is enqueued, exit 2.
-- **The confirmation** is asked as today and recorded. Under `required` a missing confirmation
-  also stops, with `stop: {step: confirmation, ...}`: without one, P plans nothing, V does not run,
-  and G blocks on `verify_missing`, so the queue run could not land.
+  the CLI writes it, and only as the answer to this question: `command` is `gate`, `mode` is
+  `preliminary`, the exit it names is the process's, and the pull request, base, head and
+  `queueGate` are the ones the launcher asked about (`queueGate` is `required`). Exit 0 with the
+  state `evidence_pending` goes on. Every other answer stops, with `launcher: stopped` and a
+  `stop` of step `preliminary` that copies the answer's exit, state, reasons, pending evidence
+  and refusal. A refusal line of the command (no mode, its `refusal` code) gives its exit and
+  code, and any other answer is `answer_unreadable`. Nothing is published and nothing is enqueued;
+  the exit is 2.
+- **The confirmation** is asked as today and recorded. Under `required` the launcher stops, with a
+  `stop` of step `confirmation` and the reason `confirmation_missing`, only when no
+  confirmation exists for the head at any base P could choose: the query did not answer
+  `confirmed` for the base, and the records repository's approvals store holds no record of kind
+  `plan-approval`, version 2, whose subject names the head and the base or an ancestor of it. A
+  confirmation for an older base goes on: whether it transfers is P's to decide by its own rule
+  (record 0011, decision 7), which the launcher does not repeat. A store the launcher cannot read
+  does not stop it either; P then decides. Without any confirmation, P plans nothing, V does not
+  run, and G blocks on `verify_missing`, so the queue run could not land.
 - **A refused publication stops under `required`.** Every refusal of the publication, and a pin
   whose commit holds no records command, stops with `stop: {step: records, code, reason}`, exit 2
   and no enqueue. Under `observing` the outcome is recorded and the enqueue goes on, as today.
@@ -760,7 +770,10 @@ exit, state, reasons, pending, refusal}` copied from the answer (an answer that 
   form, the confirmation query, the records command) runs with `TEMP`, `TMP` and `TMPDIR` set to a
   folder the launcher creates fresh for this run (`run-` plus a random suffix, mode 0700) below
   `.temrax/tmp/launcher` in the user's home folder, the rule of the CLI's places: every place derives
-  from the home folder. It is removed after the run, whatever the run answered. So a verdict's
+  from the home folder. On Windows, where mode bits mean nothing, the launcher makes the user the
+  folder's owner and gives it an access list of its own with only the user, as the CLI and the
+  supervisor make their own folders private: an entry the home folder hands down (another account's
+  full access, seen on the own host) would otherwise let the supervisor's owner check refuse it. It is removed after the run, whatever the run answered. So a verdict's
   validity never depends on the calling session's `TEMP`: in a session whose `TEMP` carries a foreign
   access entry, the helper that builds the review views refuses the folder (`helper_start_failed`,
   then `validity_unknown`), and the preliminary form would stop every reviewed delivery. A folder

@@ -219,7 +219,14 @@ is passed through.
    `gate_required_unsupported` (a required gate needs the queue-run binding of team mode), and no
    record or another stage exits 3 with `gate_not_in_use`. Only then the effect level: with an
    `observing` record, an effect level other than `observing`, `required` included, or none exits 3
-   with `gate_not_observing`.
+   with `gate_not_observing`. Then **the path**: the last `queue-gate` record of the base's stage
+   plan, for a head of the recovery class too, read as the gate and the wrapper read it. Absent or
+   `observing` is the path of steps 5 and 6; another stage than `required`, or a stage plan that is
+   no list of objects, exits 3 with `queue_gate_stage_refused`. Under `required` the judging pin's
+   commit must hold `packages/gate/src/preliminary.ts` as a regular file, or the launcher exits 3
+   with `pin_unsupported` ([queue gate](queue-gate.md), "The launcher under `required`"). Last, the
+   launcher creates its temporary folder for the run (step 8); if it cannot, it exits 3 with
+   `temporary_unavailable`.
 4. Today's submit, in shared code, reading the pull request again, in this order: a merged pull
    request ends with nothing changed; one that is not open is refused; a base branch other than
    `main` is refused; a tip of the base branch other than the base of step 1 is refused; a head other
@@ -230,7 +237,12 @@ is passed through.
    the wait, or the submit is refused.
 5. The pinned `temrax gate --vcs github` runs. Its output line and exit are recorded; an observing
    gate never blocks, so the enqueue follows whatever it answered, a gate that could not start
-   included.
+   included. **Under `required`** the plain gate never runs: the pinned `temrax gate --preliminary`
+   runs instead, with the same arguments without `--green`, and only its answer bound to this pull
+   request, base and head with exit 0 and `evidence_pending` goes on. Then the confirmation query
+   runs, and the launcher stops when no confirmation exists for the head at the base or an ancestor
+   of it in the records repository's approvals store. Each stop ends with `launcher: stopped`, a
+   `stop` naming the step, exit 2, nothing published after it and nothing enqueued.
 6. **The records are published** ([published records](published-records.md)). A pin whose commit
    holds no `packages/cli/src/gate-records.ts` publishes nothing (`pin_unsupported`). Otherwise:
    - the records repository's hooks path, as Git names it (only its line end removed), must be its
@@ -256,18 +268,31 @@ is passed through.
      is `push_refused`, and the remote is read back (`readback_mismatch`);
    - the local tips are read again: a store that moved meanwhile, such as a review written between
      the check and the enqueue, is checked and published once more, and if it moved again it is
-     `records_moved`.
+     `records_moved`;
+   - the records command runs at most three times in all: again after its refusal `stores_moved`
+     (a concurrent submit moved the stores while it read them), and once again after the local tips
+     moved, as above. When no run is left, the last refusal stands. Other refusals are not retried.
 
    The push and the remote listings run with the user's own Git configuration, which holds the
-   credentials of `origin`. In this stage the outcome is recorded and never stops the enqueue.
+   credentials of `origin`. Under `observing` the outcome is recorded and never stops the enqueue;
+   under `required` every refusal, and a pin without the records command, stops (`stop` of step
+   `records`).
 
 7. The expected head is enqueued with `expectedHeadOid`; an answer that names a queue entry (its ID)
    confirms it, and any other answer exits 2 without reporting an enqueue (the call was sent: read
    the queue before any retry). The output is one JSON line: pin, base, the gate's line and exit,
-   the records' outcome, and the submit's exit.
+   the records' outcome, and the submit's exit. Under `required` the line names `queueGate`, the
+   preliminary answer in place of the gate's, the records command's runs (`attempts`), and the
+   `stop` when it stopped; under `observing` it is unchanged.
+8. **The temporary folder.** Every pinned child (gate, preliminary judgement, confirmation query,
+   records command) runs with `TEMP`, `TMP` and `TMPDIR` set to a folder the launcher creates
+   fresh for the run below `.temrax/tmp/launcher` in the user's home folder (mode 0700; on Windows
+   owned by the user with an access list of only the user) and removes afterwards, whatever the run
+   answered; one it cannot remove is named on standard error. A verdict's validity then never
+   depends on the calling session's temporary folder.
 
-Exit codes: 3 for a refusal of steps 1 to 3, with nothing written and no gate run; otherwise the
-submit's: 0 enqueued, or nothing to change (merged, or queued at the expected head; no gate runs);
+Exit codes: 3 for a refusal of steps 1 to 3, with nothing written and no gate run; 2 for a stop
+under `required`; otherwise the submit's: 0 enqueued, or nothing to change (merged, or queued at the expected head; no gate runs);
 1 the merging account's name hits the search list; 2 any other refusal of step 4, nothing enqueued
 and no gate run; the exit of the failed call when marking ready or enqueuing fails.
 
