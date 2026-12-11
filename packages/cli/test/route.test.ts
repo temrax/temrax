@@ -80,7 +80,8 @@ test(
     const summary = JSON.parse(world.lines.at(-1)!) as Record<string, unknown>;
     assert.equal(summary.exit, EXIT.passed);
     assert.equal(summary.verdictLine, 'VERDICT: APPROVE');
-    assert.equal(summary.probeRecord, null);
+    // Without --probe-record the job record is written beside the result.
+    assert.equal(summary.probeRecord, join(world.root, 'job-record.json'));
     assert.deepEqual(
       (summary.probes as { channel: string; passed: boolean; failed: string[] }[]).map(
         ({ channel, passed, failed }) => [channel, passed, failed],
@@ -117,7 +118,7 @@ test(
           failed: string[];
         }[];
       };
-      assert.equal(record.schemaVersion, 1);
+      assert.equal(record.schemaVersion, 2);
       assert.equal(record.readConfinement, 'strict');
       assert.deepEqual(
         record.probes.map(({ channel, billing, model, passed }) => [

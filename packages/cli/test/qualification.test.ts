@@ -94,7 +94,7 @@ test('the probe criteria version is raised with every change of the probe: its s
   // version and the digest here.
   assert.deepEqual(
     { version: PROBE_CRITERIA_VERSION, source: sha(source) },
-    { version: 2, source: '819c95ecc09111327bc9a2d7d63a7b1f0eb8eddefa32918b38afd58afadff280' },
+    { version: 3, source: '8851a635ced7c47a497e0b4b9e455c59a6407ebcdf0ea7b465c7261ab96d436c' },
   );
 });
 
@@ -475,8 +475,14 @@ test('strict: the first job probes and remembers the pass; the next one starts w
   );
   // A remembered qualification made no call: its entry names the profile, no class, no diagnostic.
   assert.deepEqual(
-    [second[0]!.profile, second[0]!.outcome, second[0]!.diagnostic],
-    ['p', null, null],
+    [
+      second[0]!.provider,
+      second[0]!.profile,
+      second[0]!.outcome,
+      second[0]!.diagnostic,
+      second[0]!.call,
+    ],
+    ['openai', 'p', null, null, null],
   );
   // After the maximum age, or for another key, the probe runs again.
   assert.equal(await s.gate([], PARTS, NOW + 8 * DAY)(s.ask), true);

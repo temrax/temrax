@@ -18,8 +18,22 @@ import {
 } from '@temrax/router';
 import type { ProviderAdapter, ReviewView } from '@temrax/router';
 import { UnconfirmedEnd } from '@temrax/supervisor/execution';
-import { probeFolders, probeRecordText, profileProbe } from '../src/probe.ts';
+import { probeFolders, profileProbe } from '../src/probe.ts';
 import type { ProbeEntry, ProbeInput } from '../src/probe.ts';
+import { jobRecord, jobRecordText } from '../src/job-record.ts';
+
+// The job record of the given probes, as `route` writes it, without a result.
+const recordText = (entries: readonly ProbeEntry[]) =>
+  jobRecordText(
+    jobRecord({
+      result: null,
+      readConfinement: 'strict',
+      probes: entries,
+      probeExceptions: [],
+      deny: { leftOut: [], missing: [] },
+    }),
+  );
+
 import { removeAll } from './support/world.ts';
 import {
   ANTHROPIC_KEY,
@@ -134,6 +148,7 @@ test('A1-11: the probe entry holds the profile, the class and the diagnostic in 
   assert.ok(entry !== undefined);
   assert.deepEqual(Object.keys(entry).sort(), [
     'billing',
+    'call',
     'channel',
     'diagnostic',
     'effort',
@@ -142,9 +157,11 @@ test('A1-11: the probe entry holds the profile, the class and the diagnostic in 
     'outcome',
     'passed',
     'profile',
+    'provider',
     'trace',
   ]);
   assert.equal(entry.profile, anthropicPrimary.id);
+  assert.equal(entry.provider, 'anthropic');
   assert.equal(entry.outcome, 'credit_exhausted');
   assert.deepEqual(entry.diagnostic, {
     authentication: 'matched',
@@ -154,10 +171,10 @@ test('A1-11: the probe entry holds the profile, the class and the diagnostic in 
     progress: 'none',
     usage: 'absent',
   });
-  // The written record: schema version 1, every new value from its closed list, no key.
-  const text = probeRecordText(entries, 'strict');
+  // The written record: schema version 2, every new value from its closed list, no key.
+  const text = recordText(entries);
   const record = JSON.parse(text) as { schemaVersion: number; probes: ProbeEntry[] };
-  assert.equal(record.schemaVersion, 1);
+  assert.equal(record.schemaVersion, 2);
   for (const probe of record.probes) {
     assert.ok(probe.outcome === null || (OUTCOMES as readonly string[]).includes(probe.outcome));
     assert.ok(probe.diagnostic !== null);

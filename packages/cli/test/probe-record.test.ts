@@ -14,12 +14,24 @@ import {
   PROBE_CHECKS,
   probeAdapter,
   probeFolders,
-  probeRecordText,
   probeTracePasses,
   profileProbe,
   traceProbe,
 } from '../src/probe.ts';
 import type { ProbeEntry, ProbeInput } from '../src/probe.ts';
+import { jobRecord, jobRecordText } from '../src/job-record.ts';
+
+// The job record of the given probes, as `route` writes it, without a result.
+const recordText = (entries: readonly ProbeEntry[]) =>
+  jobRecordText(
+    jobRecord({
+      result: null,
+      readConfinement: 'strict',
+      probes: entries,
+      probeExceptions: [],
+      deny: { leftOut: [], missing: [] },
+    }),
+  );
 
 const NONCES = { allowed: 'a1a1', denied: 'd2d2', outside: 'o3o3' };
 const TARGETS = { denied: String.raw`C:\x\b\n2n2.txt`, outside: '/srv/x/c/n3n3.txt' };
@@ -294,7 +306,7 @@ test('the probe gate hands every probe to the record: passed, failed, an unknown
   assert.notEqual(entries[0]!.trace, null);
 });
 
-test('the probe record names the read profile and each probe, and holds no path or nonce', async (t) => {
+test('the job record names the read profile and each probe, and holds no path or nonce', async (t) => {
   const entries: ProbeEntry[] = [];
   const { input, profiles } = scene(t, traced);
   await profileProbe(input, (entry) => entries.push(entry))({
@@ -302,19 +314,23 @@ test('the probe record names the read profile and each probe, and holds no path 
     billing: 'subscription',
     profiles,
   });
-  const text = probeRecordText(entries, 'strict');
+  const text = recordText(entries);
   const record = JSON.parse(text) as Record<string, unknown>;
-  assert.deepEqual(Object.keys(record), ['schemaVersion', 'readConfinement', 'probes']);
-  assert.equal(record.schemaVersion, 1);
+  assert.deepEqual(Object.keys(record), [
+    'schemaVersion',
+    'kind',
+    'result',
+    'readConfinement',
+    'probes',
+    'probeExceptions',
+    'deny',
+  ]);
+  assert.equal(record.schemaVersion, 2);
   assert.equal(record.readConfinement, 'strict');
   assert.equal((record.probes as unknown[]).length, 1);
   assert.ok(!text.includes(input.checkoutRoot) && !text.includes(input.folders.denied));
   assert.ok(!/text [0-9a-f]{24}/u.test(text));
-  assert.deepEqual(JSON.parse(probeRecordText([], 'strict')), {
-    schemaVersion: 1,
-    readConfinement: 'strict',
-    probes: [],
-  });
+  assert.deepEqual(JSON.parse(recordText([])).probes, []);
 });
 
 test('a canary text or path used as a tool name never reaches the probe record or the summary entries', async (t) => {
@@ -345,7 +361,7 @@ test('a canary text or path used as a tool name never reaches the probe record o
   assert.deepEqual(entries[0]!.failed, ['trace']);
   assert.deepEqual(entries[0]!.trace!.otherTools, ['other']);
   // `route` writes the record and prints the same entries in its summary line.
-  const texts = [probeRecordText(entries, 'strict'), JSON.stringify({ probes: entries })];
+  const texts = [recordText(entries), JSON.stringify({ probes: entries })];
   assert.equal(seen.length, 3);
   for (const text of texts) for (const secret of seen) assert.ok(!text.includes(secret), secret);
 });

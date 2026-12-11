@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { parseResult } from '@temrax/schema';
+import { parseRouterJobRecord } from '@temrax/schema/router-job-record';
 import { run } from '../src/cli.ts';
 import type { Host } from '../src/host.ts';
 import { EXIT } from '../src/outcome.ts';
@@ -39,6 +41,7 @@ test(
 
 interface ProbeRecord {
   readonly schemaVersion: number;
+  readonly result: string | null;
   readonly readConfinement: string;
   readonly probes: readonly {
     channel: string;
@@ -50,17 +53,28 @@ interface ProbeRecord {
   readonly probeExceptions: readonly unknown[];
 }
 
-const probeRecordOf = (file: string) => JSON.parse(readFileSync(file, 'utf8')) as ProbeRecord;
+// Each record is read through the record's own schema reader, so a written record that version 2
+// refuses fails here.
+const probeRecordOf = (file: string) => {
+  const text = readFileSync(file, 'utf8');
+  parseRouterJobRecord(text);
+  return JSON.parse(text) as ProbeRecord;
+};
+const digestOf = (file: string) => createHash('sha256').update(readFileSync(file)).digest('hex');
 
 test(
-  'review run --probe-record: a probed job writes the record, also when its probe blocks it; without the option, or without a job, none is written',
+  'review run writes the job record beside its result without an option, and at --probe-record when named, also when its probe blocks the job; without a job none is written',
   compiledToyOptions(),
   async (t) => {
     const pull = await setup(t, 'VERDICT: REQUEST_CHANGES');
-    // Without the option: the job runs and the output line names no record.
-    assert.equal(await run(pull.args('run'), pull.world.host), EXIT.domainBlocked);
+    // Without the option: the job runs and its record is written beside its result, naming it.
+    const plain = pull.args('run');
+    const resultFile = plain[plain.indexOf('--result') + 1]!;
+    assert.equal(await run(plain, pull.world.host), EXIT.domainBlocked);
     assert.equal(pull.lastLine().status, 'written');
-    assert.equal(pull.lastLine().probeRecord, null);
+    const beside = join(dirname(resultFile), 'job-record.json');
+    assert.equal(pull.lastLine().probeRecord, beside);
+    assert.equal(probeRecordOf(beside).result, digestOf(resultFile));
 
     // A probed job: the record names the read confinement and the probe that ran.
     await pull.moveHead('export const example = 3;\n');
@@ -75,12 +89,14 @@ test(
     const record = probeRecordOf(passed);
     assert.deepEqual(Object.keys(record), [
       'schemaVersion',
+      'kind',
+      'result',
       'readConfinement',
       'probes',
       'probeExceptions',
       'deny',
     ]);
-    assert.equal(record.schemaVersion, 1);
+    assert.equal(record.schemaVersion, 2);
     assert.equal(record.readConfinement, 'strict');
     assert.deepEqual(
       record.probes.map(({ channel, billing, model, passed, failed }) => [
@@ -177,7 +193,7 @@ test(
       await run(pull.args('run', ['--probe-record', fresh]), pull.world.host),
       EXIT.passed,
     );
-    assert.equal(probeRecordOf(fresh).schemaVersion, 1);
+    assert.equal(probeRecordOf(fresh).schemaVersion, 2);
   },
 );
 
@@ -228,10 +244,13 @@ test(
         EXIT.passed,
         confinement,
       );
-      const route = probeRecordOf(fromRoute);
-      const review = probeRecordOf(fromReview);
+      const { result: routeResult, ...route } = probeRecordOf(fromRoute);
+      const { result: reviewResult, ...review } = probeRecordOf(fromReview);
       assert.deepEqual(Object.keys(review), Object.keys(route));
       assert.deepEqual(review, route);
+      // Each names its own job's result.
+      assert.equal(routeResult, digestOf(join(world.root, 'result-route.json')));
+      assert.notEqual(reviewResult, routeResult);
       // The record names the confinement of the run, not the read profile of the verdict, which
       // stays strict for the Claude CLI under both.
       assert.equal(review.readConfinement, confinement);
