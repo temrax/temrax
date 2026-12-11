@@ -806,6 +806,35 @@ resolved, else `subject_mismatch` names both. P runs no candidate code: it reads
 records through exact readers, with read permissions on contents and actions only, and costs one
 queue read per group.
 
+**The contract chain travels with the plan** (row M7.6f). V's checkout holds Q's objects and
+nothing else, and V reads no records over the network: it has no token, and a second reader in an
+untrusted job would be a second path (claim 11, private record 0009, decision 1). So V's planning
+finds no contract store, and `checkContract` refuses the bound head `contract_unauthorized`
+(observed in the first merge group with a confirmation). The authorization therefore comes from P,
+the trusted job, as the confirmation does:
+
+- **P carries the chain.** P reads the published contract store at B through its exact reader
+  (`readPublishedContracts`) and adds to its plan every revision of the bound head's package, the
+  chain `checkContract` resolves, as contract-head records under the digest of their bytes. It adds
+  no other record of the store. The bound head was carried before; its predecessors are new. No
+  record kind and no schema change: the manifest names records by digest, within its 64.
+- **V writes the chain before it plans.** V takes from the plan's records every version-2 contract
+  head of the bound head's package. The bound head must be among them, and they must form the
+  package's authorized chain under the base's approvers with the bound head as its latest
+  revision; otherwise V refuses `plan_unreadable` before it runs anything. When the contract store
+  the base's configuration names is absent from V's checkout, V writes the chain into it in
+  revision order through the store's own writer (`storeContract`), never pushed. When it is present
+  (a toy world shares one repository between P and V; in a run, candidate code may have made it),
+  V writes nothing. Either way V reads the package's chain back through the store's reader and
+  requires exactly the carried digests in revision order, else `plan_unreadable`. Then
+  `planCandidate` and its `checkContract` run unchanged.
+- **What a store in V's checkout can do.** Candidate code that runs in V before or during this step
+  can only make V refuse, or confirm the head P authorized: G binds V's contract digest to P's plan
+  and admits V's artifact only bound to it.
+- **G is unchanged.** When V fails before a green record, G still answers with the artifact's binding
+  (`artifact_plan_mismatch` and the like); naming V's own reason in G's report would need a field of
+  V's manifest, a schema change, and is left for a later row.
+
 **P's artifact.** Any job of the run can upload an artifact under P's prefix, V included. G takes
 P's plan only from the artifact whose manifest has the digest P's job output names, and every
 artifact with that manifest must carry exactly the records it names, each under the digest of its
