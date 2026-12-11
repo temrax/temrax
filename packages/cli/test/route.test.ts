@@ -12,7 +12,7 @@ import { EXIT } from '../src/outcome.ts';
 import { placesOf } from '../src/places.ts';
 import { claudeStub } from './support/stub-cli.ts';
 import type { StubBehaviour } from './support/stub-cli.ts';
-import { gitPath, KEY_NAME, KEY_VALUE, makeWorld, MODEL } from './support/world.ts';
+import { CONFIG, gitPath, KEY_NAME, KEY_VALUE, makeWorld, MODEL } from './support/world.ts';
 import type { World } from './support/world.ts';
 import { compiledToyOptions } from '../../supervisor/test/support/host-guard.ts';
 
@@ -386,6 +386,56 @@ test(
           folder,
         );
       assert.equal(existsSync(join(world.repository, '.temrax')), false);
+    }
+  },
+);
+
+test(
+  'claim 9: a probe that outlives the job deadline ends confirmed and leaves no process; the job ends with deadline and starts nothing bound',
+  compiledToyOptions(),
+  async (t) => {
+    for (const slow of [true, false]) {
+      // A job time limit of four seconds, from the configuration of the base commit.
+      const world = makeWorld(t, {
+        config: { ...CONFIG, router: { ...CONFIG.router, timeoutMs: 4000 } },
+      });
+      const pidFile = join(world.root, 'during.pid');
+      // During each model call the client waits for a helper of its own that records its process
+      // id and sleeps far beyond the job's limit; the twin's helper returns at once.
+      const helper = world.file(
+        'slow-helper.cjs',
+        [
+          "const fs = require('node:fs');",
+          'fs.writeFileSync(process.argv[2], String(process.pid));',
+          `setTimeout(() => {}, ${slow ? 60_000 : 0});`,
+        ].join('\n'),
+      );
+      const stub = claudeStub(join(world.root, 'claude'), {
+        billing: 'subscription',
+        answer: 'VERDICT: APPROVE',
+        during: { script: helper, args: [pidFile] },
+      });
+      const started = Date.now();
+      const exit = await run(routeArgs(world, stub.executable, SUBSCRIPTION), world.host);
+      const result = resultOf(world);
+      const reviews = reviewCalls(stub.calls());
+      if (slow) {
+        assert.equal(exit, EXIT.jobBlocked);
+        assert.equal(result.status === 'blocked' ? result.cause : null, 'deadline');
+        assert.equal(reviews.length, 0);
+        // The probe's run was started, and its whole tree ended with the job's limit.
+        assert.ok(existsSync(pidFile));
+        const pid = Number(readFileSync(pidFile, 'utf8'));
+        assert.throws(
+          () => process.kill(pid, 0),
+          (error: NodeJS.ErrnoException) => error.code === 'ESRCH',
+        );
+        assert.ok(Date.now() - started < 50_000);
+      } else {
+        assert.equal(exit, EXIT.passed);
+        assert.equal(result.status, 'finished');
+        assert.equal(reviews.length, 1);
+      }
     }
   },
 );
