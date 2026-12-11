@@ -11,6 +11,10 @@
 // the name, or a bracket access with any quote, with parentheses around it, and the number may stand
 // on either side. The twin plants each form in a scratch tree, beside a record check and a file
 // outside the folders; the guard finds the planted configuration checks only.
+//
+// The guard is a tripwire for the pattern class that happened, not a proof: a version read into
+// another name and compared there (`const v = config.schemaVersion`, then `v !== 6`) is outside it.
+// The tools' own tests and the counter-test cover their decisions.
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

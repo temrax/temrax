@@ -55,11 +55,22 @@ function git(directory: string, ...args: string[]): string {
   return result.stdout.trim();
 }
 
-/** This repository's version-5 file with an invented approver. */
+/**
+ * This repository's file as version 5, with an invented approver: from version 6 on the file holds
+ * the project's data release, which version 5 does not know.
+ */
 function versionFive(): string {
   const own = JSON.parse(readFileSync(join(ROOT, 'temrax.config.json'), 'utf8'));
-  assert.equal(own.schemaVersion, 5);
-  return `${JSON.stringify({ ...own, mergeGovernance: { ...own.mergeGovernance, approvers: [OWNER] } }, null, 2)}\n`;
+  assert.ok(own.schemaVersion >= 5);
+  const { providerData: _release, ...security } = own.security ?? {};
+  const { security: _security, ...rest } = own;
+  const five = {
+    ...rest,
+    ...(Object.keys(security).length === 0 ? {} : { security }),
+    schemaVersion: 5,
+    mergeGovernance: { ...own.mergeGovernance, approvers: [OWNER] },
+  };
+  return `${JSON.stringify(five, null, 2)}\n`;
 }
 const versionFour = () =>
   readFileSync(join(ROOT, 'packages/schema/test/fixtures/config-v4/evidence.json'), 'utf8');

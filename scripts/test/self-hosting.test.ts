@@ -149,7 +149,7 @@ test('the observer observes: its stage record, free text off and a predicate it 
 test('slots observe: their stage record, one review slot in a state folder of its own, a starter that takes it', () => {
   const text = read('temrax.config.json');
   const config = resolveConfig({ project: text });
-  assert.equal(config.schemaVersion, 5);
+  assert.equal(config.schemaVersion, 6);
   const slots = (config.delivery?.stages ?? [])
     .filter((record) => record.component === 'slots')
     .at(-1);
@@ -193,7 +193,7 @@ test('review and gate observe from pin-8: their stage records, the starter takes
   const text = read('temrax.config.json');
   const raw: unknown = JSON.parse(text);
   const config = resolveConfig({ project: text });
-  assert.equal(config.schemaVersion, 5);
+  assert.equal(config.schemaVersion, 6);
   const pin = parsePin(JSON.parse(read('temrax.pin.json')));
   for (const component of ['review', 'gate']) {
     const record = (config.delivery?.stages ?? [])
@@ -359,4 +359,37 @@ test('the stage table equals the stage records', () => {
     .map((cells) => [cells[1]!.replaceAll('`', ''), cells[3]!, cells[4]!]);
   assert.ok(rows.length > 0);
   assert.deepEqual(rows, records);
+});
+
+test("the data release (REQ-SEC-003): exactly the owner's release, both sides, no attachments, no exclusions of its own; every provider the file assigns is released for review", () => {
+  const config = resolveConfig({ project: read('temrax.config.json') });
+  const release = (config.security as { providerData?: unknown }).providerData;
+  assert.deepEqual(release, [
+    {
+      provider: 'openai',
+      operations: ['review', 'role'],
+      sides: ['base', 'candidate'],
+      attachments: false,
+    },
+    {
+      provider: 'anthropic',
+      operations: ['review'],
+      sides: ['base', 'candidate'],
+      attachments: false,
+    },
+  ]);
+  // Every role of the router runs a review: each of its profiles' providers is released for it.
+  const providers = new Map(config.models.map((model) => [model.id, model.provider]));
+  const released = new Map(
+    (release as { provider: string; operations: string[] }[]).map((entry) => [
+      entry.provider,
+      entry.operations,
+    ]),
+  );
+  for (const assignment of config.router.assignments)
+    for (const profile of assignment.profiles) {
+      const provider = providers.get(profile);
+      assert.ok(provider !== undefined, profile);
+      assert.ok(released.get(provider)?.includes('review'), `${assignment.role}: ${provider}`);
+    }
 });
